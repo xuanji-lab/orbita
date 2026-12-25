@@ -9,7 +9,7 @@
  * 存储在主进程（userData 下一份只追加 JSONL，删除走原子重写）；renderer 只经下面
  * 三个通道读写。与 agent 的 ipcChannels 分开：摘抄是独立域，agent 进程不碰它。
  */
-import type { QuoteRole } from "./quote.ts";
+import type { QuoteRole, QuoteSession } from "./quote.ts";
 
 /** 一条摘抄。 */
 export interface Excerpt {
@@ -25,6 +25,11 @@ export interface Excerpt {
   role: QuoteRole;
   /** 摘下的时刻（epoch ms） */
   createdAt: number;
+  /**
+   * 摘自队友在互联电脑上的会话：谁的、哪条（sessionId 是同一串 cloud 引用）。本机会话的摘抄没有。
+   * 旧版本读到这一行时不认它，按「出处会话已删」显示
+   */
+  from?: QuoteSession;
 }
 
 /** 列表的一行：摘抄 + 出处会话标题（null = 会话已删，不可跳转）。 */
@@ -38,6 +43,8 @@ export interface ExcerptAddRequest {
   turn?: number;
   role: QuoteRole;
   text: string;
+  /** 带它时 sessionId 必须就是 from.ref */
+  from?: QuoteSession;
 }
 /**
  * 同一会话、同一轮、同一角色、同一段文字（首尾空白与内部空白折叠后相同）再摘一次

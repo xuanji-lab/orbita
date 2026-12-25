@@ -109,3 +109,12 @@ describe("芯片上的文件名：先保文件名与页号，太长从中间省�
     assert.equal(long.lead, "第 2 页");
   });
 });
+
+describe("出自我另一条对话的引用", () => {
+  test("来源写那条对话的标题、第几轮、谁说的", () => {
+    const quote = { text: "x", messageId: "", role: "user" as const, turn: 2, task: { id: "s-1", title: "数据清洗" } };
+    assert.equal(quoteSource(quote, zh), "「数据清洗」 · 第 2 轮 · 你的消息");
+    assert.equal(quoteSource({ ...quote, role: "assistant" }, en), "“数据清洗” · Turn 2 · Agent reply");
+    assert.deepEqual(quoteNoteParts(quote, zh).lead, "「数据清洗」 · 第 2 轮");
+  });
+});

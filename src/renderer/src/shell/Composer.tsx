@@ -138,6 +138,10 @@ export function Composer(props: {
   /** 输入框里待发的文字引用（按会话隔离，状态在 useChatSession）；展开显示全文 */
   quotes: readonly TextQuote[];
   onRemoveQuote: (index: number) => void;
+  /** 改引用上我写的那一行；缺席 = 只读显示 */
+  onEditQuoteNote?: (index: number, note: string) => void;
+  /** 材料叠放区最上面：攒着引用卡时那一键（QuoteBasket.tsx 的 BasketStrip） */
+  basketSlot?: React.ReactNode;
   /** 跳回被引用的原文；返回 null 表示这条引用的原文不在当前转录里（不画成可点） */
   jumpToQuote: (quote: TextQuote) => (() => void) | undefined;
   /** 输入框里待发的附图（按会话隔离，状态在 useChatSession） */
@@ -438,9 +442,10 @@ export function Composer(props: {
         onRemoveAttachment: props.onRemoveAttachment,
         onRemoveFile: props.onRemoveFile,
         onRemoveQuote: props.onRemoveQuote,
+        ...(props.onEditQuoteNote === undefined ? {} : { onEditQuoteNote: props.onEditQuoteNote }),
         t,
       }),
-    [props.attachments, props.files, props.quotes, props.onRemoveAttachment, props.onRemoveFile, props.onRemoveQuote, t],
+    [props.attachments, props.files, props.quotes, props.onRemoveAttachment, props.onRemoveFile, props.onRemoveQuote, props.onEditQuoteNote, t],
   );
   // 有字就能发——跑着的时候 Enter 是排队发送（C-1）。没字 + 跑着 = 停止键：
   // 同一个位置的两面，按输入态切换。想停止时清掉草稿即可，排队是高频动作、停止是少数。
@@ -461,6 +466,7 @@ export function Composer(props: {
     // 引用一张卡，都坐在聊天面上；输入卡只剩输入本身（叠放层在 composer-materials.tsx）。
     // composer-stack 同时是引用卡两列版式的 container query 容器（窄窗 / 抽屉里回落一列）
     <div className="composer-stack" style={{ width: "100%", minWidth: 0, display: "grid", gap: "var(--space-2)" }}>
+      {props.basketSlot}
       <MaterialStack materials={materials} imageUnsupported={props.imageUnsupported} jumpToQuote={props.jumpToQuote} />
       <div
         className="glass-card composer-card"

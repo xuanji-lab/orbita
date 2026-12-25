@@ -57,6 +57,17 @@ describe("parseExcerptAddRequest", () => {
   });
 });
 
+describe("parseExcerptAddRequest：摘自队友会话", () => {
+  const ref = "cloud:gpubox/ws-0123456789ab/0f8fad5b-d9cb-469f-a165-70867728950e";
+  const base = { sessionId: ref, role: "assistant", text: "hi" };
+  test("from 合格才收；与 sessionId 对不上的整条拒", () => {
+    assert.deepEqual(parseExcerptAddRequest({ ...base, from: { ref, owner: "Sam", title: "t" } })?.from, { ref, owner: "Sam", title: "t" });
+    assert.equal(parseExcerptAddRequest({ ...base, from: { ref: "cloud:x", owner: "Sam", title: "t" } }), null);
+    assert.equal(parseExcerptAddRequest({ ...base, from: { ref, owner: 3, title: "t" } }), null);
+    assert.equal(parseExcerptAddRequest(base)?.from, undefined);
+  });
+});
+
 describe("parseExcerptRemoveRequest", () => {
   test("正常路径与非字符串 / 空串 id", () => {
     assert.deepEqual(parseExcerptRemoveRequest({ id: "exc_1" }), { id: "exc_1" });

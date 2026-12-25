@@ -160,7 +160,8 @@ export function ExcerptsTab(props: {
           {shown.map((item) => {
             const { excerpt, sessionTitle } = item;
             const confirmingThis = confirming === excerpt.id;
-            const jumpable = sessionTitle !== null;
+            const from = excerpt.from;
+            const jumpable = sessionTitle !== null && from === undefined;
             const jump = (): void => {
               if (!jumpable) return;
               props.onJump({
@@ -184,9 +185,15 @@ export function ExcerptsTab(props: {
                   collapseLabel={t.review.excerptCollapse}
                 />
                 <span className="excerpts-meta">
-                  <span>{excerpt.role === "user" ? t.review.excerptMine : t.review.excerptAgent}</span>
+                  <span>
+                    {excerpt.role === "assistant" ? t.review.excerptAgent : from === undefined ? t.review.excerptMine : t.review.excerptTheirs(from.owner)}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  {jumpable ? (
+                  {from !== undefined ? (
+                    <span className="excerpts-origin" title={from.title}>
+                      {t.review.excerptFrom(from.owner, from.title, excerpt.turn)}
+                    </span>
+                  ) : jumpable ? (
                     <span className="excerpts-origin" title={sessionTitle}>
                       {t.review.excerptOrigin(sessionTitle, excerpt.turn)}
                     </span>

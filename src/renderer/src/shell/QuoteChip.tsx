@@ -95,6 +95,22 @@ export function QuoteChip(props: {
           {content}
         </button>
       )}
+      {quote.note !== undefined && (
+        <div
+          title={quote.note}
+          style={{
+            marginTop: 2,
+            paddingLeft: 6,
+            borderLeft: "2px solid color-mix(in srgb, var(--color-info) 60%, transparent)",
+            fontSize: "var(--font-size-sm)",
+            lineHeight: "var(--line-height-ui)",
+            color: "var(--color-text-secondary)",
+            ...(props.expanded ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }),
+          }}
+        >
+          {quote.note}
+        </div>
+      )}
       {onRemove !== undefined && (
         <button
           type="button"

@@ -53,6 +53,8 @@ import { TeammatesPanel, type TeammatesMemory, type TeammatesTarget } from "./fe
 import { matesNotesAboutEntry, matesOpenTarget, type MatesEntry } from "./features/remote/teammates.ts";
 import { openNotesAbout } from "./features/remote/remote-notes.ts";
 import { mainQuoteRefusal } from "./features/remote/comments.ts";
+import { MainQuoteDestinationContext } from "./features/chat/transcript-extras.tsx";
+import type { QuoteDestination } from "./features/chat/quote-basket.ts";
 import type { CommentsBinding } from "./features/remote/TranscriptComments.tsx";
 import type { TextQuote } from "@shared/quote";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
@@ -1406,37 +1408,16 @@ export function App() {
       focus: { kind: "passage", role: quote.role, text: quote.text, token: drawerFocusTokenRef.current, ...(quote.turn === undefined ? {} : { turn: quote.turn }) },
     });
   };
-  /**
-   * 一条互联电脑会话上的意见要的背景：快照里的工作区与这条会话；右栏（队友的）多一个「引用到对话」——主区此刻收得下引用才给 add，
-   * 收不下给一句为什么
-   */
+  /** 一条互联电脑会话上的评论要的背景：快照里的工作区与这条会话；只有右栏（队友的）能评论 */
   const commentsOf = (target: RemoteChatTarget, place: "main" | "panel"): CommentsBinding | null => {
     if (target.isNew || remoteSnapshot === null || remoteSnapshot === "loading") return null;
     const workspace = remoteSnapshot.workspaces.find((w) => w.host === target.host && w.dir === target.dir) ?? null;
     const summary = workspace?.sessions.find((entry) => entry.id === target.sessionId && entry.origin?.linkId === target.mirror?.linkId) ?? null;
     if (workspace === null || summary === null) return null;
-    const refusal = mainQuoteRefusal(
-      overlay !== null
-        ? { kind: "overlay" }
-        : remoteChat !== null
-          ? { kind: "remote", host: remoteChat.host }
-          : { kind: "local", readOnly: session.readOnly },
-      t,
-    );
     return {
       workspace,
       session: summary,
-      toConversation:
-        place === "main"
-          ? null
-          : refusal !== null
-            ? { why: refusal }
-            : {
-                add: (quote) => {
-                  session.addQuote(quote);
-                  requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".pane-main textarea.composer-input")?.focus());
-                },
-              },
+      commentable: place === "panel",
       focus: target.focus?.kind === "note" ? { noteId: target.focus.noteId, token: target.focus.token } : null,
     };
   };
@@ -1711,6 +1692,30 @@ export function App() {
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
   /** 「这条任务」头一行的在跑 / 等你：与侧栏状态饼同一个推导（runStateOf，含子会话），所以要 meta */
   const mainMeta = mainSessionId === null ? undefined : session.sessions.find((meta) => meta.id === mainSessionId);
+  /** 右栏只读视图里的引用卡放进哪：主区此刻是一条能写的本机对话才收 */
+  const mainQuoteDestination = useMemo<QuoteDestination>(() => {
+    const refusal = mainQuoteRefusal(
+      overlay !== null
+        ? { kind: "overlay" }
+        : remoteChat !== null
+          ? { kind: "remote", host: remoteChat.host }
+          : { kind: "local", readOnly: session.readOnly },
+      t,
+    );
+    if (refusal !== null) return { kind: "refused", why: refusal };
+    if (session.usable.length === 0) return { kind: "refused", why: t.quote.basketNoModel };
+    return {
+      kind: "ready",
+      key: `main:${mainSessionId ?? "home"}`,
+      sessionId: mainSessionId,
+      title: mainMeta?.title || (chatMode ? t.sidebar.newChat : t.common.newTask),
+      add: (quotes) => {
+        const placed = session.addQuotes(quotes);
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".pane-main textarea.composer-input")?.focus());
+        return placed;
+      },
+    };
+  }, [overlay, remoteChat, session, t, mainSessionId, mainMeta?.title, chatMode]);
 
   /**
    * 右栏底部的应用入口（wafo 2026-09-22：设置、归档拸到右栏底部 stack，
@@ -2199,6 +2204,7 @@ export function App() {
 
   return (
     <LocaleContext.Provider value={locale}>
+    <MainQuoteDestinationContext.Provider value={mainQuoteDestination}>
     <DocPaperContext.Provider value={docPaper}>
     <ExperimentalFeaturesContext.Provider value={experimentalFeatures}>
     <ProcessViewContext.Provider value={settings.processView ?? "chapters"}>
@@ -2779,6 +2785,7 @@ export function App() {
     </ProcessViewContext.Provider>
     </ExperimentalFeaturesContext.Provider>
     </DocPaperContext.Provider>
+    </MainQuoteDestinationContext.Provider>
     </LocaleContext.Provider>
   );
 }

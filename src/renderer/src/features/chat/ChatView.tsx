@@ -287,7 +287,16 @@ import { linkedSessionStore } from "../remote/linked-sessions.ts";
 import { pastedTextSize, splitUserTextBlocks } from "@shared/prompt-attachments";
 import { FileRefChip, PastedTextChip } from "../../shell/attachment-chips";
 import { findQuoteSource, locateQuote, nthUserMessageId, quoteFromSelection } from "./quote-select.ts";
-import { MessageAnnex, SelectionActionsContext, onRevealMessage, revealMessage } from "./transcript-extras.tsx";
+import {
+  MainQuoteDestinationContext,
+  MessageAnnex,
+  SelectionActionsContext,
+  onRevealMessage,
+  revealMessage,
+  type SelectionAction,
+} from "./transcript-extras.tsx";
+import { BasketStrip, QuoteCardsMount, usePendingMarks, useQuoteBasket } from "./QuoteBasket.tsx";
+import { BASKET_MAX, destinationFor, localSource, originFields, ownDestination, quoteBasket, type QuoteDestination } from "./quote-basket.ts";
 import { NOTE_ANCHOR_CONTEXT_MAX } from "@shared/remote-notes";
 import type { PromptImage } from "@shared/prompt-images";
 import type { ChannelMessage, ChannelMessageKind } from "@shared/channel";
@@ -504,24 +513,88 @@ export function ChatView(props: ChatViewProps) {
     return () => cancelAnimationFrame(frame);
   }, [excerptJump, session.transcript, viewedId]);
   const { onExcerptSaved } = props;
-  const saveExcerpt = useMemo(
-    () =>
-      // 摘抄落在本机的摘抄本里、按会话 id 跳回原文：外来会话的 id 在本机跳不回去，不给摘
-      viewedId === null || foreign !== null
-        ? undefined
-        : async (quote: TextQuote, raw: string): Promise<"saved" | "duplicate"> => {
-            const result = await api.excerpt.add({
-              sessionId: viewedId,
-              role: quote.role,
-              // 存选区原文（保留换行）；引用用的 quote.text 压过空白、截过上限
-              text: raw,
-              ...(quote.turn !== undefined ? { turn: quote.turn } : {}),
-            });
-            onExcerptSaved?.();
-            return result.duplicate ? "duplicate" : "saved";
-          },
-    [viewedId, onExcerptSaved, foreign],
+  const t = useT();
+  const selectionActions = useContext(SelectionActionsContext);
+  const origin = selectionActions?.origin ?? null;
+  const saveExcerpt = useMemo(() => {
+    // 摘抄落在本机的摘抄本里、按会话 id 跳回原文：外来会话没有本机 id，记它的 cloud 引用与主人
+    if (foreign !== null) {
+      if (origin === null) return undefined;
+      const from = { ref: origin.ref, owner: origin.owner, title: origin.title };
+      return async (quote: TextQuote, raw: string): Promise<"saved" | "duplicate"> => {
+        const result = await api.excerpt.add({
+          sessionId: from.ref,
+          role: quote.role,
+          text: raw,
+          ...(quote.turn !== undefined ? { turn: quote.turn } : {}),
+          from,
+        });
+        onExcerptSaved?.();
+        return result.duplicate ? "duplicate" : "saved";
+      };
+    }
+    if (viewedId === null) return undefined;
+    return async (quote: TextQuote, raw: string): Promise<"saved" | "duplicate"> => {
+      const result = await api.excerpt.add({
+        sessionId: viewedId,
+        role: quote.role,
+        // 存选区原文（保留换行）；引用用的 quote.text 压过空白、截过上限
+        text: raw,
+        ...(quote.turn !== undefined ? { turn: quote.turn } : {}),
+      });
+      onExcerptSaved?.();
+      return result.duplicate ? "duplicate" : "saved";
+    };
+  }, [viewedId, onExcerptSaved, foreign, origin]);
+  // 引用卡：这段转录是哪条（卡按它挂回来）、卡放进哪个输入框
+  const quoteSourceKey = foreign !== null ? (origin?.ref ?? null) : viewedId === null ? null : localSource(viewedId);
+  const quoteSourceTitle =
+    foreign !== null
+      ? (origin?.title ?? "")
+      : (session.sessions.find((meta) => meta.id === viewedId)?.title || session.opened?.title || (props.chat === true ? t.sidebar.newChat : t.common.newTask));
+  const mainDestination = useContext(MainQuoteDestinationContext);
+  const destination = useMemo<QuoteDestination>(() => {
+    const own = ownDestination(
+      {
+        remote: props.remote === undefined ? null : { host: foreign?.kind === "cloud" ? foreign.host : null },
+        hideComposer: props.hideComposer === true,
+        readOnly: session.readOnly,
+        hasModel: session.usable.length > 0,
+        sessionId: viewedId,
+        title: quoteSourceTitle,
+      },
+      (quotes) => {
+        const placed = session.addQuotes(quotes);
+        requestAnimationFrame(() => paneRef.current?.querySelector<HTMLTextAreaElement>("textarea.composer-input")?.focus());
+        return placed;
+      },
+      { remote: (host) => (host === null ? t.quote.basketRemoteAny : t.quote.basketRemote(host)), noModel: t.quote.basketNoModel },
+    );
+    return destinationFor(own, mainDestination, t.quote.basketNoMain);
+  }, [props.remote, props.hideComposer, session, viewedId, quoteSourceTitle, mainDestination, foreign, t]);
+  const [freshCard, setFreshCard] = useState<string | null>(null);
+  const basketFull = useQuoteBasket().length >= BASKET_MAX;
+  const quoteCard = useMemo<SelectionAction>(
+    () => ({
+      disabledWhy: quoteSourceKey === null ? t.quote.noSource : basketFull ? t.quote.basketFull(BASKET_MAX) : null,
+      run: (picked, entryKey) => {
+        if (quoteSourceKey === null) return;
+        const id = quoteBasket.add({
+          source: quoteSourceKey,
+          sourceTitle: quoteSourceTitle,
+          entryKey: entryKey ?? picked.messageId,
+          quote: { ...picked, ...(foreign === null ? {} : originFields(origin)) },
+        });
+        if (id !== null) setFreshCard(id);
+      },
+    }),
+    [quoteSourceKey, quoteSourceTitle, origin, foreign, basketFull, t],
   );
+  const commentAction = useMemo<SelectionAction>(
+    () => selectionActions?.comment ?? { disabledWhy: t.quote.commentHere, run: () => undefined },
+    [selectionActions, t],
+  );
+  usePendingMarks(paneRef, quoteSourceKey);
   return (
     <div
       ref={paneRef}
@@ -567,7 +640,9 @@ export function ChatView(props: ChatViewProps) {
               <OpenCloudSessionContext.Provider value={foreign === null ? openCloudSession : null}>
                 <OpenLinkedSessionContext.Provider value={foreign === null ? (props.onOpenLinkedSession ?? null) : null}>
                   <ChatHandoffMarksContext.Provider value={props.handoffMarks ?? null}>
-                    <ChatViewBody {...props} dropActive={dropActive} />
+                    <QuoteCardsMount source={quoteSourceKey} destination={destination} fresh={freshCard}>
+                      <ChatViewBody {...props} dropActive={dropActive} quoteDestination={destination} />
+                    </QuoteCardsMount>
                   </ChatHandoffMarksContext.Provider>
                 </OpenLinkedSessionContext.Provider>
               </OpenCloudSessionContext.Provider>
@@ -580,15 +655,8 @@ export function ChatView(props: ChatViewProps) {
       <QuoteSelectionLayer
         paneRef={paneRef}
         transcript={session.transcript}
-        onQuote={
-          accepts
-            ? (quote) => {
-                session.addQuote(quote);
-                // 引完回到输入框接着写——引用就是为了下一句话
-                paneRef.current?.querySelector<HTMLTextAreaElement>("textarea.composer-input")?.focus();
-              }
-            : undefined
-        }
+        quoteCard={quoteCard}
+        comment={commentAction}
         onExcerpt={saveExcerpt}
       />
     </div>
@@ -681,18 +749,15 @@ function highlightQuote(pane: HTMLElement, messageId: string, text: string, beha
 function QuoteSelectionLayer(props: {
   paneRef: React.RefObject<HTMLDivElement | null>;
   transcript: readonly TranscriptItem[];
-  /** 缺席 = 「引用」键不出现（输入框不可用：只读 / 没配模型 / 子会话面板） */
-  onQuote?: (quote: TextQuote) => void;
-  /** 缺席 = 「摘抄」键不出现（首页等没有会话的地方）。raw 是选区原文 */
+  quoteCard: SelectionAction;
+  comment: SelectionAction;
+  /** 缺席 = 「摘抄」键变灰（出处不明的地方）。raw 是选区原文 */
   onExcerpt?: (quote: TextQuote, raw: string) => Promise<"saved" | "duplicate">;
 }) {
   const t = useT();
   const [candidate, setCandidate] = useState<QuoteCandidate | null>(null);
   const transcriptRef = useRef(props.transcript);
   transcriptRef.current = props.transcript;
-  const actions = useContext(SelectionActionsContext);
-  const actionsRef = useRef(actions);
-  actionsRef.current = actions;
   const { paneRef } = props;
   const clearSelection = useCallback(() => window.getSelection()?.removeAllRanges(), []);
   /** 输入框、文档编辑器这类正在编辑的地方：里面的选区不归转录划选管 */
@@ -740,10 +805,17 @@ function QuoteSelectionLayer(props: {
         dismiss();
         return;
       }
-      const quote = actionsRef.current === null ? found : { ...found, context: selectionContext(block, range) };
+      const quote = { ...found, context: selectionContext(block, range) };
       const rect = range.getBoundingClientRect();
       guard.captured();
-      setCandidate({ quote, raw: selection.toString(), x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom });
+      setCandidate({
+        quote,
+        raw: selection.toString(),
+        x: rect.left + rect.width / 2,
+        top: rect.top,
+        bottom: rect.bottom,
+        entryKey: block.dataset["annexKey"] ?? quote.messageId,
+      });
     };
     const schedule = (event: Event): void => {
       // 松手落在工具栏自己上（点复制 / 引用）不是一次新划选，不重新捕获：
@@ -785,16 +857,24 @@ function QuoteSelectionLayer(props: {
     setCandidate(null);
     guard.dismiss();
   }, [guard]);
+  /** 引用卡、评论框：先收起浮条、清掉选区，再开（quote-selection-guard.ts 的 handOff） */
+  const takeSelection = useCallback(
+    (open: () => void): void => {
+      setCandidate(null);
+      guard.handOff(open);
+    },
+    [guard],
+  );
   if (candidate === null) return null;
   return (
     <QuoteToolbar
       candidate={candidate}
       onDismiss={dismissToolbar}
       onClearSelection={clearSelection}
-      {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
-      {...(props.onExcerpt === undefined ? {} : { onExcerpt: props.onExcerpt })}
-      {...(actions?.comment === undefined ? {} : { comment: actions.comment })}
-      {...(actions?.toConversation === undefined ? {} : { toConversation: actions.toConversation })}
+      onTake={takeSelection}
+      quoteCard={props.quoteCard}
+      {...(props.onExcerpt === undefined ? { excerptWhy: t.quote.excerptNoSource } : { onExcerpt: props.onExcerpt })}
+      comment={props.comment}
     />
   );
 }
@@ -906,6 +986,8 @@ const scrollMemory = createScrollMemory();
 function ChatViewBody(props: {
   /** 有文件正拖在这个面板上方：输入框亮起落点虚线（拖放本身由外层 ChatView 接） */
   dropActive?: boolean;
+  /** 引用卡放进哪（外层 ChatView 算好） */
+  quoteDestination?: QuoteDestination;
   /**
    * 远程会话（共享工作区里互联电脑上的 Claude Code）：记录照本地会话同一套渲染，只换输入区——
    * 不走本地模型（模型芯片换成 bar 里的固定标记）、不出附件 / 语音、提示行换成远程自己的那几行。
@@ -2033,6 +2115,8 @@ function ChatViewBody(props: {
       dropActive={props.dropActive === true}
       quotes={session.quotes}
       onRemoveQuote={session.removeQuote}
+      onEditQuoteNote={session.setQuoteNote}
+      basketSlot={props.quoteDestination === undefined ? null : <BasketStrip destination={props.quoteDestination} />}
       jumpToQuote={jumpToQuote}
       attachments={session.attachments}
       onAttach={session.attachIncoming}
@@ -4637,7 +4721,7 @@ function EntryView(props: {
     // 落定后自动补渲
     return (
       <>
-        <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant">
+        <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant" data-annex-key={entry.key}>
           <MarkdownBlock text={entry.text} streaming={props.streamingIds.has(entry.messageId)} />
         </div>
         <MessageAnnex entryKey={entry.key} />
@@ -4998,7 +5082,7 @@ function UserBubble(props: {
       )}
       {hasText && (
         <AuthoredBubble author={author}>
-        <div className="user-bubble" data-quote-id={props.item.id} data-quote-role="user">
+        <div className="user-bubble" data-quote-id={props.item.id} data-quote-role="user" data-annex-key={props.item.id}>
           {/* 折叠裁剪落在内容自己的 wrapper 上（无 padding / 边框）：裁剪边正好是
               第 4 行底边，第 5 行整体藏在裁剪线以下。旧实现把 maxHeight 加在气泡
               本体，裁剪边（padding box）比第 4 行低出一条 bottom padding，第 5 行

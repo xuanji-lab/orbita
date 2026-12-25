@@ -4,6 +4,7 @@
  * **纯模块**：不 import electron，可被 `node --test` 直接加载。
  */
 import type { ExcerptAddRequest, ExcerptRemoveRequest } from "../../shared/excerpt.ts";
+import { parseExcerptFrom } from "./store.ts";
 
 /** turn：正整数（按用户消息计，1 起）；迁移来的旧消息可能没有。 */
 function isTurn(value: unknown): value is number {
@@ -19,11 +20,14 @@ export function parseExcerptAddRequest(raw: unknown): ExcerptAddRequest | null {
   if (record["role"] !== "user" && record["role"] !== "assistant") return null;
   const turn = record["turn"];
   if (turn !== undefined && !isTurn(turn)) return null;
+  const from = record["from"] === undefined ? null : parseExcerptFrom(record["from"], record["sessionId"]);
+  if (record["from"] !== undefined && from === null) return null;
   return {
     sessionId: record["sessionId"],
     ...(turn !== undefined ? { turn } : {}),
     role: record["role"],
     text: record["text"],
+    ...(from === null ? {} : { from }),
   };
 }
 

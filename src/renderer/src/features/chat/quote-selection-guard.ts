@@ -40,6 +40,11 @@ export interface QuoteSelectionGuard {
   dismiss(): boolean;
   /** 鼠标在浮条以外的地方按下（button = PointerEvent.button）。返回有没有清选区 */
   pressedElsewhere(button: number): boolean;
+  /**
+   * 浮条上的键要开自己的界面（引用卡、评论框）：先收起、清掉选区，再 open。
+   * open 里拿到的只能是调用方事先拷下的文字与位置，那一刻页面上已经没有选区了
+   */
+  handOff(open: () => void): void;
 }
 
 export function createQuoteSelectionGuard(deps: {
@@ -61,6 +66,11 @@ export function createQuoteSelectionGuard(deps: {
       if (!toolbarOpen) return false;
       toolbarOpen = false;
       return clear();
+    },
+    handOff(open) {
+      toolbarOpen = false;
+      clear();
+      open();
     },
     pressedElsewhere(button) {
       if (button !== 0) return false;

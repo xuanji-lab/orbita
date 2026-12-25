@@ -15,6 +15,7 @@ import {
   type RemoteNotePostFailure,
 } from "@shared/remote-notes";
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
+import { isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
 import type { TextQuote } from "@shared/quote";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -43,8 +44,8 @@ import "./comments.css";
 export interface CommentsBinding {
   workspace: RemoteWorkspace;
   session: RemoteSessionSummary;
-  /** 主区收得下是 add，收不下是一句为什么；null = 不出这一键也不出「写意见」（我自己的会话在主区） */
-  toConversation: { add: (quote: TextQuote) => void } | { why: string } | null;
+  /** false = 这里不能评论（我自己的会话在主区） */
+  commentable: boolean;
   /** token 每次点都换 */
   focus: { noteId: string; token: number } | null;
 }
@@ -235,30 +236,28 @@ export function useTranscriptComments(args: {
   );
 
   const block = workspace === null || session === null ? null : commentBlockOf(workspace, session);
-  const toConversation = binding?.toConversation ?? null;
+  const commentable = binding?.commentable === true;
   const actions = useMemo<SelectionActions | null>(() => {
-    if (workspace === null || session === null || toConversation === null) return null;
+    if (workspace === null || session === null) return null;
+    const origin = quoteSessionOf(workspace, session);
     return {
-      comment: {
-        disabledWhy: block === null ? null : commentBlockText(block, workspace.host, t),
-        run: (quote) => {
-          const anchor = anchorOf(quote, quote.context ?? { before: "", after: "" });
-          if (anchor === null) return;
-          const entryKey = placeOf(transcript, anchor)?.entryKey ?? fallbackEntry(transcript, quote.messageId);
-          setProblem(null);
-          setEditing({ anchor, entryKey });
-        },
-      },
-      toConversation: {
-        disabledWhy: "why" in toConversation ? toConversation.why : null,
-        run: (quote) => {
-          if (!("add" in toConversation)) return;
-          const { context: _context, ...rest } = quote;
-          toConversation.add({ ...rest, session: quoteSessionOf(workspace, session) });
-        },
-      },
+      origin: { ...origin, mine: isMyRemoteSession(workspace, session) && session.origin === undefined },
+      ...(commentable
+        ? {
+            comment: {
+              disabledWhy: block === null ? null : commentBlockText(block, workspace.host, t),
+              run: (quote: TextQuote) => {
+                const anchor = anchorOf(quote, quote.context ?? { before: "", after: "" });
+                if (anchor === null) return;
+                const entryKey = placeOf(transcript, anchor)?.entryKey ?? fallbackEntry(transcript, quote.messageId);
+                setProblem(null);
+                setEditing({ anchor, entryKey });
+              },
+            },
+          }
+        : {}),
     };
-  }, [workspace, session, toConversation, block, transcript, t]);
+  }, [workspace, session, commentable, block, transcript, t]);
 
   const owner = session?.author ?? null;
   const annex = useCallback(

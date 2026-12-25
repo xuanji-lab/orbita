@@ -200,3 +200,35 @@ describe("attachSessionTitles", () => {
     );
   });
 });
+
+describe("摘自队友会话（from）", () => {
+  const ref = "cloud:gpubox/ws-0123456789ab/0f8fad5b-d9cb-469f-a165-70867728950e";
+  const from = { ref, owner: "Sam Lee", title: "确认最近邻" };
+
+  test("落盘带 from，读回来一样；出处标题用 from 里的，不去本机会话里找", async () => {
+    const store = new ExcerptStore(file);
+    const { excerpt } = await store.add({ sessionId: ref, turn: 2, role: "assistant", text: "用 1% 分位", from });
+    assert.deepEqual(excerpt.from, from);
+    const [read] = await store.list();
+    assert.deepEqual(read, excerpt);
+    const reads: string[] = [];
+    const items = await attachSessionTitles([excerpt], {
+      readMeta: async (id) => {
+        reads.push(id);
+        return null;
+      },
+    });
+    assert.deepEqual(reads, []);
+    assert.equal(items[0]?.sessionTitle, "确认最近邻");
+  });
+
+  test("from 与 sessionId 对不上、不是 cloud 引用、名字超长：整行当坏行", () => {
+    const line = { id: "exc_a", text: "一", sessionId: ref, role: "user", createdAt: 1 };
+    assert.deepEqual(parseExcerptLine({ ...line, from })?.from, from);
+    assert.deepEqual(parseExcerptLine({ ...line, from: { ...from, owner: null } })?.from, { ...from, owner: null });
+    assert.equal(parseExcerptLine({ ...line, from: { ...from, ref: "cloud:other" } }), null);
+    assert.equal(parseExcerptLine({ ...line, sessionId: "s1", from: { ...from, ref: "s1" } }), null);
+    assert.equal(parseExcerptLine({ ...line, from: { ...from, owner: "名".repeat(65) } }), null);
+    assert.equal(parseExcerptLine({ ...line, from: "Sam" }), null);
+  });
+});
