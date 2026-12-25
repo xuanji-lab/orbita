@@ -25,7 +25,26 @@ import { dirname } from "node:path";
 import { writeTextAtomic } from "../atomic-write.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { EXCERPT_MAX_CHARS, type Excerpt, type ExcerptItem, type ExcerptAddRequest } from "../../shared/excerpt.ts";
-import type { QuoteRole } from "../../shared/quote.ts";
+import {
+  QUOTE_SESSION_OWNER_MAX,
+  QUOTE_SESSION_REF_MAX,
+  QUOTE_SESSION_TITLE_MAX,
+  type QuoteRole,
+  type QuoteSession,
+} from "../../shared/quote.ts";
+
+/** 摘自队友会话的出处：ref 是 cloud 引用且与 sessionId 相同，名字与标题在上限内；不合格 = null */
+export function parseExcerptFrom(value: unknown, sessionId: string): QuoteSession | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const ref = record["ref"];
+  const owner = record["owner"];
+  const title = record["title"];
+  if (typeof ref !== "string" || ref !== sessionId || !ref.startsWith("cloud:") || Array.from(ref).length > QUOTE_SESSION_REF_MAX) return null;
+  if (owner !== null && (typeof owner !== "string" || Array.from(owner).length > QUOTE_SESSION_OWNER_MAX)) return null;
+  if (typeof title !== "string" || Array.from(title).length > QUOTE_SESSION_TITLE_MAX) return null;
+  return { ref, owner, title };
+}
 
 /**
  * 正文规整：trim 首尾空白，超上限截断（截断发生在 trim 之后）。trim 后为空是
@@ -60,6 +79,8 @@ export function parseExcerptLine(value: unknown): Excerpt | null {
   if (role !== "user" && role !== "assistant") return null;
   if (typeof createdAt !== "number" || !Number.isFinite(createdAt)) return null;
   if (turn !== undefined && (typeof turn !== "number" || !Number.isInteger(turn) || turn < 1)) return null;
+  const from = record["from"] === undefined ? null : parseExcerptFrom(record["from"], sessionId);
+  if (record["from"] !== undefined && from === null) return null;
   return {
     id,
     text,
@@ -67,6 +88,7 @@ export function parseExcerptLine(value: unknown): Excerpt | null {
     ...(turn !== undefined ? { turn } : {}),
     role,
     createdAt,
+    ...(from === null ? {} : { from }),
   };
 }
 
@@ -92,6 +114,7 @@ export class ExcerptStore {
         ...(request.turn !== undefined ? { turn: request.turn } : {}),
         role: request.role,
         createdAt: Date.now(),
+        ...(request.from === undefined ? {} : { from: request.from }),
       };
       await mkdir(dirname(this.file), { recursive: true });
       await appendFile(this.file, `${JSON.stringify(excerpt)}\n`, "utf8");
@@ -162,8 +185,8 @@ export async function attachSessionTitles(
 ): Promise<ExcerptItem[]> {
   const titles = new Map<string, string | null>();
   for (const excerpt of excerpts) {
-    if (titles.has(excerpt.sessionId)) continue;
+    if (excerpt.from !== undefined || titles.has(excerpt.sessionId)) continue;
     titles.set(excerpt.sessionId, (await sessions.readMeta(excerpt.sessionId))?.title ?? null);
   }
-  return excerpts.map((excerpt) => ({ excerpt, sessionTitle: titles.get(excerpt.sessionId) ?? null }));
+  return excerpts.map((excerpt) => ({ excerpt, sessionTitle: excerpt.from?.title ?? titles.get(excerpt.sessionId) ?? null }));
 }
