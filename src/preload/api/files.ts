@@ -21,6 +21,8 @@ import type {
   FsEntryFact,
   PdfFile,
   WebThumb,
+  WorkspaceFilesRequest,
+  WorkspaceFilesResponse,
 } from "../../shared/files.ts";
 import type { XlsxPreview, XlsxReadRequest, XlsxWriteRequest, XlsxWriteResult } from "../../shared/xlsx.ts";
 import type { PptxPreview, PptxReadRequest } from "../../shared/pptx.ts";
@@ -28,6 +30,9 @@ import type { PptxPreview, PptxReadRequest } from "../../shared/pptx.ts";
 export const filesApi = {
   /** 这条会话的根清单（工作台 / 工作区 / 附加目录），顺序固定、每次现算 */
   roots: (req: FileRootsRequest): Promise<FileRoot[]> => ipcRenderer.invoke(ipcChannels.fsRoots, req),
+  /** 一个工作区的全部文件，新的在前（根清单主进程按工作区现算，renderer 不传路径） */
+  workspaceFiles: (req: WorkspaceFilesRequest): Promise<WorkspaceFilesResponse> =>
+    ipcRenderer.invoke(ipcChannels.fsWorkspaceFiles, req),
   /** 列一层目录；目录在前、同类按名字。root/dir 越出白名单由主进程拒绝 */
   list: (req: FileListRequest): Promise<FileListResponse> => ipcRenderer.invoke(ipcChannels.fsList, req),
   /** 在系统文件管理器里显示 dir（同 root/dir 白名单） */

@@ -27,8 +27,10 @@ import { pathTail } from "./path.ts";
  * - cited：本会话 cite_pdf 核验过的 PDF（根就是文件本身）；
  * - subsession：本会话派出的子会话（含子会话再派的）各自的工作台——子会话交回的产物在那里，
  *   结尾那摞的「预览」要打得开（2026-11-23 用户：「我想看子会话交回的文件，但是不让我预览」）。
+ * - peer：同一工作区里别的会话（含它们的子会话）的工作台。只在面板的白名单里（fs:roots 不回它），
+ *   「整个工作区」列表里的文件点开预览要过得了白名单；agent 侧的根清单没有它。
  */
-export type FileRootKind = "session" | "workspace" | "attached" | "attachments" | "cited" | "subsession";
+export type FileRootKind = "session" | "workspace" | "attached" | "attachments" | "cited" | "subsession" | "peer";
 
 export interface FileRoot {
   kind: FileRootKind;
@@ -113,6 +115,79 @@ export function fileRootLabel(kind: FileRootKind, path: string, title: string, f
     return last === "" ? path : last;
   }
   return title.trim() === "" ? fallback : title.trim();
+}
+
+/**
+ * 输出扫描与「整个工作区」列表共用的跳过表：依赖与构建产物目录，量最大、又不会有人要找的文件。
+ * 两处必须是同一张表——列表里看得到、轮尾扫描看不到（或反过来）的目录会让两边对不上。
+ */
+export const OUTPUT_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "out", "build", ".next"]);
+
+/** 「整个工作区」一页列多少个文件；「再显示」每次多要这么多 */
+export const WORKSPACE_FILES_PAGE = 200;
+
+/**
+ * `fs:workspace-files` 的请求：一个工作区里所有文件，按修改时间新的在前。
+ *
+ * 根清单由主进程按 workspaceId 现算：工作区文件夹 + 它的附加目录 + 这个工作区里每条会话
+ * （含子会话）的工作台。renderer 不传任何路径。`limit` 由主进程夹在 [1, 上限] 内。
+ */
+export interface WorkspaceFilesRequest {
+  workspaceId: string;
+  limit: number;
+}
+
+/** 文件在哪：工作区文件夹 / 附加目录 / 某条会话的工作台，加上它在那里面的子目录（"" = 就在最上层） */
+export interface WorkspaceFilePlace {
+  kind: "workspace" | "attached" | "workbench";
+  /** workspace = 工作区名；attached = 目录末段；workbench = 空串（「是谁的」由 source 说） */
+  label: string;
+  dir: string;
+}
+
+/**
+ * 文件出自哪条会话。`by` 说凭据：workbench = 文件就在那条会话的工作台里（确定）；
+ * record = 那条会话的写入记录（file-turn 的 changes）写过这个路径，几条会话都写过时取最近一次。
+ * 两样都没有就是 null——不猜。
+ */
+export interface WorkspaceFileSource {
+  sessionId: string;
+  title: string;
+  by: "workbench" | "record";
+}
+
+export interface WorkspaceFile {
+  /** 所在根的路径：预览时当 FileListRequest.root 用（白名单里一定有它） */
+  root: string;
+  /** 绝对路径（FileListRequest.dir） */
+  path: string;
+  name: string;
+  place: WorkspaceFilePlace;
+  size: number;
+  modifiedAt: number;
+  source: WorkspaceFileSource | null;
+}
+
+/**
+ * 查找撞到的上限。三样任一为 true，列表就可能缺文件，面板必须明说：
+ * entries = 看过的条目数到顶；depth = 有文件夹比深度上限还深、没进去；time = 用时到顶就停了。
+ */
+export interface WorkspaceFilesLimits {
+  entries: boolean;
+  depth: boolean;
+  time: boolean;
+}
+
+export interface WorkspaceFilesResponse {
+  /** 最新的 `limit` 个 */
+  files: WorkspaceFile[];
+  /** 找到的文件总数（含没回的） */
+  total: number;
+  limits: WorkspaceFilesLimits;
+  /** 查找的上限值（面板的那句话里要说出数字） */
+  maxEntries: number;
+  maxDepth: number;
+  timeBudgetMs: number;
 }
 
 /**

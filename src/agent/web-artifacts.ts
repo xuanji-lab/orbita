@@ -39,7 +39,7 @@
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { TurnDirectories } from "../shared/agent-ipc.ts";
-import { isMediaArtifactFile, isWebArtifactFile } from "../shared/files.ts";
+import { isMediaArtifactFile, isWebArtifactFile, OUTPUT_SCAN_SKIP_DIRS } from "../shared/files.ts";
 
 /**
  * mtime 判定的时钟余量（毫秒）。开轮时刻由 agent 进程的 `Date.now()` 记，文件
@@ -54,9 +54,6 @@ export const WEB_ARTIFACT_MTIME_SLACK_MS = 2000;
  * 既没法看，也在替用户没有做过的事背书（「你生成了 N 个网页」）。
  */
 export const WEB_ARTIFACT_BATCH_LIMIT = 10;
-
-/** 不进扫描的目录名：依赖与构建产物，量最大、又不会有「本轮的网页产物」。 */
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "out", "build", ".next"]);
 
 /** 根之下最多下探几层目录。orbita 仓 src/renderer/src/features/chat 是 4 层，8 层留足余量。 */
 export const SCAN_MAX_DEPTH = 8;
@@ -151,7 +148,7 @@ export async function scanWebArtifacts(
           break;
         }
         if (entry.isDir) {
-          if (SKIP_DIRS.has(entry.name) || depth + 1 > maxDepth) continue;
+          if (OUTPUT_SCAN_SKIP_DIRS.has(entry.name) || depth + 1 > maxDepth) continue;
           queue.push({ dir: join(dir, entry.name), depth: depth + 1 });
         } else if (isWebArtifactFile(entry.name) || isMediaArtifactFile(entry.name)) {
           const path = join(dir, entry.name);

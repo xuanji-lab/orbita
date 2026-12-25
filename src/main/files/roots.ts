@@ -9,6 +9,7 @@
  */
 import { stat } from "node:fs/promises";
 import { fileRootLabel, type FileRoot, type FileRootsRequest } from "../../shared/files.ts";
+import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
@@ -110,6 +111,88 @@ export async function resolveFileRoots(
     }
   }
   return roots;
+}
+
+export type WorkspaceScopeRoot =
+  | { kind: "workspace" | "attached"; path: string; label: string }
+  | { kind: "workbench"; path: string; label: string; sessionId: string; title: string };
+
+/**
+ * 后代按 parentId 链收：子会话的 workspaceId 不一定跟着母会话写。
+ * metas 只来自本机的 SessionStore；队友的会话在互联电脑上，经助手只读地看，不在这里面。
+ */
+export function workspaceSessionIds(metas: readonly SessionMeta[], workspaceId: string): string[] {
+  const childrenOf = new Map<string, SessionMeta[]>();
+  for (const meta of metas) {
+    if (meta.parentId === undefined) continue;
+    const list = childrenOf.get(meta.parentId);
+    if (list === undefined) childrenOf.set(meta.parentId, [meta]);
+    else list.push(meta);
+  }
+  const picked = new Map<string, SessionMeta>();
+  const stack = metas.filter((meta) => meta.workspaceId === workspaceId);
+  while (stack.length > 0) {
+    const meta = stack.pop();
+    if (meta === undefined || picked.has(meta.id)) continue;
+    picked.set(meta.id, meta);
+    stack.push(...(childrenOf.get(meta.id) ?? []));
+  }
+  return [...picked.values()].sort((a, b) => b.updatedAt - a.updatedAt).map((meta) => meta.id);
+}
+
+/**
+ * 工作台排在工作区文件夹之前：同一个真实目录被两颗根盖住时先走到的那颗认领文件，
+ * 工作台里的文件就确定地记在那条会话名下。
+ */
+export async function workspaceScopeRoots(
+  workspaces: WorkspaceStore,
+  sessions: SessionStore,
+  workspaceId: string,
+): Promise<WorkspaceScopeRoot[] | null> {
+  const workspace = (await workspaces.list()).find((w) => w.id === workspaceId);
+  if (workspace === undefined) return null;
+  const metas = await sessions.list();
+  const titles = new Map(metas.map((meta) => [meta.id, meta.title]));
+  const roots: WorkspaceScopeRoot[] = workspaceSessionIds(metas, workspaceId).map((id) => ({
+    kind: "workbench",
+    path: sessions.workbenchPath(id),
+    label: "",
+    sessionId: id,
+    title: titles.get(id) ?? "",
+  }));
+  roots.push({ kind: "workspace", path: workspace.path, label: fileRootLabel("workspace", workspace.path, workspace.name, "") });
+  for (const dir of await workspaces.attachedDirsOf(workspaceId)) {
+    roots.push({ kind: "attached", path: dir, label: fileRootLabel("attached", dir, "", "") });
+  }
+  return roots;
+}
+
+/**
+ * 只给 renderer 的 IPC 用：「整个工作区」列表里别的会话工作台里的文件要预览得了。
+ * agent 侧仍走 resolveFileRoots，借不到别的会话的工作台。
+ */
+export async function resolvePanelRoots(
+  workspaces: WorkspaceStore,
+  sessions: SessionStore,
+  req: FileRootsRequest,
+): Promise<FileRoot[]> {
+  const roots = await resolveFileRoots(workspaces, sessions, req);
+  const scope = req.workspaceId === null ? null : await workspaceScopeRoots(workspaces, sessions, req.workspaceId);
+  if (scope === null) return roots;
+  const known = new Set(roots.map((root) => root.path));
+  const peers = await Promise.all(
+    scope
+      .filter((root): root is Extract<WorkspaceScopeRoot, { kind: "workbench" }> => root.kind === "workbench" && !known.has(root.path))
+      .map(
+        async (root): Promise<FileRoot> => ({
+          kind: "peer",
+          label: fileRootLabel("peer", root.path, root.title, "Untitled task"),
+          path: root.path,
+          exists: await pathExists(root.path).catch(() => false),
+        }),
+      ),
+  );
+  return [...roots, ...peers];
 }
 
 /**

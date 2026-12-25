@@ -25,7 +25,7 @@ import { safeRelativePath, serializeDeck } from "../../shared/slides.ts";
 import { errorCode } from "../fs-errors.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
 import { resolveDocPath } from "../doc-panel/service.ts";
-import { resolveFileRoots } from "../files/roots.ts";
+import { resolvePanelRoots } from "../files/roots.ts";
 import { realpathInside } from "../path-boundary.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
@@ -36,7 +36,7 @@ const FORMAT_LABEL = { pdf: "PDF", html: "网页", png: "PNG 图片", pptx: "Pow
 
 export function registerSlidesIpc(workspaces: WorkspaceStore, sessions: SessionStore): void {
   const rootsOf = (req: { sessionId: string | null; workspaceId: string | null }) =>
-    resolveFileRoots(workspaces, sessions, { sessionId: req.sessionId, workspaceId: req.workspaceId });
+    resolvePanelRoots(workspaces, sessions, { sessionId: req.sessionId, workspaceId: req.workspaceId });
 
   ipcMain.handle(ipcChannels.slidesExport, async (event, req: SlidesExportRequest): Promise<SlidesExportResult> => {
     if (!isSlidesExportFormat(req.format)) throw new Error(`不支持的导出格式：${String(req.format)}`);
