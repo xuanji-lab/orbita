@@ -167,6 +167,11 @@ export function headingOf(progress: JoinProgress, pastedName: string | null, m: 
   return name === null ? addTitle : m.title(name);
 }
 
+/** 第 3 步的「正在等对方加上」：有了一把能发出去的公钥才有人可等；还在读、读不出、没有钥匙时都不画 */
+export function admitWaitingShown(local: { state: "loading" } | { state: "failed" } | { state: "ready"; key: unknown }): boolean {
+  return local.state === "ready" && local.key !== null;
+}
+
 /** 头 2 分钟对方多半正对着消息在加，问得勤；往后越来越疏，开着这一屏等一天也不吵 */
 export function recheckDelayMs(elapsedMs: number): number {
   if (elapsedMs < 2 * 60_000) return 5_000;

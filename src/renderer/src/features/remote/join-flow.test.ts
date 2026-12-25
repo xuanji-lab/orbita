@@ -5,6 +5,7 @@ import type { CloudComputer, CloudProbe } from "../../../../shared/remote-setup.
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
+  admitWaitingShown,
   applyProbe,
   inviteLineState,
   redeemDue,
@@ -134,6 +135,19 @@ describe("每一步那一行：做完的说确立了什么，后面的说它是�
     const hostKey = applyProbe(before, off("host-key"), { candidate });
     deepStrictEqual(newlyDone(before, hostKey), ["find"]);
     deepStrictEqual(newlyDone(hostKey, hostKey), []);
+  });
+});
+
+describe("第 3 步的「正在等对方加上」：有钥匙可发才画", () => {
+  it("本机没有钥匙：只有那句话与「生成一把密钥」，不说在等", () => {
+    strictEqual(admitWaitingShown({ state: "ready", key: null }), false);
+  });
+  it("有钥匙：在等，能再看一次", () => {
+    strictEqual(admitWaitingShown({ state: "ready", key: { line: "ssh-ed25519 AAAA" } }), true);
+  });
+  it("还在读、读不出来：不先画出来", () => {
+    strictEqual(admitWaitingShown({ state: "loading" }), false);
+    strictEqual(admitWaitingShown({ state: "failed" }), false);
   });
 });
 

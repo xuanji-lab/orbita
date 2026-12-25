@@ -13,6 +13,7 @@ import "./join.css";
 import { HostKeyMismatch, LocalKeyPanel, RetryButton, Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { readInvitation, type InvitationRead } from "./invitation.ts";
 import {
+  admitWaitingShown,
   applyProbe,
   inviteLineState,
   redeemDue,
@@ -578,13 +579,15 @@ function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => vo
   return (
     <div className="join-admit" data-step="key">
       <LocalKeyPanel local={local} onGenerated={setKey} note={m.sendKey(props.target.invited)} primary />
-      <p className="join-waiting cloud-secondary" role="status">
-        <Icon name="loader-circle" size={14} spin />
-        <span>{m.waiting}</span>
-        <button type="button" className="notice-exit join-check" disabled={props.busy} onClick={props.onCheck}>
-          {m.checkNow}
-        </button>
-      </p>
+      {admitWaitingShown(local) && (
+        <p className="join-waiting cloud-secondary" role="status">
+          <Icon name="loader-circle" size={14} spin />
+          <span>{m.waiting}</span>
+          <button type="button" className="notice-exit join-check" disabled={props.busy} onClick={props.onCheck}>
+            {m.checkNow}
+          </button>
+        </p>
+      )}
     </div>
   );
 }
