@@ -43,6 +43,8 @@ const ALLOWED_LATIN = new Set([
   "keyboard-interactive",
   "GatewayPorts",
   "sudo",
+  // 发给中转站主人的消息：读的人管服务器，「域名或 IP 地址」是他们的说法
+  "IP",
   // 互联电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
   // claude（Claude Code 的命令名：「运行一次 claude 并登录」）
   "VPN",
