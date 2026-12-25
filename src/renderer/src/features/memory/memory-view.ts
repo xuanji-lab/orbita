@@ -157,12 +157,6 @@ export function manualDraftProblem(draft: {
 }
 
 /**
- * 记忆库页的导航位置（侧栏在记忆库盖层下换成这份导航，与设置页同一种整页形态）：
- * 某个范围的条目（"all" = 全部）、向量模型。
- */
-export type MemoryNav = { kind: "scope"; token: string } | { kind: "vector" };
-
-/**
  * 作用域 token → 显示名。user 层（所有工作区）的名字用界面语言的文案——服务给的
  * name 是写死的中文；工作区 / Home 是专名，照服务给的显示。拿不到就用 userName。
  */

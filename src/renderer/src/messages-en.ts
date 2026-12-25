@@ -108,6 +108,7 @@ export const en = {
   /** 花费的显示币种（utils/money.ts）：数据一律美元，英文界面原样显示 */
   currency: { symbol: "$", perUsd: 1 },
   common: {
+    clearSearch: "Clear search",
     more: "More",
     cancel: "Cancel",
     close: "Close",
@@ -214,7 +215,7 @@ export const en = {
   memory: {
     title: "Memory",
     navScopes: "Scope",
-    navManage: "Manage",
+    typeLabel: "Type",
     navAll: "All",
     vector: "Embedding model",
     typeName: (type: string): string =>
@@ -227,10 +228,9 @@ export const en = {
         : type === "insight"
           ? "Working rules abstracted from concrete choices, reusable elsewhere, always with evidence"
           : "Things that happened and settled decisions",
-    allTitle: "All memories",
+    typeAll: "All types",
     pageHint: "Grouped by type. Click one to see the original words, where it came from and how it evolved.",
     search: "Search memories, quotes or sources",
-    clearSearch: "Clear search",
     filterAll: "All",
     sourceAll: "All sources",
     sourceName: (source: string): string =>
@@ -1636,6 +1636,10 @@ export const en = {
     guideSeen: "Seen, watch again any time",
     guideUnseen: "Not finished yet",
     guideChapterOpen: (name: string) => `Open: ${name}`,
+    experimentalGroup: "Experiments",
+    experimentalSearch: "Search experiments",
+    experimentalNoMatch: "No experiment matches",
+    panelUsageButton: "Panel opens",
     experimentalLead:
       "Still being polished — they may change or break. Each feature has its own switch; turning one off only hides its entries, the data stays.",
     experimentalAllChanges: (count: number) => `All ${count} entries`,
@@ -3202,16 +3206,12 @@ export const en = {
   },
   plugins: {
     title: "Abilities",
-    tabFind: "Discover",
-    tabFindTip: "Planned · the plugin market is not built yet",
-    tabInstalled: "Installed",
     connectLocal: "Connect a local plugin",
     makeWithAgent: "Make one with the agent",
     makeWithAgentTip: "Open a new task in this workspace where the agent builds a plugin with you from scratch",
     makeWithAgentOffTip: "The plugin-creator plugin is turned off — switch it on in the list first",
     // 预填输入框的一句引导：完整的一句话，不以冒号结尾；开头的 /skill:plugin-creator 点名内置的做插件技能
     makeWithAgentDraft: "/skill:plugin-creator I want to make a plugin with you. ",
-    planned: "Planned",
     filterPlaceholder: "Filter",
     filterAria: "Filter abilities",
     // "/ + space" picking mode (the Plugins panel opened by typing a space after a lone "/" in the composer)
@@ -3227,8 +3227,6 @@ export const en = {
     keyCollapse: "collapse",
     keyEscCap: "Esc",
     keyEsc: "cancel",
-    groupByWorkspace: "By workspace",
-    groupByRecent: "By recent use",
     legacyNote: (skills: number, mcp: number) =>
       `Your existing ${plural(skills, "skill")} and ${plural(mcp, "MCP server")} now show up here as plugins. Their files haven't moved and are still where they were.`,
     groupAll: "All workspaces",

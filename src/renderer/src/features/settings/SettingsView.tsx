@@ -60,6 +60,8 @@ import { LatexSettings } from "./LatexSettings";
 import { SettingGroup, SettingRow } from "./SettingRow";
 import { WordExportSettings } from "./WordExportSettings";
 import { Segmented, SelectButton, Switch } from "./SettingControls";
+import { WallFactsMenu, WallGroupHead, WallSearch, WallToolbar } from "./WallToolbar";
+import { matchesQuery, panelUsageItems } from "./wall-toolbar.ts";
 import { UpdateCard } from "./UpdateCard";
 import { useChatStatusFlag } from "../context/chat-status-flag.ts";
 import { ProvidersView } from "./ProvidersView";
@@ -254,10 +256,8 @@ export function SettingsView(props: {
       ) : props.tab === "latex" ? (
         <LatexSettings onRepair={props.onRepairLatex} />
       ) : props.tab === "experimental" ? (
-        // 实验功能独立成 Tab（2026-10 用户裁决）：总开关与功能清单都住这里，通用页不再出现
-        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
-          <ExperimentalSettings settings={props.settings} onChange={props.onSettingsChange} />
-        </div>
+        // 实验功能独立成 Tab（2026-10 用户裁决）：卡片墙一类页签，外壳与工具条自己带
+        <ExperimentalSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "cloud" ? (
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
           <CloudSettingsView />
@@ -690,12 +690,11 @@ function General(props: {
 }
 
 /**
- * 设置 › 实验功能（独立 Tab，2026-10 用户裁决）。逐项开关（2026-10-12）：每个
- * 功能一张卡（同「服务商」页的卡片配方 `pv-cards` / `pv-vcard`，原型 exp-B）：
- * 图标 + 名字 + 开 / 关，一句说明，底部发丝线下面是最近一次更新与
- * 「全部 N 条 ⌄」；点开后这张卡横跨两列铺开完整日志（新的在上，PR 号可点）。
- * 没有总开关——每一项自己管自己。默认全关：不成熟的功能在公开快照里不出现；
- * 只藏入口不动数据，开了就原样回来。
+ * 设置 › 实验功能（独立 Tab，2026-10 用户裁决）：卡片墙一类页签（与模型服务同一条工具条、同一种卡）。
+ * 每个功能一张卡：图标磁贴 + 右上角开关（同自定义服务商卡的开关位）、名字、一句说明，底行是最近一次更新与
+ * 「全部 N 条」；点开后这张卡横跨整行铺开完整日志（新的在上，PR 号可点）。卡本身不可点。
+ * 没有总开关——每一项自己管自己。默认全关：不成熟的功能在公开快照里不出现；只藏入口不动数据，开了就原样回来。
+ * 每个面板打开了几次（本机统计）收进工具条上的一张只读菜单：它是给「一周后决定删什么」用的，不是这页的主角。
  */
 function ExperimentalSettings(props: {
   settings: AppSettings;
@@ -706,40 +705,55 @@ function ExperimentalSettings(props: {
   const language = effectiveLanguage(props.settings.language);
   /** 展开哪一张卡的日志（一次至多一张）：默认都收着，只看最近一条 */
   const [openId, setOpenId] = useState<ExperimentalFeatureId | null>(null);
+  const [query, setQuery] = useState("");
   // 意图系统（实验）：开关打开才出现设置区（地址 / 渠道 / 连接状态 / 新任务默认）
   const intentOn = props.settings.experimentalFeatures?.["intent-system"] === true;
+  const shown = EXPERIMENTAL_FEATURES.filter((feature) => matchesQuery(query, feature.name[language], feature.summary[language]));
   return (
-    <div className="set-page">
-      <p className="exp-lead">{t.settings.experimentalLead}</p>
-      {intentOn && <IntentSettingsSection settings={props.settings} onChange={props.onChange} />}
-      <div className="pv-cards large exp-cards">
-        {EXPERIMENTAL_FEATURES.map((feature) => (
-          <ExperimentalFeatureCard
-            key={feature.id}
-            feature={feature}
-            language={language}
-            on={props.settings.experimentalFeatures?.[feature.id] === true}
-            open={openId === feature.id}
-            onToggleLog={() => setOpenId(openId === feature.id ? null : feature.id)}
-            onSwitch={(value) =>
-              props.onChange({
-                experimentalFeatures: { [feature.id]: value },
-              })
-            }
-          />
-        ))}
+    <div className="wall-page">
+      <div className="wall">
+        <WallToolbar label={t.settings.tabs.experimental}>
+          <WallSearch value={query} onChange={setQuery} placeholder={t.settings.experimentalSearch} />
+          <PanelUsageMenu />
+        </WallToolbar>
+        {shown.length === 0 ? (
+          <PanelEmpty icon="search" className="pv-wall-empty">
+            {t.settings.experimentalNoMatch}
+          </PanelEmpty>
+        ) : (
+          <section className="pv-wall-group">
+            <WallGroupHead title={t.settings.experimentalGroup} />
+            <p className="exp-lead">{t.settings.experimentalLead}</p>
+            <div className="pv-cards large exp-cards">
+              {shown.map((feature) => (
+                <ExperimentalFeatureCard
+                  key={feature.id}
+                  feature={feature}
+                  language={language}
+                  on={props.settings.experimentalFeatures?.[feature.id] === true}
+                  open={openId === feature.id}
+                  onToggleLog={() => setOpenId(openId === feature.id ? null : feature.id)}
+                  onSwitch={(value) =>
+                    props.onChange({
+                      experimentalFeatures: { [feature.id]: value },
+                    })
+                  }
+                />
+              ))}
+            </div>
+          </section>
+        )}
+        {intentOn && <IntentSettingsSection settings={props.settings} onChange={props.onChange} />}
       </div>
-      <PanelUsageSection />
     </div>
   );
 }
 
 /**
- * 每个面板打开了几次（本机的统计，shared/panel-usage.ts；放在实验功能页底部，不随任何开关隐藏）：一行只读统计，
- * 全部面板都列、0 次也列，多的在前——一周后看它决定删什么。只在本机数、不上传；
- * 拉不到（IPC 出错）就不画这一节。
+ * 每个面板打开了几次（本机的统计，shared/panel-usage.ts）：工具条上一枚键，点开是一张只读菜单——
+ * 全部面板都列、0 次也列，多的在前。只在本机数、不上传；拉不到（IPC 出错）就不出这枚键。
  */
-function PanelUsageSection() {
+function PanelUsageMenu() {
   const t = useT();
   const [snapshot, setSnapshot] = useState<PanelUsageSnapshot | null>(null);
   useEffect(() => {
@@ -757,18 +771,15 @@ function PanelUsageSection() {
   if (snapshot === null) return null;
   const since = new Date(snapshot.since);
   return (
-    <section className="set-group panel-usage">
-      <span className="section-label">{t.settings.panelUsageTitle}</span>
-      <p className="panel-usage-line">
-        {panelUsageRows(snapshot).map((row, index) => (
-          <span key={row.key} data-zero={row.count === 0 || undefined}>
-            {index > 0 && " · "}
-            {t.settings.panelUsageName(row.key)} <span className="panel-usage-count">{row.count}</span>
-          </span>
-        ))}
-      </p>
-      <p className="set-row-desc">{t.settings.panelUsageSince(since.getMonth() + 1, since.getDate())}</p>
-    </section>
+    <WallFactsMenu
+      icon="trending-up"
+      label={t.settings.panelUsageButton}
+      items={panelUsageItems(panelUsageRows(snapshot), {
+        title: t.settings.panelUsageTitle,
+        nameOf: t.settings.panelUsageName,
+        since: t.settings.panelUsageSince(since.getMonth() + 1, since.getDate()),
+      })}
+    />
   );
 }
 
@@ -861,8 +872,8 @@ function IntentSettingsSection(props: {
   const patchIntent = (patch: Partial<IntentSettings>): void =>
     props.onChange({ intent: { ...props.settings.intent, ...patch } });
   return (
-    <section className="set-group">
-      <h3 className="set-group-title">{t.settings.intentTitle}</h3>
+    <section className="pv-wall-group">
+      <WallGroupHead title={t.settings.intentTitle} />
       <div className="set-row">
         <span className="set-row-head">
           <span className="set-row-name">{t.settings.intentBaseUrl}</span>
@@ -937,9 +948,9 @@ function IntentSettingsSection(props: {
 }
 
 /**
- * 一张实验功能卡（原型 exp-B）：头部图标 + 名字 + 开 / 关两个 Chip；说明一到两行；
- * 底部发丝线下面是最近一次更新（PR 号 + 一句话）与「全部 N 条 ⌄」。展开后
- * （`.exp-card.open` 横跨两列）换出完整日志，新的在上；PR 号在内置浏览器里打开。
+ * 一张实验功能卡：外形与模型服务的大卡相同（pv-vcard / pv-logo-tile / pv-vcard-text / pv-vcard-foot）。
+ * 右上角是开关；底行是最近一次更新（PR 号 + 一句话）与「全部 N 条」。展开后（`.exp-card.open` 横跨整行）
+ * 底行换成完整日志，新的在上；PR 号在内置浏览器里打开。
  */
 function ExperimentalFeatureCard(props: {
   feature: ExperimentalFeature;
@@ -956,16 +967,22 @@ function ExperimentalFeatureCard(props: {
   const entries = [...feature.changelog].reverse();
   return (
     <div className={`pv-vcard exp-card${props.open ? " open" : ""}`}>
-      <div className="exp-card-head">
-        <span className="exp-card-icon">
-          <Icon name={feature.icon} size={16} strokeWidth={1.8} />
+      <span className="pv-vcard-top">
+        <span className="pv-logo-tile">
+          <Icon name={feature.icon} size={20} strokeWidth={1.8} />
         </span>
-        <span className="exp-card-name">{name}</span>
-        <Switch label={name} checked={props.on} onChange={props.onSwitch} />
-      </div>
-      <p className="exp-card-sum">{feature.summary[language]}</p>
+        <span className="pv-card-marks">
+          <span className="pv-card-switch">
+            <Switch label={name} checked={props.on} onChange={props.onSwitch} />
+          </span>
+        </span>
+      </span>
+      <span className="pv-vcard-text">
+        <span className="pv-vcard-name">{name}</span>
+        <span className="pv-vcard-note">{feature.summary[language]}</span>
+      </span>
       {props.open ? (
-        <>
+        <span className="exp-card-open">
           <ol className="exp-card-log">
             {entries.map((entry, i) => (
               <li key={i} className="exp-card-log-entry">
@@ -980,16 +997,16 @@ function ExperimentalFeatureCard(props: {
             {t.settings.experimentalCollapse}
             <Icon name="chevron-down" size={12} />
           </button>
-        </>
+        </span>
       ) : (
-        <div className="exp-card-latest">
+        <span className="pv-vcard-foot exp-card-latest">
           <ExperimentalPrLink pr={entries[0]?.pr ?? null} />
           <span className="exp-card-latest-note">{entries[0]?.note[language] ?? ""}</span>
           <button type="button" className="exp-toggle" aria-expanded={false} onClick={props.onToggleLog}>
             {t.settings.experimentalAllChanges(feature.changelog.length)}
             <Icon name="chevron-down" size={12} />
           </button>
-        </div>
+        </span>
       )}
     </div>
   );

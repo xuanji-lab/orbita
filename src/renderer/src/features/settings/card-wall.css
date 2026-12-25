@@ -1,39 +1,159 @@
 /*
- * 卡片墙的公共件：大 / 小两档的分段切换、分组、卡片外壳、卡片内的名字 / 说明 / 底行、右上角的状态角标。
- * 有两个消费者：设置 › 模型服务（ProvidersView，logo 磁贴）与设置 › 插件（PluginsView，头像）。
+ * 卡片墙的公共件：页的外壳与工具条（WallToolbar.tsx）、组头、分组、卡片外壳、卡片内的名字 / 说明 / 底行、
+ * 右上角的状态角标。消费者：设置 › 模型服务（logo 磁贴）、能力（头像）、记忆库（只用外壳、工具条与组头，
+ * 条目是行不是卡）、实验功能（图标磁贴 + 开关）。
  * 类名保持 pv- 前缀不动（模型服务页的 DOM 与测试都认它）；各自特有的部分（logo 磁贴、「再加一个」按钮、
  * 未实测角标、插件的启用开关）留在各自的样式文件里。
  */
 
-/* 大 / 小两档：一组分段按钮 */
-.pv-seg {
+/* 页的外壳：四个页签同一个上边距与左右边（与模型服务页 .pv-scroll / .pv-wall 同值）。
+ * 滚动条的槽常留：卡多到要滚的页与不用滚的页，工具条右缘落在同一根线上 */
+.wall-page {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: var(--space-4) var(--space-6) var(--space-6);
+}
+.wall {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  align-content: start;
+}
+
+/* 工具条：一行 32 高；窄了（右栏开着）整组折到下一行，搜索框保底 240 */
+.wall-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.wall-search {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height-md);
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text-tertiary);
+}
+.wall-search:focus-within {
+  border-color: var(--color-accent);
+}
+.wall-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-sm);
+}
+.wall-search input::placeholder {
+  color: var(--color-text-tertiary);
+}
+.wall-search-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+.wall-search-clear:hover {
+  background: var(--option-hover-bg);
+  color: var(--color-text-primary);
+}
+/* 工具条上的键：筛选、开关态、动作同一个长相；字与卡片说明同档 */
+.wall-btn {
   display: inline-flex;
   flex: none;
-  padding: var(--space-0-5);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-}
-.pv-seg button {
-  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  height: calc(var(--control-height-md) - 6px);
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: calc(var(--radius-md) - 2px);
+  gap: var(--space-1-5);
+  height: var(--control-height-md);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text-secondary);
   font-family: var(--font-family-base);
   font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
+  line-height: var(--line-height-ui);
+  white-space: nowrap;
   cursor: pointer;
+  transition: var(--transition-hover);
 }
-.pv-seg button:hover {
+.wall-btn .orbita-icon {
+  flex: none;
+}
+.wall-btn:hover {
+  background: var(--option-hover-bg);
   color: var(--color-text-primary);
 }
-.pv-seg button[aria-pressed="true"] {
-  background: var(--color-bg-active);
+/* 按下 / 菜单开着：选中底 + 主墨 + 半粗（与 .seg-control 的选中档同一套） */
+.wall-btn[aria-pressed="true"],
+.wall-btn[aria-expanded="true"] {
+  background: var(--option-active-bg);
+  border-color: transparent;
   color: var(--color-text-primary);
   font-weight: var(--weight-semibold);
+}
+.wall-btn:disabled {
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: not-allowed;
+}
+/* 焦点环画在键里面：键与键只隔 8，画在外面就压到隔壁的框上 */
+.wall-btn:focus-visible,
+.wall-size > button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+/* 大 / 小：.seg-control 外框 28、段 24；在工具条里外框跟着 32、段 28（仍是 2 + 段 + 2） */
+.seg-control.wall-size {
+  height: var(--control-height-md);
+}
+.seg-control.wall-size > button {
+  height: var(--control-height-sm);
+}
+/* 数：工具条键里、组头后面的条数——与卡片底行同档（等宽、xs、tertiary） */
+.wall-count {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-tertiary);
+}
+
+/* 组头：卡片组与记忆行组上方的那一行，lg / 半粗 / 主墨（原模型服务页的 .section-label 同值） */
+.wall-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-lg);
+  font-weight: var(--weight-semibold);
+  line-height: var(--line-height-tight);
+  color: var(--color-text-primary);
+}
+.wall-heading-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pv-wall-group {
@@ -70,9 +190,10 @@
   border-color: var(--color-border-strong);
   box-shadow: var(--shadow-composer);
 }
+/* 焦点环压在卡自己的描边上：卡与卡只隔 8，环画在外面会贴到隔壁卡 */
 .pv-vcard:focus-visible {
   outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+  outline-offset: -1px;
 }
 .pv-cards.large .pv-vcard {
   display: grid;

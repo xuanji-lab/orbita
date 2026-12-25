@@ -28,8 +28,7 @@
   overflow: visible;
 }
 
-/* 头部与正文共用一条版心：与会话页同一个测量（--content-max-width） */
-.pl-head,
+/* 详情页的正文一条版心：与会话页同一个测量（--content-max-width）；列表页走卡片墙的外壳（card-wall.css .wall-page） */
 .pl-body > * {
   width: 100%;
   max-width: var(--content-max-width);
@@ -37,39 +36,21 @@
   box-sizing: border-box;
 }
 
-.pl-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4) var(--space-6) var(--space-2);
-}
-
-.pl-head-actions {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-/* 右栏版：两个入口按钮放在列表顶上（全屏版在页头右侧）；多了就换行，不挤成一行 */
+/* 右栏版：两个入口按钮放在列表顶上（全屏版在工具条里）；多了就换行，不挤成一行 */
 .pl-top {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-/* 工作区选择条：钉在列表上方（右栏走 RightPanelFrame 的 subheader，全屏版夹在页头与正文之间），左右血线与正文一致 */
+/* 工作区选择条（只右栏版有，走 RightPanelFrame 的 subheader；全屏版收进工具条的筛选菜单） */
 .pl-wsbar {
   min-width: 0;
   width: 100%;
   max-width: var(--content-max-width);
   margin-inline: auto;
   box-sizing: border-box;
-  padding: var(--space-1) var(--space-6) var(--space-1);
-}
-
-/* 右栏版的选择条在 .pl-page 容器之外（RightPanelFrame 的 subheader），容器查询够不着它：直接按窄档写 */
-.pl-wsbar[data-chrome="rail"] {
+  /* 它在 .pl-page 容器之外（RightPanelFrame 的 subheader），容器查询够不着它：直接按窄档写 */
   padding: var(--space-1) var(--space-4) var(--space-1);
 }
 
@@ -81,57 +62,6 @@
   display: grid;
   gap: var(--space-3);
   align-content: start;
-}
-
-/* ---------- 分段（发现 / 已装） ---------- */
-
-.pl-seg {
-  display: inline-flex;
-  gap: var(--space-0-5);
-  padding: var(--space-0-5);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-muted);
-  font-size: var(--font-size-sm);
-}
-
-.pl-seg > button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-0-5) var(--space-3);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-weight: var(--weight-regular);
-  cursor: pointer;
-  transition: var(--transition-hover);
-}
-
-.pl-seg > button:hover {
-  color: var(--color-text-primary);
-}
-
-.pl-seg > button[aria-pressed="true"] {
-  background: var(--color-bg-panel);
-  color: var(--color-text-primary);
-  font-weight: var(--weight-semibold);
-  box-shadow: var(--shadow-border);
-}
-
-/* 计划中：显示、禁用、写明（设计系统 Content fundamentals）；玻璃上禁用用实色，不用 opacity */
-.pl-seg > button:disabled {
-  background: transparent;
-  color: var(--color-text-tertiary);
-  box-shadow: none;
-  cursor: not-allowed;
-}
-
-.pl-seg-count {
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
 }
 
 /* ---------- 按钮（安静控件 + 发丝框；主操作叠 .btn-accent） ---------- */
@@ -215,42 +145,7 @@
   box-shadow: none;
 }
 
-/* ---------- 已装页：筛选条、提示、分组卡、行 ---------- */
-
-.pl-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.pl-search {
-  flex: 1;
-  max-width: 520px;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--control-height-md);
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-panel);
-  box-shadow: var(--shadow-border);
-  color: var(--color-text-tertiary);
-  font-size: var(--font-size-sm);
-}
-
-.pl-search:focus-within {
-  box-shadow: var(--shadow-border), var(--focus-ring);
-}
-
-.pl-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--color-text-primary);
-  font: inherit;
-}
+/* ---------- 已装页：提示、分组卡、行 ---------- */
 
 .pl-chips {
   display: inline-flex;
@@ -281,14 +176,6 @@
   cursor: not-allowed;
 }
 
-/* 筛选条右端：仅显示已启用 + 大 / 小（大小那组是 card-wall.css 的 .pv-seg） */
-.pl-bar-end {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
 /* ---------- 卡片墙（全屏版）：外壳是模型服务页那套 .pv-cards / .pv-vcard（card-wall.css），这里只补插件卡自己的 ---------- */
 
 .pl-wall {
@@ -301,9 +188,9 @@
   display: none;
 }
 
-/* 组头在卡片外，不吃卡片底里的左右内边距 */
-.pl-wall .pl-gh {
-  padding: 0 var(--space-1);
+/* 头像与模型服务卡的 logo 磁贴同尺寸同圆角（40 见方、--radius-lg） */
+.pv-vcard .pl-av.big {
+  border-radius: var(--radius-lg);
 }
 
 .pl-vcard[data-active="false"] .pv-vcard-name {
@@ -1595,45 +1482,19 @@ button.pl-wf-chip:hover {
  * 内容左右血线对齐右栏其它面板：文字距面板边 16px，行的 hover 底铺到 8px。
  */
 @container pl (max-width: 639px) {
-  .pl-wsbar {
-    padding: var(--space-1) var(--space-4) var(--space-1);
-  }
-
-  .pl-head {
-    flex-wrap: wrap;
-    padding: var(--space-3) var(--space-4) var(--space-2);
-  }
-
-  .pl-head-actions {
-    flex-wrap: wrap;
-  }
-
   .pl-body {
     padding: var(--space-2) var(--space-4) var(--space-4);
   }
 
-  .pl-bar {
-    flex-wrap: wrap;
-  }
-
   /* 退回列表：卡片墙收起、列表显示；列表没有大小之分，那一组也收起（仅显示已启用仍有效） */
-  /* .pl-size-seg 带上 .pl-bar 提高特异性：它的 display 来自 card-wall.css 的 .pv-seg，两份文件的进包顺序不定 */
+  /* .pl-size-seg 带上 .wall-toolbar 提高特异性：它的 display 来自 styles.css 的 .seg-control，两份文件的进包顺序不定 */
   .pl-wall,
-  .pl-bar .pl-size-seg {
+  .wall-toolbar .pl-size-seg {
     display: none;
   }
 
   .pl-page[data-chrome="page"] .pl-grp {
     display: block;
-  }
-
-  .pl-bar-end {
-    margin-left: 0;
-  }
-
-  .pl-search {
-    flex: 1 1 100%;
-    max-width: none;
   }
 
   /* 列表：卡片底退掉，组头与行回到右栏面板的写法 */

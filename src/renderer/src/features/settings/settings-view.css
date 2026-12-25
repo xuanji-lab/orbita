@@ -620,15 +620,10 @@
   word-break: break-all;
 }
 
-/* ===== 设置 › 实验功能（卡片墙，原型 exp-B；同「服务商」页的配方） =====
- * 卡片本体复用 card-wall.css 的 .pv-vcard / .pv-cards.large（设置页顶部
- * import ProvidersView，样式已在产物里）；这里只补实验卡自己的部分：
- * 卡不是按钮（去 cursor / hover 抬升）、展开横跨两列、头部图标砖、
- * 底部发丝线 + 最近一次更新、展开的日志与安静文字钮。 */
-/* 字的三层（一张卡最多三档，字号与颜色同步降级，不交叉）：
- *   名字 base + semibold + primary → 说明 sm + secondary → 底行元数据 xs + tertiary。
- * 之前说明是 tertiary、底行反而是 secondary，PR 号又是链接蓝——最不要紧的一行最抢眼
- * （2026-10-14 用户：「experimental 的字有点随意」）。 */
+/* ===== 设置 › 实验功能（卡片墙页签：外壳、工具条、组头与卡片外形都是 card-wall.css 的那一套） =====
+ * 这里只补实验卡自己的部分：卡不是按钮（去指针与悬停抬升）、展开横跨整行、底行里的 PR 号与展开钮、
+ * 展开后的日志。字只用卡片的三档：名字（pv-vcard-name）、说明（pv-vcard-note，日志正文同档）、
+ * 底行（pv-vcard-foot：等宽 xs 三级灰，PR 号、日期、展开钮同档）。 */
 .exp-lead {
   margin: 0;
   max-width: 72ch;
@@ -647,58 +642,24 @@
   border-color: var(--color-border-subtle);
   box-shadow: none;
 }
-/* 展开的卡横跨两列：日志一行一条，宽度够铺开 */
+/* 展开的卡横跨整行：日志一行一条，宽度够铺开 */
 .pv-vcard.exp-card.open {
   grid-column: 1 / -1;
 }
-/* 右列的卡展开后横跨两列、整行下移，左边会空出一格——dense 让后面的卡回填进去，不留洞 */
+/* 展开的卡横跨整行、整行下移，前面会空出格——dense 让后面的卡回填进去，不留洞 */
 .exp-cards {
   grid-auto-flow: row dense;
 }
 
-.exp-card-head {
+/* 底行：PR 号 + 一句话（超长省略）+ 展开钮。不让出右下角（实验卡没有「再加一个」），
+ * 也不裁切——展开钮的悬停底比字高，裁了就缺上下边 */
+.pv-vcard.exp-card .exp-card-latest {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-}
-
-/* 图标砖：32 见方、muted 底（原型 exp-B），同厂商卡 logo 砖的作法但更小 */
-.exp-card-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  background: var(--color-bg-muted);
-  color: var(--color-text-secondary);
-}
-
-.exp-card-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: var(--weight-semibold);
-}
-
-.exp-card-sum {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-secondary);
-}
-
-/* 底部：发丝线下面一行「最近一次更新」——PR 号 + 一句话（超长省略）+ 展开钮 */
-.exp-card-latest {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--color-border-subtle);
+  overflow: visible;
+  padding-right: 0;
 }
 
 .exp-card-latest-note {
@@ -707,12 +668,10 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
 }
 
-/* PR 号：机器事实，mono；无 PR 的旧条目是灰色的 —。静止时与底行同灰；
-   能点的那个是安静控件（悬停铺 hover 底、字提到主墨），不画链接色与下划线——它是可点的元数据，不是卡片的主角 */
+/* PR 号：机器事实，与底行同档；无 PR 的旧条目是灰色的 —。
+   能点的那个是安静控件（悬停铺 hover 底、字提到主墨），不画链接色与下划线 */
 .exp-pr {
   flex: none;
   min-width: 34px;
@@ -732,7 +691,7 @@ a.exp-pr:hover {
   color: var(--color-text-primary);
 }
 
-/* 展开钮 / 收起钮：安静文字钮（原型 exp-B 的 .toggle），箭头展开时转 180° */
+/* 展开钮 / 收起钮：安静文字钮，与底行同档；箭头展开时转 180° */
 .exp-toggle {
   display: inline-flex;
   align-items: center;
@@ -740,9 +699,10 @@ a.exp-pr:hover {
   flex: none;
   border: 0;
   padding: 3px var(--space-1-5);
+  margin-right: calc(-1 * var(--space-1-5));
   border-radius: var(--radius-md);
   background: transparent;
-  font: inherit;
+  font-family: var(--font-family-mono);
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
   cursor: pointer;
@@ -758,10 +718,16 @@ a.exp-pr:hover {
 .exp-toggle[aria-expanded="true"] .orbita-icon {
   transform: rotate(180deg);
 }
-/* 展开态的收起钮靠左（日志整块铺满，收起是这一块的尾巴不是卡尾的血线） */
-.exp-card.open .exp-toggle {
-  justify-self: start;
-  align-self: flex-start;
+
+/* 展开态：日志在上、收起钮靠左跟在日志后面（它是这一块的尾巴，不是卡尾的血线） */
+.exp-card-open {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+.exp-card-open .exp-toggle {
+  margin-right: 0;
+  margin-left: calc(-1 * var(--space-1-5));
 }
 
 /* 完整日志：新的在上，一行一条（PR 号 · 月日 · 一句话） */
@@ -788,6 +754,16 @@ a.exp-pr:hover {
   min-width: 0;
   font-size: var(--font-size-sm);
   line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+}
+
+/* 意图系统的设置行跟在卡片组后面，是这一页的最后一组：末行不画发丝（同 .set-group:last-child） */
+.pv-wall-group:last-child > .set-row:last-child {
+  border-bottom: 0;
+}
+
+/* 实验卡的图标磁贴：模型服务卡的 logo 磁贴（pv-logo-tile），线图标取次级墨 */
+.exp-card .pv-logo-tile {
   color: var(--color-text-secondary);
 }
 
@@ -872,15 +848,6 @@ a.exp-pr:hover {
   margin: calc(-1 * var(--space-2)) 0 0;
 }
 
-/* 设置 › 实验功能底部：每个面板打开了几次（只读，一行可折行）。次数是机器事实，走等宽字；
-   0 次的那几项退到三级灰——它们正是要考虑删的 */
-.panel-usage-line {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-secondary);
-}
-
 /* 「看一眼」的截图框：登录网站面板同一套配方（面板色 + 发丝框 + 大圆角），
    图片按内容面宽度缩放，元信息条压在图下沿 */
 .cu-shot {
@@ -917,14 +884,6 @@ a.exp-pr:hover {
 .cu-shot-meta code {
   font-family: var(--font-family-mono);
 }
-.panel-usage-line [data-zero] {
-  color: var(--color-text-tertiary);
-}
-
-.panel-usage-count {
-  font-family: var(--font-family-mono);
-}
-
 /* ===== 「新手引导」页签（GuideSettings.tsx）=====
  * 章节行就是设置行（.set-row）：名字 + 下面一行说明，行尾是章号与一枚 chevron。整行是按钮：
  * 左右各让出 space-2 再用负外边距找回，行名与别的设置行同一条左边、chevron 与控件同一条右边，

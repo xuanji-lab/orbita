@@ -26,6 +26,7 @@ describe("设置面根栅格", () => {
  */
 const settingsCss = readFileSync(new URL("./settings-view.css", import.meta.url), "utf8");
 const providersCss = readFileSync(new URL("./providers-view.css", import.meta.url), "utf8");
+const wallCss = readFileSync(new URL("./card-wall.css", import.meta.url), "utf8");
 
 function ruleBody(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -39,8 +40,8 @@ describe("设置页内部 grid 的列宽可收", () => {
     assert.match(ruleBody(settingsCss, ".set-row-ctl"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 
-  it(".pv-wall / .pv-wall-group（模型服务页）单列 minmax(0, 1fr)", () => {
-    assert.match(ruleBody(providersCss, ".pv-wall"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  it(".wall（卡片墙页签的外壳）/ .pv-wall-group（模型服务页）单列 minmax(0, 1fr)", () => {
+    assert.match(ruleBody(wallCss, ".wall"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
     assert.match(ruleBody(providersCss, ".pv-wall-group"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 });

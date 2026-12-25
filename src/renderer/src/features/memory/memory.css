@@ -1,8 +1,8 @@
 /*
  * 记忆界面（记忆库页、审查面板 › 记忆页签、对话里的记忆行）共用样式。
  * 值只用 token；悬停 / 展开 / 状态全在类与 data 属性上。
- * 层级先靠字重与颜色（2026-10-30 收敛）：页标题 xl、组头 base/600、正文 base、元信息 sm
- * 三级色——一屏四种文字。元信息是一行纯文字，段间「·」；不用带图标的描边标签、不用等宽日期。
+ * 层级先靠字重与颜色（2026-10-30 收敛）：组头 lg/600（卡片墙页签共用的组头）、正文 base、元信息 sm
+ * 三级色。元信息是一行纯文字，段间「·」；不用带图标的描边标签、不用等宽日期。
  */
 
 /* ── 条目卡 ── */
@@ -370,126 +370,54 @@
 /* ── 记忆库整页 ── */
 
 /*
- * 记忆库页签的外壳：.mem-lib 是容器（同插件页 .pl-page 的做法，容器与内容分两个元素），
- * 宽 ≥ 640px 页内左右两栏（范围导航 | 页），窄了上下叠（导航收成一排可折行的按钮）。
- * 宽窄只看容器宽度，所以右栏开着、设置面被挤窄时也对。
+ * 外壳、工具条与组头是设置卡片墙页签的那一套（card-wall.css 的 .wall-page / WallToolbar / .wall-heading）。
+ * 条目行用设置行（.set-row）的量度：上下 12、最矮 48、行与行之间一根发丝，字从内容左缘起。
+ * 悬停底不铺满行：上下各收进 4（不贴发丝）、左右各探出 8（字不挪位）。
+ * 只作用在记忆库页（.mem-lib）：审查面板的「记忆」页签用同一张条目卡，排法不变。
  */
-.mem-lib {
-  container: mem / inline-size;
+.mem-lib .mem-list {
+  gap: 0;
 }
-
-.mem-lib-grid {
-  display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: var(--space-5);
-  align-items: start;
-  padding: var(--space-6) var(--space-5);
+.mem-lib .mem-entry {
+  isolation: isolate;
+  align-content: center;
+  min-height: var(--list-item-rich);
+  padding: var(--space-3) 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--color-border-subtle);
 }
-
-.mem-nav {
-  position: sticky;
-  top: 0;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+.mem-lib .mem-entry:last-child {
+  border-bottom: 0;
 }
-
-.mem-nav-label {
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-semibold);
-  color: var(--color-text-tertiary);
+.mem-lib .mem-entry:not([data-open]):hover {
+  background: transparent;
 }
-
-.mem-nav-manage {
-  margin-top: var(--space-3);
+.mem-lib .mem-entry:not([data-open]):hover::before {
+  content: "";
+  position: absolute;
+  inset: var(--space-1) calc(-1 * var(--space-2));
+  z-index: -1;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-hover);
 }
-
-.mem-nav-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: var(--control-height-md);
+/* 点开的编辑卡：两侧探出 12 让字不挪位，上下离开发丝 8 */
+.mem-lib .mem-entry[data-open="true"] {
+  margin: var(--space-2) calc(-1 * var(--space-3));
+  padding: var(--space-3);
+  border-bottom-color: transparent;
+  border-radius: var(--radius-md);
+}
+/* 空态的字从内容左缘起（同模型服务页的 .pv-wall-empty） */
+.mem-lib .panel-empty.mem-empty {
+  padding: var(--space-2) 0;
+}
+/* 折叠键的字与条目同一根左边线（键自己左右各留 8 给悬停底） */
+.mem-lib .mem-fold {
+  margin-left: calc(-1 * var(--space-2));
+}
+/* 向量模型页的设置行贴左，与工具条同一根左边线（.set-page 默认居中） */
+.mem-lib .set-page {
   margin: 0;
-  padding: var(--space-1) var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-base);
-  text-align: left;
-  cursor: pointer;
-}
-
-.mem-nav-name {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.mem-nav-count {
-  font-family: var(--font-family-business);
-  font-size: var(--font-size-xs);
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-tertiary);
-}
-
-@container mem (max-width: 639px) {
-  .mem-lib-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-3);
-    padding: var(--space-4);
-  }
-
-  .mem-nav {
-    position: static;
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: var(--space-1);
-  }
-
-  .mem-nav-label {
-    display: none;
-  }
-
-  .mem-nav-item {
-    width: auto;
-    max-width: 100%;
-    margin: 0;
-  }
-}
-
-/* 列宽同设置页思路：条目是一段话 + 一行元信息，太宽眼睛要横跨半屏 */
-.mem-page {
-  width: min(100%, 860px);
-  margin: 0 auto;
-  display: grid;
-  /* 显式 minmax(0,1fr)：隐式列按最宽一行（两组筛选按钮约 610px）的最小内容宽撑开，
-     右栏面板开着、窗口不到约 1500px 宽时整页横向溢出（2026-10-29 实机） */
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-  align-content: start;
-}
-
-.mem-page-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-.mem-page-head .mem-page-title {
-  flex: none;
-  margin-right: var(--space-2);
-}
-
-.mem-page-title {
-  margin: 0;
-  font-size: var(--font-size-xl);
-  font-weight: var(--weight-semibold);
-  line-height: var(--line-height-tight);
-  color: var(--color-text-primary);
 }
 
 .mem-page-hint {
@@ -497,41 +425,6 @@
   font-size: var(--font-size-sm);
   line-height: var(--line-height-ui);
   color: var(--color-text-secondary);
-}
-
-.mem-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
-.mem-search {
-  flex: 1 1 200px;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  height: var(--control-height-sm);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-  color: var(--color-text-tertiary);
-}
-
-.mem-search:focus-within {
-  border-color: var(--color-accent);
-}
-
-.mem-search input {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  font: inherit;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-primary);
 }
 
 .mem-seg {
@@ -572,41 +465,9 @@
   font-weight: var(--weight-semibold);
 }
 
+/* 组的间距与组头来自 card-wall.css 的 .pv-wall-group / .wall-heading；这里只让列可收 */
 .mem-group {
-  display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-1);
-}
-
-.mem-group-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 28px;
-  padding: 0 var(--space-2);
-  color: var(--color-text-secondary);
-}
-
-.mem-group-title {
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-semibold);
-  color: var(--color-text-primary);
-}
-
-.mem-group-hint {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
-}
-
-.mem-group-count {
-  font-family: var(--font-family-business);
-  font-size: var(--font-size-xs);
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-tertiary);
 }
 
 .mem-form {
