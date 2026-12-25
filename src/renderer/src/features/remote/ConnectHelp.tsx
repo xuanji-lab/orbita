@@ -229,6 +229,9 @@ function HostKeyConfirm(props: {
   onRetry: () => void;
   expected?: readonly string[];
   onRepaste?: () => void;
+  /** 为什么要核对、读出的指纹都写在终端里：这里只留「继续」 */
+  quiet?: boolean;
+  onKey?: (fingerprint: string | null) => void;
 }) {
   const t = useT();
   const c = t.cloud.connect;
@@ -281,6 +284,12 @@ function HostKeyConfirm(props: {
       live = false;
     };
   }, [props.ssh, props.detail, round, gate, expectedKey]);
+  const shownKey = state.s === "key" ? state.key.fingerprint : null;
+  const { onKey } = props;
+  useEffect(() => {
+    onKey?.(shownKey);
+  }, [onKey, shownKey]);
+  useEffect(() => () => onKey?.(null), [onKey]);
   const again = (): void => setRound((n) => n + 1);
   if (state.s === "reading") return <Waiting label={c.hostKeyReading(props.ssh)} />;
   if (state.s === "matching") return <Waiting label={t.cloud.join.matching} />;
@@ -338,6 +347,24 @@ function HostKeyConfirm(props: {
         setState({ s: "not-saved", detail: errorText(cause) });
       });
   };
+  if (props.quiet === true) {
+    return (
+      <div className="cloud-hostkey" role="alert" data-step="host-key" data-why={props.plan.kind === "continue" ? props.plan.why : undefined}>
+        {state.problem !== null && (
+          <span className="cloud-field-hint" data-bad role="status">
+            {state.problem}
+          </span>
+        )}
+        <span className="cloud-actions">
+          <button type="button" data-action="continue" className="pv-btn line" data-focus disabled={state.busy} onClick={trust}>
+            {state.busy && <Icon name="loader-circle" size={14} spin />}
+            {c.hostKeyTrust}
+          </button>
+        </span>
+        {state.problem !== null && <RetryButton onRetry={again} />}
+      </div>
+    );
+  }
   return (
     <div className="cloud-hostkey" role="alert" data-step="host-key" data-why={props.plan.kind === "continue" ? props.plan.why : undefined}>
       <p>{props.plan.kind === "continue" && props.plan.why === "invitation-none" ? c.hostKeyNoneInInvite : c.hostKeyNoCheck}</p>
@@ -405,6 +432,8 @@ export function Unreachable(props: {
   routeNote?: ReactNode;
   /** 添加那一屏还没有名字，不给 */
   computer?: string;
+  quiet?: boolean;
+  onKey?: (fingerprint: string | null) => void;
 }) {
   const t = useT();
   const headline = props.headline === true;
@@ -425,6 +454,8 @@ export function Unreachable(props: {
         onRetry={props.onRetry}
         expected={props.expected}
         onRepaste={props.onRepaste}
+        quiet={props.quiet}
+        onKey={props.onKey}
       />
     );
   }

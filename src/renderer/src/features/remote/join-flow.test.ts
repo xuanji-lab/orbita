@@ -7,22 +7,21 @@ import { zh } from "../../messages-zh.ts";
 import {
   admitWaitingShown,
   applyProbe,
-  inviteLineState,
   redeemDue,
   withoutInvite,
   currentStep,
   displayNameFor,
+  failedTries,
   finishedComputers,
-  headingOf,
+  lineCheckDue,
+  resumeStartOf,
+  linesToMeasure,
   nameFormOf,
-  newlyDone,
   pendingRecordOf,
   recheckDelayMs,
   recordedCheckFor,
   resumeProgress,
   startProgress,
-  stepLine,
-  stepState,
   STEPS,
   trustedHost,
   unfinishedRows,
@@ -35,7 +34,10 @@ const candidate: JoinTarget = { ssh: "dev@gpubox:2201", name: "gpubox", fingerpr
 const off = (reason: Extract<CloudProbe, { reachable: false }>["reason"]): CloudProbe => ({ reachable: false, reason, detail: `ssh: ${reason}` });
 const up: CloudProbe = { reachable: true, me: null, people: [], home: "/home/dev", claudePath: "/usr/bin/claude", python3: true, os: "linux", loginDirs: [], loginDir: null };
 
-const states = (progress: JoinProgress): string => STEPS.map((step) => `${step}:${stepState(progress, step)}`).join(" ");
+const states = (progress: JoinProgress): string => {
+  const at = STEPS.indexOf(currentStep(progress));
+  return STEPS.map((step, index) => `${step}:${index < at ? "done" : index === at ? "current" : "later"}`).join(" ");
+};
 
 describe("哪一步是现在：只由已经确立的事实定", () => {
   it("刚打开：第 1 步现在，其余在后面", () => {
@@ -104,40 +106,6 @@ describe("哪一步是现在：只由已经确立的事实定", () => {
   });
 });
 
-describe("每一步那一行：做完的说确立了什么，后面的说它是做什么的", () => {
-  it("zh：刚打开 / 停在第 3 步（与邀请一致）/ 第 4 步（以前确认过）", () => {
-    const m = zh.cloud.join;
-    const lines = (progress: JoinProgress) => STEPS.map((step) => stepLine(progress, step, m));
-    deepStrictEqual(lines(startProgress()), ["把同事发来的邀请整段贴进来，或者直接填地址。", "防止连到冒充的机器。", "把你的公钥交给管那台互联电脑的人。", "同事看到的你。"]);
-    const atAdmit = applyProbe(trustedHost(applyProbe(startProgress(), off("host-key"), { candidate }), "invitation"), off("no-key"));
-    deepStrictEqual(lines(atAdmit), ["找到了 dev@gpubox:2201。", "和邀请里写的一致。", null, "同事看到的你。"]);
-    const known = applyProbe(startProgress(), up, { candidate });
-    deepStrictEqual(lines(known), ["找到了 dev@gpubox:2201。", "这台电脑以前确认过。", "它认得这台电脑了。", null]);
-    const manual = applyProbe(trustedHost(applyProbe(startProgress(), off("host-key"), { candidate }), "manual"), up);
-    strictEqual(stepLine(manual, "verify", m), "你核对过它的主机指纹。");
-  });
-
-  it("en：同样的几行", () => {
-    const m = en.cloud.join;
-    const atAdmit = applyProbe(trustedHost(applyProbe(startProgress(), off("host-key"), { candidate }), "invitation"), off("no-key"));
-    deepStrictEqual(STEPS.map((step) => stepLine(atAdmit, step, m)), ["Found dev@gpubox:2201.", "Matches the invitation.", null, "What the others see."]);
-  });
-
-  it("标题：知道名字了是「加入 名字」（贴进来的邀请里带的、或找到的那台），否则「添加互联电脑」", () => {
-    strictEqual(headingOf(startProgress(), null, zh.cloud.join, zh.cloud.add), "添加互联电脑");
-    strictEqual(headingOf(startProgress(), "gpubox", zh.cloud.join, zh.cloud.add), "加入 gpubox");
-    strictEqual(headingOf(applyProbe(startProgress(), off("no-key"), { candidate: { ...candidate, name: "lab" } }), "gpubox", en.cloud.join, en.cloud.add), "Join lab");
-  });
-
-  it("新打上的勾：一次探测可以连着勾上几步（邀请对上、钥早就加好了：1–3 一起）", () => {
-    const before = startProgress();
-    deepStrictEqual(newlyDone(before, applyProbe(before, up, { candidate })), ["find", "verify", "admit"]);
-    const hostKey = applyProbe(before, off("host-key"), { candidate });
-    deepStrictEqual(newlyDone(before, hostKey), ["find"]);
-    deepStrictEqual(newlyDone(hostKey, hostKey), []);
-  });
-});
-
 describe("第 3 步的「正在等对方加上」：有钥匙可发才画", () => {
   it("本机没有钥匙：只有那句话与「生成一把密钥」，不说在等", () => {
     strictEqual(admitWaitingShown({ state: "ready", key: null }), false);
@@ -174,7 +142,7 @@ describe("本机早就记着这台、邀请里又带着指纹：先拿记着的�
   it("一致：第 2 步打勾，那一行说和邀请一致", () => {
     const next = applyProbe(startProgress(), up, { candidate, recorded: { kind: "match" } });
     strictEqual(states(next), "find:done verify:done admit:done name:current");
-    strictEqual(stepLine(next, "verify", zh.cloud.join), "和邀请里写的一致。");
+    strictEqual(next.verified, "invitation");
     strictEqual(pendingRecordOf(next)?.verified, "invitation");
   });
 
@@ -190,7 +158,7 @@ describe("本机早就记着这台、邀请里又带着指纹：先拿记着的�
   it("读不出（或没问）：照旧算以前确认过，从不说一致", () => {
     for (const recorded of [{ kind: "unknown" as const, detail: "x" }, undefined]) {
       const next = applyProbe(startProgress(), up, { candidate, recorded });
-      strictEqual(stepLine(next, "verify", zh.cloud.join), "这台电脑以前确认过。");
+      strictEqual(next.verified, "known");
       strictEqual(next.mismatch, null);
     }
   });
@@ -204,6 +172,21 @@ describe("本机早就记着这台、邀请里又带着指纹：先拿记着的�
 describe("还没加完的那一条", () => {
   const computer = (id: string, ssh: string, named: boolean): CloudComputer => ({ id, name: id, ssh, claudeConfigDir: null, me: named ? { id: "a".repeat(32), name: "小林" } : null, roster: null });
 
+  it("邀请里不止一条：每一条都记进未完成的那条，接着走时原样回到 target（还能换别的线路）", () => {
+    const lines = [
+      { kind: "direct" as const, ssh: "dev@teamhost" },
+      { kind: "tailscale" as const, ssh: "dev@teamhost.example.ts.net" },
+      { kind: "relay" as const, ssh: "dev@relay.example.net:2223" },
+    ];
+    const found = applyProbe(startProgress(), off("host-key"), { candidate: { ...candidate, ssh: "dev@relay.example.net:2223", invitationLines: lines } });
+    const record = pendingRecordOf(found);
+    deepStrictEqual(record?.invitationLines, lines);
+    strictEqual(record?.ssh, "dev@relay.example.net:2223");
+    if (record === null) throw new Error("no record");
+    deepStrictEqual(resumeProgress({ kind: "pending", addition: record }).target?.invitationLines, lines);
+    strictEqual(pendingRecordOf(applyProbe(startProgress(), off("host-key"), { candidate }))?.invitationLines, undefined);
+  });
+
   it("找到之前不记；找到之后记地址、名字、指纹，第 2 步过了记怎么过的；改版前存下的那台不另记", () => {
     strictEqual(pendingRecordOf(startProgress()), null);
     const found = applyProbe(startProgress(), off("host-key"), { candidate });
@@ -216,7 +199,7 @@ describe("还没加完的那一条", () => {
   it("继续：已经确立的照样打勾（还没再探），停在接下来那一步", () => {
     const resumed = resumeProgress({ kind: "pending", addition: { ssh: "dev@gpubox", name: "gpubox", fingerprints: [FP], verified: "invitation" } });
     strictEqual(states(resumed), "find:done verify:done admit:current name:later");
-    strictEqual(stepLine(resumed, "verify", zh.cloud.join), "和邀请里写的一致。");
+    strictEqual(resumed.verified, "invitation");
     strictEqual(resumed.target?.invited, true);
     const notVerified = resumeProgress({ kind: "pending", addition: { ssh: "dev@gpubox", name: "gpubox", fingerprints: [], verified: null } });
     strictEqual(currentStep(notVerified), "verify");
@@ -262,22 +245,20 @@ describe("第 4 步（起个名字）：已有的名字摆着、点了先问一�
     { id: "b", name: "Sam Lee" },
   ];
 
-  it("没人起过名：不出「在别的设备上用过这台？」那一行，框旁的按钮是主按钮", () => {
-    deepStrictEqual(nameFormOf({ people: [], meId: null, pickedId: null, renaming: false }), { names: [], confirm: null, saveIsPrimary: true });
+  it("没人起过名：不出「在别的设备上用过这台？」那一行", () => {
+    deepStrictEqual(nameFormOf({ people: [], meId: null, pickedId: null, renaming: false }), { names: [], confirm: null });
   });
 
   it("已有名字不用展开就摆着，我自己不在里面", () => {
     const view = nameFormOf({ people, meId: "me", pickedId: null, renaming: false });
     deepStrictEqual(view.names.map((entry) => entry.name), ["Alex Lin", "Sam Lee"]);
     strictEqual(view.confirm, null);
-    strictEqual(view.saveIsPrimary, true);
     deepStrictEqual(nameFormOf({ people, meId: null, pickedId: null, renaming: false }).names.length, 3);
   });
 
-  it("点了一个：原地问一句，「我是 X」成了主按钮，框旁的按钮退成次要的", () => {
+  it("点了一个：原地问一句「我是 X」", () => {
     const view = nameFormOf({ people, meId: "me", pickedId: "b", renaming: false });
     deepStrictEqual(view.confirm, { personId: "b", name: "Sam Lee" });
-    strictEqual(view.saveIsPrimary, false);
     deepStrictEqual(view.names.map((entry) => entry.picked), [false, true]);
   });
 
@@ -286,15 +267,15 @@ describe("第 4 步（起个名字）：已有的名字摆着、点了先问一�
   });
 
   it("改名时不给认领", () => {
-    deepStrictEqual(nameFormOf({ people, meId: "me", pickedId: "a", renaming: true }), { names: [], confirm: null, saveIsPrimary: true });
+    deepStrictEqual(nameFormOf({ people, meId: "me", pickedId: "a", renaming: true }), { names: [], confirm: null });
   });
 
-  it("界面照它摆：框旁的按钮按 saveIsPrimary 换主次；确认那一块一个主按钮一个安静的取消", () => {
+  it("界面照它摆：加一台那一行与起名里没有实心的主按钮（一页最多四种字样，终端算一种）；确认那一块是「我是 X」与取消", () => {
     const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
     const settings = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    for (const source of [join, settings]) ok(source.includes('className={view.saveIsPrimary ? "pv-btn accent" : "pv-btn line"}'));
+    strictEqual(join.match(/pv-btn accent/g), null);
+    ok(settings.includes('className="pv-btn line" data-role="save"'));
     const picker = join.slice(join.indexOf("export function NamePicker("), join.indexOf("function NameStep("));
-    strictEqual(picker.match(/pv-btn accent/g)?.length, 1);
     ok(picker.includes("t.cloud.adoptConfirm(view.confirm.name)") && picker.includes("{t.cloud.cancel}"));
   });
 
@@ -350,15 +331,84 @@ describe("带邀请码的那一次", () => {
     strictEqual(withoutInvite(admit).target?.ssh, coded.ssh);
   });
 
-  it("收起来的那一行：到起名字之前都是「现在」，到了就是做完了", () => {
-    strictEqual(inviteLineState(startProgress()), "current");
-    strictEqual(inviteLineState(applyProbe(startProgress(), off("no-key"), { candidate: coded, recorded: { kind: "match" } })), "current");
-    strictEqual(inviteLineState(applyProbe(startProgress(), up, { candidate: coded, recorded: { kind: "match" } })), "done");
-  });
-
   it("指纹对不上：照旧挡在第 2 步，不去登记", () => {
     const bad = applyProbe(startProgress(), off("no-key"), { candidate: coded, recorded: { kind: "mismatch", detail: "x" } });
     strictEqual(currentStep(bad), "verify");
     strictEqual(redeemDue(bad), false);
+  });
+});
+
+describe("加入之后量线路：试过没用上的不再量", () => {
+  const lines = [
+    { kind: "direct" as const, ssh: "dev@teamhost-dead" },
+    { kind: "tailscale" as const, ssh: "dev@teamhost.example.ts.net" },
+    { kind: "relay" as const, ssh: "dev@relay.example.net:2231" },
+    { kind: "tailscale" as const, ssh: "dev@later.example.ts.net" },
+  ];
+  const tried = (ssh: string, outcome: "offered" | "mismatch" | "unreachable", line: number) => ({ line, ssh, kind: "direct" as const, outcome, reason: null, fingerprint: null, detail: "" });
+
+  it("连不上的、钥不在邀请里的算没用上；连上的那条不算", () => {
+    deepStrictEqual(failedTries([tried("dev@teamhost-dead", "unreachable", 0), tried("dev@teamhost.example.ts.net", "mismatch", 1), tried("dev@relay.example.net:2231", "offered", 2)]), ["dev@teamhost-dead", "dev@teamhost.example.ts.net"]);
+  });
+
+  it("量加入走的那条和它后面没试过的几条", () => {
+    deepStrictEqual(
+      linesToMeasure(lines, ["dev@teamhost-dead", "dev@teamhost.example.ts.net"], "dev@relay.example.net:2231").map((line) => line.ssh),
+      ["dev@relay.example.net:2231", "dev@later.example.ts.net"],
+    );
+  });
+
+  it("没试别的（第一条就连上了）：整份邀请都量", () => {
+    deepStrictEqual(linesToMeasure(lines, [], "dev@teamhost-dead"), lines);
+  });
+
+  it("加入走的那条就算也在没用上的里，也照样量", () => {
+    deepStrictEqual(linesToMeasure(lines, ["dev@relay.example.net:2231"], "dev@relay.example.net:2231").map((line) => line.ssh), lines.map((line) => line.ssh));
+  });
+});
+
+describe("重新打开没加完的那台：从哪里开始", () => {
+  const invitationLines = [
+    { kind: "direct" as const, ssh: "dev@teamhost-dead" },
+    { kind: "tailscale" as const, ssh: "dev@teamhost.example.ts.net" },
+    { kind: "relay" as const, ssh: "dev@relay.example.net:2231" },
+  ];
+  const stored = (ssh: string, patch: Partial<JoinTarget> = {}): JoinTarget => ({ ssh, name: "teamhost", fingerprints: [FP], invited: true, computerId: null, invitationLines, ...patch });
+
+  it("还停在邀请的第一条：直接按邀请的先后试，不先单连第一条", () => {
+    strictEqual(resumeStartOf(stored("dev@teamhost-dead")), "join");
+  });
+
+  it("已经换到别的一条：先连那一条", () => {
+    strictEqual(resumeStartOf(stored("dev@relay.example.net:2231")), "probe");
+  });
+
+  it("只有一条、或邀请没写指纹、或没记邀请：照旧先连", () => {
+    strictEqual(resumeStartOf(stored("dev@teamhost-dead", { invitationLines: invitationLines.slice(0, 1) })), "probe");
+    strictEqual(resumeStartOf(stored("dev@teamhost-dead", { fingerprints: [] })), "probe");
+    const { invitationLines: _none, ...bare } = stored("dev@teamhost-dead");
+    strictEqual(resumeStartOf(bare), "probe");
+  });
+});
+
+describe("什么时候自己量线路（lineCheckDue）", () => {
+  const named: JoinProgress = { target: candidate, verified: "invitation", trusted: null, admitted: true, outcome: up, mismatch: null };
+
+  it("到了起名那一步、这一次真登进去了、邀请对得上：量", () => {
+    strictEqual(lineCheckDue(named), true);
+  });
+
+  it("还没到起名那一步（对方还不认得本机）：不量，哪怕这一次连上了", () => {
+    strictEqual(lineCheckDue({ ...named, admitted: false }), false);
+    strictEqual(lineCheckDue({ ...named, verified: null }), false);
+  });
+
+  it("邀请对不上：不量", () => {
+    strictEqual(lineCheckDue({ ...named, mismatch: "the host key differs from the invitation" }), false);
+  });
+
+  it("这一次没连上、或还没连：不量", () => {
+    strictEqual(lineCheckDue({ ...named, outcome: off("timeout") }), false);
+    strictEqual(lineCheckDue({ ...named, outcome: null }), false);
   });
 });

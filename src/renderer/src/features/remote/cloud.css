@@ -576,3 +576,242 @@
 .join:not(.route) > .ask-row {
   margin-top: calc(var(--space-5) - var(--space-3));
 }
+
+/*
+ * 一台一行：行头是一整个按钮（名字、人数、五个格子、n/5），行上没有别的按钮。
+ * 点开的那一行里，名字、终端的框、成员 / 线路 / 详情的标签、按钮都从行头名字那一条左边起；
+ * 格子与 n/5 在每一行都靠同一条右边。
+ */
+.cl-list {
+  display: grid;
+  max-width: 880px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-panel);
+  overflow: hidden;
+}
+.cl-item + .cl-item {
+  border-top: 1px solid var(--color-border-subtle);
+}
+.cl-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  width: 100%;
+  min-height: calc(var(--control-height-lg) + var(--space-2));
+  padding: 0 var(--space-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cl-head:hover {
+  background: var(--color-bg-hover);
+}
+.cl-head:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+.cl-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2-5);
+  min-width: 0;
+}
+.cl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cl-count {
+  flex: none;
+}
+.cl-squares {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+.cl-squares > i {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 2px;
+}
+.cl-squares > i[data-state="ok"] {
+  border-color: var(--color-success);
+  background: var(--color-success);
+}
+.cl-squares > i[data-state="broken"] {
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+}
+.cl-n {
+  flex: none;
+  min-width: 3ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.cl-body {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 0 var(--space-4) var(--space-4);
+}
+.cl-join,
+.cl-join-action,
+.cl-find {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.cl-join-action:empty {
+  display: none;
+}
+.cl-paste {
+  width: 100%;
+  resize: none;
+}
+.cl-find-hints {
+  display: grid;
+  gap: var(--space-1);
+}
+.cl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.cl-actions-buttons,
+.cl-actions-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cl-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+/* 点开那一行的页脚：一道细线横过行内宽，和上面一步隔开得明显比一步与它的按钮之间远 */
+.cl-remove {
+  margin-top: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border-subtle);
+}
+/* 成员、线路、详情：标签一列、值一列、行尾一列；整行（标签加值）是按钮，悬停的底色往左右各多出一点，字不挪 */
+.cl-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+  column-gap: var(--space-4);
+}
+.cl-fact,
+.cl-fact-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.cl-fact-head {
+  position: relative;
+  display: grid;
+  grid-column: 1 / 3;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: var(--control-height-md);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cl-fact-head::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-2));
+  border-radius: var(--radius-sm);
+}
+.cl-fact-head:hover::before {
+  background: var(--color-bg-hover);
+}
+.cl-fact-head:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.cl-fact-label,
+.cl-fact-value {
+  position: relative;
+}
+.cl-fact-value {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.cl-fact-end {
+  grid-column: 3;
+  justify-self: end;
+}
+.cl-fact-body {
+  display: grid;
+  grid-column: 2 / -1;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-1) 0 var(--space-3);
+}
+.cl-fact-body > .cloud-section {
+  padding: 0;
+  border-top: 0;
+}
+.cl-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-tertiary);
+}
+.cl-dot[data-tone="good"] {
+  background: var(--color-success);
+}
+.cl-dot[data-tone="ok"] {
+  background: var(--color-warning);
+}
+.cl-dot[data-tone="slow"] {
+  background: var(--color-danger);
+}
+.cl-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--space-4);
+  margin: 0;
+}
+.cl-details dt {
+  align-self: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.cl-details dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  min-height: var(--control-height-md);
+  margin: 0;
+}
+.cl-details dd[data-bad] > .orbita-icon {
+  flex: none;
+  color: var(--color-danger);
+}

@@ -1,52 +1,56 @@
-import { ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
-/** 从 `export function name(` 到下一个顶层 function 之前 */
-function body(source: string, name: string): string {
-  const start = source.indexOf(`export function ${name}(`);
-  ok(start >= 0, name);
-  const next = source.indexOf("\nfunction ", start + 1);
-  return next === -1 ? source.slice(start) : source.slice(start, next);
-}
-
-describe("「问璇玑」的位置", () => {
+describe("「问璇玑」的位置：只在出了错、停在那里时，终端下面「再试一次」旁边", () => {
   it("顶栏不再挂它：App 里没有这颗按钮，也没有为它加的顶栏样式", () => {
     const app = read("../../App.tsx");
     for (const gone of ["AskOrbitaButton", "data-ask-orbita", "askShownOn", "cap-ask"]) ok(!app.includes(gone), gone);
     ok(!read("../../styles.css").includes("cap-ask"));
-    ok(!read("./AskOrbitaRow.tsx").includes("cap-"));
   });
 
-  it("加电脑：最后一行", () => {
-    const join = body(read("./JoinCloudComputer.tsx"), "JoinCloudComputer");
-    strictEqual(join.split("<AskOrbitaRow").length - 1, 1);
-    ok(/<AskOrbitaRow \/>\s*<\/section>\s*\);\s*\}\s*$/.test(join));
+  it("三页最后一行的那颗去掉了：没有 AskOrbitaRow，页面里也没人用它", () => {
+    ok(!existsSync(new URL("./AskOrbitaRow.tsx", import.meta.url)));
+    for (const file of ["CloudSettings.tsx", "JoinCloudComputer.tsx", "RouteGuide.tsx", "InviteSheet.tsx", "SetupGuide.tsx"]) ok(!read(`./${file}`).includes("AskOrbitaRow"), file);
   });
 
-  it("线路页：最后一行", () => {
-    const route = body(read("./RouteGuide.tsx"), "RouteGuide");
-    strictEqual(route.split("<AskOrbitaRow").length - 1, 1);
-    ok(/<AskOrbitaRow \/>\s*<\/section>\s*\);\s*\}\s*$/.test(route));
+  it("按钮只在 ErrorActions 里；页面上不再按页登记状态（点下去那一刻登记点开的这一行）", () => {
+    for (const file of ["CloudSettings.tsx", "JoinCloudComputer.tsx", "RouteGuide.tsx"]) {
+      const source = read(`./${file}`);
+      ok(!source.includes("data-ask-orbita"), file);
+      ok(!source.includes("useAskReport("), file);
+    }
+    const actions = read("./ErrorActions.tsx");
+    strictEqual(actions.split("data-ask-orbita").length - 1, 1);
+    ok(/const ask = \(\): void => \{\s*if \(actions === null\) return;\s*reporter\?\.set\(read\.current\);\s*actions\.ask\(\);/.test(actions));
   });
 
-  it("电脑列表：和「添加互联电脑」同一行、在它右边，是列表的最后一样；空列表时单独放在页面最后", () => {
-    const list = read("./CloudSettings.tsx");
-    ok(/<AskOrbitaRow\s+lead=\{\s*<button type="button" className="pv-btn line cloud-add"[\s\S]*?\/>\s*\)\}\s*<\/div>/.test(list));
-    ok(/<AskOrbitaRow \/>\}\s*<\/SettingGroup>\s*<\/div>\s*\);/.test(list));
-  });
-
-  it("按钮行：按钮在前（列表页「添加互联电脑」更前），那句话与「添加服务商」在后，同一种带框按钮", () => {
-    const row = read("./AskOrbitaRow.tsx");
-    const order = ["{props.lead}", "data-ask-orbita", "{a.noModel}", "{a.addProvider}"].map((mark) => row.indexOf(mark));
+  it("按钮行：「再试一次」（或「连接」）在前、「问璇玑」在后，那句话与「添加服务商」最后；灰着时有原因", () => {
+    const row = read("./ErrorActions.tsx");
+    const order = ["{props.children}", "data-retry", "data-ask-orbita", "{a.noModel}", "{a.addProvider}"].map((mark) => row.indexOf(mark));
     ok(order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] ?? Infinity))), String(order));
-    strictEqual(row.split('className="pv-btn line"').length - 1, 2);
     ok(row.includes("const row = askRowOf(actions);"));
     ok(row.includes("disabled={row.ask.disabled}"));
-    ok(row.includes("{row.why && ("));
-    strictEqual(row.split("disabled=").length - 1, 1);
-    ok(row.includes('className="cloud-secondary"'));
+    ok(row.includes("{row.why && actions !== null && ("));
+  });
+
+  it("加一台：只在 askShownOf 说出了错时给 ErrorActions；存下的那台只在有一格红时给", () => {
+    const join = read("./JoinCloudComputer.tsx");
+    deepStrictEqual(
+      [...join.matchAll(/askShownOf\(action\)/g)].length,
+      2,
+    );
+    ok(join.includes("if (askShownOf(action)) return <ErrorActions"));
+    ok(join.includes("ask={askShownOf(action) ? snapshot : null}"));
+    const saved = read("./CloudSettings.tsx");
+    strictEqual(saved.split("<ErrorActions").length - 1, 1);
+    ok(/\{body === "broken" && \(\s*<>\s*<Terminal/.test(saved));
+  });
+
+  it("带过去的卡是点开的这一台：列表页那张卡里只有这一台", () => {
+    const saved = read("./CloudSettings.tsx");
+    ok(/computers: \[\{ computer, probe, status: statusLineOf\(/.test(saved));
   });
 });
