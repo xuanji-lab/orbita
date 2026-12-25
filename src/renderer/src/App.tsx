@@ -987,7 +987,7 @@ export function App() {
     [session],
   );
   const subSessionsOn = featureOn(settings, "sub-sessions");
-  /** 子会话关着没有面板：已有的子会话照样能读，在主槽里打开 */
+  // 子会话关着没有面板，已有的子会话改在主槽里读
   const openSubSessionInPanel = useCallback((childId: string) => {
     if (!subSessionsOn) {
       openAsMain(childId);

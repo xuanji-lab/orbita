@@ -287,7 +287,6 @@ const QUOTE_GUIDELINE_HEAD = [
     "list the candidate lines and ask the user which one.",
 ];
 
-/** 只为 Office 文件写的两段：点 Office 预览批注、Word 编辑器里选中的段落 */
 const QUOTE_GUIDELINE_OFFICE = [
   '<quoted_file … office="xlsx /Sheet1/B2:D5"> (or office="pptx /slide[3]/table[@id=3]") is an annotation the ' +
     "user made by clicking a cell / shape / table in an Office preview: change exactly that node with " +
@@ -306,7 +305,6 @@ const QUOTE_GUIDELINE_DOCX = [
     "the document is not open, ask the user to open it in the Files panel.",
 ];
 
-/** 只为文档与演示写的两段：右栏文档面板里开着的那份、原生演示文稿 */
 const QUOTE_GUIDELINE_OPEN_DOCUMENT = [
   '<open_document path="…" kind="doc|slides"/> at the start of a message means the user has that file open ' +
     'in the document panel beside the chat; "the document", "the slides", "this page" mean it. kind=doc is ' +

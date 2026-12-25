@@ -54,13 +54,9 @@ export const FEATURE_ICON = {
   settings: "settings",
   /** 通知（右栏铃铛与通知卡空态） */
   bell: "bell",
-  /** 论文工具：设置 › 功能的卡片 */
   paper: "book",
-  /** Office 文件：设置 › 功能的卡片 */
   office: "file-spreadsheet",
-  /** 互联：设置 › 功能的卡片 */
   interconnect: "blend",
-  /** 读别家会话：设置 › 功能的卡片 */
   externalSessions: "messages-square",
   /** 不打岔：状态卡上的开关与收起小钮上的标记（子会话回报先攒着、不自己开轮） */
   holdReports: "bell-off",

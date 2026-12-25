@@ -1195,7 +1195,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
           hidden: true,
           factory: (pi: PiExtensionApi) => {
             pi.on("context", (event) => {
-              // 记忆关着：旧轮挂过的块也不重放（本子里的账不动，打开后原样挂回）
+              // 只是不挂：本子里的附件记录不动，打开记忆后旧块原样挂回
               if (!featureOn("memory")) return undefined;
               try {
                 const out = attachMemoryBlocks(event.messages, memory);

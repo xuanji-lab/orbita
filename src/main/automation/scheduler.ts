@@ -325,7 +325,6 @@ export interface SchedulerDeps {
   /** 正在执行的运行数变了（阻止睡眠开关据此放开 / 拦住） */
   onActiveChange?: (count: number) => void;
   newId?: () => string;
-  /** 设置 › 功能里的「自动化」开着吗；关着时什么都不触发，排期原样留着（缺席 = 开着） */
   enabled?: () => Promise<boolean>;
 }
 

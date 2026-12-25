@@ -89,7 +89,6 @@ export function BoardWeekView(props: {
   const week = state.kind === "ready" ? state.week : null;
   const cellWidth = weekCellWidth(viewport, props.days);
   const automationOn = useFeature("automation");
-  // 自动化关着到点不跑：不画排定的运行
   const contents = useMemo(
     () => (week === null ? [] : week.days.map((day) => dayContent(automationOn ? day : { ...day, planned: [] }, dayPhase(day, week.now)))),
     [week, automationOn],

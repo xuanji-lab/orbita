@@ -186,7 +186,7 @@ export function putSub(subs: PanelSubs | undefined, panel: SubPanelKind, raw: un
 /**
  * 这个形态里还能不能开着这块面板：「编排」面板只在编排形态有（入口与内容都按 appMode 给），
  * 开着它切回单智能体时右栏框还在、里面什么都不渲染——一整块空白（2026-11-24 截图里查到）。
- * 关着的功能（设置 › 功能）的面板同理收起。返回该开着的面板：不该开的收成 null。
+ * 返回该开着的面板：不该开的收成 null。
  */
 export function panelForMode(
   panel: RightPanelKind | null,

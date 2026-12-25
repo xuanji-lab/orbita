@@ -123,10 +123,6 @@ export type AvatarModelChoice = ModelPair | "sub_session";
 export const EXPERIMENTAL_FEATURE_IDS = ["intent-system", "computer-use"] as const;
 export type ExperimentalFeatureId = (typeof EXPERIMENTAL_FEATURE_IDS)[number];
 
-/**
- * 可关的功能（设置 › 功能）。关掉一项：它的工具不注册、只为它写的提示词与内置插件技能不进请求、
- * 界面入口藏起、后台不再为它干活；数据原样留在盘上。缺席 = 开着。
- */
 export const FEATURE_IDS = [
   "memory",
   "automation",
@@ -146,7 +142,6 @@ export function featureOn(settings: Pick<AppSettings, "features"> | undefined, i
   return settings?.features?.[id] !== false;
 }
 
-/** 关着的功能，按 FEATURE_IDS 的顺序（开轮命令带它；全开时是空数组） */
 export function featuresOff(settings: Pick<AppSettings, "features"> | undefined): FeatureId[] {
   return FEATURE_IDS.filter((id) => !featureOn(settings, id));
 }
@@ -692,7 +687,6 @@ export interface AppSettings {
    * `pdf-citations` 不在表里，解析时丢掉，开着关着都不再有任何效果。
    */
   experimentalFeatures?: Partial<Record<ExperimentalFeatureId, boolean>>;
-  /** 功能开关（设置 › 功能）：只认 FEATURE_IDS 里的 id 与布尔值；缺席的项 = 开着 */
   features?: Partial<Record<FeatureId, boolean>>;
 }
 
@@ -725,7 +719,7 @@ export const APP_MODES = ["agent", "orchestrate"] as const;
 export type AppMode = (typeof APP_MODES)[number];
 export const APP_MODE_DEFAULT: AppMode = "agent";
 
-/** 编排形态靠派子会话：子会话关着时按单智能体形态走（盘上的 appMode 不动，打开子会话就回来） */
+/** 盘上的 appMode 不改：子会话再打开，编排形态原样回来 */
 export function effectiveAppMode(settings: Pick<AppSettings, "appMode" | "features">): AppMode {
   return featureOn(settings, "sub-sessions") ? (settings.appMode ?? APP_MODE_DEFAULT) : "agent";
 }

@@ -47,7 +47,6 @@ export function FeaturesSettings(props: { settings: AppSettings; onChange: (patc
   );
 }
 
-/** 记忆库页签顶上的一行：记忆关着时说清楚，并给一个就地打开的按钮 */
 export function MemoryOffNotice(props: { onTurnOn: () => void }) {
   const copy = useT().settings.features;
   return (

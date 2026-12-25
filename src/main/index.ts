@@ -1821,7 +1821,7 @@ void app.whenReady().then(async () => {
     // 提取调用失败留账的），init 里没有模型就只能干等用户下一句话。setChore
     // 以前没有任何调用点，init 永远不带模型（2026-10-29 实例 memui 实测：重启后
     // 「有待提取的事件段，但没有家务活模型」，三个段挂着不提）
-    // 记忆关着时只为记忆库的读写拉起：不给家务活模型，启动清扫与闲置收段都提不出新记忆
+    // 记忆关着时服务仍会为记忆库的读写拉起：不给家务活模型，它就提不出新记忆
     if (!memoryHost.isRunning()) memoryHost.setChore(memoryFeatureOn ? await choreModelPayload(settings, providers) : undefined);
     const started = await memoryHost.ensureStarted();
     if (!started) return false;
@@ -1830,7 +1830,6 @@ void app.whenReady().then(async () => {
     return true;
   };
   let memoryFeatureOn = featureOn(await settings.read(), "memory");
-  /** 记忆开关切换：关 = 停服务（闲置收段与向量补算随进程停下）；开 = 重新拉起，带上家务活模型续提攒下的段 */
   const syncMemoryFeature = (on: boolean): void => {
     if (on === memoryFeatureOn) return;
     memoryFeatureOn = on;
@@ -1848,7 +1847,7 @@ void app.whenReady().then(async () => {
     readMeta: (id) => sessions.readMeta(id),
     readChore: () => choreModelPayload(settings, providers),
     settle: async (payload) => {
-      // 这一轮开始后记忆被关掉：不再记
+      // 轮开始时记忆还开着、收尾前被关掉的那一轮也不记
       if (!memoryFeatureOn) return;
       // 轮后兑现时确保服务在跑（崩溃后自愈；已拉起时这里是空操作）。
       // 没拉起来照样交给 host：它在「服务不在」时记一行带会话 / 轮号的丢弃诊断。

@@ -78,7 +78,6 @@ export function turnFields(
     planFirst: boolean;
     /** 插件工具的注册开关：true 才注册 install_plugin / preview_plugin / list_plugins */
     pluginTools: boolean;
-    /** 设置 › 功能里关着的项；空数组时不进命令 */
     featuresOff: FeatureId[];
     /** 所属工作区名字（store-tools 的 scope 指引讲归属用）；语义同命令字段——缺席 = 翻不出名字 */
     workspaceName?: string;

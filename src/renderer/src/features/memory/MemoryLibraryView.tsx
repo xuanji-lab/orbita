@@ -24,6 +24,7 @@ import {
 import { mutateMemory, useMemoryEntries, useMemoryHistory, useMemoryScopes } from "./useMemory.ts";
 import { HistoryImport } from "./HistoryImport";
 import { historyActive } from "./history-view.ts";
+import { useFeature } from "../../feature-switches.ts";
 import "./memory.css";
 
 /**
@@ -126,6 +127,7 @@ function ScopePage(props: {
   const [adding, setAdding] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const history = useMemoryHistory(true);
+  const memoryOn = useFeature("memory");
   const all = props.token === "all";
   const scope = all ? null : (props.scopes?.find((item) => item.token === props.token) ?? null);
   const items = entries.data?.items ?? null;
@@ -177,22 +179,24 @@ function ScopePage(props: {
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          className="mem-btn"
-          aria-pressed={historyOpen}
-          onClick={() => setHistoryOpen((value) => !value)}
-        >
-          <Icon name="history" size={12} strokeWidth={1.8} />
-          {t.memory.historyOpen}
-        </button>
+        {memoryOn && (
+          <button
+            type="button"
+            className="mem-btn"
+            aria-pressed={historyOpen}
+            onClick={() => setHistoryOpen((value) => !value)}
+          >
+            <Icon name="history" size={12} strokeWidth={1.8} />
+            {t.memory.historyOpen}
+          </button>
+        )}
         <button type="button" className="mem-btn" onClick={() => setAdding((value) => !value)}>
           <Icon name="plus" size={12} strokeWidth={1.8} />
           {t.memory.add}
         </button>
       </header>
 
-      {(historyOpen || historyActive(history)) && (
+      {memoryOn && (historyOpen || historyActive(history)) && (
         <HistoryImport token={props.token} status={history} onClose={() => setHistoryOpen(false)} />
       )}
 

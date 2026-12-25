@@ -1096,10 +1096,6 @@ export type AgentCommand =
        * install_plugin / list_plugins / preview_plugin（只给根会话）。缺席 = 不注册（不经 submitTurn 的开轮）
        */
       pluginTools?: boolean;
-      /**
-       * 设置 › 功能里关着的项（featuresOff 的结果）：runtime 不注册它们的工具、不讲只为它们写的提示词。
-       * 全开时不带这个字段。
-       */
       featuresOff?: FeatureId[];
       /**
        * 意图系统（实验功能 intent-system）：开关开且这是根会话的用户原话时主进程
@@ -1249,7 +1245,6 @@ export type AgentCommand =
       answerPreferences?: AnswerPreferences;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
-      /** 关着的功能，语义同 submit */
       featuresOff?: FeatureId[];
       /** 意图系统（实验），语义同 submit：开关开时主进程装配；缺席 = 走与 main 一致的路径 */
       intent?: IntentTurnContext;
@@ -1321,7 +1316,6 @@ export type AgentCommand =
       planFirst?: boolean;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
-      /** 关着的功能，语义同 submit */
       featuresOff?: FeatureId[];
     }
   | { type: "listBuiltins" }

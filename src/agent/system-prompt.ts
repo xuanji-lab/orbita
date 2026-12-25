@@ -118,7 +118,6 @@ export interface SystemPromptInput {
    * 后两者都由 computerUseNetworkGuideline 分叉，段会被下面滤掉空串。
    */
   computerUse?: ComputerUseTurnContext;
-  /** 设置 › 功能里关着的项：只为它们写的段与段落不讲；缺席 = 全开 */
   featuresOff?: readonly FeatureId[];
 }
 

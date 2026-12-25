@@ -9,7 +9,6 @@ export type SettingsTab =
   | "general"
   | "guide"
   | "preferences"
-  /** 功能开关：哪些功能占界面、进提示词 */
   | "features"
   | "providers"
   | "migration"
@@ -48,7 +47,6 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "experimental", icon: "flask-conical" },
 ];
 
-/** 导航里列不列这一页：电脑使用跟实验开关走，LaTeX 跟「论文工具」走（侧栏导航与设置页的退回同用这一条） */
 export function settingsTabShown(id: SettingsTab, on: { computerUse: boolean; paper: boolean }): boolean {
   if (id === "computer-use") return on.computerUse;
   if (id === "latex") return on.paper;

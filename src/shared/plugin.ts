@@ -587,7 +587,6 @@ export function isBuiltinPluginName(name: string): boolean {
   return (BUILTIN_PLUGIN_NAMES as readonly string[]).includes(name);
 }
 
-/** 只为某个功能写的内置插件：功能关着时它们的技能不进技能索引、插件页不列它们 */
 const FEATURE_BUILTIN_PLUGINS: Partial<Record<FeatureId, readonly (typeof BUILTIN_PLUGIN_NAMES)[number][]>> = {
   automation: ["automation"],
   "sub-sessions": ["sub-agents"],

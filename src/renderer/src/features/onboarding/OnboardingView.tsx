@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import type { ThemePreference } from "@shared/settings";
 import { Icon } from "../../shell/Icon";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
+import { useFeature } from "../../feature-switches.ts";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { GUIDE, type Box, type GuideChapter, type GuidePage, type Loupe, type Pin, type ShotId, type StepPage } from "./onboarding-pages.ts";
@@ -125,6 +126,7 @@ export function OnboardingView(props: {
 }) {
   const t = useT();
   const copy = t.onboarding;
+  const docsSlidesOn = useFeature("docs-slides");
   const chapters = GUIDE;
   const flat = useMemo(() => flattenGuide(chapters), [chapters]);
   const [index, setIndex] = useState(() => stepGuide(props.startAt ?? 0, 0, flat.length));
@@ -285,14 +287,16 @@ export function OnboardingView(props: {
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      className="ob-try-btn"
-                      onClick={() => props.onTry(page.hint === true ? null : (pCopy.say ?? ""), page.open)}
-                    >
-                      <Icon name={page.open === undefined ? "corner-down-left" : FEATURE_ICON.slides} size={14} />
-                      {page.open === undefined ? copy.tryIt : page.open === "slides-new" ? copy.openNewSlides : copy.openSlides}
-                    </button>
+                    {(page.open === undefined || docsSlidesOn) && (
+                      <button
+                        type="button"
+                        className="ob-try-btn"
+                        onClick={() => props.onTry(page.hint === true ? null : (pCopy.say ?? ""), page.open)}
+                      >
+                        <Icon name={page.open === undefined ? "corner-down-left" : FEATURE_ICON.slides} size={14} />
+                        {page.open === undefined ? copy.tryIt : page.open === "slides-new" ? copy.openNewSlides : copy.openSlides}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

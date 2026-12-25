@@ -1,9 +1,5 @@
 /**
- * 设置 › 功能的单一表：每个可关的功能一行（图标、中英标题与一句话、属于哪些预设、占着右栏哪些面板）。
- * id 的唯一来源是 `@shared/settings` 的 FEATURE_IDS；`built: false` 的行还没做成开关，
- * 卡片不画、预设不碰它的键。做好一项 = 把它的 built 改成 true，再在各入口挂 `useFeature`。
- *
- * 文案中英内联而不进 messages-*，同 experimental-features.ts：一个功能的卡片文案放在一处。
+ * `built: false` 的项还没有各处的门：卡片不画，预设也不写它的键（写了就会关掉一个其实关不掉的功能）。
  */
 import { createContext, useContext } from "react";
 import { FEATURE_IDS, type FeatureId } from "../../shared/settings.ts";
@@ -20,9 +16,7 @@ export interface FeatureSwitch {
   title: LocalizedText;
   line: LocalizedText;
   built: boolean;
-  /** 「全部打开」不列：它开所有项 */
   presets: readonly Exclude<FeaturePreset, "all">[];
-  /** 关着时右栏不给开的面板 */
   panels: readonly RightPanelKind[];
 }
 
@@ -119,7 +113,6 @@ const TABLE: Record<FeatureId, FeatureSwitch> = {
 
 export const FEATURE_SWITCHES: readonly ({ id: FeatureId } & FeatureSwitch)[] = FEATURE_IDS.map((id) => ({ id, ...TABLE[id] }));
 
-/** 预设写进 settings.features 的补丁：做好了的项按成员开 / 关，没做好的键不碰 */
 export function presetPatch(preset: FeaturePreset): Partial<Record<FeatureId, boolean>> {
   const patch: Partial<Record<FeatureId, boolean>> = {};
   for (const feature of FEATURE_SWITCHES) {
@@ -129,12 +122,11 @@ export function presetPatch(preset: FeaturePreset): Partial<Record<FeatureId, bo
   return patch;
 }
 
-/** 这块右栏面板（右栏条目的 id 与面板同名）属于某个关着的功能吗 */
+/** panel 收的是右栏条目 id：条目与面板同名 */
 export function panelSwitchedOff(panel: string, off: readonly FeatureId[]): boolean {
   return off.some((id) => TABLE[id].panels.some((each) => each === panel));
 }
 
-/** settings.features 原值（App 提供）；缺席的项 = 开着 */
 export const FeaturesContext = createContext<Readonly<Partial<Record<FeatureId, boolean>>>>({});
 
 export function useFeature(id: FeatureId): boolean {
