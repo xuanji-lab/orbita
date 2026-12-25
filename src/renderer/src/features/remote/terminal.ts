@@ -2,7 +2,7 @@
  * 黑绿终端里的每一行。只写真发生过的：命令是应用连过去的那个目标，ssh 的原话照抄，数字是量回来的；
  * 「[n/5]」只从五个环节（computerLinks）来，和行头的格子同一个来源。
  */
-import { LINE_ECHO_COUNT, lineWorks, rankLines, type JoinLineTry, type LineCheckDone, type LineKind, type LineMeasured, type LineProgressBody } from "../../../../shared/remote-line.ts";
+import { LINE_ECHO_COUNT, lineWorks, rankLines, sameLine, type JoinLineTry, type LineBand, type LineCheckDone, type LineKind, type LineMeasured, type LineProgressBody } from "../../../../shared/remote-line.ts";
 import { parseSshAddress, type CloudHostVerified } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { ComputerLinks, Link } from "../../../../shared/remote-links.ts";
@@ -149,6 +149,32 @@ export function adviceOf(results: readonly LineCheckDone[], chosen: string | nul
     return remedy === null ? one : `${one} ${remedy}`;
   }
   return rows.advice.best(kindWord(best, m), msWord(best, m), lossWord(best, m), kindWord(other, m), Math.round(other.medianMs - best.medianMs));
+}
+
+const BAND_ORDER: Record<LineBand, number> = { good: 0, ok: 1, slow: 2, unstable: 3 };
+
+/**
+ * 「线路」里那一句：说留着还是换。正在用的能用、别的能用的线档位都不比它好：就行；有档位更好的：说更好的那条
+ * （按 rankLines 的先后挑）；正在用的不能用、别的能用：说走哪条；一条都不能用：没量成。同一档里差几毫秒不叫人换。
+ * 正在用的那条不在结果里：照加电脑时的说法
+ */
+export function panelAdviceOf(results: readonly LineCheckDone[], inUse: string | null, rows: RowMessages, m: LineMessages): string | null {
+  if (results.length === 0) return null;
+  const working = rankLines(results).filter((line): line is LineMeasured & { rank: number } => line.outcome === "measured" && lineWorks(line));
+  const used = inUse === null ? undefined : results.find((result) => sameLine(result.ssh, inUse));
+  if (used === undefined) return adviceOf(results, null, rows, m);
+  if (used.outcome !== "measured" || !lineWorks(used)) {
+    const best = working[0];
+    if (best === undefined) return rows.advice.none;
+    return rows.advice.broken(kindWord(used, m), kindWord(best, m), msWord(best, m), lossWord(best, m));
+  }
+  const better = working.find((line) => BAND_ORDER[line.verdict.band] < BAND_ORDER[used.verdict.band]);
+  if (better === undefined) {
+    const stay = rows.advice.stay(kindWord(used, m), msWord(used, m), lossWord(used, m));
+    const remedy = lineViewOf(used, m)?.remedy ?? null;
+    return remedy === null ? stay : `${stay} ${remedy}`;
+  }
+  return rows.advice.better(kindWord(better, m), msWord(better, m), lossWord(better, m), kindWord(used, m), msWord(used, m));
 }
 
 /**

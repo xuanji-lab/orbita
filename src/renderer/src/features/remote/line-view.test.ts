@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { lineVerdict, summarizeEchoes, type LineCheckResult, type LineMeasured } from "../../../../shared/remote-line.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { lineRowOf, lineStateOf, lineViewOf, type LineState, type LineView } from "./line-view.ts";
+import { lineRowOf, lineStateOf, lineViewOf, summaryStateOf, type LineState, type LineView } from "./line-view.ts";
 
 const AT = 1_766_000_000_000;
 
@@ -222,3 +222,38 @@ describe("线路那一行：点、一句话、多久以前", () => {
   });
 });
 
+
+describe("「线路」行头那一句跟着点开后量的结果", () => {
+  const m = zh.cloud.line;
+  const older = (): LineState => lineStateOf({ ...measured([30, 30, 30]), measuredAt: AT - 60_000 }, m);
+  const newer = { ...measured([80, 80, 80]), measuredAt: AT };
+
+  it("没在点开里量过：照旧", () => {
+    deepStrictEqual(summaryStateOf(older(), null, false, m), older());
+    deepStrictEqual(summaryStateOf({ kind: "never" }, null, false, m), { kind: "never" });
+  });
+
+  it("点开里量的比单量的新：按它说；不比它新：照旧", () => {
+    deepStrictEqual(summaryStateOf(older(), newer, false, m), lineStateOf(newer, m));
+    deepStrictEqual(summaryStateOf({ kind: "never" }, newer, false, m), lineStateOf(newer, m));
+    const same = { ...newer, measuredAt: AT - 60_000 };
+    deepStrictEqual(summaryStateOf(older(), same, false, m), older());
+    const stale = { ...newer, measuredAt: AT - 120_000 };
+    deepStrictEqual(summaryStateOf(older(), stale, false, m), older());
+    deepStrictEqual(summaryStateOf(older(), { outcome: "invalid", detail: "x" }, false, m), older());
+  });
+
+  it("点开里正在重量：说在量，点留着上一次的色", () => {
+    const shown = summaryStateOf(older(), null, true, m);
+    strictEqual(shown.kind, "measuring");
+    strictEqual(lineRowOf(shown, null, m).text, m.measuring);
+    strictEqual(lineRowOf(shown, null, m).tone, lineRowOf(older(), null, m).tone);
+    deepStrictEqual(summaryStateOf({ kind: "never" }, null, true, m), { kind: "measuring", previous: null });
+  });
+
+  it("行头自己在单量：照旧（不叠两层在量）", () => {
+    const own: LineState = { kind: "measuring", previous: null };
+    strictEqual(summaryStateOf(own, newer, true, m), own);
+    strictEqual(summaryStateOf(own, newer, false, m), own);
+  });
+});

@@ -348,7 +348,6 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "cloud.members.inviting": [[0], [1], [5]],
   // 线路：参数是线路的名字；要问中转站主人的话有没填好的（中转站地址为 null）与填好的
   "cloud.route.saved": [["Tailscale"]],
-  "cloud.route.lastKnown": [["Tailscale"]],
   "cloud.route.ownerMessage": [[null, "2222", "3", "3", "3"], ["3", "2222", "3", "3", "3"]],
   "cloud.join.sendKey": [[true], [false]],
   "cloud.invite.block": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", [], "relay"]],

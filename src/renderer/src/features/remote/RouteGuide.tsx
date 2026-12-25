@@ -1,32 +1,17 @@
-/** 中转站要从中转站连通一次、对上了才存；直接连 / Tailscale 选了就存。 */
+/** 中转站那条线路要先从中转站读到主机钥匙、和这台记着的对上了才加；Tailscale 几步给加入的人看。 */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { LinesView } from "@shared/remote-line";
 import "./join.css";
 import "./route.css";
-import {
-  CLOUD_ROUTE_KINDS,
-  parseSshAddress,
-  type CloudAuthMethods,
-  type CloudComputer,
-  type CloudProbe,
-  type CloudRelayDraft,
-  type CloudRelayTestResult,
-  type CloudRoute,
-  type CloudRouteKind,
-  type CloudSettings,
-} from "@shared/remote-setup";
+import { type CloudAuthMethods, type CloudComputer, type CloudProbe, type CloudRelayDraft } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import type { CloudViewer } from "./cloud-view.ts";
 import { CopyBox, Note } from "./SetupGuide.tsx";
 import { copyText } from "./setup-guide.ts";
 import {
   authCheckCommand,
-  guideModeOf,
-  looksTailscale,
-  managerRowsOf,
-  memberStatementOf,
   passwordOffCommands,
   RELAY_FIELDS,
   relayAskTitle,
@@ -35,16 +20,13 @@ import {
   relayOwnerMessage,
   relayTunnelCommand,
   relayTunnelFull,
-  routeOf,
   sshdPortOf,
   tailscalePingCommand,
   tailscaleStepsText,
 } from "./route-guide.ts";
-import type { AskRouteParts } from "./ask-orbita.ts";
+import { lineEditText, relayTrialOf, type RelayTrial } from "./lines-panel.ts";
 
 type RouteMessages = Messages["cloud"]["route"];
-
-const TAILSCALE_CONSOLE = "https://console.tailscale.com/admin/machines";
 
 /** 复制的东西不摆出来 */
 export function CopyButton(props: { text: string; label: string }) {
@@ -95,224 +77,24 @@ export function TailscaleSteps(props: { computer: string; address: string; copyA
   );
 }
 
-/** 点开的那一行「线路」里：管理员在这里定同事怎么连，成员看到管理员定的那一条 */
-export function RouteSetup(props: {
-  computer: CloudComputer;
-  probe: CloudProbe | undefined;
-  viewer: CloudViewer;
-  managerNames: string;
-  onSaved: (settings: CloudSettings, route: CloudRoute) => void;
-}) {
-  const r = useT().cloud.route;
-  const { computer, probe } = props;
-  const route = routeOf(computer, probe);
-  const connected = probe !== undefined && probe.reachable && probe.python3;
-  const mode = guideModeOf(props.viewer, connected);
-  const parts = useRef<AskRouteParts>({ open: null, saveFailure: null, relay: null });
-  return (
-    <div className="route route-inline">
-      {mode === "offline" && (
-        <div className="route-offline" data-route-mode="offline">
-          <p>{r.lastKnown(route === null ? r.unset : r.kind[route.kind])}</p>
-          {route !== null && props.viewer === "member" && <p>{memberStatementOf(r, route.kind, computer.name)}</p>}
-        </div>
-      )}
-      {mode === "member" && <MemberPage computer={computer} route={route} managerNames={props.managerNames} />}
-      {mode === "manager" && probe !== undefined && probe.reachable && (
-        <ManagerPage computer={computer} probe={probe} route={route} onSaved={props.onSaved} askRef={parts} />
-      )}
-    </div>
-  );
-}
-
-function MemberPage(props: { computer: CloudComputer; route: CloudRoute | null; managerNames: string }) {
-  const r = useT().cloud.route;
-  const { computer, route } = props;
-  return (
-    <div className="route-member" data-route-mode="member" data-route={route?.kind ?? "unset"}>
-      <p className="route-statement">{route === null ? r.unsetMember : memberStatementOf(r, route.kind, computer.name)}</p>
-      {route?.kind === "tailscale" && <TailscaleSteps computer={computer.name} address={route.address} copyAll={false} theirs={false} />}
-      {props.managerNames !== "" && <p className="cloud-secondary">{r.memberTell(props.managerNames)}</p>}
-    </div>
-  );
-}
-
-type Saving = { state: "idle" } | { state: "busy" } | { state: "saved"; kind: CloudRouteKind } | { state: "failed"; text: string };
-
-function ManagerPage(props: {
-  askRef: React.RefObject<AskRouteParts>;
-  computer: CloudComputer;
-  probe: Extract<CloudProbe, { reachable: true }>;
-  route: CloudRoute | null;
-  onSaved: (settings: CloudSettings, route: CloudRoute) => void;
-}) {
-  const t = useT();
-  const r = t.cloud.route;
-  const { computer, route } = props;
-  const rows = managerRowsOf(route, computer.ssh);
-  const [open, setOpen] = useState<CloudRouteKind | null>(rows.open);
-  const [addresses, setAddresses] = useState<Record<"direct" | "tailscale", string>>({
-    direct: route?.kind === "direct" ? route.address : computer.ssh,
-    tailscale: route?.kind === "tailscale" ? route.address : computer.ssh,
-  });
-  const [saving, setSaving] = useState<Saving>({ state: "idle" });
-  const { askRef } = props;
-  useEffect(() => {
-    askRef.current = { ...askRef.current, open, saveFailure: saving.state === "failed" ? saving.text : null };
-  }, [askRef, open, saving]);
-  const save = (kind: "direct" | "tailscale"): void => {
-    const address = addresses[kind].trim();
-    if (!parseSshAddress(address).ok) return;
-    setSaving({ state: "busy" });
-    api.remoteSetup
-      .routeSet({ computerId: computer.id, route: { kind, address } })
-      .then((result) => {
-        if (result.ok) {
-          setSaving({ state: "saved", kind });
-          props.onSaved(result.settings, result.route);
-        } else setSaving({ state: "failed", text: r.failed[result.failure](computer.name) });
-      })
-      .catch((cause: unknown) => setSaving({ state: "failed", text: cause instanceof Error ? cause.message : String(cause) }));
-  };
-  const pick = (kind: CloudRouteKind): void => {
-    setOpen(kind);
-    setSaving({ state: "idle" });
-    if (kind !== "relay" && route?.kind !== kind) save(kind);
-  };
-  return (
-    <div className="route-rows" role="radiogroup" aria-label={r.titleManager(computer.name)} data-route-mode="manager">
-      {CLOUD_ROUTE_KINDS.map((kind) => (
-        <div key={kind} className="route-row" data-route-row={kind} data-open={open === kind || undefined} data-saved={route?.kind === kind || undefined}>
-          <label className="route-row-head">
-            <input type="radio" name={`route-${computer.id}`} checked={open === kind} onChange={() => pick(kind)} />
-            <span className="route-row-text">
-              <span className="route-row-name">
-                <span className="cloud-title">{r.kind[kind]}</span>
-                {rows.looks === kind && <span className="route-looks cloud-secondary">{r.looksLike}</span>}
-              </span>
-              <span className="route-row-desc cloud-secondary">{r.rowDesc[kind](computer.name)}</span>
-            </span>
-          </label>
-          {open === kind && (
-            <div className="route-row-body">
-              {kind === "relay" ? (
-                <RelaySteps computer={computer} probe={props.probe} route={route} onSaved={props.onSaved} askRef={askRef} />
-              ) : (
-                <>
-                  <AddressField
-                    value={addresses[kind]}
-                    savedAddress={route?.kind === kind ? route.address : null}
-                    saving={saving}
-                    onChange={(value) => {
-                      setAddresses((current) => ({ ...current, [kind]: value }));
-                      setSaving({ state: "idle" });
-                    }}
-                    onSave={() => save(kind)}
-                  />
-                  {kind === "tailscale" && <TailscaleManager computer={computer.name} address={addresses.tailscale.trim()} />}
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function AddressField(props: { value: string; savedAddress: string | null; saving: Saving; onChange: (value: string) => void; onSave: () => void }) {
-  const t = useT();
-  const r = t.cloud.route;
-  const trimmed = props.value.trim();
-  const valid = parseSshAddress(trimmed).ok;
-  const changed = props.savedAddress !== null && trimmed !== props.savedAddress;
-  return (
-    <label className="cloud-field">
-      <span>{r.addressLabel}</span>
-      <span className="cloud-field-row">
-        <input
-          className="pv-input route-address"
-          value={props.value}
-          spellCheck={false}
-          aria-invalid={!valid || undefined}
-          onChange={(event) => props.onChange(event.target.value)}
-        />
-        {changed && (
-          <button type="button" className="pv-btn line" disabled={!valid || props.saving.state === "busy"} onClick={props.onSave}>
-            {props.saving.state === "busy" && <Icon name="loader-circle" size={14} spin />}
-            {r.saveAddress}
-          </button>
-        )}
-      </span>
-      {!valid && (
-        <span className="cloud-field-hint" data-bad role="alert">
-          {r.addressInvalid}
-        </span>
-      )}
-      {props.saving.state === "busy" && !changed && (
-        <span className="cloud-field-hint" role="status">
-          {r.saving}
-        </span>
-      )}
-      {props.saving.state === "saved" && (
-        <Note tone="ok" role="status">
-          {r.saved(r.kind[props.saving.kind])}
-        </Note>
-      )}
-      {props.saving.state === "failed" && (
-        <span className="cloud-field-hint" data-bad role="alert">
-          {props.saving.text}
-        </span>
-      )}
-    </label>
-  );
-}
-
-function TailscaleManager(props: { computer: string; address: string }) {
-  const r = useT().cloud.route;
-  const parsed = parseSshAddress(props.address);
-  const ipAddress = parsed.ok && looksTailscale(props.address) && !parsed.address.host.toLowerCase().endsWith(".ts.net");
-  return (
-    <div className="route-ts">
-      {ipAddress && <p className="cloud-field-hint">{r.tsIpNote}</p>}
-      <div className="route-sub">
-        <span className="route-sub-title">{r.tsYouDo}</span>
-        <ol className="route-list">
-          <ListItem n={1}>
-            <span>{r.tsShare}</span>
-            <a className="pv-btn line route-link" href={TAILSCALE_CONSOLE} target="_blank" rel="noreferrer">
-              <Icon name="external-link" size={14} strokeWidth={1.8} />
-              {r.tsConsole}
-            </a>
-          </ListItem>
-          <ListItem n={2}>
-            <span>{r.tsSend}</span>
-          </ListItem>
-        </ol>
-      </div>
-      <div className="route-sub">
-        <span className="route-sub-title">{r.tsTheirSteps}</span>
-        <TailscaleSteps computer={props.computer} address={props.address} copyAll theirs />
-      </div>
-    </div>
-  );
-}
-
 const EMPTY_DRAFT: CloudRelayDraft = { host: "", port: "", account: "", sshPort: "" };
 
 type Auth = { state: "checking" } | CloudAuthMethods;
-type Trial = { state: "idle" } | { state: "busy" } | { state: "done"; result: CloudRelayTestResult };
+type Trial = { state: "idle" } | { state: "busy" } | { state: "done"; result: RelayTrial };
 
-/** 只有第 1 步（密码登录关了）与第 5 步（连通了）会打勾 */
-function RelaySteps(props: {
-  askRef: React.RefObject<AskRouteParts>;
+/**
+ * 管理员加一条中转站线路：第 1 步（密码登录关了）与第 5 步（对上了主机钥匙、加上了）会打勾。
+ * 加的时候主进程先从中转站那个端口读主机钥匙，和这台记着的对上了才存（lineAdd）
+ */
+export function RelayLineSteps(props: {
   computer: CloudComputer;
   probe: Extract<CloudProbe, { reachable: true }>;
-  route: CloudRoute | null;
-  onSaved: (settings: CloudSettings, route: CloudRoute) => void;
+  onAdded: (view: LinesView) => void;
+  onCancel: () => void;
 }) {
   const t = useT();
   const r = t.cloud.route;
+  const words = t.cloud.lines;
   const { computer } = props;
   const [auth, setAuth] = useState<Auth>({ state: "checking" });
   const [draft, setDraft] = useState<CloudRelayDraft | null>(null);
@@ -346,30 +128,13 @@ function RelaySteps(props: {
       .relayDrafts()
       .then((drafts) => {
         if (!live) return;
-        const saved = props.route?.kind === "relay" ? props.route.relay : null;
-        setDraft(drafts[computer.id] ?? (saved === null ? EMPTY_DRAFT : { host: saved.host, port: String(saved.port), account: saved.account, sshPort: "" }));
+        setDraft(drafts[computer.id] ?? EMPTY_DRAFT);
       })
       .catch(() => live && setDraft(EMPTY_DRAFT));
     return () => {
       live = false;
     };
   }, [computer.id]);
-
-  const { askRef } = props;
-  useEffect(() => {
-    if (draft === null) return;
-    const fields = relayFieldsOf(draft);
-    askRef.current = {
-      ...askRef.current,
-      relay: { auth, host: draft.host, port: draft.port, account: draft.account, sshPort: draft.sshPort ?? "", bad: fields.bad, trial },
-    };
-  }, [askRef, auth, draft, trial]);
-  useEffect(
-    () => () => {
-      askRef.current = { ...askRef.current, relay: null };
-    },
-    [askRef],
-  );
 
   if (draft === null) return null;
   const edit = (key: keyof CloudRelayDraft, value: string): void => {
@@ -384,17 +149,18 @@ function RelaySteps(props: {
   const tunnel = relay === null || fields.sshPort === null ? null : relayTunnelCommand(relay, fields.sshPort, sshdPort);
   const tunnelFull = relay === null || fields.sshPort === null ? null : relayTunnelFull(relay, fields.sshPort, sshdPort, props.probe.os);
   const passwordOn = auth.state === "on";
-  const matched = (trial.state === "done" && trial.result.outcome === "match") || (trial.state === "idle" && props.route?.kind === "relay" && relay !== null && sameRelay(props.route, relay));
+  const matched = trial.state === "done" && trial.result.outcome === "match";
   const runOn = { icon: "server" as const, label: r.runOn(computer.name) };
   const tryOnce = (): void => {
     if (relay === null || passwordOn) return;
     setTrial({ state: "busy" });
     void flush()
-      .then(() => api.remoteSetup.relayTest({ computerId: computer.id, relay }))
+      .then(() => api.remoteSetup.lineAdd({ computerId: computer.id, line: { kind: "relay", relay } }))
       .then((result) => {
-        setTrial({ state: "done", result });
-        if (result.outcome === "match") props.onSaved(result.settings, result.route);
-        if (result.outcome === "password-on") check();
+        const outcome = relayTrialOf(result);
+        setTrial({ state: "done", result: outcome });
+        if (result.ok) props.onAdded(result.view);
+        if (outcome.outcome === "password-on") check();
       })
       .catch((cause: unknown) => setTrial({ state: "done", result: { outcome: "failed", detail: cause instanceof Error ? cause.message : String(cause) } }));
   };
@@ -495,22 +261,20 @@ function RelaySteps(props: {
       </RelayStep>
       <RelayStep n={5} done={matched} title={r.relayStep.test} id="test">
         <span className="cloud-actions">
-          <button type="button" className="pv-btn accent" disabled={relay === null || passwordOn || trial.state === "busy"} onClick={tryOnce}>
+          <button type="button" className="pv-btn line" disabled={relay === null || passwordOn || trial.state === "busy"} onClick={tryOnce}>
             {trial.state === "busy" && <Icon name="loader-circle" size={14} spin />}
-            {trial.state === "busy" ? r.trying : r.tryOnce}
+            {trial.state === "busy" ? words.adding : words.relayConfirm}
+          </button>
+          <button type="button" className="pv-btn line" onClick={props.onCancel}>
+            {words.cancel}
           </button>
         </span>
         {relay === null && <p className="cloud-field-hint">{r.needFields}</p>}
         {relay !== null && passwordOn && <p className="cloud-field-hint">{r.tryBlocked}</p>}
-        {trial.state === "idle" && matched && props.route !== null && <p className="cloud-field-hint">{r.relaySaved(props.route.address)}</p>}
-        {trial.state === "done" && <TrialLine result={trial.result} computer={computer.name} host={relay?.host ?? draft.host.trim()} r={r} />}
+        {trial.state === "done" && <TrialLine result={trial.result} computer={computer.name} host={relay?.host ?? draft.host.trim()} r={r} words={words} />}
       </RelayStep>
     </ol>
   );
-}
-
-function sameRelay(route: Extract<CloudRoute, { kind: "relay" }>, relay: { host: string; port: number; account: string }): boolean {
-  return route.relay.host === relay.host && route.relay.port === relay.port && route.relay.account === relay.account;
 }
 
 function RelayStep(props: { n: number; done: boolean; title: string; id: string; children: ReactNode }) {
@@ -527,14 +291,21 @@ function RelayStep(props: { n: number; done: boolean; title: string; id: string;
   );
 }
 
-function TrialLine(props: { result: CloudRelayTestResult; computer: string; host: string; r: RouteMessages }) {
+function TrialLine(props: { result: RelayTrial; computer: string; host: string; r: RouteMessages; words: Messages["cloud"]["lines"] }) {
   const { result, r } = props;
   if (result.outcome === "match") {
     return (
       <div data-trial="match">
         <Note tone="ok" role="status">
-          {r.result.match(props.computer, result.route.address)}
+          {r.result.match(props.computer, result.address)}
         </Note>
+      </div>
+    );
+  }
+  if (result.outcome === "line") {
+    return (
+      <div className="route-trial" role="alert" data-trial={result.failure}>
+        <Note tone="bad">{lineEditText(result.failure, props.computer, r, props.words)}</Note>
       </div>
     );
   }

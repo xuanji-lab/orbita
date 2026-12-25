@@ -85,3 +85,17 @@ export function lineRowOf(state: LineState, ago: string | null, m: LineMessages)
   const { view } = state;
   return { tone: view.tone, text: ago === null || view.measuredAt === null ? view.fact : [view.fact, ago].join(m.separator) };
 }
+
+/** 行头那一句：「线路」里正在重量时说在量；量了正在用的那条、比上次单量的新，就按它说 */
+export function summaryStateOf(state: LineState, measured: LineCheckResult | null, comparing: boolean, m: LineMessages): LineState {
+  const settled = settledStateOf(state, measured, m);
+  if (!comparing || settled.kind === "measuring") return settled;
+  return { kind: "measuring", previous: settled.kind === "done" ? settled.view : null };
+}
+
+function settledStateOf(state: LineState, measured: LineCheckResult | null, m: LineMessages): LineState {
+  if (measured === null || measured.outcome === "invalid" || state.kind === "measuring") return state;
+  const before = state.kind === "done" ? state.view.measuredAt : null;
+  if (before !== null && before >= measured.measuredAt) return state;
+  return lineStateOf(measured, m);
+}
