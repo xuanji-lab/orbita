@@ -27,6 +27,10 @@ import {
   marginFits,
   marginOn,
   openCardFor,
+  commentDrafts,
+  newCommentDraftKey,
+  replyDraftKey,
+  revealDelta,
   passagePreview,
   placeOf,
   placeThreads,
@@ -213,22 +217,73 @@ describe("layoutCards：卡与那段话齐平，挤了往下让", () => {
     deepStrictEqual([tops.get("early"), tops.get("late")], [20, 128]);
   });
 
-  it("active 那张钉在自己的位置，上面的往上让；让不出页边顶就整体往下推", () => {
+  it("active 那张钉在自己的位置，上面的往上让；让到页边顶上外面也不把它往下推", () => {
     const boxes = [
       { id: "a", want: 100, height: 80 },
       { id: "b", want: 120, height: 50 },
     ];
     const pinned = layoutCards(boxes, 8, "b");
     deepStrictEqual([pinned.get("a"), pinned.get("b")], [32, 120]);
-    const pushed = layoutCards(
+    const above = layoutCards(
       [
         { id: "a", want: 0, height: 80 },
         { id: "b", want: 10, height: 50 },
       ],
       8,
       "b",
+      36,
     );
-    deepStrictEqual([pushed.get("a"), pushed.get("b")], [0, 88]);
+    deepStrictEqual([above.get("a"), above.get("b")], [-52, 36]);
+  });
+
+  it("前面一摞高卡、active 在最后：仍与自己那段话齐平（不再被前面的卡顶到那段话下面去）", () => {
+    const boxes = [
+      { id: "q:pq_1", want: 300, height: 220 },
+      { id: "0000000000000001", want: 330, height: 180 },
+      { id: "q:pq_2", want: 360, height: 200 },
+      { id: "__editing", want: 400, height: 150 },
+    ];
+    const tops = layoutCards(boxes, 8, "__editing", 36);
+    strictEqual(tops.get("__editing"), 400);
+    deepStrictEqual([tops.get("q:pq_2"), tops.get("0000000000000001"), tops.get("q:pq_1")], [192, 4, -224]);
+  });
+
+  it("有 active：顺序照旧按那段话，前后谁也不压谁；后面的往下让", () => {
+    const boxes = [
+      { id: "e", want: 260, height: 70 },
+      { id: "a", want: 40, height: 90 },
+      { id: "c", want: 200, height: 120 },
+      { id: "b", want: 150, height: 60 },
+      { id: "d", want: 230, height: 50 },
+    ];
+    for (const active of ["a", "b", "c", "d", "e"]) {
+      const tops = layoutCards(boxes, 8, active, 36);
+      const want = boxes.find((box) => box.id === active)?.want ?? 0;
+      strictEqual(tops.get(active), want, `${active} 与它那段话齐平`);
+      const order = [...boxes].sort((x, y) => x.want - y.want);
+      for (let index = 1; index < order.length; index += 1) {
+        const prev = order[index - 1] as (typeof boxes)[number];
+        const next = order[index] as (typeof boxes)[number];
+        const prevTop = tops.get(prev.id) ?? Number.NaN;
+        const nextTop = tops.get(next.id) ?? Number.NaN;
+        strictEqual(nextTop >= prevTop + prev.height + 8, true, `active=${active}：${next.id} 排在 ${prev.id} 下面且不重叠`);
+      }
+    }
+  });
+
+  it("没有 active：照旧从上往下排，挤了往下让、不高过 floor", () => {
+    const tops = layoutCards(
+      [
+        { id: "a", want: 10, height: 90 },
+        { id: "b", want: 60, height: 60 },
+        { id: "c", want: 400, height: 60 },
+      ],
+      8,
+      null,
+      36,
+    );
+    deepStrictEqual([tops.get("a"), tops.get("b"), tops.get("c")], [36, 134, 400]);
+    deepStrictEqual(layoutCards([{ id: "a", want: 10, height: 90 }], 8, "gone", 36).get("a"), 36);
   });
 
   it("不高过 floor（页边顶上那一排键）", () => {
@@ -445,5 +500,57 @@ describe("新开一张卡落在哪", () => {
       ["q:pq_1", 228],
       ["q:pq_2", 400],
     ]);
+  });
+});
+
+describe("刚打开的卡整张看得见：滚多少", () => {
+  const view = { top: 100, bottom: 712 };
+  it("整张已在可见区里：不滚", () => {
+    strictEqual(revealDelta({ top: 300, bottom: 500 }, view, 12), 0);
+    strictEqual(revealDelta({ top: 112, bottom: 700 }, view, 12), 0);
+  });
+
+  it("下半截（按键）落在可见区下面：往下滚刚好够的一点", () => {
+    strictEqual(revealDelta({ top: 560, bottom: 760 }, view, 12), 60);
+  });
+
+  it("卡比可见区还高：卡顶停在可见区顶上，不把那段话滚出去", () => {
+    strictEqual(revealDelta({ top: 560, bottom: 1400 }, view, 12), 448);
+  });
+
+  it("卡顶在可见区上面：往上滚回来", () => {
+    strictEqual(revealDelta({ top: 40, bottom: 200 }, view, 12), -72);
+  });
+});
+
+describe("写了一半的评论与回复", () => {
+  it("关掉页边、在浮卡与页边之间挪（输入框重挂）时，按同一把键读回原样的字", () => {
+    const drafts = commentDrafts();
+    const key = newCommentDraftKey("local:s1", "m1", "方便画误差条");
+    drafts.set(key, "  这里的误差条\n要不要换成置信区间  ");
+    strictEqual(drafts.get(newCommentDraftKey("local:s1", "m1", "方便画误差条")), "  这里的误差条\n要不要换成置信区间  ");
+    const reply = replyDraftKey("local:s1", "0000000000000001");
+    drafts.set(reply, "同意");
+    strictEqual(drafts.get(replyDraftKey("local:s1", "0000000000000001")), "同意");
+  });
+
+  it("各记各的：另一条会话、另一段话、另一串、新评论与回复互不串", () => {
+    const drafts = commentDrafts();
+    drafts.set(newCommentDraftKey("local:s1", "m1", "方便画误差条"), "新评论");
+    drafts.set(replyDraftKey("local:s1", "m1"), "回复");
+    strictEqual(drafts.get(newCommentDraftKey("local:s2", "m1", "方便画误差条")), "");
+    strictEqual(drafts.get(newCommentDraftKey("local:s1", "m2", "方便画误差条")), "");
+    strictEqual(drafts.get(newCommentDraftKey("local:s1", "m1", "误差条")), "");
+    strictEqual(drafts.get(replyDraftKey("local:s1", "0000000000000002")), "");
+    strictEqual(drafts.get(newCommentDraftKey("local:s1", "m1", "方便画误差条")), "新评论");
+    strictEqual(drafts.get(replyDraftKey("local:s1", "m1")), "回复");
+  });
+
+  it("发出去或取消（写回空串）就清掉", () => {
+    const drafts = commentDrafts();
+    const key = replyDraftKey("local:s1", "0000000000000001");
+    drafts.set(key, "写了一半");
+    drafts.set(key, "");
+    strictEqual(drafts.get(key), "");
   });
 });

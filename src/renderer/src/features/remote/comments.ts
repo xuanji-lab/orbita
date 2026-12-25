@@ -147,8 +147,8 @@ export interface CardBox {
 }
 
 /**
- * 卡按那段话的位置排，挤了往下让；active（正在写、刚点开的）那张钉在自己的位置，上面挤不下的往上让。
- * 返回每张卡的顶；不会高过 floor（页边顶上那一排键的下缘）
+ * 卡按那段话的位置排，挤了往下让。active（正在写、刚点开的）那张总与自己那段话齐平：在它前面的往上让，
+ * 让到页边顶上外面也行；在它后面的往下让。没有 active 时从上往下排，不高过 floor（页边顶上那一排键的下缘）
  */
 export function layoutCards(boxes: readonly CardBox[], gap: number, active: string | null = null, floor = 0): Map<string, number> {
   const sorted = [...boxes].sort((a, b) => a.want - b.want || a.id.localeCompare(b.id));
@@ -173,16 +173,56 @@ export function layoutCards(boxes: readonly CardBox[], gap: number, active: stri
     tops.set(box.id, top);
     ceiling = top;
   }
-  // 往上让出了顶：整体往下推回来，宁可 active 那张偏下一点也不让卡跑到页边外面
-  const overflow = Math.min(0, ...sorted.slice(0, pin + 1).map((box) => (tops.get(box.id) ?? floor) - floor));
-  if (overflow < 0) for (const box of sorted.slice(0, pin + 1)) tops.set(box.id, (tops.get(box.id) ?? floor) - overflow);
-  let bottom = (tops.get(pinned.id) ?? 0) + pinned.height;
+  let bottom = pinTop + pinned.height;
   for (const box of sorted.slice(pin + 1)) {
     const top = Math.max(box.want, bottom + gap);
     tops.set(box.id, top);
     bottom = top + box.height;
   }
   return tops;
+}
+
+/** 一段竖直的范围（视口坐标） */
+export interface Span {
+  top: number;
+  bottom: number;
+}
+
+/**
+ * 刚打开的卡要整张看得见：滚动区往下（正）或往上（负）滚多少。只滚刚好够的那一点；
+ * 卡比可见区还高时让卡顶（与它那段话）留在可见区里
+ */
+export function revealDelta(card: Span, view: Span, pad: number): number {
+  const top = view.top + pad;
+  const bottom = view.bottom - pad;
+  if (card.top < top) return card.top - top;
+  if (card.bottom <= bottom) return 0;
+  return Math.min(card.bottom - bottom, card.top - top);
+}
+
+/** 写了一半的评论与回复，按会话与那张卡记：卡在页边与浮卡之间挪、页边开合重挂时字还在；发出去或取消才清 */
+export interface CommentDrafts {
+  get: (key: string) => string;
+  set: (key: string, text: string) => void;
+}
+
+export function commentDrafts(): CommentDrafts {
+  const texts = new Map<string, string>();
+  return {
+    get: (key) => texts.get(key) ?? "",
+    set: (key, text) => {
+      if (text === "") texts.delete(key);
+      else texts.set(key, text);
+    },
+  };
+}
+
+export function newCommentDraftKey(source: string, messageId: string, anchorText: string): string {
+  return JSON.stringify(["new", source, messageId, anchorText]);
+}
+
+export function replyDraftKey(source: string, threadId: string): string {
+  return JSON.stringify(["reply", source, threadId]);
 }
 
 /**

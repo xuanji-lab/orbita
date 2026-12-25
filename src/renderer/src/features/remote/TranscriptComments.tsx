@@ -25,17 +25,21 @@ import { QuoteCard, quoteRange, useQuoteBasket } from "../chat/QuoteBasket.tsx";
 import { waitingQuotes, type PendingQuote, type QuoteDestination } from "../chat/quote-basket.ts";
 import {
   anchorOf,
+  commentDrafts,
   findPassage as passageIn,
   handable,
   layoutCards,
   marginFits,
   marginOn,
   MARGIN_WIDTH,
+  newCommentDraftKey,
   openCardFor,
   passagePreview,
   placeOf,
   placeThreads,
   rememberMargin,
+  replyDraftKey,
+  revealDelta,
   threadDraft,
   unseenIn,
   type CardBox,
@@ -101,6 +105,7 @@ interface Geo {
 }
 
 const CARD_GAP = 8;
+const REVEAL_PAD = 12;
 const FLOAT_WIDTH = 300;
 const EDITING = "__editing";
 /** 引用卡在卡位、浮卡、高度表里的键；评论串的 id 是 16 位十六进制，撞不上 */
@@ -110,6 +115,24 @@ function marginQuotesSig(quotes: MarginQuotes): string {
   const { destination } = quotes;
   const where = destination.kind === "ready" ? ["ready", destination.key, destination.sessionId ?? "", destination.title] : ["refused", destination.why];
   return JSON.stringify([quotes.source, quotes.fresh, ...where]);
+}
+
+/** 跟着会话与卡记，不跟着输入框：输入框在页边与浮卡之间挪、页边开合时会重挂 */
+const drafts = commentDrafts();
+
+/** 那张卡（连同它那段话）在滚动区里整张露出来；滚刚好够的一点 */
+function revealCard(card: HTMLElement, row: HTMLElement, where: Geo | undefined): void {
+  const container = row.closest<HTMLElement>(".scroll");
+  if (container === null) return;
+  const box = container.getBoundingClientRect();
+  const rect = card.getBoundingClientRect();
+  const passageTop = where === undefined ? rect.top : row.getBoundingClientRect().top + where.top;
+  const delta = revealDelta(
+    { top: Math.min(rect.top, passageTop), bottom: rect.bottom },
+    { top: Math.max(0, box.top), bottom: Math.min(window.innerHeight, box.bottom) },
+    REVEAL_PAD,
+  );
+  if (Math.abs(delta) >= 1) container.scrollBy({ top: delta, behavior: "smooth" });
 }
 
 /** 每个视图一份：主区与右栏可能同时各有一份，合起来交给 CSS.highlights */
@@ -245,6 +268,20 @@ export function useTranscriptComments(args: {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [floating, setFloating] = useState<string | null>(null);
   const [active, setActive] = useState<string | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const [replying, setReplying] = useState<ReadonlyMap<string, { re: string | undefined }>>(new Map());
+  const setReplyingFor = useCallback((threadId: string, next: { re: string | undefined } | null) => {
+    setReplying((current) => {
+      const copy = new Map(current);
+      if (next === null) copy.delete(threadId);
+      else copy.set(threadId, next);
+      return copy;
+    });
+  }, []);
+  // 刚打开、刚点到的那张卡：等它落定（量完高、排好位）再让它整张露出来
+  const [reveal, setReveal] = useState<{ key: string; token: number } | null>(null);
+  const show = useCallback((key: string) => setReveal({ key, token: Date.now() }), []);
   const [flashCard, setFlashCard] = useState<{ id: string; token: number } | null>(null);
   const [showDone, setShowDone] = useState(false);
   const [lostOpen, setLostOpen] = useState(false);
@@ -350,6 +387,32 @@ export function useTranscriptComments(args: {
 
   const pulseCard = useCallback((id: string) => setFlashCard({ id, token: Date.now() }), []);
 
+  useEffect(() => {
+    if (reveal === null) return undefined;
+    let frame = 0;
+    let tries = 0;
+    let last: { top: number; height: number } | null = null;
+    const step = (): void => {
+      frame = 0;
+      tries += 1;
+      const row = rowRef.current;
+      const card = row?.querySelector<HTMLElement>(`[data-card-key="${CSS.escape(reveal.key)}"]`) ?? null;
+      if (row !== null && card !== null) {
+        const rect = card.getBoundingClientRect();
+        if (last !== null && Math.abs(rect.top - last.top) < 0.5 && Math.abs(rect.height - last.height) < 0.5) {
+          revealCard(card, row, geoRef.current.get(reveal.key));
+          return;
+        }
+        last = { top: rect.top, height: rect.height };
+      }
+      if (tries < 40) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => {
+      if (frame !== 0) cancelAnimationFrame(frame);
+    };
+  }, [reveal]);
+
   // 点正文里标着的那段：页边开着就让它的卡闪一下，关着 / 放不下就浮出那张卡
   useEffect(() => {
     const row = rowRef.current;
@@ -376,6 +439,7 @@ export function useTranscriptComments(args: {
           setActive(id);
           pulseCard(id);
         } else setFloating(id);
+        show(id);
         return;
       }
       for (const thread of threadsRef.current) {
@@ -392,12 +456,13 @@ export function useTranscriptComments(args: {
           setActive(thread.id);
           pulseCard(thread.id);
         } else setFloating(thread.id);
+        show(thread.id);
         return;
       }
     };
     row.addEventListener("click", onClick);
     return () => row.removeEventListener("click", onClick);
-  }, [hasCards, marginShown, showDone, pulseCard, rowEpoch]);
+  }, [hasCards, marginShown, showDone, pulseCard, show, rowEpoch]);
 
   // 刚按「引用」新开的卡：页边关着就打开（与状态卡的开关同一个记法），放不下就浮在那段话下面
   const freshSeen = useRef<string | null>(null);
@@ -411,15 +476,21 @@ export function useTranscriptComments(args: {
     if (open.turnOn) setOn(true);
     setActive(quoteKey(fresh));
     if (open.floating) setFloating(quoteKey(fresh));
-  }, [fresh, ready, on, setOn, fits]);
+    show(quoteKey(fresh));
+  }, [fresh, ready, on, setOn, fits, show]);
 
   // 浮卡：按 Esc 或在卡外按下就收
   useEffect(() => {
     if (floating === null && !(editing !== null && !marginShown)) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
-        setFloating(null);
-        if (!marginShown) setEditing(null);
+        if (floating !== null || marginShown) {
+          setFloating(null);
+          return;
+        }
+        const edit = editingRef.current;
+        if (edit !== null) drafts.set(newCommentDraftKey(marginKey, edit.messageId, edit.anchor.text), "");
+        setEditing(null);
       }
     };
     const onDown = (event: PointerEvent): void => {
@@ -433,7 +504,7 @@ export function useTranscriptComments(args: {
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onDown, true);
     };
-  }, [floating, editing, marginShown]);
+  }, [floating, editing, marginShown, marginKey]);
 
   // 从留言页签点过来：等那一轮读到、原文挂上页面再停过去，只停一次
   const focusApplied = useRef(0);
@@ -456,10 +527,11 @@ export function useTranscriptComments(args: {
           setActive(thread.id);
           pulseCard(thread.id);
         } else setFloating(thread.id);
+        show(thread.id);
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [focus, threads, placed, jump, marginShown, pulseCard, transcript]);
+  }, [focus, threads, placed, jump, marginShown, pulseCard, show, transcript]);
 
   const act = useCallback(
     (run: Promise<string | null>) => {
@@ -486,10 +558,11 @@ export function useTranscriptComments(args: {
           setActive(EDITING);
           setEditing({ anchor, messageId });
           if (openCardFor({ on, fits: true }).turnOn) setOn(true);
+          show(EDITING);
         },
       },
     };
-  }, [source, transcript, on, setOn]);
+  }, [source, transcript, on, setOn, show]);
 
   const nameOf = useCallback((thread: SourcedThread, note: RemoteNote) => notePersonName(note.from, thread.me, t), [t]);
   const hand = args.onHandToAgent;
@@ -555,7 +628,14 @@ export function useTranscriptComments(args: {
         flash={flashCard !== null && flashCard.id === thread.id ? flashCard.token : 0}
         nameOf={(note) => nameOf(thread, note)}
         onJump={placed.places.has(thread.id) ? () => jump(thread) : null}
-        onFocus={() => setActive(thread.id)}
+        onFocus={() => {
+          if (activeRef.current === thread.id) return;
+          setActive(thread.id);
+          if (place !== "list") show(thread.id);
+        }}
+        replying={replying.get(thread.id) ?? null}
+        onReplying={(next) => setReplyingFor(thread.id, next)}
+        draftKey={replyDraftKey(marginKey, thread.id)}
         onMeasure={place === "margin" ? (height) => measure(thread.id, height) : null}
         onSeen={(ids) => source.markSeen(thread, ids)}
         onReply={(text, re) => source.post({ kind: "reply", thread, ...(re === undefined ? {} : { re }) }, text)}
@@ -566,16 +646,19 @@ export function useTranscriptComments(args: {
       />
     );
 
+  const editingDraft = editing === null ? "" : newCommentDraftKey(marginKey, editing.messageId, editing.anchor.text);
   const editor =
     source === null || editing === null ? null : (
       <CommentEditor
-        key={`${editing.messageId}:${editing.anchor.text}`}
+        key={editingDraft}
+        draftKey={editingDraft}
         anchor={editing.anchor}
         visibility={source.visibility}
         place={marginShown ? "margin" : "floating"}
         onMeasure={marginShown ? (height) => measure(EDITING, height) : null}
         onSend={postNew}
         onClose={() => {
+          drafts.set(editingDraft, "");
           setEditing(null);
           setActive(null);
         }}
@@ -600,7 +683,9 @@ export function useTranscriptComments(args: {
         flash={flashCard !== null && flashCard.id === id ? flashCard.token : 0}
         onFocus={() => {
           freshFocused.current = item.id;
+          if (activeRef.current === id) return;
           setActive(id);
+          show(id);
         }}
         onMeasure={place === "margin" ? (height) => measure(id, height) : null}
         style={place === "margin" ? { top: tops.get(id) ?? 0 } : undefined}
@@ -663,7 +748,13 @@ export function useTranscriptComments(args: {
               title={t.comments.markerTitle(thread.entries.length)}
               aria-label={t.comments.markerTitle(thread.entries.length)}
               style={{ left: Math.min(where.endLeft + 1, Math.max(0, rowWidth - 20)), top: where.endTop - 8 }}
-              onClick={() => setFloating((current) => (current === thread.id ? null : thread.id))}
+              onClick={() => {
+                if (floating === thread.id) setFloating(null);
+                else {
+                  setFloating(thread.id);
+                  show(thread.id);
+                }
+              }}
             >
               {thread.entries.length}
             </button>,
@@ -683,7 +774,8 @@ export function useTranscriptComments(args: {
             {cardFor(floatingThread, "floating")}
           </div>
         )}
-        {!marginShown && editor !== null && (
+        {/* 浮着的只有一张：点开别的卡时写了一半的输入框先让开，那张收起后原样回来 */}
+        {!marginShown && floating === null && editingGeo !== undefined && editor !== null && (
           <div data-comment-floating>{editor}</div>
         )}
       </>
@@ -747,7 +839,6 @@ function QuoteSlot(props: {
   useEffect(() => {
     if (props.flash === 0) return undefined;
     setFlashing(true);
-    ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     const timer = window.setTimeout(() => setFlashing(false), 1200);
     return () => window.clearTimeout(timer);
   }, [props.flash, ref]);
@@ -758,6 +849,7 @@ function QuoteSlot(props: {
       }}
       className="quote-slot"
       data-place={props.place}
+      data-card-key={quoteKey(props.item.id)}
       data-flash={flashing || undefined}
       style={props.style}
       onFocusCapture={props.onFocus}
@@ -805,6 +897,10 @@ function ThreadCard(props: {
   /** null = 原文不在页面上（找不回来的那几串） */
   onJump: (() => void) | null;
   onFocus: () => void;
+  /** 回复框开着没有、回的是哪一条：记在外面，卡重挂时还开着 */
+  replying: { re: string | undefined } | null;
+  onReplying: (next: { re: string | undefined } | null) => void;
+  draftKey: string;
   onMeasure: ((height: number) => void) | null;
   onSeen: (noteIds: readonly string[]) => void;
   onReply: (text: string, re: string | undefined) => Promise<string | null>;
@@ -817,7 +913,7 @@ function ThreadCard(props: {
   const t = useT();
   const { thread } = props;
   const ref = useHeight(props.onMeasure);
-  const [replying, setReplying] = useState<{ re: string | undefined } | null>(null);
+  const { replying, onReplying: setReplying } = props;
   const [pulse, setPulse] = useState<string | null>(null);
   const unseen = unseenIn(thread, thread.me);
   const unseenKey = unseen.map((note) => note.id).join(",");
@@ -846,7 +942,6 @@ function ThreadCard(props: {
   useEffect(() => {
     if (props.flash === 0) return undefined;
     setFlashing(true);
-    ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     const timer = window.setTimeout(() => setFlashing(false), 1200);
     return () => window.clearTimeout(timer);
   }, [props.flash, ref]);
@@ -864,6 +959,7 @@ function ThreadCard(props: {
       }}
       className="comment-card"
       data-place={props.place}
+      data-card-key={props.place === "list" ? undefined : thread.id}
       data-state={thread.state}
       data-thread-id={thread.id}
       data-flash={flashing || undefined}
@@ -900,6 +996,7 @@ function ThreadCard(props: {
       )}
       {replying !== null && thread.state === "open" ? (
         <ReplyBox
+          draftKey={props.draftKey}
           to={replying.re === undefined ? null : (byId.get(replying.re) ?? null)}
           nameOf={props.nameOf}
           onClearTo={() => setReplying({ re: undefined })}
@@ -908,7 +1005,10 @@ function ThreadCard(props: {
             if (failed === null) setReplying(null);
             return failed;
           }}
-          onClose={() => setReplying(null)}
+          onClose={() => {
+            drafts.set(props.draftKey, "");
+            setReplying(null);
+          }}
         />
       ) : (
         <div className="comment-acts">
@@ -996,8 +1096,15 @@ function CommentEntry(props: {
 }
 
 /** 输入法确认候选词的 Enter 不算发送；发不出去字留在框里 */
-function useSendBox(onSend: (text: string) => Promise<string | null>) {
-  const [text, setText] = useState("");
+function useSendBox(onSend: (text: string) => Promise<string | null>, draftKey: string) {
+  const [text, setTextState] = useState(() => drafts.get(draftKey));
+  const setText = useCallback(
+    (next: string) => {
+      drafts.set(draftKey, next);
+      setTextState(next);
+    },
+    [draftKey],
+  );
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const problem = noteTextProblem(text);
@@ -1020,7 +1127,10 @@ function SendBoxInput(props: { box: ReturnType<typeof useSendBox>; placeholder: 
   const { box } = props;
   const ref = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
-    ref.current?.focus({ preventScroll: true });
+    const input = ref.current;
+    if (input === null) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
   }, []);
   return (
     <textarea
@@ -1060,6 +1170,7 @@ function BoxProblems(props: { box: ReturnType<typeof useSendBox> }) {
 }
 
 function ReplyBox(props: {
+  draftKey: string;
   to: RemoteNote | null;
   nameOf: (note: RemoteNote) => string;
   onClearTo: () => void;
@@ -1067,7 +1178,7 @@ function ReplyBox(props: {
   onClose: () => void;
 }) {
   const t = useT();
-  const box = useSendBox(props.onSend);
+  const box = useSendBox(props.onSend, props.draftKey);
   return (
     <div className="comment-reply">
       {props.to !== null && (
@@ -1095,6 +1206,7 @@ function ReplyBox(props: {
 }
 
 function CommentEditor(props: {
+  draftKey: string;
   anchor: NoteAnchor;
   visibility: CommentSource["visibility"];
   place: "margin" | "floating";
@@ -1104,7 +1216,7 @@ function CommentEditor(props: {
   style: React.CSSProperties;
 }) {
   const t = useT();
-  const box = useSendBox(props.onSend);
+  const box = useSendBox(props.onSend, props.draftKey);
   const ref = useHeight(props.onMeasure);
   return (
     <div
@@ -1113,6 +1225,7 @@ function CommentEditor(props: {
       }}
       className="comment-card comment-editor"
       data-place={props.place}
+      data-card-key={EDITING}
       data-comment-editor
       style={props.style}
     >

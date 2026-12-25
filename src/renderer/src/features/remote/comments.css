@@ -33,6 +33,7 @@
 .comment-margin-head {
   position: relative;
   z-index: 1;
+  background: var(--color-bg-panel);
   display: flex;
   flex-wrap: wrap;
   align-items: center;

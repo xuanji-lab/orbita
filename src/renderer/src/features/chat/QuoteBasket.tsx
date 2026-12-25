@@ -54,7 +54,6 @@ export function QuoteCard(props: {
   useEffect(() => {
     if (autoFocus !== true) return;
     inputRef.current?.focus({ preventScroll: true });
-    inputRef.current?.scrollIntoView({ block: "nearest" });
   }, [autoFocus]);
   const placed = item.placedIn !== null;
   const place = (): void => {
