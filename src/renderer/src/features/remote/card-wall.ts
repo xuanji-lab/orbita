@@ -1,0 +1,84 @@
+/** 读的是算出来的 grid-template-columns（「299px 299px」），不是写在 CSS 里的 repeat() */
+export function wallColumnsOf(template: string): number {
+  const parts = template.trim().split(/\s+/).filter((part) => part !== "" && part !== "none");
+  return Math.max(1, parts.length);
+}
+
+export interface OpenCell {
+  /** 从 1 起，同 CSS grid 的线号 */
+  column: number;
+  columnSpan: number;
+  row: number;
+  rowSpan: number;
+}
+
+export function openCellOf(index: number, columns: number, rows = 2): OpenCell {
+  const cols = Math.max(1, Math.floor(columns));
+  const span = Math.min(2, cols);
+  const at = Math.max(0, Math.floor(index));
+  return { column: Math.min(at % cols, cols - span) + 1, columnSpan: span, row: Math.floor(at / cols) + 1, rowSpan: Math.max(2, Math.floor(rows)) };
+}
+
+/** 点开的卡不在里面滚：要几行就占几行，至少两行 */
+export function rowSpanOf(contentHeight: number, rowHeight: number, gap: number): number {
+  if (!(rowHeight > 0)) return 2;
+  return Math.max(2, Math.ceil((contentHeight + gap) / (rowHeight + gap) - 0.001));
+}
+
+export interface Span {
+  top: number;
+  bottom: number;
+}
+
+export const REVEAL_MARGIN = 12;
+
+/**
+ * 墙重排后（右栏开合、窗口变宽变窄）点开的那张要还在眼前，人接着做下一步。
+ * 卡头和轮到的那一行都在视野里就不动；不然挪最少的距离，放不下时卡头优先。正数往下滚。
+ */
+export function revealScrollOf(view: Span, head: Span, focus: Span | null, margin = REVEAL_MARGIN): number {
+  const top = head.top;
+  const bottom = Math.max(head.bottom, focus?.bottom ?? head.bottom);
+  if (top >= view.top && bottom <= view.bottom) return 0;
+  if (top < view.top) return top - margin - view.top;
+  const keepHead = top - margin - view.top;
+  return Math.max(0, Math.min(bottom + margin - view.bottom, keepHead));
+}
+
+export interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface Flip {
+  dx: number;
+  dy: number;
+  sx: number;
+  sy: number;
+}
+
+export function flipOf(before: Box, after: Box): Flip | null {
+  if (after.width <= 0 || after.height <= 0) return null;
+  const flip = { dx: before.left - after.left, dy: before.top - after.top, sx: before.width / after.width, sy: before.height / after.height };
+  const still = Math.abs(flip.dx) < 1 && Math.abs(flip.dy) < 1 && Math.abs(flip.sx - 1) < 0.01 && Math.abs(flip.sy - 1) < 0.01;
+  return still ? null : flip;
+}
+
+export function resizedOf(flip: Flip): boolean {
+  return Math.abs(flip.sx - 1) >= 0.01 || Math.abs(flip.sy - 1) >= 0.01;
+}
+
+export const WALL_MOTION_MS = 240;
+
+export function wallMotionMs(reducedMotion: boolean): number {
+  return reducedMotion ? 0 : WALL_MOTION_MS;
+}
+
+/** 刚加完的那台接着量线路，所以开在「线路」 */
+export type CardTab = "members" | "lines" | "details";
+
+export function cardTabOf(opened: "line" | null): CardTab {
+  return opened === "line" ? "lines" : "members";
+}

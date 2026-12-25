@@ -24,7 +24,7 @@ import {
   switchedViewOf,
   switchLineOf,
 } from "./lines-panel.ts";
-import { adviceOf, eventsOfResults, measureLines, measureStep, NO_MEASURE, panelAdviceOf } from "./terminal.ts";
+import { adviceOf, eventsOfResults, lineFactOf, lineFactText, measureStep, NO_MEASURE, panelAdviceOf } from "./line-progress.ts";
 
 const NOW = 1_800_000_000_000;
 const HOME = "dev@100.64.0.10";
@@ -297,17 +297,17 @@ describe("页面接线（读源码）", () => {
     return panel.slice(start, end);
   };
 
-  it("同一块终端用 lineCompare 带 run 量每条线；点开时先看 measureOnOpen（点过「再量一次」就量）", () => {
+  it("用 lineCompare 带 run 一条接一条量每条线；点开时先看 measureOnOpen（刚加完就量）", () => {
     match(panel, /lineCompare\(\{ computerId: computer\.id, run: follow\.run \}\)/);
     match(panel, /followRun\("compare"/);
     match(panel, /measureOnOpen\(next, Date\.now\(\), asked\)/);
     match(panel, /if \(asked\) onAskTaken\(\);/);
-  });
+  });;
 
-  it("开着时点「再量一次」：读到线路之后才量，量之前把这一次的请求收下", () => {
-    match(between("useEffect(() => {\n    if (!props.asked || !loaded.current) return;", "}, [props.asked]);"), /onAskTaken\(\);\s*measure\(\);/);
-    match(panel, /loaded\.current = true;/);
-  });
+  it("每条线那一句跟着这一次的事件：lineFactOf(地址, 上次的, 这一次的)，在量时最后一行说在量", () => {
+    match(panel, /const fact = lineFactOf\(row\.address, last, run\);/);
+    match(panel, /\{measuring \? t\.cloud\.cards\.busy\.lines : \(advice \?\? ""\)\}/);
+  });;
 
   it("开着时跟着 onLineSwitched，只收这台的", () => {
     match(panel, /onLineSwitched\(\(event\) => \{\s*const next = live \? switchedViewOf\(event, computer\.id\) : null;\s*if \(next !== null\) setView\(next\);\s*\}\)/);
@@ -319,29 +319,30 @@ describe("页面接线（读源码）", () => {
 
   it("行尾按 row.action：换回去调 lineBack，走这条调 lineChoose，两样在量的时候都按不下", () => {
     match(panel, /const blocked = lineActionBlocked\(busy, measuring\);/);
-    match(panel, /row\.action === "back" \? \(\s*<button type="button" className="pv-btn line cl-row-btn" disabled=\{blocked\} onClick=\{back\}>/);
-    match(panel, /<button type="button" className="pv-btn line cl-row-btn" disabled=\{blocked\} onClick=\{\(\) => choose\(row\.address\)\}>/);
-  });
+    match(panel, /row\.action === "back" \? \(\s*<button type="button" className="pv-btn line" disabled=\{blocked\} onClick=\{back\}>/);
+    match(panel, /<button type="button" className="pv-btn line" disabled=\{blocked\} onClick=\{\(\) => choose\(row\.address\)\}>/);
+  });;
 
-  it("删掉：只在 row.remove 的行有 ⋯；⋯ 里只问一句，确认之后才 lineRemove", () => {
-    match(panel, /\{row\.remove \? \(\s*<Menu/);
-    match(panel, /onSelect: \(\) => setAsking\(row\.address\)/);
-    match(panel, /const asked = listed\?\.rows\.find\(\(row\) => row\.remove && row\.address === asking\) \?\? null;/);
-    const calls = panel.split("remove(asked.address)").length - 1;
-    strictEqual(calls, 1);
-    const confirm = between('{asked !== null && (', "</div>");
-    ok(confirm.includes("onClick={() => remove(asked.address)}"));
+  it("删掉：只在 row.remove 的行有 ⋯；⋯ 里先说后果，确认之后才 lineRemove（同侧栏移除共享工作区的菜单二段式）", () => {
+    match(panel, /\(row\.remove \? \(\s*<Menu\s*items=\{menuOf\(row\.address\)\}/);
+    const menu = between("const menuOf = (address: string): MenuItem[] =>", "return (");
+    match(menu, /asking === address\s*\?\s*\[\s*\{ id: "ask", label: words\.removeAsk\(address\), fact: true \}/);
+    match(menu, /\{ id: "cancel", label: words\.removeKeep, icon: "x", keepOpen: true, onSelect: \(\) => setAsking\(null\) \}/);
+    match(menu, /\{ id: "confirm", label: words\.removeConfirm, icon: "trash-2", danger: true, disabled: busy !== null, onSelect: \(\) => remove\(address\) \}/);
+    match(menu, /keepOpen: true, onSelect: \(\) => setAsking\(address\) \}\]/);
     strictEqual(panel.split(/\bremove\(/).length - 1, 1, "lineRemove 只从确认那一下走");
-  });
+    ok(!panel.includes("danger-solid"));
+  });;
 
-  it("加的两个按钮与两种加法都看 listed.add；加上之后重量", () => {
+  it("「加线路」的两种加法都看 listed.add；加上之后重量", () => {
     match(panel, /adding === "address" && listed\?\.add\.address === true && <AddAddress/);
     match(panel, /adding === "relay" && listed\?\.add\.relay === true && props\.probe !== undefined && props\.probe\.reachable/);
-    match(panel, /const addButtons = listed === null \? null : addButtonsOf\(listed\.add, adding !== null, asked !== null\);/);
-    match(panel, /\{addButtons\.address && \(/);
-    match(panel, /\{addButtons\.relay && \(/);
+    match(panel, /const addButtons = listed === null \? null : addButtonsOf\(listed\.add, adding !== null, false\);/);
+    match(panel, /\.\.\.\(addButtons\?\.address === true \? \[\{ id: "address", label: words\.addAddress/);
+    match(panel, /\.\.\.\(addButtons\?\.relay === true \? \[\{ id: "relay", label: words\.addRelay/);
+    match(panel, /\{addItems\.length > 0 && \(\s*<Menu/);
     match(between("const added = (next: LinesView): void => {", "};"), /measure\(\);/);
-  });
+  });;
 
   it("地址框：打开时光标就在里面（不滚动）；回车用 isFieldSubmitKey，输入法确认那一下不算", () => {
     match(panel, /fieldRef\.current\?\.focus\(\{ preventScroll: true \}\)/);
@@ -349,11 +350,11 @@ describe("页面接线（读源码）", () => {
     ok(!panel.includes('event.key === "Enter"'));
   });
 
-  it("设置页把真的身份传进来，量完正在用的那条跟到行头", () => {
-    match(settings, /<LinesPanel computer=\{computer\} probe=\{probe\} viewer=\{viewer\} onInUse=\{setMeasured\} onMeasuring=\{setComparing\} asked=\{asked\} onAskTaken=\{takeAsk\} still=\{props\.opened === "line"\} \/>/);
-    match(settings, /const \{ viewer, managerNames \} = viewOfComputer\(computer, probe, /);
-    match(settings, /const lineState = summaryStateOf\(line\.state, measured, comparing, t\.cloud\.line\);/);
-  });
+  it("设置页把真的身份传进来，量完正在用的那条跟到卡头", () => {
+    match(settings, /<LinesPanel computer=\{computer\} probe=\{probe\} viewer=\{view\.viewer\} onInUse=\{props\.onInUse\} onMeasuring=\{props\.onMeasuring\} asked=\{asked\} onAskTaken=\{takeAsk\} \/>/);
+    match(settings, /onInUse=\{setMeasured\}\s*onMeasuring=\{setComparing\}/);
+    match(settings, /const result = props\.measured \?\? check\.done;/);
+  });;
 
   it("旧的三张卡与线路说明页不再出现", () => {
     ok(!settings.includes("RouteSetup"));
@@ -593,20 +594,19 @@ describe("「再量一次」", () => {
     strictEqual(remeasureEnabled(false, true), false);
   });
 
-  it("接线：行尾常驻（成员、管理员都有，不看身份），点了打开「线路」并请它量", () => {
-    const end = settings.slice(settings.indexOf("label={rows.line}"), settings.indexOf("<LinesPanel "));
-    ok(end.includes('className="pv-btn line cl-row-btn"'));
-    ok(end.includes("disabled={!remeasureEnabled(comparing || asked, line.state.kind === \"measuring\")}"));
-    ok(/onClick=\{\(\) => \{\s*setOpened\("line"\);\s*setAsked\(true\);\s*\}\}/.test(end));
-    ok(!end.includes("viewer ===") && !end.includes("role ==="));
+  it("接线：最后一行常驻（成员、管理员都有，不看身份），在量时点不了，点了就量每一条", () => {
+    const panel = readFileSync(new URL("./LinesPanel.tsx", import.meta.url), "utf8");
+    const last = panel.slice(panel.indexOf('data-row="advice"'), panel.indexOf("</ul>", panel.indexOf('data-row="advice"')));
+    ok(last.includes("data-remeasure"));
+    ok(last.includes("disabled={!remeasureEnabled(measuring, false) || busy !== null} onClick={measure}"));
+    ok(!last.includes("viewer ===") && !last.includes("role ==="));
     ok(settings.includes("const takeAsk = useCallback(() => setAsked(false), []);"));
   });
 
-  it("终端那一行的词：不稳就说不稳（不再说慢），和行头那一句同一个词", () => {
-    const run = eventsOfResults([result("dev@a.example.net", "direct", 60, 3)]).reduce(measureStep, NO_MEASURE);
-    const times = measureLines(run, null, zh.cloud.line).find((line) => line.kind === "times");
-    strictEqual(times?.kind === "times" ? times.word : null, "不稳");
-    const slow = measureLines(eventsOfResults([result("dev@a.example.net", "direct", 320)]).reduce(measureStep, NO_MEASURE), null, zh.cloud.line).find((line) => line.kind === "times");
-    strictEqual(slow?.kind === "times" ? slow.word : null, "慢");
+  it("每条线右边那句的词：不稳就说不稳（不再说慢），和卡头那一句同一个词；丢了才说丢了几次", () => {
+    const at = (r: LineCheckDone): string => lineFactText(lineFactOf(r.ssh, r, null), zh.cloud.line, zh.cloud.lines);
+    ok(at(result("dev@a.example.net", "direct", 60, 3)).endsWith("不稳"));
+    ok(at(result("dev@a.example.net", "direct", 60, 3)).includes("丢 3 次"));
+    strictEqual(at(result("dev@a.example.net", "direct", 320)), "320 毫秒 · 慢");
   });
 });

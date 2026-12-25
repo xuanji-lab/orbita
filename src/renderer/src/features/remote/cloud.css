@@ -39,24 +39,23 @@
   font-weight: var(--weight-semibold);
 }
 /* 动作都带发丝框，框的左缘就是那一列的左边；只有顶上的返回行没有框，往左挪一个内边距让字对齐 */
-.cloud-page .cloud-disclosure,
-.cloud-page .cloud-self,
-.cloud-page .cloud-back {
+.cloud-page .cloud-disclosure {
   justify-self: start;
 }
-.cloud-page .join-back {
-  justify-self: start;
-  margin-left: calc(-1 * var(--space-3));
-}
-.cloud-page .route-link {
-  justify-self: start;
-  text-decoration: none;
+/* 一列、带右栏时卡只有三百多宽，这句英文放不下一行 */
+.cloud-page .cl-card[data-open] .cloud-disclosure {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--control-height-sm);
+  padding-block: var(--space-1);
+  white-space: normal;
+  text-align: left;
 }
 .cloud-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 
 /* 一句带状态的话：14px 的图标挂在字的左边，状态色只在图标上 */
@@ -95,138 +94,17 @@
   vertical-align: middle;
 }
 
-/* 设置页一行说明的字（.set-row-desc），不收窄；第一行的基线对齐左栏的「互联」，和下面那张卡隔一个行内边距 */
-.cloud-intro.set-row-desc {
-  max-width: none;
-  margin: var(--space-2-5) 0 var(--space-3);
+/* 和实验功能卡片墙组头下那一句（.exp-lead）同一种字 */
+.cl-lead {
+  max-width: 72ch;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
 }
-.cloud-list {
-  display: grid;
-  gap: var(--space-2);
-  max-width: 880px;
-}
-/*
- * 卡里两列：左边 20px 是图标列（系统图标、状态点），右边是字。卡里所有的字与控件都从字那一列起，
- * 图标挂在它左边——卡名、「成员」、头像、状态那句话、地址那几行、编辑和移除都在同一条左边上
- */
+/* join.css 里那一行的字从图标列右边起 */
 .cloud-page {
   --cloud-glyph: 20px;
   --cloud-text-edge: calc(var(--space-3) + var(--cloud-glyph) + var(--space-2));
-}
-.cloud-item {
-  display: grid;
-  gap: var(--space-2);
-}
-.cloud-card {
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-panel);
-}
-.cloud-item[data-editing] > .cloud-card {
-  border-color: var(--color-border-strong);
-}
-.cloud-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  min-width: 0;
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-}
-.cloud-section {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-2) var(--space-3) var(--cloud-text-edge);
-  border-top: 1px solid var(--color-border-subtle);
-}
-.cloud-row-name {
-  overflow-wrap: anywhere;
-}
-.cloud-os {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: var(--cloud-glyph);
-  height: var(--cloud-glyph);
-  color: var(--color-text-secondary);
-}
-.cloud-os-icon {
-  display: inline-grid;
-  place-items: center;
-}
-/* 点击区比点本身大一圈，外圈一道卡底色把它和图标隔开 */
-.cloud-dot {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  display: inline-grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  cursor: pointer;
-}
-.cloud-dot::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--color-warning);
-  box-shadow: 0 0 0 2px var(--color-bg-panel);
-}
-.cloud-dot[data-tone="red"]::before {
-  background: var(--color-danger);
-}
-.cloud-dot:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-.cloud-row-trailing {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-1);
-}
-.cloud-row-toggle {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-}
-
-/* 成员：行本身点不了，所以没有悬停底色；「⋯」有事可做时常驻 */
-/* 头像 | 名字（最长的那个有多宽就多宽）| 他走的线（自己一条左边）| ⋯ ：每个人一行，列对齐 */
-.cloud-people-grid {
-  display: grid;
-  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto;
-  column-gap: var(--space-2);
-  row-gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.cloud-person {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-width: 0;
-}
-.cloud-person > :first-child {
-  grid-column: 1;
-}
-.cloud-person-text {
-  display: grid;
-  grid-column: 2;
-  min-width: 0;
-}
-.cloud-person-invite > .cloud-person-text {
-  grid-column: 2 / 4;
-  contain: inline-size;
 }
 .cloud-person-name {
   overflow: hidden;
@@ -235,26 +113,12 @@
 }
 /* 线是信息不是按钮：没有悬停，不能点；超过一天变淡 */
 .cloud-person-line {
-  grid-column: 3;
-  margin-left: var(--space-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cloud-person-line[data-faded] {
   opacity: 0.55;
-}
-.cloud-person > :nth-child(n + 3):not(.cloud-person-line):not(.cloud-person-text) {
-  grid-column: 4;
-  justify-self: end;
-}
-.cloud-person-more {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-md);
 }
 .cloud-person-picture {
   display: inline-grid;
@@ -314,115 +178,14 @@
   justify-self: stretch;
 }
 
-/* 状态：点挂在图标列，那句话从字那一列起；整行是展开 / 收起的按钮 */
-.cloud-status-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: calc(100% + var(--cloud-glyph) + var(--space-2));
-  margin-left: calc(-1 * (var(--cloud-glyph) + var(--space-2)));
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: none;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cloud-status-head:hover {
-  background: var(--color-bg-hover);
-}
-.cloud-status-mark {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: var(--cloud-glyph);
-}
-.cloud-status-toggle {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  margin-left: auto;
-  color: var(--color-text-secondary);
-}
-.cloud-status-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--color-success);
-}
-.cloud-status[data-tone="amber"] .cloud-status-dot {
-  background: var(--color-warning);
-}
-.cloud-status[data-tone="red"] .cloud-status-dot {
-  background: var(--color-danger);
-}
-.cloud-status[data-tone="checking"] .cloud-status-dot {
-  background: var(--color-text-tertiary);
-}
-.cloud-status-line {
-  min-width: 0;
-}
-.cloud-status-body {
-  display: grid;
-  gap: var(--space-3);
-  justify-items: start;
-}
-.cloud-status-body > * {
-  max-width: 100%;
-}
-.cloud-add {
-  justify-self: start;
-}
-/* 每行和按钮一样高：带按钮的那一行不比别的行高 */
-.cloud-facts {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  align-content: start;
-  align-items: start;
-  gap: 0 var(--space-4);
-  margin: 0;
-}
-.cloud-facts dt {
-  display: flex;
-  align-items: center;
-  min-height: var(--control-height-md);
-  white-space: nowrap;
-}
-.cloud-facts dd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  align-content: center;
-  min-height: var(--control-height-md);
-  gap: var(--space-1) var(--space-2);
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.cloud-facts dd[data-bad] > .orbita-icon {
-  flex: none;
-  color: var(--color-danger);
-}
 .cloud-sub {
   flex-basis: 100%;
-}
-.cloud-card-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
 }
 .cloud-unreach,
 .cloud-hostkey,
 .cloud-key,
 .cloud-retention,
-.cloud-cmd-block,
-.cloud-notice {
+.cloud-cmd-block {
   display: grid;
   gap: var(--space-2);
   justify-items: start;
@@ -430,8 +193,7 @@
 .cloud-unreach > *,
 .cloud-hostkey > *,
 .cloud-key > *,
-.cloud-retention > *,
-.cloud-notice > * {
+.cloud-retention > * {
   max-width: 100%;
 }
 .cloud-cmd-block {
@@ -502,50 +264,23 @@
 }
 .cloud-field > textarea,
 .cloud-field > input,
-.cloud-field > .cloud-field-row,
 .cloud-field > .cloud-cmd-block {
   justify-self: stretch;
-}
-.cloud-field-row {
-  display: flex;
-  gap: var(--space-2);
 }
 .cloud-editor-foot {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 .cloud-me-input {
   width: 240px;
-}
-.cloud-people {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
 }
 .cloud-adopt-confirm {
   display: grid;
   gap: var(--space-2);
   margin-top: var(--space-1);
 }
-.cloud-steps {
-  margin: 0;
-  padding-left: var(--space-5);
-  list-style: decimal;
-}
-/* 步骤要保持 list-item 才有序号：用外边距隔开，不改 display */
-.cloud-step + .cloud-step {
-  margin-top: var(--space-3);
-}
-.cloud-step > * + * {
-  margin-top: var(--space-1-5);
-}
-.cloud-step::marker {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-}
-.cloud-key-again,
-.cloud-use-mine {
+.cloud-key-again {
   justify-self: start;
 }
 .cloud-key-paste {
@@ -554,10 +289,6 @@
   padding: var(--space-1-5) var(--space-2-5);
   resize: vertical;
 }
-.cloud-account-input {
-  width: 240px;
-}
-
 /* 邀请中：头像那一格是个空着的方块，与头像同大，左边对齐 */
 .cloud-invite-mark {
   display: inline-grid;
@@ -570,120 +301,71 @@
   color: var(--color-text-secondary);
 }
 
-/*
- * 三页最后一行「问璇玑」：按钮之间、按钮与那句话之间都是兄弟按钮的间距；放不下时那句话与「添加服务商」整体换行。
- * 两组按框居中（带图标的键没有字的基线可对）；那句话对齐「添加服务商」的字基线，也就落在左边按钮的字基线上
- */
-.ask-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
+/* 行高固定：点开的那张按内容占几行，墙上其余的卡对得齐 */
+.cloud-page {
+  --cl-row-height: 164px;
+  --cl-step-mark: 9px;
 }
-.ask-row-buttons,
-.ask-row-why {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  white-space: nowrap;
-}
-.ask-row-why {
-  align-items: baseline;
-}
-/* 加电脑页的页脚：从步骤号那一列起，离第 4 步比步骤之间（--space-4）再远一档，不读成最后一步的内容 */
-.join:not(.route) > .ask-row {
-  margin-top: calc(var(--space-5) - var(--space-3));
-}
-
-/*
- * 一台一行：行头是一整个按钮（名字、人数、五个格子、n/5），行上没有别的按钮。
- * 点开的那一行里，名字、终端的框、成员 / 线路 / 详情的标签、按钮都从行头名字那一条左边起；
- * 格子与 n/5 在每一行都靠同一条右边。
- */
-.cl-list {
-  display: grid;
-  max-width: 880px;
+.cl-wall {
+  grid-auto-rows: var(--cl-row-height);
+  grid-auto-flow: row dense;
   margin: 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-panel);
-  overflow: hidden;
 }
-.cl-item + .cl-item {
-  border-top: 1px solid var(--color-border-subtle);
+.cl-cell {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
 }
-/* 整行可点；悬停的底色与焦点框四边都离卡框、行间发丝线、下面的终端与输入框一个 --space-2 */
-.cl-head {
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2-5);
+.cl-cell > .cl-card {
+  min-width: 0;
+  min-height: 0;
+}
+button.cl-card {
   width: 100%;
-  min-height: calc(var(--control-height-lg) + var(--space-2));
-  padding: 0 var(--space-4);
-  border: 0;
-  background: transparent;
-  color: inherit;
+  height: 100%;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
-.cl-head::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: var(--space-2);
-  border-radius: var(--radius-md);
+.pv-cards.large .cl-card {
+  min-height: 0;
 }
-.cl-head:hover::before {
-  background: var(--color-bg-hover);
+.cl-card-text {
+  align-self: end;
 }
-.cl-head:focus-visible {
-  outline: none;
+.cl-card-state {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
-.cl-head:focus-visible::before {
-  box-shadow: inset 0 0 0 2px var(--color-accent);
-}
-/* 名字前的方块：和成员头像同一种圆角；看出系统之前是虚线空方块（同邀请中的那一格） */
-.cl-avatar {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-xs);
-  background: var(--color-bg-muted);
+.cl-card [data-placeholder] {
+  font-weight: var(--weight-regular);
   color: var(--color-text-secondary);
 }
-.cl-avatar[data-pending] {
+.cl-mark {
+  color: var(--color-text-primary);
+}
+.cl-mark[data-pending] {
   border-style: dashed;
-  border-color: var(--color-border-default);
   background: transparent;
 }
-.cl-title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2-5);
-  min-width: 0;
+.cl-os-mark {
+  display: inline-grid;
+  place-items: center;
+  color: inherit;
 }
-.cl-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cl-count {
-  flex: none;
+.cl-os-mark > svg {
+  width: 100%;
+  height: 100%;
 }
 .cl-squares {
   display: inline-flex;
   flex: none;
+  align-items: center;
   gap: var(--space-1);
-  margin-left: auto;
+  height: var(--control-height-sm);
 }
 .cl-squares > i {
   width: 9px;
@@ -699,31 +381,334 @@
   border-color: var(--color-danger);
   background: var(--color-danger);
 }
-.cl-n {
-  flex: none;
-  min-width: 3ch;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+.pv-cards.large .cl-add-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
 }
-.cl-body {
-  display: grid;
+.pv-cards.large .cl-add-card:hover {
+  color: var(--color-text-primary);
+}
+
+.pv-cards.large .cl-card[data-open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: var(--space-3) var(--space-3) 0;
+  cursor: default;
+}
+.pv-cards.large .cl-card[data-open] > * {
+  flex: none;
+  min-width: 0;
+}
+.cl-card[data-open] .cl-join > *,
+.cl-card[data-open] .cl-join-action > *,
+.cl-card[data-open] .cl-find > * {
+  min-width: 0;
+}
+.pv-cards.large .cl-card[data-open]:hover {
+  border-color: var(--color-border-subtle);
+  box-shadow: none;
+}
+.cl-card-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+.cl-card-head-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: var(--space-3);
   min-width: 0;
-  padding: 0 var(--space-4) var(--space-4);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cl-card-head-main:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.cl-card-head-main > .cl-card-text {
+  flex: 1;
+  align-self: center;
+  min-width: 0;
+}
+.cloud-page .cl-icon-btn {
+  width: var(--control-height-sm);
+  padding: 0;
+  color: var(--color-text-secondary);
+}
+
+.cl-tabs {
+  display: flex;
+  flex: none;
+  gap: var(--space-4);
+  box-shadow: inset 0 -1px 0 var(--color-border-subtle);
+}
+.cl-tab {
+  height: var(--control-height-sm);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.cl-tab:hover {
+  color: var(--color-text-primary);
+}
+.cl-tab[aria-selected="true"] {
+  box-shadow: inset 0 -1px 0 var(--color-text-primary);
+  color: var(--color-text-primary);
+  font-weight: var(--weight-semibold);
+}
+.cl-tab:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.cl-body {
+  padding: var(--space-1) 0 var(--space-3);
+}
+.cl-problem {
+  flex: none;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.cl-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-height: calc(var(--control-height-sm) + 2 * var(--space-2));
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.cl-rows > .cl-row:last-child,
+.cl-details > .cl-row:last-child,
+.cl-problem .cl-row {
+  border-bottom: 0;
+}
+.cl-row-name {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cl-row-name[data-bad] {
+  color: var(--color-text-primary);
+}
+.cl-row-text {
+  display: grid;
+  flex: 1;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.cl-row-text > .cl-row-name {
+  max-width: none;
+}
+.cl-row-desc {
+  overflow-wrap: anywhere;
+}
+.cl-row-fact {
+  display: flex;
+  flex: 1;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cl-row-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  margin-left: auto;
+  min-width: 0;
+}
+.cl-row-under {
+  flex-basis: 100%;
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-1);
+}
+.cl-row-last .cl-row-fact {
+  white-space: normal;
+}
+/* 窄的时候在格子里折行，留得下 12em 才和名字同一行；不在词中间断开 */
+.cl-card[data-open] .cl-row-fact {
+  flex: 1 1 12em;
+  flex-wrap: wrap;
+  overflow: visible;
+  white-space: normal;
+}
+.cl-card[data-open] .cl-row-fact:empty {
+  display: none;
+}
+.cl-card[data-open] .cloud-person-line {
+  white-space: normal;
+}
+.cl-card[data-open] .cl-row-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cloud-page .cl-card .pv-btn,
+.cloud-page .cl-card .pv-input,
+.cloud-page .cl-card .select-control {
+  height: var(--control-height-sm);
+}
+.cloud-page .cl-card .select-control {
+  font-size: var(--font-size-base);
+}
+.cl-more {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  border-radius: var(--radius-md);
+}
+.cl-more-slot {
+  display: inline-block;
+  width: var(--control-height-sm);
+}
+.cl-field {
+  width: 220px;
+  max-width: 100%;
+}
+.cloud-person .person-avatar {
+  flex: none;
+}
+
+.cl-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cl-step + .cl-step {
+  border-top: 1px solid var(--color-border-subtle);
+}
+.cl-step-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.cl-step[data-state="todo"] .cl-step-name {
+  color: var(--color-text-secondary);
+}
+.cl-step-reopen {
+  cursor: pointer;
+  border-radius: var(--radius-md);
+}
+.cl-step-reopen:hover .cl-step-name {
+  color: var(--color-text-primary);
+}
+.cl-step-reopen:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.cl-step-mark {
+  flex: none;
+  width: var(--cl-step-mark);
+  height: var(--cl-step-mark);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 2px;
+}
+.cl-step-mark[data-state="ok"] {
+  border-color: var(--color-success);
+  background: var(--color-success);
+}
+.cl-step-mark[data-state="broken"] {
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+}
+.cl-step-mark[data-state="current"] {
+  border-color: var(--color-text-primary);
+}
+.cl-step-name {
+  flex: none;
+  white-space: nowrap;
+}
+.cl-step-right {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.cl-step-more {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 0 var(--space-3) calc(var(--cl-step-mark) + var(--space-3));
+}
+.cl-step-say {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.cl-card .join-adopt {
+  justify-self: stretch;
+}
+.cl-step-actions {
+  justify-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+.cl-step-actions > .pv-input,
+.cl-step-actions > textarea {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 .cl-join,
 .cl-join-action,
 .cl-find {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
 }
 .cl-join-action:empty {
   display: none;
 }
 .cl-paste {
-  width: 100%;
+  height: var(--control-height-sm);
+  min-height: var(--control-height-sm);
+  padding-top: var(--space-0-5);
+  padding-bottom: var(--space-0-5);
   resize: none;
+  overflow: hidden;
+  white-space: nowrap;
 }
 .cl-find-hints {
   display: grid;
@@ -733,206 +718,22 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2) var(--space-3);
+  justify-content: flex-end;
+  gap: var(--space-3);
 }
 .cl-actions-buttons,
 .cl-actions-why {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-}
-.cl-add {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-}
-/* 点开那一行的页脚：一道细线横过行内宽，和上面一步隔开得明显比一步与它的按钮之间远 */
-.cl-remove {
-  margin-top: var(--space-3);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-border-subtle);
-}
-/* 成员、线路、详情：标签一列、值一列、行尾一列；整行（标签加值）是按钮，悬停的底色往左右各多出一点，字不挪 */
-.cl-facts {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) auto;
-  column-gap: var(--space-4);
-  row-gap: var(--space-2);
-}
-/* 行里的按钮：设置页一行里的按钮那么高（28），两行的按钮框之间至少一个 --space-2 */
-.cloud-page .cl-row-btn {
-  height: var(--control-height-sm);
-}
-.cl-fact,
-.cl-fact-row {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-}
-.cl-fact-head {
-  position: relative;
-  display: grid;
-  grid-column: 1 / 3;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-height: var(--control-height-sm);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cl-fact-head::before {
-  content: "";
-  position: absolute;
-  inset: 0 calc(-1 * var(--space-2));
-  border-radius: var(--radius-sm);
-}
-.cl-fact-head:hover::before {
-  background: var(--color-bg-hover);
-}
-.cl-fact-head:focus-visible {
-  outline: none;
-}
-.cl-fact-head:focus-visible::before {
-  box-shadow: inset 0 0 0 2px var(--color-accent);
-}
-.cl-fact-label,
-.cl-fact-value {
-  position: relative;
-}
-.cl-fact-value {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.cl-fact-end {
-  grid-column: 3;
-  justify-self: end;
-}
-.cl-fact-body {
-  display: grid;
-  grid-column: 2 / -1;
+  justify-content: flex-end;
   gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-2) 0 var(--space-1);
-}
-.cl-fact-body > .cloud-section {
-  padding: 0;
-  border-top: 0;
-}
-/* 详情：标签 · 值 · 行尾的按钮（靠「邀请同事」那条右边）；每行和按钮一样高，行与行之间一个 --space-2 */
-.cl-details {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) auto;
-  column-gap: var(--space-4);
-  row-gap: var(--space-2);
-  margin: 0;
-}
-.cl-detail {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  row-gap: var(--space-2);
-  align-items: center;
-}
-.cl-detail > dt {
-  grid-column: 1;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
-.cl-detail > dd {
-  margin: 0;
-  min-width: 0;
-}
-.cl-detail-value {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  min-height: var(--control-height-sm);
-  overflow-wrap: anywhere;
-}
-.cl-detail-value[data-bad] > .orbita-icon {
-  flex: none;
-  color: var(--color-danger);
-}
-.cl-detail-end {
-  grid-column: 3;
-  justify-self: end;
-}
-/* 设置页的下拉，字照这一页的正文（与行里按钮的字同一种），页上不多出一种字 */
-.cloud-page .cl-detail-end .select-control {
-  font-size: var(--font-size-base);
-}
-.cl-detail-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-.cl-detail-under {
-  grid-column: 2 / -1;
-}
-.cloud-page .cl-detail-input {
-  height: var(--control-height-sm);
 }
 
-/* 「线路」点开：终端、至多一句换过线的话、一行一条线路（种类 | 地址 | 上次的中位数 | 走这条 / 正在用 / 删掉）、加一条 */
-.cl-lines-panel {
-  display: grid;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.cl-switch {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.cl-lines {
-  --cl-line-height: var(--control-height-sm);
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
-  grid-auto-rows: minmax(var(--cl-line-height), auto);
-  column-gap: var(--space-4);
-  row-gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.cl-lines[data-menu] {
-  grid-template-columns: max-content minmax(0, 1fr) max-content max-content 28px;
-}
-.cl-line {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-height: var(--cl-line-height);
-}
-.cl-line-address {
-  overflow-wrap: anywhere;
-}
-.cl-line-end {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-.cl-line-more {
-  display: flex;
-  justify-content: flex-end;
-}
-.cl-line-note {
-  margin: 0;
-}
+.cl-lines-panel,
 .cl-add-line {
   display: grid;
-  gap: var(--space-2);
+  gap: var(--space-3);
   min-width: 0;
 }
 .cl-add-line > p {
@@ -941,13 +742,30 @@
 .cl-add-address {
   width: 100%;
 }
+.cl-switch {
+  padding-top: var(--space-2);
+}
 
-/* 卡里不再套一张卡：邀请、起名字这些放在卡里时只是一列，不画框 */
-.cl-list .cloud-editor {
+/* 卡里不再套一张卡：邀请、命令、原话这些放在卡里时没有框也没有底色 */
+.cl-card .cloud-editor {
   max-width: none;
-  margin-top: 0;
+  margin-top: var(--space-2);
   padding: 0;
   border: 0;
   border-radius: 0;
   background: none;
+}
+.cl-card .cloud-editor > * {
+  min-width: 0;
+}
+.cl-card .cloud-cmd,
+.cl-card .cloud-detail {
+  padding: 0;
+  background: none;
+}
+.cl-card .cloud-hostkey,
+.cl-card .cloud-unreach,
+.cl-card .cloud-key {
+  display: grid;
+  gap: var(--space-2);
 }

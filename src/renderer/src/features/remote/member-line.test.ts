@@ -105,9 +105,10 @@ describe("名单里的那一句（读源码）", () => {
     ok(!/\.cloud-person-line[^{]*:hover/.test(css));
   });
 
-  it("自己一列：不挤名字，也不挤后面的角色与 ⋯", () => {
-    match(css, /\.cloud-person-line \{\s*grid-column: 3;[^}]*white-space: nowrap;/);
-    match(css, /\.cloud-person > :nth-child\(n \+ 3\):not\(\.cloud-person-line\):not\(\.cloud-person-text\) \{\s*grid-column: 4;/);
+  it("在名字后面那一格里（名字常规字、那一格占满中间）：长了截断，不挤名字，也不挤后面的 ⋯", () => {
+    match(css, /\.cloud-person-line \{[^}]*white-space: nowrap;/);
+    match(page, /<span className="cl-row-name cloud-person-name">\{person\.name\}<\/span>\s*<span className="cl-row-fact">[\s\S]{0,200}<MemberLine line=\{person\.line\} now=\{props\.now\} \/>\s*<\/span>\s*<span className="cl-row-end">/);
+    match(css, /\.cl-row-fact \{[^}]*flex: 1;[^}]*min-width: 0;/);
   });
 });
 

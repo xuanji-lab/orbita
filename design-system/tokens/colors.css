@@ -98,12 +98,6 @@
      被引的那段原文盖上这层荧光笔黄。只此一用。只在 light 根块声明一次：PDF 页面在
      每个主题下都是白纸（canvas 自己画底），覆盖层配 multiply 混合，深浅主题同一个值。 */
   --color-citation-mark: rgba(250, 204, 21, 0.45);
-  /* 互联页的连接终端：每个主题下都是近黑的底、绿字，只在根块声明一次。
-     dim 给提示符与单位，bad 只给没成的那一环与没连成时 ssh 的原话。 */
-  --color-terminal-bg: #030604;
-  --color-terminal-fg: #43f58a;
-  --color-terminal-dim: #1f9b57;
-  --color-terminal-bad: #ff6b5e;
 
   /* 星云色（2026-10 起，读法见 readme *Nebula colour*）：侧栏左下角「7 天用量格 +
      星云能量体」的专用色。用量是数据不是操作也不是状态，不借 accent / 状态色；

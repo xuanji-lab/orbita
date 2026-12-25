@@ -1,0 +1,108 @@
+import { doesNotMatch, match, ok, strictEqual } from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+
+const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const MARKS = "../../../../../design-system/assets/os-marks/";
+
+describe("系统记号：公开图标集里的三枚，单色跟着字色", () => {
+  for (const name of ["linux", "apple", "windows"]) {
+    it(`${name}.svg：一条 path、currentColor、没有别的颜色和标题`, () => {
+      const svg = read(`${MARKS}${name}.svg`);
+      match(svg, /^<svg [^>]*viewBox="[\d. ]+"/);
+      match(svg, /fill="currentColor"/);
+      doesNotMatch(svg, /#[0-9a-fA-F]{3,6}\b|rgb\(/);
+      doesNotMatch(svg, /<title|<script|href=/);
+    });
+  }
+  it("LICENSE 记下出处、版本、许可证与改了什么", () => {
+    const licence = read(`${MARKS}LICENSE`);
+    match(licence, /simple-icons/);
+    match(licence, /CC0/);
+    match(licence, /devicon/);
+    match(licence, /MIT/);
+    match(licence, /currentColor/);
+  });
+  it("设计系统说明的图标一节写到它们", () => {
+    match(read("../../../../../design-system/readme.md"), /assets\/os-marks\//);
+  });
+  it("OsMark 用的就是这三个文件；没认出的系统不画记号", () => {
+    const source = read("./OsMark.tsx");
+    for (const name of ["linux", "apple", "windows"]) match(source, new RegExp(`os-marks/${name}\\.svg\\?raw`));
+    doesNotMatch(source, /<path /);
+  });
+});
+
+describe("卡片墙：一次只开一张，关上焦点回到那张卡", () => {
+  const source = read("./CloudSettings.tsx");
+  it("和模型服务、实验功能同一种墙：wall-page > wall，组头用 WallGroupHead，不再有左边的标签栏", () => {
+    match(source, /className="wall-page cloud-page"/);
+    match(source, /<div className="wall">/);
+    match(source, /<WallGroupHead title=\{t\.cloud\.title\} \/>/);
+    doesNotMatch(source, /SettingGroup|set-page/);
+    doesNotMatch(read("../settings/SettingsView.tsx"), /<div className="scroll"[^>]*>\s*<CloudSettingsView \/>/);
+  });
+  it("卡片墙的列与模型服务同一条规则：不在 cloud.css 里另定 grid-template-columns", () => {
+    doesNotMatch(read("./cloud.css"), /grid-template-columns/);
+  });
+  it("开着哪张只有一个值；点开另一张就换成它", () => {
+    match(source, /const \[open, setOpen\] = useState<string \| null>\(null\)/);
+    match(source, /onOpen=\{\(\) => setOpen\(key\)\}/);
+  });
+  it("关上时记下是哪张，画完把焦点放回那张收起的卡", () => {
+    match(source, /focusBack\.current = key/);
+    match(source, /querySelector<HTMLElement>\("\.cl-card"\)\?\.focus\(/);
+  });
+  it("点开的卡滚进视野里，动画前就滚好", () => {
+    const wall = read("./CardWall.tsx");
+    const scroll = wall.indexOf("scrollIntoView");
+    ok(scroll > 0);
+    ok(scroll < wall.indexOf("wallMotionMs(reducedMotion())"));
+  });
+});
+
+describe("菜单里的二段式确认", () => {
+  it("一排「⋯」菜单里别的那几个关着也会报 open=false：只清自己那一行的确认", () => {
+    match(read("./CloudSettings.tsx"), /setAsked\(\(was\) => \(was\?\.personId === person\.id \? null : was\)\)/);
+    match(read("./LinesPanel.tsx"), /setAsking\(\(was\) => \(was === row\.address \? null : was\)\)/);
+    doesNotMatch(read("./CloudSettings.tsx"), /if \(!open\) setAsked\(null\)/);
+    doesNotMatch(read("./LinesPanel.tsx"), /if \(!open\) setAsking\(null\)/);
+  });
+});
+
+describe("卡里的样子", () => {
+  const css = read("./cloud.css");
+  const block = (selector: string): string => {
+    const at = css.indexOf(`${selector} {`);
+    ok(at >= 0, selector);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  it("并排的按钮之间留 12px：聚焦环 2px 外还剩 8px 以上", () => {
+    for (const selector of [".cl-step-actions", ".cl-actions", ".cl-row-end", ".cl-actions-why"]) match(block(selector), /gap: var\(--space-3\)/);
+  });
+  it("出错那一句不另起一种字色：和步骤里的话同一种", () => {
+    doesNotMatch(css, /\.cl-step-say\[data-bad\]/);
+  });
+  it("黑底绿字的终端没了：文件删掉，页面里不再引它", () => {
+    ok(!existsSync(new URL("./Terminal.tsx", import.meta.url)));
+    ok(!existsSync(new URL("./terminal.css", import.meta.url)));
+    for (const file of ["./CloudSettings.tsx", "./JoinCloudComputer.tsx", "./LinesPanel.tsx", "./ConnectHelp.tsx"]) doesNotMatch(read(file), /from "\.\/Terminal\.tsx"|terminal\.css/);
+  });
+});
+
+describe("文案", () => {
+  it("没加完、差名字：收起的卡上读得通", () => {
+    strictEqual(zh.cloud.cards.unfinished(zh.cloud.cards.need.named), "还没加完：要起个名字，队友在这台上看到的就是它");
+    match(en.cloud.cards.need.named, /^needs your name/);
+  });
+  it("这一页加的字用「队友」", () => {
+    strictEqual(zh.cloud.invite.action, "邀请队友");
+    strictEqual(en.cloud.invite.action, "Invite a teammate");
+  });
+  it("「让智能体帮我配」那一套不在了", () => {
+    for (const file of ["./CloudSettings.tsx", "./JoinCloudComputer.tsx"]) doesNotMatch(read(file), /agentSetupPrompt|AgentSheet/);
+    ok(!("agent" in zh.cloud));
+  });
+});
