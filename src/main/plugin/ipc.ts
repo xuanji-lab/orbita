@@ -55,6 +55,8 @@ export function registerPluginIpc(deps: {
   agentRequests: PluginAgentRequests;
   /** 「正在做」列表：所有工作区里有清单、还没安装的插件文件夹（drafts.ts 的 scanDrafts，host 注入端口） */
   listDrafts: () => Promise<PluginDraftEntry[]>;
+  /** 所属功能关着的内置插件名：插件页不列 */
+  pluginsOff: () => Promise<readonly string[]>;
 }): void {
   const { plugins, panels, skills, mcp, workspaces } = deps;
 
@@ -67,7 +69,7 @@ export function registerPluginIpc(deps: {
       // mcp.json 读不出来：其余照常列，错误原文贴在页上（不说成「你没有 MCP」）
       mcpError = error instanceof Error ? error.message : String(error);
     }
-    const [real, userSkills, workspaceList] = await Promise.all([plugins.listViews(), skills.list(), workspaces.list()]);
+    const [real, userSkills, workspaceList] = await Promise.all([plugins.listViews(await deps.pluginsOff()), skills.list(), workspaces.list()]);
     return {
       plugins: [...real, ...skillViews(userSkills, skills.storeRoot()), ...mcpViews(servers, workspaceList)],
       mcpError,

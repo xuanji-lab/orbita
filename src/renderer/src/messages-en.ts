@@ -1520,6 +1520,7 @@ export const en = {
       experimental: "Experimental",
       "computer-use": "Computer use",
       preferences: "Preferences",
+      features: "Features",
     },
     preferences: {
       lead: "Sent to the agent with every message to say how you want answers presented. Change it any time.",
@@ -1566,6 +1567,13 @@ export const en = {
     guideSeen: "Seen · watch again any time",
     guideUnseen: "Not finished yet",
     guideChapterOpen: (name: string) => `Open: ${name}`,
+    features: {
+      lead: "Features you switch off take no room on screen and stay out of the prompt. Switch them back on any time.",
+      presetsAria: "Set up for a kind of work",
+      presets: { code: "Coding", paper: "Writing papers", office: "Office documents", all: "All on" },
+      memoryOff: "Memory is off: nothing is recalled or recorded. Existing entries are kept.",
+      memoryTurnOn: "Turn on memory",
+    },
     experimentalLead:
       "Still being polished — they may change or break. Each feature has its own switch; turning one off only hides its entries, the data stays.",
     experimentalAllChanges: (count: number) => `All ${count} entries`,

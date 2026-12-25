@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
-import { BUILTIN_PLUGIN_NAMES, builtinPluginsOff } from "../../shared/plugin.ts";
+import { BUILTIN_PLUGIN_NAMES, builtinPluginsOff, pluginViewId } from "../../shared/plugin.ts";
 import { RequestBroker } from "../../agent/request-broker.ts";
 import { createBrowserTools } from "../../agent/browser-tools.ts";
 import { WAIT_DEFAULT_TIMEOUT_MS, WAIT_MAX_TIMEOUT_MS } from "../../shared/browser-wait.ts";
@@ -585,6 +585,9 @@ describe("内置插件与用户自己的同名技能（用真实资源跑 Plugin
       );
       assert.equal(assembled.skillDirs.length, assembled.skills.length);
       assert.equal(assembled.skillDirs.some((dir) => /[\\/](automation|docs-slides|sub-agents)[\\/]/.test(dir)), false);
+      const views = await store.listViews(without);
+      assert.equal(views.some((view) => without.some((name) => view.id === pluginViewId("plugin", name))), false);
+      assert.equal(views.length, (await store.listViews()).length - without.length);
     } finally {
       await cleanup();
     }

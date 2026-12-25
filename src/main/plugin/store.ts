@@ -522,8 +522,9 @@ export class PluginStore {
 
   // ---------- 视图 ----------
 
-  async listViews(): Promise<PluginView[]> {
-    const records = await this.records();
+  /** `without`：不列的插件名（所属功能在设置 › 功能里关着） */
+  async listViews(without: readonly string[] = []): Promise<PluginView[]> {
+    const records = (await this.records()).filter((record) => !without.includes(record.name));
     const userSkills = await this.userSkills();
     const inspected = await Promise.all(records.map((record) => this.inspect(record)));
     const others: OtherPlugin[] = inspected.map((each) => otherOf(each.record, each.scanned));

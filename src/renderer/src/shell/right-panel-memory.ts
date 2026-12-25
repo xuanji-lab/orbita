@@ -11,6 +11,8 @@ import { CONTEXT_GROUPS } from "../features/context/context-panel-view.ts";
 import { isReviewSource } from "../../../shared/review.ts";
 import { RIGHT_PANEL_MEMORY_MAX_ENTRIES, RIGHT_PANEL_MEMORY_VERSION, type RightPanelMemoryFile } from "../../../shared/right-panel-memory.ts";
 import type { WsFilter } from "./workspace-filter.ts";
+import type { FeatureId } from "../../../shared/settings.ts";
+import { panelSwitchedOff } from "../feature-switches.ts";
 
 /**
  * 右栏面板的**按会话记忆**（用户 2026-10-18：「每个 session，应该记住自己离开的
@@ -184,10 +186,16 @@ export function putSub(subs: PanelSubs | undefined, panel: SubPanelKind, raw: un
 /**
  * 这个形态里还能不能开着这块面板：「编排」面板只在编排形态有（入口与内容都按 appMode 给），
  * 开着它切回单智能体时右栏框还在、里面什么都不渲染——一整块空白（2026-11-24 截图里查到）。
- * 返回该开着的面板：不该开的收成 null。
+ * 关着的功能（设置 › 功能）的面板同理收起。返回该开着的面板：不该开的收成 null。
  */
-export function panelForMode(panel: RightPanelKind | null, orchestrate: boolean): RightPanelKind | null {
-  return panel === "orchestra" && !orchestrate ? null : panel;
+export function panelForMode(
+  panel: RightPanelKind | null,
+  orchestrate: boolean,
+  featuresOff: readonly FeatureId[] = [],
+): RightPanelKind | null {
+  if (panel === null) return null;
+  if (panel === "orchestra" && !orchestrate) return null;
+  return panelSwitchedOff(panel, featuresOff) ? null : panel;
 }
 
 // ── 记 / 取 / 淘汰 ───────────────────────────────────────────────────

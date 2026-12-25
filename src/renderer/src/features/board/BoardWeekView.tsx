@@ -51,6 +51,7 @@ import {
   type DayPhase,
 } from "./week-layout.ts";
 import "./board.css";
+import { useFeature } from "../../feature-switches.ts";
 
 /** 滚动区左右内边距（px）。可视宽 = 滚动区宽 − 两侧内边距，和 board.css 的 .wk-head 同一条左缘（--space-5） */
 const WEEK_PAD_X = 20;
@@ -87,7 +88,12 @@ export function BoardWeekView(props: {
 
   const week = state.kind === "ready" ? state.week : null;
   const cellWidth = weekCellWidth(viewport, props.days);
-  const contents = useMemo(() => (week === null ? [] : week.days.map((day) => dayContent(day, dayPhase(day, week.now)))), [week]);
+  const automationOn = useFeature("automation");
+  // 自动化关着到点不跑：不画排定的运行
+  const contents = useMemo(
+    () => (week === null ? [] : week.days.map((day) => dayContent(automationOn ? day : { ...day, planned: [] }, dayPhase(day, week.now)))),
+    [week, automationOn],
+  );
   const layout = useMemo(() => layoutWeekColumns(contents.map((content) => content.cells), cellWidth), [contents, cellWidth]);
   const todayIndex = week === null ? null : todayColumnIndex(week.days, week.now);
   // 打开时要滚到的位置；内容只比可视窗多一点点时在尾部多留一点空白，让它够得着（见 trailingSlack）
@@ -195,7 +201,7 @@ export function BoardWeekView(props: {
       ) : noAutomations && week !== null && weekIsBlank(week.days) ? (
         <div className="wk-empty">
           {/* 没有任何自动化、这一周也没有历史记录才算空态（翻到有记录的周照常画） */}
-          <PanelEmpty icon={FEATURE_ICON.board} hint={t.emptyHint} exit={{ label: t.openAutomation, onClick: () => openPanel() }}>
+          <PanelEmpty icon={FEATURE_ICON.board} hint={t.emptyHint} exit={automationOn ? { label: t.openAutomation, onClick: () => openPanel() } : undefined}>
             {t.emptyTitle}
           </PanelEmpty>
         </div>

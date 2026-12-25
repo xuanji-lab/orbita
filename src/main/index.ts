@@ -25,6 +25,7 @@ import {
   effectiveGuestBrowser,
   effectiveLanguage,
   featureOn,
+  featuresOff,
   lastUsedPair,
   type Language,
   type ThemePreference,
@@ -96,6 +97,7 @@ import { BoardTemplateStore, PluginBoards, boardPluginsIn } from "./plugin/board
 import { registerChatEmbedIpc } from "./chat-embed/ipc.ts";
 import { registerBoardIpc } from "./plugin/board-ipc.ts";
 import { BOARD_TEMPLATES_DIR } from "../shared/plugin-board.ts";
+import { builtinPluginsOff } from "../shared/plugin.ts";
 import { registerPluginIpc } from "./plugin/ipc.ts";
 import { PanelFrames, isPanelFrameUrl } from "./plugin/panel-frame.ts";
 import { installPanelProtocol, registerPanelScheme } from "./plugin/panel-protocol.ts";
@@ -2074,6 +2076,7 @@ void app.whenReady().then(async () => {
     workspaces,
     reloadMcp: () => agentHost.mcpReload(),
     agentRequests: pluginAgent,
+    pluginsOff: async () => builtinPluginsOff(featuresOff(await settings.read())),
     listDrafts: () =>
       scanDrafts({
         workspaces: () => workspaces.list(),
