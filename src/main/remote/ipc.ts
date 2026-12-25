@@ -75,6 +75,7 @@ import {
   isCloudSetMarkArgs,
   isCloudPendingAddition,
   isCloudPendingForgetArgs,
+  isCloudAuthMethodsAtArgs,
   isCloudAuthorizeKeyArgs,
   isCloudHostKeyScanArgs,
   isCloudHostKeyRecordedArgs,
@@ -713,6 +714,12 @@ function registerRemoteSetupIpc(
     if (fixture === null) return route === null ? { state: "unknown", detail: SETUP_OFF } : route.authMethods(raw);
     await new Promise((resolve) => setTimeout(resolve, 600));
     return fixture.authMethods(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.authMethodsAt, async (_e, raw: unknown): Promise<CloudAuthMethods> => {
+    if (!isCloudAuthMethodsAtArgs(raw)) throw new Error("invalid auth-methods-at args");
+    if (fixture === null) return route === null ? { state: "unknown", detail: SETUP_OFF } : route.authMethodsAt(raw.ssh);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return fixture.authMethodsAt(raw.ssh);
   });
   ipcMain.handle(remoteSetupChannels.relayTest, async (_e, raw: unknown): Promise<CloudRelayTestResult> => {
     if (!isCloudRelayTestArgs(raw)) throw new Error("invalid relay-test args");

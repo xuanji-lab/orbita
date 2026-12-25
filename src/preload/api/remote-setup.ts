@@ -39,6 +39,7 @@ import {
   type CloudSettings,
   type CloudWorkspaceResult,
   type CloudAuthMethods,
+  type CloudAuthMethodsAtArgs,
   type CloudRelayDraftArgs,
   type CloudRelayDrafts,
   type CloudRelayTestArgs,
@@ -127,6 +128,8 @@ export const remoteSetupApi = {
   routeSet: (args: CloudRouteSetArgs): Promise<CloudRouteSetResult> => ipcRenderer.invoke(remoteSetupChannels.routeSet, args),
   /** sshd 还收不收密码（不登录） */
   authMethods: (computerId: string): Promise<CloudAuthMethods> => ipcRenderer.invoke(remoteSetupChannels.authMethods, computerId),
+  /** 同上，问一个还没存下的地址 */
+  authMethodsAt: (args: CloudAuthMethodsAtArgs): Promise<CloudAuthMethods> => ipcRenderer.invoke(remoteSetupChannels.authMethodsAt, args),
   /** 从中转站连一次；对上了才存成中转站 */
   relayTest: (args: CloudRelayTestArgs): Promise<CloudRelayTestResult> => ipcRenderer.invoke(remoteSetupChannels.relayTest, args),
   relayDrafts: (): Promise<CloudRelayDrafts> => ipcRenderer.invoke(remoteSetupChannels.relayDrafts),
