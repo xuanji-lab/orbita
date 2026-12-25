@@ -28,6 +28,8 @@ import {
   managerRowsOf,
   memberStatementOf,
   passwordOffCommands,
+  RELAY_FIELDS,
+  relayAskTitle,
   relayFieldsOf,
   relayKeyCommand,
   relayOwnerMessage,
@@ -433,11 +435,11 @@ function RelaySteps(props: {
           </span>
         )}
       </RelayStep>
-      <RelayStep n={2} done={false} title={r.relayStep.ask} id="ask">
+      <RelayStep n={2} done={false} title={relayAskTitle(r)} id="ask">
         <p className="join-text">{r.askHint}</p>
         <CopyButton text={relayOwnerMessage(r, draft)} label={r.copyAsk} />
         <div className="route-fields">
-          {(["host", "port", "account", "sshPort"] as const).map((key) => (
+          {RELAY_FIELDS.map((key) => (
             <label key={key} className="cloud-field" data-field={key}>
               <span>{r.field[key]}</span>
               <input

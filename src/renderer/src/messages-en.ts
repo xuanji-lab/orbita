@@ -5798,7 +5798,7 @@ export const en = {
       runTheirs: "Your colleague runs this on their computer",
       relayStep: {
         password: (computer: string) => `Turn off password login on ${computer}`,
-        ask: "Ask the relay's owner for three things",
+        ask: (count: number) => `Ask the relay's owner for ${["no", "one", "two", "three", "four", "five", "six"][count] ?? String(count)} things`,
         key: "Make a key just for forwarding",
         tunnel: "The forward that stays up",
         test: "Try connecting through the relay",

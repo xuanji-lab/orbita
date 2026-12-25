@@ -5473,7 +5473,7 @@ export const zh: Messages = {
       runTheirs: "同事在自己的电脑上运行",
       relayStep: {
         password: (computer) => `关掉${spaced(computer)}的密码登录`,
-        ask: "向中转站的主人要三样东西",
+        ask: (count: number) => `向中转站的主人要${["零", "一", "两", "三", "四", "五", "六"][count] ?? String(count)}样东西`,
         key: "生成一把只给转发用的钥匙",
         tunnel: "常驻的转发",
         test: "从中转站连一次试试",

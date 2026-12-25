@@ -1,5 +1,8 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import type { CloudProbe, CloudRelay, CloudRoute } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
@@ -15,6 +18,8 @@ import {
   managerRowsOf,
   memberStatementOf,
   passwordOffCommands,
+  RELAY_FIELDS,
+  relayAskTitle,
   relayFieldsOf,
   relayKeyCommand,
   relayOwnerMessage,
@@ -386,5 +391,29 @@ describe("试一次的几种结果（文案）", () => {
     strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：lab-pc 现在只收密钥。");
     strictEqual(zh.cloud.route.titleManager("gpubox"), "同事怎么连到 gpubox");
     strictEqual(zh.cloud.route.titleMember("studio"), "怎么连到 studio");
+  });
+});
+
+describe("中转站第二步：标题说的几样与下面的输入框对得上", () => {
+  it("下面是四个输入框，中英文标题都说四样", () => {
+    deepStrictEqual([...RELAY_FIELDS], ["host", "port", "account", "sshPort"]);
+    strictEqual(relayAskTitle(zh.cloud.route), "向中转站的主人要四样东西");
+    strictEqual(relayAskTitle(en.cloud.route), "Ask the relay's owner for four things");
+  });
+
+  it("每一样在两种语言里都有标签与占位字", () => {
+    for (const m of [zh.cloud.route, en.cloud.route]) {
+      for (const key of RELAY_FIELDS) {
+        ok(m.field[key].trim() !== "", `${key} 没有标签`);
+        ok(m.fieldPlaceholder[key].trim() !== "", `${key} 没有占位字`);
+      }
+    }
+  });
+
+  it("线路页的标题与输入框都从同一份 RELAY_FIELDS 来", () => {
+    const page = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "RouteGuide.tsx"), "utf8");
+    const step = page.slice(page.indexOf("<RelayStep n={2}"), page.indexOf("<RelayStep n={3}"));
+    ok(step.includes("title={relayAskTitle(r)}"), "第二步的标题不是按字段数说的");
+    ok(step.includes("{RELAY_FIELDS.map((key) => ("), "第二步的输入框不是从 RELAY_FIELDS 画的");
   });
 });
