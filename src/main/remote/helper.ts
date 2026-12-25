@@ -3,8 +3,8 @@
  * 不用动打包配置。代价是这份 python 不能含反引号与 `${`（JS 模板字符串的边界）。
  *
  * 所有入参当不可信：会话 id 必须是 UUID、目录必须是绝对路径；绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰
- * authorized_keys：加公钥只追加；邀请码的临时钥那一行只能跑登记命令，用掉、撤回、过期就删；移除一个人只删只记在他名下的钥的行。
- * 改写时其余行逐字节不动、先留备份。不读私钥；
+ * authorized_keys 与中转站的转发钥匙 orbita_relay（没有才生成，从不覆盖）：加公钥只追加；邀请码的临时钥那一行只能跑登记命令，用掉、撤回、过期就删；
+ * 移除一个人只删只记在他名下的钥的行。改写时其余行逐字节不动、先留备份。不读私钥；
  * 不碰 ~/.claude 里除 sessions 外的任何文件。各台主机的家目录可以不同：远端路径都在这里展开 ~，客户端从不传家目录。
  */
 
@@ -3978,6 +3978,363 @@ def cmd_line_remove(args):
     return {"lines": read_lines(home)}
 
 
+# 转发钥匙已有就从不覆盖：中转站那头认的是它的公钥，盖掉就连不上了；私钥本脚本不读、不回。
+# 服务文件与给人复制的那份（relayTunnelFull）逐字节相同，手装过的才认得成同一个服务。
+# 密码登录关没关由客户端先问：这里看不到 sshd 的认证方式。
+
+RELAY_KEY_NAME = "orbita_relay"
+RELAY_UNIT_NAME = "orbita-relay.service"
+RELAY_SSH_BIN = "/usr/bin/ssh"
+# 起来之后稳住这么久才算连上：认证失败、端口被占时 ssh 一两秒内就退出（ExitOnForwardFailure）
+RELAY_SETTLE_SEC = 5
+RELAY_WAIT_SEC = 12
+RELAY_DETAIL_MAX = 300
+MAX_UNIT_BYTES = 65536
+RELAY_FORWARD_RE = re.compile(r"^(?:0\.0\.0\.0:)?([0-9]{1,5}):localhost:([0-9]{1,5})\Z")
+RELAY_NOISE_RE = re.compile(r"^(?:orbita-relay\.service: |Started |Starting |Stopped |Stopping |Scheduled restart|Failed to start |Orbita relay forward)")
+
+
+def relay_key_path(home):
+    return os.path.join(home, ".ssh", RELAY_KEY_NAME)
+
+
+def relay_unit_path(home):
+    return os.path.join(home, ".config", "systemd", "user", RELAY_UNIT_NAME)
+
+
+def relay_lock(home):
+    ensure_dir0700(shared_dir(home))
+    lock = os.fdopen(os.open(os.path.join(shared_dir(home), "relay.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    return lock
+
+
+def relay_env():
+    # 经 ssh 进来的非交互会话有时没有 XDG_RUNTIME_DIR，systemctl --user 就找不到用户实例
+    env = dict(os.environ)
+    if not env.get("XDG_RUNTIME_DIR"):
+        runtime = "/run/user/" + str(os.getuid())
+        if os.path.isdir(runtime):
+            env["XDG_RUNTIME_DIR"] = runtime
+    return env
+
+
+def relay_run(argv, timeout):
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, env=relay_env())
+    except subprocess.TimeoutExpired:
+        return 124, "", argv[0] + " timed out"
+    except OSError as error:
+        return 127, "", type(error).__name__
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+
+
+def relay_text(value):
+    cleaned = "".join(ch if ch == "\n" or (ord(ch) >= 0x20 and not 0x7F <= ord(ch) <= 0x9F) else " " for ch in value)
+    return cleaned.strip()[:RELAY_DETAIL_MAX]
+
+
+def relay_public_line(path):
+    raw = None
+    try:
+        with open(path + ".pub", "rb") as handle:
+            raw = handle.read(MAX_PUBLIC_KEY + 1)
+    except OSError:
+        raw = None
+    if raw is None:
+        keygen = shutil.which("ssh-keygen")
+        if keygen is None:
+            raise HelperError("failed", "ssh-keygen is not installed on this linked computer")
+        code, out, err = relay_run([keygen, "-y", "-f", path], 20)
+        if code != 0:
+            raise HelperError("failed", "could not read the public half of ~/.ssh/" + RELAY_KEY_NAME + ": " + relay_text(err))
+        raw = out.encode("utf-8", "replace")
+    if len(raw) > MAX_PUBLIC_KEY:
+        raise HelperError("failed", "~/.ssh/" + RELAY_KEY_NAME + ".pub is too long for one public key")
+    lines = [line.strip() for line in raw.decode("ascii", "replace").split("\n") if line.strip() != ""]
+    parsed = clean_public_key(lines[0]) if len(lines) == 1 else None
+    if parsed is None and len(lines) == 1 and len(lines[0].split()) >= 2:
+        parsed = clean_public_key(" ".join(lines[0].split()[:2]))
+    if parsed is None:
+        raise HelperError("failed", "~/.ssh/" + RELAY_KEY_NAME + ".pub is not one public key line")
+    return parsed[2]
+
+
+def cmd_relay_key(args):
+    home = os.path.expanduser("~")
+    manager_identity(home, args)
+    path = relay_key_path(home)
+    ssh_dir = os.path.dirname(path)
+    with relay_lock(home) as lock:
+        if os.path.lexists(path):
+            line = relay_public_line(path)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            return {"publicKey": line, "created": False}
+        if os.path.lexists(path + ".pub"):
+            raise HelperError("conflict", "~/.ssh/" + RELAY_KEY_NAME + ".pub exists without its private key; Orbita leaves it alone")
+        keygen = shutil.which("ssh-keygen")
+        if keygen is None:
+            raise HelperError("failed", "ssh-keygen is not installed on this linked computer")
+        if not os.path.lexists(ssh_dir):
+            os.mkdir(ssh_dir, 0o700)
+            os.chmod(ssh_dir, 0o700)
+        elif not os.path.isdir(ssh_dir):
+            raise HelperError("invalid", "~/.ssh is not a directory")
+        code, _out, err = relay_run([keygen, "-q", "-t", "ed25519", "-N", "", "-C", "orbita-relay", "-f", path], 60)
+        if code != 0 or not os.path.lexists(path):
+            raise HelperError("failed", "ssh-keygen failed: " + relay_text(err))
+        line = relay_public_line(path)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return {"publicKey": line, "created": True}
+
+
+def relay_target_arg(args):
+    relay = clean_relay(args.get("relay"))
+    relay_ssh_port = args.get("relaySshPort")
+    sshd_port = args.get("sshdPort")
+    if relay is None or not is_port(relay_ssh_port) or not is_port(sshd_port):
+        raise HelperError("invalid", "relay needs a host, a port, an account, the relay's ssh port and this computer's sshd port")
+    return {"relay": relay, "relaySshPort": relay_ssh_port, "sshdPort": sshd_port}
+
+
+def relay_unit_text(target):
+    relay = target["relay"]
+    args = [
+        "-N -R 0.0.0.0:" + str(relay["port"]) + ":localhost:" + str(target["sshdPort"]),
+        "-i %h/.ssh/" + RELAY_KEY_NAME + " -o IdentitiesOnly=yes",
+        "-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3",
+        "-o StrictHostKeyChecking=accept-new",
+    ]
+    if target["relaySshPort"] != 22:
+        args.append("-p " + str(target["relaySshPort"]))
+    args.append(relay["account"] + "@" + relay["host"])
+    lines = [
+        "[Unit]",
+        "Description=Orbita relay forward",
+        "After=network-online.target",
+        "",
+        "[Service]",
+        "ExecStart=" + RELAY_SSH_BIN + " " + " ".join(args),
+        "Restart=always",
+        "RestartSec=10",
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def read_unit(home):
+    fd, problem = open_regular(relay_unit_path(home))
+    if fd is None:
+        return None if problem == "missing" else ""
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read(MAX_UNIT_BYTES + 1)
+    except OSError:
+        return ""
+    return raw.decode("utf-8", "replace") if len(raw) <= MAX_UNIT_BYTES else ""
+
+
+def unit_target(text):
+    # 别人改过、读不出指向哪里的回 None，照样当这个服务
+    execs = [line.strip() for line in text.split("\n") if line.strip().startswith("ExecStart=")]
+    if len(execs) != 1:
+        return None
+    parts = execs[0][len("ExecStart="):].split()
+    if len(parts) < 2 or os.path.basename(parts[0]) != "ssh":
+        return None
+    forward = None
+    relay_ssh_port = 22
+    index = 1
+    while index < len(parts) - 1:
+        if parts[index] == "-R":
+            forward = RELAY_FORWARD_RE.match(parts[index + 1])
+            index += 2
+        elif parts[index] == "-p":
+            if re.match(r"^[0-9]{1,5}\Z", parts[index + 1]) is None:
+                return None
+            relay_ssh_port = int(parts[index + 1])
+            index += 2
+        else:
+            index += 1
+    destination = parts[-1].split("@")
+    if forward is None or len(destination) != 2:
+        return None
+    relay = clean_relay({"host": destination[1], "port": int(forward.group(1)), "account": destination[0]})
+    sshd_port = int(forward.group(2))
+    if relay is None or not is_port(relay_ssh_port) or not is_port(sshd_port):
+        return None
+    return {"relay": relay, "relaySshPort": relay_ssh_port, "sshdPort": sshd_port}
+
+
+def relay_support():
+    if this_os() != "linux":
+        return {"state": "unsupported", "reason": "not-linux", "detail": "the always-on forward is only installed on Linux"}
+    systemctl = shutil.which("systemctl")
+    if systemctl is None:
+        return {"state": "unsupported", "reason": "no-systemd", "detail": "systemctl is not installed on this linked computer"}
+    code, _out, err = relay_run([systemctl, "--user", "show-environment"], 10)
+    if code != 0:
+        return {"state": "unsupported", "reason": "no-user-manager", "detail": relay_text(err) or "systemctl --user is not available"}
+    if not os.path.isfile(RELAY_SSH_BIN):
+        return {"state": "unsupported", "reason": "no-ssh", "detail": RELAY_SSH_BIN + " is missing"}
+    return None
+
+
+def relay_linger(enable):
+    loginctl = shutil.which("loginctl")
+    user = login_name()
+    if loginctl is None or LOGIN_NAME_RE.match(user) is None:
+        return None
+    code, out, _err = relay_run([loginctl, "show-user", user, "-p", "Linger", "--value"], 10)
+    if code == 0 and out.strip() == "yes":
+        return True
+    if enable:
+        relay_run([loginctl, "enable-linger", user], 20)
+        code, out, _err = relay_run([loginctl, "show-user", user, "-p", "Linger", "--value"], 10)
+        if code == 0 and out.strip() == "yes":
+            return True
+    return False if code == 0 and out.strip() == "no" else None
+
+
+def relay_props(systemctl):
+    _code, out, _err = relay_run([systemctl, "--user", "show", RELAY_UNIT_NAME, "-p", "ActiveState", "-p", "SubState", "-p", "ExecMainStartTimestampMonotonic"], 10)
+    props = {}
+    for line in out.split("\n"):
+        if "=" in line:
+            key, value = line.split("=", 1)
+            props[key.strip()] = value.strip()
+    return props
+
+
+def relay_verdict(props):
+    if props.get("ActiveState") == "active" and props.get("SubState") == "running":
+        started = props.get("ExecMainStartTimestampMonotonic", "")
+        started_us = int(started) if re.match(r"^[0-9]{1,20}\Z", started) else 0
+        if started_us <= 0 or time.monotonic() * 1000000 - started_us >= RELAY_SETTLE_SEC * 1000000:
+            return "running"
+        return "settling"
+    return "down"
+
+
+def relay_last_error(props):
+    journalctl = shutil.which("journalctl")
+    found = []
+    if journalctl is not None:
+        code, out, _err = relay_run([journalctl, "--user", "-u", RELAY_UNIT_NAME, "-n", "30", "--no-pager", "-o", "cat"], 10)
+        if code == 0:
+            found = [line.strip() for line in out.split("\n") if line.strip() != "" and RELAY_NOISE_RE.match(line.strip()) is None]
+    if found:
+        return relay_text("\n".join(found[-2:]))
+    return relay_text(RELAY_UNIT_NAME + " is " + (props.get("ActiveState") or "unknown") + " (" + (props.get("SubState") or "unknown") + ")")
+
+
+def relay_report(home):
+    unsupported = relay_support()
+    if unsupported is not None:
+        return unsupported
+    text = read_unit(home)
+    if text is None:
+        return {"state": "absent"}
+    target = unit_target(text)
+    systemctl = shutil.which("systemctl")
+    deadline = time.monotonic() + RELAY_WAIT_SEC
+    while True:
+        props = relay_props(systemctl)
+        verdict = relay_verdict(props)
+        if verdict != "settling" or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    at_boot = relay_linger(False)
+    if verdict == "running":
+        return {"state": "running", "target": target, "atBoot": at_boot}
+    detail = "still connecting" if verdict == "settling" else relay_last_error(props)
+    return {"state": "not-connected", "target": target, "atBoot": at_boot, "detail": detail}
+
+
+def write_unit(home, text):
+    path = relay_unit_path(home)
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    temp = path + ".tmp-" + str(os.getpid())
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), "w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+
+
+def relay_systemctl(systemctl, *argv):
+    code, _out, err = relay_run([systemctl, "--user"] + list(argv), 30)
+    if code != 0:
+        raise HelperError("failed", "systemctl --user " + " ".join(argv) + ": " + relay_text(err))
+
+
+def cmd_relay_tunnel_install(args):
+    home = os.path.expanduser("~")
+    manager_identity(home, args)
+    target = relay_target_arg(args)
+    with relay_lock(home) as lock:
+        unsupported = relay_support()
+        if unsupported is not None:
+            return {"changed": False, "tunnel": unsupported}
+        if not os.path.lexists(relay_key_path(home)):
+            raise HelperError("no-key", "~/.ssh/" + RELAY_KEY_NAME + " does not exist yet")
+        systemctl = shutil.which("systemctl")
+        want = relay_unit_text(target)
+        rewrite = read_unit(home) != want
+        changed = rewrite
+        if rewrite:
+            write_unit(home, want)
+            relay_systemctl(systemctl, "daemon-reload")
+        _code, enabled, _err = relay_run([systemctl, "--user", "is-enabled", RELAY_UNIT_NAME], 10)
+        if enabled.strip() != "enabled":
+            relay_systemctl(systemctl, "enable", RELAY_UNIT_NAME)
+            changed = True
+        if rewrite:
+            relay_systemctl(systemctl, "restart", RELAY_UNIT_NAME)
+        elif relay_props(systemctl).get("ActiveState", "") in ("inactive", "failed", ""):
+            relay_systemctl(systemctl, "start", RELAY_UNIT_NAME)
+            changed = True
+        relay_linger(True)
+        report = relay_report(home)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return {"changed": changed, "tunnel": report}
+
+
+def cmd_relay_tunnel_status(args):
+    home = os.path.expanduser("~")
+    require_identity(home, args)
+    return {"tunnel": relay_report(home)}
+
+
+def cmd_relay_tunnel_remove(args):
+    home = os.path.expanduser("~")
+    manager_identity(home, args)
+    match = args.get("relay")
+    if match is not None:
+        if not isinstance(match, dict) or not isinstance(match.get("host"), str) or RELAY_HOST_RE.match(match["host"]) is None or not is_port(match.get("port")):
+            raise HelperError("invalid", "relay must be a host and a port")
+    with relay_lock(home) as lock:
+        text = read_unit(home)
+        if text is None:
+            return {"removed": False, "tunnel": {"state": "absent"}}
+        target = unit_target(text)
+        if match is not None and (target is None or target["relay"]["host"].lower() != match["host"].lower() or target["relay"]["port"] != match["port"]):
+            return {"removed": False, "tunnel": relay_report(home)}
+        systemctl = shutil.which("systemctl")
+        if systemctl is None:
+            return {"removed": False, "tunnel": relay_report(home)}
+        relay_run([systemctl, "--user", "disable", "--now", RELAY_UNIT_NAME], 30)
+        try:
+            os.unlink(relay_unit_path(home))
+        except FileNotFoundError:
+            pass
+        relay_run([systemctl, "--user", "daemon-reload"], 30)
+        relay_run([systemctl, "--user", "reset-failed", RELAY_UNIT_NAME], 10)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return {"removed": True, "tunnel": {"state": "absent"}}
+
 # ~/.orbita-shared/notes.jsonl：只追加、一行一条记录，在 notes.lock 下写，0600。写之前若末尾不是换行（上一次写到一半被 kill），
 # 先补一个换行：半截行自成一行、读的时候当坏行跳过。四种记录：
 #   {"v":1,"kind":"note","id":<16 位十六进制>,"ws":<共享工作区 id>,"from":<身份 id>,"to":<身份 id 或 "everyone">,
@@ -4851,6 +5208,10 @@ def main():
         "line-add": cmd_line_add,
         "line-report": cmd_line_report,
         "line-remove": cmd_line_remove,
+        "relay-key": cmd_relay_key,
+        "relay-tunnel-install": cmd_relay_tunnel_install,
+        "relay-tunnel-status": cmd_relay_tunnel_status,
+        "relay-tunnel-remove": cmd_relay_tunnel_remove,
         "invite-create": cmd_invite_create,
         "invite-withdraw": cmd_invite_withdraw,
     }

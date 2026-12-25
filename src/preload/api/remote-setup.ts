@@ -54,6 +54,14 @@ import {
   type CloudInviteWithdrawArgs,
   type CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
+import type {
+  RelayKeyResult,
+  RelayTunnelInstallArgs,
+  RelayTunnelInstallResult,
+  RelayTunnelRemoveArgs,
+  RelayTunnelRemoveResult,
+  RelayTunnelStatusResult,
+} from "../../shared/remote-relay.ts";
 import {
   remoteLineChannels,
   remoteLinePushChannels,
@@ -123,6 +131,10 @@ export const remoteSetupApi = {
   relayTest: (args: CloudRelayTestArgs): Promise<CloudRelayTestResult> => ipcRenderer.invoke(remoteSetupChannels.relayTest, args),
   relayDrafts: (): Promise<CloudRelayDrafts> => ipcRenderer.invoke(remoteSetupChannels.relayDrafts),
   relayDraftSave: (args: CloudRelayDraftArgs): Promise<CloudRelayDrafts> => ipcRenderer.invoke(remoteSetupChannels.relayDraftSave, args),
+  relayKey: (computerId: string): Promise<RelayKeyResult> => ipcRenderer.invoke(remoteSetupChannels.relayKey, computerId),
+  relayTunnelInstall: (args: RelayTunnelInstallArgs): Promise<RelayTunnelInstallResult> => ipcRenderer.invoke(remoteSetupChannels.relayTunnelInstall, args),
+  relayTunnelStatus: (computerId: string): Promise<RelayTunnelStatusResult> => ipcRenderer.invoke(remoteSetupChannels.relayTunnelStatus, computerId),
+  relayTunnelRemove: (args: RelayTunnelRemoveArgs): Promise<RelayTunnelRemoveResult> => ipcRenderer.invoke(remoteSetupChannels.relayTunnelRemove, args),
   /** 一条线路来回十次；同一个地址正在量时拿到的是正在量的那一次 */
   lineCheck: (args: LineCheckArgs): Promise<LineCheckResult> => ipcRenderer.invoke(remoteLineChannels.check, args),
   /** 这台记着的每条线路一条接一条量完，排好序一起给 */

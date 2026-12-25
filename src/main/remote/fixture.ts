@@ -60,6 +60,16 @@ import type {
 } from "../../shared/remote-setup.ts";
 import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import type { LineReportOutcome } from "./line-report.ts";
+import {
+  sameRelayTarget,
+  type RelayKeyResult,
+  type RelayOpFailure,
+  type RelayTunnelInstallResult,
+  type RelayTunnelRemoveResult,
+  type RelayTunnelReport,
+  type RelayTunnelStatusResult,
+  type RelayTunnelTarget,
+} from "../../shared/remote-relay.ts";
 import { LINES_MAX, parseCloudLines, sameLine, type LineAddChoice, type LineEditFailure } from "../../shared/remote-line.ts";
 import {
   commentBlockOf,
@@ -2089,6 +2099,8 @@ export class RemoteSetupFixture {
   /** 一秒内连着问的算同一轮（开发模式下页面一打开会问两遍） */
   private readonly authAsked = new Map<string, { round: number; at: number }>();
   private readonly drafts = new Map<string, CloudRelayDraft>();
+  private readonly relayKeys = new Map<string, string>();
+  private readonly tunnels = new Map<string, RelayTunnelTarget>();
   /** 被邀请方：用邀请码登记过公钥的主机 */
   private readonly redeemed = new Set<string>();
   /** 邀请方：每台互联电脑上还开着的邀请（同助手的 invites.json 里 open 的那几条） */
@@ -2666,6 +2678,81 @@ export class RemoteSetupFixture {
     if (!saved.ok) return { outcome: "save-failed", detail: `${saved.failure}: ${saved.detail}` };
     this.drafts.delete(computerId);
     return { outcome: "match", settings: saved.settings, route: saved.route };
+  }
+
+  /** 中转站地址里带 denied / refuse / busy 的装上了连不上，带 nosystemd 的没有用户级服务 */
+  private relayGate(computerId: string, manager: boolean): { entry: FixtureComputer; host: string } | { ok: false; failure: RelayOpFailure; detail: string } {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
+    const host = entry.computer.name;
+    if (host === OLD_HELPER_HOST) return { ok: false, failure: "unavailable", detail: "unknown cmd: relay-key" };
+    const me = meOn(host);
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
+    if (manager && !identityOf(host).managers.has(me)) return { ok: false, failure: "not-manager", detail: "you are no longer a manager on this linked computer" };
+    return { entry, host };
+  }
+
+  relayKey(computerId: string): RelayKeyResult {
+    const gate = this.relayGate(computerId, true);
+    if ("ok" in gate) return gate;
+    const known = this.relayKeys.get(gate.host);
+    if (known !== undefined) return { ok: true, publicKey: known, created: false };
+    const made = `ssh-ed25519 ${syntheticEd25519(`relay-key:${gate.host}`)} orbita-relay`;
+    this.relayKeys.set(gate.host, made);
+    return { ok: true, publicKey: made, created: true };
+  }
+
+  relayTunnelInstall(computerId: string, relay: CloudRelay, relaySshPort: number): RelayTunnelInstallResult {
+    const gate = this.relayGate(computerId, true);
+    if ("ok" in gate) return gate;
+    const auth = this.authMethods(computerId, false);
+    if (auth.state === "on") return { ok: false, failure: "password-on", detail: `this linked computer still accepts: ${auth.methods.join(", ")}` };
+    if (auth.state === "unknown") return { ok: false, failure: "password-unknown", detail: auth.detail };
+    const unsupported = this.tunnelUnsupported(gate.host, relay);
+    if (unsupported !== null) return { ok: true, changed: false, tunnel: unsupported };
+    if (!this.relayKeys.has(gate.host)) return { ok: false, failure: "no-key", detail: "~/.ssh/orbita_relay does not exist yet" };
+    const target: RelayTunnelTarget = { relay: { ...relay }, relaySshPort, sshdPort: portOf(gate.entry.computer.ssh) };
+    const before = this.tunnels.get(gate.host);
+    this.tunnels.set(gate.host, target);
+    const tunnel = this.tunnelReport(target);
+    return { ok: true, changed: before === undefined || !sameRelayTarget(before, target), tunnel };
+  }
+
+  relayTunnelStatus(computerId: string): RelayTunnelStatusResult {
+    const gate = this.relayGate(computerId, false);
+    if ("ok" in gate) return gate;
+    const target = this.tunnels.get(gate.host);
+    if (target === undefined) return { ok: true, tunnel: { state: "absent" } };
+    return { ok: true, tunnel: this.tunnelUnsupported(gate.host, target.relay) ?? this.tunnelReport(target) };
+  }
+
+  relayTunnelRemove(computerId: string, relay?: { host: string; port: number }): RelayTunnelRemoveResult {
+    const gate = this.relayGate(computerId, true);
+    if ("ok" in gate) return gate;
+    const target = this.tunnels.get(gate.host);
+    if (target === undefined) return { ok: true, removed: false, tunnel: { state: "absent" } };
+    if (relay !== undefined && (target.relay.host.toLowerCase() !== relay.host.toLowerCase() || target.relay.port !== relay.port)) {
+      return { ok: true, removed: false, tunnel: this.tunnelReport(target) };
+    }
+    this.tunnels.delete(gate.host);
+    return { ok: true, removed: true, tunnel: { state: "absent" } };
+  }
+
+  private tunnelUnsupported(host: string, relay: CloudRelay): Extract<RelayTunnelReport, { state: "unsupported" }> | null {
+    if (osOf(host) !== "linux") return { state: "unsupported", reason: "not-linux", detail: "the always-on forward is only installed on Linux" };
+    if (relay.host.includes("nosystemd")) return { state: "unsupported", reason: "no-user-manager", detail: "Failed to connect to bus: No medium found" };
+    return null;
+  }
+
+  private tunnelReport(target: RelayTunnelTarget): Exclude<RelayTunnelReport, { state: "absent" | "unsupported" }> {
+    const { host, port, account } = target.relay;
+    const failing = (detail: string): Exclude<RelayTunnelReport, { state: "absent" | "unsupported" }> => ({ state: "not-connected", target, atBoot: true, detail });
+    if (host.includes("denied")) return failing(`${account}@${host}: Permission denied (publickey).`);
+    if (host.includes("refuse")) return failing(`ssh: connect to host ${host} port ${String(target.relaySshPort)}: Connection refused`);
+    if (host.includes("busy")) return failing(`Error: remote port forwarding failed for listen port ${String(port)}`);
+    return { state: "running", target, atBoot: true };
   }
 
   relayDrafts(): CloudRelayDrafts {
