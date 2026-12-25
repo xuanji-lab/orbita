@@ -122,6 +122,7 @@ import { createLineCheckDuplexer, measureLine, testLine } from "./line-check.ts"
 import { FIXTURE_FAILOVER_AFTER_MS, fixtureLinesDeps, fixtureMeasure } from "./line-fixture.ts";
 import { LineCheckService, lineCheckHandlers, type LineServiceDeps } from "./line-service.ts";
 import { LinePins } from "./line-pins.ts";
+import { LineReporter } from "./line-report.ts";
 import { LineStore } from "./line-store.ts";
 import { linesComputerOf, LinesService, type LineEditOutcome } from "./lines.ts";
 import { readTailscalePath } from "./tailscale-status.ts";
@@ -696,20 +697,24 @@ function registerRemoteSetupIpc(
     onLineSwitched();
   };
   if (fixture !== null) {
-    lines = new LinesService(
-      fixtureLinesDeps({
+    const fixtureSetup = fixture;
+    const reporter = new LineReporter({ send: async (id, line) => fixtureSetup.lineReport(id, line) });
+    lines = new LinesService({
+      ...fixtureLinesDeps({
         setup: fixture,
         checks,
         store: new LineStore({ path: null }),
         pins: new LinePins({ dir: join(configDir, "remote-lines-fixture") }),
         onSwitched: broadcastSwitched,
       }),
-    );
+      onLineInUse: (id, inUse, line) => void reporter.report(id, inUse, line),
+    });
     const fixtureLines = lines;
     setTimeout(() => {
       void fixtureLines.failover("gpu-lab", { reason: "timeout", detail: "ssh: connect to host gpu-lab port 22: Operation timed out" });
     }, FIXTURE_FAILOVER_AFTER_MS).unref();
   } else if (setup !== null && hostKeys !== null && route !== null) {
+    const reporter = new LineReporter({ send: (id, line) => setup.lineReport(id, line) });
     lines = new LinesService({
       computers: async () => (await setup.get()).computers.map(linesComputerOf),
       checks,
@@ -733,6 +738,7 @@ function registerRemoteSetupIpc(
       store: new LineStore({ path: join(configDir, "remote-lines.json") }),
       pins: new LinePins({ dir: join(configDir, "remote-lines") }),
       onSwitched: broadcastSwitched,
+      onLineInUse: (id, inUse, line) => void reporter.report(id, inUse, line),
     });
     void lines.init().catch((error: unknown) => console.warn(`[remote] 线路初始化失败：${error instanceof Error ? error.message : String(error)}`));
   }

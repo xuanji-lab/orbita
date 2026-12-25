@@ -287,6 +287,9 @@ def members_of(entries):
             "mayInvite": entry.get("invite") is True,
             "hasKey": len(entry_keys(entry)) > 0,
         })
+        line = clean_line_report(entry.get("line"))
+        if line is not None:
+            members[-1]["line"] = line
     return sorted(members, key=lambda item: (name_key(item["name"]), item["id"]))
 
 
@@ -755,6 +758,48 @@ def cmd_picture_get(args):
         if data is not None:
             pictures.append({"id": pid, "picture": marks[pid], "data": base64.b64encode(data).decode("ascii")})
     return {"pictures": pictures}
+
+
+# 名册条目里的 "line"：这个人的设备此刻走哪种线路、量得怎样。只收种类与数字，地址、主机名、端口、中转站账号一概不收，
+# 所以记在名册条目里（随人删、老助手改名时原样保留），不另开文件。
+
+LINE_REPORT_KINDS = ("direct", "tailscale", "relay")
+MAX_LINE_MEDIAN_MS = 600000
+
+
+def clean_line_report(raw):
+    if not isinstance(raw, dict) or raw.get("kind") not in LINE_REPORT_KINDS:
+        return None
+    median = raw.get("medianMs")
+    lost = raw.get("lost")
+    at = raw.get("at")
+    if median is not None and not (is_count(median) and median <= MAX_LINE_MEDIAN_MS):
+        return None
+    if lost is not None and not (is_count(lost) and lost <= 10):
+        return None
+    if not is_count(at):
+        return None
+    line = {"kind": raw["kind"], "medianMs": median, "lost": lost, "at": at}
+    if raw["kind"] == "tailscale" and raw.get("tailscale") in ("direct", "relayed"):
+        line["tailscale"] = raw["tailscale"]
+    return line
+
+
+def cmd_line_report(args):
+    identity_id = args.get("identityId")
+    if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
+        raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
+    line = clean_line_report(args.get("line"))
+    if line is None:
+        raise HelperError("invalid", "line must be a kind, a median, a lost count and a time")
+    line["at"] = min(line["at"], int(time.time() * 1000))
+    home = os.path.expanduser("~")
+
+    def mutate(entries):
+        own_entry(entries, identity_id)["line"] = line
+        return entries, {"line": line}
+
+    return mutate_entries(home, "people", mutate)
 
 
 def sanitize_author(raw, people):
@@ -4804,6 +4849,7 @@ def main():
         "host-keys": cmd_host_keys,
         "route-set": cmd_route_set,
         "line-add": cmd_line_add,
+        "line-report": cmd_line_report,
         "line-remove": cmd_line_remove,
         "invite-create": cmd_invite_create,
         "invite-withdraw": cmd_invite_withdraw,

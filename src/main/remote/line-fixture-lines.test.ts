@@ -9,6 +9,7 @@ import { fixtureLinesDeps, fixtureMeasure } from "./line-fixture.ts";
 import { LinePins } from "./line-pins.ts";
 import { LineCheckService } from "./line-service.ts";
 import { LineStore } from "./line-store.ts";
+import { LineReporter } from "./line-report.ts";
 import { LinesService } from "./lines.ts";
 
 async function fixtureWorld(): Promise<{ lines: LinesService; events: LineSwitchedEvent[]; setup: RemoteSetupFixture; cleanup: () => Promise<void> }> {
@@ -23,9 +24,11 @@ async function fixtureWorld(): Promise<{ lines: LinesService; events: LineSwitch
     measure: fixtureMeasure(1),
   });
   const events: LineSwitchedEvent[] = [];
-  const lines = new LinesService(
-    fixtureLinesDeps({ setup, checks, store: new LineStore({ path: null }), pins, onSwitched: (event) => events.push(event), testDelayMs: 1 }),
-  );
+  const reporter = new LineReporter({ send: async (id, line) => setup.lineReport(id, line) });
+  const lines = new LinesService({
+    ...fixtureLinesDeps({ setup, checks, store: new LineStore({ path: null }), pins, onSwitched: (event) => events.push(event), testDelayMs: 1 }),
+    onLineInUse: (id, inUse, line) => void reporter.report(id, inUse, line),
+  });
   await lines.init();
   return { lines, events, setup, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
@@ -90,6 +93,51 @@ describe("fixture 里的几台（ORBITA_REMOTE_FIXTURE）", () => {
       assert.equal(added.ok ? null : added.failure, "unsupported");
       assert.equal((await world.lines.list("studio"))?.helper, "route-only");
       assert.deepEqual(fixtureLines("studio").length, 1);
+    } finally {
+      await world.cleanup();
+    }
+  });
+});
+
+describe("fixture 里每个人的设备报来的线路", () => {
+  const rowsOf = (setup: RemoteSetupFixture, id: string) =>
+    new Map((setup.get().computers.find((computer) => computer.id === id)?.roster?.people ?? []).map((person) => [person.name, person.line ?? null]));
+
+  test("gpubox：新的好的、慢的（Tailscale 中转）、中转站、三天前的、丢过的，还有没报过的人；mac-mini 也有", async () => {
+    const world = await fixtureWorld();
+    try {
+      const now = Date.now();
+      const gpubox = rowsOf(world.setup, "gpubox");
+      assert.deepEqual([gpubox.get("Alex Lin")?.kind, gpubox.get("Alex Lin")?.medianMs], ["direct", 38]);
+      assert.deepEqual([gpubox.get("Sam Lee")?.tailscale, gpubox.get("Sam Lee")?.medianMs], ["relayed", 243]);
+      assert.equal(gpubox.get("jordan")?.kind, "relay");
+      assert.ok(now - (gpubox.get("Kai")?.at ?? now) >= 3 * 24 * 60 * 60 * 1000 - 60_000);
+      assert.equal(gpubox.get("Lena")?.lost, 2);
+      assert.equal(gpubox.get("Noor"), null);
+      const mini = rowsOf(world.setup, "mac-mini");
+      assert.equal(mini.get("周航")?.kind, "relay");
+    } finally {
+      await world.cleanup();
+    }
+  });
+
+  test("gpu-lab 自己换到中转站那条后：我的那一条记的是中转站，没有地址", async () => {
+    const world = await fixtureWorld();
+    try {
+      await world.lines.failover("gpu-lab", { reason: "timeout", detail: "x" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const mine = rowsOf(world.setup, "gpu-lab").get("Alex Lin");
+      assert.equal(mine?.kind, "relay");
+      assert.ok(!JSON.stringify(mine).includes("relay.example.net"));
+    } finally {
+      await world.cleanup();
+    }
+  });
+
+  test("studio（助手太旧）：报不上去，回 unsupported", async () => {
+    const world = await fixtureWorld();
+    try {
+      assert.equal(world.setup.lineReport("studio", { kind: "tailscale", medianMs: 40, lost: 0, at: 1 }), "unsupported");
     } finally {
       await world.cleanup();
     }

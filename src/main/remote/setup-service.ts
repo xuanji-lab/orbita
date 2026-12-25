@@ -12,6 +12,7 @@ import type {
   CloudAuthorizeKeyResult,
   CloudHostFingerprints,
   CloudInvite,
+  CloudLineReport,
   CloudInviteCreateResult,
   CloudInviteWithdrawResult,
   CloudComputerDraft,
@@ -46,6 +47,7 @@ import { hostKeyFingerprint, hostKeyLine } from "./line-pins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
+import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
 import { parseMembers, RosterStore } from "./roster-cache.ts";
 import { addRemoteWorkspace, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
@@ -54,6 +56,8 @@ export type LoginResolution =
   /** claudeConfigDir = null：用互联电脑上 claude 的默认登录（~/.claude），不设 CLAUDE_CONFIG_DIR */
   | { ok: true; claudeConfigDir: string | null }
   | { ok: false; failure: "offline" | "no-login"; detail: string };
+
+const LINE_REPORT_TIMEOUT_MS = 15_000;
 
 export interface CloudSetupDeps {
   configPath: string;
@@ -563,6 +567,18 @@ export class CloudSetupService {
   /** 中转站那一条要调用方先经 relayCheck 对上主机密钥 */
   async lineAdd(computerId: string, choice: LineAddChoice): Promise<{ ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string }> {
     return this.lineEdit(computerId, "line-add", { line: choice });
+  }
+
+  async lineReport(computerId: string, line: CloudLineReport): Promise<LineReportOutcome> {
+    const host = await this.hostById(computerId);
+    if (host === null || host.me === null) return "no-name";
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "line-report", args: { identityId: host.me.id, line } }, LINE_REPORT_TIMEOUT_MS);
+      return "sent";
+    } catch (error) {
+      return error instanceof HelperCallError && error.code === "unknown-command" ? "unsupported" : "failed";
+    }
   }
 
   async lineRemove(computerId: string, address: string): Promise<{ ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string }> {
