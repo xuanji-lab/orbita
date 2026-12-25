@@ -1550,6 +1550,7 @@ export const zh: Messages = {
       idleHint: "后台自动检查更新。",
       networkHint:
         "自动更新需要能访问 GitHub；受限网络请开启系统代理，或设置 HTTPS_PROXY / HTTP_PROXY 后重启应用。",
+      notifyOnlyHint: "目前只提醒新版本，下载请到 GitHub；自动安装尚未开放。检查更新需要能访问 GitHub。",
       checkNow: "检查更新",
       checking: "正在检查更新…",
       upToDate: "已是最新",
@@ -1558,6 +1559,7 @@ export const zh: Messages = {
       availableMid: "可用",
       whatsNew: "更新内容",
       download: "下载",
+      viewRelease: "查看新版",
       downloadingLead: "正在下载",
       downloadingMid: "…",
       readyMid: "已下载，重启后安装。",

@@ -23,17 +23,23 @@ import type {
 } from "../../shared/updater.ts";
 
 /**
- * 这个实例能不能自动更新。只有**打包好的 Windows 应用**能：
- * - 未打包（dev / 从源码跑）没有可更新的安装；
- * - 打包了但不是 Windows → `platform`，本平台暂不接线。当前会产出的这类包只有 macOS
- *   （ad-hoc 签名、未公证——Squirrel.Mac 安装前校验代码签名，接上只会得到「检查失败」
- *   或「下完装不上」），界面统一说「本平台暂不支持，到 GitHub 下载新版」——文案不点名 macOS，
- *   免得将来真有 Linux 包时显示错平台（2026-10-18）。
- *   有了开发者签名与公证后放开这里即可，其余链路平台无关。
+ * 这个实例能使用哪一档更新能力：
+ * - Windows 打包应用：完整检查 / 下载 / 安装。
+ * - macOS 打包应用：`notify-only`，只检查与提醒；当前 ad-hoc 包不能可靠安装更新，
+ *   但检查不需要替换应用文件，不该被连坐禁掉。
+ * - dev：没有可更新的安装。
+ * - 其他平台：不接线。
  */
 export function updateSupport(packaged: boolean, platform: string): UpdateSupport {
   if (!packaged) return "unpackaged";
-  return platform === "win32" ? "supported" : "platform";
+  if (platform === "win32") return "supported";
+  if (platform === "darwin") return "notify-only";
+  return "platform";
+}
+
+/** 能不能接线检查更新。下载与安装仍只认 supported，不在这里放宽。 */
+export function canCheckUpdates(support: UpdateSupport): boolean {
+  return support === "supported" || support === "notify-only";
 }
 
 /** electron-updater 的事件与我们的命令，都先翻译成它 */

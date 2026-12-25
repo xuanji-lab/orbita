@@ -14,20 +14,22 @@
  *   updater:install   退出并安装已下载的更新（quitAndInstall）
  *   updater:state     主进程 → renderer 的状态广播
  *
- * **只有打包好的 Windows 应用接线**（`UpdaterSnapshot.support`）：dev 下没有可更新的安装；
- * macOS 包只是 ad-hoc 签名、未公证，Squirrel.Mac 安装时要校验代码签名，接上只会得到
- * 「检查失败」或「下完装不上」。两种都把入口说清楚并置灰——参考实现（Proma）在 dev 下
- * 点「检查更新」会走进库的失败路径，那不是设计，是漏判。
+ * **完整自动更新只有打包好的 Windows 应用开放**；打包好的 macOS 使用 `notify-only`：
+ * 可以检查、提醒新版本、看更新说明并打开 Release 下载，但主进程不下载也不安装。
+ * macOS 包目前只是 ad-hoc 签名，不能可靠执行 Squirrel.Mac 的更新安装；但「检查」本身
+ * 不需要替换应用文件，不该和「装不上」一起被禁掉。dev 下没有可更新的安装，其他平台
+ * 也不接线；这些状态同样把原因说清楚——参考实现（Proma）在 dev 下点「检查更新」会
+ * 走进库的失败路径，那不是设计，是漏判。
  */
 
 /**
  * 自动更新在这个实例上可不可用，以及不可用的原因（界面按原因出不同的话）：
  * - `supported`：打包好的 Windows 应用，正常检查 / 下载 / 安装
+ * - `notify-only`：打包好的 macOS 应用，只检查 / 提醒 / 打开 Release；不下载、不安装
  * - `unpackaged`：未打包（dev / 从源码跑），没有可更新的安装
- * - `platform`：打包了但本平台暂不支持（不是 Windows；当前会产出的这类包只有 macOS，见上），
- *   新版本要用户自己去下载
+ * - `platform`：打包了但本平台暂不支持（不是 Windows / macOS），新版本要用户自己去下载
  */
-export type UpdateSupport = "supported" | "unpackaged" | "platform";
+export type UpdateSupport = "supported" | "notify-only" | "unpackaged" | "platform";
 
 /** 下载进度（electron-updater 的 ProgressInfo 子集，单位一律字节与百分比） */
 export interface UpdateDownloadProgress {
