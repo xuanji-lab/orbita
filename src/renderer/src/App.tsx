@@ -7,7 +7,7 @@ import type { ProviderDto } from "@shared/provider";
 import { DEFAULT_SETTINGS, effectiveLanguage, type AppSettings, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
 import { chatSessions, childSessions, rootSessions } from "@shared/session";
 import type { ChimeReason } from "@shared/notify";
-import { useChatSession, useSessionView, type ChatSession } from "./features/chat/useChatSession";
+import { useChatSession, useSessionView } from "./features/chat/useChatSession";
 import { effectiveIntentSettings, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, galaxyZoomOf, galaxyDustDensityOf, GALAXY_DUST_KEEP, galaxyBatterySaverOf } from "@shared/settings";
 import { createPowerNotice, dustKeepUnderPower, powerSaveOf, type PowerNotice } from "./features/chat/power-save.ts";
 import { setGazeSuspended } from "./features/galaxy-designer/gaze-runtime.ts";
@@ -22,7 +22,7 @@ import { EMPTY_ENTRY } from "./features/chat/session-states.ts";
 import { ChatView } from "./features/chat/ChatView";
 import { ChatHandoffSheet } from "./features/chat/ChatHandoffSheet";
 import { Icon } from "./shell/Icon";
-import { handoffAnchorOf, handoffMarksOf, handoffPrompt } from "./features/chat/chat-handoff.ts";
+import { chatHandoffBlock, handoffAnchorOf, handoffMarksOf, handoffPrompt } from "./features/chat/chat-handoff.ts";
 import { useChannelSummaries } from "./features/chat/useChannelSummaries";
 import { subSessionStatusOf } from "./features/chat/sub-sessions-rows";
 import { SubSessionsPanel } from "./features/chat/SubSessionsPanel";
@@ -43,8 +43,7 @@ import { Sidebar, type Overlay } from "./shell/Sidebar";
 import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
-import { remoteTitleOf, sessionMenuScope, type TitleMenuSpec } from "./shell/session-menu-items.ts";
-import { useCloudLinks } from "./shell/use-cloud-links.ts";
+import { remoteSessionKindOf } from "./shell/session-kind.ts";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
@@ -913,27 +912,32 @@ export function App() {
     else handoffView.newTaskIn(last);
     setHandoffOpen(true);
   };
-  /** 侧栏聊天菜单的「转成任务接着做」：先打开那条聊天，打开了再把小表开在那个共享工作区上 */
-  const [pendingHandoff, setPendingHandoff] = useState<{ chatId: string; workspaceId: string } | null>(null);
+  /**
+   * 侧栏聊天菜单的「转交给智能体」与「转成任务接着做」：先打开那条聊天，打开了再开小表——
+   * 后者预选那个共享工作区（workspaceId），前者与原来顶栏的转交键一样落在上次的工作区（null）
+   */
+  const [pendingHandoff, setPendingHandoff] = useState<{ chatId: string; workspaceId: string | null } | null>(null);
   const chatToTask = (chatId: string, workspaceId: string): void => {
     setPendingHandoff({ chatId, workspaceId });
     if (mainOpenId !== chatId) void session.openSession(chatId);
   };
-  /** 顶栏标题下拉：与侧栏那一行同一份菜单；「移到…」借侧栏的迁移（结果与没迁动的原因都在侧栏说） */
-  const cloudLinks = useCloudLinks();
-  const sidebarMove = useRef<((ids: readonly string[], target: string | null) => void) | null>(null);
-  const moveFromTitle = (ids: readonly string[], target: string | null): void => {
-    if (sidebarMove.current !== null) sidebarMove.current(ids, target);
-    else void session.moveSessions(ids, target);
+  const startChatHandoff = (chatId: string): void => {
+    if (mainOpenId === chatId) {
+      if (!handoffOpen) openHandoffSheet();
+      return;
+    }
+    setPendingHandoff({ chatId, workspaceId: null });
+    void session.openSession(chatId);
   };
-  const titleMenuOf = (id: string, view: ChatSession): TitleMenuSpec | undefined => {
-    const meta = view.sessions.find((item) => item.id === id);
-    if (meta === undefined) return undefined;
-    return { kind: "local", meta, session: view, scope: sessionMenuScope(meta, cloudLinks, view.workspaces, chatToTask, view.sessions), onMove: moveFromTitle };
-  };
+  const chatHandoffBlockedOf = (chatId: string): string | null =>
+    chatHandoffBlock({ open: viewingChat && mainOpenId === chatId, anchor: handoffAnchor, replying: session.phaseOf(chatId) !== "idle" }, t);
   useEffect(() => {
     if (pendingHandoff === null || mainOpenId !== pendingHandoff.chatId) return;
     setPendingHandoff(null);
+    if (pendingHandoff.workspaceId === null) {
+      openHandoffSheet();
+      return;
+    }
     const workspace = handoffView.workspaces.find((item) => item.id === pendingHandoff.workspaceId);
     if (workspace === undefined) return;
     handoffView.newTaskIn(workspace);
@@ -2089,8 +2093,8 @@ export function App() {
               inSession
                 ? // 主智能体的常驻对话：页头写「主智能体名 › 常驻对话」（它是这个智能体的那一条，不是某件事；不给改名）
                   mainOpenId !== "" && mainSessionOf(session.sessions, wsId, settings.orchestraMain)?.id === mainOpenId
-                  ? { title: t.orchestra.mainSession, menu: titleMenuOf(mainOpenId, session) }
-                  : { title: capsuleTitle, onRename: mainOpenId === "" ? undefined : (title) => session.renameSession(mainOpenId, title), menu: titleMenuOf(mainOpenId, session) }
+                  ? { title: t.orchestra.mainSession }
+                  : { title: capsuleTitle, onRename: mainOpenId === "" ? undefined : (title) => session.renameSession(mainOpenId, title) }
                 : null
             }
             recent={scopeRecent(session.sessions, wsId, state)}
@@ -2112,28 +2116,11 @@ export function App() {
       (() => {
         const capsule = remoteCapsuleOf(remoteChat, t);
         const linked = linkedRefOfTarget(remoteChat);
-        const parts = remoteTitleOf(remoteChat);
-        return <SessionCapsule title={capsule.title} crumb={null} titleTip={capsule.tip} drag={linked === null ? undefined : linkedDrag(linked)} menu={parts.menu} kind={parts.kind} />;
+        return <SessionCapsule title={capsule.title} kind={remoteSessionKindOf(remoteChat)} crumb={null} titleTip={capsule.tip} drag={linked === null ? undefined : linkedDrag(linked)} />;
       })()
     ) : mainOpenId === "" && session.opened === null ? null : (
       <SessionCapsule
-        trailing={
-          viewingChat ? (
-            <button
-              type="button"
-              className="quiet-control cap-handoff"
-              aria-expanded={handoffOpen}
-              disabled={handoffAnchor === null}
-              title={handoffAnchor !== null ? t.chat.handoffTip : session.phase !== "idle" ? t.chat.handoffWaitReply : t.chat.handoffNeedsReply}
-              onClick={() => (handoffOpen ? setHandoffOpen(false) : openHandoffSheet())}
-            >
-              <Icon name="corner-up-right" size={13} strokeWidth={1.8} />
-              <span>{t.chat.handoff}</span>
-            </button>
-          ) : undefined
-        }
         title={capsuleTitle}
-        menu={titleMenuOf(mainOpenId, session)}
         kind={viewingChat ? "chat" : "agent"}
         drag={mainOpenId === "" ? undefined : taskDrag({ id: mainOpenId, title: mainOpenMeta?.title ?? "" })}
         onRename={mainOpenId === "" ? undefined : (title) => session.renameSession(mainOpenId, title)}
@@ -2301,7 +2288,7 @@ export function App() {
           appMode={appMode}
           onAppMode={changeAppMode}
           onChatToTask={chatToTask}
-          moveRef={sidebarMove}
+          chatHandoff={{ blockedOf: chatHandoffBlockedOf, start: startChatHandoff }}
           collapsed={sidebarCollapsed}
           onCollapsedChange={setSidebarCollapsed}
           newTaskSignal={newTaskSignal}
@@ -2639,8 +2626,6 @@ export function App() {
                   }}
                   onOpenLinkedSession={openLinkedSession}
                   commentsOf={(target) => commentsOf(target, "panel")}
-                  onMove={moveFromTitle}
-                  onChatToTask={chatToTask}
                   onDockedChange={(list) =>
                     changeDocked(
                       // 没发过首条消息的新任务占位不是 task，不落盘——重启后从选择卡重新开

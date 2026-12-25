@@ -242,28 +242,13 @@
   flex: 0 0 auto;
   gap: var(--space-0-5);
 }
-/* 标题之后：下拉 · 类别标签。不缩、不折行——窄了只有标题省略 */
-.cap-after {
+/* 类别图标是记号不是控件：不接悬停、默认指针、不缩（窄了只有标题省略） */
+.cap-kind-mark {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   flex: none;
-  white-space: nowrap;
-}
-/* 下拉键 24 → 20：与标题挨着，组内间距收在同一个节奏上 */
-.cap-after .cap-menu {
-  width: var(--space-5) !important;
-  height: var(--space-5) !important;
-  border-radius: var(--radius-pill) !important;
-}
-/* 类别是标签不是控件：不接悬停、不画框、默认指针；字样与同一行的「转交给智能体」相同（titlebar 档、正文字重、次级墨），不另立一种 */
-.cap-kind {
-  font-size: var(--font-size-titlebar);
-  font-weight: var(--weight-regular);
   color: var(--color-text-secondary);
   cursor: default;
-  user-select: none;
-  padding-right: var(--space-1);
 }
 .cap-title[draggable="true"] {
   cursor: grab;

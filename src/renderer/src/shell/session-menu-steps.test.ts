@@ -42,6 +42,7 @@ function harness(m: SessionMeta, opts: { shareable?: boolean; referred?: boolean
       setStep,
       idCopied: false,
       onCopyId: (id) => ops.push(`copy ${id}`),
+      handoff: null,
       shareable: opts.shareable ?? false,
       referred: opts.referred ?? false,
       localComments: 0,

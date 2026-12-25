@@ -209,8 +209,8 @@ export function Sidebar(props: {
   onAppMode: (next: AppMode) => void;
   /** 聊天行菜单的「转成任务接着做」：打开这条聊天、转交小表预选这个共享工作区 */
   onChatToTask: (chatId: string, workspaceId: string) => void;
-  /** 顶栏标题下拉的「移到…」走侧栏这一份迁移（没迁动的原因写在侧栏多选条下，迁到的组展开） */
-  moveRef?: React.MutableRefObject<((ids: readonly string[], target: string | null) => void) | null>;
+  /** 聊天行菜单的「转交给智能体」：此刻点不了的原因（null = 能点）与点了之后（打开这条聊天、开转交小表） */
+  chatHandoff: { blockedOf: (chatId: string) => string | null; start: (chatId: string) => void };
   /** 星云的常驻小气泡（专注：正在整理 / 要不要总结）；null = 无 */
   usageSay: React.ReactNode | null;
   /** 星云头顶的卡片（专注时间到）；null = 无 */
@@ -528,9 +528,6 @@ export function Sidebar(props: {
       })
       .catch((cause: unknown) => setMoveNote(cause instanceof Error ? cause.message : String(cause)));
   };
-  useEffect(() => {
-    if (props.moveRef !== undefined) props.moveRef.current = moveBatch;
-  });
   /** 一条任务（或其子会话）在跑：迁移会跳过它，弹窗里先灰掉 */
   const familyRunning = (id: string): boolean =>
     session.phaseOf(id) !== "idle" ||
@@ -751,7 +748,7 @@ export function Sidebar(props: {
           <>
             {archivedChats.length === 0 && <Empty icon={FEATURE_ICON.archived}>{t.sidebar.noArchivedChats}</Empty>}
             {archivedChats.map((meta) => (
-              <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} chatShare={chatShare} />
+              <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} chatShare={chatShare} handoff={props.chatHandoff} />
             ))}
           </>
         ) : props.showArchived && !overlayOpen ? (
@@ -814,7 +811,7 @@ export function Sidebar(props: {
               <Empty icon="message-circle">{t.sidebar.noChats}</Empty>
             ) : (
               liveChats.map((meta) => (
-                <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} chatShare={chatShare} />
+                <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} chatShare={chatShare} handoff={props.chatHandoff} />
               ))
             )}
           </>
@@ -2461,6 +2458,8 @@ function SessionRow(props: {
   shared?: boolean;
   /** 聊天行：此刻共享着的本机工作区（放进去共享 / 转成那里的任务）。缺席或为空 = 菜单里不出这几项 */
   chatShare?: { targets: readonly ChatShareTarget[]; onToTask: (chatId: string, workspaceId: string) => void };
+  /** 聊天行：菜单第一项「转交给智能体」。缺席 = 不出 */
+  handoff?: { blockedOf: (chatId: string) => string | null; start: (chatId: string) => void };
 }) {
   const t = useT();
   const { meta, session } = props;
@@ -2473,6 +2472,7 @@ function SessionRow(props: {
     onMove: props.onMove,
     scope: { shared: props.shared, chatShare: props.chatShare, referred: referredIds.has(meta.id) },
     onRename: () => setEditing(true),
+    handoff: props.handoff,
   });
   // 行的运行态查它自己的槽：后台在跑的会话切走了也照样亮状态饼，与「当前看哪条」无关。
   // 子会话只取一层（childSessions 同口径）——子会话在跑 / 计划等你回复都记到母会话
