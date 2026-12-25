@@ -42,11 +42,10 @@ import { AddressHint, CopyBox, Note, useLocalKey } from "./SetupGuide.tsx";
 import { agentSetupPrompt, connectStepOf, existingComputerOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { joinRouteSentenceOf } from "./route-guide.ts";
 import { TailscaleSteps } from "./RouteGuide.tsx";
+import type { InviteEnd } from "./ask-orbita.ts";
+import { useAskReport } from "./ask-orbita-report.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
-
-/** 码这一次走到头了（gone）或者没成、还能再试（offline / failed） */
-type InviteEnd = "used" | "expired" | "withdrawn" | "offline" | "failed";
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -87,6 +86,8 @@ export function JoinCloudComputer(props: {
   const names = props.settings.computers.map((computer) => computer.name);
   const current = currentStep(progress);
   const { onPending } = props;
+  const nameProblem = useRef<string | null>(null);
+  useAskReport(() => ({ page: "add", progress: progressRef.current, read, codeRun: codeRunRef.current, inviteEnd, nameProblem: nameProblem.current, line: null }));
 
   const update = (next: JoinProgress): void => {
     const before = progressRef.current;
@@ -355,6 +356,7 @@ export function JoinCloudComputer(props: {
     return (
       <NameStep
         key={attempt}
+        problemRef={nameProblem}
         target={target}
         probe={outcome}
         suggestion={props.settings.computers.find((computer) => computer.me !== null)?.me?.name ?? ""}
@@ -632,7 +634,15 @@ export function NamePicker(props: {
 }
 
 /** 新加的起好名字才写进本机配置（addNamed）；旧版存下的那台照旧 setName / adopt */
-function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: string; busy: boolean; onRetry: () => void; onDone: (settings: CloudSettings) => void }) {
+function NameStep(props: {
+  problemRef: React.RefObject<string | null>;
+  target: JoinTarget;
+  probe: Reachable;
+  suggestion: string;
+  busy: boolean;
+  onRetry: () => void;
+  onDone: (settings: CloudSettings) => void;
+}) {
   const t = useT();
   const c = t.cloud.connect;
   const { target, probe } = props;
@@ -641,6 +651,16 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
+  const { problemRef } = props;
+  useEffect(() => {
+    problemRef.current = problem;
+  }, [problemRef, problem]);
+  useEffect(
+    () => () => {
+      problemRef.current = null;
+    },
+    [problemRef],
+  );
   const step = connectStepOf(probe);
   if (step.kind === "python3") {
     return (

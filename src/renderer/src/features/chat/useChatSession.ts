@@ -423,6 +423,11 @@ export interface ChatSession {
    * 草稿写进**新任务槽自己的键**：newTaskIn 之后立刻 setDraft 写的是旧会话的键（闭包里的 draftKey 还是旧的）。
    */
   startTaskWithDraft: (workspace: Workspace | null, text: string) => void;
+  /**
+   * 回到本槽的首页（不属于任何工作区），按 update 改写首页输入框里的字与引用：update 拿到首页此刻的那一份，
+   * 回它要变成的样子。什么都不发
+   */
+  startNewWith: (update: (current: { draft: string; quotes: readonly TextQuote[] }) => { draft: string; quotes: readonly TextQuote[] }) => void;
   /** 本槽是否正看着一条已经存在的会话（活会话或盘上打开的）；新任务槽为 false */
   hasSession: boolean;
   /** 急停命中本会话的时刻（12 秒后自动清）；null = 没有提示 */
@@ -1802,6 +1807,8 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   attachmentMapRef.current = attachmentMap;
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
+  const quoteMapRef = useRef(quoteMap);
+  quoteMapRef.current = quoteMap;
   const files = fileMap.get(draftKey) ?? NO_FILES;
   const pasted = drafts.get(draftKey)?.pasted ?? NO_PASTED;
   const quotes = quoteMap.get(draftKey) ?? NO_QUOTES;
@@ -2822,6 +2829,22 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     [reset, writeDraft, key],
   );
 
+  const startNewWith = useCallback(
+    (update: (current: { draft: string; quotes: readonly TextQuote[] }) => { draft: string; quotes: readonly TextQuote[] }) => {
+      void flushAllDocxForLeave().then((outcome) => {
+        if (!outcome.ok) return;
+        reset();
+        setCwd(null);
+        setWorkspaceId(null);
+        const home = `home:${key}`;
+        const next = update({ draft: draftsRef.current.get(home)?.text ?? "", quotes: quoteMapRef.current.get(home) ?? [] });
+        writeDraft(home, next.draft);
+        writeQuotes(home, () => next.quotes);
+      });
+    },
+    [reset, writeDraft, writeQuotes, key],
+  );
+
   /**
    * 开一条新任务，把这一句**直接发出去**（设置页「让 agent 修 LaTeX 环境」用）。
    *
@@ -3634,6 +3657,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     hasSession: sessionId !== null || opened !== null,
     estopAt,
     startTaskWithDraft,
+    startNewWith,
     startTaskAndSend,
   };
 }

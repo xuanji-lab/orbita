@@ -118,3 +118,11 @@ describe("出自我另一条对话的引用", () => {
     assert.deepEqual(quoteNoteParts(quote, zh).lead, "「数据清洗」 · 第 2 轮");
   });
 });
+
+describe("应用某一页的状态卡", () => {
+  const quote = { text: "电脑：gpu-lab", messageId: "", role: "user" as const, page: { title: "互联 · 电脑列表" } };
+  test("卡上写的是页名，不说「你的消息」", () => {
+    assert.equal(quoteSource(quote, zh), "互联 · 电脑列表");
+    assert.deepEqual(quoteNoteParts(quote, zh), { lead: "互联 · 电脑列表", who: null, size: "10 字", file: null });
+  });
+});

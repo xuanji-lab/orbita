@@ -1,0 +1,337 @@
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { CloudComputer, CloudProbe } from "../../../../shared/remote-setup.ts";
+import type { LineLast, LineMeasured } from "../../../../shared/remote-line.ts";
+import { composeQuotedMessage, parseQuotedMessage, type TextQuote } from "../../../../shared/quote.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+import {
+  askAvailability,
+  askCardOf,
+  askLineQueries,
+  askQuoteOf,
+  askShownOn,
+  NO_LINES,
+  scrubDetail,
+  seedAskDraft,
+  withAskLines,
+  type AskPageState,
+} from "./ask-orbita.ts";
+import { createAskReporter } from "./ask-orbita-report.ts";
+import { startProgress, type JoinProgress } from "./join-flow.ts";
+import type { InvitationRead } from "./invitation.ts";
+
+const CODE = "1ABCD-EFGH2-JKMNP-QRST3-VWXYZ-45678-9ABCD-EFGH0";
+const PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFake wen@laptop";
+const PRIVATE_PATH = "/Users/wen/.ssh/id_ed25519";
+const PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----";
+const FINGERPRINT = "SHA256:Q2lTZmFrZWZpbmdlcnByaW50Zm9ydGVzdHNvbmx5MDA";
+
+const computer = (over: Partial<CloudComputer> = {}): CloudComputer => ({
+  id: "c1",
+  name: "gpu-lab",
+  ssh: "dev@gpu-lab",
+  claudeConfigDir: "/home/dev/.claude-work",
+  me: { id: "p1", name: "林雨" },
+  roster: null,
+  ...over,
+});
+
+const reachable: CloudProbe = {
+  reachable: true,
+  me: { id: "p1", name: "林雨" },
+  people: [{ id: "p1", name: "林雨", manager: true, mayInvite: true, hasKey: true }],
+  home: "/home/dev",
+  claudePath: "/home/dev/.local/bin/claude",
+  python3: true,
+  os: "linux",
+  loginDirs: [{ dir: "/home/dev/.claude-secret-dir", state: "usable", expiresAt: null }],
+  loginDir: null,
+  invites: [{ id: "0123456789abcdef0123456789abcdef", expiresAt: 1 }],
+};
+
+const timeoutDetail = `Load key "${PRIVATE_PATH}": bad permissions\nssh: connect to host gpu-lab port 22: Operation timed out\nConnection closed by 203.0.113.9 port 22`;
+
+function invitation(over: Partial<Extract<InvitationRead, { kind: "ok" }>> = {}): InvitationRead {
+  return { kind: "ok", ssh: "dev@gpu-lab", name: "gpu-lab", fingerprints: [FINGERPRINT], unreadableFingerprints: false, source: "invitation", route: "relay", code: CODE, ...over };
+}
+
+function addState(progress: JoinProgress, read: InvitationRead = invitation()): Extract<AskPageState, { page: "add" }> {
+  return { page: "add", progress, read, codeRun: false, inviteEnd: null, nameProblem: null, line: null };
+}
+
+const atVerify: JoinProgress = {
+  ...startProgress(),
+  target: { ssh: "dev@gpu-lab", name: "gpu-lab", fingerprints: [FINGERPRINT], invited: true, computerId: null },
+  outcome: { reachable: false, reason: "timeout", detail: `${timeoutDetail}\n${PUBLIC_KEY}\n${PEM}\ncode ${CODE}` },
+};
+
+function neverContains(text: string, ...secrets: string[]): void {
+  for (const secret of secrets) ok(!text.includes(secret), `卡里不该有「${secret}」:\n${text}`);
+}
+
+describe("问璇玑的卡：加电脑这一页", () => {
+  it("带上电脑、地址、第几步、邀请里的指纹与线路、页面上的提示与原话", () => {
+    const card = askCardOf(addState(atVerify), zh);
+    strictEqual(card.title, "互联 · 加一台互联电脑 · 第 2 步（共 4 步）");
+    ok(card.hasError);
+    const lines = card.text.split("\n");
+    strictEqual(lines[0], "电脑：gpu-lab");
+    strictEqual(lines[1], "地址：dev@gpu-lab");
+    strictEqual(lines[2], `步骤：第 2 步（共 4 步） · ${zh.cloud.join.step.verify}`);
+    ok(card.text.includes(`邀请里的主机指纹：${FINGERPRINT}`));
+    ok(card.text.includes("邀请里写的线路：中转站"));
+    ok(card.text.includes("带着邀请码（码不在这里）"));
+    ok(card.text.includes(`页面上的提示：${zh.cloud.reason.timeout("dev@gpu-lab", false)}`));
+    ok(card.text.includes("原话：\n"));
+    ok(card.text.includes("  ssh: connect to host gpu-lab port 22: Operation timed out"));
+  });
+
+  it("邀请码、私钥、公钥、钥匙文件路径、页面以外的地址，一样都出不来", () => {
+    const card = askCardOf(addState(atVerify), zh);
+    neverContains(card.text, CODE, CODE.replace(/-/g, ""), PRIVATE_PATH, "id_ed25519", "AAAAC3NzaC1lZDI1NTE5", "BEGIN OPENSSH PRIVATE KEY", "b3BlbnNzaC1rZXktdjE", "203.0.113.9");
+    ok(card.text.includes("[邀请码已略去]"));
+    ok(card.text.includes("[钥匙文件路径已略去]"));
+    ok(card.text.includes("[公钥已略去]"));
+    ok(card.text.includes("[私钥已略去]"));
+    ok(card.text.includes("[别的地址已略去]"));
+    neverContains(askCardOf(addState(atVerify), en).text, CODE, PRIVATE_PATH, "AAAAC3NzaC1lZDI1NTE5", "203.0.113.9");
+  });
+
+  it("按邀请码走时前三步收成一行，步数跟着变；码走到头了照页面上的话说", () => {
+    const card = askCardOf({ ...addState(atVerify), codeRun: true, inviteEnd: "expired" }, en);
+    strictEqual(card.title, "Interconnect · add a linked computer · step 1 of 2");
+    ok(card.text.includes(`Step: step 1 of 2 · ${en.cloud.join.inviteStepsLabel}`));
+    ok(card.text.includes(`The page says: ${en.cloud.join.inviteGone.expired}`));
+  });
+
+  it("还在第 1 步、地址写错了：有错，说页面上那一句", () => {
+    const card = askCardOf(addState(startProgress(), { kind: "address-problem", problem: "port" }), en);
+    ok(card.hasError);
+    ok(card.text.includes(en.cloud.sshPortInvalid));
+  });
+
+  it("什么错都没有：hasError 是 false", () => {
+    const card = askCardOf(addState(startProgress(), { kind: "empty" }), zh);
+    strictEqual(card.hasError, false);
+    strictEqual(card.text, `步骤：第 1 步（共 4 步） · ${zh.cloud.join.step.find}`);
+  });
+
+  it("主机指纹对不上：原话里的指纹照样带上（指纹不算秘密）", () => {
+    const mismatch = `host key read from the server: ${FINGERPRINT} (ED25519)`;
+    const card = askCardOf(addState({ ...atVerify, outcome: null, mismatch }), zh);
+    ok(card.text.includes(`页面上的提示：${zh.cloud.join.mismatch}`));
+    ok(card.text.includes(mismatch));
+  });
+});
+
+describe("问璇玑的卡：电脑列表", () => {
+  const list = (over: Partial<Extract<AskPageState, { page: "list" }>> = {}): AskPageState => ({
+    page: "list",
+    computers: [
+      { computer: computer(), probe: { reachable: false, reason: "timeout", detail: timeoutDetail }, status: "连不上：连接超时。" },
+      { computer: computer({ id: "c2", name: "studio", ssh: "dev@10.0.0.8" }), probe: reachable, status: "状态：一切正常" },
+    ],
+    unfinished: ["labbox"],
+    loadError: null,
+    editing: null,
+    lines: NO_LINES,
+    ...over,
+  });
+
+  it("每台一行：名字、地址、卡头那句；连不上的带原话", () => {
+    const card = askCardOf(list(), zh);
+    strictEqual(card.title, "互联 · 电脑列表");
+    ok(card.hasError);
+    ok(card.text.startsWith("互联电脑（2 台）：\n- gpu-lab · 地址：dev@gpu-lab · 连不上：连接超时。\n  原话：\n"));
+    ok(card.text.includes("- studio · 地址：dev@10.0.0.8 · 状态：一切正常"));
+    ok(card.text.includes("还没加完：labbox"));
+  });
+
+  it("登录目录、家目录、我的名字、成员名册、邀请 id、Claude 的路径都不进卡", () => {
+    const card = askCardOf(list(), zh);
+    neverContains(card.text, "/home/dev/.claude-work", "/home/dev/.claude-secret-dir", "林雨", "0123456789abcdef", "/home/dev/.local/bin/claude", PRIVATE_PATH, "203.0.113.9");
+  });
+
+  it("都连得上：没有错", () => {
+    strictEqual(askCardOf(list({ computers: [{ computer: computer(), probe: reachable, status: "ok" }] }), zh).hasError, false);
+  });
+
+  it("正在改某台的地址、测试连接失败：带上输入框里的地址与原话", () => {
+    const card = askCardOf(list({ editing: { name: "gpu-lab", ssh: "dev@gpu-lab.example.org", tested: { reachable: false, reason: "refused", detail: "Connection refused" } } }), en);
+    ok(card.text.includes("Editing gpu-lab\nAddress: dev@gpu-lab.example.org"));
+    ok(card.text.includes("Connection refused"));
+  });
+});
+
+describe("问璇玑的卡：线路页", () => {
+  const relayState = (over: Partial<Extract<AskPageState, { page: "route" }>> = {}): AskPageState => ({
+    page: "route",
+    computer: computer(),
+    probe: reachable,
+    viewer: "manager",
+    route: null,
+    open: "relay",
+    saveFailure: null,
+    relay: {
+      auth: { state: "unknown", detail: `Permission denied (publickey).\n${PRIVATE_PATH}` },
+      host: "relay.example.net",
+      port: "2222",
+      account: "orbita-tunnel",
+      sshPort: "",
+      bad: { host: false, port: false, account: false, sshPort: false },
+      trial: { state: "done", result: { outcome: "failed", detail: "connect to host relay.example.net port 22: Connection refused" } },
+    },
+    line: null,
+    ...over,
+  });
+
+  it("中转站：几步的状态、中转站地址与端口、试连的原话；账号与钥匙路径不进", () => {
+    const card = askCardOf(relayState(), zh);
+    strictEqual(card.title, "互联 · 线路");
+    ok(card.hasError);
+    ok(card.text.includes("我的身份：管理员"));
+    ok(card.text.includes("页面上选着的：中转站"));
+    ok(card.text.includes(`密码登录：${zh.cloud.route.passwordUnknown("gpu-lab")}`));
+    ok(card.text.includes("中转站：relay.example.net"));
+    ok(card.text.includes("2222"));
+    ok(card.text.includes(`页面上的提示：${zh.cloud.route.result.failed}`));
+    ok(card.text.includes("connect to host relay.example.net port 22: Connection refused"));
+    neverContains(card.text, "orbita-tunnel", PRIVATE_PATH);
+  });
+
+  it("连不上这台：照页面说离线，带原话", () => {
+    const card = askCardOf(relayState({ probe: { reachable: false, reason: "timeout", detail: "ssh: connect to host gpu-lab port 22: Operation timed out" } }), en);
+    ok(card.text.includes(`The page says: ${en.cloud.route.offline("gpu-lab")}`));
+    ok(card.text.includes("Operation timed out"));
+  });
+
+  it("线路体检有结果：带上数字；不是页面上那个地址的线路只说种类，不说地址", () => {
+    const measured = (ssh: string, kind: "direct" | "relay", times: (number | null)[], failed: number, median: number): LineMeasured => ({
+      ssh,
+      kind,
+      measuredAt: 1,
+      outcome: "measured",
+      readyMs: 380,
+      sent: 10,
+      failed,
+      timesMs: times,
+      medianMs: median,
+      slowestMs: 340,
+      end: "complete",
+      tailscale: null,
+      verdict: { band: failed > 0 ? "unstable" : "slow", severe: false, cause: null, suggestions: kind === "relay" ? [] : ["use-relay"] },
+    });
+    const last: LineLast = {
+      check: null,
+      compare: {
+        outcome: "compared",
+        computerId: "c1",
+        lines: [
+          { ...measured("dev@gpu-lab", "direct", [310, 325], 0, 320), rank: 1 },
+          { ...measured("tunnel@relay.example.net:2222", "relay", [60, null], 1, 64), rank: 2 },
+        ],
+      },
+    };
+    const card = askCardOf(relayState({ line: last, relay: null, open: null }), zh);
+    ok(card.text.includes("线路体检（这次运行里最近一次的结果）："));
+    ok(card.text.includes("- 直接连（就是上面这个地址） · 10 次来回丢了 0 次，中位 320 毫秒，最慢 340 毫秒，准备用了 380 毫秒、慢、建议：改用中转站"));
+    ok(card.text.includes("- 中转站 · 10 次来回丢了 1 次"));
+    neverContains(card.text, "tunnel@relay.example.net");
+  });
+
+  it("体检连不上：说页面上同一句原因，不露枚举名", () => {
+    const last: LineLast = {
+      check: { ssh: "dev@gpu-lab", kind: "direct", measuredAt: 1, outcome: "unreachable", reason: "timeout", detail: "ssh: connect to host gpu-lab port 22: Operation timed out" },
+      compare: null,
+    };
+    const card = askCardOf(relayState({ line: last, relay: null, open: null }), zh);
+    ok(card.text.includes(`- 直接连（就是上面这个地址） · ${zh.cloud.reason.timeout("dev@gpu-lab")}`));
+    neverContains(card.text, "（timeout）");
+  });
+});
+
+describe("原话的清理", () => {
+  const keep = { addresses: ["dev@192.168.1.20"], secrets: [] };
+  it("页面上那个地址的 IP 留着，别的换掉；IPv6 也一样；时间与指纹不当成地址", () => {
+    const out = scrubDetail("from 192.168.1.20 via 10.1.2.3 and fe80::1 at 18:45:01 key SHA256:abc/def+ghi aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99", en.cloud.ask, keep);
+    strictEqual(out, "from 192.168.1.20 via [other address left out] and [other address left out] at 18:45:01 key SHA256:abc/def+ghi aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99");
+  });
+  it("known_hosts 的路径留着（主机密钥变了时要改它），钥匙文件的路径换掉", () => {
+    const out = scrubDetail("Offending ED25519 key in /home/dev/.ssh/known_hosts:3\nno such identity: /home/dev/.ssh/id_rsa\nC:\\Users\\dev\\keys\\work.pem\n~/.ssh/orbita_relay.pub", en.cloud.ask, keep);
+    strictEqual(out, "Offending ED25519 key in /home/dev/.ssh/known_hosts:3\nno such identity: [key file path left out]\n[key file path left out]\n[key file path left out]");
+  });
+  it("已知的邀请码不论怎么写都换掉", () => {
+    const raw = CODE.replace(/-/g, "");
+    strictEqual(scrubDetail(`x ${raw} y`, zh.cloud.ask, { addresses: [], secrets: [raw] }), "x [邀请码已略去] y");
+  });
+});
+
+describe("卡放进输入框", () => {
+  const card = { title: "互联 · 线路", text: "电脑：gpu-lab", hasError: true };
+  const calm = { ...card, hasError: false };
+  const prefills = [zh.cloud.ask.prefill, en.cloud.ask.prefill];
+  const other: TextQuote = { text: "别的引用", messageId: "m1", role: "assistant", turn: 2 };
+
+  it("页面有错：预填那一句；没错：输入框空着；都不发", () => {
+    deepStrictEqual(seedAskDraft({ draft: "", quotes: [] }, card, prefills, zh.cloud.ask.prefill), { draft: "这一步报了这个错，怎么办？", quotes: [askQuoteOf(card)] });
+    deepStrictEqual(seedAskDraft({ draft: "", quotes: [] }, calm, prefills, zh.cloud.ask.prefill), { draft: "", quotes: [askQuoteOf(calm)] });
+  });
+
+  it("再点一次：旧的页面卡换成新的，别的引用留着；预填过的那句跟着这次有没有错走", () => {
+    const first = seedAskDraft({ draft: "", quotes: [other] }, card, prefills, zh.cloud.ask.prefill);
+    const second = seedAskDraft(first, calm, prefills, zh.cloud.ask.prefill);
+    deepStrictEqual(second, { draft: "", quotes: [other, askQuoteOf(calm)] });
+  });
+
+  it("人自己写了字：一个字都不动", () => {
+    deepStrictEqual(seedAskDraft({ draft: "我换了网络还是不行", quotes: [askQuoteOf(card)] }, card, prefills, zh.cloud.ask.prefill).draft, "我换了网络还是不行");
+  });
+
+  it("发出去的正文：卡在前、问题在后，读回来还是那张卡", () => {
+    const quote = askQuoteOf(card);
+    const message = composeQuotedMessage([quote], zh.cloud.ask.prefill);
+    strictEqual(message, `<quoted_context index="1" role="user" page="互联 · 线路">\n电脑：gpu-lab\n</quoted_context>\n\n这一步报了这个错，怎么办？`);
+    deepStrictEqual(parseQuotedMessage(message).quotes, [quote]);
+  });
+});
+
+describe("按钮在哪、能不能点", () => {
+  it("只在设置的「互联」页签挂（列表、加电脑、线路三页都在这个页签下）", () => {
+    strictEqual(askShownOn("settings", "cloud"), true);
+    strictEqual(askShownOn("settings", "providers"), false);
+    strictEqual(askShownOn("board", "cloud"), false);
+    strictEqual(askShownOn(null, "cloud"), false);
+  });
+  it("没有能发消息的模型就不能点", () => {
+    strictEqual(askAvailability(0).enabled, false);
+    strictEqual(askAvailability(1).enabled, true);
+  });
+});
+
+describe("线路体检只读最近一次", () => {
+  it("列表按每台的 id，加电脑按页面上的地址（邀请说是中转站时带上），线路页按这台", () => {
+    deepStrictEqual(askLineQueries({ page: "list", computers: [{ computer: computer(), probe: undefined, status: "" }], unfinished: [], loadError: null, editing: null, lines: NO_LINES }), [{ key: "c1", args: { computerId: "c1" } }]);
+    deepStrictEqual(askLineQueries(addState(atVerify)), [{ key: "dev@gpu-lab", args: { ssh: "dev@gpu-lab", relay: true } }]);
+    deepStrictEqual(askLineQueries(addState(startProgress(), { kind: "empty" })), []);
+  });
+  it("读回来的结果按键合进去", () => {
+    const last: LineLast = { check: null, compare: null };
+    const merged = withAskLines(addState(atVerify), new Map([["dev@gpu-lab", last]]));
+    strictEqual(merged.page === "add" ? merged.line : undefined, last);
+  });
+});
+
+describe("页面登记读取函数", () => {
+  it("后登记的生效；退出时只清自己那一份", () => {
+    const reporter = createAskReporter();
+    const list = (): AskPageState => ({ page: "list", computers: [], unfinished: [], loadError: null, editing: null, lines: NO_LINES });
+    const add = (): AskPageState => addState(startProgress(), { kind: "empty" });
+    reporter.set(list);
+    reporter.set(add);
+    reporter.clear(list);
+    strictEqual(reporter.read()?.page, "add");
+    reporter.clear(add);
+    strictEqual(reporter.read(), null);
+  });
+});

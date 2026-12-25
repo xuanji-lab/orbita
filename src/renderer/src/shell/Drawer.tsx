@@ -68,7 +68,7 @@ export function Drawer(props: {
    * 打开都会重新挂载，请求不作废的话下次打开又会被拽回这一页。token 让同一 tab 连发
    * 两次也能触发。
    */
-  focus: { tab: string; token: number } | null;
+  focus: { tab: string; token: number; chat?: true } | null;
   onFocusConsumed: () => void;
   readings: readonly RemoteReading[];
   onCloseReading: (key: string) => void;
@@ -84,9 +84,12 @@ export function Drawer(props: {
   const [activeTab, setActiveTab] = useState<DockedTab | null>(props.focus?.tab ?? allTabs[0] ?? null);
   const [picking, setPicking] = useState(false);
   const [lastLeft, setLastLeft] = useState<DockedTab | null>(null);
+  /** 「新」那一格开的是一段聊天（设置页「问璇玑」开的），不是新任务：发出去开成聊天，标签叫「新聊天」 */
+  const [newChat, setNewChat] = useState(props.focus?.tab === NEW_TASK_TAB && props.focus.chat === true);
 
   useEffect(() => {
     if (props.focus === null) return;
+    if (props.focus.tab === NEW_TASK_TAB) setNewChat(props.focus.chat === true);
     setActiveTab(props.focus.tab);
     setPicking(false);
     props.onFocusConsumed();
@@ -137,6 +140,7 @@ export function Drawer(props: {
   };
 
   const dock = (tab: DockedTab): void => {
+    if (tab === NEW_TASK_TAB) setNewChat(false);
     props.onDockedChange(dockTab(props.docked, tab));
     activate(tab);
     setPicking(false);
@@ -175,10 +179,11 @@ export function Drawer(props: {
   const readingCap = reading === null ? null : { ...remoteCapsuleOf(reading.target, t), icon: remoteKindIcon(reading.target) ?? "user" };
   const readingLinked = reading === null ? null : linkedRefOfTarget(reading.target);
   const readingDrag = readingLinked === null ? undefined : linkedDrag(readingLinked);
+  const newLabel = newChat ? t.sidebar.newChat : t.common.newTask;
   const labelOf = (tab: DockedTab): string => {
     const other = readingOf(tab);
     if (other !== null) return remoteCapsuleOf(other.target, t).title;
-    return tabLabel(tab, tab === NEW_TASK_TAB ? null : (findMeta(props.engine, tab)?.title ?? null), t.common.newTask);
+    return tabLabel(tab, tab === NEW_TASK_TAB ? null : (findMeta(props.engine, tab)?.title ?? null), newLabel);
   };
   const cap =
     activeTab === null || showPicker ? null : (
@@ -187,7 +192,7 @@ export function Drawer(props: {
           readingCap !== null
             ? { title: readingCap.title, tip: readingCap.tip, mark: { icon: readingCap.icon }, drag: readingDrag }
             : {
-                title: tabLabel(activeTab, activeMeta?.title ?? null, t.common.newTask),
+                title: tabLabel(activeTab, activeMeta?.title ?? null, newLabel),
                 drag: realTab === null ? undefined : taskDrag({ id: realTab, title: activeMeta?.title ?? "" }),
                 onRename: realTab === null ? undefined : (title) => props.view.renameSession(realTab, title),
                 mark: { kind: activeMeta === null ? "agent" : sessionKindOf(activeMeta) },
@@ -237,6 +242,7 @@ export function Drawer(props: {
               onToggleStarModel={props.onToggleStarModel}
               onOpenProviders={props.onOpenProviders}
               homeBare={activeTab === NEW_TASK_TAB && props.view.sessionId === null}
+              chat={activeTab === NEW_TASK_TAB && newChat}
               onOpenLinkedSession={props.onOpenLinkedSession}
               // 会话信息住顶部胶囊（DrawerCap），卡内不再有标题行；对话从面板顶上开始
               bareHeader

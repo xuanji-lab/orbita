@@ -69,6 +69,8 @@ import { usePersonPictures } from "./usePersonPictures.ts";
 import { osIconOf } from "./os-mark.ts";
 import { AddressHint, Disclosure, Note, ProvideGuide, RetentionDetail } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { NO_LINES, type AskEditing } from "./ask-orbita.ts";
+import { useAskReport } from "./ask-orbita-report.ts";
 
 /** resume = 从「还没加完」接着走 */
 type Editing =
@@ -131,6 +133,24 @@ export function CloudSettingsView(props: { now?: number }) {
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
     api.remoteSetup.pendingList().then(setPending).catch(() => undefined);
   }, []);
+
+  const askEditing = useRef<AskEditing | null>(null);
+  const onListPage = editing?.kind !== "add" && editing?.kind !== "route";
+  useAskReport(() => {
+    const shown = settings === null ? [] : finishedComputers(settings.computers);
+    return {
+      page: "list",
+      computers: shown.map((computer) => {
+        const probe = probes.get(computer.id);
+        const view = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
+        return { computer, probe, status: statusLineOf(statusFactOf(probe), view.viewer, view.managerNames, computer.ssh, computer.name, t) };
+      }),
+      unfinished: settings === null ? [] : unfinishedRows(settings.computers, pending).map((row) => (row.kind === "pending" ? row.addition.name : row.computer.name)),
+      loadError: error,
+      editing: editing?.kind === "edit" ? askEditing.current : null,
+      lines: NO_LINES,
+    };
+  }, onListPage);
 
   if (settings === null) {
     return (
@@ -317,6 +337,7 @@ export function CloudSettingsView(props: { now?: number }) {
         {editing?.kind === "edit" && (
           <CloudEditor
             key={editing.computer.id}
+            askRef={askEditing}
             initial={editing.computer}
             probe={probes.get(editing.computer.id)}
             now={now}
@@ -977,6 +998,7 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; com
 }
 
 function CloudEditor(props: {
+  askRef: React.RefObject<AskEditing | null>;
   initial: CloudComputer;
   probe: CloudProbe | undefined;
   now: number;
@@ -999,6 +1021,16 @@ function CloudEditor(props: {
   const noUsable = probe !== null && probe.reachable && probe.loginDirs.length > 0 && probe.loginDirs.every((d) => d.state === "expired");
   const [advanced, setAdvanced] = useState(false);
   const advancedOpen = advanced || noUsable;
+  const { askRef } = props;
+  useEffect(() => {
+    askRef.current = { name: props.initial.name, ssh: ssh.trim(), tested };
+  });
+  useEffect(
+    () => () => {
+      askRef.current = null;
+    },
+    [askRef],
+  );
   const test = (): void => {
     if (!sshOk || testing) return;
     setTesting(true);

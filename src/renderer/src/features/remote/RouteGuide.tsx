@@ -40,6 +40,8 @@ import {
   tailscalePingCommand,
   tailscaleStepsText,
 } from "./route-guide.ts";
+import type { AskRouteParts } from "./ask-orbita.ts";
+import { useAskReport } from "./ask-orbita-report.ts";
 
 type RouteMessages = Messages["cloud"]["route"];
 
@@ -109,6 +111,8 @@ export function RouteGuide(props: {
   const connected = probe !== undefined && probe.reachable && probe.python3;
   const mode = guideModeOf(props.viewer, connected);
   const title = props.viewer === "manager" ? r.titleManager(computer.name) : r.titleMember(computer.name);
+  const parts = useRef<AskRouteParts>({ open: null, saveFailure: null, relay: null });
+  useAskReport(() => ({ page: "route", computer, probe, viewer: props.viewer, route, ...parts.current, line: null }));
   return (
     <section className="join route" aria-labelledby="route-title">
       <button type="button" className="pv-btn join-back" onClick={props.onBack}>
@@ -127,7 +131,7 @@ export function RouteGuide(props: {
       )}
       {mode === "member" && <MemberPage computer={computer} route={route} managerNames={props.managerNames} />}
       {mode === "manager" && probe !== undefined && probe.reachable && (
-        <ManagerPage computer={computer} probe={probe} route={route} onSaved={props.onSaved} />
+        <ManagerPage computer={computer} probe={probe} route={route} onSaved={props.onSaved} askRef={parts} />
       )}
     </section>
   );
@@ -148,6 +152,7 @@ function MemberPage(props: { computer: CloudComputer; route: CloudRoute | null; 
 type Saving = { state: "idle" } | { state: "busy" } | { state: "saved"; kind: CloudRouteKind } | { state: "failed"; text: string };
 
 function ManagerPage(props: {
+  askRef: React.RefObject<AskRouteParts>;
   computer: CloudComputer;
   probe: Extract<CloudProbe, { reachable: true }>;
   route: CloudRoute | null;
@@ -163,6 +168,10 @@ function ManagerPage(props: {
     tailscale: route?.kind === "tailscale" ? route.address : computer.ssh,
   });
   const [saving, setSaving] = useState<Saving>({ state: "idle" });
+  const { askRef } = props;
+  useEffect(() => {
+    askRef.current = { ...askRef.current, open, saveFailure: saving.state === "failed" ? saving.text : null };
+  }, [askRef, open, saving]);
   const save = (kind: "direct" | "tailscale"): void => {
     const address = addresses[kind].trim();
     if (!parseSshAddress(address).ok) return;
@@ -199,7 +208,7 @@ function ManagerPage(props: {
           {open === kind && (
             <div className="route-row-body">
               {kind === "relay" ? (
-                <RelaySteps computer={computer} probe={props.probe} route={route} onSaved={props.onSaved} />
+                <RelaySteps computer={computer} probe={props.probe} route={route} onSaved={props.onSaved} askRef={askRef} />
               ) : (
                 <>
                   <AddressField
@@ -308,6 +317,7 @@ type Trial = { state: "idle" } | { state: "busy" } | { state: "done"; result: Cl
 
 /** 只有第 1 步（密码登录关了）与第 5 步（连通了）会打勾 */
 function RelaySteps(props: {
+  askRef: React.RefObject<AskRouteParts>;
   computer: CloudComputer;
   probe: Extract<CloudProbe, { reachable: true }>;
   route: CloudRoute | null;
@@ -356,6 +366,22 @@ function RelaySteps(props: {
       live = false;
     };
   }, [computer.id]);
+
+  const { askRef } = props;
+  useEffect(() => {
+    if (draft === null) return;
+    const fields = relayFieldsOf(draft);
+    askRef.current = {
+      ...askRef.current,
+      relay: { auth, host: draft.host, port: draft.port, account: draft.account, sshPort: draft.sshPort ?? "", bad: fields.bad, trial },
+    };
+  }, [askRef, auth, draft, trial]);
+  useEffect(
+    () => () => {
+      askRef.current = { ...askRef.current, relay: null };
+    },
+    [askRef],
+  );
 
   if (draft === null) return null;
   const edit = (key: keyof CloudRelayDraft, value: string): void => {
