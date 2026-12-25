@@ -23,6 +23,9 @@ import {
 } from "../../shared/remote-sessions.ts";
 import {
   fixtureLines as fixtureLinesOf,
+  fixtureJoinInvitationText,
+  fixtureOfferedHostKey,
+  fixturePendingAdditions,
   isRemoteFixtureScene,
   PersonPicturesFixture,
   RemoteChatFixture,
@@ -120,7 +123,8 @@ import { PendingAdditionsStore } from "./pending-additions.ts";
 import { RouteService } from "./route.ts";
 import { createLineCheckDuplexer, measureLine, testLine } from "./line-check.ts";
 import { FIXTURE_FAILOVER_AFTER_MS, fixtureLinesDeps, fixtureMeasure } from "./line-fixture.ts";
-import { LineCheckService, lineCheckHandlers, type LineServiceDeps } from "./line-service.ts";
+import { LineCheckService, lineCheckHandlers, progressSinkOf, type LineServiceDeps } from "./line-service.ts";
+import { pickJoinLine } from "./join-line.ts";
 import { LinePins } from "./line-pins.ts";
 import { LineReporter } from "./line-report.ts";
 import { LineStore } from "./line-store.ts";
@@ -128,14 +132,18 @@ import { linesComputerOf, LinesService, type LineEditOutcome } from "./lines.ts"
 import { readTailscalePath } from "./tailscale-status.ts";
 import type { SshDuplexer } from "./ssh-exec.ts";
 import {
+  isJoinLineArgs,
   isLineAddArgs,
   isLineAddressArgs,
   isLineInvitationArgs,
   isLinesArgs,
   remoteLineChannels,
+  remoteLinePushChannels,
   remoteLinesChannels,
   remoteLinesPushChannels,
   sameLine,
+  type JoinLineResult,
+  type LineProgressEvent,
   type LineChooseResult,
   type LineCheckDone,
   type LineCheckResult,
@@ -271,6 +279,10 @@ export function registerRemoteIpc(
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
   const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
   const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
+  if (scene !== null && (kind ?? (scene === "full" ? "full" : "typical")) === "full") {
+    void pending.seedIfAbsent(fixturePendingAdditions()).catch(() => undefined);
+    console.log(`[remote] fixture：第一条连不上的那份邀请（贴进「添加互联电脑」）\n${fixtureJoinInvitationText(Date.now())}`);
+  }
   const setupFixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
   const notesFixture = scene === null ? null : new RemoteNotesFixture(scene, broadcastFixture);
   // 带邀请码的那一条的临时私钥（0600）；fixture 另用一个目录
@@ -535,11 +547,11 @@ function registerRemoteSetupIpc(
       await new Promise((resolve) => setTimeout(resolve, 400));
       result = pushFixture(event.sender, fixture.addNamed(raw));
     }
-    if (result.ok) {
-      await held.named(raw.draft.ssh);
-      const added = result.settings.computers.find((computer) => sameLine(computer.ssh, raw.draft.ssh));
-      if (added !== undefined) void lines?.joined(added.id).catch(() => null);
-    }
+    const sink = progressSinkOf(raw.run, progressTo(event.sender));
+    const added = result.ok ? result.settings.computers.find((computer) => sameLine(computer.ssh, raw.draft.ssh)) : undefined;
+    if (result.ok) await held.named(raw.draft.ssh);
+    if (added !== undefined && lines !== null) void lines.joined(added.id, sink).catch(() => null);
+    else sink?.({ type: "end", cancelled: false });
     return result;
   });
   ipcMain.handle(remoteSetupChannels.pendingList, (): Promise<CloudPendingAddition[]> => pending.list());
@@ -639,6 +651,15 @@ function registerRemoteSetupIpc(
     if (!isCloudHostKeyTrustArgs(raw)) throw new Error("invalid host-key-trust args");
     if (hostKeys !== null) return hostKeys.trust(raw.token, raw.expected);
     return fixture === null ? { ok: false, failure: "failed", detail: SETUP_OFF } : fixture.hostKeyTrust(raw.token, raw.expected);
+  });
+  ipcMain.handle(remoteLinesChannels.join, async (event, raw: unknown): Promise<JoinLineResult> => {
+    if (!isJoinLineArgs(raw)) throw new Error("invalid lines-join args");
+    const args = { lines: raw.lines.map((line) => ({ kind: line.kind, ssh: line.ssh })), fingerprints: [...raw.fingerprints] };
+    const offered = hostKeys !== null ? (ssh: string) => hostKeys.offered(ssh) : async (ssh: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return fixtureOfferedHostKey(ssh);
+    };
+    return pickJoinLine(args, { offered, rehome: (from, to) => held.rehome(from, to) }, progressSinkOf(raw.run, progressTo(event.sender)));
   });
   ipcMain.handle(remoteSetupChannels.hostKeyRecorded, (_e, raw: unknown): CloudHostKeyRecorded | Promise<CloudHostKeyRecorded> => {
     if (!isCloudHostKeyRecordedArgs(raw)) throw new Error("invalid host-key-recorded args");
@@ -786,19 +807,26 @@ function registerLinesIpc(lines: LinesService | null): void {
     if (!isLinesArgs(raw)) throw new Error("invalid lines-back args");
     return lines === null ? Promise.resolve({ ok: false, failure: "not-found", detail: LINES_OFF }) : lines.back(raw.computerId);
   });
-  ipcMain.handle(remoteLinesChannels.invitation, (_e, raw: unknown): Promise<LineInvitationResult> => {
+  ipcMain.handle(remoteLinesChannels.invitation, (event, raw: unknown): Promise<LineInvitationResult> => {
     if (!isLineInvitationArgs(raw)) throw new Error("invalid lines-invitation args");
-    const args = { lines: raw.lines.map((line) => ({ kind: line.kind, ssh: line.ssh })), fingerprints: [...raw.fingerprints] };
-    return lines === null ? Promise.resolve({ outcome: "invalid", detail: LINES_OFF }) : lines.invitation(args);
+    const args = {
+      lines: raw.lines.map((line) => ({ kind: line.kind, ssh: line.ssh })),
+      fingerprints: [...raw.fingerprints],
+      ...(raw.joinedOver === undefined ? {} : { joinedOver: raw.joinedOver }),
+    };
+    const sink = progressSinkOf(raw.run, progressTo(event.sender));
+    if (lines !== null) return lines.invitation(args, sink);
+    sink?.({ type: "end", cancelled: false });
+    return Promise.resolve({ outcome: "invalid", detail: LINES_OFF });
   });
 }
 
 /** fixture 开着时不连 ssh、不读本机 tailscale */
 function lineChecks(fixture: RemoteSetupFixture | null, setup: CloudSetupService | null, lines: () => LinesService | null): LineCheckService {
   let duplex: SshDuplexer | null = null;
-  const realMeasure: LineServiceDeps["measure"] = (target, signal) => {
+  const realMeasure: LineServiceDeps["measure"] = (target, signal, onEcho) => {
     duplex ??= createLineCheckDuplexer();
-    return measureLine(target, { duplex, tailscale: (host) => readTailscalePath(host, { run: runLocal }) }, signal);
+    return measureLine(target, { duplex, tailscale: (host) => readTailscalePath(host, { run: runLocal }) }, signal, onEcho);
   };
   const measure = fixture !== null ? fixtureMeasure() : realMeasure;
   return new LineCheckService({
@@ -814,18 +842,25 @@ function lineChecks(fixture: RemoteSetupFixture | null, setup: CloudSetupService
         pinned: () => lines()?.pinOptions(id) ?? [],
       };
     },
-    measure: async (target, signal): Promise<LineCheckDone> => {
-      const result = await measure(target, signal);
+    measure: async (target, signal, onEcho): Promise<LineCheckDone> => {
+      const result = await measure(target, signal, onEcho);
       void lines()?.observe(result).catch(() => undefined);
       return result;
     },
   });
 }
 
+/** 进度只回发起的那个窗口：别的窗口收不到，同一个窗口里的两次靠各自的 run 分开 */
+function progressTo(sender: WebContents): (event: LineProgressEvent) => void {
+  return (event) => {
+    if (!sender.isDestroyed()) sender.send(remoteLinePushChannels.progress, event);
+  };
+}
+
 function registerLineCheckIpc(service: LineCheckService): void {
   const handlers = lineCheckHandlers(service);
-  ipcMain.handle(remoteLineChannels.check, (_e, raw: unknown): Promise<LineCheckResult> => handlers.check(raw));
-  ipcMain.handle(remoteLineChannels.compare, (_e, raw: unknown): Promise<LineCompareResult> => handlers.compare(raw));
+  ipcMain.handle(remoteLineChannels.check, (event, raw: unknown): Promise<LineCheckResult> => handlers.check(raw, progressTo(event.sender)));
+  ipcMain.handle(remoteLineChannels.compare, (event, raw: unknown): Promise<LineCompareResult> => handlers.compare(raw, progressTo(event.sender)));
   ipcMain.handle(remoteLineChannels.cancel, (_e, raw: unknown): Promise<boolean> => handlers.cancel(raw));
   ipcMain.handle(remoteLineChannels.last, (_e, raw: unknown): Promise<LineLast> => handlers.last(raw));
 }

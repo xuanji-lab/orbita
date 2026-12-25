@@ -56,8 +56,11 @@ import {
 } from "../../shared/remote-setup.ts";
 import {
   remoteLineChannels,
+  remoteLinePushChannels,
   remoteLinesChannels,
   remoteLinesPushChannels,
+  type JoinLineArgs,
+  type JoinLineResult,
   type LineAddArgs,
   type LineAddressArgs,
   type LineCheckArgs,
@@ -69,6 +72,7 @@ import {
   type LineInvitationArgs,
   type LineInvitationResult,
   type LineLast,
+  type LineProgressEvent,
   type LineSwitchedEvent,
   type LinesArgs,
   type LinesView,
@@ -134,6 +138,14 @@ export const remoteSetupApi = {
   lineChoose: (args: LineAddressArgs): Promise<LineChooseResult> => ipcRenderer.invoke(remoteLinesChannels.choose, args),
   lineBack: (args: LinesArgs): Promise<LineChooseResult> => ipcRenderer.invoke(remoteLinesChannels.back, args),
   lineInvitation: (args: LineInvitationArgs): Promise<LineInvitationResult> => ipcRenderer.invoke(remoteLinesChannels.invitation, args),
+  /** 加一台之前挑一条走：第一条连不上时按邀请里的先后试别的（只读主机密钥）；回接着用哪一条、每条试的结果 */
+  lineJoin: (args: JoinLineArgs): Promise<JoinLineResult> => ipcRenderer.invoke(remoteLinesChannels.join, args),
+  /** lineCheck / lineCompare / lineInvitation / addNamed 带了 run 的，量线路的进度（只发给发起的这个窗口） */
+  onLineProgress: (listener: (event: LineProgressEvent) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: LineProgressEvent): void => listener(payload);
+    ipcRenderer.on(remoteLinePushChannels.progress, handler);
+    return () => ipcRenderer.removeListener(remoteLinePushChannels.progress, handler);
+  },
   /** 只报本机自己换的（默认选最好的、正在用的连不上），人自己选的不报 */
   onLineSwitched: (listener: (event: LineSwitchedEvent) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: LineSwitchedEvent): void => listener(payload);

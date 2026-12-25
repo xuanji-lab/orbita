@@ -138,6 +138,18 @@ export class InviteKeyStore {
     }
   }
 
+  /** 原来没有就什么都不做 */
+  async move(from: string, to: string): Promise<void> {
+    const source = this.fileOf(from);
+    const target = this.fileOf(to);
+    if (source === null || target === null || source === target) return;
+    try {
+      await rename(source, target);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+  }
+
   async drop(ssh: string): Promise<void> {
     const path = this.fileOf(ssh);
     if (path !== null) await rm(path, { force: true });

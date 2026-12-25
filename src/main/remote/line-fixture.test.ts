@@ -61,24 +61,52 @@ describe("fixture 里的体检（L7）", () => {
     assert.ok(measured.every((r) => r.timesMs.length === 10 && r.sent === 10));
   });
 
-  test("停一秒左右才给（界面看得见「正在量」），能停", async (t) => {
-    assert.ok(FIXTURE_LINE_DELAY_MS >= 500 && FIXTURE_LINE_DELAY_MS <= 2000);
+  test("来回一个一个给，按表里的毫秒数隔开（丢了的隔满一次的时限）；连不上的停一会儿再说；能停", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const target = lineTarget("dev@labbox", false);
-    assert.ok(target !== null);
+    const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+    const lossy = lineTarget("alex@mac-mini", false);
+    assert.ok(lossy !== null);
+    const echoes: { n: number; ms: number | null }[] = [];
     let done: LineCheckDone | null = null;
-    void fixtureMeasure()(target, new AbortController().signal).then((r) => (done = r));
-    t.mock.timers.tick(FIXTURE_LINE_DELAY_MS - 1);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(done, null);
+    void fixtureMeasure()(lossy, new AbortController().signal, (echo) => echoes.push(echo)).then((r) => (done = r));
+    t.mock.timers.tick(1199);
+    assert.equal(echoes.length, 0);
     t.mock.timers.tick(1);
-    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(89);
+    assert.equal(echoes.length, 0, "the first echo (90 ms) has not come back yet");
+    t.mock.timers.tick(1);
+    assert.deepEqual(echoes, [{ n: 1, ms: 90 }]);
+    t.mock.timers.tick(1999);
+    assert.equal(echoes.length, 1, "a lost echo waits the whole echo timeout");
+    t.mock.timers.tick(1);
+    assert.deepEqual(echoes[1], { n: 2, ms: null });
+    for (let i = 0; i < 40 && done === null; i += 1) {
+      t.mock.timers.tick(2000);
+      await flush();
+    }
+    assert.deepEqual(
+      echoes.map((echo) => echo.ms),
+      [90, null, null, 110, 95, null, 105, null, 100, 98],
+    );
     assert.equal(done !== null && (done as LineCheckDone).outcome, "measured");
+
+    const dead = lineTarget("dev@gpu-lab", false);
+    assert.ok(dead !== null);
+    let failed: LineCheckDone | null = null;
+    void fixtureMeasure()(dead, new AbortController().signal, () => assert.fail("an unreachable line has no echoes")).then((r) => (failed = r));
+    t.mock.timers.tick(FIXTURE_LINE_DELAY_MS - 1);
+    await flush();
+    assert.equal(failed, null);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(failed !== null && (failed as LineCheckDone).outcome, "unreachable");
+
     const controller = new AbortController();
     let cancelled: LineCheckDone | null = null;
-    void fixtureMeasure()(target, controller.signal).then((r) => (cancelled = r));
+    void fixtureMeasure()(lossy, controller.signal).then((r) => (cancelled = r));
+    t.mock.timers.tick(1500);
     controller.abort();
-    await new Promise((resolve) => setImmediate(resolve));
+    await flush();
     assert.equal(cancelled !== null && (cancelled as LineCheckDone).outcome, "cancelled", "a cancelled fixture check must settle at once");
   });
 

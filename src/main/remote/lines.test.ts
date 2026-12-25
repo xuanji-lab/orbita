@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LineCheckDone, LineSwitchedEvent } from "../../shared/remote-line.ts";
+import type { LineCheckDone, LineProgressBody, LineSwitchedEvent } from "../../shared/remote-line.ts";
 import type { CloudLineReport, CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
 import { fixtureHostKeyLine, fixtureStrangerKeyLine } from "./fixture.ts";
 import type { OfferedHostKey } from "./host-key.ts";
@@ -55,6 +55,8 @@ interface World {
   /** 每个地址量出来的中位数；没写的是连不上（timeout） */
   medians: Map<string, number>;
   measureOutcome: Map<string, CloudUnreachable>;
+  /** 量这些地址时人按了停 */
+  stoppedAt: Set<string>;
   measured: MeasureTarget[];
   /** 每个地址连一次的结果；没写的连得上 */
   tests: Map<string, LineTestResult>;
@@ -88,6 +90,7 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
     computers: options.computers ?? [{ id: ID, home: HOME, lines: [RELAY, DIRECT, TS], helper: "lines" as const }],
     medians: new Map<string, number>(),
     measureOutcome: new Map<string, CloudUnreachable>(),
+    stoppedAt: new Set<string>(),
     measured: [] as MeasureTarget[],
     tests: new Map<string, LineTestResult>(),
     tested: [] as MeasureTarget[],
@@ -114,13 +117,16 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
       const found = partial.computers.find((computer) => computer.id === id);
       return found === undefined ? null : { ssh: found.home, route: found.lines?.[0] ?? null, lines: found.lines ?? [], pinned: () => pins.options(id) };
     },
-    measure: async (target) => {
+    measure: async (target, _signal, onEcho) => {
       partial.measured.push(target);
       partial.pinFilesDuringMeasure.push(await readdir(join(dir, "remote-lines")).catch((): string[] => []));
+      if (partial.stoppedAt.has(target.ssh)) return { ssh: target.ssh, kind: target.kind, measuredAt: 1, outcome: "cancelled" };
       const reason = partial.measureOutcome.get(target.ssh);
       if (reason !== undefined) return unreachable(target, reason);
       const median = partial.medians.get(target.ssh);
-      return median === undefined ? unreachable(target, "timeout") : measured(target, median);
+      if (median === undefined) return unreachable(target, "timeout");
+      for (let n = 1; n <= 10; n += 1) onEcho({ n, ms: median });
+      return measured(target, median);
     },
   });
   const deps: LinesDeps = {
@@ -620,5 +626,182 @@ describe("报给互联电脑：本机走的线路", () => {
     const chosen = await w().lines.choose(ID, TS.address);
     assert.equal(chosen.ok, true);
     assert.equal(w().lines.route(HOME).target, TS.address);
+  });
+});
+
+/** 事件写成一行一个：start 0 ssh / echo 0 3 / done 0 measured / end */
+function brief(event: LineProgressBody): string {
+  if (event.type === "start") return `start ${String(event.line)}/${String(event.lines)} ${event.ssh}`;
+  if (event.type === "echo") return `echo ${String(event.line)} ${String(event.n)}`;
+  if (event.type === "done") return `done ${String(event.line)} ${event.result.outcome}`;
+  if (event.type === "tried") return `tried ${String(event.line)} ${event.result.outcome}`;
+  return `end${event.cancelled ? " cancelled" : ""}`;
+}
+
+function echoes(line: number): string[] {
+  return Array.from({ length: 10 }, (_value, index) => `echo ${String(line)} ${String(index + 1)}`);
+}
+
+describe("量线路的进度（V0）", () => {
+  const invite = [
+    { kind: "relay" as const, ssh: RELAY.address },
+    { kind: "direct" as const, ssh: DIRECT.address },
+    { kind: "tailscale" as const, ssh: TS.address },
+  ];
+  const FP = hostKeyFingerprint(KEY);
+
+  test("量邀请：按邀请里的先后一条接一条，连不上的、钥不对的也有开始与结果（没有来回），最后 end", async () => {
+    w().medians.set(DIRECT.address, 30);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    w().offered.set(TS.address, { ok: true, type: "ssh-ed25519", fingerprint: hostKeyFingerprint(STRANGER), key: STRANGER });
+    const events: LineProgressBody[] = [];
+    const result = await w().lines.invitation({ lines: invite, fingerprints: [FP] }, (event) => events.push(event));
+    assert.deepEqual(events.map(brief), [
+      `start 0/3 ${RELAY.address}`,
+      "done 0 unreachable",
+      `start 1/3 ${DIRECT.address}`,
+      ...echoes(1),
+      "done 1 measured",
+      `start 2/3 ${TS.address}`,
+      "done 2 unreachable",
+      "end",
+    ]);
+    const done = events.find((event) => event.type === "done" && event.line === 1);
+    const same = result.outcome === "compared" ? result.lines.find((line) => line.ssh === DIRECT.address) : undefined;
+    assert.ok(done !== undefined && done.type === "done" && same !== undefined);
+    assert.deepEqual({ ...done.result }, (({ rank: _rank, ...rest }) => rest)(same));
+  });
+
+  test("不给 sink：结果与给了的一样（事件是另加的）", async () => {
+    w().medians.set(RELAY.address, 150);
+    const plain = await w().lines.invitation({ lines: invite.slice(0, 1), fingerprints: [FP] });
+    const withEvents = await w().lines.invitation({ lines: invite.slice(0, 1), fingerprints: [FP] }, () => undefined);
+    assert.deepEqual(withEvents, plain);
+  });
+
+  test("收进度的一方抛错：量照样量完、结果照样回", async () => {
+    w().medians.set(RELAY.address, 150);
+    const result = await w().lines.invitation({ lines: invite.slice(0, 1), fingerprints: [FP] }, () => {
+      throw new Error("renderer gone");
+    });
+    assert.equal(result.outcome === "compared" ? result.lines[0]?.outcome : null, "measured");
+  });
+
+  test("加好之后默认选最好的：对比的每条线路的进度，换好线之后才 end", async () => {
+    w().medians.set(HOME, 150);
+    w().medians.set(DIRECT.address, 20);
+    w().medians.set(TS.address, 90);
+    const events: string[] = [];
+    let routedAtEnd: string | null = null;
+    await w().lines.joined(ID, (event) => {
+      events.push(brief(event));
+      if (event.type === "end") routedAtEnd = w().lines.route(HOME).target;
+    });
+    assert.deepEqual(events, [
+      `start 0/3 ${HOME}`,
+      ...echoes(0),
+      "done 0 measured",
+      `start 1/3 ${DIRECT.address}`,
+      ...echoes(1),
+      "done 1 measured",
+      `start 2/3 ${TS.address}`,
+      ...echoes(2),
+      "done 2 measured",
+      "end",
+    ]);
+    assert.equal(routedAtEnd, DIRECT.address);
+  });
+
+  test("加好之后默认选最好的时人按了停：end 说停了", async () => {
+    w().medians.set(HOME, 150);
+    w().medians.set(TS.address, 90);
+    w().stoppedAt.add(DIRECT.address);
+    const events: string[] = [];
+    await w().lines.joined(ID, (event) => events.push(brief(event)));
+    assert.ok(events.includes("done 1 cancelled"), events.join(" | "));
+    assert.equal(events.at(-1), "end cancelled");
+    assert.equal(events.filter((event) => event.startsWith("end")).length, 1);
+  });
+
+  test("量邀请时人按了停：end 说停了；没停的同一份邀请 end 不说停", async () => {
+    w().medians.set(DIRECT.address, 30);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    w().stoppedAt.add(RELAY.address);
+    const stopped: string[] = [];
+    await w().lines.invitation({ lines: invite, fingerprints: [FP] }, (event) => stopped.push(brief(event)));
+    assert.ok(stopped.includes("done 0 cancelled"), stopped.join(" | "));
+    assert.equal(stopped.at(-1), "end cancelled");
+    assert.equal(stopped.filter((event) => event.startsWith("end")).length, 1);
+    w().stoppedAt.clear();
+    w().medians.set(RELAY.address, 150);
+    const plain: string[] = [];
+    await w().lines.invitation({ lines: invite, fingerprints: [FP] }, (event) => plain.push(brief(event)));
+    assert.equal(plain.at(-1), "end");
+  });
+
+  test("加好之后用的是邀请时量的结果、或只有一条线路、或人自己选过：只有一个 end", async () => {
+    w().medians.set(RELAY.address, 150);
+    w().medians.set(DIRECT.address, 30);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    await w().lines.invitation({ lines: invite, fingerprints: [FP] });
+    const reused: string[] = [];
+    await w().lines.joined(ID, (event) => reused.push(brief(event)));
+    assert.deepEqual(reused, ["end"]);
+
+    const single = await makeWorld({ computers: [{ id: ID, home: HOME, lines: [RELAY], helper: "lines" }] });
+    const alone: string[] = [];
+    await single.lines.joined(ID, (event) => alone.push(brief(event)));
+    assert.deepEqual(alone, ["end"]);
+  });
+});
+
+describe("从邀请里的另一条加进来（V0）", () => {
+  const invite = [
+    { kind: "relay" as const, ssh: RELAY.address },
+    { kind: "direct" as const, ssh: DIRECT.address },
+    { kind: "tailscale" as const, ssh: TS.address },
+  ];
+  const FP = hostKeyFingerprint(KEY);
+
+  test("量邀请时 joinedOver 那条照本机 known_hosts 量，别的（含第一条）只认邀请指纹里的钥；本机记的钥按它核", async () => {
+    w().medians.set(RELAY.address, 20);
+    w().medians.set(DIRECT.address, 150);
+    w().offered.set(RELAY.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    w().offered.set(TS.address, { ok: true, type: "ssh-ed25519", fingerprint: hostKeyFingerprint(STRANGER), key: STRANGER });
+    const result = await w().lines.invitation({ lines: invite, fingerprints: [FP], joinedOver: DIRECT.address });
+    assert.equal(result.outcome === "compared" ? result.chosen : null, RELAY.address);
+    assert.deepEqual(w().offeredAsked, [RELAY.address, TS.address]);
+    assert.deepEqual(w().homeAsked.map((each) => each.home), [DIRECT.address]);
+    const direct = w().measured.find((target) => target.ssh === DIRECT.address);
+    const relay = w().measured.find((target) => target.ssh === RELAY.address);
+    assert.equal(direct?.options, undefined, "the line joined over is checked against known_hosts like the first line used to be");
+    assert.ok(relay?.options?.some((value) => value.startsWith("HostKeyAlias=orbita-line-invite-")));
+  });
+
+  test("从第 k 条加好之后：家地址是第 k 条；邀请时量的结果找得到（不重量）、按它默认用最好的；主机公钥经第 k 条读、按它的 known_hosts 核", async () => {
+    const joined = await makeWorld({ computers: [{ id: ID, home: DIRECT.address, lines: [RELAY, DIRECT, TS], helper: "lines" }] });
+    joined.medians.set(RELAY.address, 20);
+    joined.medians.set(DIRECT.address, 150);
+    joined.offered.set(RELAY.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    await joined.lines.invitation({ lines: invite, fingerprints: [FP], joinedOver: DIRECT.address });
+    const measuredBefore = joined.measured.length;
+    const change = await joined.lines.joined(ID);
+    assert.equal(joined.measured.length, measuredBefore, "the invitation measurement is reused");
+    assert.equal(change?.to, RELAY.address);
+    assert.equal(change?.by, "best");
+    assert.equal(joined.hostKeyReads, 1);
+    assert.ok(joined.homeAsked.slice(1).every((each) => each.home === DIRECT.address));
+    assert.equal(joined.tested.at(-1)?.ssh, RELAY.address);
+    assertPinned(joined.tested.at(-1)?.options, joined.dir);
+    assert.equal(joined.lines.route(DIRECT.address).target, RELAY.address);
+    assert.equal((await joined.lines.list(ID))?.lines.find((line) => line.line.address === DIRECT.address)?.hostKey, "own");
+  });
+
+  test("不给 joinedOver：同以前，第一条是照 known_hosts 量的那条", async () => {
+    w().medians.set(RELAY.address, 150);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    await w().lines.invitation({ lines: invite, fingerprints: [FP] });
+    assert.deepEqual(w().offeredAsked, [DIRECT.address, TS.address]);
+    assert.deepEqual(w().homeAsked.map((each) => each.home), [RELAY.address]);
   });
 });

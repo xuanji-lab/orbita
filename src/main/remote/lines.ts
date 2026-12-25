@@ -28,7 +28,7 @@ import type { CloudComputer, CloudLineReport, CloudRoute, CloudUnreachable } fro
 import { mismatchDetail, type OfferedHostKey } from "./host-key.ts";
 import type { LineTestResult, MeasureTarget } from "./line-check.ts";
 import { hostKeyFingerprint, hostKeyLine, type LinePins } from "./line-pins.ts";
-import { LineCheckService, lineKey, lineTarget } from "./line-service.ts";
+import { guardedSink, LineCheckService, lineKey, lineTarget, type LineProgressSink } from "./line-service.ts";
 import { emptyLineState, type LineState, type LineStore } from "./line-store.ts";
 
 export interface LinesComputer {
@@ -337,12 +337,16 @@ export class LinesService {
     return [...lines].sort((a, b) => order(a) - order(b));
   }
 
-  async autoChoose(computerId: string): Promise<LineSwitch | null> {
+  /** sink 收到对比里每条线路的进度，不含收尾：收尾由调用方在换好线之后发 */
+  async autoChoose(computerId: string, sink?: LineProgressSink): Promise<LineSwitch | null> {
     const computer = await this.computer(computerId);
     if (computer === null) return null;
     const state = this.stateOf(computer);
     if (state.by === "person" || state.by === "back") return null;
-    const compared = await this.deps.checks.compare({ computerId });
+    const lines = sink === undefined ? undefined : (event: Parameters<LineProgressSink>[0]): void => {
+      if (event.type !== "end") sink(event);
+    };
+    const compared = await this.deps.checks.compare({ computerId }, lines);
     if (compared.outcome !== "compared") return null;
     for (const line of compared.lines) await this.observe(line);
     this.basis.set(computerId, compared.lines);
@@ -357,7 +361,18 @@ export class LinesService {
     return this.switchTo(computer, best.ssh, "best", null);
   }
 
-  async joined(computerId: string): Promise<LineSwitch | null> {
+  /** sink：默认选最好那条时量线路的进度；换好线（或用了邀请时量的结果、或不用选）之后以 end 收尾 */
+  async joined(computerId: string, sink?: LineProgressSink): Promise<LineSwitch | null> {
+    const emit = guardedSink(sink);
+    let cancelled = false;
+    try {
+      return await this.joinedChoose(computerId, emit, () => (cancelled = true));
+    } finally {
+      emit?.({ type: "end", cancelled });
+    }
+  }
+
+  private async joinedChoose(computerId: string, sink: LineProgressSink | undefined, onCancelled: () => void): Promise<LineSwitch | null> {
     await this.deps.refresh(computerId).catch(() => undefined);
     const computer = await this.computer(computerId);
     if (computer === null || (computer.lines ?? []).length < 2) return null;
@@ -372,7 +387,11 @@ export class LinesService {
       const tested = target === null ? null : await this.deps.test(target);
       if (tested !== null && tested.ok) return this.adoptBest(computer, remembered.lines);
     }
-    return this.autoChoose(computerId);
+    const watched = sink === undefined ? undefined : (event: Parameters<LineProgressSink>[0]): void => {
+      if (event.type === "done" && event.result.outcome === "cancelled") onCancelled();
+      sink(event);
+    };
+    return this.autoChoose(computerId, watched);
   }
 
   onProbed(computerId: string, helperKnowsLines: boolean): void {
@@ -414,34 +433,53 @@ export class LinesService {
     return this.deps.homeMatches(home, keys.map(hostKeyFingerprint)).catch(() => false);
   }
 
-  /** 别的几条只在本机为第一条记着的钥都在邀请的指纹里、且那条出示的钥也在其中时才量 */
-  async invitation(args: LineInvitationArgs): Promise<LineInvitationResult> {
-    const first = args.lines[0];
-    const firstKey = first === undefined ? null : lineKey(first.ssh);
-    if (first === undefined || firstKey === null) return { outcome: "invalid", detail: "the invitation has no valid first line" };
-    const alias = `invite-${createHash("sha256").update(firstKey).digest("hex").slice(0, 16)}`;
+  /**
+   * 加这台时走的那条（joinedOver，不给是第一条）照本机 known_hosts 核；别的几条只在本机为它记着的钥都在邀请的指纹里、
+   * 且那条出示的钥也在其中时才量。按邀请里的先后一条接一条量
+   */
+  async invitation(args: LineInvitationArgs, sink?: LineProgressSink): Promise<LineInvitationResult> {
+    const emit = guardedSink(sink);
+    let cancelled = false;
+    try {
+      const result = await this.measureInvitation(args, emit);
+      cancelled = result.outcome === "compared" && result.lines.some((line) => line.outcome === "cancelled");
+      return result;
+    } finally {
+      emit?.({ type: "end", cancelled });
+    }
+  }
+
+  private async measureInvitation(args: LineInvitationArgs, sink: LineProgressSink | undefined): Promise<LineInvitationResult> {
+    const joinedOver = args.joinedOver ?? args.lines[0]?.ssh;
+    const homeKey = joinedOver === undefined ? null : lineKey(joinedOver);
+    if (joinedOver === undefined || homeKey === null) return { outcome: "invalid", detail: "the invitation has no valid first line" };
+    const alias = `invite-${createHash("sha256").update(homeKey).digest("hex").slice(0, 16)}`;
     const results: LineCheckDone[] = [];
     const seen = new Set<string>();
-    let firstAgrees: boolean | null = null;
+    let homeAgrees: boolean | null = null;
+    const total = args.lines.length;
     for (const [index, line] of args.lines.entries()) {
       const key = lineKey(line.ssh);
       const target = lineTarget(line.ssh, line.kind === "relay");
       if (key === null || target === null || seen.has(key)) continue;
       seen.add(key);
-      if (index === 0) {
-        results.push(await this.deps.checks.measure(target));
+      if (key === homeKey) {
+        results.push(await this.deps.checks.measureReported(target, sink, index, total));
         continue;
       }
-      firstAgrees ??= args.fingerprints.length > 0 && (await this.deps.homeMatches(first.ssh, args.fingerprints).catch(() => false));
-      results.push(await this.measureInvited(target, firstAgrees ? args.fingerprints : [], `${alias}-${String(index)}`));
+      homeAgrees ??= args.fingerprints.length > 0 && (await this.deps.homeMatches(joinedOver, args.fingerprints).catch(() => false));
+      sink?.({ type: "start", line: index, lines: total, ssh: target.ssh, kind: target.kind });
+      const result = await this.measureInvited(target, homeAgrees ? args.fingerprints : [], `${alias}-${String(index)}`, sink, index);
+      sink?.({ type: "done", line: index, result });
+      results.push(result);
     }
     const lines = rankLines(results);
     const chosen = bestLine(lines)?.ssh ?? null;
-    this.invitations.set(firstKey, { at: this.now(), lines, chosen });
+    this.invitations.set(homeKey, { at: this.now(), lines, chosen });
     return { outcome: "compared", lines, chosen };
   }
 
-  private async measureInvited(target: MeasureTarget, fingerprints: readonly string[], alias: string): Promise<LineCheckDone> {
+  private async measureInvited(target: MeasureTarget, fingerprints: readonly string[], alias: string, sink: LineProgressSink | undefined, line: number): Promise<LineCheckDone> {
     const base = { ssh: target.ssh, kind: target.kind, measuredAt: this.now() };
     if (fingerprints.length === 0) {
       return {
@@ -454,7 +492,8 @@ export class LinesService {
     const offered = await this.deps.offered(target.ssh);
     if (!offered.ok) return { ...base, outcome: "unreachable", reason: offered.reason, detail: offered.detail };
     if (!fingerprints.includes(offered.fingerprint)) return { ...base, outcome: "unreachable", reason: "host-key-changed", detail: mismatchDetail(offered.fingerprint, fingerprints) };
-    return this.deps.pins.withTemporary(alias, offered.key, (options) => this.deps.checks.measure({ ...target, options }));
+    const onEcho = sink === undefined ? undefined : (echo: { n: number; ms: number | null }): void => sink({ type: "echo", line, n: echo.n, ms: echo.ms });
+    return this.deps.pins.withTemporary(alias, offered.key, (options) => this.deps.checks.measure({ ...target, options }, onEcho));
   }
 
   async drop(computerId: string): Promise<void> {

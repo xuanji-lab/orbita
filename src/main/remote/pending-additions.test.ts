@@ -76,3 +76,28 @@ describe("还没加完的互联电脑：本机记着，重启也在", () => {
     strictEqual((await readFile(path, "utf8")).includes("extra"), false);
   });
 });
+
+describe("邀请里的几条线路、fixture 的初始几条（V0）", () => {
+  it("记着邀请里的每条线路：存下、读回、重启也在；多塞的键不落盘", async () => {
+    const path = join(root, "lines", "remote-pending.json");
+    const store = new PendingAdditionsStore(path);
+    const invitationLines = [
+      { kind: "direct" as const, ssh: "dev@gpubox" },
+      { kind: "relay" as const, ssh: "dev@relay.example.net:2223" },
+    ];
+    await store.save({ ...gpubox, invitationLines: invitationLines.map((line) => ({ ...line, note: "x" })) as CloudPendingAddition["invitationLines"] });
+    deepStrictEqual(await new PendingAdditionsStore(path).list(), [{ ...gpubox, invitationLines }]);
+    strictEqual((await readFile(path, "utf8")).includes("note"), false);
+  });
+
+  it("只在文件还没有时写进初始的几条；有了（哪怕人把它们都删光了）就不动", async () => {
+    const path = join(root, "seed", "remote-pending.json");
+    const store = new PendingAdditionsStore(path);
+    await store.seedIfAbsent([gpubox, labbox]);
+    deepStrictEqual(await store.list(), [gpubox, labbox]);
+    await store.forget(gpubox.ssh);
+    await store.forget(labbox.ssh);
+    await store.seedIfAbsent([gpubox, labbox]);
+    deepStrictEqual(await store.list(), []);
+  });
+});
