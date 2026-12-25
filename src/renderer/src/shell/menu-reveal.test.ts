@@ -84,3 +84,14 @@ test("左栏格子：自绘悬停提示报出全名，不挂原生 title（防�
   assert.doesNotMatch(rail[0], /<button/);
   assert.equal((rail[0].match(/<RailCell/g) ?? []).length, 3);
 });
+
+test("面板定了位才交焦点：打开那一刻它还 visibility: hidden，focus() 落不上去，键盘上下就走不动", () => {
+  assert.match(
+    menu,
+    /useLayoutEffect\(\(\) => \{\n\s*if \(!open \|\| appliedCap === null \|\| !byClickRef\.current\) return;[\s\S]{0,240}?panel\.focus\(\);\n\s*\}, \[open, appliedCap, props\.searchable\]\);/,
+  );
+});
+
+test("Esc 关菜单时焦点在面板里，就交还给触发键", () => {
+  assert.match(menu, /const focusInPanel = menuRef\.current\?\.contains\(document\.activeElement\) === true;\n\s*close\(\);\n\s*if \(focusInPanel\) anchorRef\.current\?\.querySelector<HTMLElement>\("button, \[tabindex\]"\)\?\.focus\(\);/);
+});

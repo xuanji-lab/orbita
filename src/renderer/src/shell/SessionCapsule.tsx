@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Icon } from "./Icon";
 import { InlineName } from "./InlineName";
 import { useT } from "../locale.ts";
+import { TitleAfter } from "./TitleMenu.tsx";
+import type { SessionKind, TitleMenuSpec } from "./session-menu-items.ts";
 import { startRefDrag, type RefDrag } from "./ref-drop.ts";
 
 /**
@@ -10,7 +12,8 @@ import { startRefDrag, type RefDrag } from "./ref-drop.ts";
  * 标题可以当胶囊拖进输入框（与侧栏那一行拖出去的同一份）。胶囊本身的左缘由工具栏几何
  * 给（window-tools.ts 的 sessionCapsule）：侧栏展开时在对话列左缘，侧栏收起时紧跟左胶囊的专注键。
  * 子会话数量不在这里（右栏「状态」面板里看），完成键已随会话「完成」一起删除。
- * 改名铅笔常驻在标题后；重命名时标题就地变输入框，外框不动。
+ * 一行的顺序：标题 · 下拉（这条会话的菜单）· 类别标签 · 其余动作；窄了只有标题省略。
+ * 重命名时标题就地变输入框，外框不动。
  */
 export function SessionCapsule(props: {
   title: string;
@@ -21,7 +24,11 @@ export function SessionCapsule(props: {
   titleTip?: string;
   /** 标题拖出去带什么（ref-drop.ts）；缺席 = 拖不动（新开的、还没落盘的） */
   drag?: RefDrag | undefined;
-  /** 标题右边的动作（聊天的「转交给智能体」）；缺席 = 不占位 */
+  /** 标题后的下拉：这条会话的菜单（与侧栏那一行同一份）；缺席 = 不挂（还没落盘的新任务） */
+  menu?: TitleMenuSpec | undefined;
+  /** 下拉后的类别标签：聊天 / 智能体；null = 不挂 */
+  kind?: SessionKind | null | undefined;
+  /** 类别之后的动作（聊天的「转交给智能体」）；缺席 = 不占位 */
   trailing?: React.ReactNode;
 }) {
   const t = useT();
@@ -45,7 +52,7 @@ export function SessionCapsule(props: {
 
       {/* 标题（重命名就地变输入框，外框不动） */}
       <div className="cap-sc">
-        <CapTitle title={props.title} onRename={props.onRename} tip={props.titleTip} drag={props.drag} />
+        <CapTitle title={props.title} onRename={props.onRename} tip={props.titleTip} drag={props.drag} menu={props.menu} kind={props.kind} />
       </div>
       {props.trailing !== undefined && <div className="cap-sr">{props.trailing}</div>}
     </div>
@@ -53,8 +60,8 @@ export function SessionCapsule(props: {
 }
 
 /**
- * 会话标题：双击或点铅笔就地改名（InlineName，外框不动）。会话胶囊与辅助对话胶囊共用，
- * 改名的手势、标题后的铅笔都只有这一份。
+ * 会话标题：双击或从标题后的下拉选「重命名」就地改名（InlineName，外框不动）。会话胶囊、
+ * 辅助对话胶囊与编排页头共用，改名的手势与标题后的下拉都只有这一份。
  */
 export function CapTitle(props: {
   title: string;
@@ -63,8 +70,9 @@ export function CapTitle(props: {
   leading?: React.ReactNode;
   tip?: string | undefined;
   drag?: RefDrag | undefined;
+  menu?: TitleMenuSpec | undefined;
+  kind?: SessionKind | null | undefined;
 }) {
-  const t = useT();
   const [editing, setEditing] = useState(false);
   const drag = props.drag;
   return (
@@ -89,17 +97,7 @@ export function CapTitle(props: {
           {props.title}
         </strong>
       </InlineName>
-      {props.onRename !== undefined && !editing && (
-        <button
-          type="button"
-          className="quiet-control cap-mini cap-aside"
-          title={t.chat.renameTask}
-          aria-label={t.chat.renameTask}
-          onClick={() => setEditing(true)}
-        >
-          <Icon name="pencil-line" size={14} strokeWidth={1.8} />
-        </button>
-      )}
+      <TitleAfter menu={props.menu} kind={props.kind} onRename={props.onRename === undefined ? null : () => setEditing(true)} />
     </>
   );
 }
