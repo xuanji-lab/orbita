@@ -5357,6 +5357,10 @@ export const en = {
     filesNote: (where: string) => `These files are ${where} and weren't synced, so they can't be opened here.`,
     image: "Image not synced",
     imageTip: "Images stay on the computer this session runs on; only the conversation is synced.",
+    imagesStayed: (count: number, where: string) =>
+      count === 1 ? `This picture stayed ${where} and was not synced` : `These ${count} pictures stayed ${where} and were not synced`,
+    imagesUncached: (count: number, host: string) =>
+      count === 1 ? `This picture isn't kept on this computer; it appears once the session is read from ${host}` : `These ${count} pictures aren't kept on this computer; they appear once the session is read from ${host}`,
     tooLarge: (size: string) => `This entry was too large to sync (${size}).`,
     /** 读别的会话的工具结果（read_task / read_others）：上传时拿掉了内容 */
     otherSession: "Read another session; its content was not synced.",

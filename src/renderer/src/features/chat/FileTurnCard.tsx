@@ -5,7 +5,8 @@ import { useT } from "../../locale.ts";
 import type { FileTurnView, RevertRecord } from "@shared/revert";
 import { pathParts } from "./path-parts.ts";
 import { RevertPreviewContext } from "./revert-preview.ts";
-import { foreignWhere, useForeignTranscript } from "./foreign-transcript.tsx";
+import { useForeignTranscript } from "./foreign-transcript.tsx";
+import { foreignWhere } from "./foreign-where.ts";
 
 /**
  * 轮尾卡片家族 —— 每轮 assistant 结束后插在对话流的文件账（FileTurnRecord）与

@@ -5049,6 +5049,8 @@ export const zh: Messages = {
     filesNote: (where: string) => `这些文件${where}，没有同步过来，这里打不开。`,
     image: "图片没有同步",
     imageTip: "图片留在会话运行的那台电脑上，同步的只有对话。",
+    imagesStayed: (count: number, where: string) => `${count === 1 ? "这张图片" : `这 ${count} 张图片`}留${where}，没有同步过来`,
+    imagesUncached: (count: number, host: string) => `${count === 1 ? "这张图片" : `这 ${count} 张图片`}不存在本机，读到${spaced(host)}上的会话后显示`,
     tooLarge: (size: string) => `这一条太大（${size}），没有同步。`,
     otherSession: "读了另一条会话，内容没有同步过来。",
     otherSessionTip: "它读的那条会话不一定共享了，读到的内容只留在主人的电脑上。",

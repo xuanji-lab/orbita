@@ -77,7 +77,7 @@ describe("存与取", () => {
     assert.deepEqual(texts(await cache.load(KEY)), ["真的"]);
   });
 
-  test("图片：数据换成「没有同步」的占位；占位照旧；文件里没有图片数据", async () => {
+  test("图片：数据换成「没存进缓存」的占位（与副本里上传时拿掉的分开标）；副本里的占位照旧；文件里没有图片数据", async () => {
     const cache = new ViewCache({ dir, debounceMs: 10 });
     const DATA = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB-image-bytes";
     const record = {
@@ -102,7 +102,7 @@ describe("存与取", () => {
       role: "user",
       content: [
         { type: "text", text: "看图" },
-        { type: "image", data: "", mimeType: "image/png", omitted: "not-synced" },
+        { type: "image", data: "", mimeType: "image/png", omitted: "not-cached" },
         { type: "image", data: "", mimeType: "image/jpeg", omitted: "not-synced" },
       ],
       timestamp: 1,
@@ -171,7 +171,7 @@ describe("存与取", () => {
     const strip = (list: readonly RemoteRecord[]): unknown =>
       JSON.parse(JSON.stringify(list, (key, value: unknown) => (key === "data" && typeof value === "string" ? "" : value)));
     const normalized = (list: readonly RemoteRecord[]): unknown =>
-      JSON.parse(JSON.stringify(strip(list)).replaceAll('"mimeType":"image/png"}', '"mimeType":"image/png","omitted":"not-synced"}'));
+      JSON.parse(JSON.stringify(strip(list)).replaceAll('"mimeType":"image/png"}', '"mimeType":"image/png","omitted":"not-cached"}'));
     assert.deepEqual(loaded.records, normalized(records));
   });
 });
@@ -188,7 +188,7 @@ describe("坏的、旧的、对不上的：删掉、当没有", () => {
 
   for (const [name, mangle] of [
     ["JSON 写坏了（半截）", (text: string) => text.slice(0, text.length / 2)],
-    ["版本不认识", (text: string) => text.replace('"v":1', '"v":2')],
+    ["版本不认识", (text: string) => text.replace(/"v":\d+/, '"v":999')],
     ["记录过不了校验", (text: string) => text.replace('"role":"user"', '"role":"intent-recall"')],
     ["确认时刻不是数", (text: string) => text.replace(/"confirmedAt":\d+/, '"confirmedAt":"x"')],
     ["确认时刻是 0", (text: string) => text.replace(/"confirmedAt":\d+/, '"confirmedAt":0')],

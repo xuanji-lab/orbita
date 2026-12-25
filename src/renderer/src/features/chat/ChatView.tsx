@@ -195,7 +195,7 @@ import { ImageRefCountContext, LinkedChipsContext, MarkdownBlock, OpenLinkedSess
 import { childRunSettled, sessionOutputs, type SessionOutputs } from "./child-outputs.ts";
 import { subSessionRowStatus } from "./sub-sessions-rows.ts";
 import { ChatFileScopeContext, loadChatImage, openChatFile, revealChatFile, useChatFileScope, useChatImage, useChatRoots, type ChatFileScope } from "./chat-file-scope.ts";
-import { ForeignFileRef, isNotSyncedImage, NotSyncedImage, OmittedRecordLine, OtherSessionToolLine, useForeignTranscript } from "./foreign-transcript.tsx";
+import { ForeignFileRef, isNotSyncedImage, MissingImages, OmittedRecordLine, OtherSessionToolLine, useForeignTranscript } from "./foreign-transcript.tsx";
 import { useUnansweredWording } from "./unanswered-calls.ts";
 import { isReadablePath } from "./chat-paths.ts";
 import { onRevealBoardRequest, requestOpenPanel, requestOpenPluginBoard } from "../../shell/open-panel.ts";
@@ -4899,9 +4899,9 @@ function UserBubble(props: {
   const allImages = props.item.content.filter(
     (block): block is Extract<typeof block, { type: "image" }> => block.type === "image",
   );
-  // 镜像副本里被拿掉数据的图（data 为空串）不画坏图，各换一颗「图片没有同步」
+  // 没有数据的图（副本上传时拿掉的、本机缓存没存的）不画坏图，换成一句说明图在哪
   const images = allImages.filter((image) => !isNotSyncedImage(image));
-  const notSynced = allImages.length - images.length;
+  const missing = allImages.filter((image) => isNotSyncedImage(image));
   // 只发图的消息没有文字气泡——一个空气泡比没有更像出了错
   const hasText = text.trim() !== "";
   useLayoutEffect(() => {
@@ -4926,7 +4926,7 @@ function UserBubble(props: {
     <div className="user-turn" data-clamped={!expanded && overflowing ? "true" : undefined}>
       {authorLabel !== null && <div className="user-author" data-with-avatar={hasText || undefined}>{authorLabel}</div>}
       {images.length > 0 && <UserImages images={images} />}
-      {notSynced > 0 && <NotSyncedImages count={notSynced} />}
+      {missing.length > 0 && <MissingImages images={missing} />}
       {quotes.length > 0 && (
         <div className="user-mat user-mat-grid">
           {quotes.map((quote, index) => (
@@ -5236,17 +5236,6 @@ function SkillInvocationCard(props: { name: string; content: string }) {
 /** 文件引用的显示名：路径最后一段（目录的尾斜杠不算一段） */
 function fileRefName(path: string): string {
   return path.split(/[\\/]/).filter((part) => part !== "").pop() ?? path;
-}
-
-/** 一处里有几张图没有同步（镜像副本）：几颗占位并排 */
-function NotSyncedImages(props: { count: number }) {
-  return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
-      {Array.from({ length: props.count }, (_, i) => (
-        <NotSyncedImage key={i} />
-      ))}
-    </div>
-  );
 }
 
 function UserImages(props: { images: readonly PromptImage[] }) {
@@ -7060,7 +7049,7 @@ function ToolLine(props: {
           </span>
         )}
         {/* 截图缩略：小图跟在动作行上，点开才看大图（大图在展开体里） */}
-        {shotThumb !== null && shotThumb.type === "image" && isNotSyncedImage(shotThumb) && <NotSyncedImage />}
+        {shotThumb !== null && shotThumb.type === "image" && isNotSyncedImage(shotThumb) && <MissingImages images={[shotThumb]} />}
         {shotThumb !== null && shotThumb.type === "image" && !isNotSyncedImage(shotThumb) && (
           <img
             src={imageSrc(shotThumb)}
@@ -7686,7 +7675,7 @@ function McpToolBody(props: { result: ToolTranscriptItem | undefined }) {
   const texts = result.content.filter((block): block is Extract<typeof block, { type: "text" }> => block.type === "text");
   const allImages = result.content.filter((block): block is Extract<typeof block, { type: "image" }> => block.type === "image");
   const images = allImages.filter((image) => !isNotSyncedImage(image));
-  const notSynced = allImages.length - images.length;
+  const missing = allImages.filter((image) => isNotSyncedImage(image));
   return (
     <div
       style={{
@@ -7721,7 +7710,7 @@ function McpToolBody(props: { result: ToolTranscriptItem | undefined }) {
         </pre>
       ))}
       {viewing !== null && <ImageLightbox images={images} startIndex={viewing} onClose={() => setViewing(null)} />}
-      {notSynced > 0 && <NotSyncedImages count={notSynced} />}
+      {missing.length > 0 && <MissingImages images={missing} />}
       {images.map((block, i) => (
         <figure key={`img-${i}`} style={{ margin: 0, display: "grid", gap: 2, minWidth: 0 }}>
           <button
@@ -7768,12 +7757,12 @@ function ShowImageGalleryGroup(props: { images: ShowImageEntry[] }) {
   const [viewing, setViewing] = useState<number | null>(null);
   const allImages = props.images.map((entry) => entry.image);
   const images = allImages.filter((image) => !isNotSyncedImage(image));
-  const notSynced = allImages.length - images.length;
+  const missing = allImages.filter((image) => isNotSyncedImage(image));
   const total = images.length;
   const lightboxImages = images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
   return (
     <div style={{ display: "grid", gap: "var(--space-2)", minWidth: 0 }}>
-      {notSynced > 0 && <NotSyncedImages count={notSynced} />}
+      {missing.length > 0 && <MissingImages images={missing} />}
       {total === 0 ? null : total === 1 ? (
         images.map((img, i) => (
           <button
@@ -7858,11 +7847,11 @@ function PlainToolBody(props: {
   const [viewing, setViewing] = useState<number | null>(null);
   const allImages = props.images ?? [];
   const images = allImages.filter((image) => !isNotSyncedImage(image));
-  const notSynced = allImages.length - images.length;
+  const missing = allImages.filter((image) => isNotSyncedImage(image));
   const imageStrip =
     allImages.length > 0 ? (
       <div style={{ display: "grid", gap: "var(--space-2)", padding: "var(--space-2) 0 var(--space-2) var(--space-2)" }}>
-        {notSynced > 0 && <NotSyncedImages count={notSynced} />}
+        {missing.length > 0 && <MissingImages images={missing} />}
         {viewing !== null && <ImageLightbox images={images} startIndex={viewing} onClose={() => setViewing(null)} />}
         {images.map((block, i) => (
           <figure key={`toolimg-${i}`} style={{ margin: 0, display: "grid", gap: 2, minWidth: 0 }}>
