@@ -146,7 +146,8 @@ export function ChatStatus(props: {
   const channels = useParentChannels(sessionId, kidIds);
   const childDigests = useChildDigests(kids);
   const assign = useMemo(() => delegationSteps(folded.slim, timeline), [folded, timeline]);
-  const terminals = useLiveTerminals(useMemo(() => digestTerminals(folded), [folded]));
+  const liveTerminals = useLiveTerminals(useMemo(() => digestTerminals(folded), [folded]));
+  const terminals = useFeature("terminal") ? liveTerminals : [];
   const sessionAutomations = useSessionAutomations(sessionId);
   const automations = useFeature("automation") ? sessionAutomations : [];
 

@@ -1043,6 +1043,7 @@ export function App() {
     setLatexInstallNotice(false);
   }, [latexNoticeScope]);
 
+  const terminalOn = featureOn(settings, "terminal");
   const runInTerminal = useCallback((text: string): void => {
     terminalInputTokenRef.current += 1;
     setPendingTerminalInput({ text, token: terminalInputTokenRef.current });
@@ -2187,7 +2188,7 @@ export function App() {
                 focusWorkspaceId={focusFilesView?.workspaceId ?? null}
                 focusDone={focus.status.kind === "done"}
                 fileOpen={fileOpenRequest}
-                onRunInTerminal={runInTerminal}
+                {...(terminalOn ? { onRunInTerminal: runInTerminal } : {})}
                 onPackageInstalled={() => setLatexInstallNotice(true)}
                 onCompileRun={() => setLatexInstallNotice(false)}
                 installNotice={latexInstallNotice}

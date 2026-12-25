@@ -152,10 +152,11 @@ export function SettingsView(props: {
    *  这里再拦一道是兼容盘上手改 settings.json 的情形——页头与内容各自退回通用页。 */
   const computerUse = props.settings.experimentalFeatures?.["computer-use"] === true;
   const paperOn = featureOn(props.settings, "paper");
+  const browserOn = featureOn(props.settings, "browser");
   /** 这一页画控件还是警示卡：平台判定读 shared 的同一个谓词（与主进程 / agent 工具注册同源） */
   const cuPage = computerUsePage(api.platform);
   const active =
-    SETTINGS_TABS.find((tab) => tab.id === props.tab && settingsTabShown(tab.id, { computerUse, paper: paperOn })) ??
+    SETTINGS_TABS.find((tab) => tab.id === props.tab && settingsTabShown(tab.id, { computerUse, paper: paperOn, browser: browserOn })) ??
     SETTINGS_TABS[0];
   /**
    * Migration 的状态（扫描结果、勾选、去向）**跨 tab 保留**：用户为了三步清单要跳去
@@ -214,7 +215,7 @@ export function SettingsView(props: {
           />
         </div>
       ) : null}
-      {props.tab === "browser" ? (
+      {props.tab === "browser" && browserOn ? (
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
           <BrowserSettings />
         </div>

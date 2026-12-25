@@ -4,6 +4,7 @@ import { FileTypeIcon } from "../../shell/FileTypeIcon";
 import { Chip } from "../../shell/Chip";
 import { PanelButton, PanelIconButton, PanelLine } from "../../shell/RightPanel";
 import { api } from "../../api";
+import { useFeature } from "../../feature-switches.ts";
 import { MarkdownBlock } from "../chat/MarkdownBlock";
 import { highlightBlock, highlighterReady, langFromPath } from "../chat/highlight";
 import { formatAge, formatSize } from "./tree-view";
@@ -258,6 +259,7 @@ export function FilePreviewPane(props: {
   // 网页文件的默认打开方式是内置浏览器（2026-09-29 裁决）；附图不是网页文件，
   // 也没有复制路径 / 重读可给（引用不是路径、原图不可变）
   const webPage = sentImage === undefined && isWebPageFile(path);
+  const browserOn = useFeature("browser");
   const openInBrowser = (): void => {
     void api.files.openInBrowser({ sessionId, workspaceId, ...extra, root, dir: path }).catch(() => {
       // 同 openDefault：失败时浏览器窗口自己显示错误页，面板不另开错误态
@@ -354,7 +356,7 @@ export function FilePreviewPane(props: {
     sentImage === undefined ? (
       <div className="file-preview-actions">
         {webPage && (
-          <PanelIconButton title={t.files.openInBrowser} onClick={openInBrowser}>
+          <PanelIconButton title={browserOn ? t.files.openInBrowser : t.files.openInSystemBrowser} onClick={openInBrowser}>
             <Icon name="globe" size={16} strokeWidth={1.8} />
           </PanelIconButton>
         )}

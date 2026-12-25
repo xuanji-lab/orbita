@@ -685,6 +685,12 @@ void app.whenReady().then(async () => {
     appVersion: app.getVersion(),
   });
   registerBrowserIpc(browserSandbox, settings, configDir);
+  const browserOn = async (): Promise<boolean> => featureOn(await settings.read(), "browser");
+  const openLocalPage = async (path: string): Promise<void> => {
+    if (await browserOn()) return browserSandbox.openLocalFile(path);
+    const failure = await shell.openPath(path);
+    if (failure !== "") throw new Error(failure);
+  };
   mainWindows.onLastClosed(() => {
     // 窗口全关 = 没有人能回答授权提问：按**拒绝**结掉（与「本轮结束」不同，这条路上
     // 「没人能答」本身就是拒绝）。紧接着应用会退出，这次写可能是 best-effort——
@@ -1990,7 +1996,7 @@ void app.whenReady().then(async () => {
     },
     agentHost,
     providers,
-    (sessionId, path) => browserSandbox.openSessionArtifact(sessionId, path),
+    (sessionId, path) => browserSandbox.openSessionArtifact(sessionId, path, openLocalPage),
     (ids, workspaceId) =>
       moveSessions(
         {
@@ -2183,7 +2189,7 @@ void app.whenReady().then(async () => {
   // 文件面板（fs:roots / fs:list / fs:reveal / fs:write-xlsx）：根每次现算，不缓存。
   // 网格写回要把人的改动记进 Office 的那份改动清单（与 edit_office 同一批），所以放在
   // office 之后建——那一个是进程级单例，agent 的 read_office / edit_office 也用它。
-  registerFilesIpc(workspaces, sessions, (path) => browserSandbox.openLocalFile(path), mediaTokens, office);
+  registerFilesIpc(workspaces, sessions, (path) => openLocalPage(path), mediaTokens, office);
   // 旧版本留在会话工作台里的空 office-backups（只删空目录，非空的旧备份一个字节都不动）
   void removeEmptyLegacyOfficeBackupDirs(join(configDir, "workbenches")).catch(() => undefined);
   // Word 导出：pandoc 探测 / 模板体检 / 内置默认模板的 IPC 面（设置页的「Word 导出」组）。
@@ -2451,7 +2457,12 @@ void app.whenReady().then(async () => {
    */
   const openLink = (url: string): void => {
     if (isWebLink(url)) {
-      void browserSandbox.open(url).catch((cause: unknown) => console.error("[browser] 链接打开失败", url, cause));
+      void browserOn()
+        .then(async (on) => {
+          if (on) await browserSandbox.open(url);
+          else await shell.openExternal(url);
+        })
+        .catch((cause: unknown) => console.error("[browser] 链接打开失败", url, cause));
     } else if (isSystemHandoffLink(url)) {
       void shell.openExternal(url);
     } else {

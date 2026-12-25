@@ -73,7 +73,7 @@ export function LatexProblems(props: {
   /** 「bib 里有、正文没引」的只读清单（不在 LaTeX 项目里时缺席） */
   unused?: CiteUnusedReport;
   /** 把安装命令填进可见终端（不按回车） */
-  onInstall: (command: string) => void;
+  onInstall?: (command: string) => void;
   /** 拖出来的高度（px）；null / 缺席 = 按内容自适应 */
   height?: number | null;
   /** 松手落盘；null = 复位回自适应（双击 / Enter） */
@@ -287,12 +287,12 @@ export function LatexProblems(props: {
                   </button>
                 )}
                 <span className="row-trailing latex-problem-acts">
-                  {command !== null && (
+                  {command !== null && props.onInstall !== undefined && (
                     <button
                       type="button"
                       className="quiet-control latex-problem-act"
                       title={t.latex.installTip(command, resolution?.sudo === true)}
-                      onClick={() => props.onInstall(command)}
+                      onClick={() => props.onInstall?.(command)}
                     >
                       <Icon name={FEATURE_ICON.terminal} size={12} />
                       {t.latex.installInTerminal}

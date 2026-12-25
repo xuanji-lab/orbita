@@ -272,11 +272,15 @@ export class BrowserSandbox {
    * realpath，账上的路径被换成指向外面的链接就打开外面的文件。agent 写在这些目录之外的网页不在
    * 这里打开（用户 2026-10-28 裁决：agent 本来就该写在这些目录里，这是工作契约），卡片按原因码说清楚。
    */
-  async openSessionArtifact(sessionId: string, path: string): Promise<ArtifactOpenResult> {
+  async openSessionArtifact(
+    sessionId: string,
+    path: string,
+    open: (path: string) => Promise<void> = (page) => this.openLocalFile(page),
+  ): Promise<ArtifactOpenResult> {
     const roots = await this.deps.sessionRoots(sessionId);
     const resolved = await resolveLocalPage(path, roots);
     if (!resolved.ok) return { ok: false, reason: resolved.reason };
-    await this.openLocalFile(resolved.path);
+    await open(resolved.path);
     return { ok: true };
   }
 

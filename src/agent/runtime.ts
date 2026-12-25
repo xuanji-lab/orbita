@@ -783,7 +783,7 @@ function extraToolNames(
     "add_mcp_server",
     ...(role === "root" ? ["update_preferences"] : []),
     "read_task",
-    ...TERMINAL_TOOL_NAMES,
+    ...(on("terminal") ? TERMINAL_TOOL_NAMES : []),
     // LaTeX 编译：同样逐档判——plan 档下编译（会写 build/）被拒，manual 档下要问
     ...(on("paper") ? LATEX_TOOL_NAMES : []),
     ...(on("office") ? OFFICE_TOOL_NAMES : []),
@@ -1400,7 +1400,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
       : []),
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
     ...createTaskTools(requestBroker, command.sessionId),
-    ...createBrowserTools(requestBroker, command.sessionId),
+    ...(featureOn("browser") ? createBrowserTools(requestBroker, command.sessionId) : []),
     // computer use（PR2）：Windows 沙箱桌面上的像素工具组（截图 / 点击 / 打字 / 按键 /
     // 滚动）。**挂在实验功能「电脑使用」开关 + Windows 平台两道上**（computerUsePlan.tools）：
     // 不满足时工具根本不注册，模型连它们的名字都看不到——比“执行时再拒绝”诚实（同 cite_pdf
@@ -1451,11 +1451,13 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     // 本分支只有用户发起这一种来源（没有定时任务 / 委派 / 外部桥），所以这里不按来源
     // 拦；将来自动化入口出现时，在这里按来源决定要不要注册——Proma 的判据是
     // 「没有用户在场的来源不配拿可见终端」（它会悄悄扩大权限）
-    ...createTerminalTools(requestBroker, command.sessionId, {
-      cwd: command.cwd,
-      // 授权目录与开轮目录清单同源：prompt 里说「你可以去这些目录」，这里就认这些
-      authorizedDirs: [command.cwd, ...(command.directories?.attached ?? [])],
-    }),
+    ...(featureOn("terminal")
+      ? createTerminalTools(requestBroker, command.sessionId, {
+          cwd: command.cwd,
+          // 授权目录与开轮目录清单同源：prompt 里说「你可以去这些目录」，这里就认这些
+          authorizedDirs: [command.cwd, ...(command.directories?.attached ?? [])],
+        })
+      : []),
     // agent 的 LaTeX 工具（PR1）：compile_latex。latexmk 与 .log 解析在主进程
     // （main/latex/），这里只翻译参数；目录授权在主进程按会话名单硬校验
     ...(featureOn("paper")

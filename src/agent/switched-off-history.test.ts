@@ -12,14 +12,22 @@ import { streamSimple as completionsStream } from "@earendil-works/pi-ai/api/ope
 
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
-function history(api: "anthropic-messages" | "openai-completions"): Context {
+const SWITCHED_OFF_CALLS = [
+  { ask: "做三页幻灯片", name: "slides_create", arguments: { path: "deck.slides.json" }, result: "Created deck.slides.json" },
+  { ask: "在终端里跑测试", name: "terminal_execute", arguments: { terminalId: "t1", command: "bun test" }, result: "Sent to terminal t1." },
+  { ask: "打开这个网页", name: "browser_navigate", arguments: { url: "https://example.com" }, result: "Loaded https://example.com" },
+] as const;
+
+type SwitchedOffCall = (typeof SWITCHED_OFF_CALLS)[number];
+
+function history(api: "anthropic-messages" | "openai-completions", call: SwitchedOffCall): Context {
   return {
     systemPrompt: "You are a test.",
     messages: [
-      { role: "user", content: [{ type: "text", text: "做三页幻灯片" }], timestamp: 0 },
+      { role: "user", content: [{ type: "text", text: call.ask }], timestamp: 0 },
       {
         role: "assistant",
-        content: [{ type: "toolCall", id: "toolu_deck_1", name: "slides_create", arguments: { path: "deck.slides.json" } }],
+        content: [{ type: "toolCall", id: "toolu_off_1", name: call.name, arguments: { ...call.arguments } }],
         api,
         provider: "test",
         model: "m",
@@ -29,9 +37,9 @@ function history(api: "anthropic-messages" | "openai-completions"): Context {
       },
       {
         role: "toolResult",
-        toolCallId: "toolu_deck_1",
-        toolName: "slides_create",
-        content: [{ type: "text", text: "Created deck.slides.json" }],
+        toolCallId: "toolu_off_1",
+        toolName: call.name,
+        content: [{ type: "text", text: call.result }],
         isError: false,
         timestamp: 0,
       },
@@ -76,9 +84,10 @@ const completionsModel: Model<"openai-completions"> = {
 };
 
 describe("关掉的工具组留在历史里：下一轮请求照样成形", () => {
-  test("anthropic-messages：tool_use 与 tool_result 成对留在历史，工具清单里没有它", async () => {
+  for (const call of SWITCHED_OFF_CALLS) {
+  test(`anthropic-messages：${call.name} 的 tool_use 与 tool_result 成对留在历史，工具清单里没有它`, async () => {
     const captured: { body?: unknown } = {};
-    for await (const _event of anthropicStream(anthropicModel, history("anthropic-messages"), { apiKey: "k", fetch: capturingFetch(captured) })) {
+    for await (const _event of anthropicStream(anthropicModel, history("anthropic-messages", call), { apiKey: "k", fetch: capturingFetch(captured) })) {
       // 排空到 error 事件（假 fetch 断网）
     }
     const body = captured.body as {
@@ -89,16 +98,16 @@ describe("关掉的工具组留在历史里：下一轮请求照样成形", () =
     const blocks = body.messages.flatMap((message) => message.content.map((block) => ({ role: message.role, ...block })));
     const use = blocks.find((block) => block.type === "tool_use");
     const result = blocks.find((block) => block.type === "tool_result");
-    assert.equal(use?.name, "slides_create");
+    assert.equal(use?.name, call.name);
     assert.equal(use?.role, "assistant");
     assert.equal(result?.role, "user");
     assert.equal(result?.tool_use_id, use?.id);
     assert.equal(body.messages.at(-1)?.role, "user");
   });
 
-  test("openai-completions：assistant 的 tool_calls 与 tool 消息成对，工具清单里没有它", async () => {
+  test(`openai-completions：${call.name} 的 tool_calls 与 tool 消息成对，工具清单里没有它`, async () => {
     const captured: { body?: unknown } = {};
-    for await (const _event of completionsStream(completionsModel, history("openai-completions"), { apiKey: "k", fetch: capturingFetch(captured) })) {
+    for await (const _event of completionsStream(completionsModel, history("openai-completions", call), { apiKey: "k", fetch: capturingFetch(captured) })) {
       // 同上
     }
     const body = captured.body as {
@@ -106,10 +115,11 @@ describe("关掉的工具组留在历史里：下一轮请求照样成形", () =
       messages: { role: string; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string }[];
     };
     assert.deepEqual(body.tools.map((tool) => tool.function.name), ["read"]);
-    const call = body.messages.find((message) => message.tool_calls !== undefined)?.tool_calls?.[0];
+    const sent = body.messages.find((message) => message.tool_calls !== undefined)?.tool_calls?.[0];
     const result = body.messages.find((message) => message.role === "tool");
-    assert.equal(call?.function.name, "slides_create");
-    assert.equal(result?.tool_call_id, call?.id);
+    assert.equal(sent?.function.name, call.name);
+    assert.equal(result?.tool_call_id, sent?.id);
     assert.equal(body.messages.at(-1)?.role, "user");
   });
+  }
 });

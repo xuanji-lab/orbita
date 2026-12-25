@@ -17,7 +17,7 @@ export interface FeatureSwitch {
   line: LocalizedText;
   built: boolean;
   presets: readonly Exclude<FeaturePreset, "all">[];
-  panels: readonly RightPanelKind[];
+  panels: readonly (RightPanelKind | "browser")[];
 }
 
 const TABLE: Record<FeatureId, FeatureSwitch> = {
@@ -73,17 +73,17 @@ const TABLE: Record<FeatureId, FeatureSwitch> = {
     icon: FEATURE_ICON.terminal,
     title: { zh: "可见终端", en: "Visible terminal" },
     line: { zh: "智能体跑的命令开在你看得见的终端里。", en: "Commands the agent runs open in a terminal you can watch." },
-    built: false,
+    built: true,
     presets: ["code"],
-    panels: [],
+    panels: ["terminal"],
   },
   browser: {
     icon: FEATURE_ICON.browser,
     title: { zh: "浏览器", en: "Browser" },
     line: { zh: "让智能体用内置浏览器查网页、点页面。", en: "Lets the agent search and click through pages in the built-in browser." },
-    built: false,
+    built: true,
     presets: ["code", "paper", "office"],
-    panels: [],
+    panels: ["browser"],
   },
   "skills-plugins": {
     icon: FEATURE_ICON.plugins,

@@ -180,6 +180,7 @@ export function Sidebar(props: {
   // 电脑使用开关：关着时设置导航不列这一页（内容侧的门在 SettingsView 里，两处同源）
   const computerUse = useExperimentalFeature("computer-use");
   const paperOn = useFeature("paper");
+  const browserOn = useFeature("browser");
   const subSessionsOn = useFeature("sub-sessions");
   // 每分钟重渲染一次：行尾「刚刚 / N 分钟」与时间范围都在渲染时按 Date.now() 现算（理由见 use-minute-tick.ts）
   useMinuteTick();
@@ -714,7 +715,7 @@ export function Sidebar(props: {
         ) : settingsOpen ? (
           <>
             <NodeLabel>{t.common.settings}</NodeLabel>
-            {SETTINGS_TABS.filter((tab) => settingsTabShown(tab.id, { computerUse, paper: paperOn })).map((tab) => (
+            {SETTINGS_TABS.filter((tab) => settingsTabShown(tab.id, { computerUse, paper: paperOn, browser: browserOn })).map((tab) => (
               <NavRow
                 key={tab.id}
                 icon={tab.icon}

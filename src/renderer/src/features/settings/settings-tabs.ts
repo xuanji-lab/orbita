@@ -47,8 +47,9 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "experimental", icon: "flask-conical" },
 ];
 
-export function settingsTabShown(id: SettingsTab, on: { computerUse: boolean; paper: boolean }): boolean {
+export function settingsTabShown(id: SettingsTab, on: { computerUse: boolean; paper: boolean; browser: boolean }): boolean {
   if (id === "computer-use") return on.computerUse;
   if (id === "latex") return on.paper;
+  if (id === "browser") return on.browser;
   return true;
 }
