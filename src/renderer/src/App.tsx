@@ -52,10 +52,12 @@ import type { HandoffView } from "@shared/handoff";
 import { TeammatesPanel, type TeammatesMemory, type TeammatesTarget } from "./features/remote/TeammatesPanel.tsx";
 import { matesNotesAboutEntry, matesOpenTarget, type MatesEntry } from "./features/remote/teammates.ts";
 import { openNotesAbout } from "./features/remote/remote-notes.ts";
-import { mainQuoteRefusal } from "./features/remote/comments.ts";
+import { appendDraft, mainQuoteRefusal } from "./features/remote/comments.ts";
 import { MainQuoteDestinationContext } from "./features/chat/transcript-extras.tsx";
 import type { QuoteDestination } from "./features/chat/quote-basket.ts";
-import type { CommentsBinding } from "./features/remote/TranscriptComments.tsx";
+import type { CommentsBinding } from "./features/remote/comment-sources.ts";
+import { LocalComments } from "./features/remote/LocalComments.tsx";
+import { CommentStatusCard } from "./features/remote/CommentStatusCard.tsx";
 import type { TextQuote } from "@shared/quote";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
@@ -1408,7 +1410,11 @@ export function App() {
       focus: { kind: "passage", role: quote.role, text: quote.text, token: drawerFocusTokenRef.current, ...(quote.turn === undefined ? {} : { turn: quote.turn }) },
     });
   };
-  /** 一条互联电脑会话上的评论要的背景：快照里的工作区与这条会话；只有右栏（队友的）能评论 */
+  const handToMainAgent = (draft: string): void => {
+    session.setDraft(appendDraft(session.draft, draft));
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".pane-main textarea.composer-input")?.focus());
+  };
+  /** 一条互联电脑会话上的评论要的背景：快照里的工作区与这条会话 */
   const commentsOf = (target: RemoteChatTarget, place: "main" | "panel"): CommentsBinding | null => {
     if (target.isNew || remoteSnapshot === null || remoteSnapshot === "loading") return null;
     const workspace = remoteSnapshot.workspaces.find((w) => w.host === target.host && w.dir === target.dir) ?? null;
@@ -1417,7 +1423,6 @@ export function App() {
     return {
       workspace,
       session: summary,
-      commentable: place === "panel",
       focus: target.focus?.kind === "note" ? { noteId: target.focus.noteId, token: target.focus.token } : null,
     };
   };
@@ -2406,68 +2411,85 @@ export function App() {
                 comments={commentsOf(remoteChat, "main")}
               />
             ) : (
-              <ChatView
-                session={session}
-                providersError={providersError}
-                orchestrate={orchestrate}
-                chat={chatMode}
-                footerSheet={
-                  viewingChat && handoffOpen ? (
-                    <ChatHandoffSheet
-                      target={handoffView}
-                      busy={handoffBusy}
-                      ready={handoffAnchor !== null}
-                      onConfirm={(extra, keepLocal) => void confirmHandoff(extra, keepLocal)}
-                      onCancel={() => setHandoffOpen(false)}
-                    />
-                  ) : undefined
-                }
-                handoffMarks={handoffMarks}
-                entry={orchestrate && session.workspaceId !== null ? entryOf(session.workspaceId) : undefined}
-                onOpenVoiceSettings={openVoiceTab}
-                bareHeader
-                onOpenReviewAt={openReviewAt}
-                excerptJump={excerptJump}
-                onExcerptSaved={bumpExcerpts}
-                onOpenSubSession={openSubSessionInPanel}
-                onOpenSubSessionsList={openSubSessionsList}
-                litSubSessionId={litSubSessionId}
-                starredModels={settings.starredModels ?? []}
-                onToggleStarModel={toggleStarModel}
-                onOpenProviders={openProvidersTab}
-                scrollToEnd
-                scrollToEndHotkey
-                onSlashSpace={openTokenPicker}
-                tokenPickResult={tokenPickResult}
-                intentNewSessionDefault={effectiveIntentSettings(settings.intent).newSessionOn}
-                onOpenIntentPanel={openIntentPanel}
-                onOpenMemoryReview={openMemoryReview}
-                onOpenContextPanel={openContextPanel}
-                onOpenSideChat={openInSideChat}
-                intentOpenableIds={intentOpenableIds}
-                onOpenCloudSession={openRemoteSession}
-                onOpenLinkedSession={openLinkedSession}
-                onOpenQuotedSession={openQuotedSession}
-              />
-            )}
-            {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角；聊天没有它讲的那些事（子会话、终端、自动化） */}
-            {chatStatusOn && overlay === null && mainSessionId !== null && !viewingChat && (
-              <ChatStatus
-                key={mainSessionId}
-                session={session}
-                engine={engine}
-                sessionId={mainSessionId}
-                entry={engine.states.get(mainSessionId) ?? EMPTY_ENTRY}
-                working={mainMeta !== undefined && (runStateOf(session, mainMeta) === "running" || runStateOf(session, mainMeta) === "waiting")}
-                onOpenSubSession={openSubSessionInPanel}
-                onOpenTerminal={(terminalId) => {
-                  setPendingTerminal(terminalId);
-                  setRightPanel("terminal");
-                }}
-                onOpenAutomation={openAutomationPanel}
-                onOpenMemory={openMemoryReview}
-                onOpenAbilities={() => setRightPanel("plugins")}
-              />
+              <LocalComments
+                meta={mainMeta}
+                snapshot={remoteSnapshot}
+                transcript={session.transcript}
+                onHandToAgent={session.readOnly ? null : handToMainAgent}
+              >
+                {(comments) => (
+                  <>
+                    {comments.wrap(
+                      <ChatView
+                        session={session}
+                        providersError={providersError}
+                        orchestrate={orchestrate}
+                        chat={chatMode}
+                        footerSheet={
+                          viewingChat && handoffOpen ? (
+                            <ChatHandoffSheet
+                              target={handoffView}
+                              busy={handoffBusy}
+                              ready={handoffAnchor !== null}
+                              onConfirm={(extra, keepLocal) => void confirmHandoff(extra, keepLocal)}
+                              onCancel={() => setHandoffOpen(false)}
+                            />
+                          ) : undefined
+                        }
+                        handoffMarks={handoffMarks}
+                        entry={orchestrate && session.workspaceId !== null ? entryOf(session.workspaceId) : undefined}
+                        onOpenVoiceSettings={openVoiceTab}
+                        bareHeader
+                        onOpenReviewAt={openReviewAt}
+                        excerptJump={excerptJump}
+                        onExcerptSaved={bumpExcerpts}
+                        onOpenSubSession={openSubSessionInPanel}
+                        onOpenSubSessionsList={openSubSessionsList}
+                        litSubSessionId={litSubSessionId}
+                        starredModels={settings.starredModels ?? []}
+                        onToggleStarModel={toggleStarModel}
+                        onOpenProviders={openProvidersTab}
+                        scrollToEnd
+                        scrollToEndHotkey
+                        onSlashSpace={openTokenPicker}
+                        tokenPickResult={tokenPickResult}
+                        intentNewSessionDefault={effectiveIntentSettings(settings.intent).newSessionOn}
+                        onOpenIntentPanel={openIntentPanel}
+                        onOpenMemoryReview={openMemoryReview}
+                        onOpenContextPanel={openContextPanel}
+                        onOpenSideChat={openInSideChat}
+                        intentOpenableIds={intentOpenableIds}
+                        onOpenCloudSession={openRemoteSession}
+                        onOpenLinkedSession={openLinkedSession}
+                        onOpenQuotedSession={openQuotedSession}
+                      />,
+                    )}
+                    {/* 「状态」卡（设置 › 外观里的开关）：浮在对话区右上角。聊天没有它讲的那些事（子会话、终端、自动化），只出评论那一行 */}
+                    {chatStatusOn && overlay === null && mainSessionId !== null && !viewingChat && (
+                      <ChatStatus
+                        key={mainSessionId}
+                        session={session}
+                        engine={engine}
+                        sessionId={mainSessionId}
+                        entry={engine.states.get(mainSessionId) ?? EMPTY_ENTRY}
+                        working={mainMeta !== undefined && (runStateOf(session, mainMeta) === "running" || runStateOf(session, mainMeta) === "waiting")}
+                        onOpenSubSession={openSubSessionInPanel}
+                        onOpenTerminal={(terminalId) => {
+                          setPendingTerminal(terminalId);
+                          setRightPanel("terminal");
+                        }}
+                        onOpenAutomation={openAutomationPanel}
+                        onOpenMemory={openMemoryReview}
+                        onOpenAbilities={() => setRightPanel("plugins")}
+                        comments={comments.status}
+                      />
+                    )}
+                    {chatStatusOn && overlay === null && mainSessionId !== null && viewingChat && comments.status !== null && (
+                      <CommentStatusCard key={mainSessionId} status={comments.status} />
+                    )}
+                  </>
+                )}
+              </LocalComments>
             )}
           </div>
           {/* 右侧面板壳：三菜单共用的常驻分栏。展开/收起/切换只有一条动画路径 */}

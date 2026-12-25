@@ -3,6 +3,7 @@
  * 没共享时菜单先讲清传多少条、谁看得到，再列共享工作区：选中即共享。
  */
 import { useState } from "react";
+import { isMirroredSession } from "../../../shared/cloud-mirror.ts";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { Menu, type MenuItem } from "./Menu";
@@ -36,6 +37,7 @@ export function WorkspaceShare(props: {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stopStep, setStopStep] = useState(false);
+  const [commentCount, setCommentCount] = useState(0);
   if (props.remote === null) return null;
   const link = props.link;
   const local = props.localWorkspaceId;
@@ -99,6 +101,7 @@ export function WorkspaceShare(props: {
     { id: "title", label: t.share.title, header: true },
     { id: "what", label: t.share.what, fact: true },
     { id: "count", label: sharePreview(props.sessions, local, t), fact: true },
+    ...(commentCount > 0 ? [{ id: "comments", label: t.share.commentsGo(commentCount), fact: true }] : []),
     { id: "not", label: t.share.notWhat, fact: true },
     { id: "who", label: t.share.who, fact: true },
     { id: "undo", label: t.share.undo, fact: true },
@@ -124,6 +127,7 @@ export function WorkspaceShare(props: {
         ...items,
         { id: "rule", label: "", rule: true },
         { id: "ask", label: t.share.stopAsk(current.computerName), fact: true },
+        { id: "comments", label: t.share.commentsBack(current.computerName), fact: true },
         { id: "cancel", label: t.share.cancel, icon: "x", keepOpen: true, onSelect: () => setStopStep(false) },
         { id: "confirm", label: t.share.stopConfirm, icon: "trash-2", danger: true, keepOpen: true, disabled: busy, onSelect: stop },
         ...noteItem,
@@ -162,6 +166,8 @@ export function WorkspaceShare(props: {
         if (open && link === undefined) {
           // 快照里只有显示名，共享要互联电脑的 id：打开时现取一份设置
           void api.remoteSetup.get().then((settings) => setComputers(settings.computers)).catch(fail);
+          const ids = props.sessions.filter((meta) => isMirroredSession(meta, local, null)).map((meta) => meta.id);
+          void api.localComments.count(ids).then(setCommentCount).catch(() => setCommentCount(0));
         }
         if (!open) {
           setNote(null);

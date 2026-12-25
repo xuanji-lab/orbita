@@ -3,6 +3,7 @@
  * 两种远程会话都提供 ForeignTranscriptContext：记录里的路径是别的机器上的，按路径开本机文件的入口一律换成说明。
  */
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { TextQuote } from "@shared/quote";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteSendFailure } from "@shared/remote-sessions";
 import { REMOTE_EFFORTS } from "../../../../shared/remote-sessions.ts";
@@ -45,7 +46,9 @@ import {
 } from "./remote-chat.ts";
 import { appendDraft } from "./comments.ts";
 import { initialRemoteDraft, setRemoteDraft } from "./remote-draft.ts";
-import { useTranscriptComments, type CommentsBinding } from "./TranscriptComments.tsx";
+import { useTranscriptComments } from "./TranscriptComments.tsx";
+import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
+import { CommentStatusCard } from "./CommentStatusCard.tsx";
 import "../settings/providers-view.css";
 
 type ActionProblem =
@@ -220,7 +223,8 @@ export function RemoteChat(props: {
     },
     [setDraft],
   );
-  const comments = useTranscriptComments({ binding: props.comments, transcript, onHandToAgent: handToAgent });
+  const commentSource = useCloudCommentSource(props.comments);
+  const comments = useTranscriptComments({ source: commentSource, transcript, onHandToAgent: handToAgent, focus: props.comments?.focus ?? null });
 
   const spec: RemoteComposerSpec = {
     // 我的回合在跑时占位字留空：停用的输入框里写「发消息」是自相矛盾
@@ -253,7 +257,6 @@ export function RemoteChat(props: {
     notices: (
       <>
       {refused && <Notice icon="info">{t.remoteChat.refuseRef(target.host)}</Notice>}
-      {comments.notices}
       <RemoteNotices
         mirror={mirror}
         foreign={foreign}
@@ -277,6 +280,7 @@ export function RemoteChat(props: {
       <ForeignTranscriptContext.Provider value={foreign}>
         <UnansweredCallsContext.Provider value={unanswered}>
           {comments.wrap(<ChatView session={session} remote={spec} bareHeader scrollToEnd />)}
+          <CommentStatusCard status={comments.status} />
         </UnansweredCallsContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
@@ -315,7 +319,8 @@ export function RemoteReader(props: {
     () => remoteSession(props.base, target, transcript, split, data.turn !== null, data.loading, "", noop),
     [props.base, target, transcript, split, data.turn, data.loading],
   );
-  const comments = useTranscriptComments({ binding: props.comments, transcript, onHandToAgent: null });
+  const commentSource = useCloudCommentSource(props.comments);
+  const comments = useTranscriptComments({ source: commentSource, transcript, onHandToAgent: null, focus: props.comments?.focus ?? null });
   const focus = target.focus;
   const passageJump = useMemo(
     () =>
@@ -335,7 +340,6 @@ export function RemoteReader(props: {
     bar: null,
     notices: (
       <>
-        {comments.notices}
         <RemoteNotices
           mirror={mirror}
           foreign={foreign}
@@ -357,7 +361,10 @@ export function RemoteReader(props: {
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
         <UnansweredCallsContext.Provider value={unanswered}>
-          {comments.wrap(<ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd excerptJump={passageJump} />)}
+          <div className="comment-reader-host">
+            {comments.wrap(<ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd excerptJump={passageJump} />)}
+            <CommentStatusCard status={comments.status} />
+          </div>
         </UnansweredCallsContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>

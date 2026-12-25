@@ -291,6 +291,8 @@ import {
   MainQuoteDestinationContext,
   MessageAnnex,
   SelectionActionsContext,
+  TranscriptMarginContext,
+  TranscriptMarginRow,
   onRevealMessage,
   revealMessage,
   type SelectionAction,
@@ -1151,6 +1153,7 @@ function ChatViewBody(props: {
   // 「这条先不共享」：只在新任务（还没有会话）、落在共享着的本地工作区里时出现；编排入口页的发送
   // 可能发进已有会话，不给。藏起来时把开着的状态一并复位——看不见的开关不该在下一条新会话上生效
   const cloudLinks = useCloudLinks();
+  const marginNotices = useContext(TranscriptMarginContext)?.notices;
   const keepLocalVisible =
     props.orchestrate !== true &&
     !chat &&
@@ -2150,8 +2153,9 @@ function ChatViewBody(props: {
     />
   );
 
-  const notices = remote !== undefined ? <>{remote.notices}</> : (
+  const notices = remote !== undefined ? <>{marginNotices}{remote.notices}</> : (
     <>
+      {marginNotices}
       {providersError != null ? (
         // 加载失败 ≠ 没有 provider：原因说清楚，去设置面重试（打开设置会重新拉取）
         <Notice tone="bad">{t.chat.providersFailed(providersError)}</Notice>
@@ -3842,7 +3846,9 @@ function Pane(props: {
           style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}
         >
           {/* 消息列：宽 / 居中 / 间距在 styles.css 的 .chat-col（非纸面主题要在左侧留一条索引边栏） */}
-          <div className="chat-col">{props.children}</div>
+          <TranscriptMarginRow>
+            <div className="chat-col">{props.children}</div>
+          </TranscriptMarginRow>
         </div>
         {props.transcriptNotice != null && (
           <div className="chat-copy-notice" role="status" aria-live="polite">
@@ -5252,7 +5258,6 @@ function UserBubble(props: {
           )}
         </div>
       )}
-      <MessageAnnex entryKey={props.item.id} />
     </div>
   );
 }

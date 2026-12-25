@@ -7,18 +7,23 @@ import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, isNoteAnchor } from "../
 import { composeQuotedMessage } from "../../../../shared/quote.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
+import { commentThreads } from "../../../../shared/remote-notes.ts";
 import {
-  agentDraft,
   anchorOf,
   appendDraft,
   findPassage,
+  handable,
+  layoutCards,
   mainQuoteRefusal,
-  openForMe,
+  marginFits,
+  marginOn,
   passagePreview,
-  placeComments,
   placeOf,
+  placeThreads,
   quoteSessionOf,
-  splitByState,
+  rememberMargin,
+  threadDraft,
+  unseenIn,
 } from "./comments.ts";
 
 const ME = "a".repeat(32);
@@ -88,7 +93,7 @@ describe("findPassage：只认字，跳过空白、标点与符号", () => {
   });
 });
 
-describe("placeOf / placeComments：按轮、角色、原文找回位置", () => {
+describe("placeOf / placeThreads：按轮、角色、原文找回位置", () => {
   it("助手的话挂在含原文的那个文本块下；用户的话挂在那条消息下", () => {
     deepStrictEqual(placeOf(transcript, anchor({ turn: 1, text: "DINOv2 特征对语义近似更稳" })), { messageId: "a1", entryKey: "a1:0" });
     deepStrictEqual(placeOf(transcript, anchor({ turn: 2, text: "n=5k 时阈值" })), { messageId: "a2", entryKey: "a2:1" });
@@ -107,16 +112,13 @@ describe("placeOf / placeComments：按轮、角色、原文找回位置", () =>
     deepStrictEqual(placeOf(items, anchor({ role: "user", text: "我自己的话" })), { messageId: "q1", entryKey: "q1" });
   });
 
-  it("只收关于这条会话、带锚的；找不到的进 lost 不丢；同一格从旧到新", () => {
-    const later = note({ at: 300, anchor: anchor({ turn: 3, text: "1% 分位" }) });
-    const earlier = note({ at: 200, anchor: anchor({ turn: 3, text: "作阈值" }) });
+  it("找得到原文的串记下位置；找不到的进 lost 不丢", () => {
+    const here = note({ anchor: anchor({ turn: 3, text: "1% 分位" }) });
     const gone = note({ anchor: anchor({ turn: 2, text: "附录 C 的第二张表" }) });
-    const plain = note({});
-    const elsewhere = note({ about: "1".repeat(32), anchor: anchor({ turn: 3, text: "1% 分位" }) });
-    const placed = placeComments(transcript, [later, gone, plain, elsewhere, earlier], SESSION);
-    deepStrictEqual(placed.byEntry.get("a3:0")?.map((n) => n.id), [earlier.id, later.id]);
-    deepStrictEqual(placed.lost.map((n) => n.id), [gone.id]);
-    strictEqual(placed.places.size, 2);
+    const threads = commentThreads([here, gone], SESSION, undefined);
+    const placed = placeThreads(transcript, threads);
+    deepStrictEqual(placed.places.get(here.id), { messageId: "a3", entryKey: "a3:0" });
+    deepStrictEqual(placed.lost.map((thread) => thread.id), [gone.id]);
   });
 });
 
@@ -178,43 +180,141 @@ describe("quoteSessionOf：引用带上出自哪条队友会话", () => {
   });
 });
 
-describe("写给我的意见与「交给智能体」", () => {
-  it("openForMe：别人写给我、还开着的才算", () => {
-    strictEqual(openForMe(note({ from: { id: SAM, name: "Sam Lee" }, to: { id: ME, name: "我" } }), ME), true);
-    strictEqual(openForMe(note({ from: { id: SAM, name: "Sam Lee" }, to: { id: ME, name: "我" }, state: "done" }), ME), false);
-    strictEqual(openForMe(note({}), ME), false);
-    strictEqual(openForMe(note({ from: { id: SAM, name: "Sam Lee" }, to: "everyone" }), ME), false);
-    strictEqual(openForMe(note({ from: { id: SAM, name: "Sam Lee" }, to: { id: "c".repeat(32), name: "Jordan" } }), ME), false);
+describe("layoutCards：卡与那段话齐平，挤了往下让", () => {
+  it("不挤：各落在自己那段话的顶", () => {
+    const tops = layoutCards(
+      [
+        { id: "a", want: 40, height: 60 },
+        { id: "b", want: 300, height: 60 },
+      ],
+      8,
+    );
+    deepStrictEqual([tops.get("a"), tops.get("b")], [40, 300]);
   });
 
-  const comment = note({
+  it("挤了：后一张排到前一张下面，隔一个间距；顺序按那段话的位置，不按传进来的顺序", () => {
+    const tops = layoutCards(
+      [
+        { id: "late", want: 50, height: 40 },
+        { id: "early", want: 20, height: 100 },
+      ],
+      8,
+    );
+    deepStrictEqual([tops.get("early"), tops.get("late")], [20, 128]);
+  });
+
+  it("active 那张钉在自己的位置，上面的往上让；让不出页边顶就整体往下推", () => {
+    const boxes = [
+      { id: "a", want: 100, height: 80 },
+      { id: "b", want: 120, height: 50 },
+    ];
+    const pinned = layoutCards(boxes, 8, "b");
+    deepStrictEqual([pinned.get("a"), pinned.get("b")], [32, 120]);
+    const pushed = layoutCards(
+      [
+        { id: "a", want: 0, height: 80 },
+        { id: "b", want: 10, height: 50 },
+      ],
+      8,
+      "b",
+    );
+    deepStrictEqual([pushed.get("a"), pushed.get("b")], [0, 88]);
+  });
+
+  it("不高过 floor（页边顶上那一排键）", () => {
+    const tops = layoutCards([{ id: "a", want: 0, height: 40 }], 8, null, 36);
+    strictEqual(tops.get("a"), 36);
+    strictEqual(layoutCards([{ id: "a", want: 0, height: 40 }], 8, "a", 36).get("a"), 36);
+  });
+});
+
+describe("页边放不放得下、开关按会话记", () => {
+  it("转录区不到门槛就不放页边（右栏读会话那一格约 300 宽）", () => {
+    strictEqual(marginFits(300), false);
+    strictEqual(marginFits(599), false);
+    strictEqual(marginFits(600), true);
+    strictEqual(marginFits(1100), true);
+  });
+
+  const memory = (): Pick<Storage, "getItem" | "setItem"> => {
+    const map = new Map<string, string>();
+    return { getItem: (key) => map.get(key) ?? null, setItem: (key, value) => void map.set(key, value) };
+  };
+
+  it("没动过：有未完成的串就开，没有就关", () => {
+    const storage = memory();
+    strictEqual(marginOn("s1", true, storage), true);
+    strictEqual(marginOn("s1", false, storage), false);
+  });
+
+  it("动过就按记下的，各会话分开记", () => {
+    const storage = memory();
+    rememberMargin("s1", false, storage);
+    rememberMargin("s2", true, storage);
+    strictEqual(marginOn("s1", true, storage), false);
+    strictEqual(marginOn("s2", false, storage), true);
+    strictEqual(marginOn("s3", false, storage), false);
+  });
+
+  it("记坏了不碍事：当没动过", () => {
+    const storage = memory();
+    storage.setItem("orbita.comments.margin", "{");
+    strictEqual(marginOn("s1", true, storage), true);
+  });
+});
+
+describe("评论串：交给智能体、没看过的", () => {
+  const JORDAN = "c".repeat(32);
+  const root = note({
     from: { id: SAM, name: "Sam Lee" },
     to: { id: ME, name: "我" },
     text: "这里说「一致」有点强。",
+    at: 10,
     anchor: anchor({ turn: 37, text: "和实验里 mem_ratio 的走势一致" }),
   });
+  const mine = note({ from: { id: ME, name: "我" }, to: { id: SAM, name: "Sam Lee" }, text: "改成「相近」？", at: 20, thread: root.id, re: root.id, anchor: root.anchor });
+  const jordan = note({ from: { id: JORDAN, name: "jordan" }, to: { id: ME, name: "我" }, text: "同意", at: 30, thread: root.id, anchor: root.anchor });
+  const thread = (notes: RemoteNote[]) => {
+    const [only] = commentThreads(notes, SESSION, undefined);
+    if (only === undefined) throw new Error("no thread");
+    return only;
+  };
 
-  it("草稿是固定的三行纯文本（zh / en）", () => {
+  it("handable：别人开的、还没完成的串才出「交给智能体」；我开的不出", () => {
+    strictEqual(handable(thread([root, mine]), ME), true);
+    strictEqual(handable(thread([{ ...root, state: "done", doneBy: { id: ME, name: "我" }, doneAt: 40 }]), ME), false);
+    strictEqual(handable(thread([note({ anchor: anchor({ turn: 1, text: "x" }) })]), ME), false);
+  });
+
+  it("草稿是原文加整串，按时间一人一行（zh / en）", () => {
+    const names = new Map([
+      [SAM, "Sam Lee"],
+      [ME, "你"],
+      [JORDAN, "jordan"],
+    ]);
+    const nameOf = (n: RemoteNote) => names.get(n.from.id) ?? "";
     strictEqual(
-      agentDraft(comment, "Sam Lee", zh),
-      "Sam Lee 对第 37 轮智能体的回复写了意见。\n原文：「和实验里 mem_ratio 的走势一致」\n意见：这里说「一致」有点强。",
+      threadDraft(thread([jordan, root, mine]), nameOf, zh),
+      "第 37 轮智能体的回复上的评论。\n原文：「和实验里 mem_ratio 的走势一致」\nSam Lee：这里说「一致」有点强。\n你：改成「相近」？\njordan：同意",
     );
     strictEqual(
-      agentDraft({ ...comment, anchor: anchor({ turn: 2, role: "user", text: "画在一张图里" }) }, "Sam Lee", en),
-      'Sam Lee commented on your message in round 2.\nPassage: "画在一张图里"\nComment: 这里说「一致」有点强。',
+      threadDraft(thread([{ ...root, anchor: anchor({ turn: 2, role: "user", text: "画在一张图里" }) }]), nameOf, en),
+      'Comments on your message in round 2.\nPassage: "画在一张图里"\nSam Lee: 这里说「一致」有点强。',
     );
+  });
+
+  it("unseenIn：没看过、该提醒我的那几条；我写的、已看过的不算", () => {
+    deepStrictEqual(
+      unseenIn(thread([root, mine, jordan]), ME).map((n) => n.id),
+      [root.id, jordan.id],
+    );
+    deepStrictEqual(unseenIn(thread([{ ...root, seen: true }, mine, { ...jordan, seen: true }]), ME), []);
   });
 
   it("输入框里已有字：接在后面隔一个空行；空的就是草稿本身", () => {
     strictEqual(appendDraft("", "草稿"), "草稿");
     strictEqual(appendDraft("  \n", "草稿"), "草稿");
     strictEqual(appendDraft("我先写的\n\n\n", "草稿"), "我先写的\n\n草稿");
-  });
-
-  it("splitByState：open 整条显示，done 收成一摞", () => {
-    const open = note({});
-    const done = note({ state: "done", doneBy: { id: SAM, name: "Sam Lee" }, doneAt: 5 });
-    deepStrictEqual(splitByState([done, open]), { open: [open], done: [done] });
   });
 
   it("passagePreview：压平空白，太长加省略号", () => {

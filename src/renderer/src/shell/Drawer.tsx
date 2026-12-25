@@ -6,7 +6,7 @@ import { relativeTime } from "./relative-time.ts";
 import { PanelFilter, PanelHelp, PanelIconButton, PanelTitle, RightPanelFrame } from "./RightPanel";
 import { ChatView } from "../features/chat/ChatView";
 import { RemoteReader } from "../features/remote/RemoteChat";
-import type { CommentsBinding } from "../features/remote/TranscriptComments.tsx";
+import type { CommentsBinding } from "../features/remote/comment-sources.ts";
 import { remoteCapsuleOf, remoteKindIcon, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
 import { linkedDrag, taskDrag } from "./ref-drop.ts";

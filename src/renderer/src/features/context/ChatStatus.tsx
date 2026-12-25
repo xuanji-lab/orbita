@@ -54,6 +54,8 @@ import {
   type StatusOutput,
   goalHeadline,
 } from "./chat-status.ts";
+import { CommentsRow } from "../remote/CommentStatusCard.tsx";
+import type { CommentStatus } from "../remote/TranscriptComments.tsx";
 import "./context-panel.css";
 import "./chat-status.css";
 
@@ -85,9 +87,12 @@ export function ChatStatus(props: {
   onOpenAutomation: (automationId: string) => void;
   onOpenMemory: () => void;
   onOpenAbilities: () => void;
+  /** 「评论」一行；null = 这条会话没有评论可言 */
+  comments?: CommentStatus | null;
 }) {
   const t = useT();
   const { entry, sessionId, session } = props;
+  const comments = props.comments ?? null;
   const turnActive = entry.phase === "turn";
   // 窄（放下最窄的卡后对话列不到 480，见 fitsPanel）时卡默认收成小钮；在窄的时候点开算这一次的，不改宽时记住的开 / 收
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -237,6 +242,7 @@ export function ChatStatus(props: {
           </button>
           {/* 与状态合并成同一枚小钮，不向下再叠一枚胶囊遮正文 */}
           <HoldRow sessionId={sessionId} variant="pill" />
+          {comments !== null && <CommentsRow status={comments} variant="pill" />}
         </div>
       </div>
     );
@@ -262,6 +268,7 @@ export function ChatStatus(props: {
         </div>
         {/* 不打岔：卡头下面一行，带字的开关——一眼能看到现在是开还是关 */}
         <HoldRow sessionId={sessionId} variant="card" />
+        {comments !== null && <CommentsRow status={comments} variant="card" />}
         <ScrollBox memo={memo}>
           {(hasPlan || children.length > 0) && (
             <ProgressSection

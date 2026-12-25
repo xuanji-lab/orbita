@@ -49,6 +49,24 @@ describe("unseenForMe（侧栏留言数）", () => {
     ];
     strictEqual(unseenForMe(notes(items), ME), 1);
   });
+  it("回复：提醒会话主人与之前在这一串里写过的人；旁人、已完成的串不算", () => {
+    const anchor = { turn: 3, role: "assistant" as const, text: "1% 分位", before: "", after: "" };
+    const root = note({ from: person(ME), to: person(SAM), about: "s1", anchor, at: 10 });
+    const reply = note({ from: person(JORDAN), to: person(SAM), about: "s1", anchor, at: 20, thread: root.id });
+    strictEqual(unseenForMe(notes([root, reply]), ME), 1, "我开的串，jordan 回了：算我一条");
+    strictEqual(unseenForMe(notes([root, reply]), SAM), 2, "Sam 是会话主人：新开的那条与 jordan 的回复都算");
+    strictEqual(unseenForMe(notes([note({ ...root, from: person(SAM), to: person(SAM) }), reply]), ME), 0, "我没在这串里写过");
+    const done = { state: "done" as const, doneBy: person(SAM), doneAt: 30 };
+    strictEqual(unseenForMe(notes([{ ...root, ...done }, { ...reply, ...done }]), ME), 0);
+  });
+  it("镜像上的评论另算一串：同 id 的会话不混", () => {
+    const anchor = { turn: 1, role: "assistant" as const, text: "表", before: "", after: "" };
+    const items = [
+      note({ from: person(SAM), to: person(ME), about: "s1", anchor, link: "lk-0123456789abcdef" }),
+      note({ from: person(SAM), to: person(ME), about: "s1", anchor }),
+    ];
+    strictEqual(unseenForMe(notes(items), ME), 2);
+  });
 });
 
 describe("noteSections", () => {
