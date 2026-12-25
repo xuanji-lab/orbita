@@ -109,6 +109,12 @@ import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { HostKeyService } from "./host-key.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
 import { RouteService } from "./route.ts";
+import { createLineCheckDuplexer, measureLine } from "./line-check.ts";
+import { fixtureMeasure } from "./line-fixture.ts";
+import { LineCheckService, lineCheckHandlers, type LineServiceDeps } from "./line-service.ts";
+import { readTailscalePath } from "./tailscale-status.ts";
+import type { SshDuplexer } from "./ssh-exec.ts";
+import { remoteLineChannels, type LineCheckResult, type LineCompareResult, type LineLast } from "../../shared/remote-line.ts";
 import { runLocal } from "./local-run.ts";
 import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
@@ -513,6 +519,7 @@ function registerRemoteSetupIpc(
     await new Promise((resolve) => setTimeout(resolve, 900));
     return fixture.relayTest(raw.computerId, raw.relay);
   });
+  registerLineCheckIpc(fixture, setup);
   ipcMain.handle(remoteSetupChannels.relayDrafts, (): CloudRelayDrafts | Promise<CloudRelayDrafts> =>
     fixture !== null ? fixture.relayDrafts() : route === null ? {} : route.drafts(),
   );
@@ -522,6 +529,28 @@ function registerRemoteSetupIpc(
     return route === null ? {} : route.saveDraft(raw.computerId, raw.draft);
   });
   return links;
+}
+
+/** fixture 开着时照表给、不连 ssh、不读本机 tailscale */
+function registerLineCheckIpc(fixture: RemoteSetupFixture | null, setup: CloudSetupService | null): void {
+  let duplex: SshDuplexer | null = null;
+  const realMeasure: LineServiceDeps["measure"] = (target, signal) => {
+    duplex ??= createLineCheckDuplexer();
+    return measureLine(target, { duplex, tailscale: (host) => readTailscalePath(host, { run: runLocal }) }, signal);
+  };
+  const service = new LineCheckService({
+    computer: async (id) => {
+      const settings = fixture !== null ? fixture.get() : setup === null ? null : await setup.get();
+      const found = settings?.computers.find((computer) => computer.id === id);
+      return found === undefined ? null : { ssh: found.ssh, route: found.roster?.route ?? null };
+    },
+    measure: fixture !== null ? fixtureMeasure() : realMeasure,
+  });
+  const handlers = lineCheckHandlers(service);
+  ipcMain.handle(remoteLineChannels.check, (_e, raw: unknown): Promise<LineCheckResult> => handlers.check(raw));
+  ipcMain.handle(remoteLineChannels.compare, (_e, raw: unknown): Promise<LineCompareResult> => handlers.compare(raw));
+  ipcMain.handle(remoteLineChannels.cancel, (_e, raw: unknown): Promise<boolean> => handlers.cancel(raw));
+  ipcMain.handle(remoteLineChannels.last, (_e, raw: unknown): Promise<LineLast> => handlers.last(raw));
 }
 
 const MIRROR_OFF = "workspace sharing service not available";

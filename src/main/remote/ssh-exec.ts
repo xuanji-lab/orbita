@@ -256,6 +256,13 @@ export interface SshStream {
 
 export type SshStreamer = (request: SshStreamRequest) => SshStream;
 
+/** 会话开着时还能往 stdin 里写（线路体检的来回）；退出之后写的丢掉 */
+export interface SshDuplex extends SshStream {
+  write: (data: string) => void;
+}
+
+export type SshDuplexer = (request: SshStreamRequest) => SshDuplex;
+
 /** ServerAlive 让网络静默断了（休眠、换网）时 ssh 约 45 秒内自己退出，不靠墙钟超时 */
 export function buildSshStreamArgs(target: string, controlPath: string | null): string[] {
   return ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", ...buildSshArgs(target, controlPath)];
@@ -286,7 +293,7 @@ function installExitHook(): void {
 }
 
 /**
- * stdin 除了开头那段请求不再写、一直开着：ssh 没有 TTY 时远端收不到 SIGHUP，远端 follow 靠 stdin 的 EOF 知道对端没了；
+ * stdin 一直开着（除了开头那段请求，只有调用方 write 的才写）：ssh 没有 TTY 时远端收不到 SIGHUP，远端 follow 靠 stdin 的 EOF 知道对端没了；
  * 本机这端不论怎么没的（kill、正常退出、主进程崩溃）管道写端都会关。
  */
 export function spawnLineStream(
@@ -294,7 +301,7 @@ export function spawnLineStream(
   args: readonly string[],
   options: SpawnOptions,
   request: Pick<SshStreamRequest, "onLine" | "onExit" | "stdin">,
-): SshStream {
+): SshDuplex {
   installExitHook();
   let killed = false;
   let exited = false;
@@ -305,7 +312,7 @@ export function spawnLineStream(
     queueMicrotask(() =>
       request.onExit({ code: null, signal: null, stderr: "", spawnError: error instanceof Error ? error.message : String(error), killed: false }),
     );
-    return { kill: () => undefined };
+    return { kill: () => undefined, write: () => undefined };
   }
   liveStreamChildren.add(child);
   let pending = "";
@@ -369,7 +376,11 @@ export function spawnLineStream(
   child.on("exit", (code, signal) => {
     setTimeout(() => finish(code, signal), 300).unref();
   });
-  return { kill };
+  const write = (data: string): void => {
+    if (exited || killed || child.stdin === null || !child.stdin.writable) return;
+    child.stdin.write(data);
+  };
+  return { kill, write };
 }
 
 export function createSystemSshStreamer(options?: { controlDir?: string | null }): SshStreamer {

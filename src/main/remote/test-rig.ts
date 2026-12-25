@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnLineStream, type SshExecRequest, type SshExecResult, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
+import { spawnLineStream, type SshDuplexer, type SshExecRequest, type SshExecResult, type SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import { parseMirrorSessionMeta } from "../../shared/cloud-mirror.ts";
 import { isNotFound } from "../fs-errors.ts";
@@ -27,7 +27,7 @@ export interface TestRig {
    * stdout EPIPE 自己发现——与真 sshd 关通道时远端进程看到的一样。命令后缀 `; exit $?` 让 sh 不把
    * 最后一条命令 exec 掉（不然 kill sh 等于直接给 python 发信号，测不到断线发现的那条路）
    */
-  stream: SshStreamer;
+  stream: SshDuplexer;
   /** 执行器被调了几次（校验失败的入参不该产生任何调用） */
   calls: () => number;
   cleanup: () => Promise<void>;
@@ -79,7 +79,7 @@ export async function makeTestRig(extraEnv: Record<string, string> = {}): Promis
     command: relocateSystemDirs(request.command, sysroot),
     ...(request.stdin !== undefined && request.command.includes("cat > ") ? { stdin: relocateSystemDirs(request.stdin, sysroot) } : {}),
   });
-  const stream: SshStreamer = (request) => {
+  const stream: SshDuplexer = (request) => {
     assertNoRequestOnCommandLine(request.command);
     return spawnLineStream("sh", ["-c", `${relocateSystemDirs(request.command, sysroot)}; exit $?`], { env }, request);
   };

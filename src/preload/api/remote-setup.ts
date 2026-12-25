@@ -46,6 +46,14 @@ import {
   type CloudRouteSetArgs,
   type CloudRouteSetResult,
 } from "../../shared/remote-setup.ts";
+import {
+  remoteLineChannels,
+  type LineCheckArgs,
+  type LineCheckResult,
+  type LineCompareArgs,
+  type LineCompareResult,
+  type LineLast,
+} from "../../shared/remote-line.ts";
 
 export const remoteSetupApi = {
   get: (): Promise<CloudSettings> => ipcRenderer.invoke(remoteSetupChannels.get),
@@ -92,6 +100,14 @@ export const remoteSetupApi = {
   relayTest: (args: CloudRelayTestArgs): Promise<CloudRelayTestResult> => ipcRenderer.invoke(remoteSetupChannels.relayTest, args),
   relayDrafts: (): Promise<CloudRelayDrafts> => ipcRenderer.invoke(remoteSetupChannels.relayDrafts),
   relayDraftSave: (args: CloudRelayDraftArgs): Promise<CloudRelayDrafts> => ipcRenderer.invoke(remoteSetupChannels.relayDraftSave, args),
+  /** 一条线路来回十次；同一个地址正在量时拿到的是正在量的那一次 */
+  lineCheck: (args: LineCheckArgs): Promise<LineCheckResult> => ipcRenderer.invoke(remoteLineChannels.check, args),
+  /** 这台记着的每条线路一条接一条量完，排好序一起给 */
+  lineCompare: (args: LineCompareArgs): Promise<LineCompareResult> => ipcRenderer.invoke(remoteLineChannels.compare, args),
+  /** true = 停下了正在量的 */
+  lineCheckCancel: (args: LineCheckArgs): Promise<boolean> => ipcRenderer.invoke(remoteLineChannels.cancel, args),
+  /** 这次运行里最近一次的结果（只在内存里） */
+  lineCheckLast: (args: LineCheckArgs): Promise<LineLast> => ipcRenderer.invoke(remoteLineChannels.last, args),
   onLinks: (listener: (views: CloudLinkView[]) => void): (() => void) => {
     const handler = (_event: unknown, views: CloudLinkView[]): void => listener(views);
     ipcRenderer.on(remoteSetupPushChannels.links, handler);
