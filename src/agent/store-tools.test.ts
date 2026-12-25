@@ -5,7 +5,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { RequestBroker } from "./request-broker.ts";
-import { createStoreTools, storeToolsGuideline } from "./store-tools.ts";
+import { createPreferenceTool, createStoreTools, storeToolsGuideline } from "./store-tools.ts";
 
 /** 收走请求事件，稍后人工回执——模拟主进程 */
 class FakeMain {
@@ -147,5 +147,85 @@ describe("create_skill / add_mcp_server（4-3）", () => {
     assert.match(unknown, /scope "workspace" is allowed/);
     assert.doesNotMatch(unknown, /belongs to workspace "/);
     assert.match(unknown, /\/old\/fixture\/AGENTS\.md/);
+  });
+});
+
+describe("update_preferences", () => {
+  const setupPreference = (workspaceId: string | null) => {
+    const fake = new FakeMain();
+    const broker = new RequestBroker((event) => {
+      fake.sent.push(event);
+    });
+    fake.wire(broker);
+    const written: [string, string][] = [];
+    const tool = createPreferenceTool(broker, workspaceId, (scope, text) => written.push([scope, text]));
+    return { tool, fake, written };
+  };
+
+  test("global：翻成 preferenceWriteRequest；回执 ok 后才回调（本轮下一次请求即带新文本）", async () => {
+    const { tool, fake, written } = setupPreference("ws-1");
+    const pending = tool.execute("c1", { scope: "global", text: "能画图就画图" }, undefined, undefined, undefined as never);
+    assert.deepEqual(written, []);
+    const sent = fake.sent[0] as Record<string, unknown>;
+    assert.equal(sent.type, "preferenceWriteRequest");
+    assert.equal(sent.scope, "global");
+    assert.equal(sent.text, "能画图就画图");
+    assert.equal("workspaceId" in sent, false);
+    fake.answer(fake.requestIdAt(0), { ok: true });
+    const result = await pending;
+    assert.deepEqual(written, [["global", "能画图就画图"]]);
+    assert.match((result.content[0] as { text: string }).text, /Saved the global answer preferences/);
+  });
+
+  test("workspace：带上本会话的工作区 id；空串 = 清掉", async () => {
+    const { tool, fake, written } = setupPreference("ws-1");
+    const pending = tool.execute("c2", { scope: "workspace", text: "" }, undefined, undefined, undefined as never);
+    const sent = fake.sent[0] as Record<string, unknown>;
+    assert.equal(sent.scope, "workspace");
+    assert.equal(sent.workspaceId, "ws-1");
+    fake.answer(fake.requestIdAt(0), { ok: true });
+    const result = await pending;
+    assert.deepEqual(written, [["workspace", ""]]);
+    assert.match((result.content[0] as { text: string }).text, /Cleared the workspace answer preferences/);
+  });
+
+  test("会话不属于工作区时 workspace 直接报错，不发请求", async () => {
+    const { tool, fake, written } = setupPreference(null);
+    await assert.rejects(
+      tool.execute("c3", { scope: "workspace", text: "x" }, undefined, undefined, undefined as never),
+      /does not belong to any workspace/,
+    );
+    assert.equal(fake.sent.length, 0);
+    assert.deepEqual(written, []);
+  });
+
+  test("主进程拒了（超长）：抛出，不回调", async () => {
+    const { tool, fake, written } = setupPreference("ws-1");
+    const pending = tool.execute("c4", { scope: "global", text: "x" }, undefined, undefined, undefined as never);
+    fake.answer(fake.requestIdAt(0), { ok: false, error: "the limit is 500" });
+    await assert.rejects(pending, /limit is 500/);
+    assert.deepEqual(written, []);
+  });
+
+  test("坏参数：scope 不认识、text 不是字符串都报错", async () => {
+    const { tool } = setupPreference("ws-1");
+    await assert.rejects(tool.execute("c5", { scope: "all", text: "x" }, undefined, undefined, undefined as never), /scope must be/);
+    await assert.rejects(tool.execute("c6", { scope: "global" }, undefined, undefined, undefined as never), /text must be a string/);
+  });
+
+  test("工具定义与偏好内容无关（改偏好不动工具清单的字节）", () => {
+    const a = setupPreference("ws-1").tool;
+    const b = setupPreference("ws-2").tool;
+    assert.equal(JSON.stringify([a.name, a.description, a.parameters]), JSON.stringify([b.name, b.description, b.parameters]));
+  });
+
+  test("指引：偏好的去处、<user_context>、问一次存不存与存哪层；无工作区时只说 global", () => {
+    const named = storeToolsGuideline({ name: "orbita" }, "/repos/orbita");
+    assert.match(named, /How the user wants answers presented \(figures, documents, length, tone\) → update_preferences/);
+    assert.match(named, /arrives in <user_context> with every message/);
+    assert.match(named, /overrides your default choice of presentation form/);
+    assert.match(named, /ask once whether to save it \(and whether for every session or only this workspace\)/);
+    const none = storeToolsGuideline(null, "/repos/home");
+    assert.match(none, /ask once whether to save it \(this session has no workspace, so only scope "global" is possible\)/);
   });
 });

@@ -1004,6 +1004,38 @@ a.exp-pr:hover {
   color: var(--color-text-tertiary);
 }
 
+/* ===== 「偏好」页签（PreferencesSettings.tsx）=====
+ * 一层偏好 = 一块：（工作区名 + 移除）、文本框、字数，块与块之间一条发丝线；全部左缘对齐，不缩进 */
+.pref-block {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+
+.pref-lead {
+  margin: 0;
+}
+
+.pref-entry {
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.pref-entry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.pref-text {
+  line-height: var(--line-height-reading);
+}
+
+.pref-add {
+  padding-top: var(--space-3);
+}
+
 /*
  * ===== 方向 N（2026-11-07）· 两栏设置：节名落进索引边栏 =====
  * 版式「两栏设置」（登记）：节名在左栏（右对齐，与本节第一行的行名同一条基线），行在右栏，

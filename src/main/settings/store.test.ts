@@ -94,6 +94,19 @@ describe("SettingsStore", () => {
     assert.deepEqual(reopened.orchestraEntry, { ws1: "main", ws2: "new" });
   });
 
+  test("回答偏好：全局与工作区两层重开 store 还在；工作区按键合并，空串删掉那一项", async () => {
+    await store.write({ answerPreference: "能画图就画图", workspaceAnswerPreferences: { ws1: "只要文字" } });
+    await store.write({ workspaceAnswerPreferences: { ws2: "写成文档" } });
+    await store.write({ theme: "light" });
+    let reopened = await new SettingsStore(dir).read();
+    assert.equal(reopened.answerPreference, "能画图就画图");
+    assert.deepEqual(reopened.workspaceAnswerPreferences, { ws1: "只要文字", ws2: "写成文档" });
+    await store.write({ answerPreference: "", workspaceAnswerPreferences: { ws1: "" } });
+    reopened = await new SettingsStore(dir).read();
+    assert.equal("answerPreference" in reopened, false);
+    assert.deepEqual(reopened.workspaceAnswerPreferences, { ws2: "写成文档" });
+  });
+
   test("向量设置按键合并：只切模式不抹掉模型、卸载时间与电池偏好", async () => {
     await store.write({
       vector: { model: "qwen3-embedding-0.6b", idleUnloadMin: 9, deferOnBattery: false },

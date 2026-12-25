@@ -12,6 +12,7 @@ import type {
   ChannelSendOutcome,
   DelegateOutcome,
   ModelCostsOutcome,
+  PreferenceWriteOutcome,
   ReadTaskOutcome,
 } from "../../shared/agent-ipc.ts";
 import type { ChannelDelivery } from "../../shared/channel.ts";
@@ -502,6 +503,10 @@ export class AgentHostCore {
       ...(result.path === undefined ? {} : { path: result.path }),
       ...(result.error === undefined ? {} : { error: result.error }),
     } satisfies AgentCommand);
+  }
+
+  answerPreferenceWrite(requestId: string, outcome: PreferenceWriteOutcome): void {
+    this.child?.postMessage({ type: "preferenceWriteResult", requestId, ...outcome } satisfies AgentCommand);
   }
 
   answerMcpWrite(

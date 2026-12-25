@@ -34,7 +34,7 @@ import { OFFICECLI_PATH_ENV, resolveOfficecliPath } from "./agent/officecli-bin.
 import { PI_PACKAGE_DIR_ENV, piPackageDir } from "./agent/pi-package.ts";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { applyMcpWrite, applySkillWrite } from "./agent/write-requests.ts";
+import { applyMcpWrite, applyPreferenceWrite, applySkillWrite } from "./agent/write-requests.ts";
 import { applyReadTask } from "./session/read-task.ts";
 import { registerImportIpc } from "./session/import-ipc.ts";
 import { CustomRootsStore, dirsOf, mergeCustomRoots } from "./session/import-custom-roots.ts";
@@ -1260,6 +1260,13 @@ void app.whenReady().then(async () => {
       void applySkillWrite(skills, sessions, event).then((result) => {
         agentHost.answerSkillWrite(event.requestId, result);
         if (result.ok) broadcastAgentEvent({ type: "skillsChanged" });
+      });
+      return;
+    }
+    if (event.type === "preferenceWriteRequest") {
+      void applyPreferenceWrite((patch) => settings.write(patch), event).then(({ outcome, settings: next }) => {
+        agentHost.answerPreferenceWrite(event.requestId, outcome);
+        if (next !== undefined) broadcastAgentEvent({ type: "settingsChanged", settings: next });
       });
       return;
     }

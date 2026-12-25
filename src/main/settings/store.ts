@@ -75,9 +75,14 @@ export class SettingsStore {
       patch.orchestraMain === undefined ? current.orchestraMain : { ...current.orchestraMain, ...patch.orchestraMain };
     const orchestraEntry =
       patch.orchestraEntry === undefined ? current.orchestraEntry : { ...current.orchestraEntry, ...patch.orchestraEntry };
+    const workspaceAnswerPreferences =
+      patch.workspaceAnswerPreferences === undefined
+        ? current.workspaceAnswerPreferences
+        : { ...current.workspaceAnswerPreferences, ...patch.workspaceAnswerPreferences };
     const next = parseSettings({
       ...current,
       ...patch,
+      workspaceAnswerPreferences,
       drawer,
       lastUsed,
       experimentalFeatures,

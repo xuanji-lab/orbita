@@ -1519,6 +1519,17 @@ export const en = {
       memory: "Memory",
       experimental: "Experimental",
       "computer-use": "Computer use",
+      preferences: "Preferences",
+    },
+    preferences: {
+      lead: "Sent to the agent with every message, so it knows how you want answers presented. You can change it at any time.",
+      global: "Global",
+      globalAria: "Preferences for every session",
+      workspaces: "Workspaces",
+      workspaceAria: (name: string) => `Preferences for ${name}`,
+      count: (used: number, max: number) => `${used} / ${max}`,
+      add: "Add for a workspace",
+      remove: "Remove",
     },
     /** Office 渲染（OfficeCLI）：状态行 + 显式路径（绝对路径，留空走自动定位） */
     office: {
