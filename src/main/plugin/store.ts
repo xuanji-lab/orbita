@@ -522,8 +522,8 @@ export class PluginStore {
 
   // ---------- 视图 ----------
 
-  async listViews(): Promise<PluginView[]> {
-    const records = await this.records();
+  async listViews(without: readonly string[] = []): Promise<PluginView[]> {
+    const records = (await this.records()).filter((record) => !without.includes(record.name));
     const userSkills = await this.userSkills();
     const inspected = await Promise.all(records.map((record) => this.inspect(record)));
     const others: OtherPlugin[] = inspected.map((each) => otherOf(each.record, each.scanned));
@@ -663,8 +663,10 @@ export class PluginStore {
    * MCP：有阻断问题（未知变量、必填配置没填）的那台不叠；其余替换变量、补上
    * `CLAUDE_PLUGIN_ROOT` / `CLAUDE_PLUGIN_DATA` 环境变量（规格里 stdio 子进程会收到它们）。
    */
-  async assemble(workspace: McpWorkspace | null): Promise<PluginAssembly> {
-    const records = (await this.records()).filter((record) => scopeApplies(record.scope, workspace?.id ?? null));
+  async assemble(workspace: McpWorkspace | null, without: readonly string[] = []): Promise<PluginAssembly> {
+    const records = (await this.records()).filter(
+      (record) => scopeApplies(record.scope, workspace?.id ?? null) && !without.includes(record.name),
+    );
     const userSkills = await this.userSkills();
     const taken: SkillIdentity[] = [...userSkills];
     const skillDirs: string[] = [];

@@ -5,7 +5,7 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { GUIDE } from "../onboarding/onboarding-pages.ts";
-import { SETTINGS_TABS } from "./settings-tabs.ts";
+import { SETTINGS_TABS, settingsTabShown } from "./settings-tabs.ts";
 
 describe("设置页签：新手引导是「通用」之后的独立一页", () => {
   test("登记在 general 之后第二个位置，图标走 FEATURE_ICON", () => {
@@ -44,5 +44,20 @@ describe("设置页签：新手引导是「通用」之后的独立一页", () =
     assert.ok(!view.includes("t.settings.onboarding"));
     assert.ok(view.includes("<GuideSettings"));
     assert.equal(Object.keys(zh.settings).includes("onboardingReplay"), false);
+  });
+});
+
+describe("设置导航：哪些页签跟开关走", () => {
+  test("「功能」常驻在「偏好」之后；LaTeX 跟「论文工具」、电脑使用跟实验开关", () => {
+    const ids = SETTINGS_TABS.map((tab) => tab.id);
+    assert.equal(ids[ids.indexOf("preferences") + 1], "features");
+    assert.equal(zh.settings.tabs.features, "功能");
+    assert.equal(en.settings.tabs.features, "Features");
+    const on = { computerUse: true, paper: true };
+    assert.ok(ids.every((id) => settingsTabShown(id, on)));
+    assert.equal(settingsTabShown("latex", { ...on, paper: false }), false);
+    assert.equal(settingsTabShown("computer-use", { ...on, computerUse: false }), false);
+    assert.equal(settingsTabShown("memory", { computerUse: false, paper: false }), true);
+    assert.equal(settingsTabShown("features", { computerUse: false, paper: false }), true);
   });
 });

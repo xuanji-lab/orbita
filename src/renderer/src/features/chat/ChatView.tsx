@@ -221,6 +221,7 @@ import { HomeGalaxy } from "./HomeGalaxy";
 import { HomeLog, type HomeLogRowView } from "./HomeLog";
 import { useProtoVariants } from "./proto-variants-store.ts";
 import { useExperimentalFeature } from "../../experimental.ts";
+import { useFeature } from "../../feature-switches.ts";
 import { FileTurnCard, RevertMarkView } from "./FileTurnCard";
 import type { MemorySessionTurnView, MemorySessionView } from "@shared/memory";
 import { useMemorySession } from "../memory/useMemory.ts";
@@ -1269,6 +1270,7 @@ function ChatViewBody(props: {
   // 记忆：用户消息的动作行里挂「用到 N · 记住 M」（UserBubble）。
   // 账本按轮记，这里按时间把轮配到气泡上（不按计数，见 pairMemoryTurns）
   const memorySession = useMemorySession(openId !== "" ? openId : null);
+  const memoryOn = useFeature("memory");
   // 回退 / 撤销的预演对象：TranscriptColumn 是 memo，按原始值记忆，不每帧新建对象
   const previewMessageId = session.revertDialog?.targetMessageId ?? null;
   const previewTurnId = session.undoDialog?.turnId ?? null;
@@ -2271,7 +2273,7 @@ function ChatViewBody(props: {
           readOnly={session.readOnly}
           onOpenReviewAt={props.onOpenReviewAt}
           onOpenIntentPanel={props.onOpenIntentPanel}
-          memoryView={memorySession.data}
+          memoryView={memoryOn ? memorySession.data : null}
           onOpenMemoryReview={props.onOpenMemoryReview}
           sessionId={openId}
           scrollRef={scrollRef}

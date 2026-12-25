@@ -6,7 +6,7 @@
 import type { AgentEvent } from "../../shared/agent-ipc.ts";
 import { AVATAR_INSTRUCTION_MAX } from "../../shared/planet-avatar.ts";
 import type { SessionMeta } from "../../shared/session.ts";
-import type { AppSettings } from "../../shared/settings.ts";
+import { effectiveAppMode, type AppSettings } from "../../shared/settings.ts";
 import type { SubAgentListItem, SubAgentsChanged, SubAgentToolOutcome } from "../../shared/sub-agent.ts";
 import type { Workspace } from "../../shared/workspace.ts";
 import type { SubAgentStore } from "./sub-agents.ts";
@@ -32,7 +32,7 @@ export async function subAgentScope(
   const meta = await deps.sessions.readMeta(sessionId);
   if (meta === null) return { ok: false, error: `Session ${sessionId} was not found.` };
   if (meta.parentId !== undefined) return { ok: false, error: "子会话不能建或改子智能体——只有工作区的主智能体能。" };
-  if ((await deps.settings.read()).appMode !== "orchestrate") return { ok: false, error: "子智能体只在编排形态里可用（侧栏顶部切到「编排」）。" };
+  if (effectiveAppMode(await deps.settings.read()) !== "orchestrate") return { ok: false, error: "子智能体只在编排形态里可用（侧栏顶部切到「编排」）。" };
   if (meta.workspaceId === null) return { ok: false, error: "这条会话不属于任何工作区（星际空间没有主星），不能建子智能体。" };
   const workspace = (await deps.workspaces.list()).find((each) => each.id === meta.workspaceId);
   if (workspace === undefined) return { ok: false, error: "这条会话的工作区已经不在了。" };

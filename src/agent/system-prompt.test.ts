@@ -155,6 +155,31 @@ describe("orbitaSystemSegments —— 段序与空段", () => {
     ]);
   });
 
+  test("featuresOff：空表与缺席逐字节相同；子会话关掉整段 channel-role，子会话也一样", () => {
+    const all = joinSystemPrompt(orbitaSystemSegments(input()));
+    assert.equal(joinSystemPrompt(orbitaSystemSegments(input({ featuresOff: [] }))), all);
+    for (const role of ["root", "child"] as const) {
+      const off = orbitaSystemSegments(input({ role, featuresOff: ["sub-sessions"] }));
+      assert.ok(!off.some((segment) => segment.name === "channel-role"));
+      assert.ok(!joinSystemPrompt(off).includes("<orbita-sub-sessions>"));
+    }
+  });
+
+  test("featuresOff：Office 与文档演示各自摘掉 quote 段里只为它们写的段落，其余原样", () => {
+    const quote = (featuresOff: SystemPromptInput["featuresOff"]) =>
+      orbitaSystemSegments(input({ featuresOff })).find((segment) => segment.name === "quote")?.text ?? "";
+    const all = quote([]);
+    for (const needle of ["edit_office", "edit_docx", "<open_document", "slides_read"]) assert.ok(all.includes(needle));
+    const noOffice = quote(["office"]);
+    assert.ok(!noOffice.includes("edit_office") && !noOffice.includes("edit_docx") && !noOffice.includes("quoted_docx"));
+    assert.ok(noOffice.includes("<open_document") && noOffice.includes("slides_read"));
+    const noDocs = quote(["docs-slides"]);
+    assert.ok(!noDocs.includes("<open_document") && !noDocs.includes("slides_"));
+    assert.ok(noDocs.includes("edit_office") && noDocs.includes("edit_docx"));
+    assert.ok(quote(["office", "docs-slides"]).includes('<quoted_file index="n"'));
+    assert.ok(quote(["memory", "paper"]) === all);
+  });
+
   test("空段滤掉（Git 标识关 = 空串），join 后无多余空行", () => {
     const segments = orbitaSystemSegments(input({ gitAttribution: false }));
     assert.ok(segments.some((segment) => segment.name === "git-attribution" && segment.text === ""));

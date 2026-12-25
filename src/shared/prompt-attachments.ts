@@ -93,11 +93,16 @@ const LANGUAGE_NOTE =
  * PDF 单独点名 read_pdf：pi 的 read 对 PDF 只会吐二进制乱码，文本层归 read_pdf 提取
  * （见 agent/pdf-tools.ts）——不点名，模型多半拿 read 去撞。
  */
-export function filesBlockOf(files: readonly { path: string; kind: "file" | "dir" }[]): string {
+export function filesBlockOf(
+  files: readonly { path: string; kind: "file" | "dir" }[],
+  /** read_docx 注册着（Office 文件开着）才点它的名 */
+  readDocx = true,
+): string {
   return [
     "<attached-files>",
     "The user attached these files from their disk. Read them with the read tool when you need their contents. " +
-      "PDF files: use the read_pdf tool instead of read. Word (.docx) files: use the read_docx tool instead of read. " +
+      "PDF files: use the read_pdf tool instead of read. " +
+      (readDocx ? "Word (.docx) files: use the read_docx tool instead of read. " : "") +
       LANGUAGE_NOTE,
     ...files.map(fileLine),
     "</attached-files>",
@@ -114,8 +119,9 @@ export function composePromptText(
   files: readonly { path: string; kind: "file" | "dir" }[],
   /** 附图张数：有图时正文后跟一行顺序说明（prompt-image-refs.ts），模型据此把「图 N」对上图 */
   imageCount = 0,
+  readDocx = true,
 ): string {
-  return [text, imageOrderNote(imageCount), ...pasted.map(pastedBlockOf), ...(files.length > 0 ? [filesBlockOf(files)] : [])]
+  return [text, imageOrderNote(imageCount), ...pasted.map(pastedBlockOf), ...(files.length > 0 ? [filesBlockOf(files, readDocx)] : [])]
     .filter((part) => part !== "")
     .join("\n\n");
 }
@@ -128,8 +134,9 @@ export function composePromptText(
 export function attachmentBlocks(
   pasted: readonly string[],
   files: readonly { path: string; kind: "file" | "dir" }[],
+  readDocx = true,
 ): string[] {
-  return [...pasted.map(pastedBlockOf), ...(files.length > 0 ? [filesBlockOf(files)] : [])];
+  return [...pasted.map(pastedBlockOf), ...(files.length > 0 ? [filesBlockOf(files, readDocx)] : [])];
 }
 
 const PASTED_BLOCK = /^<pasted-text>\r?\n([\s\S]*?)\r?\n<\/pasted-text>$/;

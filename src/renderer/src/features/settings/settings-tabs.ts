@@ -9,6 +9,7 @@ export type SettingsTab =
   | "general"
   | "guide"
   | "preferences"
+  | "features"
   | "providers"
   | "migration"
   | "browser"
@@ -31,6 +32,7 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   // 新手引导：全屏引导的唯一常驻入口（2026-11-07 用户：「应该在设置里有个独立的 tab」）
   { id: "guide", icon: FEATURE_ICON.guide },
   { id: "preferences", icon: "user" },
+  { id: "features", icon: "layout-grid" },
   { id: "providers", icon: "cpu" },
   { id: "migration", icon: "download" },
   { id: "browser", icon: FEATURE_ICON.browser },
@@ -44,3 +46,9 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "latex", icon: FEATURE_ICON.files },
   { id: "experimental", icon: "flask-conical" },
 ];
+
+export function settingsTabShown(id: SettingsTab, on: { computerUse: boolean; paper: boolean }): boolean {
+  if (id === "computer-use") return on.computerUse;
+  if (id === "latex") return on.paper;
+  return true;
+}

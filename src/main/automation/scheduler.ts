@@ -325,6 +325,7 @@ export interface SchedulerDeps {
   /** 正在执行的运行数变了（阻止睡眠开关据此放开 / 拦住） */
   onActiveChange?: (count: number) => void;
   newId?: () => string;
+  enabled?: () => Promise<boolean>;
 }
 
 interface ActiveRun {
@@ -381,6 +382,10 @@ export class AutomationScheduler {
     this.timer = null;
   }
 
+  private enabled(): Promise<boolean> {
+    return this.deps.enabled?.() ?? Promise.resolve(true);
+  }
+
   /** 正在执行的运行数 */
   activeCount(): number {
     return this.active.size;
@@ -415,6 +420,7 @@ export class AutomationScheduler {
     this.tickQueued = true;
     await this.enqueue(async () => {
       this.tickQueued = false;
+      if (!(await this.enabled())) return;
       const now = this.deps.now();
       if (!this.recovered) {
         await this.recover(now);
@@ -438,6 +444,7 @@ export class AutomationScheduler {
   /** 面板上的「立即运行」：不动排期，开 / 送一次 */
   runNow(automationId: string): Promise<RunNowOutcome> {
     return this.enqueue(async () => {
+      if (!(await this.enabled())) return { ok: false, error: "Automation is switched off in Settings › Features." };
       const automation = await this.deps.store.get(automationId);
       if (automation === null) return { ok: false, error: "Automation not found." };
       if (automation.target.kind === "this_session" && !(await this.deps.sessionExists(automation.target.sessionId))) {
@@ -560,7 +567,7 @@ export class AutomationScheduler {
       if (running === undefined && !this.pendingSessions.has(event.sessionId)) return;
       void this.enqueue(async () => {
         if (running !== undefined) await this.settle(running, undefined);
-        if (this.pendingSessions.has(event.sessionId)) await this.drainSession(event.sessionId);
+        if (this.pendingSessions.has(event.sessionId) && (await this.enabled())) await this.drainSession(event.sessionId);
       }).catch(logError);
       return;
     }

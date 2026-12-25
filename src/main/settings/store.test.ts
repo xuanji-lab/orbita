@@ -33,6 +33,13 @@ describe("SettingsStore", () => {
     });
   });
 
+  test("功能开关按项合并：关一张卡不抹掉别的卡，换实例读回同一份", async () => {
+    await store.write({ features: { memory: false } });
+    await store.write({ features: { office: false } });
+    assert.deepEqual((await store.write({ features: { memory: true } })).features, { memory: true, office: false });
+    assert.deepEqual((await new SettingsStore(dir).read()).features, { memory: true, office: false });
+  });
+
   test("坏文件退回默认，不抛——设置随时能再选，不值得为此让应用起不来", async () => {
     await writeFile(join(dir, "settings.json"), "{ 这不是 JSON", "utf8");
     assert.deepEqual(await new SettingsStore(dir).read(), DEFAULT_SETTINGS);

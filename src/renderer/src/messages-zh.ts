@@ -1422,6 +1422,7 @@ export const zh: Messages = {
       experimental: "实验功能",
       "computer-use": "电脑使用",
       preferences: "偏好",
+      features: "功能",
     },
     preferences: {
       lead: "每条消息都会带上这段话发给智能体，让它知道你希望回答怎样呈现；随时可以改。",
@@ -1468,6 +1469,13 @@ export const zh: Messages = {
     guideSeen: "已看过 · 可随时重看",
     guideUnseen: "还没看完",
     guideChapterOpen: (name: string) => `打开：${name}`,
+    features: {
+      lead: "关掉的功能不占界面，也不进提示词；随时可以再打开。",
+      presetsAria: "按用途一键设置",
+      presets: { code: "写代码", paper: "写论文", office: "办公文档", all: "全部打开" },
+      memoryOff: "记忆关着：不召回、不记录，已有的条目都在。",
+      memoryTurnOn: "打开记忆",
+    },
     experimentalLead:
       "这些功能还在打磨，可能会变、会坏。每项单独开关；关掉只藏入口，数据原样保留。",
     experimentalAllChanges: (count) => `全部 ${count} 条`,

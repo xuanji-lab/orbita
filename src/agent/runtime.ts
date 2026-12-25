@@ -23,7 +23,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentCommand, AgentEvent, ProviderSecrets } from "../shared/agent-ipc.ts";
 import type { MemoryRecallOutcome } from "../shared/memory.ts";
-import type { AnswerPreferences } from "../shared/settings.ts";
+import type { AnswerPreferences, FeatureId } from "../shared/settings.ts";
 import {
   registerAndResolveModel,
   toBuiltinProvider,
@@ -774,7 +774,9 @@ function extraToolNames(
   subAgentTools: boolean,
   /** 电脑使用开着：这几件工具只在开着时注册，所以也只在开着时列给模型 */
   computerUse: boolean,
+  featuresOff: readonly FeatureId[],
 ): string[] {
+  const on = (id: FeatureId): boolean => !featuresOff.includes(id);
   return [
     ...mcpHub.toolsFor(workspaceId ?? "").map((tool) => tool.name),
     "create_skill",
@@ -783,11 +785,11 @@ function extraToolNames(
     "read_task",
     ...TERMINAL_TOOL_NAMES,
     // LaTeX 编译：同样逐档判——plan 档下编译（会写 build/）被拒，manual 档下要问
-    ...LATEX_TOOL_NAMES,
-    ...OFFICE_TOOL_NAMES,
+    ...(on("paper") ? LATEX_TOOL_NAMES : []),
+    ...(on("office") ? OFFICE_TOOL_NAMES : []),
     // Word 导出会写目标 .docx，同样逐档判（plan 拒 / manual 问）
-    ...DOCX_EXPORT_TOOL_NAMES,
-    ...(role === "root" ? ["delegate", "reply_subsession", "model_costs"] : ["report_to_parent"]),
+    ...(on("paper") ? DOCX_EXPORT_TOOL_NAMES : []),
+    ...(on("sub-sessions") ? (role === "root" ? ["delegate", "reply_subsession", "model_costs"] : ["report_to_parent"]) : []),
     ...(memoryTools ? MEMORY_TOOL_NAMES : []),
     ...(automationTools ? AUTOMATION_TOOL_NAMES : []),
     ...(pluginTools ? PLUGIN_TOOL_NAMES : []),
@@ -918,16 +920,19 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
    * 提示词（describeChannelRole）——两处判定必须同源，不能分别猜（isChildSession）。
    */
   const role: "root" | "child" = isChildSession(command) ? "child" : "root";
+  const featuresOff = command.featuresOff ?? [];
+  const featureOn = (id: FeatureId): boolean => !featuresOff.includes(id);
   /**
    * 记忆工具（memory_search / revise / retire）只给根会话、且记忆开着时注册——子会话读不写。
    * 注册与提示词段（MEMORY_TOOLS_GUIDELINE）、召回块里的纠错提示同用这一个判定。
    */
-  const memoryTools = "sessionMemory" in command && command.sessionMemory === true && role === "root";
+  const memoryTools = "sessionMemory" in command && command.sessionMemory === true && role === "root" && featureOn("memory");
   /**
    * 自动化工具：主进程只在这条会话不是自动化跑出来的时候带
    * automationTools；这里再叠一道「只给根会话」。与记忆工具同一个装配方式，提示词名单里也同步。
    */
-  const automationTools = "automationTools" in command && command.automationTools === true && role === "root";
+  const automationTools =
+    "automationTools" in command && command.automationTools === true && role === "root" && featureOn("automation");
   // 插件工具：命令带 pluginTools 才注册 install_plugin / preview_plugin / list_plugins（子会话不装插件，只有根会话注册）
   const pluginTools = command.pluginTools === true && role === "root";
   // 子智能体工具：主进程只在编排形态 + 有工作区 + 根会话时带 subAgentTools；这里再叠一道「只给根会话」
@@ -1064,6 +1069,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
                 pluginTools,
                 subAgentTools,
                 computerUsePlan.tools,
+                featuresOff,
               );
               const segments = orbitaSystemSegments({
                 piBase: adaptSystemPrompt(event.systemPrompt),
@@ -1082,6 +1088,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
                 ...(subAgentIdentity === undefined ? {} : { subAgent: subAgentIdentity }),
                 // 工具没注册就不讲它们（两段提示词吃这个同一个判定）
                 computerUse: computerUsePlan.tools ? command.computerUse : undefined,
+                featuresOff,
               });
               notePromptStability(command.sessionId, segments, [...ENABLED_BUILTIN_TOOLS, ...extra]);
               // 上下文面板的「规则与说明」组：每轮推一次最新清单。pi 基底单独计（它的估算
@@ -1188,6 +1195,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
           hidden: true,
           factory: (pi: PiExtensionApi) => {
             pi.on("context", (event) => {
+              // 只是不挂：本子里的附件记录不动，打开记忆后旧块原样挂回
+              if (!featureOn("memory")) return undefined;
               try {
                 const out = attachMemoryBlocks(event.messages, memory);
                 if (out.record !== null) pi.appendEntry(MEMORY_ATTACH_ENTRY, out.record);
@@ -1365,10 +1374,12 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     ...createPdfTools(command.cwd),
     // read_docx 同样直读（./docx-tools.ts）：word 文档的结构化提取，块号轴分片。
     // edit_docx 走 broker：写进 renderer 里活着的 docx 编辑器（agent 不碰磁盘）
-    ...createDocxTools(requestBroker, command.sessionId, command.cwd, {
-      writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
-      workspaceId: command.workspaceId,
-    }),
+    ...(featureOn("office")
+      ? createDocxTools(requestBroker, command.sessionId, command.cwd, {
+          writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
+          workspaceId: command.workspaceId,
+        })
+      : []),
     // show_image 同样直读展示（./image-tools.ts）：模型「把图给用户看」的显式动作
     // 白名单外的图（如 /tmp）先拷进会话工作台的 shots/，回答里嵌的路径界面才读得到（2026-11-23）
     ...createImageTools(command.cwd, {
@@ -1416,22 +1427,26 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
       : []),
     // 演示文稿（./slides-tools.ts）：slides_create / read / write / edit / insert_image / export。
     // 文件读写在本进程直做（路径限工作区 + 附加目录），只有导出过 broker 找主进程
-    ...createSlidesTools(requestBroker, command.sessionId, {
-      cwd: command.cwd,
-      writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
-      workspaceId: command.workspaceId,
-      imageReadRoots: imageReadRoots(command),
-      // 用户附的图：预算账里记着 hash → 附件副本路径（本轮的在 pendingRefs，旧轮的在 refs）；最近的在前
-      attachedImages: () => [...new Set([...budget.refs.values(), ...budget.pendingRefs.values()])].reverse(),
-    }),
+    ...(featureOn("docs-slides")
+      ? createSlidesTools(requestBroker, command.sessionId, {
+          cwd: command.cwd,
+          writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
+          workspaceId: command.workspaceId,
+          imageReadRoots: imageReadRoots(command),
+          // 用户附的图：预算账里记着 hash → 附件副本路径（本轮的在 pendingRefs，旧轮的在 refs）；最近的在前
+          attachedImages: () => [...new Set([...budget.refs.values(), ...budget.pendingRefs.values()])].reverse(),
+        })
+      : []),
     // 文档（./doc-tools.ts）：doc_open / doc_insert_image / doc_export。文件读写在本进程直做（路径限工作区 + 附加目录），
     // 只有导出过 broker 找主进程（PDF 要隐藏窗口）
-    ...createDocTools(requestBroker, command.sessionId, {
-      cwd: command.cwd,
-      writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
-      workspaceId: command.workspaceId,
-      imageReadRoots: imageReadRoots(command),
-    }),
+    ...(featureOn("docs-slides")
+      ? createDocTools(requestBroker, command.sessionId, {
+          cwd: command.cwd,
+          writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
+          workspaceId: command.workspaceId,
+          imageReadRoots: imageReadRoots(command),
+        })
+      : []),
     // agent 的终端工具组（PR2）：开可见终端、写命令、读输出。
     // 本分支只有用户发起这一种来源（没有定时任务 / 委派 / 外部桥），所以这里不按来源
     // 拦；将来自动化入口出现时，在这里按来源决定要不要注册——Proma 的判据是
@@ -1443,21 +1458,25 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     }),
     // agent 的 LaTeX 工具（PR1）：compile_latex。latexmk 与 .log 解析在主进程
     // （main/latex/），这里只翻译参数；目录授权在主进程按会话名单硬校验
-    ...createLatexTools(requestBroker, command.sessionId, {
-      cwd: command.cwd,
-      writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
-    }),
+    ...(featureOn("paper")
+      ? createLatexTools(requestBroker, command.sessionId, {
+          cwd: command.cwd,
+          writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
+        })
+      : []),
     // Office（./office-tools.ts）：read_office / edit_office。OfficeCLI 子进程、备份与
     // 改动清单在主进程（office/service.ts）；这一层只翻译参数
-    ...createOfficeTools(requestBroker, command.sessionId, { cwd: command.cwd }),
+    ...(featureOn("office") ? createOfficeTools(requestBroker, command.sessionId, { cwd: command.cwd }) : []),
     // Word 导出：export_docx。pandoc / 模板体检 / OOXML 后处理 / 原子写都在主进程
     // （main/docx-export/），这里只翻译参数与把产物交给右栏打开
-    ...createDocxExportTools(requestBroker, command.sessionId, { cwd: command.cwd }),
+    ...(featureOn("paper") ? createDocxExportTools(requestBroker, command.sessionId, { cwd: command.cwd }) : []),
     // 派发 / 回信时把此刻用户的语言交给主进程（写进通道消息的 lang）。session 在工具之后才创建，
     // 所以用延迟读：工具被调用时 sessionForLang 已经就位
-    ...createChannelTools(requestBroker, command.sessionId, role, () =>
-      sessionForLang === undefined ? undefined : currentReplyLang(sessionForLang.messages as ContextMessage[]),
-    ),
+    ...(featureOn("sub-sessions")
+      ? createChannelTools(requestBroker, command.sessionId, role, () =>
+          sessionForLang === undefined ? undefined : currentReplyLang(sessionForLang.messages as ContextMessage[]),
+        )
+      : []),
     ...(memoryTools
       ? createMemoryTools(requestBroker, command.sessionId, {
           scope: { workspaceId: command.workspaceId, cwd: command.cwd },
@@ -2095,8 +2114,9 @@ async function echoAndPrompt(
   // pending，首个 LLM 调用时由 orbita-memory-attach 扩展作为独立块挂到这条消息上
   // （见 memory-inject.ts）。超时 / 报错 / 空命中都不挂——记忆的失败不拦开轮。
   // 子会话也召回（读不写，写入门禁在主进程的轮后路径）
+  const featuresOff = command.featuresOff ?? [];
   opened.memory.pending =
-    command.sessionMemory === true
+    command.sessionMemory === true && !featuresOff.includes("memory")
       ? await recallMemories(
           command.sessionId,
           command.text,
@@ -2106,14 +2126,15 @@ async function echoAndPrompt(
           !isChildSession(command),
         )
       : null;
-  const promptText = composePromptText(command.text, pasted, files, images.length);
+  const readDocx = !featuresOff.includes("office");
+  const promptText = composePromptText(command.text, pasted, files, images.length, readDocx);
   // 本回显 user item 的 id（意图召回的 turnId 与 /ingest 的去重键都用它）；
   // 纯图片等极端情况下没有文字 item，退回临时 id（recall 卡片照常，只是与转录对不上）
   let turnId = "";
   // 正文按空行拆成块再回显：句中粘贴胶囊（方案 C）组装后就是 <pasted-text> 块内联
   // 在正文里，拆开才能被显示层按内容认出来（splitUserTextBlocks）。纯正文拆了
   // 再拼回去逐字不变（空行既是拆分符也是拼回符），旧消息行为不动
-  for (const progress of opened.adapter.userPrompt(splitEchoBlocks(command.text), images, attachmentBlocks(pasted, files))) {
+  for (const progress of opened.adapter.userPrompt(splitEchoBlocks(command.text), images, attachmentBlocks(pasted, files, readDocx))) {
     // A-1：回显的时间戳留给预检压缩的界碑盖戳用（compactionBoundaryTimestamp）
     if (progress.type === "item_started") {
       opened.turn.echoedAt = progress.item.timestamp;

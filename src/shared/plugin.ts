@@ -16,6 +16,7 @@
  * 能加载的只有 skills 与 mcpServers，其余组件解析出来列为「暂不支持」，不加载但不静默丢。
  */
 import type { PluginBoardInfo, PluginExternal, PluginIo, PluginWaitKind } from "./plugin-board.ts";
+import type { FeatureId } from "./settings.ts";
 
 /** 插件名：和 Claude Code 一样当标识用（目录名、服务名前缀、记录键），所以从严。 */
 export const PLUGIN_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -584,4 +585,14 @@ export const BUILTIN_PLUGIN_NAMES = ["plugin-creator", "skill-kit", "docs-slides
 
 export function isBuiltinPluginName(name: string): boolean {
   return (BUILTIN_PLUGIN_NAMES as readonly string[]).includes(name);
+}
+
+const FEATURE_BUILTIN_PLUGINS: Partial<Record<FeatureId, readonly (typeof BUILTIN_PLUGIN_NAMES)[number][]>> = {
+  automation: ["automation"],
+  "sub-sessions": ["sub-agents"],
+  "docs-slides": ["docs-slides"],
+};
+
+export function builtinPluginsOff(featuresOff: readonly FeatureId[]): string[] {
+  return featuresOff.flatMap((id) => FEATURE_BUILTIN_PLUGINS[id] ?? []);
 }

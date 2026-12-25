@@ -28,7 +28,7 @@ import type { ThinkingLevel } from "../../shared/thinking.ts";
 import { endpointHintsOf, knownProviderOf } from "../../shared/known-providers.ts";
 import type { CompactionSetting } from "../../shared/settings.ts";
 import { providerDisabledText } from "../../shared/provider.ts";
-import { answerPreferencesFor, effectiveLanguage, sessionCompaction, type AnswerPreferences, type Language } from "../../shared/settings.ts";
+import { answerPreferencesFor, effectiveAppMode, effectiveLanguage, featureOn, featuresOff, sessionCompaction, type AnswerPreferences, type FeatureId, type Language } from "../../shared/settings.ts";
 import type { ChannelStore } from "../channel/store.ts";
 import { assertProviderEnabled, ProviderDisabledError, type ProviderStore } from "../provider/store.ts";
 import { oauthRequestAuth } from "../provider/oauth-flows.ts";
@@ -38,6 +38,7 @@ import type { McpStore } from "../mcp/store.ts";
 import { readMcpConfigFile } from "../mcp/store.ts";
 import type { PluginAssembly, PluginStore } from "../plugin/store.ts";
 import { invokedPluginOf } from "../plugin/invoked.ts";
+import { builtinPluginsOff } from "../../shared/plugin.ts";
 import type { SkillStore } from "../skill/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { getIntentEdges, getIntentHealth } from "./intent-lab-client.ts";
@@ -201,7 +202,7 @@ export function registerAgentIpc(
   const readPluginAssembly = async (workspaceId: string | null): Promise<PluginAssembly> => {
     const empty: PluginAssembly = { skillDirs: [], skills: [], mcpServers: {} };
     try {
-      return await plugins.assemble(await scopeOf(workspaceId));
+      return await plugins.assemble(await scopeOf(workspaceId), builtinPluginsOff(await readFeaturesOff()));
     } catch (error: unknown) {
       console.error("[main] 插件装配失败，这一轮不叠插件", error);
       return empty;
@@ -299,6 +300,8 @@ export function registerAgentIpc(
   /** 「先给我看计划」偏好同样每轮现读：改了下一轮即生效；缺席 = 关 */
   const readPlanFirst = async (): Promise<boolean> => (await settings.read()).planFirst === true;
 
+  const readFeaturesOff = async (): Promise<FeatureId[]> => featuresOff(await settings.read());
+
   /** 署名语言同样每轮现读：换主题 / 改语言，下一轮的署名就跟上（规则在 shared 的 effectiveLanguage） */
   const readAttributionLanguage = async (): Promise<Language> => {
     const current = await settings.read();
@@ -363,7 +366,7 @@ export function registerAgentIpc(
    * 记忆）。
    */
   const beginMemoryTurn = async (sessionId: string, text: string): Promise<void> => {
-    if (memoryTurns === undefined) return;
+    if (memoryTurns === undefined || !featureOn(await settings.read(), "memory")) return;
     const meta = await sessions.readMeta(sessionId).catch(() => null);
     if (memoryBuildEligible(meta, text)) memoryTurns.begin(sessionId, text);
   };
@@ -391,7 +394,7 @@ export function registerAgentIpc(
     if (workspace === undefined) return {};
     const meta = await sessions.readMeta(input.sessionId).catch(() => null);
     const out: { subAgentTools?: true; subAgent?: SubAgentTurnIdentity } = {};
-    if (meta?.parentId === undefined && meta?.automationId === undefined && meta?.backstage === undefined && (await settings.read()).appMode === "orchestrate") out.subAgentTools = true;
+    if (meta?.parentId === undefined && meta?.automationId === undefined && meta?.backstage === undefined && effectiveAppMode(await settings.read()) === "orchestrate") out.subAgentTools = true;
     const owner = meta === null ? null : attributionOf(meta);
     if (owner !== null) {
       const profile = await subAgentStore.profile(workspace.path, owner.subAgentId).catch(() => null);
@@ -620,7 +623,7 @@ export function registerAgentIpc(
         gitAttribution: await readGitAttribution(),
         attributionLanguage: await readAttributionLanguage(),
         workspaceName: await workspaceNameOf(input.workspaceId),
-        planFirst: await readPlanFirst(), pluginTools: true,
+        planFirst: await readPlanFirst(), pluginTools: true, featuresOff: await readFeaturesOff(),
         computerUse: await readComputerUse(),
       }),
     });
@@ -664,7 +667,7 @@ export function registerAgentIpc(
     await beginMemoryTurn(input.sessionId, text);
     const automationTools = await readAutomationTools(input.sessionId);
     const capabilities = await readCapabilities(input.workspaceId);
-    const piSessionFile = await host.interrupt({ type: "interrupt", text, sessionMemory: true, ...(automationTools ? { automationTools: true } : {}), ...(await readSubAgentEnv(input)), ...(await sentImages(input)), ...(await sentFileRefs(input)), ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}), ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}), ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}), ...(await readAnswerPreferences(input.workspaceId)), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId, input.autoCompact), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true }) });
+    const piSessionFile = await host.interrupt({ type: "interrupt", text, sessionMemory: true, ...(automationTools ? { automationTools: true } : {}), ...(await readSubAgentEnv(input)), ...(await sentImages(input)), ...(await sentFileRefs(input)), ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}), ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}), ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}), ...(await readAnswerPreferences(input.workspaceId)), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId, input.autoCompact), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, featuresOff: await readFeaturesOff() }) });
     await settleFirstTurn(input, piSessionFile);
   });
   ipcMain.handle(ipcChannels.agentCompact, async (_e, input: CompactAgentInput): Promise<void> => {
@@ -674,7 +677,7 @@ export function registerAgentIpc(
     setTurnOrigin(input.sessionId, "user");
     onTurnAbandoned(input.sessionId);
     const capabilities = await readCapabilities(input.workspaceId);
-    const piSessionFile = await host.compact({ type: "compact", ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true }) });
+    const piSessionFile = await host.compact({ type: "compact", ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, featuresOff: await readFeaturesOff() }) });
     if (piSessionFile !== null) await sessions.setPiSessionFile(input.sessionId, piSessionFile);
   });
 

@@ -18,7 +18,7 @@ import type { FileChangePayload, FileChangeView, MediaArtifact } from "./revert.
 import type { PromptImage, SentImage } from "./prompt-images.ts";
 import type { PromptFileRef, SentFileRef } from "./prompt-attachments.ts";
 import type { ReplyLang } from "./reply-language.ts";
-import type { AnswerPreferences, AppSettings, CompactionSetting, Language } from "./settings.ts";
+import type { AnswerPreferences, AppSettings, CompactionSetting, FeatureId, Language } from "./settings.ts";
 import type { BrowserToolOutcome, BrowserToolRequest } from "./browser.ts";
 import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "./computer-use.ts";
 import type {
@@ -1096,6 +1096,7 @@ export type AgentCommand =
        * install_plugin / list_plugins / preview_plugin（只给根会话）。缺席 = 不注册（不经 submitTurn 的开轮）
        */
       pluginTools?: boolean;
+      featuresOff?: FeatureId[];
       /**
        * 意图系统（实验功能 intent-system）：开关开且这是根会话的用户原话时主进程
        * 装配（intentTurnEnv 的纯推导）。缺席 = 不召回，runtime 走与 main 完全
@@ -1244,6 +1245,7 @@ export type AgentCommand =
       answerPreferences?: AnswerPreferences;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
+      featuresOff?: FeatureId[];
       /** 意图系统（实验），语义同 submit：开关开时主进程装配；缺席 = 走与 main 一致的路径 */
       intent?: IntentTurnContext;
       /** 待补记的 user 原话尾巴，语义同 submit */
@@ -1314,6 +1316,7 @@ export type AgentCommand =
       planFirst?: boolean;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
+      featuresOff?: FeatureId[];
     }
   | { type: "listBuiltins" }
   /**

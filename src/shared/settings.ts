@@ -123,6 +123,29 @@ export type AvatarModelChoice = ModelPair | "sub_session";
 export const EXPERIMENTAL_FEATURE_IDS = ["intent-system", "computer-use"] as const;
 export type ExperimentalFeatureId = (typeof EXPERIMENTAL_FEATURE_IDS)[number];
 
+export const FEATURE_IDS = [
+  "memory",
+  "automation",
+  "sub-sessions",
+  "paper",
+  "docs-slides",
+  "office",
+  "terminal",
+  "browser",
+  "skills-plugins",
+  "interconnect",
+  "external-sessions",
+] as const;
+export type FeatureId = (typeof FEATURE_IDS)[number];
+
+export function featureOn(settings: Pick<AppSettings, "features"> | undefined, id: FeatureId): boolean {
+  return settings?.features?.[id] !== false;
+}
+
+export function featuresOff(settings: Pick<AppSettings, "features"> | undefined): FeatureId[] {
+  return FEATURE_IDS.filter((id) => !featureOn(settings, id));
+}
+
 /**
  * 意图系统（实验）的设置面。**只在实验开关 `intent-system` 打开时生效**——关着时
  * 整条链路不碰：不连服务、不拦消息、不出任何 UI（B0 纪律）。字段全部可选，
@@ -664,6 +687,7 @@ export interface AppSettings {
    * `pdf-citations` 不在表里，解析时丢掉，开着关着都不再有任何效果。
    */
   experimentalFeatures?: Partial<Record<ExperimentalFeatureId, boolean>>;
+  features?: Partial<Record<FeatureId, boolean>>;
 }
 
 /** 卡片墙的尺寸：模型服务页与插件页共用（同一套大 / 小卡） */
@@ -694,6 +718,11 @@ export const BOARD_DAYS_DEFAULT: BoardDays = 5;
 export const APP_MODES = ["agent", "orchestrate"] as const;
 export type AppMode = (typeof APP_MODES)[number];
 export const APP_MODE_DEFAULT: AppMode = "agent";
+
+/** 盘上的 appMode 不改：子会话再打开，编排形态原样回来 */
+export function effectiveAppMode(settings: Pick<AppSettings, "appMode" | "features">): AppMode {
+  return featureOn(settings, "sub-sessions") ? (settings.appMode ?? APP_MODE_DEFAULT) : "agent";
+}
 
 export function isAppMode(value: unknown): value is AppMode {
   return (APP_MODES as readonly unknown[]).includes(value);
@@ -1065,6 +1094,7 @@ export function parseSettings(raw: unknown): AppSettings {
     /** 旧键（2026-10-25 之前）：providersPage.cardSize 缺席时读它，任何一次写入都把它从盘上带走 */
     providerCardSize?: unknown;
     experimentalFeatures?: unknown;
+    features?: unknown;
     /** 电脑使用（沙箱）的设置子对象 */
     computerUse?: unknown;
     /** 意图系统（实验）的设置子对象 */
@@ -1098,6 +1128,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const usagePet = parseUsagePet(record.usagePet);
   // 实验功能逐项开关（含旧键迁移，见 parseExperimentalFeatures）
   const experimentalFeatures = parseExperimentalFeatures(record.experimentalFeatures);
+  const features = parseFeatures(record.features);
   const computerUse = parseComputerUse(record.computerUse);
   const intent = parseIntentSettings(record.intent);
   const vector = parseVectorSettings(record.vector);
@@ -1235,6 +1266,7 @@ export function parseSettings(raw: unknown): AppSettings {
     // 只认布尔（同 gitAttribution 的纪律）："yes" 这类手改值该被丢掉，而不是当成真；
     // 逐项开关下「全关」不落键（空表 undefined，同 starredModels 的纪律）
     ...(experimentalFeatures === undefined ? {} : { experimentalFeatures }),
+    ...(features === undefined ? {} : { features }),
     ...(computerUse === undefined ? {} : { computerUse }),
     ...(intent === undefined ? {} : { intent }),
     ...(vector === undefined ? {} : { vector }),
@@ -1271,6 +1303,16 @@ function parseExperimentalFeatures(raw: unknown): Partial<Record<ExperimentalFea
       const value = (raw as Record<string, unknown>)[id];
       if (typeof value === "boolean") out[id] = value;
     }
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+function parseFeatures(raw: unknown): Partial<Record<FeatureId, boolean>> | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const out: Partial<Record<FeatureId, boolean>> = {};
+  for (const id of FEATURE_IDS) {
+    const value = (raw as Record<string, unknown>)[id];
+    if (typeof value === "boolean") out[id] = value;
   }
   return Object.keys(out).length === 0 ? undefined : out;
 }

@@ -7,8 +7,8 @@
  */
 import type { TurnDirectories } from "../shared/agent-ipc.ts";
 import { COMMAND_TIMEOUT_DEFAULT_SECONDS, COMMAND_TIMEOUT_FLOOR_SECONDS } from "../shared/permission.ts";
-import { QUOTE_GUIDELINE } from "../shared/quote.ts";
-import type { Language } from "../shared/settings.ts";
+import { quoteGuideline } from "../shared/quote.ts";
+import type { FeatureId, Language } from "../shared/settings.ts";
 import { INTENT_CONTEXT_GUIDELINE } from "../shared/intent-recall.ts";
 import { describeProtectedData } from "./permission.ts";
 import { describeDirectories } from "./directories-prompt.ts";
@@ -118,6 +118,7 @@ export interface SystemPromptInput {
    * 后两者都由 computerUseNetworkGuideline 分叉，段会被下面滤掉空串。
    */
   computerUse?: ComputerUseTurnContext;
+  featuresOff?: readonly FeatureId[];
 }
 
 export interface PromptSegment {
@@ -129,11 +130,12 @@ export interface PromptSegment {
 export function orbitaSystemSegments(input: SystemPromptInput): PromptSegment[] {
   // 「这次沙箱不能上网」逐轮重讲：改设置下一轮即生效；出网开着时是空串（下面滤掉）
   const computerUseNetwork = computerUseNetworkGuideline(input.computerUse);
+  const featuresOff = input.featuresOff ?? [];
   return [
     { name: "pi-base", text: input.piBase },
     { name: "permission", text: describeProtectedData() },
     { name: "directories", text: describeDirectories(input.cwd, input.directories) },
-    { name: "channel-role", text: describeChannelRole(input.role) },
+    ...(featuresOff.includes("sub-sessions") ? [] : [{ name: "channel-role", text: describeChannelRole(input.role) }]),
     // 子智能体两段只在用到时出现：普通会话的整份提示逐字节不变（不打断已有会话的前缀缓存）
     ...(input.subAgent === undefined ? [] : [{ name: "sub-agent", text: describeSubAgentIdentity(input.subAgent) }]),
     ...(input.subAgentsGuideline === true ? [{ name: "sub-agents", text: SUB_AGENTS_MAIN_GUIDELINE }] : []),
@@ -143,7 +145,7 @@ export function orbitaSystemSegments(input: SystemPromptInput): PromptSegment[] 
     { name: "expected-seconds", text: EXPECTED_SECONDS_GUIDELINE },
     ...(input.longTaskAutomationGuideline ? [{ name: "long-task-automation", text: LONG_TASK_AUTOMATION_GUIDELINE }] : []),
     ...(input.intentGuideline ? [{ name: "intent", text: INTENT_CONTEXT_GUIDELINE }] : []),
-    { name: "quote", text: QUOTE_GUIDELINE },
+    { name: "quote", text: quoteGuideline(featuresOff) },
     ...(computerUseNetwork !== "" ? [{ name: "computer-use-network", text: computerUseNetwork }] : []),
     // 「每轮动作预算」只在工具组真注册时讲（预算随工具组注册才存在，非 Windows 上工具也不注册）；
     // 数字与闸门同源（shared/computer-guard.ts）

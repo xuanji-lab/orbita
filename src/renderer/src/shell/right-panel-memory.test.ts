@@ -422,4 +422,12 @@ describe("panelForMode：这个形态里还能开着哪块面板", () => {
     }
     strictEqual(panelForMode(null, false), null);
   });
+  it("关着的功能（设置 › 功能）的面板收起，别的面板不动", () => {
+    strictEqual(panelForMode("automation", false, ["automation"]), null);
+    strictEqual(panelForMode("subsessions", true, ["sub-sessions"]), null);
+    strictEqual(panelForMode("docs", false, ["docs-slides"]), null);
+    strictEqual(panelForMode("slides", false, ["docs-slides"]), null);
+    strictEqual(panelForMode("files", false, ["paper", "office", "memory"]), "files");
+    strictEqual(panelForMode("review", false, ["memory"]), "review");
+  });
 });
