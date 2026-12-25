@@ -2,10 +2,15 @@
  * ORBITA_REMOTE_FIXTURE 开着时的体检：按地址照表给结果（每个档位、每个原因都有一条），不连 ssh、不读本机 tailscale。
  * 停一秒左右再给，界面的「正在量」看得见；能停。数字经 summarizeEchoes / lineVerdict 算，同真实一支。
  */
-import { lineVerdict, summarizeEchoes, type LineCheckDone, type TailscalePath } from "../../shared/remote-line.ts";
-import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import type { MeasureTarget } from "./line-check.ts";
-import { lineKey } from "./line-service.ts";
+import { lineVerdict, sameLine, summarizeEchoes, type LineCheckDone, type LineSwitchedEvent, type TailscalePath } from "../../shared/remote-line.ts";
+import { parseSshAddress, type CloudUnreachable } from "../../shared/remote-setup.ts";
+import { FIXTURE_STRANGER_LINES, fixtureHostKeyLine, fixtureLines, fixtureStrangerKeyLine, type RemoteSetupFixture } from "./fixture.ts";
+import type { OfferedHostKey } from "./host-key.ts";
+import type { LineTestResult, MeasureTarget } from "./line-check.ts";
+import { hostKeyFingerprint, type LinePins } from "./line-pins.ts";
+import { lineKey, type LineCheckService } from "./line-service.ts";
+import type { LineStore } from "./line-store.ts";
+import type { LinesDeps } from "./lines.ts";
 
 export const FIXTURE_LINE_DELAY_MS = 1000;
 
@@ -30,6 +35,21 @@ export const FIXTURE_LINES: ReadonlyArray<readonly [string, FixtureLineScript]> 
   ["alex@mac-mini", { kind: "measured", readyMs: 1200, timesMs: [90, null, null, 110, 95, null, 105, null, 100, 98] }],
   ["alex@relay.example.net:2222", { kind: "measured", readyMs: 900, timesMs: [170, 182, 176, 190, 185, 178, 181, 188, 175, 179] }],
   ["admin@nas.local", { kind: "no-echo", detail: "sh: 1: python3: not found" }],
+  ["dev@relay.example.net:2223", { kind: "measured", readyMs: 950, timesMs: [176, 184, 171, 190, 179, 182, 175, 188, 177, 181] }],
+  [
+    "dev@labbox.example.ts.net",
+    { kind: "measured", readyMs: 1700, timesMs: [248, 259, 251, 266, 255, 262, 249, 270, 257, 253], tailscale: { path: "relayed", via: "derp", region: "fra" } },
+  ],
+  ["dev@relay.example.net:2224", { kind: "measured", readyMs: 880, timesMs: [161, 168, 159, 172, 166, 163, 170, 158, 165, 167] }],
+  [
+    "alex@mac-mini.example.ts.net",
+    {
+      kind: "unreachable",
+      reason: "host-key-changed",
+      detail:
+        "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nHost key for orbita-line-mac-mini has changed and you have requested strict checking.\nHost key verification failed.",
+    },
+  ],
 ];
 
 const DEFAULT_SCRIPT: FixtureLineScript = { kind: "measured", readyMs: 400, timesMs: [48, 52, 50, 55, 47, 51, 49, 53, 50, 52] };
@@ -80,4 +100,71 @@ export function fixtureMeasure(delayMs: number = FIXTURE_LINE_DELAY_MS): (target
       };
       signal.addEventListener("abort", onAbort, { once: true });
     });
+}
+
+export function fixtureLineTest(delayMs: number = FIXTURE_LINE_DELAY_MS / 2): (target: MeasureTarget) => Promise<LineTestResult> {
+  return (target) =>
+    new Promise((resolve) => {
+      setTimeout(() => {
+        const script = fixtureLineScript(target.ssh);
+        resolve(script.kind === "unreachable" ? { ok: false, reason: script.reason, detail: script.detail } : { ok: true });
+      }, delayMs).unref();
+    });
+}
+
+function hostOfAddress(ssh: string): string {
+  const parsed = parseSshAddress(ssh);
+  return parsed.ok ? parsed.address.host : ssh;
+}
+
+export const FIXTURE_FAILOVER_AFTER_MS = 4000;
+
+export function fixtureLinesDeps(options: {
+  setup: RemoteSetupFixture;
+  checks: LineCheckService;
+  store: LineStore;
+  pins: LinePins;
+  onSwitched: (event: LineSwitchedEvent) => void;
+  testDelayMs?: number;
+}): LinesDeps {
+  const { setup } = options;
+  const computerOf = (address: string): string | null => {
+    const found = setup.get().computers.find((computer) => sameLine(computer.ssh, address) || fixtureLines(computer.name).some((line) => sameLine(line.address, address)));
+    return found === undefined ? null : hostOfAddress(found.ssh);
+  };
+  return {
+    computers: async () =>
+      setup.get().computers.map((computer) => ({
+        id: computer.id,
+        home: computer.ssh,
+        lines: fixtureLines(computer.name),
+        helper: computer.roster !== null && computer.roster.lines === undefined && computer.roster.route !== undefined ? "route-only" : "lines",
+      })),
+    checks: options.checks,
+    test: fixtureLineTest(options.testDelayMs),
+    hostKeys: async (computerId) => {
+      const computer = setup.get().computers.find((each) => each.id === computerId);
+      return computer === undefined ? [] : [fixtureHostKeyLine(hostOfAddress(computer.ssh))];
+    },
+    homeMatches: async () => true,
+    offered: async (target): Promise<OfferedHostKey> => {
+      const key = FIXTURE_STRANGER_LINES.some((line) => sameLine(line, target)) ? fixtureStrangerKeyLine(target) : fixtureHostKeyLine(computerOf(target) ?? hostOfAddress(target));
+      return { ok: true, type: "ssh-ed25519", fingerprint: hostKeyFingerprint(key), key };
+    },
+    add: async (computerId, choice) => {
+      if (choice.kind === "relay") {
+        const checked = setup.relayCheck(computerId, choice.relay);
+        if (!checked.ok) return checked;
+      }
+      return setup.lineAdd(computerId, choice);
+    },
+    remove: async (computerId, address) => setup.lineRemove(computerId, address),
+    refresh: async () => undefined,
+    store: options.store,
+    pins: options.pins,
+    onSwitched: (event) => {
+      setup.lineSwitched(event.computerId);
+      options.onSwitched(event);
+    },
+  };
 }

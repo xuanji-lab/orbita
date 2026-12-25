@@ -107,7 +107,7 @@ const FETCH_TIMEOUT_MS = 27_000;
 const CHANGED = /remote host identification has changed|host key for .{0,300} has changed|possible dns spoofing/i;
 
 /** 读完就丢，不记进任何 known_hosts */
-export type OfferedHostKey = { ok: true; type: string; fingerprint: string } | { ok: false; reason: CloudUnreachable; detail: string };
+export type OfferedHostKey = { ok: true; type: string; fingerprint: string; key: string } | { ok: false; reason: CloudUnreachable; detail: string };
 
 export interface HostKeyServiceDeps {
   run?: LocalRunner;
@@ -211,7 +211,7 @@ export class HostKeyService {
       );
       const match = /^\S+ (\S+) ([A-Za-z0-9+/]+={0,2})$/.exec(fetched.lines[0] ?? "");
       const [, type = "", body = ""] = match ?? [];
-      if (match !== null && parsePublicKey(`${type} ${body}`).ok) return { ok: true, type, fingerprint: sshFingerprint(body) };
+      if (match !== null && parsePublicKey(`${type} ${body}`).ok) return { ok: true, type, fingerprint: sshFingerprint(body), key: `${type} ${body}` };
       const said = (fetched.spawnError ?? fetched.stderr).trim().slice(0, 300);
       return { ok: false, reason: cloudUnreachableOf(fetched), detail: said || (fetched.timedOut ? stoppedWaiting(FETCH_TIMEOUT_MS) : "no host key was offered") };
     } finally {

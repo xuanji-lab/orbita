@@ -161,6 +161,11 @@ export function controlSocketPath(target: string, baseDir: string): string {
   return join(baseDir, `cm-${hash}`);
 }
 
+/** 带着别的主机密钥选项连的不与不带的共用一条连接：复用的连接上主机密钥是按建它时的选项核的 */
+export function routedSocketKey(target: string, options: readonly string[] = []): string {
+  return options.length === 0 ? target : [target, ...options].join("\n");
+}
+
 export function defaultControlDir(platform: NodeJS.Platform = process.platform): string | null {
   if (platform === "win32") return null; // Windows 的 OpenSSH 不支持 ControlMaster
   const uid = typeof process.getuid === "function" ? String(process.getuid()) : "nouid";
@@ -170,13 +175,20 @@ export function defaultControlDir(platform: NodeJS.Platform = process.platform):
 /** 超了杀掉（对端疯了） */
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
-export function createSystemSshExecutor(options?: { controlDir?: string | null }): SshExecutor {
+/** target 是 remote.json 的 ssh；换成本机此刻用的那条线路的地址与它的主机公钥选项 */
+export type SshRoute = (target: string) => { target: string; options: readonly string[] };
+
+const DIRECT: SshRoute = (target) => ({ target, options: [] });
+
+export function createSystemSshExecutor(options?: { controlDir?: string | null; route?: SshRoute }): SshExecutor {
   const controlDir = options?.controlDir === undefined ? defaultControlDir() : options.controlDir;
+  const route = options?.route ?? DIRECT;
   if (controlDir !== null) mkdirSync(controlDir, { recursive: true, mode: 0o700 });
   return (request) =>
     new Promise<SshExecResult>((resolve) => {
-      const controlPath = controlDir === null ? null : controlSocketPath(request.target, controlDir);
-      const child = spawn("ssh", [...buildSshArgs(request.target, controlPath, request.connectTimeoutS), request.command], {
+      const routed = route(request.target);
+      const controlPath = controlDir === null ? null : controlSocketPath(routedSocketKey(routed.target, routed.options), controlDir);
+      const child = spawn("ssh", [...routed.options, ...buildSshArgs(routed.target, controlPath, request.connectTimeoutS), request.command], {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -230,6 +242,8 @@ export function createSystemSshExecutor(options?: { controlDir?: string | null }
 
 export interface SshStreamRequest {
   target: string;
+  /** 放在别的选项前面：ssh 对同一选项取先出现的值 */
+  options?: readonly string[];
   /** 动态部分必须已用 quotePosix 包好 */
   command: string;
   /** 写完不关：远端靠 stdin 的 EOF 发现对端没了 */
@@ -383,11 +397,13 @@ export function spawnLineStream(
   return { kill, write };
 }
 
-export function createSystemSshStreamer(options?: { controlDir?: string | null }): SshStreamer {
+export function createSystemSshStreamer(options?: { controlDir?: string | null; route?: SshRoute }): SshStreamer {
   const controlDir = options?.controlDir === undefined ? defaultControlDir() : options.controlDir;
+  const route = options?.route ?? DIRECT;
   if (controlDir !== null) mkdirSync(controlDir, { recursive: true, mode: 0o700 });
   return (request) => {
-    const controlPath = controlDir === null ? null : controlSocketPath(request.target, controlDir);
-    return spawnLineStream("ssh", [...buildSshStreamArgs(request.target, controlPath), request.command], {}, request);
+    const routed = route(request.target);
+    const controlPath = controlDir === null ? null : controlSocketPath(routedSocketKey(routed.target, routed.options), controlDir);
+    return spawnLineStream("ssh", [...routed.options, ...buildSshStreamArgs(routed.target, controlPath), request.command], {}, request);
   };
 }

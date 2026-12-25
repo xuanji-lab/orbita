@@ -26,12 +26,20 @@ const lead = (name: string): string => `${name}${latinGap(name, "after")}`;
 const ROUTE_ZH: Record<CloudRouteKind, string> = { direct: "直接连", tailscale: "Tailscale", relay: "中转站" };
 
 /** 邀请里 Orbita 读的那几行：邀请消息与给智能体的提示词共用，两处不会走样 */
-const inviteBlockZh = (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null, code?: string | null): string =>
+const inviteBlockZh = (
+  computer: string,
+  ssh: string,
+  fingerprints: readonly string[],
+  route?: CloudRouteKind | null,
+  code?: string | null,
+  others: readonly { kind: CloudRouteKind; ssh: string }[] = [],
+): string =>
   [
     `名称：${computer}`,
     `地址：${ssh}`,
     ...(route === undefined || route === null ? [] : [`线路：${ROUTE_ZH[route]}`]),
     ...fingerprints.map((fingerprint) => `主机指纹：${fingerprint}`),
+    ...others.map((line) => `另一条线路：${ROUTE_ZH[line.kind]} ${line.ssh}`),
     ...(code === undefined || code === null ? [] : [`邀请码：${code}`]),
   ].join("\n");
 
@@ -5574,8 +5582,8 @@ export const zh: Messages = {
       action: "邀请同事",
       title: (computer) => `邀请同事用 ${computer}`,
       messageLabel: "把这段话发给同事：",
-      message: (computer, ssh, fingerprints, route, code) =>
-        [`邀请你和${spaced(computer)}互联。在 Orbita 里打开 设置 › 互联 › 添加互联电脑，把这一整段话贴进去。`, "", inviteBlockZh(computer, ssh, fingerprints, route, code)].join("\n"),
+      message: (computer, ssh, fingerprints, route, code, others) =>
+        [`邀请你和${spaced(computer)}互联。在 Orbita 里打开 设置 › 互联 › 添加互联电脑，把这一整段话贴进去。`, "", inviteBlockZh(computer, ssh, fingerprints, route, code, others)].join("\n"),
       block: (computer, ssh, fingerprints, route) => inviteBlockZh(computer, ssh, fingerprints, route),
       fingerprintReading: () => "正在读主机指纹…",
       fingerprintMissing: "没读到主机指纹，消息里就不写了。",

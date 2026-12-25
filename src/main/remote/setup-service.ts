@@ -41,6 +41,8 @@ import type {
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
 import { isCanonicalPublicKey, isInviteId, isPersonId, isPersonName, parseCloudInvites, parseCloudOs, parseCloudRoute, sameSshAddress } from "../../shared/remote-setup.ts";
+import { parseCloudLines, type LineAddChoice, type LineEditFailure } from "../../shared/remote-line.ts";
+import { hostKeyFingerprint, hostKeyLine } from "./line-pins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -56,6 +58,8 @@ export type LoginResolution =
 export interface CloudSetupDeps {
   configPath: string;
   exec?: SshExecutor;
+  /** 只走家地址：给别的线路记的主机公钥只经它读。不传 = exec */
+  homeExec?: SshExecutor;
   requestSidebarSync: () => void;
   /** 共享到它的关联已随之从 remote.json 删掉。不传 = 没有上传服务（测试） */
   onComputerRemoved?: (computerId: string) => void;
@@ -67,6 +71,8 @@ export interface CloudSetupDeps {
   /** 记在我名下（移除我时据此删钥）。不传 = 不报（测试不碰真的 ~/.ssh） */
   localKeys?: () => Promise<readonly string[]>;
   probeTtlMs?: number;
+  /** 名册缓存已更新之后调 */
+  onProbed?: (computerId: string, helperKnowsLines: boolean) => void;
 }
 
 const PROBE_TTL_MS = 5 * 60_000;
@@ -157,8 +163,9 @@ const PREFLIGHT = [
 ].join("; ");
 
 export class CloudSetupService {
-  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onWorkspaceRemoved" | "rosterPath" | "localKeys">> & {
+  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed">> & {
     exec: SshExecutor;
+    onProbed: (computerId: string, helperKnowsLines: boolean) => void;
     onComputerRemoved: (computerId: string) => void;
     onWorkspaceRemoved: (computerId: string, dir: string) => void;
     localKeys: () => Promise<readonly string[]>;
@@ -171,11 +178,13 @@ export class CloudSetupService {
     this.deps = {
       ...deps,
       exec: deps.exec ?? createSystemSshExecutor(),
+      homeExec: deps.homeExec ?? deps.exec ?? createSystemSshExecutor(),
       onComputerRemoved: deps.onComputerRemoved ?? (() => undefined),
       onWorkspaceRemoved: deps.onWorkspaceRemoved ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
       probeTtlMs: deps.probeTtlMs ?? PROBE_TTL_MS,
       localKeys: deps.localKeys ?? (() => Promise.resolve([])),
+      onProbed: deps.onProbed ?? (() => undefined),
     };
     this.roster = new RosterStore({ path: deps.rosterPath ?? null });
   }
@@ -424,11 +433,12 @@ export class CloudSetupService {
       const gone = host.me.id;
       await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === gone ? { ...h, me: null } : h)) }));
     }
-    if (result.reachable && result.python3) await this.roster.seen(host.id, result.people, this.deps.now(), result.os, result.route);
+    if (result.reachable && result.python3) await this.roster.seen(host.id, result.people, this.deps.now(), result.os, result.route, result.lines ?? null);
     if (result.reachable && result.me !== null && host.me !== null && result.me.id === host.me.id && result.me.name !== host.me.name) {
       const fresh = result.me;
       await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === fresh.id ? { ...h, me: fresh } : h)) }));
     }
+    if (result.reachable && result.python3) this.deps.onProbed(host.id, result.lines !== undefined);
     return result;
   }
 
@@ -448,9 +458,9 @@ export class CloudSetupService {
     if (pre.timedOut || pre.spawnError !== null || pre.code === 255 || pre.code === null) {
       return only({ reachable: false, reason: cloudUnreachableOf(pre), detail: (pre.spawnError ?? pre.stderr).trim().slice(0, 300) || `exit ${String(pre.code)}` });
     }
-    const lines = pre.stdout.split("\n");
+    const preLines = pre.stdout.split("\n");
     const field = (prefix: string): string | null => {
-      const line = lines.find((candidate) => candidate.startsWith(prefix));
+      const line = preLines.find((candidate) => candidate.startsWith(prefix));
       return line === undefined ? null : line.slice(prefix.length).trim();
     };
     const home = field("home:") ?? "";
@@ -489,6 +499,7 @@ export class CloudSetupService {
     const rawRoute: unknown = Reflect.get(data, "route");
     const route = "route" in data ? (rawRoute === null ? null : parseCloudRoute(rawRoute)) : undefined;
     const invites = parseCloudInvites(Reflect.get(data, "invites")) ?? undefined;
+    const lines = "lines" in data ? (parseCloudLines(Reflect.get(data, "lines")) ?? []) : undefined;
     const result: CloudProbe = {
       reachable: true,
       me: me !== null && me.id === identityId ? me : null,
@@ -501,6 +512,7 @@ export class CloudSetupService {
       loginDir,
       ...(retention === undefined ? {} : { retention }),
       ...(route === undefined ? {} : { route }),
+      ...(lines === undefined ? {} : { lines }),
       ...(invites === undefined ? {} : { invites }),
     };
     return { result, removed: identityId !== null && Reflect.get(data, "removed") === true };
@@ -546,6 +558,59 @@ export class CloudSetupService {
     if (route === null || route.kind !== choice.kind) return { ok: false, failure: "invalid", detail: "route-set returned an unexpected shape" };
     await this.routeChanged(host.id, route);
     return { ok: true, settings: await this.get(), route };
+  }
+
+  /** 中转站那一条要调用方先经 relayCheck 对上主机密钥 */
+  async lineAdd(computerId: string, choice: LineAddChoice): Promise<{ ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string }> {
+    return this.lineEdit(computerId, "line-add", { line: choice });
+  }
+
+  async lineRemove(computerId: string, address: string): Promise<{ ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string }> {
+    return this.lineEdit(computerId, "line-remove", { address });
+  }
+
+  private async lineEdit(
+    computerId: string,
+    cmd: "line-add" | "line-remove",
+    args: Record<string, unknown>,
+  ): Promise<{ ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string }> {
+    const host = await this.hostById(computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd, args: { identityId: host.me.id, ...args } });
+    } catch (error) {
+      return lineFailure(error);
+    }
+    const lines = parseCloudLines(typeof data === "object" && data !== null ? Reflect.get(data, "lines") : null);
+    if (lines === null || lines.length === 0) return { ok: false, failure: "invalid", detail: `${cmd} returned an unexpected shape` };
+    const first = lines[0];
+    const cached = this.probes.get(host.id);
+    if (cached !== undefined && cached.result.reachable && first !== undefined) this.probes.set(host.id, { ...cached, result: { ...cached.result, route: first, lines } });
+    await this.roster.linesChanged(host.id, lines, this.deps.now());
+    return { ok: true, lines };
+  }
+
+  /** 读不到回空 */
+  async hostKeyLines(computerId: string): Promise<string[]> {
+    const host = await this.hostById(computerId);
+    if (host === null) return [];
+    try {
+      const helperPath = await ensureHelper(this.deps.homeExec, host.ssh);
+      const data = await callHelper<unknown>(this.deps.homeExec, host.ssh, helperPath, { cmd: "host-keys", args: {} });
+      const keys: unknown = typeof data === "object" && data !== null ? Reflect.get(data, "keys") : null;
+      const out: string[] = [];
+      for (const item of Array.isArray(keys) ? keys : []) {
+        if (typeof item !== "object" || item === null) continue;
+        const line = hostKeyLine(Reflect.get(item, "key"));
+        if (line !== null && hostKeyFingerprint(line) === Reflect.get(item, "fingerprint") && !out.includes(line)) out.push(line);
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   private async routeChanged(hostId: string, route: CloudRoute): Promise<void> {
@@ -730,6 +795,19 @@ function uniqueName(base: string, taken: ReadonlySet<string>): string {
     const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
     if (!taken.has(candidate)) return candidate;
   }
+}
+
+function lineFailure(error: unknown): { ok: false; failure: LineEditFailure; detail: string } {
+  if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+  if (error instanceof HelperCallError) {
+    if (error.code === "unknown-command") return { ok: false, failure: "unsupported", detail: error.message };
+    if (error.code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
+    const code = error.code;
+    if (code === "not-manager" || code === "duplicate" || code === "last-line" || code === "no-line" || code === "too-many" || code === "invalid") {
+      return { ok: false, failure: code, detail: error.message };
+    }
+  }
+  return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }
 
 function inviteFailure(error: unknown): { ok: false; failure: "unsupported" | "offline" | "not-allowed" | "no-name" | "not-found" | "invalid"; detail: string } {

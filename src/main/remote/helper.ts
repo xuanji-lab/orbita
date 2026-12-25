@@ -21,6 +21,7 @@ import base64
 import binascii
 import fcntl  # POSIX only：助手只跑在服务器（Linux / macOS）上，Windows 客户端不跑它
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -3512,6 +3513,7 @@ def cmd_probe(args):
         "os": this_os(),
         "loginDirs": dirs,
         "route": read_route(home),
+        "lines": read_lines(home),
         "invites": open_invites(read_entries_raw(home, "invites"), now_ms),
     }
 
@@ -3674,8 +3676,8 @@ def cmd_host_keys(args):
         if parsed is None or parsed[0] not in HOST_KEY_ORDER or parsed[0] in found:
             continue
         digest = base64.b64encode(hashlib.sha256(base64.b64decode(parsed[1])).digest()).decode("ascii").rstrip("=")
-        found[parsed[0]] = "SHA256:" + digest
-    return {"keys": [{"type": key_type, "fingerprint": found[key_type]} for key_type in HOST_KEY_ORDER if key_type in found]}
+        found[parsed[0]] = ("SHA256:" + digest, parsed[0] + " " + parsed[1])
+    return {"keys": [{"type": key_type, "fingerprint": found[key_type][0], "key": found[key_type][1]} for key_type in HOST_KEY_ORDER if key_type in found]}
 
 
 # ~/.orbita-shared/route.json = {"route": {"kind": "direct" | "tailscale" | "relay", "address": "<同事用的 ssh 地址>",
@@ -3757,12 +3759,9 @@ def login_name():
         return ""
 
 
-def cmd_route_set(args):
-    home = os.path.expanduser("~")
-    me = require_identity(home, args)
-    raw = args.get("route")
+def requested_route(raw, what):
     if not isinstance(raw, dict) or raw.get("kind") not in ROUTE_KINDS:
-        raise HelperError("invalid", "route.kind must be direct, tailscale or relay")
+        raise HelperError("invalid", what + ".kind must be direct, tailscale or relay")
     if raw["kind"] == "relay":
         relay = clean_relay(raw.get("relay"))
         if relay is None:
@@ -3770,31 +3769,168 @@ def cmd_route_set(args):
         user = login_name()
         if LOGIN_NAME_RE.match(user) is None:
             raise HelperError("invalid", "this account's login name cannot be written into an address")
-        route = {"kind": "relay", "address": user + "@" + relay["host"] + ":" + str(relay["port"]), "relay": relay}
-    else:
-        if not is_ssh_address(raw.get("address")):
-            raise HelperError("invalid", "address must be host, user@host or user@host:port")
-        route = {"kind": raw["kind"], "address": raw["address"]}
+        return {"kind": "relay", "address": user + "@" + relay["host"] + ":" + str(relay["port"]), "relay": relay}
+    if not is_ssh_address(raw.get("address")):
+        raise HelperError("invalid", "address must be host, user@host or user@host:port")
+    return {"kind": raw["kind"], "address": raw["address"]}
+
+
+def write_shared_json(path, value):
+    temp = path + ".tmp-" + str(os.getpid())
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        json.dump(value, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+
+
+def manager_identity(home, args):
+    me = require_identity(home, args)
     entries = read_entries_raw(home, "people")
     assign_manager_if_none(entries)
     require_manager(entries, me["id"])
+    return me
+
+
+def route_lock(home):
     ensure_dir0700(shared_dir(home))
-    lockpath = os.path.join(shared_dir(home), "route.lock")
-    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        stored = dict(route)
-        stored["setBy"] = me["id"]
-        stored["updatedAt"] = int(time.time() * 1000)
-        path = route_path(home)
-        temp = path + ".tmp-" + str(os.getpid())
-        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-            json.dump({"route": stored}, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
+    lock = os.fdopen(os.open(os.path.join(shared_dir(home), "route.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    return lock
+
+
+def stored_route(route, me_id):
+    stored = dict(route)
+    stored["setBy"] = me_id
+    stored["updatedAt"] = int(time.time() * 1000)
+    return stored
+
+
+def cmd_route_set(args):
+    home = os.path.expanduser("~")
+    me = require_identity(home, args)
+    route = requested_route(args.get("route"), "route")
+    entries = read_entries_raw(home, "people")
+    assign_manager_if_none(entries)
+    require_manager(entries, me["id"])
+    with route_lock(home) as lock:
+        write_shared_json(route_path(home), {"route": stored_route(route, me["id"])})
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return {"route": route}
+
+
+# 第一条线路只在 route.json：旧版助手、旧版 Orbita 只读它。读的时候按地址去重：旧版 route-set 可能把第一条改成 lines.json 里已有的一条。
+
+MAX_LINES = 8
+
+
+def address_key(address):
+    # 与客户端 lineAddressKey 同一口径
+    parts = address.split("@")
+    user = parts[0] if len(parts) == 2 else ""
+    host = parts[-1]
+    port = 22
+    if host.count(":") == 1:
+        host, port_text = host.split(":")
+        port = int(port_text)
+    host = host.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    if ":" in host:
+        try:
+            host = ":".join(format(int(group, 16), "x") for group in ipaddress.IPv6Address(host).exploded.split(":"))
+        except ValueError:
+            pass
+    return user + "@" + host + ":" + str(port)
+
+
+def lines_path(home):
+    return os.path.join(shared_dir(home), "lines.json")
+
+
+def read_extra_entries(home):
+    try:
+        with open(lines_path(home), "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    items = raw.get("lines") if isinstance(raw, dict) else None
+    out = []
+    for item in items if isinstance(items, list) else []:
+        line = clean_route(item)
+        if line is None:
+            continue
+        added_by = item.get("addedBy")
+        added_at = item.get("addedAt")
+        line["addedBy"] = added_by if isinstance(added_by, str) and PERSON_ID_RE.match(added_by) is not None else ""
+        line["addedAt"] = added_at if isinstance(added_at, int) and not isinstance(added_at, bool) and added_at >= 0 else 0
+        out.append(line)
+    return out
+
+
+def read_lines(home):
+    first = read_route(home)
+    if first is None:
+        return []
+    out = [first]
+    seen = {address_key(first["address"])}
+    for entry in read_extra_entries(home):
+        key = address_key(entry["address"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(clean_route(entry))
+        if len(out) >= MAX_LINES:
+            break
+    return out
+
+
+def cmd_line_add(args):
+    home = os.path.expanduser("~")
+    me = manager_identity(home, args)
+    line = requested_route(args.get("line"), "line")
+    with route_lock(home) as lock:
+        current = read_lines(home)
+        key = address_key(line["address"])
+        if any(address_key(each["address"]) == key for each in current):
+            raise HelperError("duplicate", "this linked computer already has a line at " + line["address"])
+        if len(current) >= MAX_LINES:
+            raise HelperError("too-many", "a linked computer keeps at most " + str(MAX_LINES) + " lines")
+        if read_route(home) is None:
+            write_shared_json(route_path(home), {"route": stored_route(line, me["id"])})
+        else:
+            extras = [entry for entry in read_extra_entries(home) if address_key(entry["address"]) != key]
+            added = dict(line)
+            added["addedBy"] = me["id"]
+            added["addedAt"] = int(time.time() * 1000)
+            write_shared_json(lines_path(home), {"lines": extras + [added]})
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return {"lines": read_lines(home)}
+
+
+def cmd_line_remove(args):
+    home = os.path.expanduser("~")
+    me = manager_identity(home, args)
+    address = args.get("address")
+    if not is_ssh_address(address):
+        raise HelperError("invalid", "address must be host, user@host or user@host:port")
+    key = address_key(address)
+    with route_lock(home) as lock:
+        current = read_lines(home)
+        if not any(address_key(each["address"]) == key for each in current):
+            raise HelperError("no-line", "this linked computer has no line at " + address)
+        if len(current) == 1:
+            raise HelperError("last-line", "a linked computer always keeps its first line")
+        first_key = address_key(current[0]["address"])
+        extras = [entry for entry in read_extra_entries(home) if address_key(entry["address"]) not in (key, first_key)]
+        if key == first_key:
+            promoted = clean_route(extras.pop(0))
+            # 先写第一条：中途断了，两个文件里各有一份同一个地址，读的时候去重
+            write_shared_json(route_path(home), {"route": stored_route(promoted, me["id"])})
+        write_shared_json(lines_path(home), {"lines": extras})
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return {"lines": read_lines(home)}
 
 
 # ~/.orbita-shared/notes.jsonl：只追加、一行一条记录，在 notes.lock 下写，0600。写之前若末尾不是换行（上一次写到一半被 kill），
@@ -4667,6 +4803,8 @@ def main():
         "authorize-key": cmd_authorize_key,
         "host-keys": cmd_host_keys,
         "route-set": cmd_route_set,
+        "line-add": cmd_line_add,
+        "line-remove": cmd_line_remove,
         "invite-create": cmd_invite_create,
         "invite-withdraw": cmd_invite_withdraw,
     }

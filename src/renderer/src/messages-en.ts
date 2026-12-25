@@ -24,12 +24,20 @@ import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 const ROUTE_EN: Record<CloudRouteKind, string> = { direct: "Direct", tailscale: "Tailscale", relay: "Relay" };
 
 /** 邀请里 Orbita 读的那几行：邀请消息与给智能体的提示词共用，两处不会走样 */
-const inviteBlockEn = (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null, code?: string | null): string =>
+const inviteBlockEn = (
+  computer: string,
+  ssh: string,
+  fingerprints: readonly string[],
+  route?: CloudRouteKind | null,
+  code?: string | null,
+  others: readonly { kind: CloudRouteKind; ssh: string }[] = [],
+): string =>
   [
     `Name: ${computer}`,
     `Address: ${ssh}`,
     ...(route === undefined || route === null ? [] : [`Route: ${ROUTE_EN[route]}`]),
     ...fingerprints.map((fingerprint) => `Host fingerprint: ${fingerprint}`),
+    ...others.map((line) => `Other route: ${ROUTE_EN[line.kind]} ${line.ssh}`),
     ...(code === undefined || code === null ? [] : [`Invite code: ${code}`]),
   ].join("\n");
 
@@ -5907,11 +5915,18 @@ export const en = {
       action: "Invite a colleague",
       title: (computer: string) => `Invite a colleague to ${computer}`,
       messageLabel: "Send this to your colleague:",
-      message: (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null, code?: string | null) =>
+      message: (
+        computer: string,
+        ssh: string,
+        fingerprints: readonly string[],
+        route?: CloudRouteKind | null,
+        code?: string | null,
+        others?: readonly { kind: CloudRouteKind; ssh: string }[],
+      ) =>
         [
           `You're invited to link with ${computer}. In Orbita, open Settings › Interconnect › Add linked computer and paste this whole message.`,
           "",
-          inviteBlockEn(computer, ssh, fingerprints, route, code),
+          inviteBlockEn(computer, ssh, fingerprints, route, code, others),
         ].join("\n"),
       block: (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null) => inviteBlockEn(computer, ssh, fingerprints, route),
       fingerprintReading: (_computer: string) => "Reading the host fingerprint…",

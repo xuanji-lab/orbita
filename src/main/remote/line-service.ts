@@ -3,8 +3,8 @@
  * 结果只记在这个进程的内存里（界面重开时能读到上一次），不落盘、不发出去。
  */
 import {
-  canonicalHost,
   classifyLine,
+  lineAddressKey,
   isLineCheckArgs,
   isLineCompareArgs,
   rankLines,
@@ -19,10 +19,12 @@ import { parseSshAddress, type CloudRoute } from "../../shared/remote-setup.ts";
 import type { MeasureTarget } from "./line-check.ts";
 
 export interface LineComputer {
-  /** 本机记着、平时连的地址 */
   ssh: string;
-  /** 本机记着的这台的线路（名册缓存里的那份）；没记过是 null */
+  /** null = 没记过 */
   route: CloudRoute | null;
+  /** 不在 = 没读到过，或那边的助手只认一条 */
+  lines?: readonly CloudRoute[];
+  pinned?: () => readonly string[];
 }
 
 export interface LineServiceDeps {
@@ -30,30 +32,29 @@ export interface LineServiceDeps {
   measure: (target: MeasureTarget, signal: AbortSignal) => Promise<LineCheckDone>;
 }
 
-/** 同一个地址的口径：账号原样、主机按 canonicalHost、不写端口算 22 */
-export function lineKey(ssh: string): string | null {
-  const parsed = parseSshAddress(ssh);
-  if (!parsed.ok) return null;
-  return `${parsed.address.user ?? ""}@${canonicalHost(parsed.address.host)}:${String(parsed.address.port ?? 22)}`;
-}
+export const lineKey = lineAddressKey;
 
-export function lineTarget(ssh: string, recordedRelay: boolean): MeasureTarget | null {
+export function lineTarget(ssh: string, recordedRelay: boolean, options?: readonly string[]): MeasureTarget | null {
   const parsed = parseSshAddress(ssh);
   const kind = classifyLine(ssh, recordedRelay);
   if (!parsed.ok || kind === null) return null;
-  return { ssh, host: parsed.address.host, kind };
+  return { ssh, host: parsed.address.host, kind, ...(options === undefined ? {} : { options }) };
 }
 
-/** 本机记着的地址在前；记下的线路换了个地址的再加一条。同一个地址只量一次 */
+/** 家地址之外的都带核这台公钥的选项：从不按地址各认各的主机密钥 */
 export function linesOfComputer(computer: LineComputer): MeasureTarget[] {
-  const route = computer.route;
+  const recorded = computer.lines ?? (computer.route === null ? [] : [computer.route]);
   const plainKey = lineKey(computer.ssh);
-  const routeKey = route === null ? null : lineKey(route.address);
+  const sameAsPlain = recorded.find((line) => lineKey(line.address) === plainKey);
   const lines: MeasureTarget[] = [];
-  const plain = lineTarget(computer.ssh, route !== null && route.kind === "relay" && routeKey === plainKey);
+  const plain = lineTarget(computer.ssh, sameAsPlain?.kind === "relay");
   if (plain !== null) lines.push(plain);
-  if (route !== null && routeKey !== null && routeKey !== plainKey) {
-    const other = lineTarget(route.address, route.kind === "relay");
+  const seen = new Set<string | null>([plainKey]);
+  for (const line of recorded) {
+    const key = lineKey(line.address);
+    if (key === null || seen.has(key)) continue;
+    seen.add(key);
+    const other = lineTarget(line.address, line.kind === "relay", computer.pinned?.());
     if (other !== null) lines.push(other);
   }
   return lines;
@@ -80,6 +81,19 @@ export class LineCheckService {
     const computer = await this.deps.computer(args.computerId);
     if (computer === null) return { invalid: `no linked computer with id ${args.computerId}` };
     return linesOfComputer(computer)[0] ?? { invalid: `the address of ${args.computerId} is not valid` };
+  }
+
+  lastOf(ssh: string): LineCheckResult | null {
+    return this.lastChecks.get(lineKey(ssh) ?? ssh) ?? null;
+  }
+
+  lastCompareOf(computerId: string): LineCompareResult | null {
+    return this.lastCompares.get(computerId) ?? null;
+  }
+
+  /** 同一个地址正在量时拿到的是正在量的那一次 */
+  measure(target: MeasureTarget): Promise<LineCheckDone> {
+    return this.run(target);
   }
 
   private run(target: MeasureTarget): Promise<LineCheckDone> {

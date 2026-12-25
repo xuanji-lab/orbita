@@ -3,7 +3,17 @@
  * 一台互联电脑可以有几条线路（本机记的地址、记下的 Tailscale 地址、中转站），每个人在自己的设备上量、自己选；
  * 结果只在本机内存里给界面读，不存、不发出去。句子由 renderer 按语言拼，这里只给枚举与数字。
  */
-import { isCloudComputerId, isSshTarget, parseSshAddress, type CloudUnreachable } from "./remote-setup.ts";
+import {
+  isCloudComputerId,
+  isCloudRelay,
+  isHostFingerprint,
+  isSshTarget,
+  parseCloudRoute,
+  parseSshAddress,
+  type CloudRelay,
+  type CloudRoute,
+  type CloudUnreachable,
+} from "./remote-setup.ts";
 
 export const LINE_ECHO_COUNT = 10;
 /** 中位数不超过它是好 */
@@ -266,4 +276,209 @@ export function isLineCheckArgs(value: unknown): value is LineCheckArgs {
 
 export function isLineCompareArgs(value: unknown): value is LineCompareArgs {
   return typeof value === "object" && value !== null && isCloudComputerId(Reflect.get(value, "computerId"));
+}
+
+export const LINES_MAX = 8;
+
+/** 同一个地址的口径：账号原样、主机按 canonicalHost、不写端口算 22；地址不合格回 null */
+export function lineAddressKey(ssh: string): string | null {
+  const parsed = parseSshAddress(ssh);
+  if (!parsed.ok) return null;
+  return `${parsed.address.user ?? ""}@${canonicalHost(parsed.address.host)}:${String(parsed.address.port ?? 22)}`;
+}
+
+export function sameLine(a: string, b: string): boolean {
+  const x = lineAddressKey(a);
+  return x !== null && x === lineAddressKey(b);
+}
+
+/** 过了 ssh 边界或读自磁盘：不合格的丢掉，同一个地址只留第一次出现的，至多 LINES_MAX 条；不是数组是 null */
+export function parseCloudLines(value: unknown): CloudRoute[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: CloudRoute[] = [];
+  for (const item of value) {
+    const line = parseCloudRoute(item);
+    if (line === null || out.some((seen) => sameLine(seen.address, line.address))) continue;
+    out.push(line);
+    if (out.length >= LINES_MAX) break;
+  }
+  return out;
+}
+
+export function lineWorks(line: LineCheckDone): boolean {
+  return line.outcome === "measured" && line.medianMs !== null;
+}
+
+/** 一条都不能用是 null */
+export function bestLine(ranked: readonly RankedLine[]): RankedLine | null {
+  return [...ranked].sort((a, b) => a.rank - b.rank).find(lineWorks) ?? null;
+}
+
+/** 中转站的地址由互联电脑上的助手拼（<登录名>@<中转站>:<端口>） */
+export type LineAddChoice = { kind: "direct" | "tailscale"; address: string } | { kind: "relay"; relay: CloudRelay };
+
+export interface LinesArgs {
+  computerId: string;
+}
+
+export interface LineAddArgs {
+  computerId: string;
+  line: LineAddChoice;
+}
+
+export interface LineAddressArgs {
+  computerId: string;
+  address: string;
+}
+
+/**
+ * best：加好这台之后量了每一条，默认用了最好的那条；person：人自己选的；failover：正在用的那条连不上，本机自己换的；back：换回去的
+ */
+export type LineSwitchBy = "best" | "person" | "failover" | "back";
+
+export interface LineSwitch {
+  from: string;
+  to: string;
+  /** 本机钟 */
+  at: number;
+  by: LineSwitchBy;
+  /** 只有 failover 有：原来那条为什么连不上（同「测试连接」的原因码），detail 是 ssh 的原话（已截断） */
+  cause: { reason: CloudUnreachable; detail: string } | null;
+}
+
+/**
+ * - own：本机加这台时用的那个地址，主机密钥照本机自己的 known_hosts 核（同以前）；
+ * - pinned：本机记着这台的主机公钥（经一条核过的连接从互联电脑上读来的），这条线路出示的必须是其中之一；
+ * - unpinned：还没记下这台的主机公钥，这条线路先不用（从不在这条线路上接受新的主机密钥）
+ */
+export type LineHostKey = "own" | "pinned" | "unpinned";
+
+export interface LineView {
+  line: CloudRoute;
+  first: boolean;
+  /** false = 互联电脑上没有这一条，是本机加这台时用的地址 */
+  recorded: boolean;
+  inUse: boolean;
+  hostKey: LineHostKey;
+  /** 最近一次这条线路出示的不是这台的主机密钥：拒了、没用它。detail 只进「看原话」 */
+  refused: { at: number; detail: string } | null;
+  /** 只在内存里；没量过是 null */
+  last: LineCheckDone | null;
+}
+
+export interface LinesView {
+  computerId: string;
+  /** 互联电脑上记着的顺序（第一条在前）；本机加这台时的地址不在其中就补在最后 */
+  lines: LineView[];
+  inUse: string;
+  /** 没换过是 null */
+  previous: string | null;
+  lastSwitch: LineSwitch | null;
+  /** 默认用最好那条时量的结果（按 rank 排好）；不是这样选的是 null */
+  basis: RankedLine[] | null;
+  /**
+   * lines = 互联电脑上的助手记得几条线路；route-only = 那边的助手太旧，只认一条，加不了；unknown = 还没连上读过。
+   * 本机连不上时 lines 是上次读到的
+   */
+  helper: "lines" | "route-only" | "unknown";
+}
+
+/**
+ * - unsupported：互联电脑上的助手太旧，只认一条线路，什么都没改；
+ * - duplicate：已经有这个地址；last-line：只剩这一条；no-line：没有这一条；too-many：已经有 LINES_MAX 条；
+ * - password-on / mismatch / refused / timeout / no-fingerprints：加中转站之前从中转站那个端口读主机密钥（同 relayTest），没对上就不存
+ */
+export type LineEditFailure =
+  | "unsupported"
+  | "not-manager"
+  | "no-name"
+  | "offline"
+  | "not-found"
+  | "invalid"
+  | "duplicate"
+  | "last-line"
+  | "no-line"
+  | "too-many"
+  | "password-on"
+  | "mismatch"
+  | "refused"
+  | "timeout"
+  | "no-fingerprints";
+
+export type LineEditResult = { ok: true; view: LinesView } | { ok: false; failure: LineEditFailure; detail: string };
+
+/**
+ * 选之前先在那条线路上连一次（严格核主机密钥、限时）：连不上就不换，reason 同「测试连接」；host-key-changed = 出示了别的主机密钥。
+ * no-previous：没有可以换回去的
+ */
+export type LineChooseResult =
+  | { ok: true; view: LinesView }
+  | { ok: false; failure: "not-found" | "no-line" | "no-previous"; detail: string }
+  | { ok: false; failure: "unreachable"; reason: CloudUnreachable; detail: string };
+
+export interface LineSwitchedEvent {
+  computerId: string;
+  switch: LineSwitch;
+  view: LinesView;
+}
+
+export interface InvitationLine {
+  kind: LineKind;
+  ssh: string;
+}
+
+/**
+ * 还没加这台时量邀请里的每一条。第一条照本机 known_hosts 核（第 2 步记进去的）；其余几条先读它出示的主机密钥，
+ * 指纹在邀请里才量，不在就算 host-key-changed，邀请里没有指纹就算 host-key——都不接受、不记
+ */
+export interface LineInvitationArgs {
+  lines: InvitationLine[];
+  fingerprints: string[];
+}
+
+/** chosen = 最好的那条能用的地址；一条都不能用（多半是还没登记公钥：no-key）是 null，加好这台之后再量 */
+export type LineInvitationResult = { outcome: "compared"; lines: RankedLine[]; chosen: string | null } | { outcome: "invalid"; detail: string };
+
+export const remoteLinesChannels = {
+  list: "remote:lines-list",
+  add: "remote:lines-add",
+  remove: "remote:lines-remove",
+  choose: "remote:lines-choose",
+  back: "remote:lines-back",
+  invitation: "remote:lines-invitation",
+} as const;
+
+/** 载荷是 LineSwitchedEvent：本机自己换了线路（默认选最好的、正在用的连不上） */
+export const remoteLinesPushChannels = {
+  switched: "remote:lines-switched",
+} as const;
+
+export function isLinesArgs(value: unknown): value is LinesArgs {
+  return typeof value === "object" && value !== null && isCloudComputerId(Reflect.get(value, "computerId"));
+}
+
+export function isLineAddArgs(value: unknown): value is LineAddArgs {
+  if (!isLinesArgs(value)) return false;
+  const line: unknown = Reflect.get(value, "line");
+  if (typeof line !== "object" || line === null) return false;
+  const kind: unknown = Reflect.get(line, "kind");
+  if (kind === "relay") return isCloudRelay(Reflect.get(line, "relay"));
+  return (kind === "direct" || kind === "tailscale") && isSshTarget(Reflect.get(line, "address"));
+}
+
+export function isLineAddressArgs(value: unknown): value is LineAddressArgs {
+  return isLinesArgs(value) && isSshTarget(Reflect.get(value, "address"));
+}
+
+export function isLineInvitationArgs(value: unknown): value is LineInvitationArgs {
+  if (typeof value !== "object" || value === null) return false;
+  const lines: unknown = Reflect.get(value, "lines");
+  const fingerprints: unknown = Reflect.get(value, "fingerprints");
+  if (!Array.isArray(lines) || lines.length === 0 || lines.length > LINES_MAX) return false;
+  if (!Array.isArray(fingerprints) || fingerprints.length > 16 || !fingerprints.every(isHostFingerprint)) return false;
+  return lines.every((line: unknown) => {
+    if (typeof line !== "object" || line === null) return false;
+    const kind: unknown = Reflect.get(line, "kind");
+    return (kind === "direct" || kind === "tailscale" || kind === "relay") && isSshTarget(Reflect.get(line, "ssh"));
+  });
 }

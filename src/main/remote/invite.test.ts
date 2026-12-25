@@ -163,10 +163,12 @@ describe("互联电脑自己的主机密钥指纹（邀请消息用，真助手�
     const dir = await mkdtemp(join(tmpdir(), "orbita-hostkeys-"));
     try {
       const expected: Record<string, string> = {};
+      const lines: Record<string, string> = {};
       for (const kind of ["rsa", "ecdsa", "ed25519"] as const) {
         const file = join(dir, `ssh_host_${kind}_key`);
         execFileSync("ssh-keygen", ["-q", "-t", kind, "-N", "", "-C", "root@labbox", "-f", file]);
         const [type = "", body = ""] = (await readFile(`${file}.pub`, "utf8")).trim().split(" ");
+        lines[type] = `${type} ${body}`;
         expected[type] = execFileSync("ssh-keygen", ["-l", "-E", "sha256", "-f", `${file}.pub`], { encoding: "utf8" }).split(" ")[1] ?? "";
         assert.equal(sshFingerprint(body), expected[type]);
       }
@@ -178,10 +180,11 @@ describe("互联电脑自己的主机密钥指纹（邀请消息用，真助手�
       await writeFile(helper, source, "utf8");
       const run = spawnSync("python3", [helper, "--stdin"], { env: { PATH: "/usr/bin:/bin", HOME: dir }, input: `${JSON.stringify({ cmd: "host-keys", args: {} })}\n`, encoding: "utf8" });
       const reply = JSON.parse(run.stdout.trim()) as { ok: boolean; data: { keys: { type: string; fingerprint: string }[] } };
+      // key = 公钥本身（不带注释）：本机据此把这台的主机公钥记下来，别的线路出示的必须是其中之一
       assert.deepEqual(reply.data.keys, [
-        { type: "ssh-ed25519", fingerprint: expected["ssh-ed25519"] },
-        { type: "ecdsa-sha2-nistp256", fingerprint: expected["ecdsa-sha2-nistp256"] },
-        { type: "ssh-rsa", fingerprint: expected["ssh-rsa"] },
+        { type: "ssh-ed25519", fingerprint: expected["ssh-ed25519"], key: lines["ssh-ed25519"] },
+        { type: "ecdsa-sha2-nistp256", fingerprint: expected["ecdsa-sha2-nistp256"], key: lines["ecdsa-sha2-nistp256"] },
+        { type: "ssh-rsa", fingerprint: expected["ssh-rsa"], key: lines["ssh-rsa"] },
       ]);
     } finally {
       await rm(dir, { recursive: true, force: true });

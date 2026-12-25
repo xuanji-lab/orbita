@@ -22,6 +22,7 @@ import {
   type RemoteTranscriptUpdate,
 } from "../../shared/remote-sessions.ts";
 import {
+  fixtureLines as fixtureLinesOf,
   isRemoteFixtureScene,
   PersonPicturesFixture,
   RemoteChatFixture,
@@ -117,12 +118,33 @@ import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { HostKeyService } from "./host-key.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
 import { RouteService } from "./route.ts";
-import { createLineCheckDuplexer, measureLine } from "./line-check.ts";
-import { fixtureMeasure } from "./line-fixture.ts";
+import { createLineCheckDuplexer, measureLine, testLine } from "./line-check.ts";
+import { FIXTURE_FAILOVER_AFTER_MS, fixtureLinesDeps, fixtureMeasure } from "./line-fixture.ts";
 import { LineCheckService, lineCheckHandlers, type LineServiceDeps } from "./line-service.ts";
+import { LinePins } from "./line-pins.ts";
+import { LineStore } from "./line-store.ts";
+import { linesComputerOf, LinesService, type LineEditOutcome } from "./lines.ts";
 import { readTailscalePath } from "./tailscale-status.ts";
 import type { SshDuplexer } from "./ssh-exec.ts";
-import { remoteLineChannels, type LineCheckResult, type LineCompareResult, type LineLast } from "../../shared/remote-line.ts";
+import {
+  isLineAddArgs,
+  isLineAddressArgs,
+  isLineInvitationArgs,
+  isLinesArgs,
+  remoteLineChannels,
+  remoteLinesChannels,
+  remoteLinesPushChannels,
+  sameLine,
+  type LineChooseResult,
+  type LineCheckDone,
+  type LineCheckResult,
+  type LineCompareResult,
+  type LineEditResult,
+  type LineInvitationResult,
+  type LineLast,
+  type LineSwitchedEvent,
+  type LinesView,
+} from "../../shared/remote-line.ts";
 import { runLocal, runLocalWithInput } from "./local-run.ts";
 import { InviteKeyStore } from "./invite-keys.ts";
 import { HeldInvites, redeemWithKey } from "./invite-redeem.ts";
@@ -165,7 +187,15 @@ export function registerRemoteIpc(
   pictures: PersonPictureStore | null = null,
   carry: () => CommentCarry | null = () => null,
   outputs: RemoteOutputsSource | null = null,
-): { reader: CloudSessionsReader; handoffCloud: HandoffCloud; cloudLinks: () => Promise<CloudLinkView[]>; carryRemote: CarryRemote } {
+  onLineSwitched: () => void = () => undefined,
+): {
+  reader: CloudSessionsReader;
+  handoffCloud: HandoffCloud;
+  cloudLinks: () => Promise<CloudLinkView[]>;
+  carryRemote: CarryRemote;
+  /** fixture 开着、没有设置服务时是 null */
+  lines: LinesService | null;
+} {
   // 只给原型截「读取中」用，真实数据源不读它
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
   const fixtureDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
@@ -244,7 +274,7 @@ export function registerRemoteIpc(
   const notesFixture = scene === null ? null : new RemoteNotesFixture(scene, broadcastFixture);
   // 带邀请码的那一条的临时私钥（0600）；fixture 另用一个目录
   const inviteKeys = new InviteKeyStore(join(dirname(configPath), scene === null ? "remote-invites" : "remote-invites-fixture"));
-  const cloudLinks = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, join(dirname(configPath), "remote-relay-drafts.json"), carry);
+  const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, dirname(configPath), carry, onLineSwitched);
   registerRemoteNotesIpc(notesFixture, service, notes);
   registerRemotePicturesIpc(scene, pictures);
   const carryRemote: CarryRemote =
@@ -273,9 +303,9 @@ export function registerRemoteIpc(
   registerRemoteOutputsIpc(scene === null ? outputs : new RemoteOutputsFixture(scene), scene !== null);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
-    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks, carryRemote };
+    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks, carryRemote, lines };
   }
-  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks, carryRemote };
+  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks, carryRemote, lines };
 }
 
 const OUTPUTS_OFF = "shared workspace outputs not available";
@@ -423,9 +453,12 @@ function registerRemoteSetupIpc(
   mirror: MirrorService | null,
   pending: PendingAdditionsStore,
   inviteKeys: InviteKeyStore,
-  relayDraftsPath: string,
+  configDir: string,
   carry: () => CommentCarry | null,
-): () => Promise<CloudLinkView[]> {
+  onLineSwitched: () => void,
+): { links: () => Promise<CloudLinkView[]>; lines: LinesService | null } {
+  const relayDraftsPath = join(configDir, "remote-relay-drafts.json");
+  let lines: LinesService | null = null;
   const real = (): CloudSetupService => {
     if (setup === null) throw new Error(SETUP_OFF);
     return setup;
@@ -501,7 +534,11 @@ function registerRemoteSetupIpc(
       await new Promise((resolve) => setTimeout(resolve, 400));
       result = pushFixture(event.sender, fixture.addNamed(raw));
     }
-    if (result.ok) await held.named(raw.draft.ssh);
+    if (result.ok) {
+      await held.named(raw.draft.ssh);
+      const added = result.settings.computers.find((computer) => sameLine(computer.ssh, raw.draft.ssh));
+      if (added !== undefined) void lines?.joined(added.id).catch(() => null);
+    }
     return result;
   });
   ipcMain.handle(remoteSetupChannels.pendingList, (): Promise<CloudPendingAddition[]> => pending.list());
@@ -650,7 +687,56 @@ function registerRemoteSetupIpc(
     await new Promise((resolve) => setTimeout(resolve, 900));
     return fixture.relayTest(raw.computerId, raw.relay);
   });
-  registerLineCheckIpc(fixture, setup);
+  const checks = lineChecks(fixture, setup, () => lines);
+  registerLineCheckIpc(checks);
+  const broadcastSwitched = (event: LineSwitchedEvent): void => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(remoteLinesPushChannels.switched, event);
+    }
+    onLineSwitched();
+  };
+  if (fixture !== null) {
+    lines = new LinesService(
+      fixtureLinesDeps({
+        setup: fixture,
+        checks,
+        store: new LineStore({ path: null }),
+        pins: new LinePins({ dir: join(configDir, "remote-lines-fixture") }),
+        onSwitched: broadcastSwitched,
+      }),
+    );
+    const fixtureLines = lines;
+    setTimeout(() => {
+      void fixtureLines.failover("gpu-lab", { reason: "timeout", detail: "ssh: connect to host gpu-lab port 22: Operation timed out" });
+    }, FIXTURE_FAILOVER_AFTER_MS).unref();
+  } else if (setup !== null && hostKeys !== null && route !== null) {
+    lines = new LinesService({
+      computers: async () => (await setup.get()).computers.map(linesComputerOf),
+      checks,
+      test: (target) => testLine(runLocal, target),
+      hostKeys: (id) => setup.hostKeyLines(id),
+      homeMatches: async (home, fingerprints) => (await hostKeys.recorded(home, fingerprints)).kind === "match",
+      offered: (target) => hostKeys.offered(target),
+      add: async (id, choice): Promise<LineEditOutcome> => {
+        if (choice.kind === "relay") {
+          const checked = await route.relayCheck(id, choice.relay);
+          if (checked.outcome !== "match") return relayFailure(checked);
+        }
+        const added = await setup.lineAdd(id, choice);
+        if (added.ok && choice.kind === "relay") await route.relaySaved(id);
+        return added;
+      },
+      remove: (id, address) => setup.lineRemove(id, address),
+      refresh: async (id) => {
+        await setup.probe({ id, automatic: true });
+      },
+      store: new LineStore({ path: join(configDir, "remote-lines.json") }),
+      pins: new LinePins({ dir: join(configDir, "remote-lines") }),
+      onSwitched: broadcastSwitched,
+    });
+    void lines.init().catch((error: unknown) => console.warn(`[remote] 线路初始化失败：${error instanceof Error ? error.message : String(error)}`));
+  }
+  registerLinesIpc(lines);
   ipcMain.handle(remoteSetupChannels.relayDrafts, (): CloudRelayDrafts | Promise<CloudRelayDrafts> =>
     fixture !== null ? fixture.relayDrafts() : route === null ? {} : route.drafts(),
   );
@@ -659,24 +745,78 @@ function registerRemoteSetupIpc(
     if (fixture !== null) return fixture.saveRelayDraft(raw.computerId, raw.draft);
     return route === null ? {} : route.saveDraft(raw.computerId, raw.draft);
   });
-  return links;
+  return { links, lines };
 }
 
-/** fixture 开着时照表给、不连 ssh、不读本机 tailscale */
-function registerLineCheckIpc(fixture: RemoteSetupFixture | null, setup: CloudSetupService | null): void {
+function relayFailure(checked: Exclude<CloudRelayTestResult, { outcome: "match" }>): LineEditOutcome {
+  const outcome = checked.outcome;
+  if (outcome === "password-on" || outcome === "mismatch" || outcome === "refused" || outcome === "timeout" || outcome === "no-fingerprints") {
+    return { ok: false, failure: outcome, detail: checked.detail };
+  }
+  return { ok: false, failure: outcome === "not-found" ? "offline" : "invalid", detail: checked.detail };
+}
+
+const LINES_OFF = "linked computer lines not available";
+
+function registerLinesIpc(lines: LinesService | null): void {
+  ipcMain.handle(remoteLinesChannels.list, (_e, raw: unknown): Promise<LinesView | null> => {
+    if (!isLinesArgs(raw)) throw new Error("invalid lines args");
+    return lines === null ? Promise.resolve(null) : lines.list(raw.computerId);
+  });
+  ipcMain.handle(remoteLinesChannels.add, (_e, raw: unknown): Promise<LineEditResult> => {
+    if (!isLineAddArgs(raw)) throw new Error("invalid lines-add args");
+    const choice = raw.line.kind === "relay" ? { kind: "relay" as const, relay: { host: raw.line.relay.host, port: raw.line.relay.port, account: raw.line.relay.account } } : { kind: raw.line.kind, address: raw.line.address };
+    return lines === null ? Promise.resolve({ ok: false, failure: "offline", detail: LINES_OFF }) : lines.add(raw.computerId, choice);
+  });
+  ipcMain.handle(remoteLinesChannels.remove, (_e, raw: unknown): Promise<LineEditResult> => {
+    if (!isLineAddressArgs(raw)) throw new Error("invalid lines-remove args");
+    return lines === null ? Promise.resolve({ ok: false, failure: "offline", detail: LINES_OFF }) : lines.remove(raw.computerId, raw.address);
+  });
+  ipcMain.handle(remoteLinesChannels.choose, (_e, raw: unknown): Promise<LineChooseResult> => {
+    if (!isLineAddressArgs(raw)) throw new Error("invalid lines-choose args");
+    return lines === null ? Promise.resolve({ ok: false, failure: "not-found", detail: LINES_OFF }) : lines.choose(raw.computerId, raw.address);
+  });
+  ipcMain.handle(remoteLinesChannels.back, (_e, raw: unknown): Promise<LineChooseResult> => {
+    if (!isLinesArgs(raw)) throw new Error("invalid lines-back args");
+    return lines === null ? Promise.resolve({ ok: false, failure: "not-found", detail: LINES_OFF }) : lines.back(raw.computerId);
+  });
+  ipcMain.handle(remoteLinesChannels.invitation, (_e, raw: unknown): Promise<LineInvitationResult> => {
+    if (!isLineInvitationArgs(raw)) throw new Error("invalid lines-invitation args");
+    const args = { lines: raw.lines.map((line) => ({ kind: line.kind, ssh: line.ssh })), fingerprints: [...raw.fingerprints] };
+    return lines === null ? Promise.resolve({ outcome: "invalid", detail: LINES_OFF }) : lines.invitation(args);
+  });
+}
+
+/** fixture 开着时不连 ssh、不读本机 tailscale */
+function lineChecks(fixture: RemoteSetupFixture | null, setup: CloudSetupService | null, lines: () => LinesService | null): LineCheckService {
   let duplex: SshDuplexer | null = null;
   const realMeasure: LineServiceDeps["measure"] = (target, signal) => {
     duplex ??= createLineCheckDuplexer();
     return measureLine(target, { duplex, tailscale: (host) => readTailscalePath(host, { run: runLocal }) }, signal);
   };
-  const service = new LineCheckService({
+  const measure = fixture !== null ? fixtureMeasure() : realMeasure;
+  return new LineCheckService({
     computer: async (id) => {
       const settings = fixture !== null ? fixture.get() : setup === null ? null : await setup.get();
       const found = settings?.computers.find((computer) => computer.id === id);
-      return found === undefined ? null : { ssh: found.ssh, route: found.roster?.route ?? null };
+      if (found === undefined) return null;
+      const recorded = fixture !== null ? fixtureLinesOf(found.name) : linesComputerOf(found).lines;
+      return {
+        ssh: found.ssh,
+        route: found.roster?.route ?? null,
+        ...(recorded === null ? {} : { lines: recorded }),
+        pinned: () => lines()?.pinOptions(id) ?? [],
+      };
     },
-    measure: fixture !== null ? fixtureMeasure() : realMeasure,
+    measure: async (target, signal): Promise<LineCheckDone> => {
+      const result = await measure(target, signal);
+      void lines()?.observe(result).catch(() => undefined);
+      return result;
+    },
   });
+}
+
+function registerLineCheckIpc(service: LineCheckService): void {
   const handlers = lineCheckHandlers(service);
   ipcMain.handle(remoteLineChannels.check, (_e, raw: unknown): Promise<LineCheckResult> => handlers.check(raw));
   ipcMain.handle(remoteLineChannels.compare, (_e, raw: unknown): Promise<LineCompareResult> => handlers.compare(raw));

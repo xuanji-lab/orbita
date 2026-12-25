@@ -83,6 +83,16 @@ export class RouteService {
 
   /** 还收密码登录时不试；问不出照试 */
   async relayTest(computerId: string, relay: CloudRelay): Promise<CloudRelayTestResult> {
+    const checked = await this.relayCheck(computerId, relay);
+    if (checked.outcome !== "match") return checked;
+    const saved = await this.deps.saveRelay(computerId, relay);
+    if (!saved.ok) return { outcome: "save-failed", detail: `${saved.failure}: ${saved.detail}` };
+    await this.forgetDraft(computerId);
+    return { outcome: "match", settings: saved.settings, route: saved.route };
+  }
+
+  /** 对上了也不存 */
+  async relayCheck(computerId: string, relay: CloudRelay): Promise<{ outcome: "match" } | Exclude<CloudRelayTestResult, { outcome: "match" }>> {
     const computer = await this.deps.computer(computerId);
     if (computer === null) return { outcome: "failed", detail: `no linked computer with id ${computerId}` };
     const auth = await this.authMethods(computerId);
@@ -100,10 +110,11 @@ export class RouteService {
         detail: [`host key at ${relay.host}:${String(relay.port)}: ${offered.fingerprint} (${offered.type})`, ...own.map((key) => `host key of this linked computer: ${key.fingerprint} (${key.type})`)].join("\n"),
       };
     }
-    const saved = await this.deps.saveRelay(computerId, relay);
-    if (!saved.ok) return { outcome: "save-failed", detail: `${saved.failure}: ${saved.detail}` };
+    return { outcome: "match" };
+  }
+
+  async relaySaved(computerId: string): Promise<void> {
     await this.forgetDraft(computerId);
-    return { outcome: "match", settings: saved.settings, route: saved.route };
   }
 
   async drafts(): Promise<CloudRelayDrafts> {

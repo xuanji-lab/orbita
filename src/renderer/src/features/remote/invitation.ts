@@ -4,6 +4,9 @@
  *
  * 邀请码那一行先单独读走（它可能被折成几行、夹在代码块里），读走的行当空行，剩下的照旧按块读。
  * 旧版读不认得这个标签，把它当一句别的话：它在最后一行，断开的只是它自己。
+ *
+ * 「另一条线路：」同样先读走。它排在指纹之后、邀请码之前；旧版的标签只认行首的「线路：」，
+ * 这一行在旧版眼里是一句别的话，断开的是已经读完的那一块，旧版照第一条地址加入。
  */
 import { decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode } from "../../../../shared/invite-code.ts";
 import {
@@ -14,6 +17,7 @@ import {
   type CloudRouteKind,
   type SshAddressProblem,
 } from "../../../../shared/remote-setup.ts";
+import { LINES_MAX, type InvitationLine } from "../../../../shared/remote-line.ts";
 
 export type InvitationRead =
   | { kind: "empty" }
@@ -33,6 +37,10 @@ export type InvitationRead =
       code?: string;
       /** 写了「邀请码：」却读不出一个完整的码，或者读出了两个不同的 */
       badCode?: true;
+      /** 不含第一条（ssh） */
+      lines?: InvitationLine[];
+      /** 写了「另一条线路：」却读不出种类或合格的地址 */
+      badLines?: true;
     }
   | { kind: "address-problem"; problem: SshAddressProblem }
   | { kind: "two-addresses"; addresses: string[] }
@@ -316,6 +324,58 @@ function readCode(lines: readonly string[]): CodeRead {
   return { lines: out, code: only, bad: bad || codes.size > 1 };
 }
 
+const OTHER_LINE_LABEL = /^(?:另一条线路|其他线路|other\s*route|another\s*route)\s*:\s*(.*)$/i;
+
+interface OtherLinesRead {
+  /** 读走的行已换成空行 */
+  lines: string[];
+  found: InvitationLine[];
+  bad: boolean;
+}
+
+function otherLineOf(value: string): InvitationLine | null {
+  const words = value.normalize("NFKC").trim().split(/\s+/);
+  const kindWord = words[0] ?? "";
+  const kind = routeKindOf(kindWord);
+  if (kind === null) return null;
+  const ssh = addressValue(value.normalize("NFKC").trim().slice(kindWord.length));
+  return parseSshAddress(ssh).ok ? { kind, ssh } : null;
+}
+
+/** 聊天软件会把地址折到下一行 */
+function readOtherLines(lines: readonly string[]): OtherLinesRead {
+  const out = [...lines];
+  const found: InvitationLine[] = [];
+  let bad = false;
+  for (let at = 0; at < out.length; at += 1) {
+    const label = OTHER_LINE_LABEL.exec((out[at] ?? "").normalize("NFKC"));
+    if (label === null) continue;
+    out[at] = "";
+    const value = (label[1] ?? "").trim();
+    let line = otherLineOf(value);
+    const next = out[at + 1] ?? "";
+    if (line === null && routeKindOf(value) !== null && next !== "" && !LABEL.test(next.normalize("NFKC")) && !CODE_LABEL.test(next.normalize("NFKC"))) {
+      line = otherLineOf(`${value} ${next}`);
+      if (line !== null) {
+        out[at + 1] = "";
+        at += 1;
+      }
+    }
+    if (line === null) bad = true;
+    else found.push(line);
+  }
+  return { lines: out, found, bad };
+}
+
+function otherLines(found: readonly InvitationLine[], first: string): InvitationLine[] {
+  const out: InvitationLine[] = [];
+  for (const line of found) {
+    if (sameSshAddress(line.ssh, first) || out.some((seen) => sameSshAddress(seen.ssh, line.ssh))) continue;
+    if (out.length < LINES_MAX - 1) out.push(line);
+  }
+  return out;
+}
+
 /** 旧版邀请里地址与指纹在句子中间，不是「标签：值」的一行 */
 const LEGACY_ADDRESS = /ssh\s*(?:地址|address)\s*:\s*([^\s,。、「」]+)/gi;
 const LEGACY_FINGERPRINT = /(?:应该是|should be)\s*(sha256[:：]\S*)/gi;
@@ -346,7 +406,8 @@ export function readInvitation(text: string): InvitationRead {
   if (content.length === 0) return { kind: "empty" };
 
   const coded = readCode(lines);
-  const blocks = blocksOf(coded.lines);
+  const others = readOtherLines(coded.lines);
+  const blocks = blocksOf(others.lines);
   const addressed = blocks.filter((block) => block.addresses.length > 0);
   // 前后的话里顺手写了一行「地址：」（agent 说它先用哪个账号连过）不算第二份邀请：有名字或指纹的那一块才是邀请
   const complete = addressed.filter((block) => block.names.length > 0 || block.fingerprints.length > 0 || block.badFingerprints > 0);
@@ -357,6 +418,7 @@ export function readInvitation(text: string): InvitationRead {
     const names = withAddress.flatMap((block) => block.names);
     const name = names.find((candidate) => personNameProblem(candidate) === null) ?? null;
     const routes = unique(withAddress.flatMap((block) => block.routes));
+    const extra = otherLines(others.found, chosen.ssh);
     return {
       kind: "ok",
       ssh: chosen.ssh,
@@ -367,6 +429,8 @@ export function readInvitation(text: string): InvitationRead {
       ...(routes.length === 1 && routes[0] !== undefined ? { route: routes[0] } : {}),
       ...(coded.code !== null && !coded.bad ? { code: coded.code } : {}),
       ...(coded.bad ? { badCode: true as const } : {}),
+      ...(extra.length > 0 ? { lines: extra } : {}),
+      ...(others.bad ? { badLines: true as const } : {}),
     };
   }
 

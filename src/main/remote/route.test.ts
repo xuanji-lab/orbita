@@ -67,7 +67,7 @@ async function service(options: {
     },
     offered: (target) => {
       calls.offered.push(target);
-      return Promise.resolve(options.offered ?? { ok: true, type: "ssh-ed25519", fingerprint: OWN[0]?.fingerprint ?? "" });
+      return Promise.resolve(options.offered ?? { ok: true, type: "ssh-ed25519", fingerprint: OWN[0]?.fingerprint ?? "", key: "" });
     },
     run: (file, args) => {
       calls.ran.push([file, ...args]);
@@ -94,7 +94,7 @@ describe("中转站「试一次」：每一种结果；只有对上了才存线�
   });
 
   test("任何一把对上都算（ssh 先拿到哪种类型都行）", async () => {
-    const { route, calls, dir } = await service({ offered: { ok: true, type: "ssh-rsa", fingerprint: OWN[1]?.fingerprint ?? "" } });
+    const { route, calls, dir } = await service({ offered: { ok: true, type: "ssh-rsa", fingerprint: OWN[1]?.fingerprint ?? "", key: "" } });
     try {
       assert.equal((await route.relayTest("gpubox", RELAY)).outcome, "match");
       assert.equal(calls.saved.length, 1);
@@ -104,7 +104,7 @@ describe("中转站「试一次」：每一种结果；只有对上了才存线�
   });
 
   const failures: [string, Partial<Parameters<typeof service>[0]>, string][] = [
-    ["对面不是这台", { offered: { ok: true, type: "ssh-ed25519", fingerprint: `SHA256:${"C".repeat(43)}` } }, "mismatch"],
+    ["对面不是这台", { offered: { ok: true, type: "ssh-ed25519", fingerprint: `SHA256:${"C".repeat(43)}`, key: "" } }, "mismatch"],
     ["连接被拒", { offered: { ok: false, reason: "refused", detail: "Connection refused" } }, "refused"],
     ["没有回应", { offered: { ok: false, reason: "timeout", detail: "Operation timed out" } }, "timeout"],
     ["名字解析不了", { offered: { ok: false, reason: "not-found", detail: "Could not resolve hostname" } }, "not-found"],
