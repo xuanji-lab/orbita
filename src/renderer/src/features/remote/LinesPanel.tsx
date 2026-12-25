@@ -11,7 +11,7 @@ import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { Icon } from "../../shell/Icon";
 import { Menu } from "../../shell/Menu";
 import type { CloudViewer } from "./cloud-view.ts";
-import { addButtonsOf, addKindOf, compareDue, lastResultsOf, lineActionBlocked, lineEditText, lineNameOf, lineRowsOf, redrawOf, switchedViewOf, switchLineOf } from "./lines-panel.ts";
+import { addButtonsOf, addKindOf, lastResultsOf, lineActionBlocked, lineEditText, lineNameOf, lineRowsOf, measureOnOpen, redrawOf, switchedViewOf, switchLineOf } from "./lines-panel.ts";
 import { followRun } from "./progress-run.ts";
 import { RelayLineSteps } from "./RouteGuide.tsx";
 import { eventsOfResults, panelAdviceOf, measureStep, measureTerminal, NO_MEASURE, type MeasureRun } from "./terminal.ts";
@@ -25,11 +25,16 @@ export function LinesPanel(props: {
   /** 量完正在用的那条：行头那一句跟着它 */
   onInUse: (result: LineCheckDone) => void;
   onMeasuring: (measuring: boolean) => void;
+  /** 行尾的「再量一次」点过、还没量：量每一条，不管多新 */
+  asked: boolean;
+  onAskTaken: () => void;
+  /** 加完那一刻换过来、已经开着：终端摆上加时量的那一遍，页面不跟着往下滚 */
+  still: boolean;
 }) {
   const t = useT();
   const m = t.cloud.line;
   const words = t.cloud.lines;
-  const { computer, onInUse, onMeasuring } = props;
+  const { computer, onInUse, onMeasuring, onAskTaken } = props;
   const [view, setView] = useState<LinesView | null>(null);
   const [run, setRun] = useState<MeasureRun | null>(null);
   const [advice, setAdvice] = useState<string | null>(null);
@@ -39,7 +44,10 @@ export function LinesPanel(props: {
   const [adding, setAdding] = useState<"address" | "relay" | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
-  useFollowBottom(boxRef);
+  useFollowBottom(boxRef, !props.still);
+  const askedRef = useRef(props.asked);
+  askedRef.current = props.asked;
+  const loaded = useRef(false);
 
   const show = (results: readonly LineCheckDone[], next: LinesView): void => {
     setRun(eventsOfResults(results).reduce(measureStep, NO_MEASURE));
@@ -84,9 +92,12 @@ export function LinesPanel(props: {
       .lines({ computerId: computer.id })
       .then((next) => {
         if (!live || next === null) return;
+        loaded.current = true;
         setView(next);
         const last = lastResultsOf(next, computer.ssh);
-        if (compareDue(next, Date.now()) || last === null) measure();
+        const asked = askedRef.current;
+        if (asked) onAskTaken();
+        if (measureOnOpen(next, Date.now(), asked) || last === null) measure();
         else show(last, next);
       })
       .catch(() => undefined);
@@ -101,6 +112,13 @@ export function LinesPanel(props: {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [computer.id]);
+
+  useEffect(() => {
+    if (!props.asked || !loaded.current) return;
+    onAskTaken();
+    measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.asked]);
 
   const chosen = (result: LineChooseResult): void => {
     if (result.ok) {
@@ -182,11 +200,11 @@ export function LinesPanel(props: {
                 {row.action === "in-use" ? (
                   <span className="cloud-secondary">{words.inUse}</span>
                 ) : row.action === "back" ? (
-                  <button type="button" className="pv-btn line" disabled={blocked} onClick={back}>
+                  <button type="button" className="pv-btn line cl-row-btn" disabled={blocked} onClick={back}>
                     {words.back}
                   </button>
                 ) : (
-                  <button type="button" className="pv-btn line" disabled={blocked} onClick={() => choose(row.address)}>
+                  <button type="button" className="pv-btn line cl-row-btn" disabled={blocked} onClick={() => choose(row.address)}>
                     {words.choose}
                   </button>
                 )}

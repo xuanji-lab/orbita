@@ -17,3 +17,11 @@ const OS_ICONS: Readonly<Record<CloudOs, IconName>> = {
 export function osIconOf(os: CloudOs): IconName {
   return OS_ICONS[os];
 }
+
+/** 每一行名字前的方块：看出系统之后是系统的记号；还没连上、新的一行是一个虚线空方块 */
+export type RowAvatar = { kind: "pending" } | { kind: "system"; os: Exclude<CloudOs, "unknown">; icon: IconName };
+
+export function rowAvatarOf(os: CloudOs | null): RowAvatar {
+  if (os === null || os === "unknown") return { kind: "pending" };
+  return { kind: "system", os, icon: osIconOf(os) };
+}

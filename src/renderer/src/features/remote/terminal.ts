@@ -146,7 +146,7 @@ export function adviceOf(results: readonly LineCheckDone[], chosen: string | nul
   const remedy = view?.remedy ?? null;
   if (other === undefined || best.medianMs === null || other.medianMs === null || Math.round(other.medianMs - best.medianMs) < 1) {
     const one = rows.advice.one(kindWord(best, m), msWord(best, m), lossWord(best, m));
-    return remedy === null ? one : `${one} ${remedy}`;
+    return remedy === null ? one : rows.advice.withRemedy(one, remedy);
   }
   return rows.advice.best(kindWord(best, m), msWord(best, m), lossWord(best, m), kindWord(other, m), Math.round(other.medianMs - best.medianMs));
 }
@@ -172,7 +172,7 @@ export function panelAdviceOf(results: readonly LineCheckDone[], inUse: string |
   if (better === undefined) {
     const stay = rows.advice.stay(kindWord(used, m), msWord(used, m), lossWord(used, m));
     const remedy = lineViewOf(used, m)?.remedy ?? null;
-    return remedy === null ? stay : `${stay} ${remedy}`;
+    return remedy === null ? stay : rows.advice.withRemedy(stay, remedy);
   }
   return rows.advice.better(kindWord(better, m), msWord(better, m), lossWord(better, m), kindWord(used, m), msWord(used, m));
 }

@@ -95,8 +95,10 @@
   vertical-align: middle;
 }
 
-.cloud-intro {
-  margin: 0 0 var(--space-2);
+/* 设置页一行说明的字（.set-row-desc），不收窄；第一行的基线对齐左栏的「互联」，和下面那张卡隔一个行内边距 */
+.cloud-intro.set-row-desc {
+  max-width: none;
+  margin: var(--space-2-5) 0 var(--space-3);
 }
 .cloud-list {
   display: grid;
@@ -508,16 +510,6 @@
   display: flex;
   gap: var(--space-2);
 }
-.cloud-radios {
-  display: grid;
-  gap: var(--space-1-5);
-}
-.cloud-radios label {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1-5);
-}
 .cloud-editor-foot {
   display: flex;
   flex-wrap: wrap;
@@ -622,7 +614,10 @@
 .cl-item + .cl-item {
   border-top: 1px solid var(--color-border-subtle);
 }
+/* 整行可点；悬停的底色与焦点框四边都离卡框、行间发丝线、下面的终端与输入框一个 --space-2 */
 .cl-head {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: var(--space-2-5);
@@ -636,12 +631,38 @@
   text-align: left;
   cursor: pointer;
 }
-.cl-head:hover {
+.cl-head::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: var(--space-2);
+  border-radius: var(--radius-md);
+}
+.cl-head:hover::before {
   background: var(--color-bg-hover);
 }
 .cl-head:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
+  outline: none;
+}
+.cl-head:focus-visible::before {
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+/* 名字前的方块：和成员头像同一种圆角；看出系统之前是虚线空方块（同邀请中的那一格） */
+.cl-avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+}
+.cl-avatar[data-pending] {
+  border-style: dashed;
+  border-color: var(--color-border-default);
+  background: transparent;
 }
 .cl-title {
   display: flex;
@@ -738,6 +759,11 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) auto;
   column-gap: var(--space-4);
+  row-gap: var(--space-2);
+}
+/* 行里的按钮：设置页一行里的按钮那么高（28），两行的按钮框之间至少一个 --space-2 */
+.cloud-page .cl-row-btn {
+  height: var(--control-height-sm);
 }
 .cl-fact,
 .cl-fact-row {
@@ -752,7 +778,7 @@
   grid-column: 1 / 3;
   grid-template-columns: subgrid;
   align-items: center;
-  min-height: var(--control-height-md);
+  min-height: var(--control-height-sm);
   padding: 0;
   border: 0;
   background: transparent;
@@ -771,9 +797,10 @@
   background: var(--color-bg-hover);
 }
 .cl-fact-head:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
+  outline: none;
+}
+.cl-fact-head:focus-visible::before {
+  box-shadow: inset 0 0 0 2px var(--color-accent);
 }
 .cl-fact-label,
 .cl-fact-value {
@@ -794,52 +821,67 @@
   grid-column: 2 / -1;
   gap: var(--space-3);
   min-width: 0;
-  padding: var(--space-1) 0 var(--space-3);
+  padding: var(--space-2) 0 var(--space-1);
 }
 .cl-fact-body > .cloud-section {
   padding: 0;
   border-top: 0;
 }
-.cl-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--color-text-tertiary);
-}
-.cl-dot[data-tone="good"] {
-  background: var(--color-success);
-}
-.cl-dot[data-tone="ok"] {
-  background: var(--color-warning);
-}
-.cl-dot[data-tone="slow"] {
-  background: var(--color-danger);
-}
+/* 详情：标签 · 值 · 行尾的按钮（靠「邀请同事」那条右边）；每行和按钮一样高，行与行之间一个 --space-2 */
 .cl-details {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr) auto;
   column-gap: var(--space-4);
+  row-gap: var(--space-2);
   margin: 0;
 }
-.cl-details dt {
-  align-self: center;
+.cl-detail {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: var(--space-2);
+  align-items: center;
+}
+.cl-detail > dt {
+  grid-column: 1;
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
-.cl-details dd {
+.cl-detail > dd {
+  margin: 0;
+  min-width: 0;
+}
+.cl-detail-value {
+  grid-column: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  min-width: 0;
-  min-height: var(--control-height-md);
-  margin: 0;
+  min-height: var(--control-height-sm);
+  overflow-wrap: anywhere;
 }
-.cl-details dd[data-bad] > .orbita-icon {
+.cl-detail-value[data-bad] > .orbita-icon {
   flex: none;
   color: var(--color-danger);
+}
+.cl-detail-end {
+  grid-column: 3;
+  justify-self: end;
+}
+/* 设置页的下拉，字照这一页的正文（与行里按钮的字同一种），页上不多出一种字 */
+.cloud-page .cl-detail-end .select-control {
+  font-size: var(--font-size-base);
+}
+.cl-detail-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+.cl-detail-under {
+  grid-column: 2 / -1;
+}
+.cloud-page .cl-detail-input {
+  height: var(--control-height-sm);
 }
 
 /* 「线路」点开：终端、至多一句换过线的话、一行一条线路（种类 | 地址 | 上次的中位数 | 走这条 / 正在用 / 删掉）、加一条 */
@@ -853,12 +895,12 @@
   overflow-wrap: anywhere;
 }
 .cl-lines {
-  --cl-line-height: 32px;
+  --cl-line-height: var(--control-height-sm);
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
   grid-auto-rows: minmax(var(--cl-line-height), auto);
   column-gap: var(--space-4);
-  row-gap: var(--space-1);
+  row-gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -898,4 +940,14 @@
 }
 .cl-add-address {
   width: 100%;
+}
+
+/* 卡里不再套一张卡：邀请、起名字这些放在卡里时只是一列，不画框 */
+.cl-list .cloud-editor {
+  max-width: none;
+  margin-top: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
 }

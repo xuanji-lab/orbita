@@ -4,7 +4,30 @@ import { describe, it } from "node:test";
 import type { CloudMember, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { addressKey, askShownOf, bySeen, joinActionOf, keyAfterMove, linksLabelOf, membersSummaryOf, rowNameOf, savedBodyOf, withMove, withSeen, type JoinAction, type JoinActionInput } from "./computer-row.ts";
+import {
+  addressKey,
+  addressSaveOf,
+  askShownOf,
+  bySeen,
+  detailControlOf,
+  joinActionOf,
+  joinFinishedOf,
+  keyAfterMove,
+  linksLabelOf,
+  loginChoicesOf,
+  membersSummaryOf,
+  nameSaveOf,
+  rowBodyOf,
+  rowNameOf,
+  savedBodyOf,
+  withMove,
+  withSeen,
+  type JoinAction,
+  type JoinActionInput,
+} from "./computer-row.ts";
+import { isCloudComputerName } from "../../../../shared/remote-setup.ts";
+import { addressProblemOf } from "./setup-guide.ts";
+import { rowAvatarOf } from "./os-mark.ts";
 import { LINK_IDS, type ComputerLinks, type LinkState } from "../../../../shared/remote-links.ts";
 
 const rows = zh.cloud.rows;
@@ -194,5 +217,102 @@ describe("行按第一次画出来的先后排", () => {
     const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
     ok(page.includes("seen.current = withSeen(seen.current, listed.map(keyOf));"));
     ok(page.includes("const subjects = bySeen(listed, keyOf, seen.current);"));
+  });
+});
+
+describe("第五环成立的那一刻：这一行自己换成配好的样子", () => {
+  const all = links(["ok", "ok", "ok", "ok", "ok"]);
+  const four = links(["ok", "ok", "ok", "ok", "todo"]);
+
+  it("五环都成立、量线路与起名后的那一遍都停了才算走完", () => {
+    strictEqual(joinFinishedOf(all, false, false), true);
+    strictEqual(joinFinishedOf(four, false, false), false);
+    strictEqual(joinFinishedOf(all, true, false), false);
+    strictEqual(joinFinishedOf(all, false, true), false);
+    strictEqual(joinFinishedOf(null, false, false), false);
+  });
+
+  it("走完了、有存下的那台：配好的样子，「线路」开着；没存下的还是加的那一屏", () => {
+    deepStrictEqual(rowBodyOf({ savedRow: false, stored: true, joining: true, finished: true }), { kind: "saved", opened: "line" });
+    deepStrictEqual(rowBodyOf({ savedRow: true, stored: true, joining: true, finished: true }), { kind: "saved", opened: "line" });
+    deepStrictEqual(rowBodyOf({ savedRow: false, stored: false, joining: true, finished: true }), { kind: "join" });
+    deepStrictEqual(rowBodyOf({ savedRow: false, stored: true, joining: true, finished: false }), { kind: "join" });
+  });
+
+  it("还在加：加的那一屏，哪怕名单里已经是存下的那台；收起再点开：平常的样子，三行都收着", () => {
+    deepStrictEqual(rowBodyOf({ savedRow: true, stored: true, joining: true, finished: false }), { kind: "join" });
+    deepStrictEqual(rowBodyOf({ savedRow: true, stored: true, joining: false, finished: false }), { kind: "saved", opened: null });
+    deepStrictEqual(rowBodyOf({ savedRow: false, stored: false, joining: false, finished: false }), { kind: "join" });
+  });
+
+  it("接线：JoinRow 走完了告诉行；收起时忘掉走完过；存下的那台带着它自己的格子", () => {
+    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    ok(join.includes("const done = joinFinishedOf(links, measuring, choosing);"));
+    ok(join.includes("const finished = done && props.joined !== null;"));
+    ok(/useEffect\(\(\) => \{\s*if \(finished\) onFinished\(\);\s*\}, \[finished, onFinished\]\);/.test(join));
+    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    ok(page.includes("const body = rowBodyOf({ savedRow: subject.kind === \"saved\", stored: savedComputer !== null, joining, finished });"));
+    ok(/if \(!props\.open\) \{\s*setJoining\(false\);\s*setFinished\(false\);/.test(page));
+    ok(page.includes("links={props.heldLinks ?? props.links}"));
+    ok(page.includes("opened={body.opened}"));
+    ok(page.includes("const [opened, setOpened] = useState<FactOpen>(props.opened);"));
+  });
+});
+
+describe("详情：在行里改名字与地址，一次只改一行", () => {
+  it("在改的那一行是「保存」「取消」，别的行照常", () => {
+    strictEqual(detailControlOf("name", null), "edit");
+    strictEqual(detailControlOf("name", "name"), "save-cancel");
+    strictEqual(detailControlOf("address", "name"), "edit");
+    strictEqual(detailControlOf("address", "address"), "save-cancel");
+    strictEqual(detailControlOf("me", "address"), "edit");
+  });
+
+  it("名字：空着、超过 40 个字点不了并说为什么；和现在一样点不了但不说", () => {
+    deepStrictEqual(nameSaveOf("实验室", "gpubox", isCloudComputerName), { enabled: true, invalid: false });
+    deepStrictEqual(nameSaveOf("  gpubox ", "gpubox", isCloudComputerName), { enabled: false, invalid: false });
+    deepStrictEqual(nameSaveOf("   ", "gpubox", isCloudComputerName), { enabled: false, invalid: true });
+    deepStrictEqual(nameSaveOf("x".repeat(41), "gpubox", isCloudComputerName), { enabled: false, invalid: true });
+  });
+
+  it("地址：不像地址点不了并说为什么；空着、和现在一样、正在连点不了", () => {
+    const at = (draft: string, connecting = false) => addressSaveOf(draft, "dev@gpubox", addressProblemOf(draft), connecting);
+    deepStrictEqual(at("dev@gpubox-2"), { enabled: true, problem: null });
+    deepStrictEqual(at("dev@gpubox-2", true), { enabled: false, problem: null });
+    deepStrictEqual(at("dev@gpubox"), { enabled: false, problem: null });
+    deepStrictEqual(at(""), { enabled: false, problem: null });
+    strictEqual(at("dev@gpu box").enabled, false);
+    ok(at("dev@gpu box").problem !== null);
+    ok(at("dev@gpubox:99999").problem !== null);
+  });
+
+  it("登录目录：一个或没有时不给下拉；几个时「自动」在最前，后面每一个照原样", () => {
+    const one = { dir: "/home/dev/.claude", state: "usable" as const, expiresAt: null };
+    const two = { dir: "/home/dev/.claude-work", state: "expired" as const, expiresAt: 1 };
+    strictEqual(loginChoicesOf([]), null);
+    strictEqual(loginChoicesOf([one]), null);
+    deepStrictEqual(loginChoicesOf([one, two]), [{ dir: null }, one, two]);
+  });
+
+  it("接线：没有编辑表单、没有「SSH 目标」「高级」「测试连接」；存地址先连一次，连不上不存", () => {
+    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    ok(!page.includes("CloudEditor"));
+    ok(!page.includes("sshField") && !page.includes("t.cloud.advanced") && !page.includes("t.cloud.test}"));
+    ok(!page.includes("pv-btn accent"));
+    ok(/\.probe\(\{ draft: draft\(\) \}\)\s*\.then\(async \(probe\) => \{\s*if \(!probe\.reachable\) \{\s*setFailed\(probe\);\s*return;\s*\}\s*props\.onSaved\(await api\.remoteSetup\.update/.test(page));
+    ok(page.includes('if (isFieldSubmitKey(event, "enter")) save();\n            else if (event.key === "Escape") props.onCancel();'));
+    strictEqual(page.split('else if (event.key === "Escape") props.onCancel();').length - 1, 2);
+    ok(page.includes("ref.current?.select();"));
+    for (const words of [zh, en]) {
+      ok(!JSON.stringify(words.cloud).includes("SSH 目标") && !JSON.stringify(words.cloud).includes("SSH target"));
+    }
+  });
+});
+
+describe("每一行名字前的方块", () => {
+  it("看出系统：系统的记号；没连上、新的一行：虚线空方块", () => {
+    for (const os of ["linux", "macos", "windows", "harmony"] as const) deepStrictEqual(rowAvatarOf(os), { kind: "system", os, icon: "server" });
+    deepStrictEqual(rowAvatarOf("unknown"), { kind: "pending" });
+    deepStrictEqual(rowAvatarOf(null), { kind: "pending" });
   });
 });
