@@ -36,7 +36,7 @@ export function UnfinishedRow(props: {
           <button type="button" className="pv-btn danger-solid" disabled={busy} onClick={drop}>
             {m.drop}
           </button>
-          <button type="button" className="pv-btn" disabled={busy} onClick={() => setAsking(false)}>
+          <button type="button" className="pv-btn line" disabled={busy} onClick={() => setAsking(false)}>
             {t.cloud.cancel}
           </button>
         </span>
@@ -45,7 +45,7 @@ export function UnfinishedRow(props: {
           <button type="button" className="pv-btn line" onClick={props.onResume}>
             {m.resume}
           </button>
-          <button type="button" className="pv-btn join-unfinished-drop" onClick={() => setAsking(true)}>
+          <button type="button" className="pv-btn line join-unfinished-drop" onClick={() => setAsking(true)}>
             {m.drop}
           </button>
         </span>

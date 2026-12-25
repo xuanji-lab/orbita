@@ -32,7 +32,7 @@ export function Note(props: { tone: "bad" | "warn" | "ok" | "info" | "wait"; chi
 
 export function Disclosure(props: { open: boolean; onToggle: () => void; children: ReactNode; className?: string }) {
   return (
-    <button type="button" className={`pv-btn cloud-disclosure${props.className === undefined ? "" : ` ${props.className}`}`} aria-expanded={props.open} onClick={props.onToggle}>
+    <button type="button" className={`pv-btn line cloud-disclosure${props.className === undefined ? "" : ` ${props.className}`}`} aria-expanded={props.open} onClick={props.onToggle}>
       {props.children}
       <Icon name={props.open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
     </button>
@@ -273,7 +273,7 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
         <button type="button" className="pv-btn line" onClick={props.onDone}>
           {g.done}
         </button>
-        <button type="button" className="pv-btn cloud-back" onClick={props.onBack}>
+        <button type="button" className="pv-btn line cloud-back" onClick={props.onBack}>
           <Icon name="arrow-left" size={14} strokeWidth={1.8} />
           {g.back}
         </button>

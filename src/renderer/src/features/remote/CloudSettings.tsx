@@ -436,7 +436,7 @@ function IdentityEditor(props: {
       />
       {props.onCancel !== undefined && (
         <div className="cloud-editor-foot">
-          <button type="button" className="pv-btn" onClick={props.onCancel}>
+          <button type="button" className="pv-btn line" onClick={props.onCancel}>
             {t.cloud.cancel}
           </button>
         </div>
@@ -508,7 +508,7 @@ function CloudCard(props: {
           {row.count !== null && <span className="cloud-row-count cloud-secondary">{t.cloud.peopleCount(row.count)}</span>}
           <span className="row-trailing cloud-row-trailing">
             {row.invite && (
-              <button type="button" className="pv-btn" onClick={props.onInvite}>
+              <button type="button" className="pv-btn line" onClick={props.onInvite}>
                 <Icon name="user" size={14} strokeWidth={1.8} />
                 {t.cloud.invite.action}
               </button>
@@ -704,7 +704,7 @@ function MembersSection(props: {
             >
               {pending.kind === "step-down" ? words.stepDownConfirm : words.removeConfirm}
             </button>
-            <button type="button" className="pv-btn" disabled={busy !== null} onClick={() => setAsked(null)}>
+            <button type="button" className="pv-btn line" disabled={busy !== null} onClick={() => setAsked(null)}>
               {pending.kind === "step-down" ? words.stepDownKeep : words.removeKeep}
             </button>
           </span>
@@ -784,7 +784,7 @@ function StatusSection(props: {
             <dd className="route-fact" data-route-row={routeRow.kind === "set" ? routeRow.route : "unset"}>
               <span>{routeRow.kind === "set" ? t.cloud.route.kind[routeRow.route] : routeRow.pick ? t.cloud.route.unset : t.cloud.route.unsetMember}</span>
               {(routeRow.kind === "set" || routeRow.pick) && (
-                <button type="button" className="pv-btn route-fact-link" onClick={props.onRoute}>
+                <button type="button" className="pv-btn line route-fact-link" onClick={props.onRoute}>
                   {routeRow.kind === "set" ? (routeRow.link === "team" ? t.cloud.route.linkTeam : t.cloud.route.linkMine) : t.cloud.route.unsetPick}
                   <Icon name="chevron-right" size={14} strokeWidth={1.8} />
                 </button>
@@ -850,7 +850,7 @@ function StatusSection(props: {
                   <button type="button" className="pv-btn danger-solid" onClick={props.onRemove}>
                     {t.cloud.removeConfirm}
                   </button>
-                  <button type="button" className="pv-btn" onClick={() => setArmed(false)}>
+                  <button type="button" className="pv-btn line" onClick={() => setArmed(false)}>
                     {t.cloud.cancel}
                   </button>
                 </span>
@@ -860,7 +860,7 @@ function StatusSection(props: {
                 <button type="button" className="pv-btn line" onClick={props.onEdit}>
                   {t.cloud.edit}
                 </button>
-                <button type="button" className="pv-btn cloud-remove" onClick={() => setArmed(true)}>
+                <button type="button" className="pv-btn line cloud-remove" onClick={() => setArmed(true)}>
                   {t.cloud.remove}
                 </button>
               </>
@@ -1062,7 +1062,7 @@ function CloudEditor(props: {
         <button type="button" className="pv-btn accent" disabled={!valid} onClick={() => props.onSave(draft)}>
           {t.cloud.save}
         </button>
-        <button type="button" className="pv-btn" onClick={props.onCancel}>
+        <button type="button" className="pv-btn line" onClick={props.onCancel}>
           {t.cloud.cancel}
         </button>
       </div>

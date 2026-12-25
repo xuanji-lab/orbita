@@ -394,11 +394,85 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
     deepStrictEqual(uses, ['JoinCloudComputer.tsx: className="notice-exit join-check"']);
   });
 
-  it("状态那一块：编辑是次要按钮，移除是安静的那个；线路那一行的「选一条」是按钮", () => {
+  it("状态那一块：编辑、移除、线路那一行的「选一条」都是带框的按钮", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
     ok(source.includes('<button type="button" className="pv-btn line" onClick={props.onEdit}>'));
-    ok(source.includes('<button type="button" className="pv-btn cloud-remove" onClick={() => setArmed(true)}>'));
-    ok(source.includes('<button type="button" className="pv-btn route-fact-link" onClick={props.onRoute}>'));
+    ok(source.includes('<button type="button" className="pv-btn line cloud-remove" onClick={() => setArmed(true)}>'));
+    ok(source.includes('<button type="button" className="pv-btn line route-fact-link" onClick={props.onRoute}>'));
+  });
+});
+
+describe("互联设置各页：按钮看起来就是按钮", () => {
+  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "UnfinishedRow.tsx"];
+  const FRAMED = new Set(["line", "accent", "danger-solid"]);
+  /** 图标按钮、顶上的返回行、整行可点的展开头，和留给设计规则分支的那一个 notice-exit */
+  const ALLOWED = new Set(["cloud-dot", "cloud-row-toggle", "cloud-person-picture", "cloud-person-more", "cloud-status-head", "join-back", "join-check"]);
+
+  /** 从 from 起读一个 JSX 属性值或整个开标签：花括号里的 > 不算结束 */
+  function readUntil(source: string, from: number, stop: (ch: string) => boolean): string {
+    let depth = 0;
+    for (let i = from; i < source.length; i++) {
+      const ch = source[i] ?? "";
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      if (depth === 0 && i > from && stop(ch)) return source.slice(from, i + 1);
+    }
+    return source.slice(from);
+  }
+
+  function classChoices(value: string): string[] {
+    if (value.startsWith('"')) return [value.slice(1, value.indexOf('"', 1))];
+    if (value.startsWith("{`")) {
+      const body = value.slice(2);
+      const cut = body.search(/\$\{|`/);
+      return [cut < 0 ? body : body.slice(0, cut)];
+    }
+    return [...value.replace(/[=!]==\s*"[^"]*"/g, "").matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
+  }
+
+  function buttonsOf(source: string): { at: string; choices: string[] }[] {
+    return [...source.matchAll(/<button\b/g)].map((m) => {
+      const start = m.index ?? 0;
+      const tag = readUntil(source, start, (ch) => ch === ">");
+      const at = tag.indexOf("className=");
+      const value = at < 0 ? "" : tag.startsWith('"', at + 10) ? readUntil(tag, at + 10, (ch) => ch === '"') : readUntil(tag, at + 10, (ch) => ch === "}");
+      return { at: `:${source.slice(0, start).split("\n").length}`, choices: value === "" ? [] : classChoices(value) };
+    });
+  }
+
+  it("每个 <button> 都带框（line / accent / danger-solid），或者在短短的放行单上", () => {
+    const bare: string[] = [];
+    for (const file of pages) {
+      for (const button of buttonsOf(readFileSync(new URL(`./${file}`, import.meta.url), "utf8"))) {
+        const ok = button.choices.length > 0 && button.choices.every((choice) => {
+          const tokens = choice.split(/\s+/);
+          return (tokens.includes("pv-btn") && tokens.some((token) => FRAMED.has(token))) || tokens.some((token) => ALLOWED.has(token));
+        });
+        if (!ok) bare.push(`${file}${button.at}: ${button.choices.join(" | ") || "(没有 className)"}`);
+      }
+    }
+    deepStrictEqual(bare, []);
+  });
+
+  it("点击只挂在 <button> 上：不拿 div / span / li 当按钮", () => {
+    const misuse: string[] = [];
+    for (const file of pages) {
+      const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+      for (const m of source.matchAll(/\sonClick=/g)) {
+        const before = source.slice(0, m.index ?? 0);
+        const tag = /<([A-Za-z][\w.]*)\b[^<]*$/.exec(before)?.[1];
+        if (tag !== "button") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
+      }
+    }
+    deepStrictEqual(misuse, []);
+  });
+
+  it("用户点名的几个：第 4 步的取消、「我自己来」、「显示指纹」、展开键都带框", () => {
+    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    ok(join.includes('className="pv-btn line cloud-self"'));
+    ok(join.includes('<button type="button" className="pv-btn line" disabled={props.busy} onClick={props.onCancel}>'));
+    ok(readFileSync(new URL("./ConnectHelp.tsx", import.meta.url), "utf8").includes('"pv-btn line cloud-disclosure"'));
+    ok(readFileSync(new URL("./SetupGuide.tsx", import.meta.url), "utf8").includes("className={`pv-btn line cloud-disclosure"));
   });
 });
 

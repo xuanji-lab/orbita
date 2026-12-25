@@ -127,7 +127,7 @@ export function InviteSheet(props: {
               {busy && <Icon name="loader-circle" size={14} spin />}
               {v.confirm}
             </button>
-            <button type="button" className="pv-btn" disabled={busy} onClick={() => setConfirming(false)}>
+            <button type="button" className="pv-btn line" disabled={busy} onClick={() => setConfirming(false)}>
               {t.cloud.cancel}
             </button>
           </span>
@@ -147,7 +147,7 @@ export function InviteSheet(props: {
         </div>
       )}
       <div className="cloud-editor-foot">
-        <button type="button" className="pv-btn" onClick={props.onClose}>
+        <button type="button" className="pv-btn line" onClick={props.onClose}>
           {v.close}
         </button>
       </div>
@@ -159,7 +159,7 @@ function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer
   const r = useT().cloud.route;
   const { note } = props;
   const link = (label: string) => (
-    <button type="button" className="pv-btn route-fact-link" onClick={props.onRoute}>
+    <button type="button" className="pv-btn line route-fact-link" onClick={props.onRoute}>
       {label}
       <Icon name="chevron-right" size={14} strokeWidth={1.8} />
     </button>

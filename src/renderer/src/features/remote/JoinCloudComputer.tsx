@@ -417,7 +417,7 @@ function AgentSheet(props: { onSelf: () => void }) {
       <LocalKeyPanel local={local} onGenerated={setKey} note={a.howTo} primary={false} noKeyText={a.needKey}>
         {key !== null && <CopyBox text={agentSetupPrompt(t.cloud, key.line)} tall />}
       </LocalKeyPanel>
-      <button type="button" className="pv-btn cloud-self" onClick={props.onSelf}>
+      <button type="button" className="pv-btn line cloud-self" onClick={props.onSelf}>
         {a.self}
       </button>
     </div>
@@ -486,7 +486,7 @@ export function NamePicker(props: {
             <button type="button" className="pv-btn accent" data-role="adopt" disabled={props.busy} onClick={() => view.confirm !== null && props.onConfirm(view.confirm)}>
               {t.cloud.adoptConfirm(view.confirm.name)}
             </button>
-            <button type="button" className="pv-btn" disabled={props.busy} onClick={props.onCancel}>
+            <button type="button" className="pv-btn line" disabled={props.busy} onClick={props.onCancel}>
               {t.cloud.cancel}
             </button>
           </span>

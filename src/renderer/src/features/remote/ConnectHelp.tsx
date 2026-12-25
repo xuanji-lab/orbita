@@ -146,7 +146,7 @@ function HostKeyButtons(props: { actions: readonly HostKeyAction[]; busy?: boole
           key={action.id}
           type="button"
           data-action={action.id}
-          className={action.primary ? "pv-btn accent" : action.id === "show-fingerprint" ? "pv-btn cloud-disclosure" : "pv-btn line"}
+          className={action.primary ? "pv-btn accent" : action.id === "show-fingerprint" ? "pv-btn line cloud-disclosure" : "pv-btn line"}
           disabled={props.busy}
           onClick={props.on[action.id]}
         >

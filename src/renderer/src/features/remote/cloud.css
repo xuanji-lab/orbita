@@ -38,18 +38,15 @@
 .cloud-page .pv-btn[aria-pressed="true"] {
   font-weight: var(--weight-semibold);
 }
-/* 安静按钮的框平时看不见：排在一行开头时往左挪一个内边距，字和上下文字同一条左边 */
+/* 动作都带发丝框，框的左缘就是那一列的左边；只有顶上的返回行没有框，往左挪一个内边距让字对齐 */
 .cloud-page .cloud-disclosure,
 .cloud-page .cloud-self,
-.cloud-page .join-back,
 .cloud-page .cloud-back {
   justify-self: start;
-  margin-left: calc(-1 * var(--space-3));
 }
-.cloud-page dd .cloud-disclosure,
-.cloud-page .cloud-actions .cloud-disclosure,
-.cloud-page .cloud-editor-foot .cloud-back {
-  margin-left: 0;
+.cloud-page .join-back {
+  justify-self: start;
+  margin-left: calc(-1 * var(--space-3));
 }
 .cloud-page .route-link {
   justify-self: start;
@@ -353,6 +350,7 @@
 .cloud-add {
   justify-self: start;
 }
+/* 每行和按钮一样高：带按钮的那一行不比别的行高 */
 .cloud-facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -364,7 +362,7 @@
 .cloud-facts dt {
   display: flex;
   align-items: center;
-  min-height: var(--control-height-sm);
+  min-height: var(--control-height-md);
   white-space: nowrap;
 }
 .cloud-facts dd {
@@ -372,14 +370,11 @@
   flex-wrap: wrap;
   align-items: center;
   align-content: center;
-  min-height: var(--control-height-sm);
+  min-height: var(--control-height-md);
   gap: var(--space-1) var(--space-2);
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-}
-.cloud-facts dd > .pv-btn {
-  height: var(--control-height-sm);
 }
 .cloud-facts dd[data-bad] > .orbita-icon {
   flex: none;
