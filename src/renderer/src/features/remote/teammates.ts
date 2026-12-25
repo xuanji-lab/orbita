@@ -134,12 +134,9 @@ export function matesOpenTarget(entry: MatesEntry, rememberedTab: MatesTabKey | 
   };
 }
 
-/**
- * 分享出来的聊天带 kind: "chat"（聊天模式加进会话元数据、再随快照带给同伴）。读法不靠类型：
- * 快照的类型里还没有这一项，旧的助手也不会给，没有就是智能体任务
- */
+/** 同伴分享来的聊天在镜像来源上带 chat；旧的助手不带，没有就是智能体任务 */
 export function isSharedChat(session: RemoteSessionSummary): boolean {
-  return Reflect.get(session, "kind") === "chat";
+  return session.origin?.chat === true;
 }
 
 export interface MatesGroups {

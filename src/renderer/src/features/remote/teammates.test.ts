@@ -162,7 +162,8 @@ describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", ()
 
 const KAI = "e".repeat(32);
 NAMES.set(KAI, "Kai");
-const chat = (author: string | null, at: number): RemoteSessionSummary => ({ ...session(author, "idle", at), kind: "chat" }) as RemoteSessionSummary;
+const chat = (author: string, at: number): RemoteSessionSummary =>
+  session(author, "idle", at, { origin: { kind: "mirror", linkId: "lk-0000000000000001", syncedAt: at, ownerOnline: true, readable: true, chat: true } });
 
 describe("matesTabs（同伴面板的页签：留言、每人一个、未署名、归档）", () => {
   it("留言最前；人按最近动静排（归档副本也算）；我不在里面；只在名册里的人没有页签；未署名、归档排在人后面", () => {
@@ -256,12 +257,12 @@ describe("matesGroups / isSharedChat（一个人的页签里：智能体任务�
     const mid = session(SAM, "failed", 20);
     deepStrictEqual(matesGroups([old, fresh, mid]).tasks.map((s) => s.id), [fresh.id, mid.id, old.id]);
   });
-  it("标成聊天的（kind: chat）进「聊天」，其余进「智能体任务」；没有标成聊天的，聊天组是空的", () => {
-    const task = session(SAM, "idle", 1);
+  it("镜像来源上标着 chat 的进「聊天」，其余（含不带 chat 的镜像）进「智能体任务」；没有聊天时聊天组是空的", () => {
+    const task = session(SAM, "idle", 1, { origin: { kind: "mirror", linkId: "lk-0000000000000001", syncedAt: 1, ownerOnline: true, readable: true } });
     const talk = chat(SAM, 2);
     strictEqual(isSharedChat(talk), true);
     strictEqual(isSharedChat(task), false);
-    strictEqual(isSharedChat({ ...task, kind: "task" } as RemoteSessionSummary), false);
+    strictEqual(isSharedChat(session(SAM, "idle", 3)), false);
     deepStrictEqual(matesGroups([task, talk]), { tasks: [task], chats: [talk] });
     deepStrictEqual(matesGroups([task]).chats, []);
   });

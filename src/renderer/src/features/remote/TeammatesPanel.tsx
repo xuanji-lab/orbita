@@ -19,10 +19,10 @@ import { Notice } from "../chat/ChatView";
 import { linkedRefOf } from "./linked-sessions.ts";
 import { PersonAvatar } from "./PersonAvatar.tsx";
 import { pictureOf } from "./person-picture-urls.ts";
-import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
+import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
 import { unseenForMe, type LocalSessionRef } from "./remote-notes.ts";
 import { RemoteNotes, type RemoteNotesTarget } from "./RemoteNotes.tsx";
-import { archivedSections, matesGroups, matesTabSessions, matesTabs, pageOf, resolveMatesTab, teammatesStaleLine, type MatesTab, type MatesTabKey } from "./teammates.ts";
+import { archivedSections, isSharedChat, matesGroups, matesTabSessions, matesTabs, pageOf, resolveMatesTab, teammatesStaleLine, type MatesTab, type MatesTabKey } from "./teammates.ts";
 import { usePersonPictures } from "./usePersonPictures.ts";
 import "../../shell/h-scroll.css";
 import "./teammates.css";
@@ -382,15 +382,22 @@ function MateRow(props: {
   const pie = props.live ? remotePieState(session, props.me) : null;
   const state = remoteStateLabel(session, props.me, t);
   const mirror = mirrorRowText(session, props.me, state, props.now, t);
+  const chat = isSharedChat(session);
   const tip = [
     session.title,
     mirror !== null ? mirror.tip : `${state} · ${t.time.lastActiveAt(session.lastActiveAt)}`,
+    ...(chat ? [t.teammates.chatTip] : []),
     ...(session.byAgent === true ? [t.teammates.byAgentTip] : []),
   ].join("\n");
   return (
     <button type="button" className="tm-row" data-remote-id={session.id} title={tip} onClick={props.onOpen} draggable onDragStart={props.onDragStart}>
       <span className="tm-row-pie">{pie !== null && <StatusPie state={pie} title={state} />}</span>
       <span className="tm-row-title">{session.title}</span>
+      {chat && (
+        <span className="tm-row-kind" title={t.teammates.chatTip} aria-label={t.teammates.chatTip} data-chat>
+          <Icon name={CHAT_ICON} size={12} strokeWidth={1.8} />
+        </span>
+      )}
       {session.byAgent === true && (
         <span className="shared-mirror" aria-hidden="true">
           <Icon name="bot" size={12} strokeWidth={1.8} />
