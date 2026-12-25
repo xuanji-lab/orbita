@@ -7,7 +7,7 @@ import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, NOTE_TEXT_MAX, type Note
 import type { RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
-import { NotesSeenStore, parseHelperNotes, RemoteNotesService, seenKey, withSeen, workspaceNotes } from "./notes.ts";
+import { NotesSeenStore, parseHelperNotes, parseParkedNotes, RemoteNotesService, seenKey, withSeen, workspaceNotes } from "./notes.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
@@ -535,6 +535,243 @@ describe("助手：评论串（comment-post / thread-mark）", () => {
         assert.ok(at <= Date.now(), `at=${at}`);
       });
     });
+
+    describe("经引用传上来的副本：删的时候评论挪到一边，再传上来放回", () => {
+      const NEW_LINK = "lk-1111111111111111";
+
+      async function referredCopy(rig: TestRig, sid: string, link = LINK): Promise<void> {
+        const dir = join(rig.home, ".orbita-shared", "mirrors", link, "sessions");
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, `${sid}.meta.json`), JSON.stringify({ sessionId: sid, generation: 1, bytes: 0, referred: true }));
+      }
+
+      async function linkAs(rig: TestRig, link: string, ws: string): Promise<void> {
+        await helper(rig, "mirror-link", { linkId: link, cloudWorkspaceId: ws, identityId: ME, client: { name: "orbita", version: "0.0.0-test" } });
+      }
+
+      function parkedFile(rig: TestRig): string {
+        return join(rig.home, ".orbita-shared", "parked-comments.json");
+      }
+
+      test("mirror-remove：队友那边看不到了（list 里没有），回执里带着整串（作者、回复、完成状态）；重来一次照样带；工作区里的会话照旧删", async () => {
+        await withRig(async (rig, ws) => {
+          await linkMine(rig, ws);
+          await referredCopy(rig, SESSION);
+          await copyOf(rig, SID);
+          const root = await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+          const reply = await comment(rig, JORDAN, ws, { link: LINK, thread: root, re: root });
+          const mine = await comment(rig, ME, ws, { link: LINK, thread: root });
+          await helper(rig, "thread-mark", { identityId: SAM, thread: root, state: "done" });
+          const plain = await comment(rig, SAM, ws, { about: SID, link: LINK, anchor: ANCHOR });
+          const first = await helper<{ parked: ListedNote[] }>(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION, SID] });
+          assert.deepEqual((await items(rig)).map((n) => n.id), []);
+          const byId = new Map(first.parked.map((n) => [n.id, n]));
+          assert.deepEqual([...byId.keys()].sort(), [root, reply, mine].sort());
+          assert.equal(byId.get(root)?.from, SAM);
+          assert.equal(byId.get(reply)?.from, JORDAN);
+          assert.equal((byId.get(reply) as { re?: string } | undefined)?.re, root);
+          assert.equal(byId.get(root)?.state, "done");
+          assert.equal(byId.get(root)?.doneBy, SAM);
+          assert.equal(byId.has(plain), false);
+          assert.equal((await stat(parkedFile(rig))).mode & 0o777, 0o600);
+          const again = await helper<{ parked: ListedNote[] }>(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+          assert.deepEqual(again.parked.map((n) => n.id).sort(), [root, reply, mine].sort());
+          const other = await helper<{ parked: ListedNote[] }>(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SID] });
+          assert.deepEqual(other.parked, []);
+        });
+      });
+
+      test("comment-restore：只有主人、只在这条副本又在时；id、作者、时间、回复、完成状态原样放回，队友能接着回；再放一次一条不多", async () => {
+        await withRig(async (rig, ws) => {
+          await linkMine(rig, ws);
+          await referredCopy(rig, SESSION);
+          const root = await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+          const reply = await comment(rig, JORDAN, ws, { link: LINK, thread: root, re: root });
+          await helper(rig, "thread-mark", { identityId: SAM, thread: root, state: "done" });
+          const before = new Map((await items(rig)).map((n) => [n.id, n]));
+          await helper(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+          assert.equal(await codeOf(helper(rig, "comment-restore", { identityId: SAM, linkId: LINK, sessionIds: [SESSION] })), "refused");
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION] }), { restored: 0 });
+          await referredCopy(rig, SESSION);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION] }), { restored: 2 });
+          const after = await items(rig);
+          assert.deepEqual(after.map((n) => n.id).sort(), [root, reply].sort());
+          for (const note of after) {
+            const was = before.get(note.id);
+            assert.equal(note.from, was?.from);
+            assert.equal(note.to, ME);
+            assert.equal(note.text, was?.text);
+            assert.equal(note.link, LINK);
+            assert.equal(note.state, "done");
+          }
+          assert.equal(after.find((n) => n.id === reply)?.thread, root);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION] }), { restored: 0 });
+          assert.equal((await items(rig)).length, 2);
+          await helper(rig, "thread-mark", { identityId: SAM, thread: root, state: "open" });
+          assert.equal(await codeOf(comment(rig, SAM, ws, { link: LINK, thread: root })), "ok");
+        });
+      });
+
+      test("comment-restore：states 是主人在本机改过的整串状态，放回之后照它改；不是这几串的不认", async () => {
+        await withRig(async (rig, ws) => {
+          await linkMine(rig, ws);
+          await referredCopy(rig, SESSION);
+          const root = await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+          await helper(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+          await referredCopy(rig, SESSION);
+          await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION], states: [{ thread: root, state: "done" }, { thread: "00000000000000ff", state: "done" }] });
+          const head = (await items(rig)).find((n) => n.id === root);
+          assert.equal(head?.state, "done");
+          assert.equal(head?.doneBy, ME);
+          assert.equal(await codeOf(helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION], states: [{ thread: root, state: "gone" }] })), "invalid");
+        });
+      });
+
+      test("停止共享（mirror-unlink）也挪；重新共享到同一个工作区（新关联）放回来，挂在新关联上；别的工作区的副本放不回去", async () => {
+        await withRig(async (rig, ws) => {
+          await linkMine(rig, ws);
+          await referredCopy(rig, SESSION);
+          const root = await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+          const gone = await helper<{ parked: ListedNote[] }>(rig, "mirror-unlink", { linkId: LINK, identityId: ME });
+          assert.deepEqual(gone.parked.map((n) => n.id), [root]);
+          assert.deepEqual((await items(rig)).map((n) => n.id), []);
+          const repeat = await helper<{ parked: ListedNote[] }>(rig, "mirror-unlink", { linkId: LINK, identityId: ME });
+          assert.deepEqual(repeat.parked.map((n) => n.id), [root]);
+          const dir = join(rig.root, "proj2");
+          await mkdir(dir, { recursive: true });
+          const elsewhere = (await addRemoteWorkspace(rig.exec, "local", { dir, name: "另一个", identityId: ME })).id;
+          const ELSEWHERE_LINK = "lk-2222222222222222";
+          await linkAs(rig, ELSEWHERE_LINK, elsewhere);
+          await referredCopy(rig, SESSION, ELSEWHERE_LINK);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: ELSEWHERE_LINK, sessionIds: [SESSION] }), { restored: 0 });
+          await linkAs(rig, NEW_LINK, ws);
+          await referredCopy(rig, SESSION, NEW_LINK);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: NEW_LINK, sessionIds: [SESSION] }), { restored: 1 });
+          const back = (await items(rig)).find((n) => n.id === root);
+          assert.equal(back?.link, NEW_LINK);
+          assert.equal(back?.from, SAM);
+        });
+      });
+
+      interface ParkedEntry {
+        id: string;
+        owner: string;
+        parkedAt: number;
+      }
+
+      async function readParked(rig: TestRig): Promise<ParkedEntry[]> {
+        return (JSON.parse(await readFile(parkedFile(rig), "utf8")) as { notes: ParkedEntry[] }).notes;
+      }
+
+      async function writeParked(rig: TestRig, notes: ParkedEntry[]): Promise<void> {
+        await writeFile(parkedFile(rig), JSON.stringify({ v: 1, notes }), { mode: 0o600 });
+      }
+
+      async function noteLines(rig: TestRig, id: string): Promise<number> {
+        const raw = await readFile(notesFile(rig), "utf8");
+        return raw.split("\n").filter((line) => line.includes(`"kind": "note"`) || line.includes(`"kind":"note"`)).filter((line) => line.includes(id)).length;
+      }
+
+      async function parkTwo(rig: TestRig, ws: string): Promise<{ mine: string; theirs: string }> {
+        await linkMine(rig, ws);
+        await referredCopy(rig, SESSION);
+        const mine = await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+        const theirs = await comment(rig, JORDAN, ws, { link: LINK, anchor: ANCHOR });
+        await helper(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+        await writeParked(rig, (await readParked(rig)).map((n) => (n.id === theirs ? { ...n, owner: SAM } : n)));
+        return { mine, theirs };
+      }
+
+      test("回执只带回删的人自己名下的：同一关联下记在别人名下的挪开评论不给", async () => {
+        await withRig(async (rig, ws) => {
+          const { mine, theirs } = await parkTwo(rig, ws);
+          const again = await helper<{ parked: ListedNote[] }>(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+          assert.deepEqual(again.parked.map((n) => n.id), [mine]);
+          assert.equal(again.parked.some((n) => n.id === theirs), false);
+        });
+      });
+
+      test("comment-restore 只放回调用的人自己名下的；别人名下的留在挪开的文件里", async () => {
+        await withRig(async (rig, ws) => {
+          const { mine, theirs } = await parkTwo(rig, ws);
+          await referredCopy(rig, SESSION);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION] }), { restored: 1 });
+          assert.deepEqual((await items(rig)).map((n) => n.id), [mine]);
+          assert.deepEqual((await readParked(rig)).map((n) => n.id), [theirs]);
+        });
+      });
+
+      test("comment-restore：放回去的从挪开的文件里拿掉；notes.jsonl 里已有的 id 不再写第二遍", async () => {
+        await withRig(async (rig, ws) => {
+          await linkMine(rig, ws);
+          await referredCopy(rig, SESSION);
+          const root = await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+          await helper(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+          const saved = await readParked(rig);
+          await referredCopy(rig, SESSION);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION] }), { restored: 1 });
+          assert.deepEqual(await readParked(rig), []);
+          await writeParked(rig, saved);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION] }), { restored: 0 });
+          assert.equal(await noteLines(rig, root), 1);
+          assert.deepEqual((await items(rig)).map((n) => n.id), [root]);
+        });
+      });
+
+      async function refillAndRemove(rig: TestRig, ws: string, fill: (sample: ParkedEntry, now: number) => ParkedEntry[]): Promise<Set<string>> {
+        await linkMine(rig, ws);
+        await referredCopy(rig, SESSION);
+        await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+        await helper(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+        const [sample] = await readParked(rig);
+        assert.ok(sample !== undefined);
+        await writeParked(rig, fill(sample, Date.now()));
+        await referredCopy(rig, SESSION);
+        await comment(rig, JORDAN, ws, { link: LINK, anchor: ANCHOR });
+        await helper(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+        return new Set((await readParked(rig)).map((n) => n.id));
+      }
+
+      const DAY = 24 * 3600 * 1000;
+      const hexId = (i: number): string => i.toString(16).padStart(16, "0");
+
+      test("挪开的文件：放满一年的下次改写时丢掉，不满一年的留着", async () => {
+        await withRig(async (rig, ws) => {
+          const ids = await refillAndRemove(rig, ws, (sample, now) => [
+            { ...sample, id: hexId(1), parkedAt: now - 366 * DAY },
+            { ...sample, id: hexId(2), parkedAt: now - 364 * DAY },
+          ]);
+          assert.equal(ids.has(hexId(1)), false);
+          assert.equal(ids.has(hexId(2)), true);
+          assert.equal(ids.size, 2);
+        });
+      });
+
+      test("挪开的文件：最多留三千条，丢的是最早挪开的", async () => {
+        await withRig(async (rig, ws) => {
+          const ids = await refillAndRemove(rig, ws, (sample, now) =>
+            Array.from({ length: 3001 }, (_, i) => ({ ...sample, id: hexId(0x1000 + i), parkedAt: now - DAY - i })),
+          );
+          assert.equal(ids.size, 3000);
+          assert.equal(ids.has(hexId(0x1000)), true);
+          assert.equal(ids.has(hexId(0x1000 + 2999)), false);
+          assert.equal(ids.has(hexId(0x1000 + 3000)), false);
+        });
+      });
+
+      test("工作区里的会话（副本不带 referred）照旧连评论一起删，不挪", async () => {
+        await withRig(async (rig, ws) => {
+          await linkMine(rig, ws);
+          await copyOf(rig, SESSION);
+          await comment(rig, SAM, ws, { link: LINK, anchor: ANCHOR });
+          const removed = await helper<{ parked: ListedNote[] }>(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SESSION] });
+          assert.deepEqual(removed.parked, []);
+          await copyOf(rig, SESSION);
+          assert.deepEqual(await helper(rig, "comment-restore", { identityId: ME, linkId: LINK, sessionIds: [SESSION] }), { restored: 0 });
+          assert.deepEqual(await items(rig), []);
+        });
+      });
+    });
   });
 
   test("文件里手写的整串标记：写的人既没在串里写过、也不是收件人，读的时候不认；串里的人写的认", async () => {
@@ -879,6 +1116,24 @@ describe("主进程：读到的留言", () => {
         ["0000000000000005", anchor],
       ],
     );
+  });
+
+  test("删副本回执里挪开的评论：只认带锚、带关联的；缺一样的整条丢掉", () => {
+    const anchor = { turn: 2, role: "assistant", text: "原文", before: "前", after: "后" };
+    const base = { ws: "ws-0123456789ab", from: SAM, to: ME, text: "t", about: SESSION, at: 1, state: "open", doneBy: null, doneAt: null, anchor, link: "lk-0123456789abcdef" };
+    const { anchor: _anchor, ...noAnchor } = base;
+    const { link: _link, ...noLink } = base;
+    const host = parseParkedNotes([
+      { ...base, id: "0000000000000001" },
+      { ...noAnchor, id: "0000000000000002" },
+      { ...noLink, id: "0000000000000003" },
+      "x",
+    ]);
+    assert.deepEqual(
+      host.items.map((n) => n.id),
+      ["0000000000000001"],
+    );
+    assert.deepEqual(parseParkedNotes(undefined).items, []);
   });
 
   test("unchanged：指纹对得上沿用手上那份；对不上当空的、清掉指纹（下次必回全量）", () => {

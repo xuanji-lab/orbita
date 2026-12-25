@@ -2505,6 +2505,7 @@ def cmd_mirror_remove(args):
             return {"removed": [], "linkMissing": True}
         raise
     with LinkLock(directory):
+        park = referred_sids(directory, sids)
         for sid in sids:
             try:
                 os.unlink(session_path(directory, sid, ".meta.json"))
@@ -2512,8 +2513,8 @@ def cmd_mirror_remove(args):
                 pass
             remove_session_files(directory, sid)
             shutil.rmtree(files_dir(directory, sid), ignore_errors=True)
-    drop_link_comments(home, link_id, set(sids))
-    return {"removed": sids, "linkMissing": False}
+    parked = drop_link_comments(home, link_id, set(sids), park, owner)
+    return {"removed": sids, "linkMissing": False, "parked": parked}
 
 
 def cmd_mirror_unlink(args):
@@ -2524,7 +2525,7 @@ def cmd_mirror_unlink(args):
     sweep_mirror_trash(home)
     directory = link_dir(home, link_id)
     if not os.path.isdir(directory):
-        return {"deleted": True, "existed": False}
+        return {"deleted": True, "existed": False, "parked": drop_link_comments(home, link_id, None, frozenset(), owner)}
     link = read_json_object(os.path.join(directory, "link.json"))
     if link is not None and link.get("ownerId") != owner:
         raise HelperError("refused", "this link belongs to someone else")
@@ -2532,11 +2533,11 @@ def cmd_mirror_unlink(args):
     ensure_dir0700(trash)
     doomed = os.path.join(trash, link_id + "-" + uuid.uuid4().hex[:8])
     with LinkLock(directory):
+        park = referred_sids(directory, all_session_ids(directory))
         os.replace(directory, doomed)
     shutil.rmtree(doomed, ignore_errors=True)
-    if link is not None:
-        drop_link_comments(home, link_id, None)
-    return {"deleted": True, "existed": True}
+    parked = drop_link_comments(home, link_id, None, park, owner) if link is not None else []
+    return {"deleted": True, "existed": True, "parked": parked}
 
 
 # 产出文件（同 src/shared/cloud-mirror.ts 的 files/）：mirrors/<linkId>/files/<sid>/index.json 列着这条副本的产出，内容按 sha256 命名。
@@ -4482,7 +4483,7 @@ def thread_may(members, who):
     return any(m["from"] == who or m["to"] == who for m in members)
 
 
-def fold_notes(home):
+def fold_notes(home, limit=NOTES_MAX_RETURNED):
     try:
         with open(notes_path(home), "rb") as handle:
             size = os.fstat(handle.fileno()).st_size
@@ -4541,8 +4542,8 @@ def fold_notes(home):
             target["doneBy"] = by if done else None
             target["doneAt"] = at if done else None
     items = sorted(notes.values(), key=lambda item: item["at"], reverse=True)
-    if len(items) > NOTES_MAX_RETURNED:
-        items = items[:NOTES_MAX_RETURNED]
+    if limit is not None and len(items) > limit:
+        items = items[:limit]
         truncated = True
     return items, truncated
 
@@ -4574,34 +4575,51 @@ def compact_notes(home):
     os.replace(temp, path)
 
 
+def append_locked(home, records):
+    # 调用方持着 notes.lock
+    path = notes_path(home)
+    line = b"".join((json.dumps(one, ensure_ascii=False) + "\n").encode("utf-8") for one in records)
+    fd = open_private(path, True)
+    try:
+        size = os.fstat(fd).st_size
+        if size > 0:
+            with open(path, "rb") as check:
+                check.seek(size - 1)
+                if check.read(1) != b"\n":
+                    line = b"\n" + line
+        write_all(fd, line)
+        os.fsync(fd)
+        size = os.fstat(fd).st_size
+    finally:
+        os.close(fd)
+    if size > NOTES_COMPACT_BYTES:
+        compact_notes(home)
+
+
+class NotesLock:
+    def __init__(self, home):
+        self.home = home
+        self.handle = None
+
+    def __enter__(self):
+        ensure_dir0700(shared_dir(self.home))
+        lockpath = os.path.join(shared_dir(self.home), "notes.lock")
+        self.handle = os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
+        fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_exc):
+        fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        self.handle.close()
+
+
 def append_note_record(home, build):
     # 在锁里调，权限按锁里那一刻的折叠结果判：两个人同时撤回 / 标记，后到的看得见先到的
-    ensure_dir0700(shared_dir(home))
-    path = notes_path(home)
-    lockpath = os.path.join(shared_dir(home), "notes.lock")
-    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with NotesLock(home):
         items, _ = fold_notes(home)
         record = build({item["id"]: item for item in items})
         if record is not None:
-            records = record if isinstance(record, list) else [record]
-            line = b"".join((json.dumps(one, ensure_ascii=False) + "\n").encode("utf-8") for one in records)
-            fd = open_private(path, True)
-            try:
-                size = os.fstat(fd).st_size
-                if size > 0:
-                    with open(path, "rb") as check:
-                        check.seek(size - 1)
-                        if check.read(1) != b"\n":
-                            line = b"\n" + line
-                write_all(fd, line)
-                os.fsync(fd)
-                size = os.fstat(fd).st_size
-            finally:
-                os.close(fd)
-            if size > NOTES_COMPACT_BYTES:
-                compact_notes(home)
-        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            append_locked(home, record if isinstance(record, list) else [record])
     return record
 
 
@@ -4835,52 +4853,177 @@ def cmd_comment_import(args):
     return {"ids": ids}
 
 
-def drop_link_comments(home, link_id, sids):
+# parked-comments.json（notes.lock 下改）= {"v": 1, "notes": [折叠过的评论 + "owner"（关联的主人） + "parkedAt"]}。
+# 只放回同一个共享工作区、同一个主人：看得到的人与删之前是同一批。
+PARKED_MAX = 3000
+PARKED_KEEP_MS = 365 * 24 * 3600 * 1000
+NOTE_OUT_KEYS = ("id", "ws", "from", "to", "text", "about", "at", "state", "doneBy", "doneAt", "anchor", "thread", "re", "link")
+
+
+def parked_path(home):
+    return os.path.join(shared_dir(home), "parked-comments.json")
+
+
+def read_parked(home):
+    data = read_json_object(parked_path(home))
+    raw = data.get("notes") if data is not None and data.get("v") == 1 else None
+    out = []
+    for obj in raw if isinstance(raw, list) else []:
+        if not isinstance(obj, dict):
+            continue
+        note = parse_note_record(obj)
+        owner = obj.get("owner")
+        if note is None or "anchor" not in note or "link" not in note or not is_person_id(owner):
+            continue
+        if obj.get("state") == "done" and is_person_id(obj.get("doneBy")) and is_count(obj.get("doneAt")):
+            note["state"] = "done"
+            note["doneBy"] = obj["doneBy"]
+            note["doneAt"] = obj["doneAt"]
+        note["owner"] = owner
+        note["parkedAt"] = obj.get("parkedAt") if is_count(obj.get("parkedAt")) else 0
+        out.append(note)
+    return out
+
+
+def write_parked(home, notes):
+    cutoff = now_ms() - PARKED_KEEP_MS
+    kept = sorted((n for n in notes if n["parkedAt"] >= cutoff), key=lambda n: n["parkedAt"], reverse=True)[:PARKED_MAX]
+    write_private_json(parked_path(home), {"v": 1, "notes": kept})
+
+
+def note_out(note):
+    return {key: note[key] for key in NOTE_OUT_KEYS if key in note}
+
+
+def drop_link_comments(home, link_id, sids, park=frozenset(), owner=None):
     # 副本删了，写在它上面的评论也不留：在 notes.lock 里把整份改写成不含它们的样子（同 compact_notes 的原子替换）。
-    # sids 为 None = 这个关联下的全部
+    # sids 为 None = 这个关联下的全部。回执也带之前挪开的：回执丢了，重来一次照样拿得到
     path = notes_path(home)
-    if not os.path.exists(path):
-        return 0
-    lockpath = os.path.join(shared_dir(home), "notes.lock")
-    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with NotesLock(home):
+        parked = read_parked(home) if park or owner is not None else []
+        if park and owner is not None:
+            items, _ = fold_notes(home, None)
+            fresh = [n for n in items if n.get("link") == link_id and n["about"] in park and "anchor" in n]
+            if fresh:
+                ids = set(n["id"] for n in fresh)
+                now = now_ms()
+                parked = [n for n in parked if n["id"] not in ids] + [dict(n, owner=owner, parkedAt=now) for n in fresh]
+                write_parked(home, parked)
+        mine = [note_out(n) for n in parked if n["owner"] == owner and n["link"] == link_id and (sids is None or n["about"] in sids)]
+        if not os.path.exists(path):
+            return mine
+        with open(path, "rb") as handle:
+            data = handle.read()
+        doomed = set()
+        parsed = []
+        for raw in data.split(b"\n"):
+            obj = None
+            if raw.strip():
+                try:
+                    obj = json.loads(raw.decode("utf-8"))
+                except ValueError:
+                    obj = None
+            parsed.append((raw, obj if isinstance(obj, dict) else None))
+            if isinstance(obj, dict) and obj.get("kind") == "note" and obj.get("link") == link_id and (sids is None or obj.get("about") in sids):
+                if isinstance(obj.get("id"), str):
+                    doomed.add(obj["id"])
+        if not doomed:
+            return mine
+        kept = []
+        for raw, obj in parsed:
+            if obj is not None and obj.get("kind") == "note" and obj.get("id") in doomed:
+                continue
+            if obj is not None and obj.get("kind") in ("state", "retract") and obj.get("note") in doomed:
+                continue
+            if raw.strip():
+                kept.append(raw)
+        temp = path + ".tmp-" + str(os.getpid())
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            with open(path, "rb") as handle:
-                data = handle.read()
-            doomed = set()
-            parsed = []
-            for raw in data.split(b"\n"):
-                obj = None
-                if raw.strip():
-                    try:
-                        obj = json.loads(raw.decode("utf-8"))
-                    except ValueError:
-                        obj = None
-                parsed.append((raw, obj if isinstance(obj, dict) else None))
-                if isinstance(obj, dict) and obj.get("kind") == "note" and obj.get("link") == link_id and (sids is None or obj.get("about") in sids):
-                    if isinstance(obj.get("id"), str):
-                        doomed.add(obj["id"])
-            if not doomed:
-                return 0
-            kept = []
-            for raw, obj in parsed:
-                if obj is not None and obj.get("kind") == "note" and obj.get("id") in doomed:
-                    continue
-                if obj is not None and obj.get("kind") in ("state", "retract") and obj.get("note") in doomed:
-                    continue
-                if raw.strip():
-                    kept.append(raw)
-            temp = path + ".tmp-" + str(os.getpid())
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                write_all(fd, b"".join(line + b"\n" for line in kept))
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            os.replace(temp, path)
-            return len(doomed)
+            write_all(fd, b"".join(line + b"\n" for line in kept))
+            os.fsync(fd)
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            os.close(fd)
+        os.replace(temp, path)
+        return mine
+
+
+def referred_sids(directory, sids):
+    out = set()
+    for sid in sids:
+        meta = read_session_meta(directory, sid)
+        if meta is not None and meta.get("referred") is True:
+            out.add(sid)
+    return out
+
+
+def all_session_ids(directory):
+    try:
+        names = os.listdir(os.path.join(directory, "sessions"))
+    except OSError:
+        return []
+    return [name[:-len(".meta.json")] for name in names if name.endswith(".meta.json") and LOWER_UUID_RE.match(name[:-len(".meta.json")]) is not None]
+
+
+MAX_RESTORE_STATES = 500
+
+
+def cmd_comment_restore(args):
+    # states = 副本不在期间主人在本机改过的整串状态
+    home = os.path.expanduser("~")
+    link_id = require_link_id(args)
+    me = require_identity(home, args)["id"]
+    directory, link = owned_link(home, link_id, me)
+    ws = link.get("cloudWorkspaceId")
+    if not isinstance(ws, str) or WS_ID_RE.match(ws) is None or ws not in set(entry["id"] for entry in read_workspaces(home)):
+        raise HelperError("unknown-workspace", "this link's workspace is no longer on this linked computer")
+    sids = args.get("sessionIds")
+    if not isinstance(sids, list) or len(sids) > MIRROR_MAX_ITEMS or any(not isinstance(s, str) or LOWER_UUID_RE.match(s) is None for s in sids):
+        raise HelperError("invalid", "sessionIds must be a list of lowercase UUIDs")
+    raw_states = args.get("states", [])
+    if not isinstance(raw_states, list) or len(raw_states) > MAX_RESTORE_STATES:
+        raise HelperError("invalid", "states must be a list of at most " + str(MAX_RESTORE_STATES))
+    wanted = {}
+    for entry in raw_states:
+        if not isinstance(entry, dict) or not isinstance(entry.get("thread"), str) or NOTE_ID_RE.match(entry["thread"]) is None or entry.get("state") not in ("open", "done"):
+            raise HelperError("invalid", "every state is {thread, state}")
+        wanted[entry["thread"]] = entry["state"]
+    live = referred_sids(directory, sids)
+    if not live:
+        return {"restored": 0}
+    with NotesLock(home):
+        parked = read_parked(home)
+        take = [n for n in parked if n["owner"] == me and n["ws"] == ws and n["about"] in live]
+        if not take:
+            return {"restored": 0}
+        items, _ = fold_notes(home, None)
+        present = set(item["id"] for item in items)
+        now = now_ms()
+        records = []
+        states = {}
+        for note in sorted(take, key=lambda n: (n["at"], 0 if "thread" not in n else 1)):
+            tid = note.get("thread", note["id"])
+            states.setdefault(tid, note)
+            if note["id"] in present:
+                continue
+            record = {"v": 1, "kind": "note", "id": note["id"], "ws": ws, "from": note["from"], "to": note["to"], "text": note["text"],
+                      "about": note["about"], "at": note["at"], "anchor": note["anchor"], "link": link_id}
+            if "thread" in note:
+                record["thread"] = note["thread"]
+                if "re" in note:
+                    record["re"] = note["re"]
+            records.append(record)
+        for tid, head in states.items():
+            if head["state"] == "done" and head["doneBy"] is not None:
+                records.append({"v": 1, "kind": "state", "note": tid, "thread": True, "state": "done", "by": head["doneBy"], "at": head["doneAt"]})
+            target = wanted.get(tid)
+            if target is not None and target != head["state"]:
+                records.append({"v": 1, "kind": "state", "note": tid, "thread": True, "state": target, "by": me, "at": now})
+        if records:
+            append_locked(home, records)
+        taken = set(n["id"] for n in take)
+        write_parked(home, [n for n in parked if n["id"] not in taken])
+    return {"restored": len([r for r in records if r["kind"] == "note"])}
 
 
 # 邀请码：一次性、24 小时的临时钥匙，只能用来把被邀请的人自己的公钥登记上。
@@ -5202,6 +5345,7 @@ def main():
         "comment-post": cmd_comment_post,
         "thread-mark": cmd_thread_mark,
         "comment-import": cmd_comment_import,
+        "comment-restore": cmd_comment_restore,
         "authorize-key": cmd_authorize_key,
         "host-keys": cmd_host_keys,
         "route-set": cmd_route_set,

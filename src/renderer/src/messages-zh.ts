@@ -6057,6 +6057,8 @@ export const zh: Messages = {
     replyThisTitle: (name) => `回复 ${name} 这一条`,
     replyToClear: "改成回复整串",
     firstRetracted: "开头那条已经撤回了。",
+    keptHidden: "队友已看不到这串评论。",
+    keptNoReply: "队友已看不到这串评论，回复传不到他们那里。",
     marginLabel: "评论",
     marginEmpty: "划选一段话，就能在这里写评论。",
     markerTitle: (n) => `${n} 条评论`,

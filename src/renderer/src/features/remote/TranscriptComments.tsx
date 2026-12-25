@@ -40,6 +40,7 @@ import {
   rememberMargin,
   replyDraftKey,
   revealDelta,
+  threadAffordances,
   threadDraft,
   unseenIn,
   type CardBox,
@@ -49,9 +50,9 @@ import { notePersonName } from "./remote-notes.ts";
 import "../settings/providers-view.css";
 import "./comments.css";
 
-/** 一串评论在哪儿：本机（只有我看得到）还是互联电脑上；me 是我在那一边的身份 */
+/** kept = 队友写在已删副本上、只在我本机留着的串。me 是我在那一边的身份 */
 export interface SourcedThread extends CommentThread {
-  origin: "local" | "cloud";
+  origin: "local" | "cloud" | "kept";
   me: string;
   canMark: boolean;
 }
@@ -947,6 +948,7 @@ function ThreadCard(props: {
 }) {
   const t = useT();
   const { thread } = props;
+  const can = threadAffordances(thread);
   const ref = useHeight(props.onMeasure);
   const { replying, onReplying: setReplying } = props;
   const [pulse, setPulse] = useState<string | null>(null);
@@ -1009,6 +1011,12 @@ function ThreadCard(props: {
         </button>
       )}
       {thread.root === null && <p className="comment-retracted">{t.comments.firstRetracted}</p>}
+      {can.keptNote && (
+        <p className="comment-done-by" data-kept="">
+          <Icon name="eye-off" size={12} strokeWidth={1.8} />
+          {t.comments.keptHidden}
+        </p>
+      )}
       {thread.entries.map((note) => (
         <CommentEntry
           key={note.id}
@@ -1019,8 +1027,8 @@ function ThreadCard(props: {
           nameOf={props.nameOf}
           replied={note.re === undefined ? null : (byId.get(note.re) ?? null)}
           onJumpEntry={jumpToEntry}
-          onReply={thread.state === "open" && note !== thread.entries[0] ? () => setReplying({ re: note.id }) : null}
-          onRetract={() => props.onRetract(note)}
+          onReply={can.reply && note !== thread.entries[0] ? () => setReplying({ re: note.id }) : null}
+          onRetract={can.retract ? () => props.onRetract(note) : null}
         />
       ))}
       {thread.state === "done" && thread.doneBy !== null && thread.doneAt !== null && (
@@ -1029,7 +1037,7 @@ function ThreadCard(props: {
           {t.notes.doneBy(notePersonName(thread.doneBy, thread.me, t), relativeTime(thread.doneAt, t))}
         </p>
       )}
-      {replying !== null && thread.state === "open" ? (
+      {replying !== null && can.reply ? (
         <ReplyBox
           draftKey={props.draftKey}
           to={replying.re === undefined ? null : (byId.get(replying.re) ?? null)}
@@ -1047,7 +1055,7 @@ function ThreadCard(props: {
         />
       ) : (
         <div className="comment-acts">
-          {thread.state === "open" && (
+          {can.reply && (
             <button type="button" className="pv-btn sm" onClick={() => setReplying({ re: undefined })}>
               <Icon name="corner-up-right" size={13} strokeWidth={1.8} />
               {t.comments.reply}
@@ -1059,13 +1067,13 @@ function ThreadCard(props: {
               {t.comments.handToAgent}
             </button>
           )}
-          {thread.canMark && thread.state === "open" && (
+          {can.mark && thread.state === "open" && (
             <button type="button" className="pv-btn sm" onClick={() => props.onMark("done")}>
               <Icon name="check" size={13} strokeWidth={2} />
               {t.notes.markDone}
             </button>
           )}
-          {thread.canMark && thread.state === "done" && (
+          {can.mark && thread.state === "done" && (
             <button type="button" className="pv-btn sm" onClick={() => props.onMark("open")}>
               <Icon name="rotate-ccw" size={13} strokeWidth={1.8} />
               {t.notes.reopen}
@@ -1086,12 +1094,13 @@ function CommentEntry(props: {
   replied: RemoteNote | null;
   onJumpEntry: (id: string) => void;
   onReply: (() => void) | null;
-  onRetract: () => void;
+  /** null = kept 的串，撤回不了 */
+  onRetract: (() => void) | null;
 }) {
   const t = useT();
   const { note } = props;
   const [armed, setArmed] = useState(false);
-  const mine = note.from.id === props.thread.me;
+  const mine = note.from.id === props.thread.me && props.onRetract !== null;
   return (
     <div className="comment-entry" data-entry-id={note.id} data-unseen={props.unseen || undefined} data-pulse={props.pulse || undefined}>
       <div className="comment-head">
@@ -1119,7 +1128,7 @@ function CommentEntry(props: {
             onBlur={() => setArmed(false)}
             onClick={() => {
               if (!armed) setArmed(true);
-              else props.onRetract();
+              else props.onRetract?.();
             }}
           >
             {armed ? t.notes.retractConfirm : t.notes.retract}

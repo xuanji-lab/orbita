@@ -9,8 +9,10 @@ import {
   type LocalComment,
   type LocalCommentResult,
 } from "../../shared/local-comments.ts";
+import { isKeptThreadMarkArgs, keptCommentChannels, keptCommentPushChannels, type KeptComment, type KeptMarkResult } from "../../shared/kept-comments.ts";
 import { isUuid } from "../../shared/remote-sessions.ts";
 import type { CommentCarry } from "./carry.ts";
+import type { KeptCommentStore } from "./kept-store.ts";
 import type { LocalCommentStore } from "./local-store.ts";
 
 const COUNT_MAX_SESSIONS = 5000;
@@ -48,5 +50,22 @@ export function registerLocalCommentIpc(store: LocalCommentStore, carry: Comment
     const sessionId: unknown = Reflect.get(raw, "sessionId");
     if (typeof localWorkspaceId !== "string" || localWorkspaceId === "" || !isUuid(sessionId)) throw new Error("invalid local comment upload args");
     return carry.share(localWorkspaceId, [sessionId]);
+  });
+}
+
+export function broadcastKeptComments(sessionId: string): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(keptCommentPushChannels.changed, sessionId);
+  }
+}
+
+export function registerKeptCommentIpc(store: KeptCommentStore): void {
+  ipcMain.handle(keptCommentChannels.list, (_e, sessionId: unknown): Promise<KeptComment[]> => {
+    if (!isUuid(sessionId)) throw new Error("kept-comments:list expects a session id");
+    return store.list(sessionId);
+  });
+  ipcMain.handle(keptCommentChannels.mark, (_e, raw: unknown): Promise<KeptMarkResult> => {
+    if (!isKeptThreadMarkArgs(raw)) throw new Error("invalid kept thread mark args");
+    return store.mark(raw);
   });
 }

@@ -127,6 +127,15 @@ export function parseHelperNotes(raw: unknown, previous: HostNotes | undefined):
   return { sig, items, truncated: Reflect.get(raw, "truncated") === true };
 }
 
+export function parseParkedNotes(raw: unknown): HostNotes {
+  const items: HelperNote[] = [];
+  for (const entry of Array.isArray(raw) ? raw : []) {
+    const note = parseHelperNote(entry);
+    if (note !== null && note.link !== undefined && note.anchor !== undefined) items.push(note);
+  }
+  return { sig: "", items, truncated: false };
+}
+
 /** 按助手给的顺序（按名字排好的） */
 export function parseHelperPeople(raw: unknown): RemoteAuthor[] {
   const people: RemoteAuthor[] = [];

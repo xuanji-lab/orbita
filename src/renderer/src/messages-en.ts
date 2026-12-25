@@ -6403,6 +6403,8 @@ export const en = {
     replyThisTitle: (name: string) => `Reply to ${name}'s comment`,
     replyToClear: "Reply to the whole thread instead",
     firstRetracted: "The first comment was retracted.",
+    keptHidden: "Teammates can no longer see this thread.",
+    keptNoReply: "Teammates can no longer see this thread, so a reply would not reach them.",
     marginLabel: "Comments",
     marginEmpty: "Select a passage to comment on it here.",
     markerTitle: (n: number) => (n === 1 ? "1 comment" : `${n} comments`),

@@ -7,13 +7,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { commentBlockOf, commentThreads, type RemoteNote, type RemoteNoteState } from "@shared/remote-notes";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import type { LocalComment, LocalCommentFailure } from "@shared/local-comments";
+import type { KeptComment } from "@shared/kept-comments";
 import type { CloudLinkView } from "@shared/remote-setup";
 import type { SessionMeta } from "@shared/session";
 import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
 import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { LOCAL_ME, commentBlockText, localNoteOf, mirrorTargetOf, quoteSessionOf, sourcedThreads } from "./comments.ts";
+import { LOCAL_ME, commentBlockText, localNoteOf, localThreadPlan, mirrorTargetOf, quoteSessionOf, referredTargetsOf, sourcedThreads } from "./comments.ts";
 import type { CommentPost, CommentSource, SourcedThread } from "./TranscriptComments.tsx";
 
 export interface CommentsBinding {
@@ -119,66 +120,97 @@ export function useLocalComments(sessionId: string | null): LocalComment[] | nul
   return items !== null && items.sessionId === sessionId ? items.items : null;
 }
 
-/** 我本机的一条会话 */
+/** null = 还没读回来 */
+export function useKeptComments(sessionId: string | null): KeptComment[] | null {
+  const [items, setItems] = useState<{ sessionId: string; items: KeptComment[] } | null>(null);
+  const reload = useCallback(() => {
+    if (sessionId === null) return;
+    void api.keptComments
+      .list(sessionId)
+      .then((list) => setItems({ sessionId, items: list }))
+      .catch(() => setItems({ sessionId, items: [] }));
+  }, [sessionId]);
+  useEffect(() => {
+    reload();
+    if (sessionId === null) return undefined;
+    return api.keptComments.onChanged((changed) => {
+      if (changed === sessionId) reload();
+    });
+  }, [sessionId, reload]);
+  return items !== null && items.sessionId === sessionId ? items.items : null;
+}
+
 export function useLocalCommentSource(args: {
   meta: SessionMeta | undefined;
+  metas: readonly SessionMeta[];
   links: readonly CloudLinkView[];
   snapshot: RemoteSnapshot | null | "loading";
 }): CommentSource | null {
   const t = useT();
-  const { meta, links, snapshot } = args;
+  const { meta, metas, links, snapshot } = args;
   const sessionId = meta?.id ?? null;
   const local = useLocalComments(sessionId);
+  const kept = useKeptComments(sessionId);
   const target = useMemo(() => mirrorTargetOf(meta, links, snapshot), [meta, links, snapshot]);
+  const referred = useMemo(() => (target === null ? referredTargetsOf(meta, metas, links, snapshot) : []), [target, meta, metas, links, snapshot]);
   return useMemo(() => {
     if (meta === undefined || sessionId === null) return null;
-    const ready = local !== null && snapshot !== "loading";
+    const ready = local !== null && kept !== null && snapshot !== "loading";
     const localThreads = sourcedThreads(
       commentThreads((local ?? []).map(localNoteOf), sessionId, undefined),
       "local",
       LOCAL_ME,
     );
     const mine = localActions(sessionId, t);
-    if (target === null) {
-      return {
-        key: `local:${sessionId}`,
-        ready,
-        threads: localThreads,
-        blocked: null,
-        visibility: { kind: "private" },
-        mine: true,
-        origin: null,
-        pendingUpload: null,
-        post: mine.post,
-        mark: mine.mark,
-        retract: mine.retract,
-        markSeen: () => undefined,
-      };
-    }
-    const { link, workspace } = target;
-    const cloud = cloudActions(workspace, sessionId, link.linkId, t);
-    const cloudThreads = sourcedThreads(commentThreads(workspace.notes.items, sessionId, link.linkId), "cloud", workspace.me ?? "");
-    const pending = localThreads
-      .filter((thread) => (thread.root ?? thread.entries[0])?.from.id === LOCAL_ME)
-      .reduce((sum, thread) => sum + thread.entries.filter((note) => note.from.id === LOCAL_ME).length, 0);
+    const markKept = async (thread: SourcedThread, state: RemoteNoteState): Promise<string | null> => {
+      const result = await api.keptComments.mark({ sessionId, thread: thread.id, state }).catch(() => ({ ok: false as const, failure: "not-found" as const }));
+      return result.ok ? null : localFailure(result.failure, t);
+    };
+    const { threads, cloudTargets, writeTo } = localThreadPlan({ sessionId, localThreads, target, referred, kept: kept ?? [] });
+    const cloudOf = (link: string | undefined) => {
+      const found = cloudTargets.find((candidate) => candidate.link.linkId === link) ?? null;
+      return found === null ? null : cloudActions(found.workspace, sessionId, found.link.linkId, t);
+    };
+    const pending =
+      target === null
+        ? 0
+        : localThreads
+            .filter((thread) => (thread.root ?? thread.entries[0])?.from.id === LOCAL_ME)
+            .reduce((sum, thread) => sum + thread.entries.filter((note) => note.from.id === LOCAL_ME).length, 0);
+    const gone = async (): Promise<string | null> => t.comments.keptNoReply;
     return {
       key: `local:${sessionId}`,
       ready,
-      threads: [...localThreads, ...cloudThreads].sort((a, b) => (a.entries[0]?.at ?? 0) - (b.entries[0]?.at ?? 0)),
+      threads,
       blocked: null,
-      visibility: { kind: "shared", host: workspace.host },
+      visibility: writeTo === null ? { kind: "private" } : { kind: "shared", host: writeTo.workspace.host },
       mine: true,
       origin: null,
       pendingUpload:
-        pending === 0
+        target === null || pending === 0
           ? null
-          : { count: pending, upload: () => void api.localComments.upload({ localWorkspaceId: link.localWorkspaceId, sessionId }).catch(() => 0) },
-      post: (input, text) => (input.kind === "reply" && input.thread.origin === "local" ? mine.post(input, text) : cloud.post(input, text)),
-      mark: (thread, state) => (thread.origin === "local" ? mine.mark(thread, state) : cloud.mark(thread, state)),
-      retract: (thread, note) => (thread.origin === "local" ? mine.retract(thread, note) : cloud.retract(thread, note)),
+          : { count: pending, upload: () => void api.localComments.upload({ localWorkspaceId: target.link.localWorkspaceId, sessionId }).catch(() => 0) },
+      post: (input, text) => {
+        if (input.kind === "reply") {
+          if (input.thread.origin === "local") return mine.post(input, text);
+          if (input.thread.origin === "kept") return gone();
+          return cloudOf(input.thread.link)?.post(input, text) ?? gone();
+        }
+        return writeTo === null ? mine.post(input, text) : cloudActions(writeTo.workspace, sessionId, writeTo.link.linkId, t).post(input, text);
+      },
+      mark: (thread, state) => {
+        if (thread.origin === "local") return mine.mark(thread, state);
+        if (thread.origin === "kept") return markKept(thread, state);
+        return cloudOf(thread.link)?.mark(thread, state) ?? markKept(thread, state);
+      },
+      retract: (thread, note) => {
+        if (thread.origin === "local") return mine.retract(thread, note);
+        if (thread.origin === "kept") return gone();
+        return cloudOf(thread.link)?.retract(thread, note) ?? gone();
+      },
       markSeen: (thread, ids) => {
-        if (thread.origin === "cloud") cloud.markSeen(thread, ids);
+        if (thread.origin === "cloud") cloudOf(thread.link)?.markSeen(thread, ids);
       },
     };
-  }, [meta, sessionId, local, target, t]);
+  }, [meta, sessionId, local, kept, target, referred, t]);
 }

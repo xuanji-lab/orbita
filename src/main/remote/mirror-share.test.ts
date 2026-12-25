@@ -24,6 +24,7 @@ import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
 import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
+import { callHelper, ensureHelper } from "./helper-client.ts";
 import { helperRequestOf, makeTestRig, waitFor, sleep, type TestRig } from "./test-rig.ts";
 
 type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
@@ -88,6 +89,13 @@ interface Harness {
   afterCall: (cmd: string) => Promise<void>;
   /** 上传服务的 onKeepLocal 交给它（测试换成真的评论搬运） */
   onKeepLocal: (id: string, keepLocal: boolean, phase: "before" | "after") => Promise<void>;
+  /** 删副本回执里挪开的评论（每次一份） */
+  parked: unknown[];
+  /** 请助手放回时带的本机状态 */
+  keptStates: { thread: string; state: "open" | "done" }[];
+  restoredCalls: number;
+  /** 不为 null：comment-restore 这一次回这个助手报错码（扮老助手） */
+  restoreFailure: string | null;
 }
 
 let h: Harness;
@@ -103,10 +111,28 @@ async function makeHarness(): Promise<Harness> {
   await writeFile(configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } }] }));
   const outputsDir = join(rig.root, "outputs");
   await mkdir(outputsDir, { recursive: true });
-  const harness = { rig, configPath, views: [], outputs: new Map(), calls: [], outputsDir, muted: false, afterCall: async () => undefined, onKeepLocal: async () => undefined } as unknown as Harness;
+  const harness = {
+    rig,
+    configPath,
+    views: [],
+    outputs: new Map(),
+    calls: [],
+    outputsDir,
+    muted: false,
+    afterCall: async () => undefined,
+    onKeepLocal: async () => undefined,
+    parked: [],
+    keptStates: [],
+    restoredCalls: 0,
+    restoreFailure: null,
+  } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
     if (cmd !== undefined) harness.calls.push(cmd);
+    if (cmd === "comment-restore" && harness.restoreFailure !== null) {
+      const stdout = `${JSON.stringify({ ok: false, error: { code: harness.restoreFailure, message: "unknown cmd: comment-restore" } })}\n`;
+      return { code: 1, stdout, stderr: "", timedOut: false, spawnError: null };
+    }
     const result = await rig.exec(request);
     if (cmd !== undefined) await harness.afterCall(cmd);
     return result;
@@ -136,6 +162,11 @@ async function makeHarness(): Promise<Harness> {
         }),
       ),
     onKeepLocal: (id, keepLocal, phase) => harness.onKeepLocal(id, keepLocal, phase),
+    comments: {
+      parked: (_link, notes) => harness.parked.push(notes),
+      states: async () => harness.keptStates,
+      restored: () => (harness.restoredCalls += 1),
+    },
     tuning: FAST,
   });
   current = harness.mirror;
@@ -378,6 +409,97 @@ describe("发送时开给同伴的会话只认发送请求里的清单", () => {
     await sleep(400);
     await settledIdle();
     assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort());
+  });
+});
+
+describe("经引用开给队友的会话：副本删了，队友写在上面的评论挪开、回给主人；再传上来放回", () => {
+  const SAM = "bb".repeat(16);
+  const ANCHOR = { turn: 1, role: "user", text: "被引用的那条里的话", before: "", after: "" };
+
+  async function helper<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+    return callHelper<T>(h.rig.exec, "local", await ensureHelper(h.rig.exec, "local"), { cmd, args });
+  }
+
+  async function withSam(): Promise<void> {
+    await writeFile(
+      join(h.rig.home, ".orbita-shared", "people.json"),
+      JSON.stringify({ people: [{ id: ME, name: "Alex Lin", createdAt: 1, updatedAt: 1 }, { id: SAM, name: "Sam Lee", createdAt: 1, updatedAt: 1 }] }),
+    );
+  }
+
+  async function listed(): Promise<{ id: string; from: string; link?: string; state: string; doneBy: string | null }[]> {
+    const data = await helper<{ notes: { items?: { id: string; from: string; link?: string; state: string; doneBy: string | null }[] } }>("list", { identityId: ME });
+    return data.notes.items ?? [];
+  }
+
+  async function quotedWithComment(): Promise<{ linkId: string; root: string }> {
+    await withSam();
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledIdle();
+    const root = (await helper<{ id: string }>("comment-post", { identityId: SAM, workspaceId: CLOUD_WS, about: S2, link: linkId, text: "队友的评论", anchor: ANCHOR })).id;
+    return { linkId, root };
+  }
+
+  test("被引用的那条留在本地：副本删了，队友那边 list 里没有了，主人拿到整串；改回来：同一个 id、同一个作者放回，只请一次", async () => {
+    const { linkId, root } = await quotedWithComment();
+    await h.store.setKeepLocal(S2, true);
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S2), 8000, "taken back");
+    await waitFor(async () => h.parked.length > 0, 8000, "parked handed over");
+    const handed = h.parked.flat() as { id: string; from: string }[];
+    assert.deepEqual(handed.map((n) => [n.id, n.from]), [[root, SAM]]);
+    assert.deepEqual(await listed(), []);
+    const before = h.calls.filter((c) => c === "comment-restore").length;
+    await h.store.setKeepLocal(S2, false);
+    await waitFor(async () => (await listed()).some((n) => n.id === root), 8000, "restored");
+    const back = (await listed()).find((n) => n.id === root);
+    assert.equal(back?.from, SAM);
+    assert.equal(back?.link, linkId);
+    assert.ok(h.restoredCalls >= 1);
+    await settledIdle();
+    const after = h.calls.filter((c) => c === "comment-restore").length;
+    await h.store.record(S2, userItem("又说了一句"));
+    await sleep(300);
+    await settledIdle();
+    assert.equal(h.calls.filter((c) => c === "comment-restore").length, after, "副本一直在：不再请");
+    assert.ok(after > before);
+  });
+
+  test("引用者留在本地再改回：放回时带上主人在本机改过的状态", async () => {
+    const { linkId, root } = await quotedWithComment();
+    await h.store.setKeepLocal(S1, true);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "both removed");
+    h.keptStates = [{ thread: root, state: "done" }];
+    await h.store.setKeepLocal(S1, false);
+    await waitFor(async () => (await listed()).some((n) => n.id === root), 8000, "restored");
+    const back = (await listed()).find((n) => n.id === root);
+    assert.equal(back?.state, "done");
+    assert.equal(back?.doneBy, ME);
+  });
+
+  test("停止共享：回执里同样带着挪开的那串", async () => {
+    const { root } = await quotedWithComment();
+    const before = h.parked.length;
+    await h.mirror.unlink({ localWorkspaceId: WS_SHARED });
+    assert.ok(h.parked.length > before);
+    assert.deepEqual((h.parked.at(-1) as { id: string }[]).map((n) => n.id), [root]);
+  });
+
+  test("助手不认 comment-restore（老助手）：副本照常传、关联照常 synced，这条副本在的期间不再请", async () => {
+    h.restoreFailure = "unknown-command";
+    await withSam();
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledIdle();
+    assert.equal(h.views[0]?.state, "synced");
+    const asked = h.calls.filter((c) => c === "comment-restore").length;
+    assert.equal(asked, 1);
+    await h.store.record(S2, userItem("又说了一句"));
+    await sleep(300);
+    await settledIdle();
+    assert.equal(h.calls.filter((c) => c === "comment-restore").length, asked);
   });
 });
 

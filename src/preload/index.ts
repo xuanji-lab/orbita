@@ -16,6 +16,7 @@ import { docxExportApi } from "./api/docx-export.ts";
 import { docsApi } from "./api/docs.ts";
 import { excerptApi } from "./api/excerpt.ts";
 import { localCommentsApi } from "./api/local-comments.ts";
+import { keptCommentsApi } from "./api/kept-comments.ts";
 import { filesApi } from "./api/files.ts";
 import { focusApi } from "./api/focus.ts";
 import { handoffApi } from "./api/handoff.ts";
@@ -55,6 +56,7 @@ const api = {
   chatEmbed: chatEmbedApi,
   excerpt: excerptApi,
   localComments: localCommentsApi,
+  keptComments: keptCommentsApi,
   provider: providerApi,
   session: sessionApi,
   review: reviewApi,

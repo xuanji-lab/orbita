@@ -11,6 +11,7 @@ import { useTranscriptComments, type CommentStatus } from "./TranscriptComments.
 
 export function LocalComments(props: {
   meta: SessionMeta | undefined;
+  metas: readonly SessionMeta[];
   snapshot: RemoteSnapshot | null | "loading";
   transcript: readonly TranscriptItem[];
   /** null = 这里没有能收草稿的输入框（只读） */
@@ -18,7 +19,7 @@ export function LocalComments(props: {
   children: (comments: { wrap: (node: ReactNode) => ReactNode; status: CommentStatus | null }) => ReactNode;
 }) {
   const links = useCloudLinks();
-  const source = useLocalCommentSource({ meta: props.meta, links, snapshot: props.snapshot });
+  const source = useLocalCommentSource({ meta: props.meta, metas: props.metas, links, snapshot: props.snapshot });
   const comments = useTranscriptComments({ source, transcript: props.transcript, onHandToAgent: props.onHandToAgent });
   return <>{props.children(comments)}</>;
 }
