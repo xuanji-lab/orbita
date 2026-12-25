@@ -379,7 +379,10 @@ export function Menu(props: {
       if (!isMenuDismissKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
+      // 焦点在面板里时，面板一卸掉焦点就掉到 body：交还给触发键，键盘用户接着从原处走
+      const focusInPanel = menuRef.current?.contains(document.activeElement) === true;
       close();
+      if (focusInPanel) anchorRef.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
@@ -456,6 +459,15 @@ export function Menu(props: {
    * 之后只有高度再变（窗口变矮、尺寸落定）才再跑。键盘上下不动高度，不经这里。
    */
   const appliedCap = position === null ? null : position.cap;
+  // 打开那一刻面板还是 visibility: hidden（在量高度），上面那一道的 focus() 落不上去；
+  // 定了位再交一次，键盘打开后上下键才走得动
+  useLayoutEffect(() => {
+    if (!open || appliedCap === null || !byClickRef.current) return;
+    const panel = menuRef.current;
+    if (panel === null || panel.contains(document.activeElement)) return;
+    if (props.searchable === true) searchRef.current?.focus();
+    else panel.focus();
+  }, [open, appliedCap, props.searchable]);
   useLayoutEffect(() => {
     if (!open || appliedCap === null) return;
     revealCursor();
