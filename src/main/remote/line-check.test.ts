@@ -362,3 +362,62 @@ describe("回声命令本身", () => {
     assert.equal(result.outcome, "no-echo", JSON.stringify(result));
   });
 });
+
+describe("来回一个一个报（V0）", () => {
+  test("每回来一次（或丢一次）报一次：n 从 1 到 10，ms 与结果里的一样，丢了的是 null；报的时刻就是那一次回来的时刻", async (t) => {
+    const delays = [30, 50, 40, 60, 45, 35, 55, 42, 38, 90];
+    const session = fakeSession({ readyAfter: 100, reply: (i, line) => (i === 2 ? null : { after: delays[i] ?? 0, line }) });
+    const seen: { n: number; ms: number | null; at: number }[] = [];
+    const promise = measureLine(DIRECT, deps(t, session), undefined, (echo) => seen.push({ ...echo, at: Date.now() }));
+    t.mock.timers.tick(100);
+    await flush();
+    t.mock.timers.tick(29);
+    await flush();
+    assert.equal(seen.length, 0, "nothing is reported before the first echo returns");
+    t.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual(seen.map(({ n, ms }) => ({ n, ms })), [{ n: 1, ms: 30 }]);
+    const result = measured(await run(t, promise, 10_000));
+    assert.deepEqual(
+      seen.map((echo) => echo.n),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    );
+    assert.deepEqual(
+      seen.map((echo) => echo.ms),
+      result.timesMs,
+    );
+    assert.equal(seen[2]?.ms, null);
+    assert.ok((seen[3]?.at ?? 0) - (seen[2]?.at ?? 0) >= 60, "each echo is reported when it arrives, not all at the end");
+  });
+
+  test("会话中途断了：断点之后补齐的几次也各报一次 null，一共 10 次", async (t) => {
+    const session = fakeSession({ readyAfter: 100, exitAfterLines: 4 });
+    const seen: (number | null)[] = [];
+    const result = measured(await run(t, measureLine(DIRECT, deps(t, session), undefined, (echo) => seen.push(echo.ms)), 10_000));
+    assert.equal(seen.length, 10);
+    assert.deepEqual(seen, result.timesMs);
+  });
+
+  test("连不上：一次都不报", async (t) => {
+    const session = fakeSession({ exitBeforeReady: { after: 50, code: 255, stderr: "ssh: connect to host labbox port 22: Connection refused" } });
+    let count = 0;
+    const result = await run(t, measureLine(DIRECT, deps(t, session), undefined, () => (count += 1)), 1_000);
+    assert.equal(result.outcome, "unreachable");
+    assert.equal(count, 0);
+  });
+
+  test("报的那一方抛错：照样量完", async (t) => {
+    const session = fakeSession({ readyAfter: 100 });
+    const result = measured(
+      await run(
+        t,
+        measureLine(DIRECT, deps(t, session), undefined, () => {
+          throw new Error("listener broke");
+        }),
+        10_000,
+      ),
+    );
+    assert.equal(result.sent, 10);
+    assert.equal(result.failed, 0);
+  });
+});

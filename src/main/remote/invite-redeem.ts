@@ -154,6 +154,18 @@ export class HeldInvites {
     return result;
   }
 
+  /**
+   * 换了一条线路来加：为原来那条存着的未完成记录与临时钥匙挪到这一条，码还是那一份、还没用过。
+   * 先存新的、再挪钥匙、最后忘掉旧的：中途断了最多是新记录缺钥匙（退回人手让它认识你），码不会因此被用掉
+   */
+  async rehome(from: string, to: string): Promise<void> {
+    if (sameSshAddress(from, to)) return;
+    const record = (await this.pending.list()).find((item) => sameSshAddress(item.ssh, from));
+    if (record !== undefined) await this.pending.save({ ...record, ssh: to });
+    await this.keys.move(from, to);
+    if (record !== undefined) await this.pending.forget(from);
+  }
+
   async save(addition: CloudPendingAddition): Promise<CloudPendingAddition[]> {
     if (addition.invite === undefined) await this.keys.drop(addition.ssh);
     return this.pending.save(addition);

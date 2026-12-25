@@ -5,7 +5,7 @@
  * 丢了重新贴一次邀请就是。
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isCloudPendingAddition, sameSshAddress, type CloudPendingAddition } from "../../shared/remote-setup.ts";
 
@@ -51,6 +51,16 @@ export class PendingAdditionsStore {
     return this.mutate((list) => list.map((item) => (sameSshAddress(item.ssh, ssh) && item.invite !== undefined ? copy({ ...item, invite: undefined }) : item)));
   }
 
+  /** 文件还没有时写进这几条；已经有了（哪怕是空的）不动 */
+  async seedIfAbsent(list: readonly CloudPendingAddition[]): Promise<void> {
+    try {
+      await stat(this.path);
+      return;
+    } catch {
+      await this.mutate(() => list.map(copy));
+    }
+  }
+
   forget(ssh: string): Promise<CloudPendingAddition[]> {
     return this.mutate((list) => list.filter((item) => !sameSshAddress(item.ssh, ssh)));
   }
@@ -86,6 +96,12 @@ export class PendingAdditionsStore {
 
 /** 只留契约里的键（调用方多塞的东西不落盘） */
 function copy(item: CloudPendingAddition): CloudPendingAddition {
-  const base = { ssh: item.ssh, name: item.name, fingerprints: [...item.fingerprints], verified: item.verified };
-  return item.invite === undefined ? base : { ...base, invite: { expiresAt: item.invite.expiresAt } };
+  return {
+    ssh: item.ssh,
+    name: item.name,
+    fingerprints: [...item.fingerprints],
+    verified: item.verified,
+    ...(item.invite === undefined ? {} : { invite: { expiresAt: item.invite.expiresAt } }),
+    ...(item.invitationLines === undefined ? {} : { invitationLines: item.invitationLines.map((line) => ({ kind: line.kind, ssh: line.ssh })) }),
+  };
 }

@@ -10,8 +10,10 @@ import {
   LINE_SEVERE_FAILURES,
   canonicalHost,
   classifyLine,
+  isJoinLineArgs,
   isLineCheckArgs,
   isLineCompareArgs,
+  isLineInvitationArgs,
   isTailscaleHost,
   lineVerdict,
   medianMs,
@@ -229,5 +231,51 @@ describe("IPC 入参", () => {
     assert.equal(isLineCheckArgs(null), false);
     assert.equal(isLineCompareArgs({ computerId: "mac-mini" }), true);
     assert.equal(isLineCompareArgs({ ssh: "dev@labbox" }), false);
+  });
+});
+
+describe("进度名、加入时走的那条（V0）", () => {
+  const fp = `SHA256:${"A".repeat(43)}`;
+  const lines = [
+    { kind: "direct", ssh: "dev@labbox" },
+    { kind: "tailscale", ssh: "dev@labbox.example.ts.net" },
+  ];
+
+  test("体检、对比、邀请都可以带一个合格的进度名；不合格的整个入参不收", () => {
+    assert.equal(isLineCheckArgs({ computerId: "gpubox", run: "r-1" }), true);
+    assert.equal(isLineCheckArgs({ ssh: "dev@labbox", run: "r_2" }), true);
+    assert.equal(isLineCompareArgs({ computerId: "gpubox", run: "abc" }), true);
+    assert.equal(isLineInvitationArgs({ lines, fingerprints: [fp], run: "abc" }), true);
+    for (const run of ["", "a b", "x".repeat(65), 1, null]) {
+      assert.equal(isLineCheckArgs({ computerId: "gpubox", run }), false, JSON.stringify(run));
+      assert.equal(isLineCompareArgs({ computerId: "gpubox", run }), false, JSON.stringify(run));
+      assert.equal(isLineInvitationArgs({ lines, fingerprints: [fp], run }), false, JSON.stringify(run));
+    }
+  });
+
+  test("邀请的 joinedOver 必须是邀请里的一条（同一个地址的口径）", () => {
+    assert.equal(isLineInvitationArgs({ lines, fingerprints: [fp], joinedOver: "dev@labbox.example.ts.net" }), true);
+    assert.equal(isLineInvitationArgs({ lines, fingerprints: [fp], joinedOver: "dev@labbox:22" }), true);
+    assert.equal(isLineInvitationArgs({ lines, fingerprints: [fp], joinedOver: "dev@elsewhere" }), false);
+    assert.equal(isLineInvitationArgs({ lines, fingerprints: [fp], joinedOver: 3 }), false);
+  });
+
+  test("加入时找线路的入参：1–8 条合格的线路、至多 16 个规范的指纹", () => {
+    assert.equal(isJoinLineArgs({ lines, fingerprints: [fp] }), true);
+    assert.equal(isJoinLineArgs({ lines, fingerprints: [] }), true);
+    assert.equal(isJoinLineArgs({ lines, fingerprints: [fp], run: "join-1" }), true);
+    for (const bad of [
+      { lines: [], fingerprints: [fp] },
+      { lines: Array.from({ length: 9 }, () => lines[0]), fingerprints: [fp] },
+      { lines: [{ kind: "x", ssh: "dev@labbox" }], fingerprints: [fp] },
+      { lines, fingerprints: ["SHA256:short"] },
+      { lines, fingerprints: Array.from({ length: 17 }, () => fp) },
+      { lines },
+      { lines, fingerprints: [fp], run: "has space" },
+      { lines, fingerprints: [fp], run: 7 },
+      null,
+    ]) {
+      assert.equal(isJoinLineArgs(bad), false, JSON.stringify(bad));
+    }
   });
 });

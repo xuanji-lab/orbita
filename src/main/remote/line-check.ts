@@ -93,7 +93,10 @@ export interface MeasureTarget {
   options?: readonly string[];
 }
 
-export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: AbortSignal): Promise<LineCheckDone> {
+/** n 从 1 起；ms 是 null = 这一次丢了（含会话断了、到了总时限没来得及发的） */
+export type LineEcho = { n: number; ms: number | null };
+
+export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: AbortSignal, onEcho?: (echo: LineEcho) => void): Promise<LineCheckDone> {
   const elapsed = deps.elapsed ?? (() => performance.now());
   const clock = deps.clock ?? (() => Date.now());
   const readyTimeoutMs = deps.readyTimeoutMs ?? LINE_READY_TIMEOUT_MS;
@@ -118,6 +121,14 @@ export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: A
     let budgetTimer: ReturnType<typeof setTimeout> | null = null;
 
     const isDone = (): boolean => phase === "done";
+    const record = (ms: number | null): void => {
+      times.push(ms);
+      try {
+        onEcho?.({ n: times.length, ms });
+      } catch {
+        return;
+      }
+    };
     const clearTimers = (): void => {
       if (readyTimer !== null) clearTimeout(readyTimer);
       if (budgetTimer !== null) clearTimeout(budgetTimer);
@@ -137,7 +148,7 @@ export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: A
       phase = "done";
       clearTimers();
       session?.kill();
-      while (times.length < LINE_ECHO_COUNT) times.push(null);
+      while (times.length < LINE_ECHO_COUNT) record(null);
       const summary = summarizeEchoes(times);
       const left = Math.max(0, budgetMs - (elapsed() - started));
       const path: Promise<TailscalePath | null> =
@@ -177,7 +188,7 @@ export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: A
       echoTimer = setTimeout(() => {
         echoTimer = null;
         expected = null;
-        times.push(null);
+        record(null);
         next();
       }, echoTimeoutMs);
     };
@@ -199,7 +210,7 @@ export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: A
       if (echoTimer !== null) clearTimeout(echoTimer);
       echoTimer = null;
       expected = null;
-      times.push(Math.round(elapsed() - sentAt));
+      record(Math.round(elapsed() - sentAt));
       next();
     };
     const onAbort = (): void => {

@@ -23,6 +23,8 @@ import {
   isCloudSetNameArgs,
   isPersonId,
   isPersonName,
+  isProgressRunId,
+  parseCloudLineReport,
   parseCloudOs,
   isSshTarget,
   parseSshAddress,
@@ -398,6 +400,37 @@ describe("贴邀请添加、还没加完的那一条（2026-12-24）", () => {
       strictEqual(isCloudAddNamedArgs({ draft, identity }), false, JSON.stringify(identity));
     }
     strictEqual(isCloudAddNamedArgs({ draft: { ...draft, ssh: "a;b" }, identity: { name: "小林" } }), false);
+  });
+  it("起名时可以带一个进度名（量线路的事件用）：合格的才收", () => {
+    const draft = { name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null };
+    strictEqual(isCloudAddNamedArgs({ draft, identity: { name: "小林" }, run: "join-1" }), true);
+    for (const run of ["", "a b", "x".repeat(65), 7, null, "a/b"]) strictEqual(isCloudAddNamedArgs({ draft, identity: { name: "小林" }, run }), false, JSON.stringify(run));
+    strictEqual(isProgressRunId("A_z-09"), true);
+    strictEqual(isProgressRunId("x".repeat(64)), true);
+  });
+  it("还没加完的那一条可以记着邀请里的每条线路：1–8 条、种类认得、地址合格；旧记录没有这一项照收", () => {
+    const record = { ssh: "dev@gpubox", name: "gpubox", fingerprints: [], verified: null };
+    const lines = [
+      { kind: "direct", ssh: "dev@gpubox" },
+      { kind: "relay", ssh: "dev@relay.example.net:2223" },
+    ];
+    strictEqual(isCloudPendingAddition(record), true);
+    strictEqual(isCloudPendingAddition({ ...record, invitationLines: lines }), true);
+    for (const invitationLines of [[], Array.from({ length: 9 }, () => lines[0]), [{ kind: "ftp", ssh: "dev@gpubox" }], [{ kind: "direct", ssh: "a;b" }], null, "x", [null]]) {
+      strictEqual(isCloudPendingAddition({ ...record, invitationLines }), false, JSON.stringify(invitationLines));
+    }
+  });
+});
+
+describe("成员报来的线路：只有 Tailscale 那一种带 tailscale", () => {
+  it("别的种类带着 tailscale 也丢掉那一项，记录照收", () => {
+    for (const kind of ["direct", "relay"]) {
+      for (const tailscale of ["direct", "relayed"]) {
+        deepStrictEqual(parseCloudLineReport({ kind, tailscale, medianMs: 40, lost: 0, at: 5 }), { kind, medianMs: 40, lost: 0, at: 5 });
+      }
+    }
+    deepStrictEqual(parseCloudLineReport({ kind: "tailscale", tailscale: "relayed", medianMs: 40, lost: 0, at: 5 }), { kind: "tailscale", tailscale: "relayed", medianMs: 40, lost: 0, at: 5 });
+    deepStrictEqual(parseCloudLineReport({ kind: "tailscale", tailscale: "derp", medianMs: 40, lost: 0, at: 5 }), { kind: "tailscale", medianMs: 40, lost: 0, at: 5 });
   });
 });
 

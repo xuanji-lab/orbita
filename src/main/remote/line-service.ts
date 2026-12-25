@@ -14,9 +14,11 @@ import {
   type LineCompareArgs,
   type LineCompareResult,
   type LineLast,
+  type LineProgressBody,
+  type LineProgressEvent,
 } from "../../shared/remote-line.ts";
 import { parseSshAddress, type CloudRoute } from "../../shared/remote-setup.ts";
-import type { MeasureTarget } from "./line-check.ts";
+import type { LineEcho, MeasureTarget } from "./line-check.ts";
 
 export interface LineComputer {
   ssh: string;
@@ -29,7 +31,49 @@ export interface LineComputer {
 
 export interface LineServiceDeps {
   computer: (computerId: string) => Promise<LineComputer | null>;
-  measure: (target: MeasureTarget, signal: AbortSignal) => Promise<LineCheckDone>;
+  measure: (target: MeasureTarget, signal: AbortSignal, onEcho: (echo: LineEcho) => void) => Promise<LineCheckDone>;
+}
+
+/** 收进度的一方；抛了也不影响量 */
+export type LineProgressSink = (event: LineProgressBody) => void;
+
+function safely(sink: LineProgressSink | undefined, event: LineProgressBody): void {
+  try {
+    sink?.(event);
+  } catch {
+    return;
+  }
+}
+
+export function guardedSink(sink: LineProgressSink | undefined): LineProgressSink | undefined {
+  return sink === undefined ? undefined : (event) => safely(sink, event);
+}
+
+/**
+ * 一次正在进行的量 / 比：已经发生的事件都记着，后来的人先补齐再接着收，所以合并进同一次的两个调用方各收一整份；
+ * 结束之后不再记
+ */
+class Progress {
+  private readonly log: LineProgressBody[] = [];
+  private readonly sinks = new Set<LineProgressSink>();
+  private closed = false;
+
+  join(sink: LineProgressSink | undefined): void {
+    if (sink === undefined || this.closed) return;
+    for (const event of this.log) safely(sink, event);
+    this.sinks.add(sink);
+  }
+
+  emit(event: LineProgressBody): void {
+    if (this.closed) return;
+    this.log.push(event);
+    for (const sink of this.sinks) safely(sink, event);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.sinks.clear();
+  }
 }
 
 export const lineKey = lineAddressKey;
@@ -63,6 +107,12 @@ export function linesOfComputer(computer: LineComputer): MeasureTarget[] {
 interface Running<T> {
   promise: Promise<T>;
   controller: AbortController;
+  progress: Progress;
+}
+
+/** 只转来回：开始、结束由发起的那一层说（它知道这一条在第几条） */
+function echoesTo(sink: LineProgressSink | undefined, line: number): ((echo: LineEcho) => void) | undefined {
+  return sink === undefined ? undefined : (echo) => safely(sink, { type: "echo", line, n: echo.n, ms: echo.ms });
 }
 
 export class LineCheckService {
@@ -91,26 +141,48 @@ export class LineCheckService {
     return this.lastCompares.get(computerId) ?? null;
   }
 
-  /** 同一个地址正在量时拿到的是正在量的那一次 */
-  measure(target: MeasureTarget): Promise<LineCheckDone> {
-    return this.run(target);
+  /**
+   * 同一个地址正在量时拿到的是正在量的那一次；onEcho 先补上已经回来的几次。
+   * 开始与结束的事件由调用方发（它知道这一条在第几条）
+   */
+  measure(target: MeasureTarget, onEcho?: (echo: LineEcho) => void): Promise<LineCheckDone> {
+    return this.run(target, onEcho);
   }
 
-  private run(target: MeasureTarget): Promise<LineCheckDone> {
+  /** line = 它在调用方那几条里的位置 */
+  async measureReported(target: MeasureTarget, sink: LineProgressSink | undefined, line: number, lines: number): Promise<LineCheckDone> {
+    safely(sink, { type: "start", line, lines, ssh: target.ssh, kind: target.kind });
+    const result = await this.run(target, echoesTo(sink, line));
+    safely(sink, { type: "done", line, result });
+    return result;
+  }
+
+  private run(target: MeasureTarget, onEcho?: (echo: LineEcho) => void): Promise<LineCheckDone> {
     const key = lineKey(target.ssh) ?? target.ssh;
+    const listen = onEcho === undefined ? undefined : (event: LineProgressBody): void => {
+      if (event.type === "echo") onEcho({ n: event.n, ms: event.ms });
+    };
     const running = this.checks.get(key);
-    if (running !== undefined) return running.promise;
+    if (running !== undefined) {
+      running.progress.join(listen);
+      return running.promise;
+    }
     const controller = new AbortController();
+    const progress = new Progress();
+    progress.join(listen);
     const entry: Running<LineCheckDone> = {
       controller,
-      promise: this.deps.measure(target, controller.signal).then(
+      progress,
+      promise: this.deps.measure(target, controller.signal, (echo) => progress.emit({ type: "echo", line: 0, n: echo.n, ms: echo.ms })).then(
         (result) => {
           if (this.checks.get(key) === entry) this.checks.delete(key);
+          progress.close();
           this.lastChecks.set(key, result);
           return result;
         },
         (error: unknown) => {
           if (this.checks.get(key) === entry) this.checks.delete(key);
+          progress.close();
           throw error;
         },
       ),
@@ -119,39 +191,72 @@ export class LineCheckService {
     return entry.promise;
   }
 
-  async check(args: LineCheckArgs): Promise<LineCheckResult> {
-    const target = await this.resolve(args);
-    if ("invalid" in target) return { outcome: "invalid", detail: target.invalid };
-    return this.run(target);
+  async check(args: LineCheckArgs, sink?: LineProgressSink): Promise<LineCheckResult> {
+    let cancelled = false;
+    try {
+      const target = await this.resolve(args);
+      if ("invalid" in target) return { outcome: "invalid", detail: target.invalid };
+      const result = await this.measureReported(target, sink, 0, 1);
+      cancelled = result.outcome === "cancelled";
+      return result;
+    } finally {
+      safely(sink, { type: "end", cancelled });
+    }
   }
 
-  compare(args: LineCompareArgs): Promise<LineCompareResult> {
+  compare(args: LineCompareArgs, sink?: LineProgressSink): Promise<LineCompareResult> {
     const running = this.compares.get(args.computerId);
-    if (running !== undefined) return running.promise;
+    if (running !== undefined) {
+      running.progress.join(sink);
+      return running.promise;
+    }
     const controller = new AbortController();
+    const progress = new Progress();
+    progress.join(sink);
+    const { signal } = controller;
     const entry: Running<LineCompareResult> = {
       controller,
-      promise: this.compareLines(args.computerId, controller.signal).finally(() => {
-        if (this.compares.get(args.computerId) === entry) this.compares.delete(args.computerId);
-      }),
+      progress,
+      promise: this.compareLines(args.computerId, signal, (event) => progress.emit(event))
+        .then(
+          (result) => {
+            progress.emit({ type: "end", cancelled: result.outcome === "compared" && signal.aborted });
+            return result;
+          },
+          (error: unknown) => {
+            progress.emit({ type: "end", cancelled: signal.aborted });
+            throw error;
+          },
+        )
+        .finally(() => {
+          if (this.compares.get(args.computerId) === entry) this.compares.delete(args.computerId);
+          progress.close();
+        }),
     };
     this.compares.set(args.computerId, entry);
     return entry.promise;
   }
 
-  private async compareLines(computerId: string, signal: AbortSignal): Promise<LineCompareResult> {
+  private async compareLines(computerId: string, signal: AbortSignal, emit: LineProgressSink): Promise<LineCompareResult> {
     const computer = await this.deps.computer(computerId);
-    if (computer === null) return { outcome: "invalid", detail: `no linked computer with id ${computerId}` };
+    if (computer === null) {
+      return { outcome: "invalid", detail: `no linked computer with id ${computerId}` };
+    }
     const lines = linesOfComputer(computer);
-    if (lines.length === 0) return { outcome: "invalid", detail: `no valid address recorded for ${computerId}` };
+    if (lines.length === 0) {
+      return { outcome: "invalid", detail: `no valid address recorded for ${computerId}` };
+    }
     const results: LineCheckDone[] = [];
-    for (const target of lines) {
+    for (const [index, target] of lines.entries()) {
       if (signal.aborted) {
-        results.push({ ssh: target.ssh, kind: target.kind, measuredAt: Date.now(), outcome: "cancelled" });
+        const result: LineCheckDone = { ssh: target.ssh, kind: target.kind, measuredAt: Date.now(), outcome: "cancelled" };
+        emit({ type: "start", line: index, lines: lines.length, ssh: target.ssh, kind: target.kind });
+        emit({ type: "done", line: index, result });
+        results.push(result);
         continue;
       }
       const key = lineKey(target.ssh) ?? target.ssh;
-      const promise = this.run(target);
+      const promise = this.measureReported(target, emit, index, lines.length);
       const stop = (): void => this.checks.get(key)?.controller.abort();
       signal.addEventListener("abort", stop, { once: true });
       try {
@@ -194,22 +299,32 @@ export class LineCheckService {
   }
 }
 
-/** ipcMain.handle 的身子：入参一律当不可信，不合格当场抛（同别的 remote 通道） */
+/** 没给 run 的调用不发事件；给了的每个事件都带上它 */
+export function progressSinkOf(run: string | undefined, send: ((event: LineProgressEvent) => void) | undefined): LineProgressSink | undefined {
+  if (run === undefined || send === undefined) return undefined;
+  return (event) => send({ ...event, run });
+}
+
+/** ipcMain.handle 的身子：入参一律当不可信，不合格当场抛（同别的 remote 通道）。send 只发给发起的那个窗口 */
 export function lineCheckHandlers(service: LineCheckService): {
-  check: (raw: unknown) => Promise<LineCheckResult>;
-  compare: (raw: unknown) => Promise<LineCompareResult>;
+  check: (raw: unknown, send?: (event: LineProgressEvent) => void) => Promise<LineCheckResult>;
+  compare: (raw: unknown, send?: (event: LineProgressEvent) => void) => Promise<LineCompareResult>;
   cancel: (raw: unknown) => Promise<boolean>;
   last: (raw: unknown) => Promise<LineLast>;
 } {
-  const checkArgs = (raw: unknown): LineCheckArgs => {
+  const validated = (raw: unknown): LineCheckArgs => {
     if (!isLineCheckArgs(raw)) throw new Error("invalid line-check args");
-    return "computerId" in raw ? { computerId: raw.computerId } : { ssh: raw.ssh, ...(raw.relay === undefined ? {} : { relay: raw.relay }) };
+    return raw;
+  };
+  const checkArgs = (raw: unknown): LineCheckArgs => {
+    const args = validated(raw);
+    return "computerId" in args ? { computerId: args.computerId } : { ssh: args.ssh, ...(args.relay === undefined ? {} : { relay: args.relay }) };
   };
   return {
-    check: async (raw) => service.check(checkArgs(raw)),
-    compare: async (raw) => {
+    check: async (raw, send) => service.check(checkArgs(raw), progressSinkOf(validated(raw).run, send)),
+    compare: async (raw, send) => {
       if (!isLineCompareArgs(raw)) throw new Error("invalid line-compare args");
-      return service.compare({ computerId: raw.computerId });
+      return service.compare({ computerId: raw.computerId }, progressSinkOf(raw.run, send));
     },
     cancel: async (raw) => service.cancel(checkArgs(raw)),
     last: async (raw) => service.last(checkArgs(raw)),

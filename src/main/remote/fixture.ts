@@ -31,6 +31,8 @@ import type {
   CloudNameResult,
   CloudLineReport,
   CloudMember,
+  CloudInvitationLine,
+  CloudPendingAddition,
   CloudPerson,
   CloudProbe,
   CloudProbeArgs,
@@ -82,7 +84,7 @@ import { recordsFromClaudeCodeLines } from "./transcript.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
-import { mismatchDetail, notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
+import { mismatchDetail, notFoundAfterWrite, sshFingerprint, type OfferedHostKey } from "./host-key.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResult } from "./ssh-exec.ts";
 import type { TurnOutcome } from "./turns.ts";
@@ -483,6 +485,7 @@ function rosterOf(host: string): CloudRoster | null {
 }
 
 const FIXTURE_ROUTES = new Map<string, CloudRoute>([
+  ["teamhost", { kind: "direct", address: "dev@inviteteam-deadlink" }],
   ["studio", { kind: "tailscale", address: "dev@studio.example.ts.net" }],
   ["mac-mini", { kind: "relay", address: "alex@relay.example.net:2222", relay: { host: "relay.example.net", port: 2222, account: "tunnel" } }],
   ["gpu-lab", { kind: "direct", address: "dev@gpu-lab" }],
@@ -503,7 +506,70 @@ const FIXTURE_EXTRA_LINES = new Map<string, CloudRoute[]>([
   ],
   ["gpu-lab", [{ kind: "relay", address: "dev@relay.example.net:2224", relay: { host: "relay.example.net", port: 2224, account: "tunnel" } }]],
   ["mac-mini", [{ kind: "tailscale", address: "alex@mac-mini.example.ts.net" }]],
+  [
+    "teamhost",
+    [
+      { kind: "tailscale", address: "dev@inviteteam.example.ts.net" },
+      { kind: "relay", address: "dev@invite-relay.example.net:2231", relay: { host: "invite-relay.example.net", port: 2231, account: "tunnel" } },
+    ],
+  ],
 ]);
+
+/**
+ * 一份三条线路的邀请（这台还没加）：直接连的第一条连不上，Tailscale 那条出示的不是这台的主机密钥，中转站那条能用。
+ * 三条都是同一台 teamhost；从中转站那条加进来之后 fixtureLines("teamhost") 就是这三条
+ */
+export const FIXTURE_JOIN_HOST = "teamhost";
+
+export const FIXTURE_JOIN_LINES: readonly CloudInvitationLine[] = [
+  { kind: "direct", ssh: "dev@inviteteam-deadlink" },
+  { kind: "tailscale", ssh: "dev@inviteteam.example.ts.net" },
+  { kind: "relay", ssh: "dev@invite-relay.example.net:2231" },
+];
+
+export function fixtureJoinFingerprints(): string[] {
+  return fixtureHostFingerprints(FIXTURE_JOIN_HOST).map((each) => each.fingerprint);
+}
+
+/** 主机密钥按机器算：邀请里同一台的几条线路出示同一把（出示陌生钥的那几条除外） */
+export function machineOf(ssh: string): string {
+  if (FIXTURE_STRANGER_LINES.some((line) => sameLine(line, ssh))) return hostOf(ssh);
+  return FIXTURE_JOIN_LINES.some((line) => sameLine(line.ssh, ssh)) ? FIXTURE_JOIN_HOST : hostOf(ssh);
+}
+
+/** 只读出示的主机密钥：deadlink 超时、nohost 找不到、portbox 端口不对被拒；出示陌生钥的几条照给（由调用方比） */
+export function fixtureOfferedHostKey(ssh: string, machine?: string): OfferedHostKey {
+  const host = hostOf(ssh);
+  const port = portOf(ssh);
+  if (host.includes("deadlink")) return { ok: false, reason: "timeout", detail: bannerTimeout(host, port) };
+  if (host.includes("nohost")) return { ok: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
+  if (host.includes("portbox") && port !== PORTBOX_PORT) return { ok: false, reason: "refused", detail: `ssh: connect to host ${host} port ${String(port)}: Connection refused` };
+  const key = FIXTURE_STRANGER_LINES.some((line) => sameLine(line, ssh)) ? fixtureStrangerKeyLine(ssh) : fixtureHostKeyLine(machine ?? machineOf(ssh));
+  const [type = "", body = ""] = key.split(" ");
+  return { ok: true, type, fingerprint: sshFingerprint(body), key };
+}
+
+/** 能贴进「添加互联电脑」的那份邀请（带一个现编的邀请码，24 小时） */
+export function fixtureJoinInvitationText(now: number): string {
+  const [first, ...others] = FIXTURE_JOIN_LINES;
+  const kindWord = { direct: "直接连", tailscale: "Tailscale", relay: "中转站" } as const;
+  return [
+    `名称：${FIXTURE_JOIN_HOST}`,
+    `地址：${first?.ssh ?? ""}`,
+    `主机指纹：${fixtureJoinFingerprints()[0] ?? ""}`,
+    ...others.map((line) => `另一条线路：${kindWord[line.kind]} ${line.ssh}`),
+    `邀请码：${freshInviteSecret().codeFor(Math.floor((now + 24 * HOUR_MS) / 1000) * 1000)}`,
+  ].join("\n");
+}
+
+/** 还没加完的几条：停在第 1 步（就是上面那份邀请，第一条连不上）、第 2 步（还没核主机指纹）、第 3 步（那边还不认本机的钥） */
+export function fixturePendingAdditions(): CloudPendingAddition[] {
+  return [
+    { ssh: "dev@inviteteam-deadlink", name: FIXTURE_JOIN_HOST, fingerprints: fixtureJoinFingerprints(), verified: null, invitationLines: FIXTURE_JOIN_LINES.map((line) => ({ ...line })) },
+    { ssh: "dev@newhost-lab", name: "newhost-lab", fingerprints: [], verified: null },
+    { ssh: "dev@nokey-box", name: "nokey-box", fingerprints: [], verified: "known" },
+  ];
+}
 
 export function fixtureLines(host: string): CloudRoute[] {
   const first = FIXTURE_ROUTES.get(host);
@@ -512,7 +578,7 @@ export function fixtureLines(host: string): CloudRoute[] {
   return parseCloudLines([first, ...(FIXTURE_EXTRA_LINES.get(host) ?? [])]) ?? [first];
 }
 
-export const FIXTURE_STRANGER_LINES: readonly string[] = ["alex@mac-mini.example.ts.net"];
+export const FIXTURE_STRANGER_LINES: readonly string[] = ["alex@mac-mini.example.ts.net", "dev@inviteteam.example.ts.net"];
 
 export function fixtureHostKeyLine(host: string): string {
   return `ssh-ed25519 ${syntheticEd25519(`host:${host}`)}`;
@@ -2346,6 +2412,7 @@ export class RemoteSetupFixture {
     if ("draft" in args) {
       const host = hostOf(args.draft.ssh);
       if (host.includes("nolocalkey") && this.localKey === "present") this.localKey = "gone";
+      if (host.includes("deadlink")) return { reachable: false, reason: "timeout", detail: bannerTimeout(host, portOf(args.draft.ssh)) };
       if (host.includes("invite")) {
         if (this.inviteDown(host)) return { reachable: false, reason: "timeout", detail: bannerTimeout(host, portOf(args.draft.ssh)) };
         if (!this.trustedHosts.has(knownNameOf(args.draft.ssh))) {
@@ -2417,7 +2484,7 @@ export class RemoteSetupFixture {
     const host = hostOf(ssh);
     if (host.includes("changedhost")) return { ok: false, failure: "changed", detail: "this computer already knows a different host key for " + host };
     const token = randomBytes(16).toString("hex");
-    const fingerprint = fixtureHostFingerprint(host);
+    const fingerprint = fixtureHostFingerprint(machineOf(ssh));
     // 指纹只看主机（同一台机器、同一把钥）
     this.pendingHostKeys.set(token, { name: knownNameOf(ssh), fingerprint });
     return { ok: true, key: { token, type: "ssh-ed25519", fingerprint } };
@@ -2444,7 +2511,7 @@ export class RemoteSetupFixture {
     const name = knownNameOf(ssh);
     const neverTrusted = (host.includes("newhost") || host.includes("trustfails") || host.includes("recheckmiss") || host.includes("invite")) && !this.trustedHosts.has(name);
     if (host.includes("norecord") || neverTrusted) return { kind: "unknown", detail: `found no readable host key recorded for ${name}` };
-    const recorded = fixtureHostFingerprint(host);
+    const recorded = fixtureHostFingerprint(machineOf(ssh));
     if (expected.includes(recorded)) return { kind: "match" };
     return { kind: "mismatch", detail: [`host key this computer has recorded for ${name}: ${recorded}`, ...expected.map((fp) => `fingerprint in the invitation: ${fp}`)].join("\n") };
   }

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LineSwitchedEvent } from "../../shared/remote-line.ts";
-import { fixtureLines, RemoteSetupFixture } from "./fixture.ts";
+import type { LineProgressBody, LineSwitchedEvent } from "../../shared/remote-line.ts";
+import { FIXTURE_JOIN_LINES, fixtureJoinFingerprints, fixtureLines, fixtureOfferedHostKey, RemoteSetupFixture } from "./fixture.ts";
+import { pickJoinLine } from "./join-line.ts";
 import { fixtureLinesDeps, fixtureMeasure } from "./line-fixture.ts";
 import { LinePins } from "./line-pins.ts";
 import { LineCheckService } from "./line-service.ts";
@@ -21,7 +22,7 @@ async function fixtureWorld(): Promise<{ lines: LinesService; events: LineSwitch
       const found = setup.get().computers.find((computer) => computer.id === id);
       return found === undefined ? null : { ssh: found.ssh, route: found.roster?.route ?? null, lines: fixtureLines(found.name), pinned: () => pins.options(id) };
     },
-    measure: fixtureMeasure(1),
+    measure: fixtureMeasure(0),
   });
   const events: LineSwitchedEvent[] = [];
   const reporter = new LineReporter({ send: async (id, line) => setup.lineReport(id, line) });
@@ -138,6 +139,63 @@ describe("fixture 里每个人的设备报来的线路", () => {
     const world = await fixtureWorld();
     try {
       assert.equal(world.setup.lineReport("studio", { kind: "tailscale", medianMs: 40, lost: 0, at: 1 }), "unsupported");
+    } finally {
+      await world.cleanup();
+    }
+  });
+});
+
+describe("fixture：从邀请里的第三条加 teamhost（第一条连不上）", () => {
+  test("挑线 → 按邀请指纹记下第三条的主机密钥 → 用码登记 → 起名；邀请时量的结果在加好之后找得到，家地址是第三条", async () => {
+    const world = await fixtureWorld();
+    try {
+      const fingerprints = fixtureJoinFingerprints();
+      const lines = FIXTURE_JOIN_LINES.map((line) => ({ ...line }));
+      const picked = await pickJoinLine({ lines, fingerprints }, { offered: async (ssh) => fixtureOfferedHostKey(ssh) });
+      const home = picked.ssh;
+      assert.equal(home, "dev@invite-relay.example.net:2231");
+      const draft = { name: "teamhost", ssh: home, claudeConfigDir: null };
+      const scan = world.setup.hostKeyScan(home);
+      assert.ok(scan.ok);
+      assert.equal(world.setup.hostKeyTrust(scan.key.token, fingerprints).ok, true);
+      const before = world.setup.probe({ draft });
+      assert.equal(before.reachable ? "reachable" : before.reason, "no-key");
+      assert.equal(world.setup.inviteRedeem(home, Date.now() + 60_000).ok, true);
+      assert.equal(world.setup.probe({ draft }).reachable, true);
+
+      const events: LineProgressBody[] = [];
+      const measured = await world.lines.invitation({ lines, fingerprints, joinedOver: home }, (event) => events.push(event));
+      assert.equal(measured.outcome === "compared" ? measured.chosen : null, home);
+      const outcomes = measured.outcome === "compared" ? new Map(measured.lines.map((line) => [line.ssh, line.outcome === "unreachable" ? line.reason : line.outcome])) : new Map();
+      assert.deepEqual(Object.fromEntries(outcomes), {
+        "dev@inviteteam-deadlink": "timeout",
+        "dev@inviteteam.example.ts.net": "host-key-changed",
+        "dev@invite-relay.example.net:2231": "measured",
+      });
+      assert.deepEqual(
+        events.filter((event) => event.type === "start").map((event) => event.line),
+        [0, 1, 2],
+      );
+      assert.equal(events.filter((event) => event.type === "echo").length, 10);
+
+      const added = world.setup.addNamed({ draft, identity: { name: "Kai" } });
+      assert.ok(added.ok);
+      const computer = added.settings.computers.find((each) => each.ssh === home);
+      assert.ok(computer !== undefined);
+      const ends: LineProgressBody[] = [];
+      assert.equal(await world.lines.joined(computer.id, (event) => ends.push(event)), null);
+      assert.deepEqual(ends, [{ type: "end", cancelled: false }], "the invitation measurement is reused, nothing is measured again");
+      const view = await world.lines.list(computer.id);
+      assert.equal(view?.inUse, home);
+      assert.deepEqual(
+        view?.lines.map((line) => [line.line.address, line.hostKey]),
+        [
+          ["dev@inviteteam-deadlink", "pinned"],
+          ["dev@inviteteam.example.ts.net", "pinned"],
+          ["dev@invite-relay.example.net:2231", "own"],
+        ],
+      );
+      assert.equal(view?.basis?.[0]?.ssh, home);
     } finally {
       await world.cleanup();
     }
