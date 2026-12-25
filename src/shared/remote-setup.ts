@@ -843,6 +843,33 @@ export interface CloudPendingAddition {
   verified: CloudHostVerified | null;
   /** 贴进来的邀请带着邀请码：临时钥匙在主进程那边的文件里（见 inviteHold），这里只记它什么时候作废 */
   invite?: { expiresAt: number };
+  /** 邀请里的每一条线路，按邀请里的先后；ssh 是其中正在用来加的那条。不在 = 只有一条（或旧版存的） */
+  invitationLines?: CloudInvitationLine[];
+}
+
+export interface CloudInvitationLine {
+  kind: CloudRouteKind;
+  ssh: string;
+}
+
+export const INVITATION_LINES_MAX = 8;
+
+export function isCloudInvitationLines(value: unknown): value is CloudInvitationLine[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= INVITATION_LINES_MAX &&
+    value.every((line: unknown) => {
+      if (typeof line !== "object" || line === null) return false;
+      const kind: unknown = Reflect.get(line, "kind");
+      return (kind === "direct" || kind === "tailscale" || kind === "relay") && isSshTarget(Reflect.get(line, "ssh"));
+    })
+  );
+}
+
+/** 界面给一次体检起的名字，进度事件带着它；只回给发起的那个窗口 */
+export function isProgressRunId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 }
 
 export interface CloudPendingForgetArgs {
@@ -854,6 +881,8 @@ export type CloudIdentityChoice = { name: string } | { personId: string };
 export interface CloudAddNamedArgs {
   draft: CloudComputerDraft;
   identity: CloudIdentityChoice;
+  /** 加好之后默认选最好那条时量线路的进度事件用它（见 remote-line.ts 的 LineProgressEvent） */
+  run?: string;
 }
 
 export function isCloudPendingAddition(value: unknown): value is CloudPendingAddition {
@@ -865,7 +894,8 @@ export function isCloudPendingAddition(value: unknown): value is CloudPendingAdd
     isCloudComputerName(Reflect.get(value, "name")) &&
     isFingerprintList(Reflect.get(value, "fingerprints"), 0) &&
     (verified === null || verified === "invitation" || verified === "manual" || verified === "known") &&
-    (invite === undefined || (typeof invite === "object" && invite !== null && isEpochMs(Reflect.get(invite, "expiresAt"))))
+    (invite === undefined || (typeof invite === "object" && invite !== null && isEpochMs(Reflect.get(invite, "expiresAt")))) &&
+    (!("invitationLines" in value) || isCloudInvitationLines(Reflect.get(value, "invitationLines")))
   );
 }
 
@@ -974,7 +1004,8 @@ export function isCloudAddNamedArgs(value: unknown): value is CloudAddNamedArgs 
   if (typeof identity !== "object" || identity === null) return false;
   const named = "name" in identity && !("personId" in identity) && isPersonName(Reflect.get(identity, "name"));
   const adopted = "personId" in identity && !("name" in identity) && isPersonId(Reflect.get(identity, "personId"));
-  return isCloudComputerDraft(Reflect.get(value, "draft")) && (named || adopted);
+  const run: unknown = Reflect.get(value, "run");
+  return isCloudComputerDraft(Reflect.get(value, "draft")) && (named || adopted) && (run === undefined || isProgressRunId(run));
 }
 
 /** 带选项前缀、私钥、多行、控制字符都过不去 */

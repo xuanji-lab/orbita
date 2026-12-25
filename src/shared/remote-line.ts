@@ -7,6 +7,7 @@ import {
   isCloudComputerId,
   isCloudRelay,
   isHostFingerprint,
+  isProgressRunId,
   isSshTarget,
   parseCloudRoute,
   parseSshAddress,
@@ -212,10 +213,11 @@ export type LineCheckResult = LineCheckDone | { outcome: "invalid"; detail: stri
  * 已加的电脑按 id（量本机记着的那个地址）；还没加的按地址（加电脑第一步在主机密钥定下之后调——体检从不接受主机密钥，
  * 没记过的就是 unreachable host-key）。relay：这个地址是邀请 / 记下的线路里的中转站
  */
-export type LineCheckArgs = { computerId: string } | { ssh: string; relay?: boolean };
+export type LineCheckArgs = ({ computerId: string } | { ssh: string; relay?: boolean }) & { run?: string };
 
 export interface LineCompareArgs {
   computerId: string;
+  run?: string;
 }
 
 /** rank 从 1 起，见 rankLines */
@@ -265,8 +267,13 @@ export const remoteLineChannels = {
   last: "remote:line-check-last",
 } as const;
 
+function runOk(value: object): boolean {
+  const run: unknown = Reflect.get(value, "run");
+  return run === undefined || isProgressRunId(run);
+}
+
 export function isLineCheckArgs(value: unknown): value is LineCheckArgs {
-  if (typeof value !== "object" || value === null) return false;
+  if (typeof value !== "object" || value === null || !runOk(value)) return false;
   const hasId = "computerId" in value;
   const hasSsh = "ssh" in value;
   if (hasId === hasSsh) return false;
@@ -276,7 +283,7 @@ export function isLineCheckArgs(value: unknown): value is LineCheckArgs {
 }
 
 export function isLineCompareArgs(value: unknown): value is LineCompareArgs {
-  return typeof value === "object" && value !== null && isCloudComputerId(Reflect.get(value, "computerId"));
+  return typeof value === "object" && value !== null && runOk(value) && isCloudComputerId(Reflect.get(value, "computerId"));
 }
 
 export const LINES_MAX = 8;
@@ -435,6 +442,9 @@ export interface InvitationLine {
 export interface LineInvitationArgs {
   lines: InvitationLine[];
   fingerprints: string[];
+  /** 加这台时走的那条（照本机 known_hosts 核的那条）；不在 = 第一条 */
+  joinedOver?: string;
+  run?: string;
 }
 
 /** chosen = 最好的那条能用的地址；一条都不能用（多半是还没登记公钥：no-key）是 null，加好这台之后再量 */
@@ -447,6 +457,7 @@ export const remoteLinesChannels = {
   choose: "remote:lines-choose",
   back: "remote:lines-back",
   invitation: "remote:lines-invitation",
+  join: "remote:lines-join",
 } as const;
 
 /** 载荷是 LineSwitchedEvent：本机自己换了线路（默认选最好的、正在用的连不上） */
@@ -471,18 +482,83 @@ export function isLineAddressArgs(value: unknown): value is LineAddressArgs {
   return isLinesArgs(value) && isSshTarget(Reflect.get(value, "address"));
 }
 
-export function isLineInvitationArgs(value: unknown): value is LineInvitationArgs {
-  if (typeof value !== "object" || value === null) return false;
-  const lines: unknown = Reflect.get(value, "lines");
-  const fingerprints: unknown = Reflect.get(value, "fingerprints");
+function isInvitationLineList(lines: unknown): lines is InvitationLine[] {
   if (!Array.isArray(lines) || lines.length === 0 || lines.length > LINES_MAX) return false;
-  if (!Array.isArray(fingerprints) || fingerprints.length > 16 || !fingerprints.every(isHostFingerprint)) return false;
   return lines.every((line: unknown) => {
     if (typeof line !== "object" || line === null) return false;
     const kind: unknown = Reflect.get(line, "kind");
     return (kind === "direct" || kind === "tailscale" || kind === "relay") && isSshTarget(Reflect.get(line, "ssh"));
   });
 }
+
+function isFingerprints(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 16 && value.every(isHostFingerprint);
+}
+
+export function isLineInvitationArgs(value: unknown): value is LineInvitationArgs {
+  if (typeof value !== "object" || value === null || !runOk(value)) return false;
+  const lines: unknown = Reflect.get(value, "lines");
+  if (!isInvitationLineList(lines) || !isFingerprints(Reflect.get(value, "fingerprints"))) return false;
+  const joinedOver: unknown = Reflect.get(value, "joinedOver");
+  return joinedOver === undefined || (typeof joinedOver === "string" && lines.some((line) => sameLine(line.ssh, joinedOver)));
+}
+
+export interface JoinLineArgs {
+  lines: InvitationLine[];
+  fingerprints: string[];
+  run?: string;
+}
+
+export function isJoinLineArgs(value: unknown): value is JoinLineArgs {
+  return typeof value === "object" && value !== null && runOk(value) && isInvitationLineList(Reflect.get(value, "lines")) && isFingerprints(Reflect.get(value, "fingerprints"));
+}
+
+/**
+ * 加一台之前，按邀请里的先后找一条能走的：只读每条出示的主机密钥（不认证、不记、不用邀请码）。
+ * - offered：连上了，出示了一把钥（fingerprint）；mismatch：出示的不在邀请的指纹里，跳过；
+ * - unreachable：连不上，reason 同「测试连接」，detail 是 ssh 的原话（已截断）
+ */
+export interface JoinLineTry {
+  line: number;
+  ssh: string;
+  kind: LineKind;
+  outcome: "offered" | "mismatch" | "unreachable";
+  reason: CloudUnreachable | null;
+  fingerprint: string | null;
+  detail: string;
+}
+
+/**
+ * ssh / line = 接着用哪一条加（line 是它在邀请里的位置，从 0 起）。第一条连得上（不管钥对不对）、或连不上的原因不是
+ * timeout / refused / not-found、或邀请没写指纹、只有一条，都还是第一条（同以前，tries 里没有别的）；
+ * 第一条连不上时依次试别的，用第一条连得上且钥在邀请指纹里的；一条都不行也还是第一条。
+ * 本机为第一条存着的邀请码与未完成记录，换了线就跟着挪到那一条
+ */
+export interface JoinLineResult {
+  ssh: string;
+  line: number;
+  tries: JoinLineTry[];
+}
+
+/** 一条线路量的进度，只发给发起的那个窗口；run 是发起时给的。line = 这一次要量的几条里的第几条（从 0 起），lines = 共几条 */
+export type LineProgressEvent =
+  | { run: string; type: "start"; line: number; lines: number; ssh: string; kind: LineKind }
+  /** n 从 1 到 LINE_ECHO_COUNT；ms 是 null = 这一次丢了 */
+  | { run: string; type: "echo"; line: number; n: number; ms: number | null }
+  /** result 同 invoke 回的那一条 */
+  | { run: string; type: "done"; line: number; result: LineCheckDone }
+  /** 加一台之前试一条线路（lineJoin）：试完这一条；result 同 JoinLineResult.tries 里的那一项 */
+  | { run: string; type: "tried"; line: number; result: JoinLineTry }
+  /** 每一次都以它收尾，此后这个 run 不再有事件 */
+  | { run: string; type: "end"; cancelled: boolean };
+
+type WithoutRun<E> = E extends LineProgressEvent ? Omit<E, "run"> : never;
+
+export type LineProgressBody = WithoutRun<LineProgressEvent>;
+
+export const remoteLinePushChannels = {
+  progress: "remote:line-progress",
+} as const;
 
 /** 只取种类与数字；没量成的不报 */
 export function lineReportOf(result: LineCheckDone): CloudLineReport | null {
