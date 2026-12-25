@@ -565,6 +565,33 @@ describe("helper transcript", () => {
     assert.equal(got[2], line3);
   });
 
+  test("一行超过单行上限（12 MiB）：跳过它，偏移照样往前走，后面的普通行在之后的读里送到", async () => {
+    const workDir = join(root, "t-huge");
+    await mkdir(workDir, { recursive: true });
+    await writeRegistry([{ id: "ws-huge", dir: workDir, name: "超大行" }]);
+    const picture = "iVBORw0KGgo".padEnd(13 * 1024 * 1024, "A");
+    const line1 = JSON.stringify(userLine(workDir, "看图"));
+    const huge = JSON.stringify({ ...(userLine(workDir, "") as object), message: { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: picture } }] } });
+    const line3 = JSON.stringify(assistantText(workDir));
+    await makeSessionRaw("-t-huge", SID_T, `${line1}\n${huge}\n${line3}\n`);
+    const got: string[] = [];
+    let offset = 0;
+    let size = Number.POSITIVE_INFINITY;
+    for (let call = 0; call < 4 && offset < size; call++) {
+      const reply = await runHelper({ cmd: "transcript", args: { sessionId: SID_T, offset } });
+      assert.equal(reply.code, 0, reply.raw.slice(0, 300));
+      const data = (reply.json as { data: { lines: string[]; offset: number; size: number } }).data;
+      assert.ok(data.offset > offset, `第 ${String(call + 1)} 次读偏移没往前走（${String(offset)}）：会话会一直停在这一行前面`);
+      got.push(...data.lines);
+      offset = data.offset;
+      size = data.size;
+    }
+    assert.equal(offset, size);
+    assert.equal(got[0], line1);
+    assert.equal(got.at(-1), line3);
+    assert.ok(!got.includes(huge));
+  });
+
   test("不属于任何已登记工作区的会话：forbidden；不存在：not-found；活回合带 turnId 与署名", async () => {
     const workDir = join(root, "t-work2");
     await mkdir(workDir, { recursive: true });
