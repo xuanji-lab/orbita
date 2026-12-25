@@ -92,10 +92,18 @@
   gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
-.quote-basket-key .pv-btn {
+/* 窄的右栏里标题放不下一行：折行，不裁 */
+.quote-basket-key .pv-btn.sm {
+  flex: 0 1 auto;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  height: auto;
+  min-height: var(--control-height-sm);
+  padding-block: var(--space-0-5);
+  white-space: normal;
+  text-align: start;
+}
+.quote-basket-key .pv-btn > svg {
+  flex: none;
 }
 .quote-basket-key[data-ready] .pv-btn {
   color: var(--color-info);

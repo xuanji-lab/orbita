@@ -551,7 +551,7 @@ export function ChatView(props: ChatViewProps) {
   const quoteSourceTitle =
     foreign !== null
       ? (origin?.title ?? "")
-      : (session.sessions.find((meta) => meta.id === viewedId)?.title || session.opened?.title || t.common.newTask);
+      : (session.sessions.find((meta) => meta.id === viewedId)?.title || session.opened?.title || (props.chat === true ? t.sidebar.newChat : t.common.newTask));
   const mainDestination = useContext(MainQuoteDestinationContext);
   const destination = useMemo<QuoteDestination>(() => {
     const own = ownDestination(

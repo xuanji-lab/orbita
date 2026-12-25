@@ -1708,14 +1708,14 @@ export function App() {
       kind: "ready",
       key: `main:${mainSessionId ?? "home"}`,
       sessionId: mainSessionId,
-      title: mainMeta?.title || t.common.newTask,
+      title: mainMeta?.title || (chatMode ? t.sidebar.newChat : t.common.newTask),
       add: (quotes) => {
         const placed = session.addQuotes(quotes);
         requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".pane-main textarea.composer-input")?.focus());
         return placed;
       },
     };
-  }, [overlay, remoteChat, session, t, mainSessionId, mainMeta?.title]);
+  }, [overlay, remoteChat, session, t, mainSessionId, mainMeta?.title, chatMode]);
 
   /**
    * 右栏底部的应用入口（wafo 2026-09-22：设置、归档拸到右栏底部 stack，
