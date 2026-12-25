@@ -30,6 +30,10 @@ import {
   orderEntriesByType,
 } from "./tree-view";
 import { useFileTree } from "./useFileTree";
+import { useWorkspaceFiles } from "./useWorkspaceFiles.ts";
+import { WorkspaceFileList } from "./WorkspaceFileList";
+import { effectiveScope, filterWorkspaceFiles, scopeAvailable, sourceTitle, type FilesScope } from "./workspace-files-view.ts";
+import { Segmented } from "../settings/SettingControls";
 import { flushAllDocxForLeave, flushDocxForLeave } from "../docx/docx-flush.ts";
 import {
   attachmentName,
@@ -88,7 +92,7 @@ import {
 import { decideCiteFocus, type CiteFocusRequest } from "./cite-focus.ts";
 import type { PdfJump, PdfSyncJump } from "./PdfView";
 import { DirMarkName } from "../../shell/DirMarkName.tsx";
-import type { FileEntryKind, FileListRequest, FileRoot, FileRootKind, FsEntryFact } from "@shared/files";
+import type { FileEntryKind, FileListRequest, FileRoot, FileRootKind, FsEntryFact, WorkspaceFile } from "@shared/files";
 import type {
   LatexFileContext,
   LatexIssue,
@@ -103,6 +107,9 @@ import { isDocumentName } from "@shared/ofm/syntax";
 import { isDeckPath } from "@shared/slides";
 import { useLocale, useT } from "../../locale.ts";
 import { failMessage } from "../../fail-message.ts";
+
+/** 放在模块里：打开别的会话会换掉右栏、卸载面板，回来时仍停在上次拨的那一档 */
+const scopeMemory: { current: FilesScope } = { current: "session" };
 
 /** 占位 Session 组（还没有会话）的折叠键：真实根的键是绝对路径，常量撞不上 */
 const PLACEHOLDER_SESSION_GROUP = "session";
@@ -279,6 +286,23 @@ export function FilesPanel(props: {
   const focusWorkspaceId = props.focusWorkspaceId ?? null;
   const focusDone = props.focusDone === true;
   const tree = useFileTree(sessionId, workspaceId, session.workspaces, focusWorkspaceId);
+  const [scope, setScopeState] = useState<FilesScope>(scopeMemory.current);
+  const setScope = (next: FilesScope): void => {
+    scopeMemory.current = next;
+    setScopeState(next);
+  };
+  const wholeWorkspace = effectiveScope(scope, workspaceId) === "workspace";
+  const recent = useWorkspaceFiles(workspaceId, wholeWorkspace);
+  /** 别的会话的文件夹不在 tree.roots 里，面包屑的根名从列表里取 */
+  const recentRootLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const file of recent.data?.files ?? []) {
+      labels.set(file.root, file.place.kind === "workbench" && file.source !== null ? sourceTitle(file.source, t) : file.place.label);
+    }
+    return labels;
+  }, [recent.data, t]);
+  const rootLabelOf = (root: string): string =>
+    tree.roots.find((r) => r.path === root)?.label ?? recentRootLabels.get(root) ?? pathTail(root);
   // 可以当「宿主」的全部根：画进树的根 + 不进树的附件副本根 + 本会话引用过的 PDF（cited，每个文件一根）。
   // 预览白名单、引用跳转、左栏双击打开都认这一份
   const hostRoots = useMemo(
@@ -1889,8 +1913,14 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
    * loaded 是已加载目录的条目总数——过滤不递归拉取，这个口径写进 title。
    */
   const filtering = query.trim() !== "";
-  const shownCount = countVisibleEntries(tree.roots, tree.dirs, tree.expanded, query);
-  const loadedCount = countLoadedEntries(tree.dirs);
+  const shownCount = wholeWorkspace
+    ? filterWorkspaceFiles(recent.data?.files ?? [], query).length
+    : countVisibleEntries(tree.roots, tree.dirs, tree.expanded, query);
+  const loadedCount = wholeWorkspace ? (recent.data?.files.length ?? 0) : countLoadedEntries(tree.dirs);
+  const openRecent = (file: WorkspaceFile): void => {
+    const kind: FileRootKind = file.place.kind === "workbench" ? "peer" : file.place.kind;
+    openFile({ kind, label: rootLabelOf(file.root), path: file.root, exists: true }, file.path);
+  };
 
   const fileOpen = activeTab !== null;
   // data-* 属性是 CSS 显示形态的唯一输入（solo / 隐藏 / 浮层 / 并排全在 container
@@ -2144,6 +2174,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
             title={tree.refreshing ? t.files.refreshing : t.files.refresh}
             onClick={() => {
               tree.refresh();
+              if (wholeWorkspace) recent.refresh();
               // 附件的存在性也一并重问——树刷了、附件标着旧状态会更误导
               setAttachStatRound((round) => round + 1);
             }}
@@ -2267,6 +2298,20 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
           data-tree={layoutAttrs["data-tree"]}
         >
           <div className="files-panel-tree">
+            {scopeAvailable(workspaceId) && (
+              <div className="files-scope">
+                <Segmented
+                  className="files-scope-seg"
+                  label={t.files.scope.label}
+                  value={wholeWorkspace ? "workspace" : "session"}
+                  options={[
+                    { value: "session", label: t.files.scope.thisSession },
+                    { value: "workspace", label: t.files.scope.wholeWorkspace, title: t.files.scope.wholeWorkspaceTip },
+                  ]}
+                  onChange={(value: FilesScope) => setScope(value)}
+                />
+              </div>
+            )}
             {/* 过滤行钉在面板头顶部不随树滚动（设计稿的位置）：壳的内容区是一个滚动层，
                 这里在内部分「固定过滤行 + 滚动树」两块，不动 RightPanelFrame */}
             {fileOpen ? (
@@ -2289,22 +2334,32 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                   <PanelLine danger>{error}</PanelLine>
                 </div>
               )}
-              {tree.rootsError !== null && (
+              {!wholeWorkspace && tree.rootsError !== null && (
                 <div style={{ padding: "var(--space-3)" }}>
                   <PanelLine danger>{t.files.rootsFailed} {tree.rootsError}</PanelLine>
                 </div>
               )}
-              {tree.rootsLoading && tree.roots.length === 0 && sessionId !== null && (
+              {!wholeWorkspace && tree.rootsLoading && tree.roots.length === 0 && sessionId !== null && (
                 <div style={{ padding: "var(--space-3)" }}>
                   <PanelLine>{t.common.loading}</PanelLine>
                 </div>
               )}
-              {tree.roots.map(rootGroup)}
+              {wholeWorkspace ? (
+                <WorkspaceFileList
+                  state={recent}
+                  query={query}
+                  activePath={activePath}
+                  onOpen={openRecent}
+                  onOpenSession={(id) => void session.openSession(id)}
+                />
+              ) : (
+                tree.roots.map(rootGroup)
+              )}
               {/* 还没有会话（新任务没发首条消息）：Session 分组留在最前，但只给一行灰字——
                   此刻工作台既不该请求也不存在，roots 里的 session 根已被 useFileTree 过滤。
                   组头同样可折叠（2026-10-11 用户裁决：Session 组「没东西的时候也应该可以折叠」，
                   不然那行解释词一直顶着）；折叠键用常量——真实根的键是绝对路径，撞不上 */}
-              {sessionId === null && (
+              {!wholeWorkspace && sessionId === null && (
                 <div>
                   <RootLabel
                     kind="session"
@@ -2357,9 +2412,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                   extraWorkspaceId={focusWorkspaceId}
                   root={shownTab.root}
                   path={leftPath ?? shownTab.path}
-                  rootLabel={
-                    tree.roots.find((r) => r.path === shownTab.root)?.label ?? pathTail(shownTab.root)
-                  }
+                  rootLabel={rootLabelOf(shownTab.root)}
                   // 论文工作台：面包屑一行不画（文件名在标签上、项目状态在编译条上）
                   compactHeader={latexBarVisible}
                   {...(leftPath === shownTab.path && shownTab.name !== undefined
@@ -2489,9 +2542,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                     extraWorkspaceId={focusWorkspaceId}
                     root={shownTab.root}
                     path={pdfSidePath}
-                    rootLabel={
-                      tree.roots.find((r) => r.path === shownTab.root)?.label ?? pathTail(shownTab.root)
-                    }
+                    rootLabel={rootLabelOf(shownTab.root)}
                     compactHeader={latexBarVisible}
                     pdfPreview
                     onPdfQuote={(text) => session.addQuote({

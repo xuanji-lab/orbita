@@ -24,7 +24,7 @@ import {
 import type { AppSettings } from "../../shared/settings.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolveFileRoots } from "../files/roots.ts";
+import { resolvePanelRoots } from "../files/roots.ts";
 import { whitelistedPath } from "../files/list.ts";
 import { mainWindows } from "../window/main-windows.ts";
 import { officeCliCandidates } from "./cli.ts";
@@ -83,7 +83,7 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
   });
 
   const rootsOf = (req: OfficeRenderRequest) =>
-    resolveFileRoots(deps.workspaces, deps.sessions, {
+    resolvePanelRoots(deps.workspaces, deps.sessions, {
       sessionId: req.sessionId,
       workspaceId: req.workspaceId,
       ...(req.extraWorkspaceId === undefined ? {} : { extraWorkspaceId: req.extraWorkspaceId }),

@@ -27,7 +27,7 @@ import {
 } from "../../shared/doc.ts";
 import { writeBytesAtomic, writeTextAtomic } from "../atomic-write.ts";
 import { realpathInside } from "../path-boundary.ts";
-import { resolveFileRoots } from "../files/roots.ts";
+import { resolvePanelRoots } from "../files/roots.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { buildDocExport } from "./doc-export.ts";
@@ -39,7 +39,7 @@ import { createDoc, DocWatchers, listDocs, normalizeNewlines, readDoc, resolveDo
 export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStore): void {
   const watchers = new DocWatchers();
   const rootsOf = (req: { sessionId: string | null; workspaceId: string | null }) =>
-    resolveFileRoots(workspaces, sessions, { sessionId: req.sessionId, workspaceId: req.workspaceId });
+    resolvePanelRoots(workspaces, sessions, { sessionId: req.sessionId, workspaceId: req.workspaceId });
 
   ipcMain.handle(ipcChannels.docRead, async (_event, req: DocTarget): Promise<DocFile> =>
     readDoc(await rootsOf(req), req.path),

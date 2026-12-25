@@ -28,7 +28,7 @@ import type { FileListRequest } from "../../shared/files.ts";
 import { mainWindows } from "../window/main-windows.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolveFileRoots } from "../files/roots.ts";
+import { resolvePanelRoots } from "../files/roots.ts";
 import { whitelistedTargetPath } from "../files/list.ts";
 import { readDocxFile } from "./read.ts";
 import { ensureParaIdStamp } from "./stamp.ts";
@@ -69,7 +69,7 @@ export function dispatchDocxEdit(message: DocxEditRequestMessage): Promise<DocxE
  */
 export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionStore, backupDir: string): void {
   ipcMain.handle(ipcChannels.docxOpen, async (_event, req: FileListRequest): Promise<DocxOpenResult> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     // 打开也走 whitelistedTargetPath：文件在打开这一刻已经被外部删掉时，要回
     // invalid(missing) 让面板说一句人话，而不是把「目录不存在」的原始报错糊上去
     // （编辑器开着、用户在文件管理器里删了它、再点刷新——这是真会发生的顺序）
@@ -85,7 +85,7 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
   });
 
   ipcMain.handle(ipcChannels.docxSave, async (_event, req: DocxSaveRequest): Promise<DocxSaveResult> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req.target);
+    const roots = await resolvePanelRoots(workspaces, sessions, req.target);
     // 写通道用 whitelistedTargetPath：文件被外部删掉时它仍给出合法路径，
     // 「文件没了」于是走到 saveDocxFile 的 conflict(missing)，而不是一句
     // 「目录不存在」的原始 IPC 报错（2026-10-24 评审复现）

@@ -3911,6 +3911,129 @@ button.ssp-group-toggle:hover {
   margin-left: 0;
 }
 
+/* 选中段不加粗：面板里的字只有四种，加粗就是第五种 */
+.files-scope {
+  display: flex;
+  flex: 0 0 auto;
+  /* 左缘落在树的墨线上：.panel-list 的内边距 + 树行的内边距 */
+  padding: var(--space-2) var(--space-2) 0 calc(var(--space-2) + var(--space-2));
+}
+.files-scope-seg > button[aria-pressed="true"] {
+  font-weight: var(--weight-regular);
+}
+
+/*
+ * 列表直接放在 .panel-list 里，行与空态都只再内缩一个 --space-2，图标就落在树的墨线上；
+ * 图标那一列与上限那句话的图标列同宽，文件名与那句话的字在同一根线上。
+ * 字不接指针，点到哪儿都落到垫在下面的整行按钮；出处按钮是行里唯一另接指针的东西。
+ */
+.files-panel-tree {
+  --files-recent-icon: 16px;
+}
+.panel-empty.files-recent-limit {
+  grid-template-columns: var(--files-recent-icon) minmax(0, 1fr);
+}
+.files-recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  margin: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
+  list-style: none;
+}
+.files-recent-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--files-recent-icon) minmax(0, 1fr);
+  column-gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  line-height: var(--line-height-ui);
+}
+.files-recent-open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+.files-recent-open:hover {
+  background: var(--color-bg-hover);
+}
+.files-recent-open[aria-selected="true"] {
+  background: var(--option-active-bg);
+}
+.files-recent-line {
+  position: relative;
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  pointer-events: none;
+}
+.files-recent-icon {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1;
+  display: inline-flex;
+  pointer-events: none;
+}
+.files-recent-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.files-recent-note {
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+}
+.files-recent-age {
+  flex: none;
+}
+.files-recent-place {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.files-recent-source {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
+  margin-right: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
+  line-height: var(--line-height-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.files-recent-more {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-3);
+}
+.files-recent-more > .notice-exit {
+  margin-inline: 0;
+}
+
 /* 文件面板的胶囊小件（住工具栏右栏胶囊，配方在 shell/toolbar.css）：
  * 标题键的折叠 chevron（展开转 90°）；页签里的 ✕（hover 才浮现的小格） */
 .files-title-chev {

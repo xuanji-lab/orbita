@@ -42,7 +42,7 @@ import { latexRecipePreset } from "../../shared/latex-recipes.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { SettingsStore } from "../settings/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolveFileRoots } from "../files/roots.ts";
+import { resolvePanelRoots } from "../files/roots.ts";
 import { whitelistedPath } from "../files/list.ts";
 import { describeLatexProject, findLatexProjectDir, writeLatexProjectConfig } from "./project.ts";
 import { buildLatexIndex } from "./index.ts";
@@ -395,7 +395,7 @@ export async function locateLatexProject(
   workspaces: WorkspaceStore,
   sessions: SessionStore,
 ): Promise<{ dir: string; file: string; boundary: string } | null> {
-  const roots = await resolveFileRoots(workspaces, sessions, req);
+  const roots = await resolvePanelRoots(workspaces, sessions, req);
   const listReq: FileListRequest = {
     sessionId: req.sessionId,
     workspaceId: req.workspaceId,

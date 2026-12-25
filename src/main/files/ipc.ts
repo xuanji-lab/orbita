@@ -21,6 +21,8 @@ import {
   type FileWriteRequest,
   type FileWriteResult,
   type FsEntryFact,
+  type WorkspaceFilesRequest,
+  type WorkspaceFilesResponse,
 } from "../../shared/files.ts";
 import {
   isXlsxFile,
@@ -32,7 +34,9 @@ import {
 import { isPptxFile, type PptxPreview, type PptxReadRequest } from "../../shared/pptx.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolveFileRoots } from "./roots.ts";
+import { resolveFileRoots, resolvePanelRoots } from "./roots.ts";
+import { workspaceFiles } from "./workspace-files.ts";
+import { WriteRecordIndex } from "./write-records.ts";
 import { listDirectory, whitelistedPath } from "./list.ts";
 import { buildLineIndex, readLines } from "./lines.ts";
 import { readPdfFile, readPreview } from "./read.ts";
@@ -61,14 +65,22 @@ export function registerFilesIpc(
   /** 网格写回后把人的改动记进**与 agent 同一份**改动清单（office/service.ts） */
   office?: OfficeService,
 ): void {
+  // fs:roots 不带 peer 根：树只画这条会话自己的根
   ipcMain.handle(ipcChannels.fsRoots, (_event, req: FileRootsRequest) =>
     resolveFileRoots(workspaces, sessions, req),
+  );
+
+  const writeRecords = new WriteRecordIndex((id) => sessions.recordPath(id));
+  ipcMain.handle(
+    ipcChannels.fsWorkspaceFiles,
+    (_event, req: WorkspaceFilesRequest): Promise<WorkspaceFilesResponse> =>
+      workspaceFiles(workspaces, sessions, writeRecords, req),
   );
 
   // 根每次现算（同 fs:reveal）：工作台刚建、目录刚挂，下一次展开就要看得到，
   // 缓存只会把面板变成一份过期的地图
   ipcMain.handle(ipcChannels.fsList, async (_event, req: FileListRequest) => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     return listDirectory(roots, req);
   });
 
@@ -79,7 +91,7 @@ export function registerFilesIpc(
    * 走 showItemInFolder：链接本身还在，能定位就能看出来它坏了。
    */
   ipcMain.handle(ipcChannels.fsReveal, async (_event, req: FileListRequest): Promise<void> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     let isDirectory = false;
     try {
@@ -93,7 +105,7 @@ export function registerFilesIpc(
 
   /** 读一个文件给面板预览（root/dir 白名单与 fs:list 同一道） */
   ipcMain.handle(ipcChannels.fsRead, async (_event, req: FileListRequest): Promise<FilePreview> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     return readPreview(path);
   });
@@ -114,7 +126,7 @@ export function registerFilesIpc(
       const controller = new AbortController();
       pendingIndexes.set(key, controller);
       try {
-        const roots = await resolveFileRoots(workspaces, sessions, req);
+        const roots = await resolvePanelRoots(workspaces, sessions, req);
         const path = await whitelistedPath(roots, req);
         return await buildLineIndex(path, controller.signal);
       } finally {
@@ -141,7 +153,7 @@ export function registerFilesIpc(
    * 改名成 foo.pdf 的软链接指向别的文件同样被拒；这条通道不能变成「整份读任意文件」）
    */
   ipcMain.handle(ipcChannels.fsReadPdf, async (_event, req: FileListRequest): Promise<PdfFile> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     if (!isPdfFile(path)) throw new Error(`Not a PDF file: ${path}`);
     return readPdfFile(path);
@@ -152,7 +164,7 @@ export function registerFilesIpc(
    * 编辑期间被外部改过就回 conflict、不动盘。「保留我的」用 expectedHash=null 强制写。
    */
   ipcMain.handle(ipcChannels.fsWrite, async (_event, req: FileWriteRequest): Promise<FileWriteResult> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     return writeEditedFile(path, req.text, req.expectedHash);
   });
@@ -163,7 +175,7 @@ export function registerFilesIpc(
    * main/xlsx/service.ts 顶注释）。扩展名判定同样用 realpath 之后的路径。
    */
   ipcMain.handle(ipcChannels.fsReadXlsx, async (_event, req: XlsxReadRequest): Promise<XlsxPreview> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     if (!isXlsxFile(path)) throw new Error(`Not an .xlsx file: ${path}`);
     return readXlsxInWorker(path, req.sheet ?? 0);
@@ -178,7 +190,7 @@ export function registerFilesIpc(
    * 与 agent 的 `edit_office` 共用一份口径、同一个「回退这批改动」。
    */
   ipcMain.handle(ipcChannels.fsWriteXlsx, async (_event, req: XlsxWriteRequest): Promise<XlsxWriteResult> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     if (!isXlsxFile(path)) throw new Error(`Not an .xlsx file: ${path}`);
     const run = (): Promise<XlsxWriteResult> => writeXlsxInWorker(path, req.edits, req.expected);
@@ -197,7 +209,7 @@ export function registerFilesIpc(
    * 卡顿 / OOM。
    */
   ipcMain.handle(ipcChannels.fsReadPptx, async (_event, req: PptxReadRequest): Promise<PptxPreview> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     if (!isPptxFile(path)) throw new Error(`Not a .pptx file: ${path}`);
     return readPptxInWorker(path);
@@ -209,7 +221,7 @@ export function registerFilesIpc(
    * 「流式读任意文件」。token 映射到这个真实路径，`orbita-media://` 协议只认 token（media-stream.ts）。
    */
   ipcMain.handle(ipcChannels.fsMediaUrl, async (_event, req: FileListRequest): Promise<FileMediaUrl> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     return issueMediaUrl(mediaTokens, roots, req);
   });
 
@@ -218,7 +230,7 @@ export function registerFilesIpc(
    * 而不是抛错——这里统一成异常，让 renderer 一条 catch 处理到底。
    */
   ipcMain.handle(ipcChannels.fsOpen, async (_event, req: FileListRequest): Promise<void> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     const failure = await shell.openPath(path);
     if (failure !== "") {
@@ -235,7 +247,7 @@ export function registerFilesIpc(
    * 这里只交出已 realpath 的网页本身，由浏览器把页面可读根收窄到它所在的目录，而不是整条会话白名单。
    */
   ipcMain.handle(ipcChannels.fsOpenInBrowser, async (_event, req: FileListRequest): Promise<void> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     if (!isWebPageFile(path)) throw new Error(`Only web pages open in the built-in browser; ${path} is not one.`);
     await openInBrowser(path);
@@ -247,7 +259,7 @@ export function registerFilesIpc(
    * 截不出来（超时 / 加载失败）回 null——renderer 落成图标卡，不当错误处理。
    */
   ipcMain.handle(ipcChannels.fsWebThumb, async (_event, req: FileListRequest): Promise<WebThumb | null> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const roots = await resolvePanelRoots(workspaces, sessions, req);
     let path: string;
     try {
       path = await whitelistedPath(roots, req);
