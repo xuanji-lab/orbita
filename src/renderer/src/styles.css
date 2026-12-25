@@ -720,6 +720,10 @@
   justify-content: flex-end;
   gap: var(--space-2);
 }
+.chat-handoff-keep-local {
+  margin-inline-end: auto;
+  align-self: center;
+}
 .chat-handoff-cancel,
 .chat-handoff-confirm {
   height: var(--control-height-md);
@@ -1727,6 +1731,18 @@ button.ws-fold {
   line-height: var(--line-height-ui);
   color: var(--color-text-tertiary);
   white-space: nowrap;
+}
+/* 聊天放进了哪个共享工作区：同「仅本机」的胶囊，前面一枚服务器图标，名字长了截断 */
+.task-row-shared-in {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  max-width: 7em;
+}
+.task-row-shared-in > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .task-row-age {
   /* 小字 + 三级灰 + 等宽数字：一列时间的数字上下对齐好扫 */

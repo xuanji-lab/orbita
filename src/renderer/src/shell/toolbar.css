@@ -628,6 +628,11 @@
   font: inherit;
   cursor: pointer;
 }
+.cap-dtab-icon {
+  flex: 0 0 auto;
+  margin-inline-end: var(--space-1);
+  color: var(--color-text-tertiary);
+}
 .cap-dtab-name {
   max-width: 72px;
   overflow: hidden;

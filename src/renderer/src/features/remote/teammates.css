@@ -135,6 +135,13 @@
   width: 14px;
   height: 14px;
 }
+.tm-row-kind {
+  display: grid;
+  flex: none;
+  place-items: center;
+  margin-inline-end: var(--space-1-5);
+  color: var(--color-text-secondary);
+}
 .tm-row-title {
   flex: 1;
   min-width: 0;

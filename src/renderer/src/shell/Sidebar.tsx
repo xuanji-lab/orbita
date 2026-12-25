@@ -29,7 +29,8 @@ import type { ChatSession } from "../features/chat/useChatSession";
 import { chatSessions, childSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
-import { remoteChatTarget, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import { chatShareMainItems, chatSharedIn, chatShareStepItems, chatShareTargets, type ChatShareActions, type ChatShareStep, type ChatShareTarget } from "../features/chat/chat-share.ts";
 import { myRows, teammatesRowText, teammatesSummary } from "../features/remote/teammates.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
@@ -208,6 +209,8 @@ export function Sidebar(props: {
   /** 侧栏停在哪一形态：单智能体（工作区 → 会话树）/ 编排（工作区 = 一行智能体，点进它自己的 New Task 页） */
   appMode: AppMode;
   onAppMode: (next: AppMode) => void;
+  /** 聊天行菜单的「转成任务接着做」：打开这条聊天、转交小表预选这个共享工作区 */
+  onChatToTask: (chatId: string, workspaceId: string) => void;
   /** 星云的常驻小气泡（专注：正在整理 / 要不要总结）；null = 无 */
   usageSay: React.ReactNode | null;
   /** 星云头顶的卡片（专注时间到）；null = 无 */
@@ -264,6 +267,7 @@ export function Sidebar(props: {
   const { snapshot: remote, slow: remoteSlow, set: setRemote } = props.remote;
   /** 共享着的本地工作区（主人侧上传的状态，主进程推整份）；组头的共享键、行菜单的「留在本地」按它画 */
   const cloudLinks = useCloudLinks();
+  const chatShare = { targets: chatShareTargets(cloudLinks, session.workspaces), onToTask: props.onChatToTask };
   // 收起态页头点「新任务」（App 发的 nonce 信号）：展开后 TASKS 组跟着展开，
   // 新会话不落进收着的组里（与工具栏左胶囊「新任务」同一条纪律，信号从 App 来）
   useEffect(() => {
@@ -743,7 +747,7 @@ export function Sidebar(props: {
           <>
             {archivedChats.length === 0 && <Empty icon={FEATURE_ICON.archived}>{t.sidebar.noArchivedChats}</Empty>}
             {archivedChats.map((meta) => (
-              <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} />
+              <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} chatShare={chatShare} />
             ))}
           </>
         ) : props.showArchived && !overlayOpen ? (
@@ -806,7 +810,7 @@ export function Sidebar(props: {
               <Empty icon="message-circle">{t.sidebar.noChats}</Empty>
             ) : (
               liveChats.map((meta) => (
-                <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} />
+                <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} chatShare={chatShare} />
               ))
             )}
           </>
@@ -1807,6 +1811,7 @@ function SharedWorkspaceGroup(props: {
       mirror !== null ? mirror.tip : pie === null ? `${state} · ${t.time.lastActiveAt(session.lastActiveAt)}` : t.time.lastActiveAt(session.lastActiveAt),
       ...(archived ? [t.teammates.mineArchived] : []),
       ...(session.byAgent === true ? [t.teammates.byAgentTip] : []),
+      ...(session.origin?.chat === true ? [t.teammates.chatTip] : []),
     ].join("\n");
     return (
       <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -1823,6 +1828,11 @@ function SharedWorkspaceGroup(props: {
         />
         <span className="task-row-tail">
           <span className="task-row-rest" aria-hidden="true">
+            {session.origin?.chat === true && (
+              <span className="shared-mirror" data-chat>
+                <Icon name={CHAT_ICON} size={12} strokeWidth={1.8} />
+              </span>
+            )}
             {session.byAgent === true && (
               <span className="shared-mirror">
                 <Icon name="bot" size={12} strokeWidth={1.8} />
@@ -2476,11 +2486,13 @@ function SessionRow(props: {
   onMove: (ids: readonly string[], target: string | null) => void;
   /** 所在的工作区共享着：菜单给「留在本地 / 共享这条」，留在本地的画「仅本机」。缺席 = 不共享（TASKS） */
   shared?: boolean;
+  /** 聊天行：此刻共享着的本机工作区（放进去共享 / 转成那里的任务）。缺席或为空 = 菜单里不出这几项 */
+  chatShare?: { targets: readonly ChatShareTarget[]; onToTask: (chatId: string, workspaceId: string) => void };
 }) {
   const t = useT();
   const { meta, session } = props;
   const [editing, setEditing] = useState(false);
-  const [step, setStep] = useState<"main" | "move" | "delete" | "archive" | "keep-local">("main");
+  const [step, setStep] = useState<"main" | "move" | "delete" | "archive" | "keep-local" | ChatShareStep>("main");
   const [idCopied, setIdCopied] = useState(false);
   useEffect(() => {
     if (!idCopied) return;
@@ -2490,6 +2502,13 @@ function SessionRow(props: {
   // 只有根会话有「共享与否」（子会话跟着根走，本来就不单独上传）
   const shareable = props.shared === true && rootSessions([meta]).length === 1;
   const localOnly = shareable && meta.keepLocal === true;
+  const chatTargets = props.chatShare?.targets ?? [];
+  const chatShared = chatSharedIn(meta, chatTargets);
+  const chatActions: ChatShareActions = {
+    setStep,
+    share: (workspaceId) => session.setChatShare(meta.id, workspaceId),
+    toTask: (workspaceId) => props.chatShare?.onToTask(meta.id, workspaceId),
+  };
   /**
    * 删除确认步要说的「工作台里有几个文件」。删会话连带删工作台，确认项先把
    * 后果说出来（提示后删，Proma 是不提示直接删，我们多这一句）。null = 没拉到
@@ -2598,6 +2617,8 @@ function SessionRow(props: {
               onSelect: () => session.setSessionKeepLocal(meta.id, true),
             },
           ]
+      : step === "chat-share" || step === "chat-to-task" || step === "chat-keep-local"
+        ? chatShareStepItems(step, chatTargets, t, chatActions)
       : step === "move"
         ? moveTargetItems(
             t,
@@ -2638,6 +2659,7 @@ function SessionRow(props: {
               void navigator.clipboard.writeText(id);
               setIdCopied(true);
             }),
+            ...chatShareMainItems(meta, chatTargets, t, chatActions),
             // 共享这条不确认（一步）：同取消归档，是一次恢复；留在本地两段式（说清已看到的收不回）
             ...(!shareable
               ? []
@@ -2698,7 +2720,13 @@ function SessionRow(props: {
             )
           }
           label={meta.title !== "" ? meta.title : meta.kind === "chat" ? t.sidebar.newChat : t.common.newTask}
-          hint={localOnly ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}` : t.time.lastActiveAt(meta.updatedAt)}
+          hint={
+            localOnly
+              ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}`
+              : chatShared !== null
+                ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.chatSharedTip(chatShared.name)}`
+                : t.time.lastActiveAt(meta.updatedAt)
+          }
           tone={status?.tone}
           iconTitle={status?.label}
           active={props.active}
@@ -2734,6 +2762,12 @@ function SessionRow(props: {
           {localOnly && (
             <span className="task-row-local" data-local-only>
               {t.sidebar.localOnly}
+            </span>
+          )}
+          {chatShared !== null && (
+            <span className="task-row-local task-row-shared-in" data-chat-shared-in={chatShared.workspaceId}>
+              <Icon name="server" size={11} strokeWidth={1.8} />
+              <span>{chatShared.name}</span>
             </span>
           )}
           <span className="task-row-age">{ageLabel}</span>

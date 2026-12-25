@@ -921,7 +921,21 @@ export function App() {
     else handoffView.newTaskIn(last);
     setHandoffOpen(true);
   };
-  const confirmHandoff = async (extra: string): Promise<void> => {
+  /** 侧栏聊天菜单的「转成任务接着做」：先打开那条聊天，打开了再把小表开在那个共享工作区上 */
+  const [pendingHandoff, setPendingHandoff] = useState<{ chatId: string; workspaceId: string } | null>(null);
+  const chatToTask = (chatId: string, workspaceId: string): void => {
+    setPendingHandoff({ chatId, workspaceId });
+    if (mainOpenId !== chatId) void session.openSession(chatId);
+  };
+  useEffect(() => {
+    if (pendingHandoff === null || mainOpenId !== pendingHandoff.chatId) return;
+    setPendingHandoff(null);
+    const workspace = handoffView.workspaces.find((item) => item.id === pendingHandoff.workspaceId);
+    if (workspace === undefined) return;
+    handoffView.newTaskIn(workspace);
+    setHandoffOpen(true);
+  }, [pendingHandoff, mainOpenId, handoffView]);
+  const confirmHandoff = async (extra: string, keepLocal: boolean): Promise<void> => {
     if (handoffAnchor === null || mainOpenId === "") return;
     const chatId = mainOpenId;
     const workspace = handoffView.workspaces.find((item) => item.id === handoffView.workspaceId) ?? null;
@@ -929,7 +943,7 @@ export function App() {
     const started = await handoffView.startTaskAndSend(
       workspace,
       handoffPrompt({ id: chatId, title: mainOpenMeta?.title ?? "" }, extra, t.chat.handoffFallback),
-      { fromChat: { chatId, afterItemId: handoffAnchor } },
+      { fromChat: { chatId, afterItemId: handoffAnchor }, ...(keepLocal ? { keepLocal: true as const } : {}) },
     );
     setHandoffBusy(false);
     if (started) setHandoffOpen(false);
@@ -2280,6 +2294,7 @@ export function App() {
           usageCard={focus.card}
           appMode={appMode}
           onAppMode={changeAppMode}
+          onChatToTask={chatToTask}
           collapsed={sidebarCollapsed}
           onCollapsedChange={setSidebarCollapsed}
           newTaskSignal={newTaskSignal}
@@ -2444,7 +2459,13 @@ export function App() {
                 chat={chatMode}
                 footerSheet={
                   viewingChat && handoffOpen ? (
-                    <ChatHandoffSheet target={handoffView} busy={handoffBusy} onConfirm={(extra) => void confirmHandoff(extra)} onCancel={() => setHandoffOpen(false)} />
+                    <ChatHandoffSheet
+                      target={handoffView}
+                      busy={handoffBusy}
+                      ready={handoffAnchor !== null}
+                      onConfirm={(extra, keepLocal) => void confirmHandoff(extra, keepLocal)}
+                      onCancel={() => setHandoffOpen(false)}
+                    />
                   ) : undefined
                 }
                 handoffMarks={handoffMarks}

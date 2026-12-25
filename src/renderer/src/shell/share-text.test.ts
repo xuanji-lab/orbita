@@ -12,6 +12,7 @@ const HOUR = 3_600_000;
 function link(patch: Partial<CloudLinkView>): CloudLinkView {
   return {
     localWorkspaceId: "w1",
+    linkId: "lk-0123456789abcdef",
     computerId: "c1",
     computerName: "Lab box",
     cloudWorkspaceId: "ws-0123456789ab",

@@ -348,6 +348,8 @@ export interface ChatSession {
   archiveSession: (id: string, archived: boolean) => void;
   /** 留在本地 / 共享这条（共享着的工作区里，侧栏行菜单）：只落 meta，云端那边由主进程的上传服务处理 */
   setSessionKeepLocal: (id: string, keepLocal: boolean) => void;
+  /** 聊天放进共享着的工作区共享 / 收回本机（null）：只落 meta，云端那边由主进程的上传服务处理 */
+  setChatShare: (id: string, workspaceId: string | null) => void;
   /**
    * 迁移到另一个工作区（可批量）：归属与工作目录一起换，子会话跟着走，在跑的跳过。
    * 回执里 skipped 是没搬动的——调用方要把它告诉用户，不能悄悄吞掉。
@@ -424,7 +426,7 @@ export interface ChatSession {
    * 开一条新任务并把这一句直接发出去（设置页「让 agent 修」用）。
    * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
    */
-  startTaskAndSend: (workspace: Workspace | null, text: string, extras?: { fromChat?: ChatHandoffSource }) => Promise<boolean>;
+  startTaskAndSend: (workspace: Workspace | null, text: string, extras?: { fromChat?: ChatHandoffSource; keepLocal?: true }) => Promise<boolean>;
   /* ---------- 意图系统（实验功能 intent-system） ---------- */
   /** 终态召回卡（实时事件 + 盘上种子；同一 turn 只留最后一张） */
   intentRecalls: readonly IntentRecallRecord[];
@@ -592,6 +594,7 @@ export interface SessionEngine {
   readonly starSession: (id: string, starred: boolean) => void;
   readonly archiveSession: (id: string, archived: boolean) => void;
   readonly setSessionKeepLocal: (id: string, keepLocal: boolean) => void;
+  readonly setChatShare: (id: string, workspaceId: string | null) => void;
   readonly moveSessions: (ids: readonly string[], workspaceId: string | null) => Promise<SessionMoveResult>;
   readonly exportSession: (id: string) => void;
   readonly removeSession: (id: string) => void;
@@ -1337,6 +1340,16 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     [refreshSessions],
   );
 
+  const setChatShare = useCallback(
+    (id: string, workspaceId: string | null) => {
+      void api.session
+        .setChatShare(id, workspaceId)
+        .catch((cause: unknown) => setError(ipcErrorText(cause)))
+        .then(refreshSessions);
+    },
+    [refreshSessions],
+  );
+
   const moveSessions = useCallback(
     async (ids: readonly string[], targetWorkspaceId: string | null): Promise<SessionMoveResult> => {
       const result = await api.session.move(ids, targetWorkspaceId);
@@ -1444,6 +1457,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     starSession,
     archiveSession,
     setSessionKeepLocal,
+    setChatShare,
     moveSessions,
     exportSession,
     removeSession,
@@ -2780,7 +2794,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
    * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
    */
   const startTaskAndSend = useCallback(
-    async (workspace: Workspace | null, text: string, extras?: { fromChat?: ChatHandoffSource }): Promise<boolean> => {
+    async (workspace: Workspace | null, text: string, extras?: { fromChat?: ChatHandoffSource; keepLocal?: true }): Promise<boolean> => {
       const outcome = await flushAllDocxForLeave();
       if (!outcome.ok) return false;
       if (model === null) {
@@ -2810,6 +2824,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       await submitTurn(crypto.randomUUID(), text, target, workspace === null ? null : workspace.id, null, [], {
         thinking: level,
         ...(extras?.fromChat !== undefined ? { fromChat: extras.fromChat } : {}),
+        ...(extras?.keepLocal === true ? { keepLocal: true as const } : {}),
       });
       return true;
     },
@@ -3543,6 +3558,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     starSession: engine.starSession,
     archiveSession: engine.archiveSession,
     setSessionKeepLocal: engine.setSessionKeepLocal,
+    setChatShare: engine.setChatShare,
     moveSessions: engine.moveSessions,
     branchFrom,
     exportSession: engine.exportSession,

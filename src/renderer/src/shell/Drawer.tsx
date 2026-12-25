@@ -7,7 +7,7 @@ import { PanelFilter, PanelHelp, PanelIconButton, PanelTitle, RightPanelFrame } 
 import { ChatView } from "../features/chat/ChatView";
 import { RemoteReader } from "../features/remote/RemoteChat";
 import type { CommentsBinding } from "../features/remote/TranscriptComments.tsx";
-import { remoteCapsuleOf, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import { remoteCapsuleOf, remoteKindIcon, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
 import { linkedDrag, taskDrag } from "./ref-drop.ts";
 import type { ChatSession, SessionEngine } from "../features/chat/useChatSession";
@@ -170,7 +170,7 @@ export function Drawer(props: {
   const reading = readingOf(activeTab);
   const realTab = activeTab !== null && activeTab !== NEW_TASK_TAB && reading === null ? activeTab : null;
   const activeMeta = realTab === null ? null : findMeta(props.engine, realTab);
-  const readingCap = reading === null ? null : remoteCapsuleOf(reading.target, t);
+  const readingCap = reading === null ? null : { ...remoteCapsuleOf(reading.target, t), icon: remoteKindIcon(reading.target) ?? "user" };
   const readingLinked = reading === null ? null : linkedRefOfTarget(reading.target);
   const readingDrag = readingLinked === null ? undefined : linkedDrag(readingLinked);
   const labelOf = (tab: DockedTab): string => {
@@ -183,14 +183,17 @@ export function Drawer(props: {
       <DrawerCap
         active={
           readingCap !== null
-            ? { title: readingCap.title, tip: readingCap.tip, icon: "user", drag: readingDrag }
+            ? { title: readingCap.title, tip: readingCap.tip, icon: readingCap.icon, drag: readingDrag }
             : {
                 title: tabLabel(activeTab, activeMeta?.title ?? null, t.common.newTask),
                 drag: realTab === null ? undefined : taskDrag({ id: realTab, title: activeMeta?.title ?? "" }),
                 onRename: realTab === null ? undefined : (title) => props.view.renameSession(realTab, title),
               }
         }
-        others={otherTabs(allTabs, activeTab).map((tab) => ({ tab, label: labelOf(tab) }))}
+        others={otherTabs(allTabs, activeTab).map((tab) => {
+          const other = readingOf(tab);
+          return { tab, label: labelOf(tab), icon: other === null ? undefined : remoteKindIcon(other.target) };
+        })}
         revealTab={lastLeft !== null && allTabs.includes(lastLeft) ? lastLeft : null}
         onActivate={activate}
         onClose={close}

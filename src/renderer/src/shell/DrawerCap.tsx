@@ -31,7 +31,7 @@ export function DrawerCap(props: {
     drag?: RefDrag | undefined;
   };
   /** 右段的其它标签（已排除激活的），按停靠顺序 */
-  others: { tab: DockedTab; label: string }[];
+  others: { tab: DockedTab; label: string; icon?: IconName | undefined }[];
   /** 刚从左段换下去的那枚标签：在右段里滚进视野，用户换了一下还能一眼看到它去了哪 */
   revealTab: DockedTab | null;
   onActivate: (tab: DockedTab) => void;
@@ -88,6 +88,7 @@ export function DrawerCap(props: {
                 title={entry.label}
                 onClick={() => props.onActivate(entry.tab)}
               >
+                {entry.icon !== undefined && <Icon name={entry.icon} size={12} strokeWidth={1.8} className="cap-dtab-icon" />}
                 <span className="cap-dtab-name">{entry.label}</span>
               </button>
               <button
