@@ -539,3 +539,15 @@
 .cloud-account-input {
   width: 240px;
 }
+
+/* 邀请中：头像那一格是个空着的方块，与头像同大，左边对齐 */
+.cloud-invite-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px dashed var(--color-border-default);
+  border-radius: var(--radius-xs);
+  color: var(--color-text-secondary);
+}

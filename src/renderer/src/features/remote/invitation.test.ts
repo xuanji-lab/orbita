@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
+import { encodeInviteCode } from "../../../../shared/invite-code.ts";
 import { fingerprintMatches, readInvitation, type InvitationRead } from "./invitation.ts";
 
 /** 第 43 个字符都是低 2 位为 0 的那 16 个之一，看起来像真的指纹 */
@@ -356,5 +357,90 @@ describe("把智能体的整段回答贴进第 1 步", () => {
   it("真有两份邀请（两块都带名字或指纹）照旧报两个地址", () => {
     const other = zh.cloud.invite.block("other-box", "dev@other.example", [FP_B]);
     deepStrictEqual(readInvitation(`${block(zh)}\n\n还有一台：\n\n${other}`), { kind: "two-addresses", addresses: ["orbita@lab.example:2222", "dev@other.example"] });
+  });
+});
+
+describe("邀请码一行", () => {
+  const CODE = encodeInviteCode({ secret: Uint8Array.from({ length: 16 }, (_v, i) => i * 7 + 3), expiresAt: Date.UTC(2026, 11, 26, 9) });
+  const OTHER = encodeInviteCode({ secret: Uint8Array.from({ length: 16 }, (_v, i) => i * 5 + 1), expiresAt: Date.UTC(2026, 11, 26, 9) });
+  const withCode = (code: string) => ({ ...ok("dev@gpubox:2201", "gpubox", [FP_A], "invitation"), code });
+  const readCode = (text: string): InvitationRead => readInvitation(text);
+
+  it("写邀请：带码才多最后一行「邀请码：…」/「Invite code: …」；没码与原来一字不差", () => {
+    strictEqual(zh.cloud.invite.message("gpubox", "dev@gpubox", [FP_A], null, CODE).split("\n").at(-1), `邀请码：${CODE}`);
+    strictEqual(en.cloud.invite.message("gpubox", "dev@gpubox", [FP_A], null, CODE).split("\n").at(-1), `Invite code: ${CODE}`);
+    strictEqual(zh.cloud.invite.message("gpubox", "dev@gpubox", [FP_A], null, null), zh.cloud.invite.message("gpubox", "dev@gpubox", [FP_A]));
+    strictEqual(zh.cloud.invite.block("gpubox", "dev@gpubox", [FP_A]).includes("邀请码"), false);
+  });
+
+  it("中英两种原样贴回来：读出码（规范写法）", () => {
+    for (const table of [zh, en]) {
+      deepStrictEqual(readCode(table.cloud.invite.message("gpubox", "dev@gpubox:2201", [FP_A], null, CODE)), withCode(CODE));
+    }
+  });
+
+  it("聊天软件的折腾：小写、码里多了空格、去掉了 -、折成两三行、加粗、反引号、代码块、引用、后面跟着话", () => {
+    const head = "名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：" + FP_A;
+    const groups = CODE.split("-");
+    const variants = [
+      `${head}\n邀请码：${CODE.toLowerCase()}`,
+      `${head}\n邀请码：${groups.join(" ")}`,
+      `${head}\n邀请码：${groups.join("")}`,
+      `${head}\n邀请码：${groups.slice(0, 3).join("-")}-\n${groups.slice(3, 6).join("-")}-\n${groups.slice(6).join("-")}`,
+      `${head}\n邀请码：${CODE.slice(0, 13)}\n${CODE.slice(13)}`,
+      `${head}\n**邀请码：** \`${CODE}\``,
+      `${head}\n邀请码：\n\`\`\`\n${CODE}\n\`\`\``,
+      `> ${head.split("\n").join("\n> ")}\n> 邀请码：${CODE}`,
+      `${head}\nInvite Code: ${CODE}（24 小时内有效）`,
+      `${head}\ninvite code：${CODE} valid for 24 hours`,
+      `${head}\n\n邀请码：${CODE}\n\n有问题再找我。`,
+    ];
+    for (const text of variants) deepStrictEqual(readCode(text), withCode(CODE), text);
+  });
+
+  it("读到 I / L / O（抄错了的）照 Crockford 当 1 / 0", () => {
+    const fuzzy = CODE.replaceAll("1", "l").replaceAll("0", "O");
+    deepStrictEqual(readCode(`名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${FP_A}\n邀请码：${fuzzy}`), withCode(CODE));
+  });
+
+  it("码不完整、错了一个字、多了一截、两个不同的码：没有码，说一声；其余照旧读出来", () => {
+    const head = `名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${FP_A}`;
+    const wrong = `${CODE.slice(0, 5)}${CODE[5] === "Z" ? "Y" : "Z"}${CODE.slice(6)}`;
+    for (const text of [`${head}\n邀请码：${CODE.slice(0, -4)}`, `${head}\n邀请码：${wrong}`, `${head}\n邀请码：${CODE}${CODE.slice(-5)}`, `${head}\n邀请码：${CODE}\n邀请码：${OTHER}`, `${head}\n邀请码：`]) {
+      deepStrictEqual(readCode(text), { ...ok("dev@gpubox:2201", "gpubox", [FP_A], "invitation"), badCode: true }, text);
+    }
+  });
+
+  it("一行好的码、一行坏了的码（前面还是后面都一样）：不带码，说码坏了", () => {
+    const head = `名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${FP_A}`;
+    const damaged = CODE.slice(0, -6);
+    for (const text of [`${head}\n邀请码：${CODE}\n邀请码：${damaged}`, `${head}\n邀请码：${damaged}\n\n邀请码：${CODE}`]) {
+      deepStrictEqual(readCode(text), { ...ok("dev@gpubox:2201", "gpubox", [FP_A], "invitation"), badCode: true }, text);
+    }
+  });
+
+  it("同一个码写了两遍（整段贴了两次）：照样是这一个", () => {
+    const message = zh.cloud.invite.message("gpubox", "dev@gpubox:2201", [FP_A], null, CODE);
+    deepStrictEqual(readCode(`${message}\n\n${message}`), withCode(CODE));
+  });
+
+  it("码读不完时不吞掉下面的标签行：码写在中间、后面还有指纹", () => {
+    deepStrictEqual(readCode(`名称：gpubox\n邀请码：${CODE.slice(0, 10)}\n地址：dev@gpubox:2201\n主机指纹：${FP_A}`), { ...ok("dev@gpubox:2201", "gpubox", [FP_A], "invitation"), badCode: true });
+    deepStrictEqual(readCode(`名称：gpubox\n邀请码：${CODE}\n地址：dev@gpubox:2201\n主机指纹：${FP_A}`), withCode(CODE));
+  });
+
+  it("旧版 Orbita 读新邀请：把码那一行当一句别的话，其余一模一样（这里拿「换成一句话」来模拟旧版的读法）", () => {
+    const message = zh.cloud.invite.message("gpubox", "dev@gpubox:2201", [FP_A], null, CODE);
+    const asOld = message.replace(/^邀请码：.*$/m, "这一行旧版读不懂");
+    deepStrictEqual(readCode(asOld), ok("dev@gpubox:2201", "gpubox", [FP_A], "invitation"));
+  });
+
+  it("新版读旧邀请（没有码）：没有 code，也不说码坏了", () => {
+    const read = readCode(zh.cloud.invite.message("gpubox", "dev@gpubox:2201", [FP_A]));
+    deepStrictEqual(read, ok("dev@gpubox:2201", "gpubox", [FP_A], "invitation"));
+  });
+
+  it("只贴了地址、ssh 命令：没有码", () => {
+    deepStrictEqual(readCode("dev@gpubox"), ok("dev@gpubox", null, [], "address"));
   });
 });

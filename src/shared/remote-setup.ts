@@ -145,6 +145,8 @@ export type CloudProbe =
       retention?: CloudRetention;
       /** null = 还没定；不在 = 旧版助手不回这一项 */
       route?: CloudRoute | null;
+      /** 还没用、没撤回、没过期的邀请，按到期先后。不在 = 这台上的助手做不了邀请码 */
+      invites?: CloudInvite[];
     };
 
 /**
@@ -374,6 +376,14 @@ export const remoteSetupChannels = {
   relayTest: "remote-setup:relay-test",
   relayDrafts: "remote-setup:relay-drafts",
   relayDraftSave: "remote-setup:relay-draft-save",
+  /** 在互联电脑上登记一份带邀请码的邀请；回的码只给这一次的邀请消息 */
+  inviteCreate: "remote-setup:invite-create",
+  /** 状态与 authorized_keys 里那一行一起删 */
+  inviteWithdraw: "remote-setup:invite-withdraw",
+  /** 被邀请方：把贴进来的码存成本机 0600 的临时私钥文件，回到期时刻 */
+  inviteHold: "remote-setup:invite-hold",
+  /** 被邀请方：用存着的临时钥匙把本机公钥登记到互联电脑上 */
+  inviteRedeem: "remote-setup:invite-redeem",
 } as const;
 
 /** 载荷是整份 CloudLinkView[] */
@@ -793,6 +803,8 @@ export interface CloudPendingAddition {
   fingerprints: string[];
   /** null = 第 2 步还没过 */
   verified: CloudHostVerified | null;
+  /** 贴进来的邀请带着邀请码：临时钥匙在主进程那边的文件里（见 inviteHold），这里只记它什么时候作废 */
+  invite?: { expiresAt: number };
 }
 
 export interface CloudPendingForgetArgs {
@@ -809,12 +821,109 @@ export interface CloudAddNamedArgs {
 export function isCloudPendingAddition(value: unknown): value is CloudPendingAddition {
   if (typeof value !== "object" || value === null) return false;
   const verified: unknown = Reflect.get(value, "verified");
+  const invite: unknown = Reflect.get(value, "invite");
   return (
     isSshTarget(Reflect.get(value, "ssh")) &&
     isCloudComputerName(Reflect.get(value, "name")) &&
     isFingerprintList(Reflect.get(value, "fingerprints"), 0) &&
-    (verified === null || verified === "invitation" || verified === "manual" || verified === "known")
+    (verified === null || verified === "invitation" || verified === "manual" || verified === "known") &&
+    (invite === undefined || (typeof invite === "object" && invite !== null && isEpochMs(Reflect.get(invite, "expiresAt"))))
   );
+}
+
+// 邀请码（一次性的临时钥匙，24 小时）。邀请方：主进程现生成秘密，只把公钥交给互联电脑上的助手登记（invites.json + authorized_keys
+// 里一行只能跑登记命令的钥），秘密只进邀请那段话，本机磁盘上不留。被邀请方：贴进来就交给主进程存成 0600 的私钥文件（inviteHold），
+// 用它连一次、把本机公钥登记上（inviteRedeem），成了、用过了、过期了、撤回了、不加了都删掉那个文件。秘密不再回到界面。
+
+export interface CloudInvite {
+  /** 32 位十六进制，助手生成 */
+  id: string;
+  /** epoch ms，互联电脑的钟 */
+  expiresAt: number;
+}
+
+export interface CloudInviteCreateArgs {
+  computerId: string;
+}
+
+export type CloudInviteCreateResult =
+  /** code 只进这一次的邀请消息 */
+  | { ok: true; code: string; invite: CloudInvite; invites: CloudInvite[] }
+  /** unsupported = 那边的助手做不了邀请码：照旧发不带码的邀请 */
+  | { ok: false; failure: "unsupported" | "offline" | "not-allowed" | "no-name" | "not-found" | "invalid"; detail: string };
+
+export interface CloudInviteWithdrawArgs {
+  computerId: string;
+  inviteId: string;
+}
+
+export type CloudInviteWithdrawResult =
+  | { ok: true; invites: CloudInvite[] }
+  | { ok: false; failure: "unsupported" | "offline" | "not-allowed" | "no-name" | "not-found" | "invalid"; detail: string };
+
+export interface CloudInviteHoldArgs {
+  ssh: string;
+  /** 人贴进来的那一行，原样（主进程自己解） */
+  code: string;
+}
+
+export type CloudInviteHoldResult = { ok: true; expiresAt: number } | { ok: false; failure: "invalid" | "failed"; detail: string };
+
+export interface CloudInviteRedeemArgs {
+  ssh: string;
+}
+
+/**
+ * used / expired / withdrawn：这份邀请作废了，请对方再发一次。助手删掉临时钥那一行之后，ssh 只会说「不让进」，分不出是用过了还是撤回了：
+ * 没到期的算 used，到了期的算 expired；只有在登录之后、登记之前被撤回的那一种，助手自己说得出 withdrawn。
+ * no-code = 本机没有这份邀请的临时钥匙了；no-key = 本机读不出、也生成不了自己的公钥；host-key = 主机密钥不认（第 2 步没过）
+ */
+export type CloudInviteRedeemFailure = "used" | "expired" | "withdrawn" | "no-code" | "no-key" | "offline" | "host-key" | "failed";
+
+export type CloudInviteRedeemResult =
+  /** added = false：这把公钥本来就在那边 */
+  | { ok: true; added: boolean }
+  | { ok: false; failure: CloudInviteRedeemFailure; detail: string };
+
+function isEpochMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+export function isInviteId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
+/** 过了 ssh 边界：不合格的条目丢掉，不是数组是 null */
+export function parseCloudInvites(value: unknown): CloudInvite[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: CloudInvite[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) continue;
+    const id: unknown = Reflect.get(item, "id");
+    const expiresAt: unknown = Reflect.get(item, "expiresAt");
+    if (isInviteId(id) && isEpochMs(expiresAt) && !out.some((seen) => seen.id === id)) out.push({ id, expiresAt });
+  }
+  return out.sort((a, b) => a.expiresAt - b.expiresAt);
+}
+
+export function isCloudInviteCreateArgs(value: unknown): value is CloudInviteCreateArgs {
+  return typeof value === "object" && value !== null && isId(Reflect.get(value, "computerId"));
+}
+
+export function isCloudInviteWithdrawArgs(value: unknown): value is CloudInviteWithdrawArgs {
+  return typeof value === "object" && value !== null && isId(Reflect.get(value, "computerId")) && isInviteId(Reflect.get(value, "inviteId"));
+}
+
+const INVITE_CODE_TEXT_MAX = 200;
+
+export function isCloudInviteHoldArgs(value: unknown): value is CloudInviteHoldArgs {
+  if (typeof value !== "object" || value === null) return false;
+  const code: unknown = Reflect.get(value, "code");
+  return isSshTarget(Reflect.get(value, "ssh")) && typeof code === "string" && code.length > 0 && code.length <= INVITE_CODE_TEXT_MAX;
+}
+
+export function isCloudInviteRedeemArgs(value: unknown): value is CloudInviteRedeemArgs {
+  return typeof value === "object" && value !== null && isSshTarget(Reflect.get(value, "ssh"));
 }
 
 export function isCloudPendingForgetArgs(value: unknown): value is CloudPendingForgetArgs {

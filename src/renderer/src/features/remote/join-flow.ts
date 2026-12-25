@@ -31,6 +31,8 @@ export interface JoinTarget {
   invited: boolean;
   /** 旧版存进 remote.json、还没起名的那一台；新加的是 null（起好名字才存） */
   computerId: string | null;
+  /** 贴进来的邀请带着邀请码、主进程收好了临时钥匙：第 3 步用它让互联电脑认识本机，不用人把公钥发过去 */
+  invite?: { expiresAt: number };
 }
 
 export interface JoinProgress {
@@ -54,7 +56,14 @@ export function resumeProgress(resume: JoinResume): JoinProgress {
   if (resume.kind === "pending") {
     const { addition } = resume;
     return {
-      target: { ssh: addition.ssh, name: addition.name, fingerprints: [...addition.fingerprints], invited: addition.fingerprints.length > 0, computerId: null },
+      target: {
+        ssh: addition.ssh,
+        name: addition.name,
+        fingerprints: [...addition.fingerprints],
+        invited: addition.fingerprints.length > 0 || addition.invite !== undefined,
+        computerId: null,
+        ...(addition.invite === undefined ? {} : { invite: { expiresAt: addition.invite.expiresAt } }),
+      },
       // 上次只是「以前确认过」（那时读不出本机记着的）：这次再比一遍
       verified: addition.verified === "known" && addition.fingerprints.length > 0 ? null : addition.verified,
       trusted: null,
@@ -95,7 +104,12 @@ export function applyProbe(
   probe: CloudProbe,
   options: { candidate?: JoinTarget; quiet?: boolean; recorded?: CloudHostKeyRecorded } = {},
 ): JoinProgress {
-  if (!reachedServer(probe)) return options.quiet === true ? progress : { ...progress, outcome: probe };
+  if (!reachedServer(probe)) {
+    if (options.quiet === true) return progress;
+    // 带码的邀请连不上也先记下来（未完成的那一行里留着），线路通了再接着用
+    const held = progress.target ?? (options.candidate?.invite === undefined ? null : options.candidate);
+    return { ...progress, target: held, outcome: probe };
+  }
   const target = progress.target ?? options.candidate ?? null;
   if (target === null) return { ...progress, outcome: probe };
   if (probe.reachable || probe.reason === "no-key") {
@@ -153,6 +167,11 @@ export function headingOf(progress: JoinProgress, pastedName: string | null, m: 
   return name === null ? addTitle : m.title(name);
 }
 
+/** 第 3 步的「正在等对方加上」：有了一把能发出去的公钥才有人可等；还在读、读不出、没有钥匙时都不画 */
+export function admitWaitingShown(local: { state: "loading" } | { state: "failed" } | { state: "ready"; key: unknown }): boolean {
+  return local.state === "ready" && local.key !== null;
+}
+
 /** 头 2 分钟对方多半正对着消息在加，问得勤；往后越来越疏，开着这一屏等一天也不吵 */
 export function recheckDelayMs(elapsedMs: number): number {
   if (elapsedMs < 2 * 60_000) return 5_000;
@@ -164,7 +183,37 @@ export function recheckDelayMs(elapsedMs: number): number {
 export function pendingRecordOf(progress: JoinProgress): CloudPendingAddition | null {
   const { target } = progress;
   if (target === null || target.computerId !== null) return null;
-  return { ssh: target.ssh, name: target.name, fingerprints: [...target.fingerprints], verified: progress.verified };
+  return {
+    ssh: target.ssh,
+    name: target.name,
+    fingerprints: [...target.fingerprints],
+    verified: progress.verified,
+    ...(target.invite === undefined ? {} : { invite: { expiresAt: target.invite.expiresAt } }),
+  };
+}
+
+/** 到了第 3 步、互联电脑说还不认得本机、手里有码：该拿临时钥匙去登记了 */
+export function redeemDue(progress: JoinProgress): boolean {
+  const { outcome } = progress;
+  return (
+    currentStep(progress) === "admit" &&
+    progress.target?.invite !== undefined &&
+    outcome !== null &&
+    !outcome.reachable &&
+    outcome.reason === "no-key"
+  );
+}
+
+export function withoutInvite(progress: JoinProgress): JoinProgress {
+  const { target } = progress;
+  if (target?.invite === undefined) return progress;
+  const { invite: _dropped, ...rest } = target;
+  return { ...progress, target: rest };
+}
+
+/** 按码走的那一次：前三步收成一行，到了起名字那一步它就是做完了 */
+export function inviteLineState(progress: JoinProgress): "current" | "done" {
+  return currentStep(progress) === "name" ? "done" : "current";
 }
 
 export function displayNameFor(invited: string | null, ssh: string, taken: readonly string[]): string {

@@ -1,5 +1,6 @@
 /**
  * 添加要等别人把公钥加上，可能等一天：记下这一条，重启也在；起好名字（addNamed）才写进 remote.json。
+ * 带邀请码的那一条只记到期时刻，临时钥匙本身在 InviteKeyStore 的文件里。
  * 同一个地址只留一条（端口 22 与不写算同一个，同 sameSshAddress）。坏了也当空，不挡住设置页：里面只有地址与名字，
  * 丢了重新贴一次邀请就是。
  */
@@ -45,6 +46,11 @@ export class PendingAdditionsStore {
     });
   }
 
+  /** 临时钥匙用掉了、作废了：这一条留着（还要起名），只是不再带邀请码 */
+  clearInvite(ssh: string): Promise<CloudPendingAddition[]> {
+    return this.mutate((list) => list.map((item) => (sameSshAddress(item.ssh, ssh) && item.invite !== undefined ? copy({ ...item, invite: undefined }) : item)));
+  }
+
   forget(ssh: string): Promise<CloudPendingAddition[]> {
     return this.mutate((list) => list.filter((item) => !sameSshAddress(item.ssh, ssh)));
   }
@@ -78,7 +84,8 @@ export class PendingAdditionsStore {
   }
 }
 
-/** 只留契约里的四个键（调用方多塞的东西不落盘） */
+/** 只留契约里的键（调用方多塞的东西不落盘） */
 function copy(item: CloudPendingAddition): CloudPendingAddition {
-  return { ssh: item.ssh, name: item.name, fingerprints: [...item.fingerprints], verified: item.verified };
+  const base = { ssh: item.ssh, name: item.name, fingerprints: [...item.fingerprints], verified: item.verified };
+  return item.invite === undefined ? base : { ...base, invite: { expiresAt: item.invite.expiresAt } };
 }

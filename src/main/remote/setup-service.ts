@@ -11,6 +11,9 @@ import type {
   CloudAuthorizeKeyArgs,
   CloudAuthorizeKeyResult,
   CloudHostFingerprints,
+  CloudInvite,
+  CloudInviteCreateResult,
+  CloudInviteWithdrawResult,
   CloudComputerDraft,
   CloudComputerUpdate,
   CloudListDirsArgs,
@@ -37,7 +40,8 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
-import { isCanonicalPublicKey, isPersonId, isPersonName, parseCloudOs, parseCloudRoute, sameSshAddress } from "../../shared/remote-setup.ts";
+import { isCanonicalPublicKey, isInviteId, isPersonId, isPersonName, parseCloudInvites, parseCloudOs, parseCloudRoute, sameSshAddress } from "../../shared/remote-setup.ts";
+import { freshInviteSecret } from "./invite-keys.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -484,6 +488,7 @@ export class CloudSetupService {
     const retention = retentionOf(Reflect.get(data, "loginDirs"), loginDir, probedHome);
     const rawRoute: unknown = Reflect.get(data, "route");
     const route = "route" in data ? (rawRoute === null ? null : parseCloudRoute(rawRoute)) : undefined;
+    const invites = parseCloudInvites(Reflect.get(data, "invites")) ?? undefined;
     const result: CloudProbe = {
       reachable: true,
       me: me !== null && me.id === identityId ? me : null,
@@ -496,6 +501,7 @@ export class CloudSetupService {
       loginDir,
       ...(retention === undefined ? {} : { retention }),
       ...(route === undefined ? {} : { route }),
+      ...(invites === undefined ? {} : { invites }),
     };
     return { result, removed: identityId !== null && Reflect.get(data, "removed") === true };
   }
@@ -568,6 +574,55 @@ export class CloudSetupService {
     const added = typeof data === "object" && data !== null ? Reflect.get(data, "added") : undefined;
     if (typeof added !== "boolean") return { ok: false, failure: "invalid", detail: "authorize-key returned an unexpected shape" };
     return { ok: true, added };
+  }
+
+  /**
+   * 秘密在这里现生成，只把公钥交给助手；助手回了到期时刻才编得出码。秘密只在这一次调用的内存里、只随回给界面的码走，不落盘。
+   * 那边的助手不认 invite-create（unknown-command）：unsupported，界面照旧给不带码的邀请
+   */
+  async inviteCreate(computerId: string): Promise<CloudInviteCreateResult> {
+    const host = await this.hostById(computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    const fresh = freshInviteSecret();
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "invite-create", args: { identityId: host.me.id, key: fresh.publicLine } });
+    } catch (error) {
+      return inviteFailure(error);
+    }
+    const raw: unknown = typeof data === "object" && data !== null ? Reflect.get(data, "invite") : null;
+    const invites = parseCloudInvites(typeof data === "object" && data !== null ? Reflect.get(data, "invites") : null);
+    const id: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "id") : null;
+    const expiresAt: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "expiresAt") : null;
+    if (!isInviteId(id) || typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt <= 0 || invites === null) {
+      return { ok: false, failure: "invalid", detail: "invite-create returned an unexpected shape" };
+    }
+    this.invitesChanged(host.id, invites);
+    return { ok: true, code: fresh.codeFor(expiresAt), invite: { id, expiresAt }, invites };
+  }
+
+  async inviteWithdraw(computerId: string, inviteId: string): Promise<CloudInviteWithdrawResult> {
+    const host = await this.hostById(computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "invite-withdraw", args: { identityId: host.me.id, inviteId } });
+    } catch (error) {
+      return inviteFailure(error);
+    }
+    const invites = parseCloudInvites(typeof data === "object" && data !== null ? Reflect.get(data, "invites") : null);
+    if (invites === null) return { ok: false, failure: "invalid", detail: "invite-withdraw returned an unexpected shape" };
+    this.invitesChanged(host.id, invites);
+    return { ok: true, invites };
+  }
+
+  private invitesChanged(hostId: string, invites: CloudInvite[]): void {
+    const cached = this.probes.get(hostId);
+    if (cached !== undefined && cached.result.reachable) this.probes.set(hostId, { ...cached, result: { ...cached.result, invites } });
   }
 
   /** 读不到回空数组，邀请消息里就不写 */
@@ -675,6 +730,16 @@ function uniqueName(base: string, taken: ReadonlySet<string>): string {
     const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
     if (!taken.has(candidate)) return candidate;
   }
+}
+
+function inviteFailure(error: unknown): { ok: false; failure: "unsupported" | "offline" | "not-allowed" | "no-name" | "not-found" | "invalid"; detail: string } {
+  if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+  if (error instanceof HelperCallError) {
+    if (error.code === "unknown-command") return { ok: false, failure: "unsupported", detail: error.message };
+    if (error.code === "not-allowed") return { ok: false, failure: "not-allowed", detail: error.message };
+    if (error.code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
+  }
+  return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }
 
 function nameFailure(error: unknown): Extract<CloudNameResult, { ok: false }> {

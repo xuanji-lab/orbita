@@ -8,6 +8,7 @@ import "./cloud.css";
 import type {
   CloudComputer,
   CloudComputerDraft,
+  CloudInvite,
   CloudMark,
   CloudMember,
   CloudNameResult,
@@ -34,6 +35,7 @@ import { InviteSheet } from "./InviteSheet.tsx";
 import { RouteGuide } from "./RouteGuide.tsx";
 import { routeOf, routeRowOf } from "./route-guide.ts";
 import {
+  invitesShownOf,
   cloudRowOf,
   osOf,
   statusDetailsOf,
@@ -157,6 +159,12 @@ export function CloudSettingsView(props: { now?: number }) {
       return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, people });
     });
   };
+  const invitesChanged = (id: string, invites: CloudInvite[]): void => {
+    setProbes((current) => {
+      const probe = current.get(id);
+      return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, invites });
+    });
+  };
   const routeChanged = (id: string, next: CloudSettings, route: CloudRoute): void => {
     setSettings(next);
     setProbes((current) => {
@@ -252,6 +260,16 @@ export function CloudSettingsView(props: { now?: number }) {
                     return null;
                   })
                 }
+                onWithdraw={(inviteId) =>
+                  api.remoteSetup.inviteWithdraw({ computerId: computer.id, inviteId }).then((result) => {
+                    if (!result.ok) {
+                      if (result.failure === "not-allowed") apply(settings, [computer.id]);
+                      return t.cloud.members.withdrawFailed;
+                    }
+                    invitesChanged(computer.id, result.invites);
+                    return null;
+                  })
+                }
                 onRemovePerson={(person) =>
                   api.remoteSetup.removePerson({ computerId: computer.id, personId: person.id }).then((result) => {
                     if (!result.ok) {
@@ -320,6 +338,7 @@ export function CloudSettingsView(props: { now?: number }) {
             route={routeOf(invitingComputer, invitingProbe)}
             {...viewOfComputer(invitingComputer, invitingProbe, t.cloud.members.nameSeparator)}
             onRoute={() => openRoute(invitingComputer.id)}
+            onInvites={(invites) => invitesChanged(invitingComputer.id, invites)}
             onClose={() => setInviting(null)}
           />
         )}
@@ -461,6 +480,8 @@ function CloudCard(props: {
   onSetMark: (personId: string, mark: CloudMark, value: boolean) => Promise<string | null>;
   /** 成了也有一句：钥匙那一半怎样了 */
   onRemovePerson: (person: CloudMember) => Promise<RemovalNotice>;
+  /** 回没撤成的那一句 */
+  onWithdraw: (inviteId: string) => Promise<string | null>;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -536,6 +557,8 @@ function CloudCard(props: {
               onRename={props.onRename}
               onSetMark={props.onSetMark}
               onRemovePerson={props.onRemovePerson}
+              invites={invitesShownOf(probe?.reachable === true ? probe.invites : undefined, row.invite && live && members.staleSince === null, props.now)}
+              onWithdraw={props.onWithdraw}
             />
         )}
         {open && (
@@ -578,6 +601,8 @@ function MembersSection(props: {
   onRename: () => void;
   onSetMark: (personId: string, mark: CloudMark, value: boolean) => Promise<string | null>;
   onRemovePerson: (person: CloudMember) => Promise<RemovalNotice>;
+  invites: readonly { id: string; hoursLeft: number }[];
+  onWithdraw: (inviteId: string) => Promise<string | null>;
 }) {
   const t = useT();
   const words = t.cloud.members;
@@ -684,6 +709,18 @@ function MembersSection(props: {
             </li>
           );
         })}
+        {props.invites.map((invite) => (
+          <li key={invite.id} className="cloud-person cloud-person-invite" data-invite={invite.id} data-busy={busy === invite.id || undefined}>
+            <span className="cloud-invite-mark" aria-hidden="true">
+              <Icon name="user" size={16} strokeWidth={1.8} />
+            </span>
+            <span className="cloud-person-text cloud-secondary">{words.inviting(invite.hoursLeft)}</span>
+            <button type="button" className="pv-btn line" disabled={busy !== null} onClick={() => run(invite.id, () => props.onWithdraw(invite.id).then(setProblem))}>
+              {busy === invite.id && <Icon name="loader-circle" size={14} spin />}
+              {words.withdraw}
+            </button>
+          </li>
+        ))}
       </ul>
       {choosing && meName !== null && <PictureChooser name={meName} onClose={() => setChoosing(false)} />}
       {pending !== null && pendingPerson !== undefined && (

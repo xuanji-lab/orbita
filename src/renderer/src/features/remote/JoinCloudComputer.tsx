@@ -1,5 +1,6 @@
 /**
  * 四步从一开始就都摆着，哪一步是「现在」由 join-flow.ts 定。起好名字才真正加上；找到之后就记下这一条（重启也在），中途离开从列表里「继续」接着走。
+ * 贴进来的邀请带着邀请码时一贴就开始连，前三步收成一行：指纹按邀请自动核对，第 3 步由主进程拿临时钥匙登记本机的公钥，只剩起名字。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CloudHostKeyRecorded, CloudIdentityChoice, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
@@ -9,10 +10,14 @@ import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale.ts";
 import "./join.css";
-import { HostKeyMismatch, LocalKeyPanel, Unreachable, Waiting } from "./ConnectHelp.tsx";
+import { HostKeyMismatch, LocalKeyPanel, RetryButton, Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { readInvitation, type InvitationRead } from "./invitation.ts";
 import {
+  admitWaitingShown,
   applyProbe,
+  inviteLineState,
+  redeemDue,
+  withoutInvite,
   currentStep,
   displayNameFor,
   headingOf,
@@ -39,6 +44,9 @@ import { joinRouteSentenceOf } from "./route-guide.ts";
 import { TailscaleSteps } from "./RouteGuide.tsx";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
+
+/** 码这一次走到头了（gone）或者没成、还能再试（offline / failed） */
+type InviteEnd = "used" | "expired" | "withdrawn" | "offline" | "failed";
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -67,6 +75,15 @@ export function JoinCloudComputer(props: {
   /** 记下了、ssh 还是报第一次连时，据此说「记下了，ssh 还是不认」 */
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const [announce, setAnnounce] = useState("");
+  /** 这一次按邀请码走：前三步收成一行 */
+  const [codeRun, setCodeRun] = useState(props.resume?.kind === "pending" && props.resume.addition.invite !== undefined);
+  const codeRunRef = useRef(codeRun);
+  const [redeeming, setRedeeming] = useState(false);
+  const [inviteEnd, setInviteEnd] = useState<InviteEnd | null>(null);
+  const setCode = (on: boolean): void => {
+    codeRunRef.current = on;
+    setCodeRun(on);
+  };
   const names = props.settings.computers.map((computer) => computer.name);
   const current = currentStep(progress);
   const { onPending } = props;
@@ -76,7 +93,9 @@ export function JoinCloudComputer(props: {
     progressRef.current = next;
     setProgress(next);
     const ticked = newlyDone(before, next);
-    if (ticked.length > 0) setAnnounce(ticked.map((step) => m.ticked(m.step[step], stepLine(next, step, m) ?? "")).join(" "));
+    if (codeRunRef.current) {
+      if (ticked.includes("admit")) setAnnounce(m.inviteStepsDone);
+    } else if (ticked.length > 0) setAnnounce(ticked.map((step) => m.ticked(m.step[step], stepLine(next, step, m) ?? "")).join(" "));
     const record = pendingRecordOf(next);
     if (record !== null && JSON.stringify(record) !== JSON.stringify(pendingRecordOf(before))) {
       api.remoteSetup.pendingSave(record).then(onPending).catch(() => undefined);
@@ -102,6 +121,13 @@ export function JoinCloudComputer(props: {
             ? undefined
             : await api.remoteSetup.hostKeyRecorded({ ssh: check.ssh, expected: check.fingerprints }).catch((cause: unknown): CloudHostKeyRecorded => ({ kind: "unknown", detail: errorText(cause) }));
         update(applyProbe(progressRef.current, probe, { candidate, recorded }));
+        if (redeemDue(progressRef.current)) {
+          // 主进程按存下的那一条找码的到期时刻：先存好再登记，不和 update 里那次存赛跑
+          const record = pendingRecordOf(progressRef.current);
+          setRedeeming(true);
+          await (record === null ? Promise.resolve() : api.remoteSetup.pendingSave(record).then(onPending).catch(() => undefined));
+          redeem();
+        }
       })
       .catch((cause: unknown) => update({ ...progressRef.current, outcome: { reachable: false, reason: "unknown", detail: errorText(cause) } }))
       .finally(() => {
@@ -110,22 +136,68 @@ export function JoinCloudComputer(props: {
       });
   };
 
+  /** 登记成了再探一次（这回本机的钥匙能进去了）；用过了 / 过期了 / 撤回了就停在这里，请人再要一份 */
+  const redeem = (): void => {
+    const target = progressRef.current.target;
+    if (target === null) return;
+    setRedeeming(true);
+    setInviteEnd(null);
+    api.remoteSetup
+      .inviteRedeem({ ssh: target.ssh })
+      .then((result) => {
+        if (result.ok) {
+          update(withoutInvite(progressRef.current));
+          const next = progressRef.current.target;
+          if (next !== null) run(next, false);
+          return;
+        }
+        if (result.failure === "used" || result.failure === "expired" || result.failure === "withdrawn") {
+          update(withoutInvite(progressRef.current));
+          setInviteEnd(result.failure);
+        } else if (result.failure === "no-code" || result.failure === "no-key") {
+          // 码用不上了：照没有码的办法走第 3 步
+          update(withoutInvite(progressRef.current));
+          setCode(false);
+        } else setInviteEnd(result.failure === "offline" ? "offline" : "failed");
+      })
+      .catch(() => setInviteEnd("failed"))
+      .finally(() => setRedeeming(false));
+  };
+
   const understood = read.kind === "ok" ? read : null;
   const existing = understood === null ? undefined : existingComputerOf(props.settings.computers, understood.ssh);
-  const connect = (): void => {
-    if (understood === null || busy || existing !== undefined) return;
+  const connectWith = (found: Extract<InvitationRead, { kind: "ok" }>): void => {
+    if (busy || redeeming || existingComputerOf(props.settings.computers, found.ssh) !== undefined) return;
     setConfirmed(null);
+    setInviteEnd(null);
     progressRef.current = startProgress();
-    run(
-      {
-        ssh: understood.ssh,
-        name: displayNameFor(understood.name, understood.ssh, names),
-        fingerprints: understood.fingerprints,
-        invited: understood.source === "invitation" || understood.source === "legacy",
-        computerId: null,
-      },
-      true,
-    );
+    const target: JoinTarget = {
+      ssh: found.ssh,
+      name: displayNameFor(found.name, found.ssh, names),
+      fingerprints: found.fingerprints,
+      invited: found.source === "invitation" || found.source === "legacy",
+      computerId: null,
+    };
+    if (found.code === undefined) {
+      setCode(false);
+      run(target, true);
+      return;
+    }
+    setCode(true);
+    setBusy(true);
+    api.remoteSetup
+      .inviteHold({ ssh: found.ssh, code: found.code })
+      .then((held) => {
+        if (!held.ok) setCode(false);
+        run(held.ok ? { ...target, invite: { expiresAt: held.expiresAt } } : target, true);
+      })
+      .catch(() => {
+        setCode(false);
+        run(target, true);
+      });
+  };
+  const connect = (): void => {
+    if (understood !== null) connectWith(understood);
   };
   const retry = (): void => {
     const target = progressRef.current.target;
@@ -140,6 +212,8 @@ export function JoinCloudComputer(props: {
     }
     setText("");
     setConfirmed(null);
+    setInviteEnd(null);
+    setCode(false);
     update(startProgress());
   };
 
@@ -155,7 +229,8 @@ export function JoinCloudComputer(props: {
   // 没连到的那几次不显示（applyProbe quiet）
   const admitSince = useRef<number | null>(null);
   const [tick, setTick] = useState(0);
-  const waitingTarget = current === "admit" ? progress.target : null;
+  // 拿着码的那一次由登记来定，不去一遍遍地探
+  const waitingTarget = current === "admit" && progress.target?.invite === undefined ? progress.target : null;
   useEffect(() => {
     if (waitingTarget === null) {
       admitSince.current = null;
@@ -227,6 +302,9 @@ export function JoinCloudComputer(props: {
           onText={(next) => {
             setText(next);
             if (!busy && progressRef.current.outcome !== null) update(startProgress());
+            // 带码的整段贴进来就开始，不用再点「连接」
+            const pasted = readInvitation(next);
+            if (pasted.kind === "ok" && pasted.code !== undefined && !busy) connectWith(pasted);
           }}
           onConnect={connect}
           onPrepare={props.onPrepare}
@@ -260,6 +338,7 @@ export function JoinCloudComputer(props: {
       );
     }
     if (step === "admit") {
+      if (target.invite !== undefined) return null;
       return (
         <>
           <AdmitStep target={target} busy={busy} onCheck={retry} />
@@ -286,6 +365,53 @@ export function JoinCloudComputer(props: {
     );
   };
 
+  const inviteContent = (): React.ReactNode => {
+    if (inviteEnd === "used" || inviteEnd === "expired" || inviteEnd === "withdrawn") {
+      return (
+        <div className="join-invite-end" role="alert" data-invite-end={inviteEnd}>
+          <Note tone="bad">{m.inviteGone[inviteEnd]}</Note>
+          <button type="button" className="pv-btn line" onClick={repaste}>
+            {m.repaste}
+          </button>
+        </div>
+      );
+    }
+    if (inviteEnd === "offline" && target !== null) {
+      return <Unreachable key={attempt} reason="timeout" detail="" ssh={target.ssh} onRetry={retry} busy={busy || redeeming} confirmed={null} onConfirmed={() => retry()} />;
+    }
+    if (inviteEnd === "failed") {
+      return (
+        <div className="join-invite-end" role="alert" data-invite-end="failed">
+          <Note tone="bad">{m.inviteFailed}</Note>
+          <RetryButton onRetry={retry} busy={busy || redeeming} />
+        </div>
+      );
+    }
+    // 前三步收成一行时，正在跑的那几下只有行首在转：不闪上一次的结果，也不闪手动发公钥那一块
+    if (busy || redeeming) return null;
+    if (target === null) return content("find");
+    return content(current);
+  };
+
+  const inviteLine = (): React.ReactNode => {
+    const state = inviteLineState(progress);
+    const working = state === "current" && (busy || redeeming) && inviteEnd === null;
+    const lineContent = state === "current" ? inviteContent() : null;
+    return (
+      <li className="join-step" data-state={state} data-join-step={state === "current" ? current : "invite"} data-invite-line={state} aria-current={state === "current" ? "step" : undefined}>
+        <span className="join-step-mark cloud-secondary" aria-hidden="true">
+          {state === "done" ? <Icon name="check" size={13} strokeWidth={2} /> : working ? <Icon name="loader-circle" size={13} spin /> : "1"}
+        </span>
+        <div className="join-step-body">
+          <p className="join-step-title" tabIndex={-1}>
+            {state === "done" ? m.inviteStepsDone : working ? m.inviteSteps : m.inviteStepsLabel}
+          </p>
+          {lineContent !== null && <div className="join-step-content">{lineContent}</div>}
+        </div>
+      </li>
+    );
+  };
+
   return (
     <section className="join" aria-labelledby="join-title">
       <button type="button" className="pv-btn join-back" onClick={props.onBack}>
@@ -295,8 +421,10 @@ export function JoinCloudComputer(props: {
       <h2 className="join-title cloud-title" id="join-title">
         {headingOf(progress, understood?.name ?? null, m, t.cloud.add)}
       </h2>
-      <ol className="join-steps" ref={listRef}>
-        {STEPS.map((step, index) => {
+      <ol className="join-steps" ref={listRef} data-invite-code={codeRun ? "" : undefined}>
+        {codeRun && inviteLine()}
+        {(codeRun ? (["name"] as const) : STEPS).map((step, position) => {
+          const index = codeRun ? position + 1 : position;
           const state = stepState(progress, step);
           return (
             <li key={step} className="join-step" data-state={state} data-join-step={step} aria-current={state === "current" ? "step" : undefined}>
@@ -363,6 +491,11 @@ function FindStep(props: {
         {ok !== null && !plain && (
           <span className="cloud-field-hint join-understood-what" data-understood={ok.source}>
             {m.understood(ok.ssh)}
+          </span>
+        )}
+        {ok?.badCode === true && (
+          <span className="cloud-field-hint" data-bad-code>
+            {m.badCode}
           </span>
         )}
         {read.kind === "address-problem" && <AddressHint problem={read.problem} invalid={t.cloud.sshInvalid} />}
@@ -446,13 +579,15 @@ function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => vo
   return (
     <div className="join-admit" data-step="key">
       <LocalKeyPanel local={local} onGenerated={setKey} note={m.sendKey(props.target.invited)} primary />
-      <p className="join-waiting cloud-secondary" role="status">
-        <Icon name="loader-circle" size={14} spin />
-        <span>{m.waiting}</span>
-        <button type="button" className="notice-exit join-check" disabled={props.busy} onClick={props.onCheck}>
-          {m.checkNow}
-        </button>
-      </p>
+      {admitWaitingShown(local) && (
+        <p className="join-waiting cloud-secondary" role="status">
+          <Icon name="loader-circle" size={14} spin />
+          <span>{m.waiting}</span>
+          <button type="button" className="notice-exit join-check" disabled={props.busy} onClick={props.onCheck}>
+            {m.checkNow}
+          </button>
+        </p>
+      )}
     </div>
   );
 }

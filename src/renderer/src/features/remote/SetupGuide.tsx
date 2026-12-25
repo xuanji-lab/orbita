@@ -40,7 +40,7 @@ export function Disclosure(props: { open: boolean; onToggle: () => void; childre
 }
 
 /** where 不给 = 不是命令。preview 只是平时显示的缩略，复制的永远是全文；prose = 一段话（邀请消息），用正文字 */
-export function CopyBox(props: { text: string; where?: { icon: IconName; label: string }; preview?: string; prose?: boolean; tall?: boolean }) {
+export function CopyBox(props: { text: string; where?: { icon: IconName; label: string }; preview?: string; prose?: boolean; tall?: boolean; onCopied?: () => void }) {
   const t = useT();
   const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
   const [open, setOpen] = useState(false);
@@ -58,7 +58,10 @@ export function CopyBox(props: { text: string; where?: { icon: IconName; label: 
           type="button"
           className="pv-btn line"
           onClick={() => {
-            void copyText((text) => navigator.clipboard.writeText(text), props.text).then(setCopied);
+            void copyText((text) => navigator.clipboard.writeText(text), props.text).then((result) => {
+              setCopied(result);
+              if (result === "copied") props.onCopied?.();
+            });
           }}
         >
           <Icon name={copied === "copied" ? "check" : copied === "failed" ? "triangle-alert" : "copy"} size={14} strokeWidth={1.8} />

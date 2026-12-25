@@ -1,5 +1,5 @@
 /** 管理员与「可以邀请」只是显示上的区分（shared/remote-setup.ts 的 CloudMember）：给谁看什么由这里定，组件只管摆。 */
-import type { CloudComputer, CloudLoginDir, CloudMember, CloudOs, CloudPerson, CloudProbe, CloudRetention, CloudUnreachable } from "@shared/remote-setup";
+import type { CloudComputer, CloudInvite, CloudInviteWithdrawResult, CloudLoginDir, CloudMember, CloudOs, CloudPerson, CloudProbe, CloudRetention, CloudUnreachable } from "@shared/remote-setup";
 import type { Messages } from "../../messages-en.ts";
 import { CLAUDE_DEFAULT_RETENTION_DAYS, retentionNoticeOf, timeoutKindOf } from "./setup-guide.ts";
 
@@ -255,4 +255,25 @@ export function retentionRowOf(retention: CloudRetention | undefined, viewer: Cl
   if (retention.days === "unknown") return { value: { kind: "unknown" }, longer: false };
   const days = retention.days === "default" ? CLAUDE_DEFAULT_RETENTION_DAYS : retention.days;
   return { value: { kind: "days", days }, longer: viewer === "manager" && retentionNoticeOf(retention.days)?.kind === "short" };
+}
+
+const HOUR_MS = 3_600_000;
+
+/** 到了期的不再列（互联电脑下次跑助手时自己清掉）；只给能邀请的人看，谁邀请的谁不写 */
+export function invitesShownOf(invites: readonly CloudInvite[] | undefined, mayInvite: boolean, now: number): { id: string; hoursLeft: number }[] {
+  if (!mayInvite || invites === undefined) return [];
+  return invites
+    .filter((invite) => invite.expiresAt > now)
+    .sort((a, b) => a.expiresAt - b.expiresAt)
+    .map((invite) => ({ id: invite.id, hoursLeft: Math.floor((invite.expiresAt - now) / HOUR_MS) }));
+}
+
+/** 邀请窗关上时：码开出来了、消息一次都没复制过（复制按钮、在框里选中复制都算），那份邀请没人收到，撤掉 */
+export function unsentInviteOf(sheet: { invite: { id: string } | null; copied: boolean }): string | null {
+  return sheet.invite !== null && !sheet.copied ? sheet.invite.id : null;
+}
+
+/** 撤不成就不动那一行：它照样会到期，也能手动撤 */
+export function invitesAfterUnsentWithdraw(result: CloudInviteWithdrawResult): CloudInvite[] | null {
+  return result.ok ? result.invites : null;
 }

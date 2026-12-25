@@ -1,7 +1,11 @@
 /**
  * 邀请要经得起聊天软件的折腾（引用、列表符号、零宽字符、全角冒号、折行），所以先清理再读，折断的行能接上。
  * 指纹只认规范写法；读不出来的指纹不会悄悄变成「没有指纹」，界面会说一句、改由人自己核对。
+ *
+ * 邀请码那一行先单独读走（它可能被折成几行、夹在代码块里），读走的行当空行，剩下的照旧按块读。
+ * 旧版读不认得这个标签，把它当一句别的话：它在最后一行，断开的只是它自己。
  */
+import { decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode } from "../../../../shared/invite-code.ts";
 import {
   isHostFingerprint,
   parseSshAddress,
@@ -25,6 +29,10 @@ export type InvitationRead =
       source: "invitation" | "legacy" | "address" | "command";
       /** 没写、写了认不得的值：不在 */
       route?: CloudRouteKind;
+      /** 规范写法；只在 source 为 invitation 时可能有 */
+      code?: string;
+      /** 写了「邀请码：」却读不出一个完整的码，或者读出了两个不同的 */
+      badCode?: true;
     }
   | { kind: "address-problem"; problem: SshAddressProblem }
   | { kind: "two-addresses"; addresses: string[] }
@@ -245,6 +253,69 @@ function blocksOf(lines: readonly string[]): Block[] {
   return blocks;
 }
 
+const CODE_LABEL = /^(?:邀请码|invite\s*code)\s*:\s*(.*)$/i;
+const FENCE = /^`{3,}[A-Za-z]*$/;
+const CODE_TOKEN = /^[0-9A-Za-z_-]+$/;
+/** 码最多被折成几行 */
+const CODE_LINES = 6;
+
+interface CodeRead {
+  /** 读走的行已换成空行 */
+  lines: string[];
+  code: string | null;
+  bad: boolean;
+}
+
+function codeWords(line: string): string[] {
+  return line.normalize("NFKC").replaceAll("`", " ").split(/\s+/).filter((word) => word !== "");
+}
+
+/**
+ * 一个词一个词地接，够 40 个字符就看校验；同一行里码后面跟着的话不算进去。
+ * 往下接的行只能全是码的字符（或者空行、代码块的围栏），碰到标签、别的话就停，那一行不读走。
+ */
+function codeFrom(lines: readonly string[], start: number, first: string): { code: string | null; used: number } {
+  let text = "";
+  for (let at = start; at < lines.length && at < start + CODE_LINES; at += 1) {
+    const line = at === start ? first : (lines[at] ?? "");
+    if (at > start) {
+      if (line === "" || FENCE.test(line)) continue;
+      const plain = line.normalize("NFKC");
+      if (LABEL.test(plain) || CODE_LABEL.test(plain) || !codeWords(line).every((word) => CODE_TOKEN.test(word))) return { code: null, used: at - start };
+    }
+    for (const word of codeWords(line)) {
+      // 码后面紧贴着的括号、标点（「…（24 小时内有效）」）到此为止
+      const head = /^[0-9A-Za-z_-]+/.exec(word)?.[0];
+      if (head === undefined) return { code: null, used: at - start + 1 };
+      text += head;
+      const normalized = normalizeInviteCode(text);
+      if (normalized.length === INVITE_CODE_CHARS) {
+        const decoded = decodeInviteCode(normalized);
+        return { code: decoded === null ? null : encodeInviteCode(decoded), used: at - start + 1 };
+      }
+      if (normalized.length > INVITE_CODE_CHARS || head !== word) return { code: null, used: at - start + 1 };
+    }
+  }
+  return { code: null, used: 1 };
+}
+
+function readCode(lines: readonly string[]): CodeRead {
+  const out = [...lines];
+  const codes = new Set<string>();
+  let bad = false;
+  for (let at = 0; at < out.length; at += 1) {
+    const label = CODE_LABEL.exec((out[at] ?? "").normalize("NFKC"));
+    if (label === null) continue;
+    const { code, used } = codeFrom(out, at, label[1] ?? "");
+    for (let each = at; each < at + used; each += 1) out[each] = "";
+    if (code === null) bad = true;
+    else codes.add(code);
+    at += used - 1;
+  }
+  const only = codes.size === 1 ? ([...codes][0] ?? null) : null;
+  return { lines: out, code: only, bad: bad || codes.size > 1 };
+}
+
 /** 旧版邀请里地址与指纹在句子中间，不是「标签：值」的一行 */
 const LEGACY_ADDRESS = /ssh\s*(?:地址|address)\s*:\s*([^\s,。、「」]+)/gi;
 const LEGACY_FINGERPRINT = /(?:应该是|should be)\s*(sha256[:：]\S*)/gi;
@@ -274,7 +345,8 @@ export function readInvitation(text: string): InvitationRead {
   const content = lines.filter((line) => line !== "");
   if (content.length === 0) return { kind: "empty" };
 
-  const blocks = blocksOf(lines);
+  const coded = readCode(lines);
+  const blocks = blocksOf(coded.lines);
   const addressed = blocks.filter((block) => block.addresses.length > 0);
   // 前后的话里顺手写了一行「地址：」（agent 说它先用哪个账号连过）不算第二份邀请：有名字或指纹的那一块才是邀请
   const complete = addressed.filter((block) => block.names.length > 0 || block.fingerprints.length > 0 || block.badFingerprints > 0);
@@ -293,6 +365,8 @@ export function readInvitation(text: string): InvitationRead {
       unreadableFingerprints: withAddress.some((block) => block.badFingerprints > 0),
       source: "invitation",
       ...(routes.length === 1 && routes[0] !== undefined ? { route: routes[0] } : {}),
+      ...(coded.code !== null && !coded.bad ? { code: coded.code } : {}),
+      ...(coded.bad ? { badCode: true as const } : {}),
     };
   }
 

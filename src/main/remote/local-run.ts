@@ -41,3 +41,35 @@ export const runLocal: LocalRunner = (file, args, timeoutMs) =>
     child.on("error", (error) => finish(null, error.message));
     child.on("close", (code) => finish(code, null));
   });
+
+export type LocalInputRunner = (file: string, args: readonly string[], input: string, timeoutMs: number) => Promise<LocalRunResult>;
+
+/** 同 runLocal，只是把 input 写进 stdin 再关上 */
+export const runLocalWithInput: LocalInputRunner = (file, args, input, timeoutMs) =>
+  new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    const finish = (code: number | null, spawnError: string | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      resolve({ code, stdout, stderr, timedOut, spawnError });
+    };
+    const child = spawn(file, [...args], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
+    const watchdog = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stdout.length < MAX_OUTPUT) stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (stderr.length < MAX_OUTPUT) stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => finish(null, error.message));
+    child.on("close", (code) => finish(code, null));
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(input);
+  });
