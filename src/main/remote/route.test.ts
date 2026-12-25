@@ -248,6 +248,22 @@ describe("中转站草稿：本机原子写，离开页面再回来还在", () =
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("人做过的几步与贴回来的公钥一起存下；没做的不写进文件；别的字段不落盘", async () => {
+    const { route, dir, deps } = await service({});
+    try {
+      const pastedKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
+      const draft = { host: "relay.example.net", port: "2222", account: "orbita", sshPort: "", marks: { sent: true, replied: false }, pastedKey };
+      await route.saveDraft("edge-box", { ...draft, extra: "x" } as typeof draft);
+      assert.deepEqual(await new RouteService(deps).drafts(), {
+        "edge-box": { host: "relay.example.net", port: "2222", account: "orbita", sshPort: "", marks: { sent: true }, pastedKey },
+      });
+      const stored = await readFile(deps.draftsPath, "utf8");
+      assert.ok(!stored.includes("extra") && !stored.includes("replied"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("设置服务：定线路走真的助手（test-rig），本机记着的跟上，连不上时照样有", () => {
