@@ -1662,6 +1662,8 @@ export const en = {
       idleHint: "Checked automatically in the background.",
       networkHint:
         "Updates need access to GitHub. On a restricted network, turn on the system proxy, or set HTTPS_PROXY / HTTP_PROXY and restart the app.",
+      notifyOnlyHint:
+        "Only notifies about new versions for now — download them on GitHub. Automatic installation isn't available yet. Checking for updates needs access to GitHub.",
       checkNow: "Check now",
       checking: "Checking for updates…",
       upToDate: "Up to date",
@@ -1670,6 +1672,7 @@ export const en = {
       availableMid: "is available",
       whatsNew: "What's new",
       download: "Download",
+      viewRelease: "View release",
       downloadingLead: "Downloading",
       downloadingMid: "…",
       readyMid: "is ready — installs on restart.",
