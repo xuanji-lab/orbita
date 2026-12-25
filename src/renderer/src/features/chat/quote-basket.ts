@@ -142,6 +142,28 @@ export function waitingQuotes(items: readonly PendingQuote[]): PendingQuote[] {
   return items.filter((item) => item.placedIn === null);
 }
 
+/** 每一栏转录里最近碰过（拿到焦点或刚加进来）的引用卡，最近的在前；栏按引用卡的出处记 */
+export type QuoteTouches = ReadonlyMap<string, readonly string[]>;
+
+export function touchQuote(touches: QuoteTouches, column: string, id: string): QuoteTouches {
+  const before = touches.get(column) ?? [];
+  if (before[0] === id) return touches;
+  return new Map(touches).set(column, [id, ...before.filter((other) => other !== id)].slice(0, BASKET_MAX));
+}
+
+/**
+ * 「N 处引用 · 放进输入框」与放不进去的原因只挂在正在写的那张卡上：这一栏里还待用的卡中最近碰过的那张，
+ * 一张都没碰过就是最后加进来的那张；没有待用的卡是 null
+ */
+export function keyCarrier(touches: QuoteTouches, column: string, cards: readonly PendingQuote[]): string | null {
+  const waiting = cards.filter((item) => item.source === column && item.placedIn === null);
+  if (waiting.length === 0) return null;
+  const ids = new Set(waiting.map((item) => item.id));
+  const touched = (touches.get(column) ?? []).find((id) => ids.has(id));
+  if (touched !== undefined) return touched;
+  return waiting.reduce((latest, item) => (item.at >= latest.at ? item : latest)).id;
+}
+
 /**
  * 卡上的东西 → 输入框里的一条引用。出自目的地这条对话本身的，就是平常的引用（还能跳回原文）；
  * 出自我别的对话的带 task，出自队友会话的本来就带着 session。

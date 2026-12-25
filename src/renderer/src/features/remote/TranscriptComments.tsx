@@ -22,7 +22,7 @@ import {
   type TranscriptOrigin,
 } from "../chat/transcript-extras.tsx";
 import { QuoteCard, quoteRange, useQuoteBasket } from "../chat/QuoteBasket.tsx";
-import { waitingQuotes, type PendingQuote, type QuoteDestination } from "../chat/quote-basket.ts";
+import { keyCarrier, touchQuote, waitingQuotes, type PendingQuote, type QuoteDestination, type QuoteTouches } from "../chat/quote-basket.ts";
 import {
   anchorOf,
   commentDrafts,
@@ -257,6 +257,14 @@ export function useTranscriptComments(args: {
   const quoteCardsRef = useRef(quoteCards);
   quoteCardsRef.current = quoteCards;
   const waiting = waitingQuotes(basket).length;
+  const [touches, setTouches] = useState<QuoteTouches>(new Map());
+  const touch = useCallback(
+    (id: string) => {
+      if (quoteSource !== null) setTouches((current) => touchQuote(current, quoteSource, id));
+    },
+    [quoteSource],
+  );
+  const carrier = quoteSource === null ? null : keyCarrier(touches, quoteSource, quoteCards);
   // 本机会话的评论键与引用卡的出处同是 local:<id>，互联电脑上的同是那条会话的 cloud 引用：一个开关管两种卡
   const marginKey = source?.key ?? quotes?.source ?? "";
   const ready = source === null ? quotes !== null : source.ready;
@@ -495,10 +503,11 @@ export function useTranscriptComments(args: {
     freshSeen.current = fresh;
     const open = openCardFor({ on, fits });
     if (open.turnOn) setOn(true);
+    touch(fresh);
     setActive(quoteKey(fresh));
     if (open.floating) setFloating(quoteKey(fresh));
     show(quoteKey(fresh));
-  }, [fresh, ready, on, setOn, fits, show]);
+  }, [fresh, ready, on, setOn, fits, show, touch]);
 
   // 浮卡：按 Esc 或在卡外按下就收
   useEffect(() => {
@@ -623,8 +632,10 @@ export function useTranscriptComments(args: {
       boxes.push({ id, want: geo.get(id)?.top ?? 0, height: heights.get(id) ?? 120 });
     }
     if (marginShown && editing !== null && editingGeo !== undefined) boxes.push({ id: EDITING, want: editingGeo.top, height: heights.get(EDITING) ?? 120 });
-    return layoutCards(boxes, CARD_GAP, active, floor);
-  }, [shownInMargin, quotesInMargin, geo, heights, marginShown, editing, editingGeo, active, floor]);
+    // 点开的那张不在了（删了、收了）：正在写的那张引用卡（挂着送进输入框的键）照旧与它那段话齐平
+    const pinned = active !== null && boxes.some((box) => box.id === active) ? active : carrier === null ? null : quoteKey(carrier);
+    return layoutCards(boxes, CARD_GAP, pinned, floor);
+  }, [shownInMargin, quotesInMargin, geo, heights, marginShown, editing, editingGeo, active, carrier, floor]);
 
   const doneCount = threads.filter((thread) => thread.state === "done").length;
   const lost = placed.lost;
@@ -700,10 +711,12 @@ export function useTranscriptComments(args: {
         destination={destination}
         waiting={waiting}
         fresh={item.id === fresh && freshFocused.current !== fresh}
+        showKey={item.id === carrier}
         place={place}
         flash={flashCard !== null && flashCard.id === id ? flashCard.token : 0}
         onFocus={() => {
-          freshFocused.current = item.id;
+          freshFocused.current = fresh;
+          touch(item.id);
           if (activeRef.current === id) return;
           setActive(id);
           show(id);
@@ -849,6 +862,7 @@ function QuoteSlot(props: {
   destination: QuoteDestination;
   waiting: number;
   fresh: boolean;
+  showKey: boolean;
   place: "margin" | "floating";
   flash: number;
   onFocus: () => void;
@@ -875,7 +889,7 @@ function QuoteSlot(props: {
       style={props.style}
       onFocusCapture={props.onFocus}
     >
-      <QuoteCard item={props.item} destination={props.destination} waiting={props.waiting} autoFocus={props.fresh} />
+      <QuoteCard item={props.item} destination={props.destination} waiting={props.waiting} autoFocus={props.fresh} showKey={props.showKey} />
     </div>
   );
 }

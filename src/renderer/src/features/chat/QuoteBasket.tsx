@@ -45,6 +45,8 @@ export function QuoteCard(props: {
   waiting: number;
   basket?: QuoteBasket;
   autoFocus?: boolean;
+  /** 送进输入框的键与放不进去的原因：一栏里只挂在正在写的那张卡上 */
+  showKey?: boolean;
 }) {
   const t = useT();
   const basket = props.basket ?? quoteBasket;
@@ -97,7 +99,7 @@ export function QuoteCard(props: {
           {t.quote.cardPlaced(item.placedIn?.title ?? "")}
         </p>
       ) : (
-        <BasketKey destination={destination} waiting={props.waiting} onPlace={place} />
+        props.showKey !== false && <BasketKey destination={destination} waiting={props.waiting} onPlace={place} />
       )}
     </article>
   );
