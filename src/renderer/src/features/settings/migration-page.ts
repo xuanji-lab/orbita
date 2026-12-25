@@ -458,3 +458,134 @@ export function greetingSteps(
       ),
   };
 }
+
+// ---------------------------------------------------------------------------
+// 页首的五步清单：每步一行，状态记号 + 一句话 + 当前步的控件
+// ---------------------------------------------------------------------------
+
+export type StepId = "sources" | "sessions" | "skills" | "mcp" | "import";
+
+/**
+ * 行尾的控件。`toggle-all` 是全选 / 全不选（文案看是否已全选）；`busy` 时控件转圈、不可点。
+ * 来源一步做完了仍挂 `rescan`：重扫是回到这一步的唯一入口。
+ */
+export type StepControl = "scan" | "rescan" | "toggle-all" | "import" | null;
+
+export interface StepLine {
+  id: StepId;
+  state: StepState;
+  /** 没轮到：要什么；当前：眼前的选择；做完：结果 */
+  text: string;
+  danger: boolean;
+  control: StepControl;
+  busy: boolean;
+}
+
+/**
+ * 一段的勾选计数；null = 还没有扫描结果。`present` = 扫出来的条数（不看筛选、不看能不能导），
+ * `total` = 列出来且能勾的条数，`picked` = 其中勾上的。
+ */
+export interface PickedCount {
+  picked: number;
+  total: number;
+  present: number;
+}
+
+export interface StepLinesInput {
+  states: StepStates;
+  detect: { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string };
+  ticked: readonly ImportSourceId[];
+  scan:
+    | { kind: "idle" }
+    | { kind: "scanning" }
+    | { kind: "ready"; sources: readonly ImportSourceId[] }
+    | { kind: "error"; message: string };
+  sessions: PickedCount | null;
+  skills: PickedCount | null;
+  mcp: PickedCount | null;
+  run:
+    | { kind: "idle" }
+    | { kind: "running"; text: string }
+    | { kind: "done"; text: string }
+    | { kind: "error"; message: string };
+  /** 眼前这份勾选的主句（headline 的结果） */
+  selection: string;
+}
+
+function line(id: StepId, state: StepState, text: string, control: StepControl = null, extra?: Partial<StepLine>): StepLine {
+  return { id, state, text, danger: false, control, busy: false, ...extra };
+}
+
+/**
+ * 会话 / 技能 / MCP 三段共用：没扫描写要什么；扫出来一条都没有、或有但没有能勾的，写结果；
+ * 有能勾的写勾了几个，当前步挂全选。
+ */
+function pickLine(
+  id: "sessions" | "skills" | "mcp",
+  state: StepState,
+  count: PickedCount | null,
+  texts: { need: string; scanning: string; none: string; nothingListed: string; picked: (picked: number, total: number) => string },
+  scanning: boolean,
+): StepLine {
+  if (count === null) return line(id, state, scanning ? texts.scanning : texts.need);
+  if (count.present === 0) return line(id, state, texts.none);
+  if (count.total === 0) return line(id, state, texts.nothingListed);
+  return line(id, state, texts.picked(count.picked, count.total), state === "current" ? "toggle-all" : null);
+}
+
+export function stepLines(input: StepLinesInput, t: Messages): StepLine[] {
+  const m = t.migration;
+  const names = (ids: readonly ImportSourceId[]): string => ids.map((id) => m.sources[id]).join(" · ");
+  const { states, scan, run } = input;
+  const scanning = scan.kind === "scanning";
+
+  let sources: StepLine;
+  if (input.detect.kind === "loading") sources = line("sources", states.sources, m.checkingSources);
+  else if (input.detect.kind === "error")
+    sources = line("sources", states.sources, `${m.checkSourcesFailed} ${input.detect.message}`, null, { danger: true });
+  else if (scanning) sources = line("sources", states.sources, m.scanning, "scan", { busy: true });
+  else if (scan.kind === "error")
+    sources = line("sources", states.sources, `${m.scanFailed} ${scan.message}`, "scan", { danger: true });
+  else if (scan.kind === "ready") sources = line("sources", states.sources, m.stepSourcesDone(names(scan.sources)), "rescan");
+  else if (input.ticked.length === 0) sources = line("sources", states.sources, m.stepSourcesNeed, "scan");
+  else sources = line("sources", states.sources, m.stepSourcesTicked(names(input.ticked)), "scan");
+
+  const sessions = pickLine(
+    "sessions",
+    states.sessions,
+    input.sessions,
+    {
+      need: m.stepSessionsNeed,
+      scanning: m.readingSessions,
+      none: m.nothingToImport,
+      nothingListed: m.noSessionsMatch,
+      picked: m.sessionsPicked,
+    },
+    scanning,
+  );
+  const skills = pickLine(
+    "skills",
+    states.skills,
+    input.skills,
+    { need: m.stepSkillsNeed, scanning: m.readingSessions, none: m.noSkillsInSources, nothingListed: m.nothingNew, picked: m.skillsPicked },
+    scanning,
+  );
+  const mcp = pickLine(
+    "mcp",
+    states.mcp,
+    input.mcp,
+    { need: m.stepMcpNeed, scanning: m.readingSessions, none: m.noMcpInSources, nothingListed: m.nothingNew, picked: m.mcpPicked },
+    scanning,
+  );
+
+  let importLine: StepLine;
+  if (run.kind === "running") importLine = line("import", states.import, run.text, "import", { busy: true });
+  else if (run.kind === "done") importLine = line("import", states.import, run.text);
+  else if (run.kind === "error")
+    importLine = line("import", states.import, m.importFailedWith(run.message), "import", { danger: true });
+  else if (scan.kind !== "ready") importLine = line("import", states.import, m.stepImportNeed);
+  else if (states.import === "pending") importLine = line("import", states.import, m.nothingToImport);
+  else importLine = line("import", states.import, input.selection, "import");
+
+  return [sources, sessions, skills, mcp, importLine];
+}

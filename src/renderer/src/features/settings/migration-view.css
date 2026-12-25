@@ -1,1088 +1,139 @@
 /*
- * 设置 › Migration 专用样式（MigrationView.tsx 顶部 import；MigrationStep / Skills / Mcp 同用）。
- * 有状态的样式（hover、disabled、展开、选中、步骤状态）都写在这里，inline 只留一次性布局。
- * 列表装在一块实底 + 发丝框里（.mg-block），与 Providers 的 .pv-block 同一个配方。
+ * 设置 › 迁移（MigrationView.tsx / MigrationSkills.tsx / MigrationMcp.tsx）。
+ * 骨架全部借设置页的两栏行（.set-page / .set-group / .set-row，见 settings-view.css）；
+ * 这里只有行里的几样小件：步骤记号、说明行里的事实、路径清单、可展开的行名、子行缩进。
+ * 不画框：没有卡片、没有灰底路径盒，行与行之间靠留白分。
  */
 
-/* 页面骨架：滚动区 + 底栏（底栏是第二条 grid 轨道，不浮在内容上，所以不需要实色浮层底） */
-.mg {
-  min-height: 0;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-
-.mg-scroll {
-  min-height: 0;
-  padding: var(--space-5) var(--space-5) var(--space-6);
-}
-
-.mg-col {
-  width: min(100%, var(--content-max-width));
-  margin: 0 auto;
-  display: grid;
-  gap: var(--space-5);
-  align-content: start;
-}
-
-.mg input[type="checkbox"] {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  /* 复选框着 accent（wafo 2026-09-24，设计系统 Colour 一段的 accent 用途清单） */
-  accent-color: var(--color-accent);
-  cursor: pointer;
-}
-
-.mg input[type="checkbox"]:disabled {
-  cursor: not-allowed;
-}
-
-/* ===== 编号步骤 ===== */
-
-.mg-step {
-  position: relative;
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
-  column-gap: var(--space-3);
-}
-
-/* 步与步之间的竖线：从圆点下沿接到下一步的圆点上沿 */
-.mg-step::before {
-  content: "";
-  position: absolute;
-  left: 12.5px;
-  top: 30px;
-  bottom: calc(-1 * var(--space-5) + 4px);
-  width: 1px;
-  background: var(--color-border-default);
-}
-
-.mg-step:last-child::before {
-  display: none;
-}
-
-.mg-dot {
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
-  background: var(--color-bg-panel);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-bold);
+/* 步骤记号：没轮到 = 三级墨的虚线圈，当前 = accent 的带点圈，做完 = 成功色的勾 */
+.mg-mark {
+  display: inline-flex;
+  flex: none;
   color: var(--color-text-tertiary);
 }
-
-.mg-dot[data-state="current"] {
-  border-color: var(--color-text-primary);
-  background: var(--color-text-primary);
-  color: var(--color-text-inverse);
+.mg-mark[data-state="current"] {
+  color: var(--color-accent);
 }
-
-.mg-dot[data-state="done"] {
-  border-color: var(--color-border-default);
+.mg-mark[data-state="done"] {
   color: var(--color-success);
 }
 
-.mg-step-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  min-height: 26px;
-}
-
-.mg-step-title {
+/* 行里的下拉与按钮同一种字（14），整页的字样不因为下拉多出一种 */
+.mg-page .select-control {
   font-size: var(--font-size-base);
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
 }
 
-.mg-step[data-state="pending"] .mg-step-title {
-  color: var(--color-text-tertiary);
-}
-
-/* 标题后面的摘要（扫了哪些来源 + Read-only） */
-.mg-step-sum {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
-
-.mg-spacer {
-  flex: 1;
-}
-
-.mg-step-body {
-  grid-column: 2;
-  min-width: 0;
-  margin-top: var(--space-2);
-}
-
-.mg-tools {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-0-5);
-}
-
-.mg-sep {
-  width: 1px;
-  height: 14px;
-  margin: 0 var(--space-1);
-  background: var(--color-border-default);
-}
-
-/* ===== 徽标 / 事实 / 说明行 ===== */
-
-/* 小徽标：与 Providers 的协议徽标（.pv-format）同一个长相——淡底胶囊、xs 字 */
-.mg-badge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-  height: 18px;
-  padding: 0 var(--space-1-5);
-  border-radius: var(--radius-pill);
-  background: var(--color-bg-muted);
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-medium);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-  cursor: help;
-}
-
-.mg-badge[data-mono] {
-  font-family: var(--font-family-mono);
-}
-
-.mg-badge .orbita-icon {
-  color: var(--color-text-tertiary);
-}
-
-/* 列表下面一行图标事实：描边胶囊，数字 primary，整句在悬停里 */
+/* 说明行里并排的几项事实（路径、来源计数、已选几个、模型……）：同一种字，放不下就折行 */
 .mg-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-width: 0;
 }
 
 .mg-fact {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-pill);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-  cursor: help;
+  gap: var(--space-1);
+}
+.mg-fact[data-tone="danger"] > .orbita-icon {
+  color: var(--color-danger);
 }
 
-.mg-fact > .orbita-icon {
-  color: var(--color-text-tertiary);
+/* 组首的一句话（隐私声明、技能重名规则、MCP 默认停用）：与行同一档上下留白，和左栏组名对齐 */
+.mg-note {
+  margin: 0;
+  padding: var(--space-2) 0;
 }
 
-.mg-fact b {
-  font-family: var(--font-family-mono);
-  font-weight: var(--weight-semibold);
-  color: var(--color-text-primary);
+/* 来源行下面的路径清单：竖排、一条一行，说明的字样，不套底色 */
+.mg-paths {
+  display: grid;
+  gap: var(--space-0-5);
+  margin-top: var(--space-1);
 }
-
-/* 事实药丸里的出口：同一个按钮配方，收成药丸里的一颗小药丸（高 20，右缘离药丸边 5） */
-.mg-fact > .notice-exit {
-  height: calc(var(--control-height-xs) - var(--space-1));
-  margin-block: 0;
-  margin-inline: var(--space-0-5) calc(-1 * var(--space-1));
-  border-radius: var(--radius-pill);
-}
-
-/* 一行带图标的说明：占位、隐私声明、错误 */
-.mg-caption {
-  display: flex;
+/* 长路径折成两行时图标跟着第一行（12 的图标在 18 的行高里往下让 2） */
+.mg-path {
+  display: inline-flex;
   align-items: flex-start;
-  gap: var(--space-1-5);
-  margin: var(--space-2) 0 0;
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-tertiary);
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-
-.mg-step-body > .mg-caption:first-child {
-  margin-top: 0;
-}
-
-/* 列表之前的那一行（Sources 的隐私声明）：secondary，与列表隔一档 */
-.mg-caption-lead {
-  margin-bottom: var(--space-2);
-  color: var(--color-text-secondary);
-}
-
-.mg-caption-lead > .orbita-icon {
-  color: var(--color-text-tertiary);
-}
-
-.mg-caption > .orbita-icon {
+.mg-path > .orbita-icon {
   flex: none;
   margin-top: var(--space-0-5);
 }
 
-.mg-error {
-  color: var(--color-danger);
-}
-
-.mg-dim {
-  color: var(--color-text-tertiary);
-}
-
-.mg-textbtn {
-  height: 26px;
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: none;
-  font: inherit;
-  font-size: var(--font-size-base);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: var(--transition-hover);
-}
-
-.mg-textbtn:hover:enabled {
-  background: var(--color-bg-hover);
-  color: var(--color-text-primary);
-}
-
-.mg-textbtn:disabled {
-  color: var(--color-text-tertiary);
-  cursor: not-allowed;
-}
-
-
-/* 悬停里竖排的路径（「N paths」） */
-.mg-tip-paths {
-  display: grid;
-  gap: 1px;
-  margin-bottom: var(--space-1-5);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-primary);
+.mg-wrap {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-/* ===== 列表块 ===== */
-
-.mg-block {
-  overflow: hidden;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-xl);
-  background: var(--color-bg-panel);
-}
-
-/* 空态（PanelEmpty）放在块里：块自带描边，空态照常一圈内边距；「都导入过了」是好消息，勾用成功绿 */
-.panel-empty.mg-empty.done .panel-empty-glyph {
-  color: var(--color-success);
-}
-
-/* 列头与组行共用的列：左端 / 名字 / 计数 / 子会话 / 去向 */
-.mg-grid-sessions,
-.mg-grid-skills {
-  display: grid;
-  align-items: center;
-  column-gap: var(--space-2);
-}
-
-.mg-grid-sessions {
-  grid-template-columns: 40px minmax(0, 1fr) 72px 44px 176px;
-}
-
-.mg-grid-skills {
-  grid-template-columns: 40px minmax(0, 1fr) 72px 176px;
-}
-
-.mg-colhead {
-  height: 22px;
-  padding: 0 var(--space-3);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
-}
-
-.mg-colhead > :nth-child(n + 3) {
+/* 手动添加数据目录：行底整幅一格——路径框占满，后面两个按钮；框与按钮隔 12，焦点环不碰按钮 */
+.mg-add {
+  grid-column: 1 / -1;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.mg-add .mg-add-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-height-sm);
 }
 
-.mg-colhead > :last-child {
-  justify-content: flex-start;
-  padding-left: var(--space-2);
-}
-
-.mg-group + .mg-group {
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.mg-grow {
-  min-height: 48px;
-  padding: var(--space-1-5) var(--space-3);
-  cursor: pointer;
-  transition: var(--transition-hover);
-}
-
-.mg-grow:hover {
-  background: var(--color-bg-hover);
-}
-
-.mg-grow[data-disabled] {
-  cursor: default;
-}
-
-.mg-grow[data-disabled]:hover {
-  background: transparent;
-}
-
-.mg-grow[data-disabled] .mg-name {
-  color: var(--color-text-tertiary);
-}
-
-.mg-lead {
+/* 可展开的行名：chevron + 名字，整块是按钮；不铺悬停底，悬停时 chevron 变成主墨 */
+.mg-disclose {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-}
-
-.mg-chev {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
+  min-width: 0;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-text-tertiary);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
-
-.mg-chev:disabled {
-  cursor: default;
-}
-
-.mg-chev .orbita-icon {
-  transition: transform var(--duration-fast) var(--ease-out-quint);
-}
-
-.mg-chev[aria-expanded="true"] .orbita-icon {
-  transform: rotate(90deg);
-}
-
-.mg-gcopy {
-  display: grid;
-  min-width: 0;
-}
-
-.mg-gname {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  min-width: 0;
-}
-
-.mg-gname > .orbita-icon {
+.mg-disclose > .orbita-icon {
   flex: none;
-  color: var(--color-text-secondary);
-}
-
-/* 路径缩进到名字下（让开 14px 图标 + 6px 间距） */
-.mg-gpath {
-  overflow: hidden;
-  padding-left: var(--space-5);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  line-height: var(--line-height-ui);
   color: var(--color-text-tertiary);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  transition: transform var(--duration-fast) var(--ease-standard);
 }
-
-/* MCP 行名字前没有图标，路径不缩进 */
-.mg-gpath-flush {
-  padding-left: 0;
-}
-
-.mg-line1 {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.mg-name {
-  flex: none;
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-}
-
-.mg-meta {
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.mg-trail {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-}
-
-.mg-count {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
-
-.mg-num {
-  justify-self: end;
-  font-variant-numeric: tabular-nums;
-}
-
-.mg-count b {
-  font-family: var(--font-family-mono);
-  font-weight: var(--weight-semibold);
+.mg-disclose:hover > .orbita-icon {
   color: var(--color-text-primary);
 }
-
-.mg-sub {
-  display: inline-flex;
-  align-items: center;
-  justify-self: end;
-  gap: 3px;
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  cursor: help;
+.mg-disclose[aria-expanded="true"] > .orbita-icon {
+  transform: rotate(90deg);
+}
+.mg-disclose-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.mg-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
+/* 子行（单条会话、单个技能、某类事实展开的条目）：名字与上面那一行的名字文字对齐——
+   让出 chevron 的宽（14）与它后面的间距（4） */
+.set-row.mg-kid > .set-row-head,
+.mg-note.mg-kid {
+  padding-left: calc(var(--space-4) + var(--space-0-5));
 }
-
-.mg-found {
-  color: var(--color-text-secondary);
-  cursor: help;
-}
-
-.mg-found > .orbita-icon {
-  color: var(--color-success);
-}
-
-/* 去向列：芯片左对齐，与列头 Goes to 对齐 */
-.mg-dest {
+.set-row.mg-kid .set-row-name {
   display: flex;
   min-width: 0;
-  cursor: default;
-}
-
-/* 「有新消息」那一块的去向：不是菜单，是一句固定的事实 */
-.mg-fixed-dest {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 var(--space-2);
-  font-size: var(--font-size-base);
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  cursor: help;
-}
-
-/* ===== 展开的单条（会话 / skill） ===== */
-
-.mg-kids {
-  border-top: 1px solid var(--color-border-subtle);
-  background: var(--color-bg-muted);
-}
-
-.mg-kid {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--space-2);
-  min-height: 34px;
-  padding: 0 var(--space-3) 0 40px;
-  cursor: pointer;
-  transition: var(--transition-hover);
-}
-
-.mg-kid + .mg-kid {
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.mg-kid:hover {
-  background: var(--color-bg-hover);
 }
 
 .mg-title {
   min-width: 0;
   overflow: hidden;
-  font-size: var(--font-size-base);
-  white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-/* 没勾的那条退一档：一眼看出哪些不导 */
-.mg-kid[data-off] .mg-title {
-  color: var(--color-text-secondary);
-}
-
-/* 混合来源的块里，单条行写出来源名（正文字体；日期才是机器事实、走 mono） */
-.mg-kid-source {
-  flex: none;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
   white-space: nowrap;
 }
 
-.mg-day {
-  flex: none;
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-}
-
-.mg-model {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-  cursor: help;
-}
-
-.mg-more {
-  padding: var(--space-1) 0 var(--space-1-5) 34px;
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.mg-kid[data-disabled] {
-  cursor: default;
-}
-
-.mg-kid[data-disabled]:hover {
-  background: transparent;
-}
-
-.mg-kid[data-disabled] .mg-title {
-  color: var(--color-text-tertiary);
-}
-
-/* 单条 skill：名字不让位给描述（描述先截断），太长的名字最多占四成宽 */
-.mg-skill .mg-title {
-  flex: none;
-  max-width: 40%;
-}
-
-.mg-desc {
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.mg-skips {
-  display: grid;
-  gap: var(--space-0-5);
-  margin: var(--space-2) 0 0;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-muted);
-  list-style: none;
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-ui);
-}
-
-.mg-skips li {
-  display: flex;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.mg-skip-title {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--color-text-secondary);
-}
-
-/* 「只随手发了一句」判中的那几条：行尾一个 Keep，单条放回列表 */
-.mg-skips li > .mg-textbtn {
-  margin-left: auto;
-  font-size: var(--font-size-sm);
-}
-
-.mg-skip-why {
-  flex: 0 0 auto;
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
-}
-
-/* ===== 1 Sources ===== */
-
-.mg-src + .mg-src {
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.mg-src {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-}
-
-.mg-src-head {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--space-3);
-  cursor: pointer;
-}
-
-.mg-src[data-disabled] .mg-src-head {
-  cursor: default;
-}
-
-.mg-src[data-disabled] .mg-name {
-  color: var(--color-text-tertiary);
-}
-
-/* 竖排路径清单：让开复选框那一列，淡底块，一行一条 */
-.mg-paths {
-  display: grid;
-  gap: 1px;
-  margin: 0 0 0 calc(14px + var(--space-3));
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-muted);
-  list-style: none;
-}
-
-.mg-path-line {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  min-width: 0;
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-tertiary);
-}
-
-.mg-path-line > span {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.mg-path-line > .orbita-icon {
-  flex: none;
-}
-
-/* 自定义来源路径：已添加清单 + 添加行同住一个 mg-block，行间细分隔线同 .mg-src */
-.mg-custom {
-  display: grid;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
-}
-
-.mg-custom-row,
-.mg-custom-form {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-2) var(--space-4);
-}
-
-.mg-custom-row + .mg-custom-row,
-.mg-custom-row + .mg-custom-form,
-.mg-custom-form + .mg-custom-row {
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.mg-custom-row > .orbita-icon {
+.mg-fact-icon {
   flex: none;
   color: var(--color-text-tertiary);
 }
-
-.mg-custom-src {
-  flex: none;
-  font-size: var(--font-size-base);
-  color: var(--color-text-secondary);
-}
-
-.mg-custom-path {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
-}
-
-/* 行尾移除键：quiet 图标键，钉右血线（row-trailing 推右） */
-.mg-custom-x {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-tertiary);
-}
-
-.mg-custom-x:hover:enabled {
-  color: var(--color-danger);
-}
-
-/* 来源菜单的包裹层不许被 flex 压窄：压窄后 Chip 溢出包裹层、压到右边的输入框上 */
-.mg-custom-form > :first-child {
-  flex: none;
-}
-
-/* 一行四件同高（control-height-sm）：Chip 默认更矮，输入框默认 md 更高 */
-.mg-custom-form .chip {
-  height: var(--control-height-sm);
-}
-
-/* 添加行里的路径输入：随行自适应（text-field 自带 width:100%，这里交给 flex）。
-   双类抬特异性：styles.css 的 .text-field 在本文件之后进包，单类会被它盖掉 */
-.text-field.mg-custom-field {
-  flex: 1 1 auto;
-  width: auto;
-  height: var(--control-height-sm);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-sm);
-}
-
-/* ===== 2 Sessions：扫描前 / 中的骨架 ===== */
-
-.mg-skel-list {
-  overflow: hidden;
-  border: 1px dashed var(--color-border-default);
-  border-radius: var(--radius-xl);
-}
-
-.mg-skel {
-  display: grid;
-  grid-template-columns: 14px 14px minmax(0, 1fr) 140px;
-  align-items: center;
-  gap: var(--space-3);
-  height: 42px;
-  padding: 0 var(--space-4);
-  color: var(--color-text-tertiary);
-}
-
-.mg-skel + .mg-skel {
-  border-top: 1px dashed var(--color-border-subtle);
-}
-
-.mg-skel-bar {
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--color-text-tertiary) 20%, transparent);
-}
-
-/* 三条长度不一，读作「几个文件夹」而不是一张表 */
-.mg-skel-bar[data-w="0"] {
-  width: 34%;
-}
-
-.mg-skel-bar[data-w="1"] {
-  width: 22%;
-}
-
-.mg-skel-bar[data-w="2"] {
-  width: 28%;
-}
-
-.mg-skel-box {
-  width: 13px;
-  height: 13px;
-  border: 1px solid color-mix(in srgb, var(--color-text-tertiary) 50%, transparent);
-  border-radius: 3px;
-}
-
-/* 扫描中：骨架呼吸（设计系统 Motion：进行中的状态只许旋转与呼吸两种） */
-.mg-skel-list[data-scanning] .mg-skel-bar {
-  animation: orbita-breath 1.6s ease-in-out infinite;
-}
-
-/* ===== 4 MCP ===== */
-
-.mg-mrow {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--space-3);
-  min-height: 48px;
-  padding: var(--space-1-5) var(--space-3);
-  cursor: pointer;
-  transition: var(--transition-hover);
-}
-
-.mg-mrow + .mg-mrow {
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.mg-mrow:hover {
-  background: var(--color-bg-hover);
-}
-
-.mg-mrow[data-disabled] {
-  cursor: default;
-}
-
-.mg-mrow[data-disabled]:hover {
-  background: transparent;
-}
-
-.mg-mrow[data-disabled] .mg-name {
-  color: var(--color-text-tertiary);
-}
-
-/* server 名是配置里的键，按代码字体显示（与 MCP 面板一致） */
-.mg-mono {
-  font-family: var(--font-family-mono);
-}
-
-/* ===== 按钮 ===== */
-
-.mg-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  height: var(--control-height-sm);
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-md);
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-base);
-  white-space: nowrap;
-}
-
-/* 次按钮 = 安静控件 + 常驻发丝内描边（设置页次按钮的现行写法之一，见设计系统 Caveats） */
-.mg-btn.quiet-control {
-  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
-}
-
-/* 「N paths」：不描边，只在悬停时铺底（它主要是一个看路径的入口） */
-.mg-btn.mg-btn-ghost {
-  box-shadow: none;
-}
-
-.mg-btn-primary {
-  height: var(--control-height-md);
-  padding: 0 var(--space-4);
-  font-weight: var(--weight-semibold);
-}
-
-/* Skills 段头的 Copy / Link：两个安静按钮并排，按下的那个用 mode-active 底 */
-/* 复制 / 链接的分段用全应用同一个配方 .seg-control（styles.css） */
-
-/* ===== 5 Import（底栏） ===== */
-
-.mg-foot {
-  padding: var(--space-3) var(--space-5);
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-/* 与上面的步骤同一个测量与左列：圆点对齐圆点 */
-.mg-foot-inner {
-  width: min(100%, var(--content-max-width));
-  margin: 0 auto;
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--space-3);
-  min-height: 36px;
-}
-
-.mg-foot-copy {
-  display: grid;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-
-.mg-foot-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  min-width: 0;
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-medium);
-}
-
-.mg-foot-sub {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
-}
-
-.mg-foot-msg {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.mg-foot-fact {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  white-space: nowrap;
-  cursor: help;
-}
-
-.mg-foot-fact[data-tone="danger"] {
-  color: var(--color-danger);
-}
-
-.mg-ok {
-  display: inline-grid;
-  place-items: center;
-  color: var(--color-success);
-}
-
-/* ---- 「只随手发了一句」检查：列表上方一个勾选框，副行写明用哪个模型、问几条 ---- */
-
-/* 「跳过随手一句」的三步清单：①配置服务商 → ②选家务活模型 → ③检查本身。
-   紧凑两列结构（步骤一列 + 检查一列），是会话步骤里的可选项，不做大卡片 */
-.mg-greet {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  margin-bottom: var(--space-3);
-}
-
-.mg-prereq {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  flex: none;
-}
-
-.mg-prereq-item {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-secondary);
-}
-
-/* 完成的一步：勾用 success 色（颜色只是第二信号，状态本身在图标形状上） */
-.mg-prereq-item[data-done] {
-  color: var(--color-text-secondary);
-}
-
-.mg-prereq-item[data-done] > svg {
-  color: var(--color-success);
-}
-
-.mg-prereq-item[data-locked] {
-  color: var(--color-text-tertiary);
-}
-
-.mg-prereq-item > .notice-exit {
-  margin-inline-start: 0;
-}
-
-.mg-prereq-label {
-  white-space: nowrap;
-}
-
-/* 第三步（检查本身）：与前两步隔一条发丝线，走原来的标题 + 副行形状 */
-.mg-greet-main {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding-left: var(--space-3);
-  border-left: 1px solid var(--color-border-subtle);
-  cursor: pointer;
-  min-width: 0;
-}
-
-.mg-greet-main[data-disabled] {
-  cursor: default;
-}
-
-.mg-greet-main > input {
-  margin-top: 3px;
-}
-
-.mg-greet-copy {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-
-.mg-greet-title {
-  font-size: var(--font-size-base);
-  color: var(--color-text-primary);
-}
-
-.mg-greet-main[data-disabled] .mg-greet-title {
-  color: var(--color-text-tertiary);
-}
-
-.mg-greet-sub {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-tertiary);
-}
-

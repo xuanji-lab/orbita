@@ -17,7 +17,9 @@ import {
   sessionFacts,
   sourcePaths,
   sourceStatus,
+  stepLines,
   stepStates,
+  type StepLinesInput,
 } from "./migration-page.ts";
 import type { ProviderDto } from "../../../../shared/provider.ts";
 import { en } from "../../messages-en.ts";
@@ -361,5 +363,134 @@ describe("greetingSteps —— 三步清单前两步的判定（每次回迁移�
 
   test("服务商在但那个模型已不在声明里：②未完成", () => {
     assert.deepEqual(greetingSteps([provider("zai", ["glm-5.3"])], { providerId: "zai", modelId: "kimi-k3" }), { provider: true, chore: false });
+  });
+});
+
+describe("stepLines —— 页首五步：每步一行，没轮到写要什么，当前步挂控件，做完写结果", () => {
+  const before: StepLinesInput = {
+    states: stepStates({ scanned: false, imported: false, hasSessions: false, hasSkills: false, hasMcp: false }),
+    detect: { kind: "ready" },
+    ticked: [],
+    scan: { kind: "idle" },
+    sessions: null,
+    skills: null,
+    mcp: null,
+    run: { kind: "idle" },
+    selection: "",
+  };
+  const scanned: StepLinesInput = {
+    ...before,
+    states: stepStates({ scanned: true, imported: false, hasSessions: true, hasSkills: true, hasMcp: true }),
+    ticked: ["claude-code"],
+    scan: { kind: "ready", sources: ["claude-code"] },
+    sessions: { picked: 3, total: 5, present: 5 },
+    skills: { picked: 2, total: 2, present: 1 },
+    mcp: { picked: 1, total: 2, present: 2 },
+    selection: "Import 3 sessions",
+  };
+
+  test("一打开五步全在，顺序固定；只有来源是当前步并挂扫描，其余四步没轮到、不挂控件、各写一句要什么", () => {
+    const lines = stepLines(before, en);
+    assert.deepEqual(lines.map((line) => line.id), ["sources", "sessions", "skills", "mcp", "import"]);
+    assert.deepEqual(lines.map((line) => line.state), ["current", "pending", "pending", "pending", "pending"]);
+    assert.deepEqual(lines.map((line) => line.control), ["scan", null, null, null, null]);
+    assert.equal(lines[0]?.text, en.migration.stepSourcesNeed);
+    assert.deepEqual(
+      lines.slice(1).map((line) => line.text),
+      [en.migration.stepSessionsNeed, en.migration.stepSkillsNeed, en.migration.stepMcpNeed, en.migration.stepImportNeed],
+    );
+    assert.equal(new Set(lines.map((line) => line.text)).size, 5, "每步说自己的话");
+  });
+
+  test("勾了来源：来源一行写会读哪些；扫描中扫描键转圈，三段写正在读", () => {
+    const ticked = stepLines({ ...before, ticked: ["claude-code", "codex"] }, en);
+    assert.equal(ticked[0]?.text, en.migration.stepSourcesTicked("Claude Code · Codex"));
+    const scanning = stepLines({ ...before, ticked: ["claude-code"], scan: { kind: "scanning" } }, en);
+    assert.equal(scanning[0]?.control, "scan");
+    assert.equal(scanning[0]?.busy, true);
+    assert.equal(scanning[1]?.text, en.migration.readingSessions);
+    assert.equal(scanning[1]?.control, null);
+  });
+
+  test("扫完：来源做完了写结果（仍挂重扫），三段写勾了几个并挂全选，导入写眼前的选择并挂导入键", () => {
+    const lines = stepLines(scanned, en);
+    assert.equal(lines[0]?.state, "done");
+    assert.equal(lines[0]?.text, en.migration.stepSourcesDone("Claude Code"));
+    assert.equal(lines[0]?.control, "rescan");
+    assert.equal(lines[1]?.text, en.migration.sessionsPicked(3, 5));
+    assert.equal(lines[2]?.text, en.migration.skillsPicked(2, 2));
+    assert.equal(lines[3]?.text, en.migration.mcpPicked(1, 2));
+    assert.deepEqual(lines.slice(1, 4).map((line) => line.control), ["toggle-all", "toggle-all", "toggle-all"]);
+    assert.equal(lines[4]?.state, "current");
+    assert.equal(lines[4]?.text, "Import 3 sessions");
+    assert.equal(lines[4]?.control, "import");
+  });
+
+  test("扫出来没有的段打勾、写结果、不挂控件；有但全被筛掉 / 都不能导的写另一句", () => {
+    const empty = stepLines(
+      {
+        ...scanned,
+        states: stepStates({ scanned: true, imported: false, hasSessions: false, hasSkills: false, hasMcp: false }),
+        sessions: { picked: 0, total: 0, present: 0 },
+        skills: { picked: 0, total: 0, present: 0 },
+        mcp: { picked: 0, total: 0, present: 0 },
+      },
+      en,
+    );
+    assert.deepEqual(empty.slice(1, 4).map((line) => line.state), ["done", "done", "done"]);
+    assert.deepEqual(
+      empty.slice(1, 4).map((line) => line.text),
+      [en.migration.nothingToImport, en.migration.noSkillsInSources, en.migration.noMcpInSources],
+    );
+    assert.deepEqual(empty.slice(1, 4).map((line) => line.control), [null, null, null]);
+    assert.equal(empty[4]?.state, "pending");
+    assert.equal(empty[4]?.control, null);
+
+    const filtered = stepLines({ ...scanned, sessions: { picked: 0, total: 0, present: 4 }, skills: { picked: 0, total: 0, present: 1 } }, en);
+    assert.equal(filtered[1]?.text, en.migration.noSessionsMatch);
+    assert.equal(filtered[1]?.control, null);
+    assert.equal(filtered[2]?.text, en.migration.nothingNew);
+  });
+
+  test("导入中挂转圈的导入键；导入完五步全打勾，导入一行写结果、不挂控件；失败写原因、可再点", () => {
+    const running = stepLines({ ...scanned, run: { kind: "running", text: "Importing…" } }, en);
+    assert.equal(running[4]?.text, "Importing…");
+    assert.equal(running[4]?.control, "import");
+    assert.equal(running[4]?.busy, true);
+
+    const done = stepLines(
+      {
+        ...scanned,
+        states: stepStates({ scanned: true, imported: true, hasSessions: true, hasSkills: true, hasMcp: true }),
+        run: { kind: "done", text: "Imported 3 sessions" },
+      },
+      en,
+    );
+    assert.deepEqual(done.map((line) => line.state), ["done", "done", "done", "done", "done"]);
+    assert.equal(done[4]?.text, "Imported 3 sessions");
+    assert.deepEqual(done.slice(1).map((line) => line.control), [null, null, null, null]);
+
+    const failed = stepLines({ ...scanned, run: { kind: "error", message: "disk full" } }, en);
+    assert.equal(failed[4]?.text, en.migration.importFailedWith("disk full"));
+    assert.equal(failed[4]?.danger, true);
+    assert.equal(failed[4]?.control, "import");
+  });
+
+  test("检查来源 / 扫描失败：来源一行标成出错，写原因；扫描失败仍可再扫", () => {
+    const detect = stepLines({ ...before, detect: { kind: "error", message: "EACCES" } }, en);
+    assert.equal(detect[0]?.danger, true);
+    assert.match(detect[0]?.text ?? "", /EACCES/);
+    assert.equal(detect[0]?.control, null);
+    const scan = stepLines({ ...before, ticked: ["codex"], scan: { kind: "error", message: "boom" } }, en);
+    assert.equal(scan[0]?.danger, true);
+    assert.equal(scan[0]?.control, "scan");
+    assert.equal(stepLines(before, en).some((line) => line.danger), false);
+  });
+
+  test("中文界面：数与量词之间一个空格，没轮到的话是短句", () => {
+    const lines = stepLines(scanned, zh);
+    assert.equal(lines[0]?.text, "已扫描 Claude Code");
+    assert.equal(lines[1]?.text, "已选 3 / 5 个会话");
+    for (const line of stepLines(before, zh)) assert.ok(line.text.length <= 12, `太长：${line.text}`);
   });
 });

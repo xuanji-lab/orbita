@@ -1,12 +1,9 @@
 import type { ImportSkillGroup, ImportSkillItem, ImportSkillMode, ImportSkillScope } from "@shared/import";
 import type { Workspace } from "@shared/workspace";
-import { Chip } from "../../shell/Chip";
-import { Icon } from "../../shell/Icon";
-import { PanelEmpty } from "../../shell/PanelEmpty";
 import { Menu, type MenuItem } from "../../shell/Menu";
-import { InfoTip, useSettingTip } from "./InfoTip";
-import { Step } from "./MigrationStep.tsx";
-import type { StepState } from "./migration-page.ts";
+import { Disclosure, MoreRow } from "./MigrationStep.tsx";
+import { SettingGroup, SettingRow } from "./SettingRow";
+import { SelectButton, Switch } from "./SettingControls";
 import { abbreviateHome } from "./migration-groups.ts";
 import {
   DEFAULT_SKILL_SCOPE,
@@ -21,18 +18,18 @@ import {
 } from "./migration-skills.ts";
 import { useT } from "../../locale.ts";
 
-/** 展开的组里先列这么多条，其余收进「Show N more」（与会话段同一个数） */
+/** 展开的组里先列这么多条，其余收进「再显示 N 条」（与会话一组同一个数） */
 const SKILLS_BEFORE_MORE = 8;
 
 /**
- * Migration 页第 3 步：Skills。按源目录分组（Proma 一个工作区一组），重名先到先得。
- * 段头一个 Copy / Link 开关管全部（默认 Copy，设计稿裁决 #6），两者的后果进悬停；
- * 每组一个作用域菜单（默认 All sessions，列头 Available in）。没有可导的组整行置灰，写明原因。
+ * Migration 页的技能一组。按源目录分组（Proma 一个工作区一组），重名先到先得。
+ * 第一行是导入方式（复制 / 链接，默认复制，设计稿裁决 #6），说明写当前方式的后果；
+ * 每个目录一行：可用范围菜单 + 开关（默认所有会话）；没有可导的目录只写原因。
+ * 扫出来一个技能都没有时整组不出现——第 3 步那一行已经写了结果。
  */
-export function SkillsSection(props: {
-  state: StepState;
-  /** null = 还没扫描 */
-  groups: readonly ImportSkillGroup[] | null;
+export function SkillsGroup(props: {
+  /** 有技能的目录（扫描结果里一个技能都没有的目录已滤掉） */
+  groups: readonly ImportSkillGroup[];
   home: string;
   workspaces: readonly Workspace[];
   selected: ReadonlySet<string>;
@@ -48,110 +45,57 @@ export function SkillsSection(props: {
   onShowAll: (dir: string) => void;
 }) {
   const t = useT();
-  // 一个 skill 都没有的目录不列：它既没有可导的，也没有要解释的重名
-  const groups = (props.groups ?? []).filter((group) => group.skills.length > 0);
+  const { groups } = props;
+  if (groups.length === 0) return null;
   const selectable = groups.flatMap(selectableSkills);
-  const all = selectable.length > 0 && selectable.every((skill) => props.selected.has(skill.dir));
+  const modeLabel = (mode: ImportSkillMode): string => (mode === "copy" ? t.migration.copy : t.migration.link);
   return (
-    <Step
-      n={3}
-      title={t.migration.stepSkills}
-      state={props.state}
-      summary={
-        <InfoTip label={t.migration.aboutSkills}>{t.migration.aboutSkillsBody}</InfoTip>
-      }
-      tools={
-        selectable.length > 0 && (
-          <span className="mg-tools">
-            <span className="seg-control" role="group" aria-label={t.migration.skillModeAria}>
-              {(["copy", "link"] as const).map((mode) => (
-                <ModeButton
-                  key={mode}
-                  mode={mode}
-                  pressed={props.mode === mode}
-                  disabled={props.disabled}
-                  onClick={() => props.onMode(mode)}
-                />
-              ))}
-            </span>
-            <span className="mg-sep" />
-            <button type="button" className="mg-textbtn" disabled={props.disabled} onClick={() => props.onSet(selectable, !all)}>
-              {all ? t.migration.clearAll : t.migration.selectAll}
-            </button>
-          </span>
-        )
-      }
-    >
-      {props.groups === null ? (
-        <p className="mg-caption">
-          <Icon name="book-open" size={12} strokeWidth={1.8} />
-          {t.migration.skillsCaption}
-        </p>
-      ) : groups.length === 0 ? (
-        <div className="mg-block">
-          <PanelEmpty icon="circle-check" className="mg-empty done">
-            {t.migration.noSkillsInSources}
-          </PanelEmpty>
-        </div>
-      ) : (
-        <>
-          <div className="mg-colhead mg-grid-skills" aria-hidden="true">
-            <span />
-            <span>{t.migration.colFolder}</span>
-            <span>{t.migration.colSelected}</span>
-            <span>{t.migration.colAvailableIn}</span>
-          </div>
-          <div className="mg-block">
-            {groups.map((group) => (
-              <SkillGroupBlock
-                key={group.dir}
-                group={group}
-                groups={groups}
-                home={props.home}
-                workspaces={props.workspaces}
-                selected={props.selected}
-                scope={props.scopes.get(group.dir) ?? DEFAULT_SKILL_SCOPE}
-                expanded={props.expanded.has(group.dir)}
-                showAll={props.showAll.has(group.dir)}
-                disabled={props.disabled}
-                onSet={props.onSet}
-                onScope={(scope) => props.onScope(group.dir, scope)}
-                onToggleExpand={() => props.onToggleExpand(group.dir)}
-                onShowAll={() => props.onShowAll(group.dir)}
-              />
-            ))}
-          </div>
-        </>
+    <SettingGroup label={t.migration.stepSkills}>
+      <p className="set-row-desc mg-note">{t.migration.aboutSkillsBody}</p>
+      {selectable.length > 0 && (
+        <SettingRow
+          name={t.migration.skillModeRow}
+          info={props.mode === "copy" ? t.migration.skillsCopiedTip : t.migration.skillsLinkedTip}
+        >
+          <Menu
+            items={(["copy", "link"] as const).map((mode): MenuItem => ({
+              id: mode,
+              label: modeLabel(mode),
+              checked: props.mode === mode,
+              onSelect: () => props.onMode(mode),
+            }))}
+            align="end"
+            trigger={({ open, toggle }) => (
+              <SelectButton open={open} disabled={props.disabled} title={t.migration.skillModeAria} onClick={toggle}>
+                {modeLabel(props.mode)}
+              </SelectButton>
+            )}
+          />
+        </SettingRow>
       )}
-    </Step>
+      {groups.map((group) => (
+        <SkillGroupRows
+          key={group.dir}
+          group={group}
+          groups={groups}
+          home={props.home}
+          workspaces={props.workspaces}
+          selected={props.selected}
+          scope={props.scopes.get(group.dir) ?? DEFAULT_SKILL_SCOPE}
+          expanded={props.expanded.has(group.dir)}
+          showAll={props.showAll.has(group.dir)}
+          disabled={props.disabled}
+          onSet={props.onSet}
+          onScope={(scope) => props.onScope(group.dir, scope)}
+          onToggleExpand={() => props.onToggleExpand(group.dir)}
+          onShowAll={() => props.onShowAll(group.dir)}
+        />
+      ))}
+    </SettingGroup>
   );
 }
 
-/** Copy / Link 两个按钮：各自的后果进悬停（原来是 title）。 */
-function ModeButton(props: { mode: ImportSkillMode; pressed: boolean; disabled: boolean; onClick: () => void }) {
-  const t = useT();
-  const tip = useSettingTip<HTMLButtonElement>(
-    props.mode === "copy"
-      ? t.migration.skillsCopiedTip
-      : t.migration.skillsLinkedTip,
-  );
-  return (
-    <>
-      <button
-        type="button"
-        aria-pressed={props.pressed}
-        disabled={props.disabled}
-        onClick={props.onClick}
-        {...tip.anchor}
-      >
-        {props.mode === "copy" ? t.migration.copy : t.migration.link}
-      </button>
-      {tip.layer}
-    </>
-  );
-}
-
-function SkillGroupBlock(props: {
+function SkillGroupRows(props: {
   group: ImportSkillGroup;
   groups: readonly ImportSkillGroup[];
   home: string;
@@ -182,106 +126,67 @@ function SkillGroupBlock(props: {
   }));
   const visible = props.showAll ? group.skills : group.skills.slice(0, SKILLS_BEFORE_MORE);
   const label = skillGroupLabel(group, t);
+  const expanded = props.expanded && !empty;
 
   return (
-    <div className="mg-group">
-      <div className="mg-grow mg-grid-skills" data-disabled={empty || undefined} onClick={empty ? undefined : props.onToggleExpand}>
-        <span className="mg-lead">
-          <input
-            type="checkbox"
-            aria-label={t.migration.importSkillsFrom(label)}
-            checked={picked > 0}
-            ref={(element) => {
-              if (element !== null) element.indeterminate = picked > 0 && !all;
-            }}
-            disabled={props.disabled || empty}
-            onClick={(event) => event.stopPropagation()}
-            onChange={() => props.onSet(selectable, !all)}
-          />
-          <button
-            type="button"
-            className="mg-chev"
-            aria-expanded={props.expanded}
-            aria-label={props.expanded ? t.migration.collapse : t.migration.expand}
-            disabled={empty}
-            onClick={(event) => {
-              event.stopPropagation();
-              props.onToggleExpand();
-            }}
-          >
-            <Icon name="chevron-right" size={12} />
-          </button>
-        </span>
-        <span className="mg-gcopy">
-          <span className="mg-gname">
-            <Icon name="book-open" size={14} strokeWidth={1.8} />
-            <span className="mg-name">{label}</span>
-            <span className="mg-meta">{skillGroupNote(group, t)}</span>
+    <>
+      <SettingRow
+        name={empty ? label : <Disclosure label={label} expanded={expanded} onToggle={props.onToggleExpand} />}
+        info={
+          <span className="mg-facts">
+            <span>{skillGroupNote(group, t)}</span>
+            <span className="mg-wrap" title={group.dir}>
+              {abbreviateHome(group.dir, props.home)}
+            </span>
+            <span>{empty ? t.migration.nothingNew : t.migration.groupPicked(picked, selectable.length)}</span>
           </span>
-          <span className="mg-gpath" title={group.dir}>
-            {abbreviateHome(group.dir, props.home)}
-          </span>
-        </span>
-        {empty ? (
-          <span />
-        ) : (
-          <span className="mg-count mg-num">
-            <b>{picked}</b>
-            {all ? "" : t.migration.ofTotal(selectable.length)}
-          </span>
-        )}
-        <span className="mg-dest" onClick={(event) => event.stopPropagation()}>
-          {empty ? (
-            <span className="mg-status">{t.migration.nothingNew}</span>
-          ) : (
+        }
+      >
+        {!empty && (
+          <span className="set-inline">
             <Menu
               items={scopeItems}
               align="end"
               panelMinWidth={200}
               trigger={({ open, toggle }) => (
-                <Chip active={open} chevron disabled={props.disabled} title={t.migration.scopeTip} onClick={toggle}>
+                <SelectButton open={open} disabled={props.disabled} title={t.migration.scopeTip} onClick={toggle}>
                   {skillScopeLabel(props.scope, props.workspaces, t)}
-                </Chip>
+                </SelectButton>
               )}
             />
-          )}
-        </span>
-      </div>
-
-      {props.expanded && !empty && (
-        <div className="mg-kids">
-          {visible.map((skill) => {
-            const status = skillStatusLabel(skill, props.groups, t);
-            const can = isSelectableSkill(skill);
-            return (
-              <label key={skill.dir} className="mg-kid mg-skill" data-disabled={!can || undefined}>
-                <input
-                  type="checkbox"
-                  checked={can && props.selected.has(skill.dir)}
-                  disabled={props.disabled || !can}
-                  onChange={(event) => props.onSet([skill], event.target.checked)}
-                />
-                <span className="mg-line1">
-                  <span className="mg-title">{skill.slug}</span>
-                  {skill.description !== "" && (
-                    <span className="mg-desc" title={skill.description}>
-                      {skill.description}
-                    </span>
-                  )}
-                </span>
-                <span className="mg-trail">{status !== null && <span className="mg-status">{status}</span>}</span>
-              </label>
-            );
-          })}
-          {group.skills.length > SKILLS_BEFORE_MORE && (
-            <div className="mg-more">
-              <button type="button" className="mg-textbtn" onClick={props.onShowAll}>
-                {props.showAll ? t.migration.showFewer : t.migration.showMore(group.skills.length - SKILLS_BEFORE_MORE)}
-              </button>
-            </div>
-          )}
-        </div>
+            <Switch
+              label={t.migration.importSkillsFrom(label)}
+              checked={picked > 0}
+              disabled={props.disabled}
+              onChange={() => props.onSet(selectable, !all)}
+            />
+          </span>
+        )}
+      </SettingRow>
+      {expanded &&
+        visible.map((skill) => {
+          const status = skillStatusLabel(skill, props.groups, t);
+          const can = isSelectableSkill(skill);
+          const info = [skill.description, status ?? ""].filter((part) => part !== "").join(" · ");
+          return (
+            <SettingRow
+              key={skill.dir}
+              className="mg-kid"
+              name={<span className="mg-title">{skill.slug}</span>}
+              info={info === "" ? undefined : info}
+            >
+              <Switch
+                label={skill.slug}
+                checked={can && props.selected.has(skill.dir)}
+                disabled={props.disabled || !can}
+                onChange={(on) => props.onSet([skill], on)}
+              />
+            </SettingRow>
+          );
+        })}
+      {expanded && group.skills.length > SKILLS_BEFORE_MORE && (
+        <MoreRow hidden={group.skills.length - SKILLS_BEFORE_MORE} showAll={props.showAll} onClick={props.onShowAll} />
       )}
-    </div>
+    </>
   );
 }

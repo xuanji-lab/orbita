@@ -44,3 +44,127 @@ describe("设置页内部 grid 的列宽可收", () => {
     assert.match(ruleBody(providersCss, ".pv-wall-group"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 });
+
+/**
+ * 新手引导 / LaTeX 论文 / 迁移三个页签与通用 / 浏览器 / 语音同一套行版式（2026-12-26 用户：
+ * 「只有通用、浏览器、语音的版式是对的……全都要像那三页」）。真实宽度单测量不到，这里钉住
+ * 决定几何的那几处源码；量出来的 x 见验收报告。
+ */
+const guideSource = readFileSync(new URL("./GuideSettings.tsx", import.meta.url), "utf8");
+const latexSource = readFileSync(new URL("./LatexSettings.tsx", import.meta.url), "utf8");
+const migrationSource = readFileSync(new URL("./MigrationView.tsx", import.meta.url), "utf8");
+const migrationParts = ["./MigrationView.tsx", "./MigrationSkills.tsx", "./MigrationMcp.tsx", "./MigrationStep.tsx"].map(
+  (path) => readFileSync(new URL(path, import.meta.url), "utf8"),
+);
+const migrationCss = readFileSync(new URL("./migration-view.css", import.meta.url), "utf8");
+const settingsView = source;
+
+function rulesOf(css: string): { selector: string; body: string }[] {
+  const out: { selector: string; body: string }[] = [];
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const match of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    out.push({ selector: (match[1] ?? "").trim(), body: match[2] ?? "" });
+  }
+  return out;
+}
+
+describe("三个行页签：骨架", () => {
+  it("新手引导、LaTeX 论文、迁移都套 .set-page，分组走 SettingGroup（组名在左栏）", () => {
+    for (const [name, text] of [["GuideSettings", guideSource], ["LatexSettings", latexSource], ["MigrationView", migrationSource]] as const) {
+      assert.match(text, /className="set-page[" ]/, `${name} 没套 .set-page`);
+      assert.match(text, /<SettingGroup /, `${name} 没用 SettingGroup`);
+    }
+  });
+
+  it("三页的滚动区预留滚动条的位置：滚不滚得动，左右边都与通用页同一个 x", () => {
+    assert.match(latexSource, /className="scroll" style=\{\{[^}]*scrollbarGutter: "stable"/);
+    assert.match(migrationSource, /className="scroll" style=\{\{[^}]*scrollbarGutter: "stable"/);
+    assert.match(settingsView, /props\.tab === "guide" \? \(\s*<div className="scroll" style=\{\{[^}]*scrollbarGutter: "stable"/);
+  });
+
+  it("LaTeX 页不自带页名：没有一组的组名是「LaTeX 论文」，也不再有三列的自查网格与带框的提示词", () => {
+    assert.doesNotMatch(latexSource, /texts\.title\b/);
+    assert.doesNotMatch(latexSource, /latex-env-row|<pre\b|border:/);
+    assert.doesNotMatch(settingsCss, /\.latex-env-row/);
+  });
+
+  it("新手引导：「从头看」是第一组里的一行、普通按钮（不是页顶的主色键）", () => {
+    assert.doesNotMatch(guideSource, /btn-accent|set-guide-head|set-guide-lead/);
+    const firstGroup = guideSource.indexOf("<SettingGroup");
+    const firstRow = guideSource.indexOf("<SettingRow", firstGroup);
+    const start = guideSource.indexOf("t.settings.guideStart");
+    assert.ok(firstGroup >= 0 && firstRow > firstGroup && start > firstRow, "从头看要在第一组的第一行里");
+    assert.match(guideSource.slice(firstRow, start), /<PanelButton/);
+  });
+
+  it("行里的按钮一律是 PanelButton（28 高、14 字、12 内边距）：三页不再用 quiet-control / mg-btn / 圆形图标键 / 主色键", () => {
+    for (const text of [guideSource, latexSource, ...migrationParts]) {
+      assert.doesNotMatch(text, /quiet-control|mg-btn|mg-textbtn|PanelIconButton|btn-accent|notice-exit/);
+    }
+  });
+});
+
+describe("三个行页签：行的竖向留白与分隔同参考页", () => {
+  it("章节行（整行是按钮）上下留白 = 参考行的 space-2，不画自己的发丝线；左右让出 space-2 再用负边距找回", () => {
+    const rule = rulesOf(settingsCss).find((r) => r.selector.includes(".set-guide-row") && !r.selector.includes(":hover"));
+    assert.ok(rule, "找不到章节行的规则");
+    assert.match(rule.body, /padding:\s*var\(--space-2\);/);
+    assert.match(rule.body, /margin-inline:\s*calc\(-1 \* var\(--space-2\)\)/);
+    assert.match(rule.body, /width:\s*calc\(100% \+ var\(--space-4\)\)/);
+    assert.doesNotMatch(rule.body, /linear-gradient|border-bottom/);
+    // 优先级必须压过两栏版式里 `.set-page > .set-group > .set-row` 的 padding（:root 嵌套里那条）
+    assert.match(rule.selector, /^:root \.set-page > \.set-group > \.set-row\.set-guide-row$/);
+  });
+
+  it("章号在行尾，与说明同一种字（不另起等宽小字）", () => {
+    assert.ok(guideSource.indexOf("set-guide-no") > guideSource.indexOf("set-row-head"), "章号要排在名字之后");
+    const rule = rulesOf(settingsCss).find((r) => r.selector === ".set-guide-no");
+    assert.ok(rule);
+    assert.match(rule.body, /font-size:\s*var\(--font-size-sm\)/);
+    assert.match(rule.body, /color:\s*var\(--color-text-tertiary\)/);
+    assert.doesNotMatch(rule.body, /font-family/);
+  });
+});
+
+describe("迁移页：不画框，字样不超过四种", () => {
+  it("migration-view.css 里没有框与底色：没有 border / box-shadow / 非透明背景（路径盒、卡片都去掉了）", () => {
+    for (const { selector, body } of rulesOf(migrationCss)) {
+      for (const border of body.matchAll(/(?:^|[;\s])border(?:-[a-z]+)?\s*:\s*([^;]+)/g)) {
+        assert.equal(border[1]?.trim(), "0", `${selector} 画了边框`);
+      }
+      assert.doesNotMatch(body, /box-shadow\s*:/, `${selector} 画了阴影框`);
+      const bg = /background(-color)?\s*:\s*([^;]+)/.exec(body);
+      if (bg !== null) assert.equal(bg[2]?.trim(), "transparent", `${selector} 铺了底色`);
+    }
+  });
+
+  it("只给图标与记号上色；字号只改一处——行里的下拉与按钮同为 14；不另设字体与字重", () => {
+    for (const { selector, body } of rulesOf(migrationCss)) {
+      if (/(^|[;\s])color\s*:/.test(body) && !/color:\s*inherit/.test(body)) {
+        assert.match(selector, /\.mg-mark|icon/, `${selector} 给字上了色（多一种字样）`);
+      }
+      assert.doesNotMatch(body, /font-family|font-weight/, `${selector} 另设了字体 / 字重`);
+      if (/font-size/.test(body)) {
+        assert.equal(selector, ".mg-page .select-control");
+        assert.match(body, /font-size:\s*var\(--font-size-base\)/);
+      }
+    }
+    assert.match(migrationSource, /className="set-page mg-page"/);
+  });
+
+  it("出错的那一句只给三角上色，字仍是说明的字样（AlertText）", () => {
+    const alert = rulesOf(settingsCss).filter((r) => r.selector.startsWith(".set-row-alert"));
+    assert.ok(alert.length >= 2);
+    for (const { selector, body } of alert) {
+      if (/color\s*:/.test(body)) assert.match(selector, /\.orbita-icon/);
+    }
+    assert.doesNotMatch([...migrationParts, latexSource].join("\n"), /set-row-error|mg-danger/);
+  });
+
+  it("子行缩进 = chevron 宽 + 间距，名字与上一行的名字文字对齐", () => {
+    const rule = rulesOf(migrationCss).find((r) => r.selector.includes(".set-row.mg-kid > .set-row-head"));
+    assert.ok(rule);
+    assert.match(rule.body, /padding-left:\s*calc\(var\(--space-4\) \+ var\(--space-0-5\)\)/);
+    assert.match(migrationParts[3] ?? "", /<Icon name="chevron-right" size=\{14\}/);
+  });
+});
