@@ -43,6 +43,10 @@ describe("「问璇玑」的位置", () => {
     const order = ["{props.lead}", "data-ask-orbita", "{a.noModel}", "{a.addProvider}"].map((mark) => row.indexOf(mark));
     ok(order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] ?? Infinity))), String(order));
     strictEqual(row.split('className="pv-btn line"').length - 1, 2);
+    ok(row.includes("const row = askRowOf(actions);"));
+    ok(row.includes("disabled={row.ask.disabled}"));
+    ok(row.includes("{row.why && ("));
+    strictEqual(row.split("disabled=").length - 1, 1);
     ok(row.includes('className="cloud-secondary"'));
   });
 });

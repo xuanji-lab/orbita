@@ -10,6 +10,7 @@ import {
   askCardOf,
   askLineQueries,
   askQuoteOf,
+  askRowOf,
   NO_LINES,
   scrubDetail,
   seedAskDraft,
@@ -334,6 +335,12 @@ describe("卡放进输入框", () => {
 });
 
 describe("按钮能不能点", () => {
+  it("有模型：按钮能点，后面没有原因；没模型：按钮灰着，后面跟原因与「添加服务商」；没接上：只有页面自己的键", () => {
+    deepStrictEqual(askRowOf({ enabled: true }), { ask: { disabled: false }, why: false });
+    deepStrictEqual(askRowOf({ enabled: false }), { ask: { disabled: true }, why: true });
+    deepStrictEqual(askRowOf(null), { ask: null, why: false });
+    deepStrictEqual(askRowOf(askAvailability(0)), { ask: { disabled: true }, why: true });
+  });
   it("没有能发消息的模型就不能点", () => {
     strictEqual(askAvailability(0).enabled, false);
     strictEqual(askAvailability(1).enabled, true);

@@ -401,3 +401,14 @@ export function seedAskDraft(
 export function askAvailability(usable: number): { enabled: boolean } {
   return { enabled: usable > 0 };
 }
+
+/** 最后那一行画什么：没接上（不在设置里）就只有页面自己的键；不能问时按钮灰着、后面跟原因与「添加服务商」 */
+export interface AskRow {
+  ask: { disabled: boolean } | null;
+  why: boolean;
+}
+
+export function askRowOf(actions: { enabled: boolean } | null): AskRow {
+  if (actions === null) return { ask: null, why: false };
+  return { ask: { disabled: !actions.enabled }, why: !actions.enabled };
+}

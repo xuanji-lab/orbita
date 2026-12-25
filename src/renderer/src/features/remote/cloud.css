@@ -572,6 +572,7 @@
 .ask-row-why {
   align-items: baseline;
 }
+/* 加电脑页的页脚：从步骤号那一列起，离第 4 步比步骤之间（--space-4）再远一档，不读成最后一步的内容 */
 .join:not(.route) > .ask-row {
-  margin-left: var(--join-edge);
+  margin-top: calc(var(--space-5) - var(--space-3));
 }
