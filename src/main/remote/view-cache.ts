@@ -16,7 +16,7 @@ import { writeTextAtomic } from "../atomic-write.ts";
 import { recordFromMirrorLine } from "./mirror-read.ts";
 
 /** 缓存文件的格式版本：改了存的东西就加一，旧的一律当坏的删掉 */
-const VERSION = 1;
+const VERSION = 2;
 
 const MiB = 1024 * 1024;
 
@@ -63,11 +63,14 @@ function sameKey(a: unknown, b: ViewCacheKey): boolean {
   );
 }
 
+/** 与副本里上传时拿掉的图（not-synced）分开标：界面据此说「读到就有」，而不是「图在主人那台电脑上」 */
+const IMAGE_NOT_CACHED = "not-cached";
+
 function withoutImageData(record: RemoteRecord): RemoteRecord {
   const content: unknown = Reflect.get(record, "content");
   if (!Array.isArray(content) || !content.some((block) => isImageWithData(block))) return record;
   const stripped = content.map((block: unknown) =>
-    isImageWithData(block) ? { type: "image", data: "", mimeType: String(Reflect.get(block, "mimeType")), omitted: "not-synced" } : block,
+    isImageWithData(block) ? { type: "image", data: "", mimeType: String(Reflect.get(block, "mimeType")), omitted: IMAGE_NOT_CACHED } : block,
   );
   return { ...record, content: stripped } as RemoteRecord;
 }

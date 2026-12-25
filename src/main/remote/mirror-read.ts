@@ -163,7 +163,8 @@ const TOOL_STATUS = ["running", "complete", "error"];
  */
 function cleanBlock(block: unknown): unknown {
   if (!isRaw(block) || block["type"] !== "image") return block;
-  return { type: "image", data: block["data"], mimeType: block["mimeType"], ...(block["omitted"] === "not-synced" ? { omitted: "not-synced" } : {}) };
+  const omitted = block["omitted"];
+  return { type: "image", data: block["data"], mimeType: block["mimeType"], ...(omitted === "not-synced" || omitted === "not-cached" ? { omitted } : {}) };
 }
 
 function sanitizeItem(raw: Raw): TranscriptItem | null {

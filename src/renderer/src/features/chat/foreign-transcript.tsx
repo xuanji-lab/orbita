@@ -6,23 +6,12 @@
 import { createContext, useContext } from "react";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
-import type { Messages } from "../../messages-en.ts";
-
-export type ForeignTranscript =
-  /** mine = 我另一台电脑上的；名册里查不到时 owner 为 null */
-  | { kind: "mirror"; owner: string | null; mine: boolean }
-  | { kind: "cloud"; host: string };
+import { foreignWhere, missingImagesText, type ForeignTranscript } from "./foreign-where.ts";
 
 export const ForeignTranscriptContext = createContext<ForeignTranscript | null>(null);
 
 export function useForeignTranscript(): ForeignTranscript | null {
   return useContext(ForeignTranscriptContext);
-}
-
-export function foreignWhere(foreign: ForeignTranscript, t: Messages): string {
-  if (foreign.kind === "cloud") return t.remoteMirror.whereCloud(foreign.host);
-  if (foreign.mine) return t.remoteMirror.whereMine;
-  return foreign.owner === null ? t.remoteMirror.whereUnknown : t.remoteMirror.whereOwner(foreign.owner);
 }
 
 export function ForeignFileRef(props: { foreign: ForeignTranscript; path: string; icon?: "image" | "file" }) {
@@ -37,17 +26,26 @@ export function ForeignFileRef(props: { foreign: ForeignTranscript; path: string
   );
 }
 
-export function NotSyncedImage() {
+export function MissingImages(props: { images: readonly object[] }) {
   const t = useT();
+  const foreign = useForeignTranscript();
   return (
-    <span className="chat-foreign-file" title={t.remoteMirror.imageTip}>
-      <Icon name="image-off" size={12} strokeWidth={1.8} />
-      {t.remoteMirror.image}
+    <span style={{ display: "inline-flex", flexWrap: "wrap", gap: "var(--space-1)", maxWidth: "100%" }}>
+      {missingImagesText(props.images, foreign, t).map((line) => (
+        <span key={line.kind} className="chat-foreign-file" data-missing-images={line.kind} title={line.kind === "stayed" ? t.remoteMirror.imageTip : undefined}>
+          <Icon name={line.kind === "uncached" ? "image" : "image-off"} size={12} strokeWidth={1.8} />
+          {line.kind === "stayed"
+            ? t.remoteMirror.imagesStayed(line.count, line.where)
+            : line.kind === "uncached"
+              ? t.remoteMirror.imagesUncached(line.count, line.host)
+              : t.remoteMirror.image}
+        </span>
+      ))}
     </span>
   );
 }
 
-/** 只有副本里会有：本地与 Claude Code 的图块 data 都不空 */
+/** 只有副本与本机缓存里会有：本地与 Claude Code 的图块 data 都不空 */
 export function isNotSyncedImage(image: { data: string }): boolean {
   return image.data === "";
 }

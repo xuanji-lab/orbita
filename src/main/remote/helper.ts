@@ -46,6 +46,7 @@ MAX_PERSON_NAME = 40
 MAX_PROMPT = 65536
 MAX_TAIL_READ = 262144
 MAX_TRANSCRIPT_READ = 2097152
+MAX_TRANSCRIPT_LINE = 12582912
 MAX_TURNS_RETURNED = 200
 MAX_DIRS_LISTED = 200
 # stdin 第一行（请求 JSON）的上限：提示词上限 65536 字符，utf-8 加 JSON 转义也远小于此
@@ -1616,6 +1617,23 @@ def cmd_transcript(args):
                 new_offset += nl + 1
                 if line.strip():
                     lines.append(line.decode("utf-8", "replace"))
+        # 一整批里一行都没读完：这一行本身就比一批大（带图的行常有几 MB），读到它的换行为止，不然偏移永远停在它前面。
+        # 上限留在 ssh 输出上限（16 MiB）以内；超了跳过读到的这一段，同 follow_read_lines 对疯掉的单行
+        while not lines and pending:
+            nl = pending.find(b"\n")
+            if nl >= 0:
+                line = pending[:nl]
+                new_offset += nl + 1
+                if line.strip():
+                    lines.append(line.decode("utf-8", "replace"))
+                break
+            if len(pending) > MAX_TRANSCRIPT_LINE:
+                new_offset += len(pending)
+                break
+            chunk = handle.read(262144)
+            if not chunk:
+                break
+            pending += chunk
         # pending 里是没换行的半行：留给下一次（offset 没走过它）
     live = live_turn(home, sid)
     live_out = None

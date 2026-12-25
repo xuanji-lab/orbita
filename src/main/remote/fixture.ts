@@ -65,7 +65,8 @@ import {
   type RemoteWorkspaceNotes,
 } from "../../shared/remote-notes.ts";
 import { NO_NOTES } from "./notes.ts";
-import { deflateSync } from "node:zlib";
+import { encodePng, longSweepLines, pictureSessionLines, picturesMirrorRecords, type Rgb } from "./fixture-transcripts.ts";
+import { recordsFromClaudeCodeLines } from "./transcript.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
 import { mismatchDetail, notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
@@ -156,6 +157,8 @@ const DDPM_ME: readonly Row[] = [
   { title: "配 gpubox 的 conda 环境", ago: 3 * DAY },
   { title: "读 Song 2021 的 SDE 推导", ago: 5 * DAY },
   { title: "初始化项目结构", ago: 9 * DAY },
+  { title: "扫一遍采样超参：3000 组逐组记录", ago: 25 * MIN },
+  { title: "看几张采样图，挑出有伪影的", ago: 90 * MIN },
 ];
 
 const DDPM_SAM: readonly Row[] = [
@@ -231,6 +234,7 @@ const MIRROR_SAM: readonly MirrorRow[] = [
   { title: "Port evaluation to JAX", ago: 2 * HOUR, link: "sam-laptop", online: true, synced: 6_000, readable: false },
   { title: "数据集去重脚本", ago: 40 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
   { title: "Baseline FID numbers", ago: 52 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
+  { title: "这三张 loss 曲线截图，哪条在发散", ago: 50 * MIN, link: "sam-laptop", online: true, synced: 6_000 },
 ];
 const MIRROR_ME: readonly MirrorRow[] = [{ title: "第 3 节引理的 LaTeX 排版", ago: 3 * HOUR, link: "me-desktop", online: true, synced: 9_000 }];
 const MIRROR_JORDAN: readonly MirrorRow[] = [
@@ -910,6 +914,8 @@ function scriptFor(seed: string, at: number, count: number, lead = "接着跑下
   return out;
 }
 
+export const LONG_SWEEP_TURNS = 3000;
+
 function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
   if (summary.origin !== undefined) return initialMirrorChat(summary, now);
   const seed = summary.id.slice(0, 8);
@@ -922,6 +928,14 @@ function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
       base.records.push(...r.items);
       base.authors.push(...r.authors);
     }
+    return base;
+  }
+  if (title.startsWith("扫一遍采样超参") || title.startsWith("看几张采样图")) {
+    const lines = title.startsWith("扫一遍")
+      ? longSweepLines(summary.id, summary.dir, LONG_SWEEP_TURNS, summary.lastActiveAt)
+      : pictureSessionLines(summary.id, summary.dir, summary.lastActiveAt);
+    base.records.push(...recordsFromClaudeCodeLines(lines).records);
+    for (const record of base.records) if (record.role === "user") base.authors.push({ recordId: record.id, author: summary.author });
     return base;
   }
   if (title.startsWith("确认最近邻用 DINOv2")) {
@@ -1091,6 +1105,12 @@ function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatStat
   const title = summary.title;
   if (summary.origin?.readable === false) {
     return { ...base, failure: { failure: "unsupported-format", detail: "orbita.session-jsonl v2" } };
+  }
+  if (title.startsWith("这三张 loss 曲线截图")) {
+    base.records.push(...picturesMirrorRecords(seed, SAM_REPO, summary.lastActiveAt));
+    const first = base.records.find((record) => record.role === "user");
+    if (first !== undefined) base.authors.push({ recordId: first.id, author: summary.author });
+    return base;
   }
   if (title === "Baseline FID numbers") {
     const at = summary.lastActiveAt - 3 * MIN;
@@ -2155,51 +2175,14 @@ export class RemoteSetupFixture {
 
 // 我的图只在内存里，重启就没了；绝不连真的互联电脑。
 
-const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  return c >>> 0;
-});
-
-function crc32(bytes: Buffer): number {
-  let c = 0xffffffff;
-  for (const byte of bytes) c = (CRC_TABLE[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type: string, data: Buffer): Buffer {
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(data.length, 0);
-  head.write(type, 4, "ascii");
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
-  return Buffer.concat([head, data, crc]);
-}
-
 function abstractPicturePng(): Buffer {
-  const size = 96;
-  const rows: Buffer[] = [];
-  for (let y = 0; y < size; y++) {
-    const row = Buffer.alloc(1 + size * 3);
-    for (let x = 0; x < size; x++) {
-      const t = (x + y) / (2 * size);
-      let rgb = [Math.round(40 + 60 * t), Math.round(90 + 80 * t), Math.round(150 + 70 * t)];
-      if ((x - 34) ** 2 + (y - 40) ** 2 < 22 ** 2) rgb = [240, 190, 90];
-      if ((x - 60) ** 2 + (y - 58) ** 2 < 18 ** 2) rgb = rgb[0] === 240 ? [230, 120, 80] : [250, 245, 235];
-      row.set(rgb, 1 + x * 3);
-    }
-    rows.push(row);
-  }
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(size, 0);
-  header.writeUInt32BE(size, 4);
-  header.set([8, 2, 0, 0, 0], 8);
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk("IHDR", header),
-    pngChunk("IDAT", deflateSync(Buffer.concat(rows))),
-    pngChunk("IEND", Buffer.alloc(0)),
-  ]);
+  return encodePng(96, 96, (x, y) => {
+    const t = (x + y) / (2 * 96);
+    let rgb: Rgb = [Math.round(40 + 60 * t), Math.round(90 + 80 * t), Math.round(150 + 70 * t)];
+    if ((x - 34) ** 2 + (y - 40) ** 2 < 22 ** 2) rgb = [240, 190, 90];
+    if ((x - 60) ** 2 + (y - 58) ** 2 < 18 ** 2) rgb = rgb[0] === 240 ? [230, 120, 80] : [250, 245, 235];
+    return rgb;
+  });
 }
 
 const SAM_PICTURE = abstractPicturePng();

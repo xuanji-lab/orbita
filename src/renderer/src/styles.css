@@ -6875,6 +6875,8 @@ html {
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-sm);
   color: var(--color-text-tertiary);
+  /* 工具结果体是等宽字，这句是说明不是输出 */
+  font-family: var(--font-family-base);
   font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
   cursor: default;

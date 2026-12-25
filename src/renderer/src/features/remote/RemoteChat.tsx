@@ -14,7 +14,8 @@ import { PanelEmpty } from "../../shell/PanelEmpty";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { ChatView, Notice, type RemoteComposerSpec } from "../chat/ChatView";
-import { ForeignTranscriptContext, foreignWhere, type ForeignTranscript } from "../chat/foreign-transcript.tsx";
+import { ForeignTranscriptContext } from "../chat/foreign-transcript.tsx";
+import { foreignWhere, type ForeignTranscript } from "../chat/foreign-where.ts";
 import { splitRecords, type SplitRecords } from "../chat/session-states.ts";
 import { UnansweredCallsContext } from "../chat/unanswered-calls.ts";
 import type { ChatSession } from "../chat/useChatSession";
@@ -43,6 +44,7 @@ import {
   type RemoteChatTarget,
 } from "./remote-chat.ts";
 import { appendDraft } from "./comments.ts";
+import { initialRemoteDraft, setRemoteDraft } from "./remote-draft.ts";
 import { useTranscriptComments, type CommentsBinding } from "./TranscriptComments.tsx";
 import "../settings/providers-view.css";
 
@@ -70,12 +72,15 @@ export function RemoteChat(props: {
   const { target } = props;
   const [data, setData] = useState<RemoteChatData>(target.isNew ? { ...EMPTY_REMOTE_CHAT, loading: false } : EMPTY_REMOTE_CHAT);
   // 预填的草稿不自动发，发不发由人定
-  const [draft, setDraftState] = useState(target.initialDraft ?? "");
+  const [draft, setDraftState] = useState(() => initialRemoteDraft(target));
   const [refused, setRefused] = useState(false);
   const setDraft = useCallback((next: string | ((current: string) => string)) => {
     setDraftState(next);
     setRefused(false);
   }, []);
+  useEffect(() => {
+    setRemoteDraft({ host: target.host, dir: target.dir, sessionId: target.sessionId, isNew: target.isNew }, draft);
+  }, [target.host, target.dir, target.sessionId, target.isNew, draft]);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<ActionProblem | null>(null);
   /** 换一个值就重订阅，订阅即推一份全量 */
