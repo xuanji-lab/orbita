@@ -10,6 +10,7 @@ import {
   createQuoteBasket,
   destinationFor,
   enterOnCard,
+  keyCarrier,
   localSource,
   noteComposerQuote,
   originFields,
@@ -17,10 +18,12 @@ import {
   placeWaiting,
   readBasket,
   removeComposerQuote,
+  touchQuote,
   waitingQuotes,
   type BasketStorage,
   type PendingQuote,
   type QuoteDestination,
+  type QuoteTouches,
 } from "./quote-basket.ts";
 
 function memoryStorage(): BasketStorage & { data: Map<string, string> } {
@@ -362,5 +365,71 @@ describe("智能体收到的：每条引用带原文、我写的那一行、出�
   test("我自己在互联电脑上的会话写成 task（read_task 读得到），不写成队友的 session", () => {
     assert.deepEqual(originFields({ ...sam, owner: "我", mine: true }), { task: { id: TEAMMATE, title: "确认最近邻" } });
     assert.deepEqual(originFields(null), {});
+  });
+});
+
+describe("送进输入框的键只挂在正在写的那张引用卡上", () => {
+  const card = (id: string, at: number, source = MINE, placed = false): PendingQuote => ({
+    id,
+    source,
+    sourceTitle: "",
+    entryKey: "k",
+    quote: quote(id),
+    note: "",
+    at,
+    placedIn: placed ? { key: "view:s-mine", title: "我的" } : null,
+  });
+  const none: QuoteTouches = new Map();
+  const five = [card("pq_1", 10), card("pq_2", 20), card("pq_3", 30), card("pq_4", 40), card("pq_5", 50)];
+
+  test("焦点挪到哪张，键就跟到哪张；一次只有一张", () => {
+    let touches = touchQuote(none, MINE, "pq_3");
+    assert.equal(keyCarrier(touches, MINE, five), "pq_3");
+    touches = touchQuote(touches, MINE, "pq_5");
+    assert.equal(keyCarrier(touches, MINE, five), "pq_5");
+    touches = touchQuote(touches, MINE, "pq_1");
+    assert.equal(keyCarrier(touches, MINE, five), "pq_1");
+    touches = touchQuote(touches, MINE, "pq_3");
+    assert.equal(keyCarrier(touches, MINE, five), "pq_3");
+  });
+
+  test("还没有哪张拿到过焦点：挂在最后加进来的那张，不按传进来的顺序", () => {
+    assert.equal(keyCarrier(none, MINE, five), "pq_5");
+    assert.equal(keyCarrier(none, MINE, [card("pq_9", 90), card("pq_2", 20), card("pq_4", 40)]), "pq_9");
+  });
+
+  test("挂着键的那张删掉：落到之前碰过的上一张；碰过的都删了就落到最后加进来的那张", () => {
+    const touches = touchQuote(touchQuote(none, MINE, "pq_3"), MINE, "pq_5");
+    const withoutFifth = five.filter((item) => item.id !== "pq_5");
+    assert.equal(keyCarrier(touches, MINE, withoutFifth), "pq_3");
+    const withoutBoth = withoutFifth.filter((item) => item.id !== "pq_3");
+    assert.equal(keyCarrier(touches, MINE, withoutBoth), "pq_4");
+  });
+
+  test("放进过输入框的卡不挂键：挂到还待用的那张上", () => {
+    const touches = touchQuote(none, MINE, "pq_2");
+    const cards = [card("pq_1", 10), card("pq_2", 20, MINE, true), card("pq_3", 30, MINE, true)];
+    assert.equal(keyCarrier(touches, MINE, cards), "pq_1");
+    assert.equal(keyCarrier(touches, MINE, [card("pq_2", 20, MINE, true)]), null);
+  });
+
+  test("只有一张：就挂在它上面；一张都没有：谁也不挂", () => {
+    assert.equal(keyCarrier(none, MINE, [card("pq_7", 70)]), "pq_7");
+    assert.equal(keyCarrier(touchQuote(none, MINE, "pq_gone"), MINE, [card("pq_7", 70)]), "pq_7");
+    assert.equal(keyCarrier(none, MINE, []), null);
+  });
+
+  test("两栏各挂各的：这一栏的焦点不动另一栏挂键的那张", () => {
+    const mine = [card("pq_1", 10), card("pq_2", 30)];
+    const theirs = [card("pq_a", 15, TEAMMATE), card("pq_b", 25, TEAMMATE), card("pq_c", 5, TEAMMATE)];
+    const all = [...mine, ...theirs];
+    let touches = touchQuote(none, MINE, "pq_1");
+    touches = touchQuote(touches, TEAMMATE, "pq_c");
+    assert.equal(keyCarrier(touches, MINE, all), "pq_1");
+    assert.equal(keyCarrier(touches, TEAMMATE, all), "pq_c");
+    touches = touchQuote(touches, MINE, "pq_2");
+    assert.equal(keyCarrier(touches, MINE, all), "pq_2");
+    assert.equal(keyCarrier(touches, TEAMMATE, all), "pq_c");
+    assert.equal(keyCarrier(none, TEAMMATE, all), "pq_b");
   });
 });

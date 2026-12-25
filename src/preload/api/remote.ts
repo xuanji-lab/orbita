@@ -16,7 +16,12 @@ import {
   type RemoteWorkspaceRef,
 } from "../../shared/remote-sessions.ts";
 import {
+  remoteCommentChannels,
   remoteNotesChannels,
+  type RemoteCommentPostArgs,
+  type RemoteCommentPostResult,
+  type RemoteThreadMarkArgs,
+  type RemoteThreadMarkResult,
   type RemoteNotePostArgs,
   type RemoteNotePostResult,
   type RemoteNotesSeenArgs,
@@ -61,4 +66,7 @@ export const remoteApi = {
   updateNote: (args: RemoteNoteUpdateArgs): Promise<RemoteNoteUpdateResult> => ipcRenderer.invoke(remoteNotesChannels.update, args),
   /** 只记在本机；主进程推一份盖好看过的快照 */
   markNotesSeen: (args: RemoteNotesSeenArgs): Promise<void> => ipcRenderer.invoke(remoteNotesChannels.seen, args),
+  /** 新开一串或回复；撤回一条走 updateNote(retract) */
+  postComment: (args: RemoteCommentPostArgs): Promise<RemoteCommentPostResult> => ipcRenderer.invoke(remoteCommentChannels.post, args),
+  markThread: (args: RemoteThreadMarkArgs): Promise<RemoteThreadMarkResult> => ipcRenderer.invoke(remoteCommentChannels.mark, args),
 };

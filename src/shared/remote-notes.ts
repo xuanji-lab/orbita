@@ -7,7 +7,7 @@
  * - 看没看过记在本机（按互联电脑与身份），不记在互联电脑上。
  */
 import { isUuid, type RemoteSessionSummary, type RemoteWorkspace } from "./remote-sessions.ts";
-import { isCloudWorkspaceId } from "./cloud-mirror.ts";
+import { isCloudWorkspaceId, isLinkId } from "./cloud-mirror.ts";
 import { isPersonId } from "./remote-setup.ts";
 
 /** 去首尾空白后的 Unicode 码点数；互联电脑上的助手同一条 */
@@ -84,21 +84,20 @@ export function isNoteAnchor(value: unknown): value is NoteAnchor {
 }
 
 /**
- * null = 写得了，写给 session.author。
- * - mirror：别人本机会话的副本。主人在自己电脑上当本机会话看它，那里不显示意见——写了他在原处看不到；
+ * null = 写得了，那一串第一条写给 session.author（自己的会话也能写，写给自己）。
+ * 镜像会话同样能写：主人在自己电脑上那条原会话的页边看得到。
  * - owner-gone：开它的人已经不在这台互联电脑的名册里。
- * 互联电脑上的助手再按它记着的会话主人核一次（主人得是收件人）。
+ * 互联电脑上的助手再按它记着的会话主人（镜像按关联的主人）核一次。
  */
-export type CommentBlock = "no-name" | "mirror" | "unsigned" | "own" | "owner-gone";
+export type CommentBlock = "no-name" | "unsigned" | "owner-gone";
 
 export function commentBlockOf(
   workspace: Pick<RemoteWorkspace, "me"> & { notes: Pick<RemoteWorkspaceNotes, "people"> },
-  session: Pick<RemoteSessionSummary, "author" | "origin">,
+  session: Pick<RemoteSessionSummary, "author">,
 ): CommentBlock | null {
   if (workspace.me === null || workspace.me === "") return "no-name";
-  if (session.origin !== undefined) return "mirror";
   if (session.author === null) return "unsigned";
-  if (session.author.id === workspace.me) return "own";
+  if (session.author.id === workspace.me) return null;
   const owner = session.author.id;
   if (!workspace.notes.people.some((person) => person.id === owner)) return "owner-gone";
   return null;
@@ -132,8 +131,14 @@ export interface RemoteNote {
   doneAt: number | null;
   /** 本机记的，按互联电脑与我在那台上的身份 */
   seen: boolean;
-  /** 在场 = 这是一条意见（写给 about 那条会话的主人） */
+  /** 在场 = 这是一条评论；一串里的回复带的是那串的锚（抄来的：不认得 thread 的客户端照样把它挂在那段话上） */
   anchor?: NoteAnchor;
+  /** 在场 = 这是一条回复：那串第一条的 id。第一条撤回了，回复照样凭它归成一串 */
+  thread?: string;
+  /** 回复的是那串里的哪一条（可以是第一条）；缺席 = 只是接着说 */
+  re?: string;
+  /** 在场 = about 是这个关联下的镜像会话（某人本机会话的副本），不是互联电脑上的会话 */
+  link?: string;
 }
 
 export interface RemoteWorkspaceNotes {
@@ -164,16 +169,13 @@ export interface RemoteNotePostArgs {
   to: string;
   text: string;
   about: string | null;
-  /** 在场时 about 必须有、to 必须是那条会话的主人 */
-  anchor?: NoteAnchor;
 }
 
 /**
  * 句子由 renderer 拼。
  * - invalid：含写给自己，或助手回了意外的东西；detail 是原话
- * - unaddressable：commentBlockOf 不为 null，或互联电脑上记着的会话主人不是收件人
  */
-export type RemoteNotePostFailure = "offline" | "no-name" | "unknown-workspace" | "unknown-recipient" | "unaddressable" | "invalid";
+export type RemoteNotePostFailure = "offline" | "no-name" | "unknown-workspace" | "unknown-recipient" | "invalid";
 
 export type RemoteNotePostResult = { ok: true } | { ok: false; failure: RemoteNotePostFailure; detail: string };
 
@@ -217,9 +219,7 @@ export function isRemoteNotePostArgs(value: unknown): value is RemoteNotePostArg
   const about: unknown = Reflect.get(value, "about");
   if (to !== "everyone" && !isPersonId(to)) return false;
   if (about !== null && !isUuid(about)) return false;
-  const anchor: unknown = Reflect.get(value, "anchor");
-  if (anchor !== undefined && (!isNoteAnchor(anchor) || about === null || to === "everyone")) return false;
-  return typeof text === "string" && noteTextProblem(text) === null;
+  return Reflect.get(value, "anchor") === undefined && typeof text === "string" && noteTextProblem(text) === null;
 }
 
 export function isRemoteNoteUpdateArgs(value: unknown): value is RemoteNoteUpdateArgs {
@@ -232,4 +232,120 @@ export function isRemoteNotesSeenArgs(value: unknown): value is RemoteNotesSeenA
   if (typeof value !== "object" || value === null || !hasHostAndWorkspace(value)) return false;
   const ids: unknown = Reflect.get(value, "noteIds");
   return Array.isArray(ids) && ids.length <= NOTE_SEEN_MAX_IDS && ids.every(isNoteId);
+}
+
+/**
+ * 评论按串读：第一条带锚、写给会话主人；回复带 thread（第一条的 id）与可选的 re，按时间平铺，不嵌套。
+ * 一串的完成状态记在第一条上（助手把整串标成同一个状态）；第一条撤回了就看最早的那条回复。
+ */
+export interface CommentThread {
+  id: string;
+  /** null = 第一条撤回了，回复还在 */
+  root: RemoteNote | null;
+  /** 时间从旧到新，含第一条 */
+  entries: RemoteNote[];
+  anchor: NoteAnchor;
+  about: string;
+  link: string | undefined;
+  state: RemoteNoteState;
+  doneBy: RemoteNotePerson | null;
+  doneAt: number | null;
+}
+
+/** link 为 undefined 时只收互联电脑上会话的评论，不收镜像的（会话 id 可能撞上本机会话的副本） */
+export function commentThreads(notes: readonly RemoteNote[], about: string, link: string | undefined): CommentThread[] {
+  const groups = new Map<string, RemoteNote[]>();
+  for (const note of notes) {
+    if (note.about !== about || note.anchor === undefined || note.link !== link) continue;
+    const key = note.thread ?? note.id;
+    groups.set(key, [...(groups.get(key) ?? []), note]);
+  }
+  const threads: CommentThread[] = [];
+  for (const [id, group] of groups) {
+    const entries = [...group].sort((a, b) => a.at - b.at || (a.thread === undefined ? -1 : b.thread === undefined ? 1 : 0));
+    const root = entries.find((note) => note.id === id && note.thread === undefined) ?? null;
+    const head = root ?? entries[0];
+    if (head?.anchor === undefined) continue;
+    threads.push({ id, root, entries, anchor: head.anchor, about, link, state: head.state, doneBy: head.doneBy, doneAt: head.doneAt });
+  }
+  return threads.sort((a, b) => (a.entries[0]?.at ?? 0) - (b.entries[0]?.at ?? 0));
+}
+
+/** 在这一串里写过的人与第一条写给的人（会话主人）；助手按同一条规矩核 */
+export function threadMayMark(thread: Pick<CommentThread, "entries">, me: string): boolean {
+  return thread.entries.some((note) => note.from.id === me || (note.to !== "everyone" && note.to.id === me));
+}
+
+/**
+ * 这一条该不该提醒我：新开的一串提醒会话主人（第一条写给的人）；回复提醒会话主人与在它之前在这串里写过的人。
+ * 自己写的不提醒；已完成的串不提醒
+ */
+export function commentNotifies(thread: Pick<CommentThread, "root" | "entries" | "state">, note: RemoteNote, me: string): boolean {
+  if (thread.state !== "open" || note.from.id === me) return false;
+  const owner = thread.root === null || thread.root.to === "everyone" ? null : thread.root.to.id;
+  if (note.thread === undefined) return note.to !== "everyone" && note.to.id === me;
+  if (owner === me) return true;
+  return thread.entries.some((entry) => entry.from.id === me && entry.at <= note.at && entry.id !== note.id);
+}
+
+/**
+ * 写一条评论：带 anchor 是新开一串，带 thread 是回复（二者恰有其一）。link 在场 = 写在镜像会话上。
+ * 新开的一串写给会话主人（镜像是关联的主人），由助手按它记着的主人定，客户端不传收件人。
+ */
+export interface RemoteCommentPostArgs {
+  host: string;
+  workspaceId: string;
+  about: string;
+  link?: string;
+  text: string;
+  anchor?: NoteAnchor;
+  thread?: string;
+  re?: string;
+}
+
+/**
+ * - unaddressable：commentBlockOf 不为 null，或互联电脑上找不到这条会话 / 关联的主人
+ * - thread-gone：那一串已经整串撤回了
+ * - thread-done：那一串已经标完成，先重新打开才能回复
+ * - old-helper：互联电脑上跑的助手不认得评论串（不该发生：客户端总是带着自己那一版助手）
+ */
+export type RemoteCommentPostFailure = "offline" | "no-name" | "unknown-workspace" | "unaddressable" | "thread-gone" | "thread-done" | "old-helper" | "invalid";
+
+export type RemoteCommentPostResult = { ok: true } | { ok: false; failure: RemoteCommentPostFailure; detail: string };
+
+export interface RemoteThreadMarkArgs {
+  host: string;
+  workspaceId: string;
+  thread: string;
+  state: RemoteNoteState;
+}
+
+export type RemoteThreadMarkFailure = "offline" | "no-name" | "not-allowed" | "not-found" | "old-helper" | "invalid";
+
+export type RemoteThreadMarkResult = { ok: true } | { ok: false; failure: RemoteThreadMarkFailure; detail: string };
+
+/** 撤回一条评论或回复走 remoteNotesChannels.update（action: retract） */
+export const remoteCommentChannels = {
+  post: "remote:comment-post",
+  mark: "remote:thread-mark",
+} as const;
+
+export function isRemoteCommentPostArgs(value: unknown): value is RemoteCommentPostArgs {
+  if (typeof value !== "object" || value === null || !hasHostAndWorkspace(value)) return false;
+  const about: unknown = Reflect.get(value, "about");
+  const link: unknown = Reflect.get(value, "link");
+  const text: unknown = Reflect.get(value, "text");
+  const anchor: unknown = Reflect.get(value, "anchor");
+  const thread: unknown = Reflect.get(value, "thread");
+  const re: unknown = Reflect.get(value, "re");
+  if (!isUuid(about) || (link !== undefined && !isLinkId(link))) return false;
+  if (typeof text !== "string" || noteTextProblem(text) !== null) return false;
+  if (anchor !== undefined) return isNoteAnchor(anchor) && thread === undefined && re === undefined;
+  return isNoteId(thread) && (re === undefined || isNoteId(re));
+}
+
+export function isRemoteThreadMarkArgs(value: unknown): value is RemoteThreadMarkArgs {
+  if (typeof value !== "object" || value === null || !hasHostAndWorkspace(value)) return false;
+  const state: unknown = Reflect.get(value, "state");
+  return isNoteId(Reflect.get(value, "thread")) && (state === "open" || state === "done");
 }

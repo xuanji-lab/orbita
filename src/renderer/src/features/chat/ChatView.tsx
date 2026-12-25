@@ -289,13 +289,14 @@ import { FileRefChip, PastedTextChip } from "../../shell/attachment-chips";
 import { findQuoteSource, locateQuote, nthUserMessageId, quoteFromSelection } from "./quote-select.ts";
 import {
   MainQuoteDestinationContext,
-  MessageAnnex,
   SelectionActionsContext,
+  TranscriptMarginContext,
+  TranscriptMarginRow,
   onRevealMessage,
   revealMessage,
   type SelectionAction,
 } from "./transcript-extras.tsx";
-import { BasketStrip, QuoteCardsMount, usePendingMarks, useQuoteBasket } from "./QuoteBasket.tsx";
+import { BasketStrip, usePendingMarks, useQuoteBasket } from "./QuoteBasket.tsx";
 import { BASKET_MAX, destinationFor, localSource, originFields, ownDestination, quoteBasket, type QuoteDestination } from "./quote-basket.ts";
 import { NOTE_ANCHOR_CONTEXT_MAX } from "@shared/remote-notes";
 import type { PromptImage } from "@shared/prompt-images";
@@ -595,6 +596,12 @@ export function ChatView(props: ChatViewProps) {
     [selectionActions, t],
   );
   usePendingMarks(paneRef, quoteSourceKey);
+  const reportQuotes = useContext(TranscriptMarginContext)?.onQuotes;
+  useEffect(() => {
+    if (reportQuotes === undefined) return undefined;
+    reportQuotes(quoteSourceKey === null ? null : { source: quoteSourceKey, destination, fresh: freshCard });
+    return () => reportQuotes(null);
+  }, [reportQuotes, quoteSourceKey, destination, freshCard]);
   return (
     <div
       ref={paneRef}
@@ -640,9 +647,7 @@ export function ChatView(props: ChatViewProps) {
               <OpenCloudSessionContext.Provider value={foreign === null ? openCloudSession : null}>
                 <OpenLinkedSessionContext.Provider value={foreign === null ? (props.onOpenLinkedSession ?? null) : null}>
                   <ChatHandoffMarksContext.Provider value={props.handoffMarks ?? null}>
-                    <QuoteCardsMount source={quoteSourceKey} destination={destination} fresh={freshCard}>
-                      <ChatViewBody {...props} dropActive={dropActive} quoteDestination={destination} />
-                    </QuoteCardsMount>
+                    <ChatViewBody {...props} dropActive={dropActive} quoteDestination={destination} />
                   </ChatHandoffMarksContext.Provider>
                 </OpenLinkedSessionContext.Provider>
               </OpenCloudSessionContext.Provider>
@@ -1151,6 +1156,7 @@ function ChatViewBody(props: {
   // 「这条先不共享」：只在新任务（还没有会话）、落在共享着的本地工作区里时出现；编排入口页的发送
   // 可能发进已有会话，不给。藏起来时把开着的状态一并复位——看不见的开关不该在下一条新会话上生效
   const cloudLinks = useCloudLinks();
+  const marginNotices = useContext(TranscriptMarginContext)?.notices;
   const keepLocalVisible =
     props.orchestrate !== true &&
     !chat &&
@@ -2150,8 +2156,9 @@ function ChatViewBody(props: {
     />
   );
 
-  const notices = remote !== undefined ? <>{remote.notices}</> : (
+  const notices = remote !== undefined ? <>{marginNotices}{remote.notices}</> : (
     <>
+      {marginNotices}
       {providersError != null ? (
         // 加载失败 ≠ 没有 provider：原因说清楚，去设置面重试（打开设置会重新拉取）
         <Notice tone="bad">{t.chat.providersFailed(providersError)}</Notice>
@@ -3842,7 +3849,9 @@ function Pane(props: {
           style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}
         >
           {/* 消息列：宽 / 居中 / 间距在 styles.css 的 .chat-col（非纸面主题要在左侧留一条索引边栏） */}
-          <div className="chat-col">{props.children}</div>
+          <TranscriptMarginRow>
+            <div className="chat-col">{props.children}</div>
+          </TranscriptMarginRow>
         </div>
         {props.transcriptNotice != null && (
           <div className="chat-copy-notice" role="status" aria-live="polite">
@@ -4720,12 +4729,9 @@ function EntryView(props: {
     // streaming：正在流式的那条渲染成便宜的帧（不排公式、不高亮代码，见 stream-render.ts），
     // 落定后自动补渲
     return (
-      <>
-        <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant" data-annex-key={entry.key}>
-          <MarkdownBlock text={entry.text} streaming={props.streamingIds.has(entry.messageId)} />
-        </div>
-        <MessageAnnex entryKey={entry.key} />
-      </>
+      <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant" data-annex-key={entry.key}>
+        <MarkdownBlock text={entry.text} streaming={props.streamingIds.has(entry.messageId)} />
+      </div>
     );
   }
   if (entry.kind === "thinking") {
@@ -5252,7 +5258,6 @@ function UserBubble(props: {
           )}
         </div>
       )}
-      <MessageAnnex entryKey={props.item.id} />
     </div>
   );
 }

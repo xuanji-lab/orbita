@@ -2496,6 +2496,8 @@ function SessionRow(props: {
     share: (workspaceId) => session.setChatShare(meta.id, workspaceId),
     toTask: (workspaceId) => props.chatShare?.onToTask(meta.id, workspaceId),
   };
+  // 「共享这条」要说的：这条上只有我看得到的评论有几条会一起传上去
+  const [localComments, setLocalComments] = useState(0);
   /**
    * 删除确认步要说的「工作台里有几个文件」。删会话连带删工作台，确认项先把
    * 后果说出来（提示后删，Proma 是不提示直接删，我们多这一句）。null = 没拉到
@@ -2596,6 +2598,7 @@ function SessionRow(props: {
         ? [
             // 同归档的两段式，先把收不回来的那半句说在前面（事实行），不带 danger——本机什么都不丢
             { id: "fact", label: t.sidebar.keepLocalFact, fact: true },
+            { id: "comments", label: t.sidebar.keepLocalComments, fact: true },
             { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: () => setStep("main") },
             {
               id: "confirm",
@@ -2651,7 +2654,7 @@ function SessionRow(props: {
             ...(!shareable
               ? []
               : meta.keepLocal === true
-                ? [{ id: "share-this", label: t.sidebar.shareThis, icon: "server" as const, onSelect: () => session.setSessionKeepLocal(meta.id, false) }]
+                ? [{ id: "share-this", label: localComments > 0 ? t.sidebar.shareThisComments(localComments) : t.sidebar.shareThis, icon: "server" as const, onSelect: () => session.setSessionKeepLocal(meta.id, false) }]
                 : [{ id: "keep-local", label: t.sidebar.keepLocal, icon: "lock" as const, keepOpen: true, onSelect: () => setStep("keep-local") }]),
             // Unarchive 不确认（一步）：它本身就是一次恢复，再问一遍是白收一道必答题。
             // Archive 走两段式（同 Delete）：它把会话从主列表拿走，点错了不在原处。
@@ -2799,6 +2802,7 @@ function SessionRow(props: {
                 ariaExpanded={open}
                 onClick={() => {
                   exitDeleteStep();
+                  if (!open && localOnly) void api.localComments.count([meta.id]).then(setLocalComments).catch(() => setLocalComments(0));
                   toggle();
                 }}
                 className="reveal"

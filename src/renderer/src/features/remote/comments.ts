@@ -3,9 +3,13 @@
  * 记录里是 Markdown（`**`、`|`、反引号），划选拿到的是渲染后的字。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import type { CommentBlock, NoteAnchor, RemoteNote } from "@shared/remote-notes";
-import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
-import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, isNoteAnchor } from "../../../../shared/remote-notes.ts";
+import type { CommentBlock, CommentThread, NoteAnchor, RemoteNote } from "@shared/remote-notes";
+import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
+import type { LocalComment } from "@shared/local-comments";
+import type { CloudLinkView } from "@shared/remote-setup";
+import type { SessionMeta } from "@shared/session";
+import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, commentNotifies, isNoteAnchor, threadMayMark } from "../../../../shared/remote-notes.ts";
+import { isMirroredSession } from "../../../../shared/cloud-mirror.ts";
 import { cloudRefOf } from "../../../../shared/remote-sessions.ts";
 import {
   QUOTE_SESSION_OWNER_MAX,
@@ -15,6 +19,7 @@ import {
   type QuoteSession,
 } from "../../../../shared/quote.ts";
 import type { Messages } from "../../messages-en.ts";
+import type { SourcedThread } from "./TranscriptComments.tsx";
 
 const SKIP = /[\s\p{P}\p{S}]/u;
 
@@ -117,29 +122,123 @@ export function placeOf(transcript: readonly TranscriptItem[], anchor: NoteAncho
   return best?.place ?? null;
 }
 
-/** 找不回原文的不丢，进 lost */
-export interface PlacedComments {
-  byEntry: Map<string, RemoteNote[]>;
+/** 找不回原文的串不丢，进 lost */
+export interface PlacedThreads<T extends CommentThread = CommentThread> {
   places: Map<string, CommentPlace>;
-  lost: RemoteNote[];
+  lost: T[];
 }
 
-/** 时间从旧到新：读起来是一段对话的顺序 */
-export function placeComments(transcript: readonly TranscriptItem[], notes: readonly RemoteNote[], sessionId: string): PlacedComments {
-  const byEntry = new Map<string, RemoteNote[]>();
+export function placeThreads<T extends CommentThread>(transcript: readonly TranscriptItem[], threads: readonly T[]): PlacedThreads<T> {
   const places = new Map<string, CommentPlace>();
-  const lost: RemoteNote[] = [];
-  const comments = notes.filter((note) => note.about === sessionId && note.anchor !== undefined).sort((a, b) => a.at - b.at);
-  for (const note of comments) {
-    const place = note.anchor === undefined ? null : placeOf(transcript, note.anchor);
-    if (place === null) {
-      lost.push(note);
-      continue;
-    }
-    places.set(note.id, place);
-    byEntry.set(place.entryKey, [...(byEntry.get(place.entryKey) ?? []), note]);
+  const lost: T[] = [];
+  for (const thread of threads) {
+    const place = placeOf(transcript, thread.anchor);
+    if (place === null) lost.push(thread);
+    else places.set(thread.id, place);
   }
-  return { byEntry, places, lost };
+  return { places, lost };
+}
+
+/** 页边里一张卡：想落的位置（它那段话的顶）与量到的高 */
+export interface CardBox {
+  id: string;
+  want: number;
+  height: number;
+}
+
+/**
+ * 卡按那段话的位置排，挤了往下让。active（正在写、刚点开的）那张总与自己那段话齐平：在它前面的往上让，
+ * 让到页边顶上外面也行；在它后面的往下让。没有 active 时从上往下排，不高过 floor（页边顶上那一排键的下缘）
+ */
+export function layoutCards(boxes: readonly CardBox[], gap: number, active: string | null = null, floor = 0): Map<string, number> {
+  const sorted = [...boxes].sort((a, b) => a.want - b.want || a.id.localeCompare(b.id));
+  const tops = new Map<string, number>();
+  const pin = active === null ? -1 : sorted.findIndex((box) => box.id === active);
+  if (pin < 0) {
+    let bottom = -Infinity;
+    for (const box of sorted) {
+      const top = Math.max(box.want, bottom + gap, floor);
+      tops.set(box.id, top);
+      bottom = top + box.height;
+    }
+    return tops;
+  }
+  const pinned = sorted[pin] as CardBox;
+  const pinTop = Math.max(pinned.want, floor);
+  tops.set(pinned.id, pinTop);
+  let ceiling = pinTop;
+  for (let index = pin - 1; index >= 0; index -= 1) {
+    const box = sorted[index] as CardBox;
+    const top = Math.min(box.want, ceiling - gap - box.height);
+    tops.set(box.id, top);
+    ceiling = top;
+  }
+  let bottom = pinTop + pinned.height;
+  for (const box of sorted.slice(pin + 1)) {
+    const top = Math.max(box.want, bottom + gap);
+    tops.set(box.id, top);
+    bottom = top + box.height;
+  }
+  return tops;
+}
+
+/** 一段竖直的范围（视口坐标） */
+export interface Span {
+  top: number;
+  bottom: number;
+}
+
+/**
+ * 刚打开的卡要整张看得见：滚动区往下（正）或往上（负）滚多少。只滚刚好够的那一点；
+ * 卡比可见区还高时让卡顶（与它那段话）留在可见区里
+ */
+export function revealDelta(card: Span, view: Span, pad: number): number {
+  const top = view.top + pad;
+  const bottom = view.bottom - pad;
+  if (card.top < top) return card.top - top;
+  if (card.bottom <= bottom) return 0;
+  return Math.min(card.bottom - bottom, card.top - top);
+}
+
+/** 写了一半的评论与回复，按会话与那张卡记：卡在页边与浮卡之间挪、页边开合重挂时字还在；发出去或取消才清 */
+export interface CommentDrafts {
+  get: (key: string) => string;
+  set: (key: string, text: string) => void;
+}
+
+export function commentDrafts(): CommentDrafts {
+  const texts = new Map<string, string>();
+  return {
+    get: (key) => texts.get(key) ?? "",
+    set: (key, text) => {
+      if (text === "") texts.delete(key);
+      else texts.set(key, text);
+    },
+  };
+}
+
+export function newCommentDraftKey(source: string, messageId: string, anchorText: string): string {
+  return JSON.stringify(["new", source, messageId, anchorText]);
+}
+
+export function replyDraftKey(source: string, threadId: string): string {
+  return JSON.stringify(["reply", source, threadId]);
+}
+
+/**
+ * 消息列与页边这一行至少这么宽才放页边（正文至少 344 + 间隔 16 + 页边 240）。1440 宽的窗口开着侧栏与状态卡时这一行约 620，
+ * 要放得下；右栏里读会话那一格只有三百来宽，用段尾的小标
+ */
+export const MARGIN_WIDTH = 240;
+export const MARGIN_MIN_TRANSCRIPT = 600;
+
+export function marginFits(transcriptWidth: number): boolean {
+  return transcriptWidth >= MARGIN_MIN_TRANSCRIPT;
+}
+
+/** 按「引用」或「评论」新开一张卡：页边关着就打开（卡不能落在看不见的地方），放不下页边就浮着 */
+export function openCardFor(margin: { on: boolean; fits: boolean }): { turnOn: boolean; floating: boolean } {
+  return { turnOn: !margin.on, floating: !margin.fits };
 }
 
 function clip(text: string, max: number, from: "start" | "end"): string {
@@ -199,21 +298,103 @@ export function quoteSessionOf(workspace: Pick<RemoteWorkspace, "host" | "id">, 
   };
 }
 
-/** 「交给智能体」与侧栏的数都只算它 */
-export function openForMe(note: RemoteNote, me: string): boolean {
-  return note.state === "open" && note.from.id !== me && note.to !== "everyone" && note.to.id === me;
+/** 只在我自己的会话里：别人开的、还没完成的串 */
+export function handable(thread: CommentThread, me: string): boolean {
+  const head = thread.root ?? thread.entries[0];
+  return thread.state === "open" && head !== undefined && head.from.id !== me;
 }
 
-export function agentDraft(note: RemoteNote, author: string, t: Messages): string {
-  const anchor = note.anchor;
-  if (anchor === undefined) return note.text;
-  return t.comments.draft(author, anchor.turn, anchor.role, anchor.text, note.text);
+/** 看到这张卡就算看过的那几条 */
+export function unseenIn(thread: CommentThread, me: string): RemoteNote[] {
+  return thread.entries.filter((note) => !note.seen && commentNotifies(thread, note, me));
+}
+
+/** 原文加整串，按时间；不自动发 */
+export function threadDraft(thread: CommentThread, nameOf: (note: RemoteNote) => string, t: Messages): string {
+  const lines = thread.entries.map((note) => t.comments.draftLine(nameOf(note), note.text));
+  return t.comments.draft(thread.anchor.turn, thread.anchor.role, thread.anchor.text, lines.join("\n"));
 }
 
 export function appendDraft(current: string, draft: string): string {
   return current.trim() === "" ? draft : `${current.replace(/\s+$/, "")}\n\n${draft}`;
 }
 
-export function splitByState(notes: readonly RemoteNote[]): { open: RemoteNote[]; done: RemoteNote[] } {
-  return { open: notes.filter((note) => note.state === "open"), done: notes.filter((note) => note.state === "done") };
+const MARGIN_KEY = "orbita.comments.margin";
+/** 记最近动过的这么多条会话；多了丢最久没动的 */
+const MARGIN_KEEP = 500;
+
+type MarginStorage = Pick<Storage, "getItem" | "setItem">;
+
+function browserStorage(): MarginStorage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readMarginMap(storage: MarginStorage | null): [string, boolean][] {
+  try {
+    const raw: unknown = JSON.parse(storage?.getItem(MARGIN_KEY) ?? "[]");
+    return Array.isArray(raw)
+      ? raw.filter((entry): entry is [string, boolean] => Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "boolean")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 按会话记；没动过的：有未完成的串就开，没有就关 */
+export function marginOn(key: string, hasOpen: boolean, storage: MarginStorage | null = browserStorage()): boolean {
+  const found = readMarginMap(storage).find(([entry]) => entry === key);
+  return found === undefined ? hasOpen : found[1];
+}
+
+export function rememberMargin(key: string, on: boolean, storage: MarginStorage | null = browserStorage()): void {
+  const next = [...readMarginMap(storage).filter(([entry]) => entry !== key), [key, on] as [string, boolean]].slice(-MARGIN_KEEP);
+  try {
+    storage?.setItem(MARGIN_KEY, JSON.stringify(next));
+  } catch {
+    // 存不下就只在这次打开里生效
+  }
+}
+
+/** 本机评论里「我」的 id：不是哪台互联电脑上的身份 */
+export const LOCAL_ME = "local:me";
+
+/** 收回本机时抄下来的别人那条，按条区分，名字是抄的那一刻的 */
+export function localNoteOf(comment: LocalComment): RemoteNote {
+  const me = { id: LOCAL_ME, name: null };
+  return {
+    id: comment.id,
+    from: comment.by === null ? me : { id: `copy:${comment.id}`, name: comment.by.name },
+    to: me,
+    text: comment.text,
+    at: comment.at,
+    about: comment.sessionId,
+    state: comment.state,
+    doneBy: comment.state === "done" ? me : null,
+    doneAt: comment.doneAt,
+    seen: true,
+    anchor: comment.anchor,
+    ...(comment.thread === undefined ? {} : { thread: comment.thread }),
+    ...(comment.re === undefined ? {} : { re: comment.re }),
+  };
+}
+
+export function sourcedThreads(threads: readonly CommentThread[], origin: "local" | "cloud", me: string): SourcedThread[] {
+  return threads.map((thread) => ({ ...thread, origin, me, canMark: origin === "local" || threadMayMark(thread, me) }));
+}
+
+/** 本机这条会话此刻在哪个共享工作区里有副本；没有 = 只有我看得到 */
+export function mirrorTargetOf(
+  meta: SessionMeta | undefined,
+  links: readonly CloudLinkView[],
+  snapshot: RemoteSnapshot | null | "loading",
+): { link: CloudLinkView; workspace: RemoteWorkspace } | null {
+  if (meta === undefined || snapshot === null || snapshot === "loading") return null;
+  const link = links.find((candidate) => candidate.state !== "pending-unlink" && isMirroredSession(meta, candidate.localWorkspaceId, candidate.linkId));
+  if (link === undefined) return null;
+  const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
+  return workspace === undefined || workspace.me === null ? null : { link, workspace };
 }

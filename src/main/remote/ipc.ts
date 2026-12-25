@@ -36,11 +36,17 @@ import {
   isRemoteNotePostArgs,
   isRemoteNotesSeenArgs,
   isRemoteNoteUpdateArgs,
+  isRemoteCommentPostArgs,
+  isRemoteThreadMarkArgs,
+  remoteCommentChannels,
   remoteNotesChannels,
+  type RemoteCommentPostResult,
+  type RemoteThreadMarkResult,
   type RemoteNotePostResult,
   type RemoteNoteUpdateResult,
 } from "../../shared/remote-notes.ts";
 import type { RemoteNotesService } from "./notes.ts";
+import type { CarryRemote, CommentCarry } from "../comments/carry.ts";
 import {
   isPersonPictureBytes,
   remotePictureChannels,
@@ -131,7 +137,8 @@ export function registerRemoteIpc(
   viewCache: ViewCache | null = null,
   notes: RemoteNotesService | null = null,
   pictures: PersonPictureStore | null = null,
-): { reader: CloudSessionsReader; handoffCloud: HandoffCloud; cloudLinks: () => Promise<CloudLinkView[]> } {
+  carry: () => CommentCarry | null = () => null,
+): { reader: CloudSessionsReader; handoffCloud: HandoffCloud; cloudLinks: () => Promise<CloudLinkView[]>; carryRemote: CarryRemote } {
   // 只给原型截「读取中」用，真实数据源不读它
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
   const fixtureDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
@@ -204,28 +211,47 @@ export function registerRemoteIpc(
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
   // fixture 用另一个文件：合成的地址不混进真的名单
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
-  const cloudLinks = registerRemoteSetupIpc(scene, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"));
-  registerRemoteNotesIpc(scene, service, notes);
+  const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
+  const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
+  const setupFixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
+  const notesFixture = scene === null ? null : new RemoteNotesFixture(scene, broadcastFixture);
+  const cloudLinks = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"), carry);
+  registerRemoteNotesIpc(notesFixture, service, notes);
   registerRemotePicturesIpc(scene, pictures);
+  const carryRemote: CarryRemote =
+    setupFixture !== null && notesFixture !== null
+      ? {
+          commentsOf: async (local, sessionIds) => {
+            const view = setupFixture.links().find((link) => link.localWorkspaceId === local);
+            return view === undefined ? null : notesFixture.linkComments(view, sessionIds);
+          },
+          upload: async (local, entries) => {
+            const view = setupFixture.links().find((link) => link.localWorkspaceId === local && link.state !== "pending-unlink");
+            return view !== undefined && notesFixture.importComments(view, entries);
+          },
+          dropped: (local, sessionIds) => {
+            const view = setupFixture.links().find((link) => link.localWorkspaceId === local);
+            if (view !== undefined) notesFixture.dropLinkComments(view.linkId, sessionIds);
+          },
+          linkId: async (local) => setupFixture.links().find((link) => link.localWorkspaceId === local && link.state !== "pending-unlink")?.linkId ?? null,
+        }
+      : {
+          commentsOf: (local, sessionIds) => notes?.linkComments(local, sessionIds) ?? Promise.resolve(null),
+          upload: (local, entries) => notes?.importComments(local, entries) ?? Promise.resolve(false),
+          dropped: () => undefined,
+          linkId: async (local) => (await cloudLinks()).find((link) => link.localWorkspaceId === local && link.state !== "pending-unlink")?.linkId ?? null,
+        };
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
-    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks };
+    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks, carryRemote };
   }
-  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks };
+  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks, carryRemote };
 }
 
 const NOTES_OFF = "shared workspace notes not available";
 
 /** 留言本身跟着快照推，没有读通道 */
-function registerRemoteNotesIpc(scene: RemoteFixtureScene | null, service: RemoteService, notes: RemoteNotesService | null): void {
-  const fixture =
-    scene === null
-      ? null
-      : new RemoteNotesFixture(scene, (snapshot) => {
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
-          }
-        });
+function registerRemoteNotesIpc(fixture: RemoteNotesFixture | null, service: RemoteService, notes: RemoteNotesService | null): void {
   ipcMain.handle(remoteNotesChannels.post, async (_e, raw: unknown): Promise<RemoteNotePostResult> => {
     if (!isRemoteNotePostArgs(raw)) throw new Error("invalid note-post args");
     if (fixture === null) return notes === null ? { ok: false, failure: "offline", detail: NOTES_OFF } : notes.post(raw);
@@ -243,6 +269,18 @@ function registerRemoteNotesIpc(scene: RemoteFixtureScene | null, service: Remot
     if (!isRemoteNotesSeenArgs(raw)) throw new Error("invalid notes-seen args");
     if (fixture !== null) fixture.markSeen(raw);
     else await service.markNotesSeen(raw);
+  });
+  ipcMain.handle(remoteCommentChannels.post, async (_e, raw: unknown): Promise<RemoteCommentPostResult> => {
+    if (!isRemoteCommentPostArgs(raw)) throw new Error("invalid comment-post args");
+    if (fixture === null) return notes === null ? { ok: false, failure: "offline", detail: NOTES_OFF } : notes.postComment(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.postComment(raw);
+  });
+  ipcMain.handle(remoteCommentChannels.mark, async (_e, raw: unknown): Promise<RemoteThreadMarkResult> => {
+    if (!isRemoteThreadMarkArgs(raw)) throw new Error("invalid thread-mark args");
+    if (fixture === null) return notes === null ? { ok: false, failure: "offline", detail: NOTES_OFF } : notes.markThread(raw);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return fixture.markThread(raw);
   });
 }
 
@@ -283,14 +321,13 @@ export function broadcastCloudLinks(views: CloudLinkView[]): void {
 /** fixture 的初始名单由 ORBITA_CLOUD_FIXTURE=empty|typical|full 定 */
 function registerRemoteSetupIpc(
   scene: RemoteFixtureScene | null,
+  fixture: RemoteSetupFixture | null,
   setup: CloudSetupService | null,
   mirror: MirrorService | null,
   pending: PendingAdditionsStore,
   relayDraftsPath: string,
+  carry: () => CommentCarry | null,
 ): () => Promise<CloudLinkView[]> {
-  const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
-  const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
-  const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
   const real = (): CloudSetupService => {
     if (setup === null) throw new Error(SETUP_OFF);
     return setup;
@@ -386,12 +423,18 @@ function registerRemoteSetupIpc(
   ipcMain.handle(remoteSetupChannels.links, links);
   ipcMain.handle(remoteSetupChannels.linkWorkspace, async (_e, raw: unknown): Promise<CloudLinkResult> => {
     if (!isCloudLinkArgs(raw)) throw new Error("invalid link-workspace args");
-    if (fixture === null) return mirror === null ? { ok: false, failure: "offline", detail: MIRROR_OFF } : mirror.link(raw);
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return fixture.link(raw);
+    let result: CloudLinkResult;
+    if (fixture === null) result = mirror === null ? { ok: false, failure: "offline", detail: MIRROR_OFF } : await mirror.link(raw);
+    else {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      result = fixture.link(raw);
+    }
+    if (result.ok) await carry()?.share(raw.localWorkspaceId, null).catch(() => 0);
+    return result;
   });
   ipcMain.handle(remoteSetupChannels.unlinkWorkspace, async (_e, raw: unknown): Promise<CloudUnlinkResult> => {
     if (!isCloudUnlinkArgs(raw)) throw new Error("invalid unlink-workspace args");
+    await carry()?.takeBack(raw.localWorkspaceId, null).catch(() => 0);
     if (fixture === null) return mirror === null ? { ok: true, deleted: true } : mirror.unlink(raw);
     await new Promise((resolve) => setTimeout(resolve, 500));
     return fixture.unlink(raw);

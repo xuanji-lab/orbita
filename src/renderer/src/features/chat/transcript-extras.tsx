@@ -1,16 +1,69 @@
 /**
- * 对话区给外面挂东西的口子：ChatView 只管摆，不懂挂进来的是什么。按格的键同 ChatView 里那一格（用户消息是记录 id，助手的文本块是 `记录 id:块下标`）。
+ * 对话区给外面挂东西的口子：ChatView 只管摆，不懂挂进来的是什么。
  * 历史行是虚拟化的：要在一条消息里找字、滚过去，得先用 revealMessage 让它那一行挂载。
  */
-import { createContext, useContext } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, type CSSProperties } from "react";
 import type { TextQuote } from "@shared/quote";
 import type { QuoteDestination } from "./quote-basket.ts";
 
-export const MessageAnnexContext = createContext<((entryKey: string) => React.ReactNode) | null>(null);
+/** 这段转录里的引用卡：出自哪（basket 的 source）、放进哪个输入框、刚新开的那张 */
+export interface MarginQuotes {
+  source: string;
+  destination: QuoteDestination;
+  fresh: string | null;
+}
 
-export function MessageAnnex(props: { entryKey: string }) {
-  const annex = useContext(MessageAnnexContext);
-  return annex === null ? null : <>{annex(props.entryKey)}</>;
+/**
+ * 消息列右边的页边，与消息列在同一个滚动区里。open 时消息列让出 width；layer 盖在这一行上、跟着滚
+ * （标记、浮出来的卡），定位都以这一行为准。onRow 交出这一行与消息列，onWidth 报这一行的宽
+ */
+export interface TranscriptMargin {
+  open: boolean;
+  width: number;
+  /** 页边那一列的无障碍名 */
+  label: string;
+  aside: React.ReactNode;
+  layer: React.ReactNode;
+  /** 输入区上方的几行说明（出错、找不回原文的、没传上去的） */
+  notices: React.ReactNode;
+  onRow: (row: HTMLDivElement | null, column: HTMLDivElement | null) => void;
+  onWidth: (width: number) => void;
+  /** ChatView 报上这段转录的引用卡，卡与评论卡排在同一处 */
+  onQuotes: (quotes: MarginQuotes | null) => void;
+}
+
+export const TranscriptMarginContext = createContext<TranscriptMargin | null>(null);
+
+/** children 是消息列（.chat-col） */
+export function TranscriptMarginRow(props: { children: React.ReactNode }) {
+  const margin = useContext(TranscriptMarginContext);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const onRow = margin?.onRow;
+  const onWidth = margin?.onWidth;
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (row === null || onRow === undefined || onWidth === undefined) return undefined;
+    onRow(row, row.querySelector<HTMLDivElement>(":scope > .chat-col"));
+    const observer = new ResizeObserver(() => onWidth(row.clientWidth));
+    observer.observe(row);
+    onWidth(row.clientWidth);
+    return () => {
+      observer.disconnect();
+      onRow(null, null);
+    };
+  }, [onRow, onWidth]);
+  if (margin === null) return <>{props.children}</>;
+  return (
+    <div ref={rowRef} className="chat-margin-row" data-margin={margin.open || undefined} style={{ "--comment-margin-w": `${margin.width}px` } as CSSProperties}>
+      {props.children}
+      {margin.open && (
+        <aside className="comment-margin" aria-label={margin.label}>
+          {margin.aside}
+        </aside>
+      )}
+      <div className="comment-layer">{margin.layer}</div>
+    </div>
+  );
 }
 
 export interface SelectionAction {

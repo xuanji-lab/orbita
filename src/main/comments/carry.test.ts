@@ -1,0 +1,186 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LocalComment } from "../../shared/local-comments.ts";
+import type { NoteAnchor, RemoteNote } from "../../shared/remote-notes.ts";
+import type { SessionMeta } from "../../shared/session.ts";
+import { CommentCarry, localCopyOf, type CarryRemote } from "./carry.ts";
+import { LocalCommentStore } from "./local-store.ts";
+
+const ME = "a".repeat(32);
+const SAM = "b".repeat(32);
+const WS = "local-ws-1";
+const SESSION = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const KEPT = "1f8fad5b-d9cb-469f-a165-70867728950e";
+const LINK = "lk-0123456789abcdef";
+const ANCHOR: NoteAnchor = { turn: 1, role: "assistant", text: "表放在 tables/ablation.md", before: "", after: "" };
+
+const meta = (id: string, over: Partial<SessionMeta> = {}): SessionMeta =>
+  ({ id, title: "t", workspaceId: WS, createdAt: 1, updatedAt: 1, archived: false, ...over }) as SessionMeta;
+
+const note = (over: Partial<RemoteNote>): RemoteNote => ({
+  id: "00000000000000a1",
+  from: { id: SAM, name: "Sam Lee" },
+  to: { id: ME, name: "Alex Lin" },
+  text: "去掉自注意力那组也写上",
+  at: 10,
+  about: SESSION,
+  state: "open",
+  doneBy: null,
+  doneAt: null,
+  seen: false,
+  anchor: ANCHOR,
+  link: "lk-0123456789abcdef",
+  ...over,
+});
+
+async function rig(remote: Partial<CarryRemote>, metas: SessionMeta[]) {
+  const dir = await mkdtemp(join(tmpdir(), "orbita-carry-"));
+  const store = new LocalCommentStore(join(dir, "c.json"));
+  const uploads: LocalComment[][] = [];
+  const dropped: (ReadonlySet<string> | null)[] = [];
+  const carry = new CommentCarry({
+    store,
+    remote: {
+      commentsOf: async () => null,
+      upload: async (_ws, entries) => {
+        uploads.push([...entries]);
+        return true;
+      },
+      dropped: (_ws, sids) => dropped.push(sids),
+      linkId: async (ws) => (ws === WS ? LINK : null),
+      ...remote,
+    },
+    sessions: async () => metas,
+    meta: async (id) => metas.find((m) => m.id === id) ?? null,
+  });
+  return { store, carry, uploads, dropped, cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+describe("评论跟着会话走", () => {
+  test("localCopyOf：我写的 by 是 null；别人写的记下名字；不带锚的留言不抄", () => {
+    assert.equal(localCopyOf(note({ from: { id: ME, name: "Alex Lin" } }), ME)?.by, null);
+    assert.deepEqual(localCopyOf(note({}), ME)?.by, { name: "Sam Lee" });
+    assert.equal(localCopyOf(note({ anchor: undefined }), ME), null);
+    const reply = localCopyOf(note({ id: "00000000000000a2", thread: "00000000000000a1", re: "00000000000000a1", state: "done", doneAt: 20 }), ME);
+    assert.deepEqual([reply?.thread, reply?.re, reply?.state, reply?.doneAt], ["00000000000000a1", "00000000000000a1", "done", 20]);
+  });
+
+  test("收回本机（留在本地）：先把互联电脑上那条的评论抄回来，之后我还看得到；告诉远端可以删了", async () => {
+    let asked: ReadonlySet<string> | null = null;
+    const { store, carry, dropped, cleanup } = await rig(
+      {
+        commentsOf: async (_ws, sids) => {
+          asked = sids;
+          return { me: ME, notes: [note({}), note({ id: "00000000000000a2", from: { id: ME, name: "Alex Lin" }, thread: "00000000000000a1" })] };
+        },
+      },
+      [meta(SESSION)],
+    );
+    try {
+      await carry.keepLocalChanging(SESSION, true, "before");
+      assert.deepEqual([...(asked ?? [])], [SESSION]);
+      const kept = await store.list(SESSION);
+      assert.deepEqual(kept.map((item) => [item.id, item.by]), [
+        ["00000000000000a1", { name: "Sam Lee" }],
+        ["00000000000000a2", null],
+      ]);
+      assert.deepEqual(dropped.map((sids) => [...(sids ?? [])]), [[SESSION]]);
+      await carry.keepLocalChanging(SESSION, true, "after");
+      assert.equal((await store.list(SESSION)).length, 2, "之后那一拍不再抄");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("共享这条：本机我开的串传上去，传上去了本机删；留在本地的、没共享的工作区不传", async () => {
+    const { store, carry, uploads, cleanup } = await rig({}, [meta(SESSION), meta(KEPT, { keepLocal: true })]);
+    try {
+      await store.post({ sessionId: SESSION, text: "我的批注", anchor: ANCHOR });
+      await store.post({ sessionId: KEPT, text: "留在本地的", anchor: ANCHOR });
+      assert.equal(await carry.share(WS, null), 1);
+      assert.deepEqual(uploads.map((batch) => batch.map((item) => item.text)), [["我的批注"]]);
+      assert.deepEqual(await store.list(SESSION), []);
+      assert.equal((await store.list(KEPT)).length, 1);
+      assert.equal(await carry.share("another-ws", null), 0);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("聊天放进共享工作区：之后把本机的传上去；拿出来之前把那边的抄回本机", async () => {
+    const CHAT = "3f8fad5b-d9cb-469f-a165-70867728950e";
+    const metas = [meta(CHAT, { kind: "chat", workspaceId: null })];
+    let asked: string | null = null;
+    const { store, carry, uploads, cleanup } = await rig(
+      {
+        commentsOf: async (ws) => {
+          asked = ws;
+          return { me: ME, notes: [note({ about: CHAT })] };
+        },
+      },
+      metas,
+    );
+    try {
+      await store.post({ sessionId: CHAT, text: "聊天上的批注", anchor: ANCHOR });
+      metas[0] = meta(CHAT, { kind: "chat", workspaceId: null, sharedTo: { workspaceId: WS, linkId: LINK } });
+      await carry.chatShareChanging(CHAT, WS, "after");
+      assert.deepEqual(uploads.map((batch) => batch.map((item) => item.text)), [["聊天上的批注"]]);
+      await carry.chatShareChanging(CHAT, null, "before");
+      assert.equal(asked, WS);
+      assert.deepEqual((await store.list(CHAT)).map((item) => item.by), [{ name: "Sam Lee" }]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("关联换了（不是聊天记下的那一次）：聊天的不传", async () => {
+    const CHAT = "3f8fad5b-d9cb-469f-a165-70867728950e";
+    const { store, carry, uploads, cleanup } = await rig({}, [meta(CHAT, { kind: "chat", workspaceId: null, sharedTo: { workspaceId: WS, linkId: "lk-ffffffffffffffff" } })]);
+    try {
+      await store.post({ sessionId: CHAT, text: "聊天上的批注", anchor: ANCHOR });
+      assert.equal(await carry.share(WS, null), 0);
+      assert.deepEqual(uploads, []);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("只共享这一条：只传这一条的评论，同工作区别的会话的留在本机", async () => {
+    const OTHER = "2f8fad5b-d9cb-469f-a165-70867728950e";
+    const { store, carry, uploads, cleanup } = await rig({}, [meta(SESSION), meta(OTHER)]);
+    try {
+      await store.post({ sessionId: SESSION, text: "这一条的", anchor: ANCHOR });
+      await store.post({ sessionId: OTHER, text: "另一条的", anchor: ANCHOR });
+      assert.equal(await carry.share(WS, [SESSION]), 1);
+      assert.deepEqual(uploads.map((batch) => batch.map((item) => item.sessionId)), [[SESSION]]);
+      assert.equal((await store.list(OTHER)).length, 1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("传不上去（连不上、助手拒了）：本机那份留着", async () => {
+    const { store, carry, cleanup } = await rig({ upload: async () => false }, [meta(SESSION)]);
+    try {
+      await store.post({ sessionId: SESSION, text: "我的批注", anchor: ANCHOR });
+      assert.equal(await carry.share(WS, [SESSION]), 0);
+      assert.equal((await store.list(SESSION)).length, 1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("没共享（远端没有这个工作区）：收回什么都不做", async () => {
+    const { store, carry, dropped, cleanup } = await rig({}, [meta(SESSION)]);
+    try {
+      assert.equal(await carry.takeBack(WS, null), 0);
+      assert.deepEqual(await store.list(SESSION), []);
+      assert.deepEqual(dropped, []);
+    } finally {
+      await cleanup();
+    }
+  });
+});

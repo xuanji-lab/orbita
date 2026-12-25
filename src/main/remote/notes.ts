@@ -7,11 +7,19 @@
 import { readFile } from "node:fs/promises";
 import {
   commentBlockOf,
+  commentThreads,
   isNoteAnchor,
   noteActionAllowed,
   noteTextProblem,
   isNoteId,
+  threadMayMark,
   type NoteAnchor,
+  type RemoteCommentPostArgs,
+  type RemoteCommentPostFailure,
+  type RemoteCommentPostResult,
+  type RemoteThreadMarkArgs,
+  type RemoteThreadMarkFailure,
+  type RemoteThreadMarkResult,
   type RemoteNote,
   type RemoteNotePerson,
   type RemoteNotePostArgs,
@@ -21,8 +29,9 @@ import {
   type RemoteWorkspaceNotes,
 } from "../../shared/remote-notes.ts";
 import { isPersonId } from "../../shared/remote-setup.ts";
-import { isCloudWorkspaceId } from "../../shared/cloud-mirror.ts";
+import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { isUuid, type RemoteAuthor, type RemoteSnapshot, type RemoteWorkspace } from "../../shared/remote-sessions.ts";
+import type { LocalComment } from "../../shared/local-comments.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -41,6 +50,9 @@ interface HelperNote {
   doneBy: string | null;
   doneAt: number | null;
   anchor?: NoteAnchor;
+  thread?: string;
+  re?: string;
+  link?: string;
 }
 
 export interface HostNotes {
@@ -74,6 +86,11 @@ function parseHelperNote(raw: unknown): HelperNote | null {
   const done = state === "done" && isPersonId(doneBy) && isMs(doneAt);
   const anchor: unknown = Reflect.get(raw, "anchor");
   const anchored = isNoteAnchor(anchor) && about !== null && to !== "everyone";
+  const thread: unknown = Reflect.get(raw, "thread");
+  const re: unknown = Reflect.get(raw, "re");
+  const link: unknown = Reflect.get(raw, "link");
+  // 回复没了锚就归不进串里；镜像上的评论没了关联就会被当成互联电脑上同 id 会话的：都当这条不在
+  if ((thread !== undefined && (!isNoteId(thread) || !anchored)) || (link !== undefined && (!isLinkId(link) || about === null))) return null;
   return {
     id,
     ws,
@@ -86,6 +103,9 @@ function parseHelperNote(raw: unknown): HelperNote | null {
     doneBy: done ? doneBy : null,
     doneAt: done ? doneAt : null,
     ...(anchored ? { anchor: { turn: anchor.turn, role: anchor.role, text: anchor.text, before: anchor.before, after: anchor.after } } : {}),
+    ...(thread === undefined ? {} : { thread }),
+    ...(thread !== undefined && isNoteId(re) ? { re } : {}),
+    ...(link === undefined ? {} : { link }),
   };
 }
 
@@ -146,6 +166,9 @@ export function workspaceNotes(
       doneAt: note.doneAt === null ? null : note.doneAt - skew,
       seen: false,
       ...(note.anchor === undefined ? {} : { anchor: note.anchor }),
+      ...(note.thread === undefined ? {} : { thread: note.thread }),
+      ...(note.re === undefined ? {} : { re: note.re }),
+      ...(note.link === undefined ? {} : { link: note.link }),
     }));
   return { items, truncated: host.truncated, people: people.map((p) => ({ id: p.id, name: p.name })) };
 }
@@ -291,11 +314,6 @@ export class RemoteNotesService {
     if (about === undefined && args.about !== null) {
       return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };
     }
-    if (args.anchor !== undefined) {
-      const blocked = about === undefined ? "unsigned" : commentBlockOf(workspace, about);
-      if (blocked !== null) return { ok: false, failure: "unaddressable", detail: `cannot comment on this session (${blocked})` };
-      if (about?.author?.id !== args.to) return { ok: false, failure: "unaddressable", detail: "a comment must be addressed to the session's owner" };
-    }
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
       await callHelper(this.deps.exec, host.ssh, helperPath, {
@@ -306,18 +324,12 @@ export class RemoteNotesService {
           to: args.to,
           text: args.text.trim(),
           about: args.about,
-          ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
         },
       });
     } catch (error) {
       if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.message };
       if (error instanceof HelperCallError) {
-        const failure =
-          error.code === "no-identity"
-            ? "no-name"
-            : error.code === "unknown-recipient" || error.code === "unknown-workspace" || error.code === "unaddressable"
-              ? error.code
-              : "invalid";
+        const failure = error.code === "no-identity" ? "no-name" : error.code === "unknown-recipient" || error.code === "unknown-workspace" ? error.code : "invalid";
         return { ok: false, failure, detail: error.message };
       }
       return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
@@ -357,4 +369,159 @@ export class RemoteNotesService {
     await this.deps.sync();
     return { ok: true };
   }
+
+  /**
+   * 镜像会话：快照里有这条副本（别人的）就按它的署名查；我自己的副本不在快照里，按本机记着的共享关联认。
+   * 回复先按快照看那一串：已完成的不调助手；快照里还没有（刚发的串）交给助手判
+   */
+  async postComment(args: RemoteCommentPostArgs): Promise<RemoteCommentPostResult> {
+    const resolved = await this.resolve(args.host, args.workspaceId);
+    if ("failure" in resolved) {
+      return { ok: false, failure: resolved.failure === "missing" ? "unknown-workspace" : resolved.failure, detail: resolved.detail };
+    }
+    const { host, workspace, me } = resolved;
+    const config = await this.deps.loadConfig();
+    const mine =
+      args.link !== undefined &&
+      (config?.links ?? []).some((link) => link.linkId === args.link && link.computerId === host.id && link.cloudWorkspaceId === workspace.id && !link.pendingUnlink);
+    const summary = workspace.sessions.find((session) => session.id === args.about && session.origin?.linkId === args.link);
+    if (!mine) {
+      if (summary === undefined) return { ok: false, failure: "unaddressable", detail: "no such session in this shared workspace" };
+      const blocked = commentBlockOf(workspace, summary);
+      if (blocked !== null) return { ok: false, failure: "unaddressable", detail: `cannot comment on this session (${blocked})` };
+    }
+    if (args.thread !== undefined) {
+      const thread = commentThreads(workspace.notes.items, args.about, args.link).find((candidate) => candidate.id === args.thread);
+      if (thread?.state === "done") return { ok: false, failure: "thread-done", detail: "this thread is marked done; reopen it to reply" };
+    }
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      await callHelper(this.deps.exec, host.ssh, helperPath, {
+        cmd: "comment-post",
+        args: {
+          identityId: me,
+          workspaceId: workspace.id,
+          about: args.about,
+          text: args.text.trim(),
+          ...(args.link === undefined ? {} : { link: args.link }),
+          ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
+          ...(args.thread === undefined ? {} : { thread: args.thread }),
+          ...(args.re === undefined ? {} : { re: args.re }),
+        },
+      });
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.message };
+      if (error instanceof HelperCallError) {
+        const known: readonly RemoteCommentPostFailure[] = ["unknown-workspace", "unaddressable", "thread-gone", "thread-done"];
+        const failure: RemoteCommentPostFailure =
+          error.code === "no-identity"
+            ? "no-name"
+            : error.code === "unknown-command"
+              ? "old-helper"
+              : (known.find((code) => code === error.code) ?? "invalid");
+        if (failure === "thread-gone") await this.deps.sync();
+        return { ok: false, failure, detail: error.message };
+      }
+      return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
+    }
+    await this.deps.sync();
+    return { ok: true };
+  }
+
+  async markThread(args: RemoteThreadMarkArgs): Promise<RemoteThreadMarkResult> {
+    const resolved = await this.resolve(args.host, args.workspaceId);
+    if ("failure" in resolved) {
+      return { ok: false, failure: resolved.failure === "missing" ? "not-found" : resolved.failure, detail: resolved.detail };
+    }
+    const { host, workspace, me } = resolved;
+    const entries = workspace.notes.items.filter((note) => note.anchor !== undefined && (note.thread ?? note.id) === args.thread);
+    if (entries.length === 0) return { ok: false, failure: "not-found", detail: "no such thread in this shared workspace" };
+    if (!threadMayMark({ entries }, me)) {
+      return { ok: false, failure: "not-allowed", detail: "only people who wrote in this thread, or the session's owner, can mark it" };
+    }
+    if (entries.every((note) => note.state === args.state)) return { ok: true };
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      await callHelper(this.deps.exec, host.ssh, helperPath, { cmd: "thread-mark", args: { identityId: me, thread: args.thread, state: args.state } });
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.message };
+      if (error instanceof HelperCallError) {
+        const failure: RemoteThreadMarkFailure =
+          error.code === "no-identity"
+            ? "no-name"
+            : error.code === "unknown-command"
+              ? "old-helper"
+              : error.code === "not-found" || error.code === "not-allowed"
+                ? error.code
+                : "invalid";
+        if (failure === "not-found") await this.deps.sync();
+        return { ok: false, failure, detail: error.message };
+      }
+      return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
+    }
+    await this.deps.sync();
+    return { ok: true };
+  }
+
+  /** 收回本机用：这个本地工作区共享到的关联上、快照里此刻的评论（我是关联的主人） */
+  async linkComments(localWorkspaceId: string, sessionIds: ReadonlySet<string> | null): Promise<{ me: string; notes: RemoteNote[] } | null> {
+    const config = await this.deps.loadConfig();
+    const link = config?.links.find((candidate) => candidate.localWorkspaceId === localWorkspaceId);
+    const host = link === undefined ? undefined : config?.hosts.find((candidate) => candidate.id === link.computerId);
+    if (link === undefined || host === undefined) return null;
+    const workspace = this.deps.getSnapshot()?.workspaces.find((candidate) => candidate.host === host.name && candidate.id === link.cloudWorkspaceId);
+    if (workspace === undefined) return null;
+    const notes = workspace.notes.items.filter(
+      (note) => note.link === link.linkId && note.about !== null && (sessionIds === null || sessionIds.has(note.about)),
+    );
+    return { me: link.ownerId, notes };
+  }
+
+  /** 共享出去用：本机我开的那几串随副本传上去；连不上、助手拒了都回 false，本机那份留着 */
+  async importComments(localWorkspaceId: string, entries: readonly LocalComment[]): Promise<boolean> {
+    const config = await this.deps.loadConfig();
+    const link = config?.links.find((candidate) => candidate.localWorkspaceId === localWorkspaceId && !candidate.pendingUnlink);
+    const host = link === undefined ? undefined : config?.hosts.find((candidate) => candidate.id === link.computerId);
+    if (link === undefined || host === undefined) return false;
+    // 第一条撤回了的串：最早那条回复顶上当第一条
+    const ids = new Set(entries.map((entry) => entry.id));
+    const heads = new Map<string, string>();
+    for (const entry of [...entries].sort((a, b) => a.at - b.at)) {
+      if (entry.thread !== undefined && !ids.has(entry.thread) && !heads.has(entry.thread)) heads.set(entry.thread, entry.id);
+    }
+    const parentOf = (entry: LocalComment): string | undefined => {
+      if (entry.thread === undefined) return undefined;
+      const parent = ids.has(entry.thread) ? entry.thread : heads.get(entry.thread);
+      return parent === entry.id ? undefined : parent;
+    };
+    const ordered = [...entries].sort((a, b) => (parentOf(a) === undefined ? 0 : 1) - (parentOf(b) === undefined ? 0 : 1) || a.at - b.at);
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      await callHelper(this.deps.exec, host.ssh, helperPath, {
+        cmd: "comment-import",
+        args: {
+          identityId: link.ownerId,
+          linkId: link.linkId,
+          entries: ordered.map((entry) => {
+            const parent = parentOf(entry);
+            return {
+              key: entry.id,
+              about: entry.sessionId,
+              text: entry.text,
+              anchor: entry.anchor,
+              at: entry.at,
+              state: entry.state,
+              ...(parent === undefined ? {} : { thread: parent }),
+              ...(entry.re === undefined || !ids.has(entry.re) ? {} : { re: entry.re }),
+            };
+          }),
+        },
+      });
+    } catch {
+      return false;
+    }
+    await this.deps.sync();
+    return true;
+  }
+
 }

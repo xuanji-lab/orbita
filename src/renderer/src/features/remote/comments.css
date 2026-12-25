@@ -1,34 +1,222 @@
+/*
+ * 评论：正文里一层淡淡的高亮；卡在消息列右边的页边里与那段话齐平（TranscriptComments.tsx）。
+ * 页边开着时消息列让出页边那一列，不盖正文；放不下时段尾一个带数的小标，点开浮出同一张卡。
+ */
 ::highlight(orbita-comment) {
   background-color: color-mix(in srgb, var(--color-warning) 16%, transparent);
 }
+::highlight(orbita-comment-done) {
+  background-color: color-mix(in srgb, var(--color-text-tertiary) 9%, transparent);
+}
 
-.comment-thread {
-  display: grid;
+.chat-margin-row {
+  position: relative;
+}
+.chat-margin-row[data-margin] {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-4);
+}
+.chat-margin-row[data-margin] > .chat-col {
+  flex: 0 1 var(--content-max-width);
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+.comment-margin {
+  position: relative;
+  display: flex;
+  flex: 0 0 var(--comment-margin-w);
+  flex-direction: column;
+  min-width: 0;
+}
+/* 顶上那一排键停在页边可见区的顶上：被 active 顶上去的卡从它底下滑过；上面那一截（滚动区的内边距）也盖住，不让卡从上面露出来 */
+.comment-margin-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-bottom: var(--space-1);
+  background: var(--color-bg-panel);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.comment-margin-head::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: var(--space-8);
+  background: inherit;
+}
+.comment-margin-head:empty {
+  display: none;
+}
+.comment-margin-empty {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+.comment-margin-toggle {
+  display: inline-flex;
+  align-items: center;
   gap: var(--space-1);
-  align-self: stretch;
-  margin: var(--space-1) 0 var(--space-2);
-  padding-left: var(--content-hem);
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+  cursor: pointer;
 }
-.user-turn > .comment-thread {
-  align-self: flex-end;
-  width: min(100%, var(--bubble-max-width));
-  padding-left: 0;
+.comment-margin-toggle:hover {
+  color: var(--color-text-secondary);
 }
-/* 气泡旁有头像时让出头像那一列（头像 32 + 间隔 --space-2），右边与气泡对齐，左边不越过回答正文 */
-.user-turn:has(.user-bubble-row) > .comment-thread {
-  width: min(100% - var(--space-8) - var(--space-2) - var(--content-hem), var(--bubble-max-width));
-  margin-right: calc(var(--space-8) + var(--space-2));
+.comment-margin-cards {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
 }
-.comment {
+.comment-margin-lost {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-4);
+}
+.comment-margin-lost-head {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+.comment-lost {
+  display: grid;
+  gap: var(--space-2);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.comment-layer {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-float);
+  pointer-events: none;
+}
+.comment-layer > *,
+.comment-layer [data-comment-floating] > * {
+  pointer-events: auto;
+}
+/* 段尾右上角一个带数的角标，像上标，尽量少压后面的字 */
+.comment-marker {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-3);
+  height: var(--space-3);
+  padding: 0 var(--space-0-5);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 40%, transparent);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-panel);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.comment-marker:hover {
+  color: var(--color-text-primary);
+}
+.comment-floating {
+  position: absolute;
+}
+
+.comment-card {
+  display: grid;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border-left: 2px solid color-mix(in srgb, var(--color-warning) 45%, transparent);
-  background: var(--color-bg-muted);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border: 1px solid var(--color-border-subtle);
+  border-left: 2px solid color-mix(in srgb, var(--color-warning) 50%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+  box-shadow: var(--shadow-card);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
 }
-.comment[data-state="done"] {
+.comment-card[data-place="margin"] {
+  position: absolute;
+  right: 0;
+  left: 0;
+  transition: top 120ms var(--ease-out-quint);
+}
+.comment-card[data-place="floating"] {
+  box-shadow: var(--shadow-popover);
+}
+.comment-editor[data-place="floating"] {
+  position: absolute;
+}
+.comment-card[data-state="done"] {
   border-left-color: var(--color-border-subtle);
+}
+.comment-card[data-flash] {
+  animation: comment-flash 1.2s var(--ease-out-quint);
+}
+@keyframes comment-flash {
+  0%,
+  40% {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 22%, transparent);
+  }
+}
+.comment-quote {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+  overflow-wrap: anywhere;
+}
+button.comment-quote {
+  cursor: pointer;
+}
+button.comment-quote:hover {
+  color: var(--color-text-primary);
+}
+.comment-retracted {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.comment-entry {
+  display: grid;
+  gap: var(--space-0-5);
+  margin: 0 calc(var(--space-1) * -1);
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+}
+.comment-entry + .comment-entry {
+  border-top: 1px solid var(--color-border-subtle);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.comment-entry[data-pulse] {
+  animation: comment-pulse 1.2s var(--ease-out-quint);
+}
+@keyframes comment-pulse {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  }
 }
 .comment-head {
   display: flex;
@@ -39,40 +227,75 @@
   line-height: var(--line-height-ui);
   color: var(--color-text-tertiary);
 }
+.comment-entry[data-unseen] .comment-head::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
 .comment-who {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.comment-quote {
-  margin: 0;
+.comment-re {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  justify-self: start;
   padding: 0;
   border: none;
   background: none;
-  text-align: left;
   font-family: var(--font-family-base);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   line-height: var(--line-height-ui);
-  color: var(--color-text-secondary);
-  overflow-wrap: anywhere;
+  color: var(--color-text-tertiary);
 }
-button.comment-quote {
+button.comment-re {
   cursor: pointer;
 }
-button.comment-quote:hover {
+button.comment-re:hover {
   color: var(--color-text-primary);
 }
 .comment-text {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: var(--font-size-base);
+  font-size: var(--font-size-sm);
   line-height: var(--line-height-reading);
   color: var(--color-text-primary);
 }
-.comment[data-state="done"] .comment-text {
+.comment-card[data-state="done"] .comment-text {
   color: var(--color-text-secondary);
+}
+.comment-entry-acts {
+  display: flex;
+  gap: var(--space-2);
+}
+.comment-entry-acts:empty {
+  display: none;
+}
+.comment-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+.comment-link:hover {
+  color: var(--color-text-primary);
+}
+.comment-link.danger,
+.comment-link.danger:hover {
+  color: var(--color-danger);
 }
 .comment-done-by {
   display: inline-flex;
@@ -90,57 +313,30 @@ button.comment-quote:hover {
 .comment-acts:empty {
   display: none;
 }
-.comment-done-fold {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  justify-self: start;
-  padding: 0;
-  border: none;
-  background: none;
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-xs);
-  line-height: var(--line-height-ui);
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-}
-.user-turn > .comment-thread .comment-done-fold {
-  justify-self: end;
-}
-.comment-done-fold:hover {
-  color: var(--color-text-secondary);
-}
-.comment-lost {
+.comment-reply {
   display: grid;
-  gap: var(--space-1);
-  max-height: 240px;
-  overflow-y: auto;
-  margin-bottom: var(--space-2);
+  gap: var(--space-1-5);
 }
 .comment-editor {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-panel);
+  border-left-color: var(--color-accent);
 }
 .comment-editor-text {
   width: 100%;
   height: auto;
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-1-5) var(--space-2);
   resize: vertical;
   font-family: var(--font-family-base);
+  font-size: var(--font-size-sm);
   line-height: var(--line-height-reading);
 }
 .comment-editor-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1-5);
 }
 .comment-editor-row .comment-editor-hint {
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0;
 }
 .comment-editor-hint {
@@ -152,6 +348,51 @@ button.comment-quote:hover {
   font-size: var(--font-size-xs);
   color: var(--color-danger);
 }
+.comment-visibility {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+/* 不可点的按键不随悬停变样 */
+.comment-card .pv-btn:disabled,
+.quote-slot .pv-btn:disabled {
+  pointer-events: none;
+}
+
+/* 右栏读别人的会话：状态卡（只有「评论」一行）要一个定位的容器 */
+.comment-reader-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+.comment-reader-host > :first-child {
+  flex: 1;
+  min-height: 0;
+}
+.comment-reader-host:has(.cs-collapsed) .chat-pane {
+  padding-top: calc(var(--control-height-sm) + var(--space-3));
+}
+
+.cs-comments[data-flash] {
+  animation: comment-row-flash 1.6s var(--ease-out-quint);
+}
+@keyframes comment-row-flash {
+  0%,
+  50% {
+    background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  }
+}
+.cs-collapsed .cs-comments {
+  padding-left: var(--space-1);
+  border-left: 1px solid var(--color-border-subtle);
+}
+
 .quote-toolbar-why {
   flex-basis: 100%;
   margin: 0;
@@ -166,4 +407,30 @@ button.comment-quote:hover {
 }
 .quote-toolbar button:disabled:hover {
   background: transparent;
+}
+
+/* 引用卡借页边与浮卡的位置：卡本身的样子在 quote-basket.css */
+.quote-slot[data-place="margin"] {
+  position: absolute;
+  right: 0;
+  left: 0;
+  transition: top 120ms var(--ease-out-quint);
+}
+/* 引用卡里摘的那段与评论卡的摘句同一个角色，用同一种字 */
+.quote-slot .quote-card-passage {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+/* 引用卡那一行输入与评论框同一种正文字 */
+.quote-slot .quote-card-ask {
+  font-size: var(--font-size-sm);
+}
+.quote-slot > .quote-card {
+  box-shadow: var(--shadow-card);
+}
+.quote-slot[data-place="floating"] > .quote-card {
+  box-shadow: var(--shadow-popover);
+}
+.quote-slot[data-flash] > .quote-card {
+  animation: comment-flash 1.2s var(--ease-out-quint);
 }
