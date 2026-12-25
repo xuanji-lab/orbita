@@ -30,14 +30,26 @@
   flex-direction: column;
   min-width: 0;
 }
+/* 顶上那一排键停在页边可见区的顶上：被 active 顶上去的卡从它底下滑过；上面那一截（滚动区的内边距）也盖住，不让卡从上面露出来 */
 .comment-margin-head {
-  position: relative;
+  position: sticky;
+  top: 0;
   z-index: 1;
+  padding-bottom: var(--space-1);
   background: var(--color-bg-panel);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
+}
+.comment-margin-head::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: var(--space-8);
+  background: inherit;
 }
 .comment-margin-head:empty {
   display: none;
@@ -345,8 +357,10 @@ button.comment-re:hover {
   line-height: var(--line-height-ui);
   color: var(--color-text-tertiary);
 }
-.comment-visibility[data-private] {
-  color: var(--color-text-secondary);
+/* 不可点的按键不随悬停变样 */
+.comment-card .pv-btn:disabled,
+.quote-slot .pv-btn:disabled {
+  pointer-events: none;
 }
 
 /* 右栏读别人的会话：状态卡（只有「评论」一行）要一个定位的容器 */
@@ -401,6 +415,15 @@ button.comment-re:hover {
   right: 0;
   left: 0;
   transition: top 120ms var(--ease-out-quint);
+}
+/* 引用卡里摘的那段与评论卡的摘句同一个角色，用同一种字 */
+.quote-slot .quote-card-passage {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+/* 引用卡那一行输入与评论框同一种正文字 */
+.quote-slot .quote-card-ask {
+  font-size: var(--font-size-sm);
 }
 .quote-slot > .quote-card {
   box-shadow: var(--shadow-card);

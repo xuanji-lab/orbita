@@ -120,16 +120,24 @@ function marginQuotesSig(quotes: MarginQuotes): string {
 /** 跟着会话与卡记，不跟着输入框：输入框在页边与浮卡之间挪、页边开合时会重挂 */
 const drafts = commentDrafts();
 
-/** 那张卡（连同它那段话）在滚动区里整张露出来；滚刚好够的一点 */
-function revealCard(card: HTMLElement, row: HTMLElement, where: Geo | undefined): void {
+/**
+ * 那张卡（连同它那段话）在滚动区里整张露出来；滚刚好够的一点。页边里的卡不算压在页边顶上那一排键底下的那截。
+ * onlyIfSeen：版面变了之后补的那一下，那段话本来就不在可见区里（人滚走了）就不去拽
+ */
+function revealCard(card: HTMLElement, row: HTMLElement, where: Geo | undefined, onlyIfSeen: boolean): void {
   const container = row.closest<HTMLElement>(".scroll");
   if (container === null) return;
   const box = container.getBoundingClientRect();
   const rect = card.getBoundingClientRect();
-  const passageTop = where === undefined ? rect.top : row.getBoundingClientRect().top + where.top;
+  const rowTop = row.getBoundingClientRect().top;
+  const passageTop = where === undefined ? rect.top : rowTop + where.top;
+  const head = card.closest(".comment-margin")?.querySelector<HTMLElement>(".comment-margin-head") ?? null;
+  const headBottom = head === null || head.offsetHeight === 0 ? -Infinity : head.getBoundingClientRect().bottom;
+  const view = { top: Math.max(0, box.top), bottom: Math.min(window.innerHeight, box.bottom) };
+  if (onlyIfSeen && (where === undefined || rowTop + where.endBottom < view.top || passageTop > view.bottom)) return;
   const delta = revealDelta(
     { top: Math.min(rect.top, passageTop), bottom: rect.bottom },
-    { top: Math.max(0, box.top), bottom: Math.min(window.innerHeight, box.bottom) },
+    { top: Math.max(view.top, headBottom), bottom: view.bottom },
     REVEAL_PAD,
   );
   if (Math.abs(delta) >= 1) container.scrollBy({ top: delta, behavior: "smooth" });
@@ -280,8 +288,8 @@ export function useTranscriptComments(args: {
     });
   }, []);
   // 刚打开、刚点到的那张卡：等它落定（量完高、排好位）再让它整张露出来
-  const [reveal, setReveal] = useState<{ key: string; token: number } | null>(null);
-  const show = useCallback((key: string) => setReveal({ key, token: Date.now() }), []);
+  const [reveal, setReveal] = useState<{ key: string; token: number; onlyIfSeen: boolean } | null>(null);
+  const show = useCallback((key: string) => setReveal({ key, token: Date.now(), onlyIfSeen: false }), []);
   const [flashCard, setFlashCard] = useState<{ id: string; token: number } | null>(null);
   const [showDone, setShowDone] = useState(false);
   const [lostOpen, setLostOpen] = useState(false);
@@ -400,7 +408,7 @@ export function useTranscriptComments(args: {
       if (row !== null && card !== null) {
         const rect = card.getBoundingClientRect();
         if (last !== null && Math.abs(rect.top - last.top) < 0.5 && Math.abs(rect.height - last.height) < 0.5) {
-          revealCard(card, row, geoRef.current.get(reveal.key));
+          revealCard(card, row, geoRef.current.get(reveal.key), reveal.onlyIfSeen);
           return;
         }
         last = { top: rect.top, height: rect.height };
@@ -412,6 +420,19 @@ export function useTranscriptComments(args: {
       if (frame !== 0) cancelAnimationFrame(frame);
     };
   }, [reveal]);
+
+  // 版面在开着的那张卡底下变了（页边与浮卡互换、页边打开、右栏或状态卡挤窄了这一行）：等它落到新位置再露一次
+  const shownKey = marginShown ? active : (floating ?? (editing !== null ? EDITING : null));
+  const shownKeyRef = useRef(shownKey);
+  shownKeyRef.current = shownKey;
+  const layoutSig = `${marginShown}:${Math.round(rowWidth)}`;
+  const lastLayout = useRef(layoutSig);
+  useEffect(() => {
+    if (lastLayout.current === layoutSig) return;
+    lastLayout.current = layoutSig;
+    const key = shownKeyRef.current;
+    if (key !== null) setReveal({ key, token: Date.now(), onlyIfSeen: true });
+  }, [layoutSig]);
 
   // 点正文里标着的那段：页边开着就让它的卡闪一下，关着 / 放不下就浮出那张卡
   useEffect(() => {
@@ -1059,7 +1080,7 @@ function CommentEntry(props: {
   const mine = note.from.id === props.thread.me;
   return (
     <div className="comment-entry" data-entry-id={note.id} data-unseen={props.unseen || undefined} data-pulse={props.pulse || undefined}>
-      <div className="comment-head" title={t.time.dateTime(note.at)}>
+      <div className="comment-head">
         <span className="comment-who">{t.comments.who(props.nameOf(note), relativeTime(note.at, t))}</span>
       </div>
       {props.replied !== null && (
