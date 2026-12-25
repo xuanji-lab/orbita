@@ -350,17 +350,10 @@
 .pv-badge.pv-test-bad {
   color: var(--color-danger);
 }
-/* 行操作：悬停 / 键盘进入这一行才浮现；二次确认删除与测试中常驻（.pinned） */
+/* 行操作：型号行本身不可点，测试 / 移除常驻可见（悬停只给点了会动的东西） */
 .pv-acts {
   display: flex;
   gap: var(--space-0-5);
-  opacity: 0;
-  transition: opacity var(--duration-instant) var(--ease-standard);
-}
-.pv-mitem:hover .pv-acts,
-.pv-mitem:focus-within .pv-acts,
-.pv-mitem.pinned .pv-acts {
-  opacity: 1;
 }
 /* 失败原因：在被测行下方展开一块小面板，完整文案可换行、可悬停选中复制 */
 .pv-mreason {

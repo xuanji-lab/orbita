@@ -710,3 +710,67 @@ describe("css —— 出口按钮（.notice-exit）是真按钮", () => {
     assert.deepEqual(bad, []);
   });
 });
+
+/**
+ * 悬停只给点了会有反应的东西（设计系统 *Hover means clickable*）。下表的行本身不可点：
+ * 行上不许有悬停态（带 :has(…) 的复合选择器是「只在行里有可点主体时」，不算），
+ * 行里的动作键静止时就看得见（不 opacity: 0 / display: none / visibility: hidden / pointer-events: none）。
+ */
+const NOT_CLICKABLE_ROWS: readonly { row: string; actions?: string; reason: string }[] = [
+  { row: "ctx-row", reason: "上下文面板的一条：读过的东西，只看不点" },
+  { row: "bell-card-row", actions: "bell-card-actions", reason: "铃铛清单的一行：只有行尾的打开 / 辅助对话能点" },
+  { row: "xlsx-pending-item", actions: "xlsx-pending-remove", reason: "表格待写入的一条：只有撤回键能点" },
+  { row: "pv-mitem", actions: "pv-acts", reason: "服务商的型号行：只有测试 / 移除能点" },
+  { row: "board-result", actions: "board-open", reason: "看板：卡面不可点，只有右上角的打开键" },
+  { row: "embed-block", actions: "embed-actions", reason: "对话里的内嵌网页：块本身不可点，只有角上的键" },
+  { row: "latex-problem", reason: "LaTeX 问题行：没有可跳转的位置时整行不可点" },
+];
+
+const HIDDEN_AT_REST: readonly [string, RegExp][] = [
+  ["opacity", /^0(\.0+)?$/],
+  ["display", /^none$/],
+  ["visibility", /^hidden$/],
+  ["pointer-events", /^none$/],
+];
+
+/** 只有在行里有可点主体（或这一行没有）时才成立的规则：这几条在，不可点的那一种行才是「键常驻、无悬停」 */
+const AT_REST_RULES: readonly { selector: string; prop: string; value: string; reason: string }[] = [
+  { selector: ".material-quote-row:not(:has(.material-quote-jump)) .material-quote-actions", prop: "opacity", value: "1", reason: "引用卡：跳不回原文的那条，移除键常驻" },
+  { selector: ".panel-group-head:has(> span.panel-group-toggle) > .panel-group-acts", prop: "opacity", value: "1", reason: "右栏组头：收不起来的组，行尾动作常驻" },
+  { selector: ".excerpts-row:has(> .excerpts-text:disabled) .excerpts-acts", prop: "opacity", value: "1", reason: "摘录：原会话已删的那条，删除键常驻" },
+  { selector: ".node-header:not(:has(> .fold-header-btn)) .node-act", prop: "display", value: "inline-flex", reason: "侧栏节标题：收不起来的节，「+」常驻" },
+];
+
+describe("css —— 悬停只给点了会有反应的东西", () => {
+  const rules = cssRules();
+
+  for (const entry of NOT_CLICKABLE_ROWS) {
+    test(`不可点的行没有悬停态：${entry.reason}（.${entry.row}）`, () => {
+      const bad = rules.flatMap((rule) =>
+        rule.selectors
+          .filter((selector) => compounds(selector).some((each) => hasClass(each, entry.row) && each.includes(":hover") && !each.includes(":has(")))
+          .map((selector) => `${rule.file}: ${selector}`),
+      );
+      assert.deepEqual(bad, []);
+    });
+    const actions = entry.actions;
+    if (actions === undefined) continue;
+    test(`不可点的行里，动作键静止时就看得见：${entry.reason}（.${actions}）`, () => {
+      const bad = rules.flatMap((rule) =>
+        rule.selectors
+          .filter((selector) => hasClass(compounds(selector).at(-1) ?? "", actions) && !/:(hover|focus)/.test(selector))
+          .flatMap((selector) =>
+            HIDDEN_AT_REST.filter(([prop, value]) => value.test(rule.decls.get(prop) ?? "")).map(([prop]) => `${rule.file}: ${selector} { ${prop} }`),
+          ),
+      );
+      assert.deepEqual(bad, []);
+    });
+  }
+
+  for (const entry of AT_REST_RULES) {
+    test(`${entry.reason}`, () => {
+      const hit = rules.some((rule) => rule.selectors.includes(entry.selector) && rule.decls.get(entry.prop) === entry.value);
+      assert.ok(hit, `找不到 ${entry.selector} { ${entry.prop}: ${entry.value} }`);
+    });
+  }
+});

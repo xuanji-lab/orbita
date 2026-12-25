@@ -10,7 +10,7 @@ import { startRefDrag, type RefDrag } from "./ref-drop.ts";
  * 标题可以当胶囊拖进输入框（与侧栏那一行拖出去的同一份）。胶囊本身的左缘由工具栏几何
  * 给（window-tools.ts 的 sessionCapsule）：侧栏展开时在对话列左缘，侧栏收起时紧跟左胶囊的专注键。
  * 子会话数量不在这里（右栏「状态」面板里看），完成键已随会话「完成」一起删除。
- * 改名铅笔悬停才显形（visibility 占位，不挤标题）；重命名时标题就地变输入框，外框不动。
+ * 改名铅笔常驻在标题后；重命名时标题就地变输入框，外框不动。
  */
 export function SessionCapsule(props: {
   title: string;
@@ -43,7 +43,7 @@ export function SessionCapsule(props: {
         )}
       </div>
 
-      {/* 标题（重命名就地变输入框，外框不动）；铅笔悬停显形 */}
+      {/* 标题（重命名就地变输入框，外框不动） */}
       <div className="cap-sc">
         <CapTitle title={props.title} onRename={props.onRename} tip={props.titleTip} drag={props.drag} />
       </div>
@@ -54,7 +54,7 @@ export function SessionCapsule(props: {
 
 /**
  * 会话标题：双击或点铅笔就地改名（InlineName，外框不动）。会话胶囊与辅助对话胶囊共用，
- * 改名的手势、悬停显形的铅笔都只有这一份。
+ * 改名的手势、标题后的铅笔都只有这一份。
  */
 export function CapTitle(props: {
   title: string;
@@ -92,7 +92,7 @@ export function CapTitle(props: {
       {props.onRename !== undefined && !editing && (
         <button
           type="button"
-          className="quiet-control cap-mini cap-hov"
+          className="quiet-control cap-mini cap-aside"
           title={t.chat.renameTask}
           aria-label={t.chat.renameTask}
           onClick={() => setEditing(true)}

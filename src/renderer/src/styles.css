@@ -1618,6 +1618,10 @@ button.ws-fold {
 .node-header .node-act:has([aria-pressed="true"]) {
   display: inline-flex;
 }
+/* 收不起来的节标题（「对话」「智能体」、没有散会话时的「任务」）只是一个词，点了没反应：「+」常驻 */
+.node-header:not(:has(> .fold-header-btn)) .node-act {
+  display: inline-flex;
+}
 
 /* FoldHeaderButton（「工作区」「任务」两节的整块折叠键）：只有底色跟着 hover，字色由 NodeLabel 自己定 */
 .fold-header-btn {
@@ -3559,29 +3563,13 @@ button.ssp-group-toggle:hover {
   cursor: default;
 }
 
-.bell-card-row:hover,
-.bell-card-row:focus-within {
-  background: var(--option-hover-bg);
-}
-
-/* 行尾两种看法：平时不渲染、不占位；悬停 / 键盘聚焦时顶替工作区名站到行尾，
+/* 行本身不可点（悬停不铺底）：行尾两种看法常驻，工作区名站在它们前面，
    会话名让出位置、按省略号截断（不叠字） */
 .bell-card-actions {
-  display: none;
+  display: flex;
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  margin-left: auto;
-}
-
-.bell-card-row:hover .bell-card-actions,
-.bell-card-row:focus-within .bell-card-actions {
-  display: flex;
-}
-
-.bell-card-row:hover .bell-card-ws,
-.bell-card-row:focus-within .bell-card-ws {
-  display: none;
 }
 
 .bell-card-name {
@@ -4952,6 +4940,16 @@ textarea.text-field {
   opacity: 0;
 }
 
+/* 没有跳转去处的引用行本身不可点：移除键常驻、站进行里，注脚不再让位（悬停只给点了会动的东西） */
+.material-quote-row:not(:has(.material-quote-jump)) .material-quote-actions {
+  position: static;
+  margin-right: calc(-1 * var(--space-1-5));
+  opacity: 1;
+}
+.material-quote-row:not(:has(.material-quote-jump)) .material-quote-note {
+  opacity: 1;
+}
+
 .material-quote-actions button {
   display: inline-flex;
   align-items: center;
@@ -5066,6 +5064,14 @@ button.panel-group-toggle:hover {
 }
 .panel-group-head:hover .panel-group-acts,
 .panel-group-head:focus-within .panel-group-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* 收不起来的组头本身不可点：行尾动作常驻、站进行里（悬停只给点了会动的东西） */
+.panel-group-head:has(> span.panel-group-toggle) > .panel-group-acts {
+  position: static;
+  margin-right: var(--space-2);
+  transform: none;
   opacity: 1;
   pointer-events: auto;
 }
@@ -8885,7 +8891,7 @@ button.galaxy-spill-row:hover {
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
 }
-.latex-problem:hover {
+.latex-problem:has(> .latex-problem-main):hover {
   background: var(--option-hover-bg);
 }
 /* 可点击的问题主体（文件:行 + 消息）：按钮只负责点击与布局，视觉与父行一致 */
@@ -10587,7 +10593,7 @@ a.latex-setup-action {
   white-space: nowrap;
   color: var(--color-text-tertiary);
 }
-/* 行尾的逐条撤回：悬停才显形，不占位（行尾血线：右缘钉在同一列） */
+/* 行尾的逐条撤回：行本身不可点，撤回键常驻可见，右缘钉在行尾血线 */
 .xlsx-pending-remove {
   display: inline-flex;
   align-items: center;
@@ -10600,11 +10606,6 @@ a.latex-setup-action {
   border-radius: var(--radius-sm);
   color: var(--color-text-tertiary);
   cursor: pointer;
-  opacity: 0;
-}
-.xlsx-pending-item:hover .xlsx-pending-remove,
-.xlsx-pending-remove:focus-visible {
-  opacity: 1;
 }
 .xlsx-pending-remove:hover {
   color: var(--color-text-primary);

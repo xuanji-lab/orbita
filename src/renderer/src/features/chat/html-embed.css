@@ -57,17 +57,6 @@
   padding: var(--space-0-5);
   background: var(--color-bg-panel);
   border-radius: var(--radius-md);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms cubic-bezier(.22, 1, .36, 1);
-}
-
-/* 指针在 iframe 里时外层没有 :hover（iframe 是独立进程的框架），由 iframe 报进出、宿主写 data-pointer */
-.chat-md .embed-block:hover .embed-actions,
-.chat-md .embed-block[data-pointer="inside"] .embed-actions,
-.chat-md .embed-block:focus-within .embed-actions {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 /* 失败时一行原因在上面，键落在源码块的右上角 */

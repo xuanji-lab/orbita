@@ -46,8 +46,6 @@ export function isHtmlEmbedLang(lang: string | undefined): boolean {
 export type EmbedMessage =
   | { kind: "ready"; height: number | null }
   | { kind: "height"; height: number }
-  /** 指针进出 iframe：iframe 是独立进程的框架，指针在里面时外层收不到 :hover，悬停键要靠它来亮 */
-  | { kind: "pointer"; inside: boolean }
   /** blocked = 外链资源被 CSP 拦下（message 是被拦的地址）；script = 脚本异常（message 可能为空） */
   | { kind: "error"; code: "script" | "blocked"; message: string };
 
@@ -72,8 +70,6 @@ export function parseEmbedMessage(data: unknown): EmbedMessage | null {
       const height = clampEmbedHeight(record["height"]);
       return height === null ? null : { kind: "height", height };
     }
-    case "pointer":
-      return typeof record["inside"] === "boolean" ? { kind: "pointer", inside: record["inside"] } : null;
     case "error": {
       const raw = record["message"];
       const code = record["code"] === "blocked" ? "blocked" : "script";
@@ -189,8 +185,6 @@ window.addEventListener("message",function(e){if(e.source!==P)return;var m=e.dat
 if(m.type==="active")setPaused(!m.active);
 else if(m.type==="theme"&&m.vars){var s=document.documentElement.style;Object.keys(m.vars).forEach(function(k){if(/^--[a-z0-9-]+$/.test(k))s.setProperty(k,String(m.vars[k]))});s.setProperty("color-scheme",m.scheme==="dark"?"dark":"light")}});
 document.addEventListener("click",function(e){var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(a){var h=a.getAttribute("href")||"";if(h.charAt(0)!=="#")e.preventDefault()}},true);
-document.documentElement.addEventListener("mouseenter",function(){send({type:"pointer",inside:true})});
-document.documentElement.addEventListener("mouseleave",function(){send({type:"pointer",inside:false})});
 document.addEventListener("DOMContentLoaded",function(){var ro=new ResizeObserver(schedule);ro.observe(document.documentElement);if(document.body)ro.observe(document.body);schedule()});
 window.addEventListener("load",function(){var h=height();last=h;send({type:"ready",height:h});if(document.fonts&&document.fonts.ready)document.fonts.ready.then(schedule)});
 })();`;
