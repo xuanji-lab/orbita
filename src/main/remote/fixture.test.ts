@@ -64,3 +64,15 @@ test("full 场景的会话保留天数：一台默认 30 天（要提示）、�
     ],
   );
 });
+
+test("fixture 的共享关联带 linkId（聊天放进共享工作区时记的就是它）；停止共享再共享换一个", () => {
+  const fixture = new RemoteSetupFixture("full", null, () => undefined);
+  const game = remoteFixture("full", Date.now()).workspaces.find((w) => w.name === "游戏开发");
+  assert.ok(game !== undefined);
+  assert.deepEqual(fixture.link({ localWorkspaceId: "local-chat-a", computerId: "gpubox", cloudWorkspaceId: game.id }), { ok: true });
+  const first = fixture.links()[0]?.linkId ?? "";
+  assert.match(first, /^lk-[0-9a-f]{16}$/);
+  assert.deepEqual(fixture.unlink({ localWorkspaceId: "local-chat-a" }), { ok: true, deleted: true });
+  assert.deepEqual(fixture.link({ localWorkspaceId: "local-chat-a", computerId: "gpubox", cloudWorkspaceId: game.id }), { ok: true });
+  assert.notEqual(fixture.links()[0]?.linkId, first);
+});

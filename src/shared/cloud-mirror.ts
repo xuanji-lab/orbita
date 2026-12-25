@@ -35,6 +35,8 @@
  * - format：name 用「生产方命名空间.格式名」。不认识的 format.name、或更高的 format.version：照常列出（标题来自 meta），不解析内容。
  * - archived：只有 true 才写；缺席 = 没归档。它是 meta 上的加法，不是格式变化：format 只管日志的行，
  *   升 version 会让老读者把归档的副本当成「这个版本看不了」。
+ * - kind："chat" = 这条是聊天探索（主人那边没给模型任何工具），只有聊天才写；缺席 = 智能体会话。同 archived，
+ *   是 meta 上的加法：不认识它的老读者照常把它当一条普通会话列出、照常读。
  * - 时间：createdAt 是主人钟（只作信息）；changedAt / syncedAt / aliveAt 由助手按互联电脑的钟盖，排序与时效只用它们。
  */
 
@@ -50,11 +52,19 @@ export function isReadableMirrorFormat(format: { name: string; version: number }
   return format.name === MIRROR_FORMAT.name && format.version <= MIRROR_FORMAT.version;
 }
 
+/** 这条会话若要上传，归哪个本机工作区的共享关联：智能体会话看它所在的工作区，聊天只看用户把它放进了哪里 */
+export function mirrorWorkspaceOf(meta: SessionMeta): string | null {
+  return meta.kind === "chat" ? (meta.sharedTo?.workspaceId ?? null) : meta.workspaceId;
+}
+
 /**
  * 归档与否不论。上传侧（main/remote/mirror.ts）与共享前的「将上传多少条」（renderer）
- * 用同一条，两边的数对得上
+ * 用同一条，两边的数对得上。linkId 是这次共享关联的 id（还没共享时是 null）：
+ * 聊天只认放进来时记下的那一次关联
  */
-export function isMirroredSession(meta: SessionMeta, localWorkspaceId: string): boolean {
+export function isMirroredSession(meta: SessionMeta, localWorkspaceId: string, linkId: string | null): boolean {
+  if (meta.parentId !== undefined || meta.backstage !== undefined) return false;
+  if (meta.kind === "chat") return linkId !== null && meta.sharedTo?.workspaceId === localWorkspaceId && meta.sharedTo.linkId === linkId;
   return meta.workspaceId === localWorkspaceId && meta.keepLocal !== true && rootSessions([meta]).length === 1;
 }
 
@@ -113,6 +123,8 @@ interface MirrorSessionMeta {
   syncedAt: number;
   /** 只有 true 才写；缺席 = 没归档 */
   archived: boolean;
+  /** meta.kind === "chat" */
+  chat: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -145,7 +157,7 @@ export function parseMirrorLink(raw: unknown): MirrorLink | null {
 /** 读者与主人的客户端同一条 */
 export function parseMirrorSessionMeta(raw: unknown): MirrorSessionMeta | null {
   if (!isRecord(raw)) return null;
-  const { sessionId, format, title, createdAt, generation, bytes, source, changedAt, syncedAt, archived } = raw;
+  const { sessionId, format, title, createdAt, generation, bytes, source, changedAt, syncedAt, archived, kind } = raw;
   if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
   if (!isRecord(format) || typeof format["name"] !== "string" || !isCount(format["version"])) return null;
   if (typeof title !== "string" || !isCount(createdAt) || !isCount(changedAt) || !isCount(syncedAt)) return null;
@@ -162,5 +174,6 @@ export function parseMirrorSessionMeta(raw: unknown): MirrorSessionMeta | null {
     changedAt,
     syncedAt,
     archived: archived === true,
+    chat: kind === "chat",
   };
 }

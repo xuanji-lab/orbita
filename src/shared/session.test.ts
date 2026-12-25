@@ -8,6 +8,8 @@ import {
   parseAgentStats,
   parseSessionMeta,
   childSessions,
+  chatSessions,
+  parseChatHandoffSource,
   pushRecentQuery,
   recentQueriesFromRecords,
   RECENT_QUERIES_MAX,
@@ -153,6 +155,32 @@ describe("parseSessionMeta", () => {
     strictEqual(parseSessionMeta({ ...valid, autoCompact: false })?.autoCompact, false);
     strictEqual(parseSessionMeta({ ...valid, autoCompact: true })?.autoCompact, true);
     for (const bad of [undefined, null, "false", 0]) strictEqual("autoCompact" in (parseSessionMeta({ ...valid, autoCompact: bad }) ?? {}), false);
+  });
+
+  it("kind 只认 \"chat\"：缺席与任何别的值都不落键（= 智能体会话，老会话不变样）", () => {
+    strictEqual(parseSessionMeta({ ...valid, kind: "chat" })?.kind, "chat");
+    for (const other of [undefined, null, "agent", "Chat", 1, true, {}]) {
+      strictEqual("kind" in (parseSessionMeta({ ...valid, kind: other }) ?? {}), false);
+    }
+    deepStrictEqual(parseSessionMeta(valid), { ...valid });
+  });
+
+  it("fromChat 两个 id 都是非空字符串才读回；缺一个、空串或形状不对都不落键", () => {
+    const fromChat = { chatId: "c1", afterItemId: "a9" };
+    deepStrictEqual(parseSessionMeta({ ...valid, fromChat })?.fromChat, fromChat);
+    for (const bad of [null, "c1", { chatId: "c1" }, { chatId: "", afterItemId: "a9" }, { chatId: 1, afterItemId: "a9" }]) {
+      strictEqual("fromChat" in (parseSessionMeta({ ...valid, fromChat: bad }) ?? {}), false);
+    }
+    deepStrictEqual(parseChatHandoffSource({ chatId: "c1", afterItemId: "a9", extra: true }), fromChat);
+  });
+
+  it("sharedTo 只在聊天上读回，且 workspaceId 与 linkId 都得是非空字符串；智能体会话上写着也不认", () => {
+    const sharedTo = { workspaceId: "w1", linkId: "lk-0123456789abcdef" };
+    deepStrictEqual(parseSessionMeta({ ...valid, kind: "chat", sharedTo })?.sharedTo, sharedTo);
+    strictEqual("sharedTo" in (parseSessionMeta({ ...valid, sharedTo }) ?? {}), false);
+    for (const bad of [null, "w1", { workspaceId: "w1" }, { workspaceId: "", linkId: "lk" }, { workspaceId: "w1", linkId: 3 }]) {
+      strictEqual("sharedTo" in (parseSessionMeta({ ...valid, kind: "chat", sharedTo: bad }) ?? {}), false);
+    }
   });
 
   it("留在本地：缺席 / false = 照常共享（不落键）；true 与任何坏值都按留在本地读——读不准就不上传", () => {
@@ -431,6 +459,13 @@ describe("rootSessions / childSessions", () => {
     const fromAutomation: SessionMeta = { ...at("auto", 5), automationId: "au1" };
     deepStrictEqual(rootSessions([at("a", 1), fromAutomation]).map((s) => s.id), ["a"]);
     deepStrictEqual(rootSessions([at("a", 1), { ...fromAutomation, promoted: true }]).map((s) => s.id), ["a", "auto"]);
+  });
+
+  it("rootSessions 不列聊天；chatSessions 只列聊天（含归档的）", () => {
+    const chat: SessionMeta = { ...at("talk", 6), kind: "chat" };
+    const archivedChat: SessionMeta = { ...at("old-talk", 7), kind: "chat", archived: true };
+    deepStrictEqual(rootSessions([at("a", 1), chat, archivedChat]).map((s) => s.id), ["a"]);
+    deepStrictEqual(chatSessions([at("a", 1), chat, archivedChat]).map((s) => s.id), ["talk", "old-talk"]);
   });
 
   it("rootSessions 不改原数组；全是子会话时给空", () => {

@@ -6,6 +6,7 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import type { ReadOthersCard } from "@shared/agent-ipc";
+import { linkedRefOf } from "./linked-sessions.ts";
 import {
   authorLabelOf,
   EMPTY_REMOTE_CHAT,
@@ -14,7 +15,9 @@ import {
   ownerTitleOf,
   remoteCapsuleOf,
   remoteChatTarget,
+  remoteChoosable,
   remoteComposerState,
+  remoteKindIcon,
   remoteOpenPlace,
   remoteReadingKey,
   remoteTargetOfCloudCard,
@@ -468,5 +471,40 @@ describe("remoteUnansweredCalls：没等到结果的那几步怎么说（2026-12
     strictEqual(remoteUnansweredCalls(data, "others"), "ended");
     data = mergeRemoteRead(data, offline);
     strictEqual(remoteUnansweredCalls(data, "mine"), "unseen");
+  });
+});
+
+describe("队友共享来的聊天：读法与队友的智能体任务完全一样，只多一枚图标", () => {
+  const workspace = { id: "ws-1", host: "gpubox", dir: "/srv/a", name: "生成模型", me: ME.id, connection: { status: "online" as const, syncedAt: 0 }, sessions: [], notes: { items: [], people: [], seen: {} } } as never;
+  const copy = (chat: boolean, author: RemoteAuthor = SAM) => ({
+    host: "gpubox",
+    dir: "/srv/a",
+    id: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    title: "DDPM 和 score matching",
+    author,
+    state: "idle" as const,
+    lastActiveAt: 0,
+    origin: { kind: "mirror" as const, linkId: "lk-0123456789abcdef", syncedAt: 0, ownerOnline: true, readable: true, ...(chat ? { chat: true as const } : {}) },
+  });
+
+  it("只读、开在右栏、不出模型选择、输入框只读；拖进输入框的引用与任务的同形", () => {
+    const chat = remoteChatTarget(workspace, false, copy(true));
+    const task = remoteChatTarget(workspace, false, copy(false));
+    strictEqual(chat.mirror?.chat, true);
+    strictEqual(task.mirror?.chat, undefined);
+    deepStrictEqual({ ...chat, mirror: { ...chat.mirror, chat: undefined } }, { ...task, mirror: { ...task.mirror, chat: undefined } });
+    strictEqual(remoteChoosable(chat), false);
+    strictEqual(remoteOpenPlace(chat), "panel");
+    strictEqual(remoteComposerState(mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true })), true).kind, "read-only");
+    deepStrictEqual(linkedRefOf(workspace, copy(true)), linkedRefOf(workspace, copy(false)));
+  });
+
+  it("图标：聊天画一枚，任务、Claude Code 会话不画；我另一台电脑共享来的聊天也画", () => {
+    strictEqual(remoteKindIcon(remoteChatTarget(workspace, false, copy(true))), "message-circle");
+    strictEqual(remoteKindIcon(remoteChatTarget(workspace, false, copy(false))), undefined);
+    strictEqual(remoteKindIcon(remoteChatTarget(workspace, false, { ...copy(false), origin: undefined })), undefined);
+    const mine = remoteChatTarget(workspace, false, copy(true, ME));
+    strictEqual(mine.mirror?.mine, true);
+    strictEqual(remoteKindIcon(mine), "message-circle");
   });
 });

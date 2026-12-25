@@ -13,7 +13,7 @@ import { sessionAgeLabel } from "../../shell/relative-time.ts";
 import { useT } from "../../locale.ts";
 import { Notice } from "../chat/ChatView";
 import { linkedRefOf } from "./linked-sessions.ts";
-import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
+import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
 import { unseenForMe, type LocalSessionRef } from "./remote-notes.ts";
 import { RemoteNotes, type RemoteNotesTarget } from "./RemoteNotes.tsx";
 import { TEAMMATE_PAGE_SIZE, teammateGroups, teammatesStaleLine, teammateStateText } from "./teammates.ts";
@@ -286,6 +286,11 @@ function PersonSection(props: {
       >
         <span className="tm-row-pie">{pie !== null && <StatusPie state={pie} title={state} />}</span>
         <span className="tm-row-title">{session.title}</span>
+        {session.origin?.chat === true && (
+          <span className="tm-row-kind" title={t.teammates.chatTip} aria-label={t.teammates.chatTip} data-chat>
+            <Icon name={CHAT_ICON} size={12} strokeWidth={1.8} />
+          </span>
+        )}
         {session.byAgent === true && (
           <span className="shared-mirror" title={t.teammates.byAgentTip}>
             <Icon name="bot" size={12} strokeWidth={1.8} />

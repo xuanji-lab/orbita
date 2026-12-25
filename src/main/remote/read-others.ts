@@ -136,7 +136,7 @@ function wherePhrase(workspace: RemoteWorkspace, session: RemoteSessionSummary, 
   const origin = session.origin;
   if (origin === undefined) return "runs on the linked computer";
   const whose = isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s computer`;
-  const copy = `read-only copy from ${whose}, synced ${ago(now - origin.syncedAt)}, owner ${origin.ownerOnline ? "online" : "offline"}${origin.archived === true ? `, ${ARCHIVED_SHORT}` : ""}`;
+  const copy = `read-only copy from ${whose}, synced ${ago(now - origin.syncedAt)}, owner ${origin.ownerOnline ? "online" : "offline"}${origin.archived === true ? `, ${ARCHIVED_SHORT}` : ""}${origin.chat === true ? `, ${CHAT_SHORT}` : ""}`;
   return origin.readable ? copy : `${copy}, ${UNSUPPORTED_SHORT}`;
 }
 
@@ -144,6 +144,7 @@ function wherePhrase(workspace: RemoteWorkspace, session: RemoteSessionSummary, 
 const UNSUPPORTED = "This copy was written in a format this version of Orbita can't read. Update Orbita to see it.";
 const UNSUPPORTED_SHORT = "written in a format this version of Orbita can't read";
 const ARCHIVED_SHORT = "archived by its owner (still readable)";
+const CHAT_SHORT = "a plain chat (the model had no tools)";
 
 const listingOrder = (a: Entry, b: Entry): number =>
   Number(a.session.origin?.archived === true) - Number(b.session.origin?.archived === true) || b.session.lastActiveAt - a.session.lastActiveAt;
@@ -299,7 +300,7 @@ function sessionHeader(entry: Entry, roundCount: number, now: number, fixture: b
   const runs =
     origin === undefined
       ? `Runs on the linked computer · state: ${session.state}`
-      : `Runs on ${isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s own computer`}; this is a read-only copy synced ${ago(now - origin.syncedAt)} (${iso(origin.syncedAt)}) · owner ${origin.ownerOnline ? "online" : "offline — the copy may be behind what they have"}${origin.archived === true ? ` · ${ARCHIVED_SHORT}` : ""}`;
+      : `Runs on ${isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s own computer`}; this is a read-only copy synced ${ago(now - origin.syncedAt)} (${iso(origin.syncedAt)}) · owner ${origin.ownerOnline ? "online" : "offline — the copy may be behind what they have"}${origin.archived === true ? ` · ${ARCHIVED_SHORT}` : ""}${origin.chat === true ? ` · ${CHAT_SHORT}` : ""}`;
   return [
     `Session on a linked computer · read-only, not imported${fixture ? " · development fixture data" : ""}.`,
     `Title: ${quoted(session.title)}`,

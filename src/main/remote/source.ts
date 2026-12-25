@@ -80,6 +80,8 @@ interface HelperMirror {
   running: boolean;
   /** 主人在本机归档了它（老助手不回这个键 = 没归档） */
   archived: boolean;
+  /** 主人那边是一条聊天（老助手不回这个键 = 智能体会话） */
+  chat: boolean;
 }
 
 const LOWER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -121,6 +123,7 @@ function parseHelperMirror(raw: unknown): HelperMirror | null {
     aliveAt,
     running: Reflect.get(raw, "running") === true,
     archived: Reflect.get(raw, "archived") === true,
+    chat: Reflect.get(raw, "chat") === true,
   };
 }
 
@@ -273,6 +276,7 @@ function mirrorSummary(
       ownerOnline: online,
       readable: mirror.readable,
       ...(mirror.archived ? { archived: true as const } : {}),
+      ...(mirror.chat ? { chat: true as const } : {}),
     },
   };
 }

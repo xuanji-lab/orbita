@@ -608,8 +608,8 @@ export interface AppSettings {
    */
   boardDays?: BoardDays;
   /**
-   * 侧栏顶部「单智能体 / 编排」切换停在哪一侧（2026-11-23 用户定：运行时仍一套内核，产品上两种形态有入口可切）。
-   * 缺席 = 单智能体（升级后行为与此前完全一致）；只认 "agent" / "orchestrate"，别的值丢掉。
+   * 侧栏顶部「聊天探索 / 智能体任务 / 编排」切换停在哪一格（运行时仍一套内核，产品上三种形态有入口可切）。
+   * 缺席 = 智能体任务（升级后行为与此前完全一致）；只认 APP_MODES 里的值，别的值丢掉。
    */
   appMode?: AppMode;
   /**
@@ -686,8 +686,11 @@ export const BOARD_DAYS_CHOICES = [3, 5, 7] as const;
 export type BoardDays = (typeof BOARD_DAYS_CHOICES)[number];
 export const BOARD_DAYS_DEFAULT: BoardDays = 5;
 
-/** 应用形态：单智能体（工作区 → 会话树）/ 编排（工作区 = 一座星系，只和它的主智能体沟通）。缺席 = 单智能体 */
-export const APP_MODES = ["agent", "orchestrate"] as const;
+/**
+ * 应用形态：聊天探索（不用工具的对话，不属于工作区）/ 智能体任务（工作区 → 会话树）/
+ * 编排（工作区 = 一座星系，只和它的主智能体沟通）。顺序即侧栏顶部从左到右的顺序。缺席 = 智能体任务
+ */
+export const APP_MODES = ["chat", "agent", "orchestrate"] as const;
 export type AppMode = (typeof APP_MODES)[number];
 export const APP_MODE_DEFAULT: AppMode = "agent";
 

@@ -29,6 +29,7 @@ import type { ArtifactOpenResult } from "../../shared/browser.ts";
 import type { SessionRecord } from "../../shared/session.ts";
 import type { ProviderStore } from "../provider/store.ts";
 import { isSessionId, type SessionStore } from "./store.ts";
+import { setChatShare } from "./chat-share.ts";
 import type { StatusDigestStore } from "./status-digest.ts";
 import type { StatusDigestState } from "../../shared/status-digest.ts";
 import { broadcastAgentEvent } from "../agent/ipc.ts";
@@ -55,6 +56,8 @@ export function registerSessionIpc(
    * 的轮号就是它
    */
   onReverted?: (sessionId: string, reverted: { turnIds: readonly string[]; fromTurn: number }) => Promise<void>,
+  /** 本机工作区此刻的共享关联 id；没在共享（或正在停止共享）= null。聊天放进共享工作区时记下它 */
+  currentLinkId: (localWorkspaceId: string) => Promise<string | null> = async () => null,
 ): void {
   ipcMain.handle(ipcChannels.sessionList, () => store.list());
   // 单条 meta（列表增量刷新）：只读这一条的 `.meta.json`，不读 transcript。
@@ -169,6 +172,9 @@ export function registerSessionIpc(
     }
     return store.setKeepLocal(id, keepLocal);
   });
+  ipcMain.handle(ipcChannels.sessionSetChatShare, (_event, id: unknown, workspaceId: unknown): Promise<void> =>
+    setChatShare(store, currentLinkId, id, workspaceId),
+  );
   ipcMain.handle(
     ipcChannels.sessionMove,
     (_event, ids: unknown, workspaceId: unknown): Promise<SessionMoveResult> => {
@@ -312,3 +318,4 @@ export function registerSessionIpc(
 function safeFileName(title: string): string {
   return title.replace(/[/\\:*?"<>|\u0000-\u001f]/g, "-").replace(/^\.+/, "").slice(0, 80) || "task";
 }
+

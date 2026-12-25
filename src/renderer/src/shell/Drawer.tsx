@@ -7,11 +7,11 @@ import { PanelFilter, PanelHelp, PanelIconButton, PanelTitle, RightPanelFrame } 
 import { ChatView } from "../features/chat/ChatView";
 import { RemoteReader } from "../features/remote/RemoteChat";
 import type { CommentsBinding } from "../features/remote/TranscriptComments.tsx";
-import { remoteCapsuleOf, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import { remoteCapsuleOf, remoteKindIcon, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
 import { linkedDrag, taskDrag } from "./ref-drop.ts";
 import type { ChatSession, SessionEngine } from "../features/chat/useChatSession";
-import { rootSessions, type SessionMeta } from "@shared/session";
+import { chatSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { ModelPair } from "@shared/settings";
 import {
   NEW_TASK_TAB,
@@ -170,7 +170,7 @@ export function Drawer(props: {
   const reading = readingOf(activeTab);
   const realTab = activeTab !== null && activeTab !== NEW_TASK_TAB && reading === null ? activeTab : null;
   const activeMeta = realTab === null ? null : findMeta(props.engine, realTab);
-  const readingCap = reading === null ? null : remoteCapsuleOf(reading.target, t);
+  const readingCap = reading === null ? null : { ...remoteCapsuleOf(reading.target, t), icon: remoteKindIcon(reading.target) ?? "user" };
   const readingLinked = reading === null ? null : linkedRefOfTarget(reading.target);
   const readingDrag = readingLinked === null ? undefined : linkedDrag(readingLinked);
   const labelOf = (tab: DockedTab): string => {
@@ -183,14 +183,17 @@ export function Drawer(props: {
       <DrawerCap
         active={
           readingCap !== null
-            ? { title: readingCap.title, tip: readingCap.tip, icon: "user", drag: readingDrag }
+            ? { title: readingCap.title, tip: readingCap.tip, icon: readingCap.icon, drag: readingDrag }
             : {
                 title: tabLabel(activeTab, activeMeta?.title ?? null, t.common.newTask),
                 drag: realTab === null ? undefined : taskDrag({ id: realTab, title: activeMeta?.title ?? "" }),
                 onRename: realTab === null ? undefined : (title) => props.view.renameSession(realTab, title),
               }
         }
-        others={otherTabs(allTabs, activeTab).map((tab) => ({ tab, label: labelOf(tab) }))}
+        others={otherTabs(allTabs, activeTab).map((tab) => {
+          const other = readingOf(tab);
+          return { tab, label: labelOf(tab), icon: other === null ? undefined : remoteKindIcon(other.target) };
+        })}
         revealTab={lastLeft !== null && allTabs.includes(lastLeft) ? lastLeft : null}
         onActivate={activate}
         onClose={close}
@@ -263,8 +266,9 @@ function Picker(props: {
   const t = useT();
   const [query, setQuery] = useState("");
   // 子会话不进选择器（子会话 PR4c 2.3）：它唯一的入口是母会话的右栏 Sub-sessions
-  // 面板，并排打开挑的是「另一条 task」，不该在这里意外把某条子会话拽出来单独开
-  const candidates = rootSessions(props.sessions).filter((meta) => meta.id !== props.excludeId);
+  // 面板，并排打开挑的是「另一条 task」，不该在这里意外把某条子会话拽出来单独开。聊天照样能搜到、能并排开
+  const listed = new Set([...rootSessions(props.sessions), ...chatSessions(props.sessions)]);
+  const candidates = props.sessions.filter((meta) => listed.has(meta) && meta.id !== props.excludeId);
   const q = query.trim().toLowerCase();
   const shown = q === "" ? candidates : candidates.filter((meta) => meta.title.toLowerCase().includes(q));
   const onBack = props.onBack;

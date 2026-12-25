@@ -71,7 +71,11 @@ function parseSession(raw: unknown, host: string): RemoteSessionSummary | null {
   const readable: unknown = Reflect.get(origin, "readable");
   if (linkId === null || syncedAt === null || typeof ownerOnline !== "boolean" || typeof readable !== "boolean") return null;
   const archived = Reflect.get(origin, "archived") === true;
-  return { ...session, origin: { kind: "mirror", linkId, syncedAt, ownerOnline, readable, ...(archived ? { archived: true as const } : {}) } };
+  const chat = Reflect.get(origin, "chat") === true;
+  return {
+    ...session,
+    origin: { kind: "mirror", linkId, syncedAt, ownerOnline, readable, ...(archived ? { archived: true as const } : {}), ...(chat ? { chat: true as const } : {}) },
+  };
 }
 
 function parsePerson(raw: unknown): { id: string; name: string | null } | null {

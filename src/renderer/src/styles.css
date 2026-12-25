@@ -599,17 +599,139 @@
   line-height: 1;
 }
 
-/*
- * 英文「Agent mode / Orchestrate Beta」带图标在默认 288 侧栏里放不下（约 269 > 260px，实测），
- * 英文去掉两枚 tab 的图标——两选一的分段控件里文字已全说清，图标是装饰；中文放得下，照旧带。
- */
-:lang(en) .mode-tab > .orbita-icon {
-  display: none;
-}
-
 .mode-tab[aria-selected="true"]:disabled {
   background: var(--color-mode-active-bg);
   color: var(--color-mode-active-fg);
+}
+
+/*
+ * 中文三枚页签带上 Beta 要 236px，侧栏拖到 260 以下（内容宽不到 236）就放不下了：
+ * 先收掉 Beta 这枚阶段标签，三个名字照旧完整、不换行、不截断。英文短，最窄时也放得下，不收。
+ */
+.mode-tabs {
+  container-type: inline-size;
+}
+@container (max-width: 235px) {
+  :lang(zh) .mode-tab-stage {
+    display: none;
+  }
+}
+
+/* 聊天里「已转交 · 打开」：挂在那条回答的复制 / 分支行下面，安静的一行事实，「打开」是唯一能点的字 */
+.chat-handoff-mark {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-left: var(--content-hem);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
+}
+.chat-handoff-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-handoff-open:hover {
+  text-decoration: underline;
+}
+
+/* 顶栏胶囊里的「转交给智能体」 */
+.cap-handoff {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-height-xs);
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cap-handoff:disabled {
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+
+/* 转交小表：与回退确认栏同位同配方（输入框正上方，不遮消息流） */
+.chat-handoff-sheet {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  color: var(--color-text-primary);
+}
+.chat-handoff-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--weight-medium);
+}
+.chat-handoff-head > .orbita-icon {
+  color: var(--color-text-secondary);
+}
+.chat-handoff-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.chat-handoff-label {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+.chat-handoff-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-handoff-scope > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-handoff-input {
+  height: var(--control-height-md);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+.chat-handoff-input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+.chat-handoff-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.chat-handoff-keep-local {
+  margin-inline-end: auto;
+  align-self: center;
+}
+.chat-handoff-cancel,
+.chat-handoff-confirm {
+  height: var(--control-height-md);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  font: inherit;
+  cursor: pointer;
 }
 
 /*
@@ -1609,6 +1731,18 @@ button.ws-fold {
   line-height: var(--line-height-ui);
   color: var(--color-text-tertiary);
   white-space: nowrap;
+}
+/* 聊天放进了哪个共享工作区：同「仅本机」的胶囊，前面一枚服务器图标，名字长了截断 */
+.task-row-shared-in {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  max-width: 7em;
+}
+.task-row-shared-in > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .task-row-age {
   /* 小字 + 三级灰 + 等宽数字：一列时间的数字上下对齐好扫 */
@@ -8215,7 +8349,7 @@ button.turn-output-from.link:hover {
   fill: var(--color-text-tertiary);
 }
 
-/* 分段控件「单智能体 / 编排」的选中块：与页面白底同色的凸起块（不是更深的灰——灰底侧栏上灰块反差太弱） */
+/* 分段控件「聊天探索 / 智能体任务 / 编排」的选中块：与页面白底同色的凸起块（不是更深的灰——灰底侧栏上灰块反差太弱） */
 .mode-tab[aria-selected="true"] {
   background: var(--color-bg-panel);
 }

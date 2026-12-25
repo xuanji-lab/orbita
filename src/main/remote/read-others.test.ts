@@ -760,7 +760,8 @@ describe("read_task 读我在互联电脑上的会话（fixture full）", () => 
     const text = outcome.text;
     assert.ok(text.indexOf("Your own sessions on the linked computers") > text.indexOf("Tasks outside any workspace"));
     assert.match(text, /Linked computer "gpubox"/);
-    assert.match(text, /Shared workspace "生成模型" .* · 15 sessions of yours/);
+    assert.match(text, /Shared workspace "生成模型" .* · 16 sessions of yours/);
+    assert.match(text, /"答辩幻灯片怎么排" · by you \("Alex Lin"\) .* read-only copy from your other computer, .*a plain chat \(the model had no tools\)/);
     assert.match(text, /"推第 3 节的泛化界：把 score matching 误差拆成两项" · by you \("Alex Lin"\) · waiting · .* · ref: cloud:gpubox\/ws-[0-9a-f]{12}\/[0-9a-f-]{36}$/m);
     assert.match(text, /"第 3 节引理的 LaTeX 排版" · by you \("Alex Lin"\) .* read-only copy from your other computer/);
     assert.doesNotMatch(text, / · by "|unsigned \(/);

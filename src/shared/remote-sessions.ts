@@ -60,6 +60,8 @@ export interface RemoteMirrorOrigin {
   readable: boolean;
   /** meta.archived；缺席 = 没归档 */
   archived?: true;
+  /** 主人那边是一条聊天探索（没给模型任何工具）；缺席 = 智能体会话 */
+  chat?: true;
 }
 
 /** 句子由 renderer 按语言拼，主进程不出界面文案 */

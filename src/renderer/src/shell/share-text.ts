@@ -24,6 +24,7 @@ export function shareStateLine(link: CloudLinkView, now: number, t: Messages): s
 }
 
 export function sharePreview(sessions: readonly SessionMeta[], localWorkspaceId: string, t: Messages): string {
-  const uploaded = sessions.filter((meta) => isMirroredSession(meta, localWorkspaceId));
+  // 还没共享：没有关联，放进来的聊天恒不算（它们只认放进来时的那一次关联）
+  const uploaded = sessions.filter((meta) => isMirroredSession(meta, localWorkspaceId, null));
   return t.share.preview(uploaded.length, uploaded.filter((meta) => meta.archived).length);
 }

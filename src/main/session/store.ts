@@ -50,6 +50,7 @@ import {
   SESSION_PAGE_RECORDS,
   sortSessions,
   UNASSIGNED_PROVIDER_ID,
+  type ChatShare,
   type SessionDetail,
   type SessionMeta,
   type SessionOlderPage,
@@ -847,6 +848,14 @@ export class SessionStore {
   }
 
   /**
+   * 聊天放进共享工作区（sharedTo）/ 收回本机（null，删掉这个键）。不是聊天就不动、回 false。
+   * 云端副本传不传、删不删，由上传服务经 onMetaWritten 当场处理
+   */
+  setChatShare(id: string, sharedTo: ChatShare | null): Promise<boolean> {
+    return this.updateExisting(id, (meta) => (meta.kind === "chat" ? { sharedTo: sharedTo ?? undefined } : null));
+  }
+
+  /**
    * 换归属工作区与 cwd（两者同进同出；null = 回到 TASKS）。只写 meta——
    * 在跑判断、pi 本子通知、子会话连带都在 session/move.ts 编排。
    */
@@ -904,6 +913,8 @@ export class SessionStore {
         stats: aggregatePrefixUsage(prefix),
         // 留在本地**要继承**：分支带着原会话的前缀，原会话不给人看，分支一落盘就上传等于把它传出去了
         ...(meta.keepLocal === true ? { keepLocal: true as const } : {}),
+        // 从聊天分出来的还是聊天：同样不给工具、只在聊天形态里列
+        ...(meta.kind === "chat" ? { kind: "chat" as const } : {}),
         createdAt: now,
         updatedAt: now,
       },

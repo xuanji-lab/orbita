@@ -13,6 +13,7 @@ import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-session
 import type { Messages } from "../../messages-en.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import type { UnansweredCalls } from "../chat/unanswered-calls.ts";
+import type { IconName } from "../../shell/Icon";
 
 /** 只有我自己的会话能发话，也只有它出模型与思考档 */
 export function remoteChoosable(target: Pick<RemoteChatTarget, "mirror" | "notMine">): boolean {
@@ -121,6 +122,7 @@ export function remoteChatTarget(
             readable: origin.readable,
             ownerOnline: origin.ownerOnline,
             syncedAt: origin.syncedAt,
+            ...(origin.chat === true ? { chat: true as const } : {}),
           },
         }),
     ...(initialDraft === undefined ? {} : { initialDraft }),
@@ -167,6 +169,15 @@ export interface RemoteChatMirror {
   /** 对话区读到第一份之前先用侧栏最近一次同步的值 */
   ownerOnline: boolean;
   syncedAt: number;
+  /** 主人那边是一条聊天 */
+  chat?: true;
+}
+
+/** 聊天与智能体任务靠图标分：聊天画这一枚，任务不另画 */
+export const CHAT_ICON = "message-circle" satisfies IconName;
+
+export function remoteKindIcon(target: Pick<RemoteChatTarget, "mirror">): IconName | undefined {
+  return target.mirror?.chat === true ? CHAT_ICON : undefined;
 }
 
 export interface RemoteChatData {

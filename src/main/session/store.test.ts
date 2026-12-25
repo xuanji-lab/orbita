@@ -781,6 +781,17 @@ describe("SessionStore.branch", () => {
     assert.equal(plan.meta.keepLocal, true);
   });
 
+  test("prepareBranch：聊天分出来的还是聊天；智能体会话分出来的不带 kind", async () => {
+    await store.ensureSession(meta({ piSessionFile: PI_FILE, kind: "chat" }));
+    await store.record(ID, item("u1", "user", "随便聊聊"));
+    await store.record(ID, item("a1", "assistant", "回答"));
+    assert.equal((await store.prepareBranch(ID, "a1")).meta.kind, "chat");
+    await store.ensureSession(meta({ id: OTHER, piSessionFile: PI_FILE }));
+    await store.record(OTHER, item("u2", "user", "做件事"));
+    await store.record(OTHER, item("a2", "assistant", "好"));
+    assert.equal("kind" in (await store.prepareBranch(OTHER, "a2")).meta, false);
+  });
+
   test("prepareBranch：meta.stats 聚合前缀用量，contextUsage 如实为 null（A-2）", async () => {
     await store.ensureSession(meta({ piSessionFile: PI_FILE }));
     const withUsage = (
