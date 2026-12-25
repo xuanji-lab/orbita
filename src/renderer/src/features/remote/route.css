@@ -1,8 +1,10 @@
+/* 线路页：字只用 cloud.css 开头那四种；每一行里单选钮挂在左边，名字、说明和展开后的内容都从字那一列起 */
 .route-rows {
   display: grid;
   gap: var(--space-2);
 }
 .route-row {
+  --route-radio: 14px;
   display: grid;
   gap: var(--space-2);
   padding: var(--space-2-5) var(--space-3);
@@ -14,13 +16,15 @@
 }
 .route-row-head {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: var(--route-radio) minmax(0, 1fr);
   gap: var(--space-2);
   align-items: start;
   cursor: pointer;
 }
 .route-row-head input {
-  margin-top: var(--space-1);
+  width: var(--route-radio);
+  height: var(--route-radio);
+  margin: var(--space-0-5) 0 0;
 }
 .route-row-text {
   display: grid;
@@ -32,24 +36,14 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2);
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-semibold);
-  color: var(--color-text-primary);
-}
-.route-looks {
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-regular);
-  color: var(--color-accent);
 }
 .route-row-desc {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
   overflow-wrap: anywhere;
 }
 .route-row-body {
   display: grid;
   gap: var(--space-3);
-  padding-left: var(--space-6);
+  padding-left: calc(var(--route-radio) + var(--space-2));
 }
 .route-address {
   min-width: 0;
@@ -60,63 +54,70 @@
 .route-ts-steps,
 .route-sub,
 .route-auth,
-.route-trial {
+.route-trial,
+.route-member,
+.route-offline,
+.route-invite-note,
+.route-join-note {
   display: grid;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
+  justify-items: start;
+}
+.route-ts > *,
+.route-ts-steps > *,
+.route-sub > *,
+.route-auth > *,
+.route-trial > *,
+.route-member > *,
+.route-offline > *,
+.route-invite-note > *,
+.route-join-note > * {
+  max-width: 100%;
+}
+.route-auth > .cloud-cmd-block,
+.route-trial > pre,
+.route-ts-steps > .route-list,
+.route-sub > .route-list {
+  justify-self: stretch;
 }
 .route-member,
 .route-offline {
-  display: grid;
   gap: var(--space-3);
-}
-.route-sub-title {
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-semibold);
-  color: var(--color-text-primary);
 }
 .route-list {
   display: grid;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
 }
 .route-list > li {
   display: grid;
   grid-template-columns: var(--space-4) minmax(0, 1fr);
   gap: var(--space-1);
+  align-items: baseline;
 }
 .route-num {
   font-variant-numeric: tabular-nums;
-  color: var(--color-text-tertiary);
 }
 .route-li-body {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-1-5);
   justify-items: start;
   min-width: 0;
 }
 .route-li-body > .cloud-cmd-block {
   justify-self: stretch;
 }
-.route-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
 .route-copy {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
   justify-self: start;
 }
 .route-statement {
   margin: 0;
-  font-size: var(--font-size-base);
-  color: var(--color-text-primary);
   overflow-wrap: anywhere;
 }
 .route-fields {
@@ -124,15 +125,10 @@
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.4fr);
   gap: var(--space-2);
   align-items: start;
+  justify-self: stretch;
 }
 .route-fields .pv-input {
   width: 100%;
-}
-.route .join-text[data-bad] {
-  color: var(--color-warning);
-}
-.route-trial .join-text[data-bad] {
-  color: var(--color-danger);
 }
 .route-fact {
   display: inline-flex;
@@ -145,31 +141,9 @@
   align-items: center;
   gap: var(--space-0-5);
 }
-.route-invite-note {
-  display: grid;
-  gap: var(--space-1-5);
-  justify-items: start;
-}
-.route-invite-note > p {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-}
-.route-invite-note[data-note="private"] > p {
-  color: var(--color-warning);
-}
 .route-invite-actions {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-}
-.route-join-note {
-  display: grid;
-  gap: var(--space-1-5);
-}
-.route-join-note > p {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-primary);
 }

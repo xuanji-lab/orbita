@@ -47,9 +47,11 @@ const INVISIBLE = /[\u200b-\u200d\u2060\ufeff\u00ad]/g;
 const ODD_SPACE = /[\t\u00a0\u2000-\u200a\u202f\u205f　]/g;
 const QUOTED = /^(?:\s*[>＞|│┃]\s?)+/;
 const BULLET = /^(?:[-*•·・]|\d{1,2}[.)、])\s+/;
+/** agent 的回答常把标签写成 **名称：**；指纹与地址里不会有 ** */
+const BOLD = /\*\*/g;
 
 function cleanLine(raw: string): string {
-  return raw.replace(INVISIBLE, "").replace(ODD_SPACE, " ").replace(QUOTED, "").trim().replace(BULLET, "");
+  return raw.replace(INVISIBLE, "").replace(ODD_SPACE, " ").replace(QUOTED, "").trim().replace(BULLET, "").replace(BOLD, "").trim();
 }
 
 const FINGERPRINT_END = /^(?:$|[\s.,;:!?。，、；：！？)）」』"'`>\]])/;
@@ -273,7 +275,10 @@ export function readInvitation(text: string): InvitationRead {
   if (content.length === 0) return { kind: "empty" };
 
   const blocks = blocksOf(lines);
-  const withAddress = blocks.filter((block) => block.addresses.length > 0);
+  const addressed = blocks.filter((block) => block.addresses.length > 0);
+  // 前后的话里顺手写了一行「地址：」（agent 说它先用哪个账号连过）不算第二份邀请：有名字或指纹的那一块才是邀请
+  const complete = addressed.filter((block) => block.names.length > 0 || block.fingerprints.length > 0 || block.badFingerprints > 0);
+  const withAddress = complete.length > 0 ? complete : addressed;
   if (withAddress.length > 0) {
     const chosen = chooseAddress(withAddress.flatMap((block) => block.addresses));
     if (!("ok" in chosen)) return chosen;

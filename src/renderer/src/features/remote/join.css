@@ -1,31 +1,38 @@
+/*
+ * 添加互联电脑：步骤号挂在左边，其余的字（返回、标题、每一步的内容）都从步骤名那一列起。
+ * 字只用 cloud.css 开头那四种。
+ */
 .join {
+  --join-mark: 22px;
+  --join-edge: calc(var(--join-mark) + var(--space-2-5));
   display: grid;
   gap: var(--space-3);
   max-width: 720px;
 }
+.join:not(.route) > .join-back,
+.join:not(.route) > .join-title {
+  margin-left: var(--join-edge);
+}
+.join:not(.route) > .join-back {
+  margin-left: calc(var(--join-edge) - var(--space-3));
+}
 .join-back {
   justify-self: start;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
 }
 .join-title {
   margin: 0;
-  font-size: var(--font-size-lg);
-  font-weight: var(--weight-semibold);
-  color: var(--color-text-primary);
   overflow-wrap: anywhere;
 }
 .join-steps {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-4);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .join-step {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: var(--join-mark) minmax(0, 1fr);
   gap: var(--space-2-5);
   align-items: start;
 }
@@ -33,17 +40,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: var(--join-mark);
+  height: var(--join-mark);
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-pill);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
 .join-step[data-state="current"] .join-step-mark {
   border-color: var(--color-text-primary);
-  color: var(--color-text-primary);
 }
 .join-step[data-state="done"] .join-step-mark {
   border-color: var(--color-success);
@@ -51,42 +55,47 @@
 }
 .join-step-body {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-width: 0;
   padding-top: var(--space-0-5);
-}
-.join-step-title {
-  font-size: var(--font-size-base);
-  color: var(--color-text-primary);
 }
 .join-step-title:focus {
   outline: none;
 }
-.join-step[data-state="current"] .join-step-title {
-  font-weight: var(--weight-semibold);
-}
-.join-step-line {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  overflow-wrap: anywhere;
-}
-.join-step[data-state="later"] .join-step-title,
-.join-step[data-state="later"] .join-step-line {
-  color: var(--color-text-tertiary);
-}
 .join-step-content {
   display: grid;
-  gap: var(--space-2);
-  padding-top: var(--space-1);
+  gap: var(--space-3);
 }
-.join-find {
+.join-find,
+.join-admit,
+.join-name,
+.join-adopt,
+.join-agent {
   display: grid;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
+  justify-items: start;
+}
+.join-find > *,
+.join-admit > *,
+.join-name > *,
+.join-adopt > *,
+.join-agent > * {
+  max-width: 100%;
+}
+.join-find > .join-paste,
+.join-find > .cloud-unreach,
+.join-agent > .cloud-key,
+.join-name > .cloud-field {
+  justify-self: stretch;
+}
+.join-agent {
+  margin-top: var(--space-1);
 }
 .join-paste {
   width: 100%;
   min-height: 96px;
+  height: auto;
+  padding: var(--space-1-5) var(--space-2-5);
   resize: vertical;
 }
 .join-understood {
@@ -96,55 +105,15 @@
 .join-understood:empty {
   display: none;
 }
-.join-understood-what {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-primary);
-  overflow-wrap: anywhere;
-}
-.join-actions {
-  display: inline-flex;
-  gap: var(--space-1-5);
-}
-.join-text {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  overflow-wrap: anywhere;
-}
-/* 要停下，但不是吓人的出错：警示色，不用出错红 */
-.join .cloud-unreach[data-step="host-key-mismatch"] .cloud-unreach-why {
-  color: var(--color-warning);
-}
-.join-admit,
-.join-name {
-  display: grid;
-  gap: var(--space-2);
-}
-/* 在等对方不是出错：中性、安静 */
+/* 在等对方不是出错：中性、安静的一行，句尾一个出口 */
 .join-waiting {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
   margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
 }
-.join-check {
-  margin-left: var(--space-1);
-}
-.join-adopt {
-  display: grid;
-  gap: var(--space-1-5);
-}
-.join-adopt-toggle {
-  justify-self: start;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-left: 0;
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-regular);
+.join-waiting > .orbita-icon {
   color: var(--color-text-secondary);
 }
 /* 只给读屏软件 */
@@ -159,31 +128,15 @@
   white-space: nowrap;
   border: 0;
 }
-.join-foot {
-  display: flex;
-  padding-top: var(--space-1);
-}
-.join-foot .cloud-prepare {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-regular);
-}
 
-/*
- * 不是一张卡，但横向几何与卡头一样（cloud.css 的 .cloud-row：左 space-3、右 space-2，外加 1px 边）：
- * 文字从卡头系统图标的左缘起，两个动作的右缘与卡头展开键同一列
- */
+/* 还没加完：字和上面卡名同一条左边，两个按钮的右缘和卡头展开键同一列 */
 .join-unfinished {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-3);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--cloud-text-edge);
   border: 1px solid transparent;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
 }
 .join-unfinished-name {
   min-width: 0;
@@ -194,8 +147,5 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--space-1-5);
-}
-.join-unfinished .join-unfinished-drop {
-  color: var(--color-text-tertiary);
+  gap: var(--space-2);
 }

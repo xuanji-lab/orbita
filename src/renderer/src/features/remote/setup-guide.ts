@@ -193,6 +193,33 @@ export function connectStepOf(probe: CloudProbe): ConnectStep {
   return { kind: "ready", note: login === "expired" ? "login-expired" : login === "unknown" ? "login-unknown" : null };
 }
 
+/**
+ * 第 2 步怎么走：邀请里带着读得出的指纹就由 Orbita 自己比（对不上就拦）；没有可比的就一句话加「继续」，
+ * 指纹收在一个安静的按钮后面——没人会用眼睛逐字比一长串。主机密钥变了一律拦下，没有一键放行
+ */
+export type HostKeyPlan = { kind: "auto-check" } | { kind: "continue"; why: "no-invitation" | "invitation-none" } | { kind: "blocked" };
+
+export function hostKeyPlanOf(reason: "host-key" | "host-key-changed", expected: readonly string[], invited: boolean): HostKeyPlan {
+  if (reason === "host-key-changed") return { kind: "blocked" };
+  if (expected.length > 0) return { kind: "auto-check" };
+  return { kind: "continue", why: invited ? "invitation-none" : "no-invitation" };
+}
+
+export type HostKeyScreen = "continue" | "changed" | "mismatch" | "retry";
+
+export interface HostKeyAction {
+  id: "continue" | "show-fingerprint" | "repaste" | "retry";
+  primary: boolean;
+}
+
+/** changed 与 mismatch 里没有 continue：只能去问人、重新贴一份 */
+export function hostKeyActionsOf(screen: HostKeyScreen, canRepaste: boolean): HostKeyAction[] {
+  if (screen === "continue") return [{ id: "continue", primary: true }, { id: "show-fingerprint", primary: false }];
+  if (screen === "mismatch") return canRepaste ? [{ id: "repaste", primary: false }] : [];
+  if (screen === "retry") return [{ id: "retry", primary: false }];
+  return [];
+}
+
 /** 刚在这一屏确认过指纹、接着连却还报第一次连 → stuck：不再显示同一屏指纹，否则像什么都没发生 */
 export function hostKeyStepOf(ssh: string, confirmed: HostKeyConfirmed | null): "confirm" | "stuck" {
   return confirmed?.ssh === ssh ? "stuck" : "confirm";
@@ -233,11 +260,9 @@ export function timeoutKindOf(detail: string): "slow" | "unreached" | null {
   return TIMED_OUT.test(detail) ? "unreached" : null;
 }
 
-/** computer 为 null（添加那一屏还没有名字）说「那台互联电脑」 */
-export function nextStepOf(t: Pick<Messages["cloud"], "next" | "nextOn">, reason: CloudUnreachable, detail: string, computer: string | null): string {
-  const slow = reason === "timeout" && timeoutKindOf(detail) === "slow";
-  if (reason === "timeout") return slow || computer === null ? t.next.timeout(slow) : t.nextOn.timeout(computer);
-  if (computer !== null && (reason === "refused" || reason === "host-key-changed")) return t.nextOn[reason](computer);
+/** 不说电脑的名字：这句话总在点了它名字的标题或卡下面 */
+export function nextStepOf(t: Pick<Messages["cloud"], "next">, reason: CloudUnreachable, detail: string): string {
+  if (reason === "timeout") return t.next.timeout(timeoutKindOf(detail) === "slow");
   return t.next[reason];
 }
 
@@ -276,4 +301,19 @@ export function keySummary(key: Extract<PublicKeyParse, { ok: true }>): { type: 
   const [type = "", , ...rest] = key.line.split(" ");
   const comment = rest.join(" ");
   return { type: KEY_TYPE_LABEL[type] ?? type, comment: comment === "" ? null : comment };
+}
+
+/** 示例邀请用邀请消息的同一个模板拼，示例值要能被 readInvitation 读回来：智能体照抄格式、换上真值，贴回第 1 步就能读 */
+export const AGENT_EXAMPLE = {
+  name: "lab-server",
+  ssh: "orbita@lab-server.example",
+  fingerprint: `SHA256:${"Example".repeat(6)}A`,
+} as const;
+
+export function agentExampleBlock(t: Pick<Messages["cloud"], "invite">): string {
+  return t.invite.block(AGENT_EXAMPLE.name, AGENT_EXAMPLE.ssh, [AGENT_EXAMPLE.fingerprint]);
+}
+
+export function agentSetupPrompt(t: Pick<Messages["cloud"], "agent" | "invite">, publicKey: string): string {
+  return t.agent.prompt(publicKey.trim(), agentExampleBlock(t));
 }

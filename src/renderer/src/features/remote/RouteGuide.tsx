@@ -19,7 +19,7 @@ import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { CloudViewer } from "./cloud-view.ts";
-import { CopyBox } from "./SetupGuide.tsx";
+import { CopyBox, Note } from "./SetupGuide.tsx";
 import { copyText } from "./setup-guide.ts";
 import {
   authCheckCommand,
@@ -51,8 +51,8 @@ export function CopyButton(props: { text: string; label: string }) {
   const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
   return (
     <span className="route-copy">
-      <button type="button" className="pv-btn sm" onClick={() => void copyText((text) => navigator.clipboard.writeText(text), props.text).then(setCopied)}>
-        <Icon name={copied === "copied" ? "check" : copied === "failed" ? "triangle-alert" : "copy"} size={12} strokeWidth={1.8} />
+      <button type="button" className="pv-btn line" onClick={() => void copyText((text) => navigator.clipboard.writeText(text), props.text).then(setCopied)}>
+        <Icon name={copied === "copied" ? "check" : copied === "failed" ? "triangle-alert" : "copy"} size={14} strokeWidth={1.8} />
         {copied === "copied" ? t.cloud.copied : props.label}
       </button>
       {copied === "failed" && (
@@ -67,7 +67,7 @@ export function CopyButton(props: { text: string; label: string }) {
 function ListItem(props: { n: number; children: ReactNode }) {
   return (
     <li>
-      <span className="route-num" aria-hidden="true">{`${String(props.n)}.`}</span>
+      <span className="route-num cloud-secondary" aria-hidden="true">{`${String(props.n)}.`}</span>
       <div className="route-li-body">{props.children}</div>
     </li>
   );
@@ -111,18 +111,18 @@ export function RouteGuide(props: {
   const title = props.viewer === "manager" ? r.titleManager(computer.name) : r.titleMember(computer.name);
   return (
     <section className="join route" aria-labelledby="route-title">
-      <button type="button" className="notice-exit join-back" onClick={props.onBack}>
-        <Icon name="chevron-left" size={13} strokeWidth={1.8} />
+      <button type="button" className="pv-btn join-back" onClick={props.onBack}>
+        <Icon name="arrow-left" size={14} strokeWidth={1.8} />
         {r.back}
       </button>
-      <h2 className="join-title" id="route-title">
+      <h2 className="join-title cloud-title" id="route-title">
         {title}
       </h2>
       {mode === "offline" && (
         <div className="route-offline" data-route-mode="offline">
-          <p className="join-text">{r.offline(computer.name)}</p>
-          <p className="join-text">{r.lastKnown(route === null ? r.unset : r.kind[route.kind])}</p>
-          {route !== null && props.viewer === "member" && <p className="join-text">{memberStatementOf(r, route.kind, computer.name)}</p>}
+          <Note tone="bad">{r.offline(computer.name)}</Note>
+          <p>{r.lastKnown(route === null ? r.unset : r.kind[route.kind])}</p>
+          {route !== null && props.viewer === "member" && <p>{memberStatementOf(r, route.kind, computer.name)}</p>}
         </div>
       )}
       {mode === "member" && <MemberPage computer={computer} route={route} managerNames={props.managerNames} />}
@@ -140,7 +140,7 @@ function MemberPage(props: { computer: CloudComputer; route: CloudRoute | null; 
     <div className="route-member" data-route-mode="member" data-route={route?.kind ?? "unset"}>
       <p className="route-statement">{route === null ? r.unsetMember : memberStatementOf(r, route.kind, computer.name)}</p>
       {route?.kind === "tailscale" && <TailscaleSteps computer={computer.name} address={route.address} copyAll={false} theirs={false} />}
-      {props.managerNames !== "" && <p className="join-text">{r.memberTell(props.managerNames)}</p>}
+      {props.managerNames !== "" && <p className="cloud-secondary">{r.memberTell(props.managerNames)}</p>}
     </div>
   );
 }
@@ -190,10 +190,10 @@ function ManagerPage(props: {
             <input type="radio" name={`route-${computer.id}`} checked={open === kind} onChange={() => pick(kind)} />
             <span className="route-row-text">
               <span className="route-row-name">
-                {r.kind[kind]}
-                {rows.looks === kind && <span className="route-looks">{r.looksLike}</span>}
+                <span className="cloud-title">{r.kind[kind]}</span>
+                {rows.looks === kind && <span className="route-looks cloud-secondary">{r.looksLike}</span>}
               </span>
-              <span className="route-row-desc">{r.rowDesc[kind](computer.name)}</span>
+              <span className="route-row-desc cloud-secondary">{r.rowDesc[kind](computer.name)}</span>
             </span>
           </label>
           {open === kind && (
@@ -234,15 +234,15 @@ function AddressField(props: { value: string; savedAddress: string | null; savin
       <span>{r.addressLabel}</span>
       <span className="cloud-field-row">
         <input
-          className="pv-input cloud-mono route-address"
+          className="pv-input route-address"
           value={props.value}
           spellCheck={false}
           aria-invalid={!valid || undefined}
           onChange={(event) => props.onChange(event.target.value)}
         />
         {changed && (
-          <button type="button" className="pv-btn" disabled={!valid || props.saving.state === "busy"} onClick={props.onSave}>
-            {props.saving.state === "busy" && <Icon name="loader-circle" size={13} spin />}
+          <button type="button" className="pv-btn line" disabled={!valid || props.saving.state === "busy"} onClick={props.onSave}>
+            {props.saving.state === "busy" && <Icon name="loader-circle" size={14} spin />}
             {r.saveAddress}
           </button>
         )}
@@ -258,10 +258,9 @@ function AddressField(props: { value: string; savedAddress: string | null; savin
         </span>
       )}
       {props.saving.state === "saved" && (
-        <span className="cloud-test-ok" role="status">
-          <Icon name="circle-check" size={13} strokeWidth={1.8} />
+        <Note tone="ok" role="status">
           {r.saved(r.kind[props.saving.kind])}
-        </span>
+        </Note>
       )}
       {props.saving.state === "failed" && (
         <span className="cloud-field-hint" data-bad role="alert">
@@ -284,8 +283,8 @@ function TailscaleManager(props: { computer: string; address: string }) {
         <ol className="route-list">
           <ListItem n={1}>
             <span>{r.tsShare}</span>
-            <a className="notice-exit route-link" href={TAILSCALE_CONSOLE} target="_blank" rel="noreferrer">
-              <Icon name="external-link" size={12} strokeWidth={1.8} />
+            <a className="pv-btn line route-link" href={TAILSCALE_CONSOLE} target="_blank" rel="noreferrer">
+              <Icon name="external-link" size={14} strokeWidth={1.8} />
               {r.tsConsole}
             </a>
           </ListItem>
@@ -391,23 +390,22 @@ function RelaySteps(props: {
   return (
     <ol className="join-steps route-steps">
       <RelayStep n={1} done={auth.state === "off"} title={r.relayStep.password(computer.name)} id="password">
-        <p className="join-text">{r.passwordWhy}</p>
+        <p>{r.passwordWhy}</p>
         {auth.state === "checking" && (
-          <p className="cloud-field-hint" role="status">
-            <Icon name="loader-circle" size={12} spin /> {r.checking}
-          </p>
+          <Note tone="wait" quiet role="status">
+            {r.checking}
+          </Note>
         )}
         {auth.state === "off" && (
-          <p className="cloud-test-ok" role="status" data-auth="off">
-            <Icon name="circle-check" size={13} strokeWidth={1.8} />
-            {r.passwordOff(computer.name)}
-          </p>
+          <div data-auth="off">
+            <Note tone="ok" role="status">
+              {r.passwordOff(computer.name)}
+            </Note>
+          </div>
         )}
         {auth.state === "on" && (
           <div className="route-auth" data-auth="on">
-            <p className="join-text" data-bad>
-              {r.passwordOn(computer.name)}
-            </p>
+            <Note tone="warn">{r.passwordOn(computer.name)}</Note>
             <span className="cloud-field-hint">{r.passwordWrite}</span>
             <CopyBox text={off.write} where={runOn} />
             <span className="cloud-field-hint">{r.passwordReload}</span>
@@ -416,8 +414,8 @@ function RelaySteps(props: {
         )}
         {auth.state === "unknown" && (
           <div className="route-auth" data-auth="unknown">
-            <p className="join-text">{r.passwordUnknown(computer.name)}</p>
-            {auth.detail !== "" && <pre className="remote-detail cloud-detail">{auth.detail}</pre>}
+            <p>{r.passwordUnknown(computer.name)}</p>
+            {auth.detail !== "" && <pre className="cloud-detail cloud-mono">{auth.detail}</pre>}
             {command !== null && (
               <>
                 <span className="cloud-field-hint">{r.passwordByHand}</span>
@@ -427,23 +425,23 @@ function RelaySteps(props: {
           </div>
         )}
         {auth.state !== "checking" && auth.state !== "off" && (
-          <span className="join-actions">
-            <button type="button" className="pv-btn sm" onClick={check}>
-              <Icon name="refresh-cw" size={12} strokeWidth={1.8} />
+          <span className="cloud-actions">
+            <button type="button" className="pv-btn line" onClick={check}>
+              <Icon name="refresh-cw" size={14} strokeWidth={1.8} />
               {r.recheck}
             </button>
           </span>
         )}
       </RelayStep>
       <RelayStep n={2} done={false} title={relayAskTitle(r)} id="ask">
-        <p className="join-text">{r.askHint}</p>
+        <p>{r.askHint}</p>
         <CopyButton text={relayOwnerMessage(r, draft)} label={r.copyAsk} />
         <div className="route-fields">
           {RELAY_FIELDS.map((key) => (
             <label key={key} className="cloud-field" data-field={key}>
               <span>{r.field[key]}</span>
               <input
-                className="pv-input cloud-mono"
+                className="pv-input"
                 value={draft[key] ?? ""}
                 spellCheck={false}
                 inputMode={key === "port" || key === "sshPort" ? "numeric" : undefined}
@@ -466,7 +464,7 @@ function RelaySteps(props: {
           <p className="cloud-field-hint">{r.needFields}</p>
         ) : (
           <>
-            <p className="join-text">{r.keyHint(computer.name)}</p>
+            <p>{r.keyHint(computer.name)}</p>
             <CopyBox text={relayKeyCommand()} where={runOn} />
           </>
         )}
@@ -476,15 +474,15 @@ function RelaySteps(props: {
           <p className="cloud-field-hint">{r.needFields}</p>
         ) : (
           <>
-            <p className="join-text">{props.probe.os === "linux" ? r.tunnelLinux(computer.name) : r.tunnelOther(computer.name)}</p>
+            <p>{props.probe.os === "linux" ? r.tunnelLinux(computer.name) : r.tunnelOther(computer.name)}</p>
             <CopyBox text={tunnelFull} preview={tunnelFull === tunnel ? undefined : tunnel} where={runOn} />
           </>
         )}
       </RelayStep>
       <RelayStep n={5} done={matched} title={r.relayStep.test} id="test">
-        <span className="join-actions">
+        <span className="cloud-actions">
           <button type="button" className="pv-btn accent" disabled={relay === null || passwordOn || trial.state === "busy"} onClick={tryOnce}>
-            {trial.state === "busy" && <Icon name="loader-circle" size={13} spin />}
+            {trial.state === "busy" && <Icon name="loader-circle" size={14} spin />}
             {trial.state === "busy" ? r.trying : r.tryOnce}
           </button>
         </span>
@@ -504,11 +502,11 @@ function sameRelay(route: Extract<CloudRoute, { kind: "relay" }>, relay: { host:
 function RelayStep(props: { n: number; done: boolean; title: string; id: string; children: ReactNode }) {
   return (
     <li className="join-step" data-state={props.done ? "done" : "current"} data-relay-step={props.id}>
-      <span className="join-step-mark" aria-hidden="true">
+      <span className="join-step-mark cloud-secondary" aria-hidden="true">
         {props.done ? <Icon name="check" size={13} strokeWidth={2} /> : String(props.n)}
       </span>
       <div className="join-step-body">
-        <div className="join-step-title">{props.title}</div>
+        <div className="join-step-title cloud-title">{props.title}</div>
         <div className="join-step-content">{props.children}</div>
       </div>
     </li>
@@ -519,10 +517,11 @@ function TrialLine(props: { result: CloudRelayTestResult; computer: string; host
   const { result, r } = props;
   if (result.outcome === "match") {
     return (
-      <p className="cloud-test-ok" role="status" data-trial="match">
-        <Icon name="circle-check" size={13} strokeWidth={1.8} />
-        {r.result.match(props.computer, result.route.address)}
-      </p>
+      <div data-trial="match">
+        <Note tone="ok" role="status">
+          {r.result.match(props.computer, result.route.address)}
+        </Note>
+      </div>
     );
   }
   const text =
@@ -538,10 +537,8 @@ function TrialLine(props: { result: CloudRelayTestResult; computer: string; host
   const detail = result.outcome === "failed" || result.outcome === "save-failed" ? result.detail : "";
   return (
     <div className="route-trial" role="alert" data-trial={result.outcome}>
-      <p className="join-text" data-bad>
-        {text}
-      </p>
-      {detail !== "" && <pre className="remote-detail cloud-detail">{detail}</pre>}
+      <Note tone="bad">{text}</Note>
+      {detail !== "" && <pre className="cloud-detail cloud-mono">{detail}</pre>}
     </div>
   );
 }

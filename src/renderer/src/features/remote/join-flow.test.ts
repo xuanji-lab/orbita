@@ -1,4 +1,5 @@
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, doesNotMatch, match, ok, strictEqual } from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CloudComputer, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
@@ -9,6 +10,7 @@ import {
   displayNameFor,
   finishedComputers,
   headingOf,
+  nameFormOf,
   newlyDone,
   pendingRecordOf,
   recheckDelayMs,
@@ -235,3 +237,64 @@ describe("还没加完的那一条", () => {
     strictEqual(displayNameFor("x".repeat(41), "dev@lab", []), "lab");
   });
 });
+
+describe("第 4 步（起个名字）：已有的名字摆着、点了先问一句、一屏只有一个主按钮", () => {
+  const people = [
+    { id: "me", name: "Kai" },
+    { id: "a", name: "Alex Lin" },
+    { id: "b", name: "Sam Lee" },
+  ];
+
+  it("没人起过名：不出「在别的设备上用过这台？」那一行，框旁的按钮是主按钮", () => {
+    deepStrictEqual(nameFormOf({ people: [], meId: null, pickedId: null, renaming: false }), { names: [], confirm: null, saveIsPrimary: true });
+  });
+
+  it("已有名字不用展开就摆着，我自己不在里面", () => {
+    const view = nameFormOf({ people, meId: "me", pickedId: null, renaming: false });
+    deepStrictEqual(view.names.map((entry) => entry.name), ["Alex Lin", "Sam Lee"]);
+    strictEqual(view.confirm, null);
+    strictEqual(view.saveIsPrimary, true);
+    deepStrictEqual(nameFormOf({ people, meId: null, pickedId: null, renaming: false }).names.length, 3);
+  });
+
+  it("点了一个：原地问一句，「我是 X」成了主按钮，框旁的按钮退成次要的", () => {
+    const view = nameFormOf({ people, meId: "me", pickedId: "b", renaming: false });
+    deepStrictEqual(view.confirm, { personId: "b", name: "Sam Lee" });
+    strictEqual(view.saveIsPrimary, false);
+    deepStrictEqual(view.names.map((entry) => entry.picked), [false, true]);
+  });
+
+  it("点的是名单里没有的（或是我自己）：当没点", () => {
+    for (const pickedId of ["me", "gone"]) deepStrictEqual(nameFormOf({ people, meId: "me", pickedId, renaming: false }).confirm, null);
+  });
+
+  it("改名时不给认领", () => {
+    deepStrictEqual(nameFormOf({ people, meId: "me", pickedId: "a", renaming: true }), { names: [], confirm: null, saveIsPrimary: true });
+  });
+
+  it("界面照它摆：框旁的按钮按 saveIsPrimary 换主次；确认那一块一个主按钮一个安静的取消", () => {
+    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    const settings = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    for (const source of [join, settings]) ok(source.includes('className={view.saveIsPrimary ? "pv-btn accent" : "pv-btn line"}'));
+    const picker = join.slice(join.indexOf("export function NamePicker("), join.indexOf("function NameStep("));
+    strictEqual(picker.match(/pv-btn accent/g)?.length, 1);
+    ok(picker.includes("t.cloud.adoptConfirm(view.confirm.name)") && picker.includes("{t.cloud.cancel}"));
+  });
+
+  it("文案：一句说谁看得到；问的那一句说后果；「选错了？移除再加」不再出现", () => {
+    strictEqual(zh.cloud.identityIntro, "同伴会在你的会话和消息上看到这个名字。");
+    strictEqual(en.cloud.identityIntro, "Others see this name on your sessions and messages.");
+    strictEqual(zh.cloud.adoptIntro, "在别的设备上用过这台？选你自己：");
+    strictEqual(zh.cloud.adoptAsk("Sam Lee"), "这台设备上的会话会算作 Sam Lee 的。");
+    strictEqual(zh.cloud.adoptAsk("周航"), "这台设备上的会话会算作周航的。");
+    strictEqual(en.cloud.adoptAsk("Sam Lee"), "Sessions from this device will count as Sam Lee's.");
+    strictEqual(zh.cloud.adoptConfirm("Sam Lee"), "我是 Sam Lee");
+    for (const table of [zh, en]) {
+      ok(!("adoptUndo" in table.cloud));
+      doesNotMatch(JSON.stringify(table.cloud.join), /选错了|wrong one/);
+    }
+    match(zh.cloud.identityTaken("Sam Lee", "gpubox"), /^「Sam Lee」已经有人用了/);
+    doesNotMatch(zh.cloud.identityTaken("Sam Lee", "gpubox"), /gpubox/);
+  });
+});
+

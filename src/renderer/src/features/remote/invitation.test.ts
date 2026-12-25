@@ -324,3 +324,37 @@ describe("邀请里的线路一行", () => {
     });
   });
 });
+
+describe("把智能体的整段回答贴进第 1 步", () => {
+  const block = (table: typeof zh | typeof en): string => table.cloud.invite.block("lab-box", "orbita@lab.example:2222", [FP_A]);
+  const want = ok("orbita@lab.example:2222", "lab-box", [FP_A], "invitation");
+
+  it("邀请前后都是话", () => {
+    deepStrictEqual(readInvitation(`配好了，下面是给 Orbita 的那一段：\n\n${block(zh)}\n\n我改了：\n1. 追加了一行公钥\n2. 装了 python3\n没能确认：Claude Code 的登录。`), want);
+    deepStrictEqual(readInvitation(`Done. Here is the block for Orbita:\n\n${block(en)}\n\nWhat I changed:\n- appended one key line\nCould not verify: the Claude Code login.`), want);
+  });
+
+  it("包在 ``` 里", () => {
+    for (const table of [zh, en]) {
+      deepStrictEqual(readInvitation(`好了：\n\`\`\`\n${block(table)}\n\`\`\`\n就这些。`), want);
+      deepStrictEqual(readInvitation(`\`\`\`text\n${block(table)}\n\`\`\``), want);
+    }
+  });
+
+  it("标签加粗（**名称：** 或 **名称**：），列表符号照样认", () => {
+    deepStrictEqual(readInvitation(`**名称：** lab-box\n**地址：** orbita@lab.example:2222\n**主机指纹：** ${FP_A}`), want);
+    deepStrictEqual(readInvitation(`- **Name**: lab-box\n- **Address**: orbita@lab.example:2222\n- **Host fingerprint**: ${FP_A}`), want);
+  });
+
+  it("话里顺手提到另一个 ssh 地址：认邀请那一块里写着的地址，不报「两个地址」", () => {
+    deepStrictEqual(readInvitation(`我先用 root@lab.example 连上去看过，再用普通账号配的。\n\n${block(zh)}`), want);
+    deepStrictEqual(readInvitation(`I first connected as root@203.0.113.7 to check.\n\n${block(en)}\n\nAfterwards I logged out of root@203.0.113.7.`), want);
+    deepStrictEqual(readInvitation(`检查时登录的是：\n地址：root@lab.example\n然后用普通账号配好了：\n\n${block(zh)}`), want);
+    deepStrictEqual(readInvitation(`${block(en)}\n\nFor the check I used:\nAddress: root@lab.example`), want);
+  });
+
+  it("真有两份邀请（两块都带名字或指纹）照旧报两个地址", () => {
+    const other = zh.cloud.invite.block("other-box", "dev@other.example", [FP_B]);
+    deepStrictEqual(readInvitation(`${block(zh)}\n\n还有一台：\n\n${other}`), { kind: "two-addresses", addresses: ["orbita@lab.example:2222", "dev@other.example"] });
+  });
+});

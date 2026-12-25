@@ -12,7 +12,6 @@ import type {
   CloudMember,
   CloudNameResult,
   CloudPendingAddition,
-  CloudPerson,
   CloudProbe,
   CloudRoute,
   CloudSettings,
@@ -27,8 +26,8 @@ import { relativeTime } from "../../shell/relative-time.ts";
 import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { JoinCloudComputer } from "./JoinCloudComputer.tsx";
-import { finishedComputers, unfinishedRows, type JoinResume } from "./join-flow.ts";
+import { JoinCloudComputer, NamePicker } from "./JoinCloudComputer.tsx";
+import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { UnfinishedRow } from "./UnfinishedRow.tsx";
 import { RetryButton, Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
@@ -46,6 +45,7 @@ import {
   membersOf,
   needsName,
   pendingMemberOf,
+  retentionRowOf,
   roleOf,
   rosterStateOf,
   shortDate,
@@ -65,7 +65,7 @@ import { PictureChooser } from "./PictureChooser.tsx";
 import { pictureOf } from "./person-picture-urls.ts";
 import { usePersonPictures } from "./usePersonPictures.ts";
 import { osIconOf } from "./os-mark.ts";
-import { AddressHint, ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
+import { AddressHint, Disclosure, Note, ProvideGuide, RetentionDetail } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
 /** resume = 从「还没加完」接着走 */
@@ -215,9 +215,9 @@ export function CloudSettingsView(props: { now?: number }) {
   return (
     <div className="set-page cloud-page">
       <SettingGroup label={t.cloud.title}>
-        <p className="set-row-desc cloud-intro">{t.cloud.intro}</p>
+        <p className="cloud-intro cloud-secondary">{t.cloud.intro}</p>
         {computers.length === 0 && unfinished.length === 0 && editing === null ? (
-          <PanelEmpty icon="server" hint={t.cloud.emptyHint} exit={{ label: t.cloud.add, onClick: openAdd }}>
+          <PanelEmpty icon="server" exit={{ label: t.cloud.add, onClick: openAdd }}>
             {t.cloud.empty}
           </PanelEmpty>
         ) : (
@@ -282,7 +282,7 @@ export function CloudSettingsView(props: { now?: number }) {
               />
             ))}
             {editing?.kind !== "prepare" && (
-              <button type="button" className="pv-btn cloud-add" onClick={openAdd}>
+              <button type="button" className="pv-btn line cloud-add" onClick={openAdd}>
                 <Icon name="plus" size={14} strokeWidth={1.8} />
                 {t.cloud.add}
               </button>
@@ -357,7 +357,8 @@ function IdentityEditor(props: {
   const [name, setName] = useState(props.renaming ? (probe.me?.name ?? props.suggestion) : props.suggestion);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [adopting, setAdopting] = useState<CloudPerson | null>(null);
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: props.renaming });
   const nameProblem = personNameProblem(name);
   const valid = nameProblem === null && !(props.renaming && name.trim() === probe.me?.name);
   /** 助手 / 调用的失败优先；空着不说 */
@@ -368,7 +369,6 @@ function IdentityEditor(props: {
       : nameProblem === "bad-char" || nameProblem === "invisible"
         ? t.cloud.identityNameProblem[nameProblem]
         : null);
-  const others = probe.people.filter((person) => person.id !== probe.me?.id);
   // 面板在卡片墙下面：从侧栏「起个名字」跳过来时卡片多会看不到它，打开时滚进视野并聚焦输入框
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -382,11 +382,7 @@ function IdentityEditor(props: {
       .then((outcome) => {
         if (outcome.ok) props.onDone(outcome.settings);
         else if (outcome.failure === "taken") {
-          setProblem(
-            props.renaming || others.length === 0
-              ? t.cloud.identityTaken(attempted, computer.name)
-              : `${t.cloud.identityTaken(attempted, computer.name)} ${t.cloud.identityTakenAdopt}`,
-          );
+          setProblem(view.names.length === 0 ? t.cloud.identityTaken(attempted, computer.name) : `${t.cloud.identityTaken(attempted, computer.name)} ${t.cloud.identityTakenAdopt}`);
         } else setProblem(t.cloud.identityFailed[outcome.failure](computer.name));
       })
       .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
@@ -395,32 +391,33 @@ function IdentityEditor(props: {
   const save = (): void => {
     if (!valid || busy) return;
     const trimmed = name.trim();
+    setPickedId(null);
     finish(api.remoteSetup.setName({ computerId: computer.id, name: trimmed }), trimmed);
   };
   return (
     <div className="cloud-editor cloud-identity" data-computer={computer.id}>
-      <div className="cloud-editor-title">{props.renaming ? t.cloud.identityRenameTitle(computer.name) : t.cloud.identityTitle(computer.name)}</div>
-      <p className="set-row-desc cloud-identity-intro">{props.renaming ? t.cloud.identityIntroRename(computer.name) : t.cloud.identityIntro(computer.name)}</p>
-      {!props.renaming && <p className="cloud-field-hint">{t.cloud.identityRequired(computer.name)}</p>}
-      <label className="cloud-field">
-        <span>{t.cloud.identityLabel}</span>
+      <div className="cloud-editor-title cloud-title">{props.renaming ? t.cloud.identityRenameTitle(computer.name) : t.cloud.identityTitle(computer.name)}</div>
+      <p>{t.cloud.identityIntro}</p>
+      <div className="cloud-field">
         <span className="cloud-field-row">
           <input
             ref={inputRef}
             className="pv-input cloud-me-input"
             value={name}
+            aria-label={t.cloud.identityLabel}
             placeholder={t.cloud.identityPlaceholder}
             aria-invalid={hint !== null ? true : undefined}
             onChange={(event) => {
               setName(event.target.value);
               setProblem(null);
+              setPickedId(null);
             }}
             onKeyDown={(event) => {
               if (isFieldSubmitKey(event, "enter")) save();
             }}
           />
-          <button type="button" className="pv-btn accent" disabled={!valid || busy} onClick={save}>
-            {busy && <Icon name="loader-circle" size={13} spin />}
+          <button type="button" className={view.saveIsPrimary ? "pv-btn accent" : "pv-btn line"} data-role="save" disabled={!valid || busy} onClick={save}>
+            {busy && pickedId === null && <Icon name="loader-circle" size={14} spin />}
             {t.cloud.identitySave}
           </button>
         </span>
@@ -429,50 +426,17 @@ function IdentityEditor(props: {
             {hint}
           </span>
         )}
-      </label>
-      {!props.renaming && others.length > 0 && (
-        <div className="cloud-field">
-          <span>{t.cloud.adoptTitle}</span>
-          <span className="cloud-field-hint">{t.cloud.adoptIntro(computer.name)}</span>
-          <div className="cloud-people">
-            {others.map((person) => (
-              <button
-                key={person.id}
-                type="button"
-                className="pv-btn sm"
-                disabled={busy}
-                aria-pressed={adopting?.id === person.id}
-                onClick={() => setAdopting(person)}
-              >
-                <Icon name="user" size={12} strokeWidth={1.8} />
-                {person.name}
-              </button>
-            ))}
-          </div>
-          {adopting !== null && (
-            <div className="cloud-adopt-confirm" role="alert">
-              <span>{t.cloud.adoptAsk(adopting.name, computer.name)}</span>
-              <span className="cloud-field-hint">{t.cloud.adoptUndo(computer.name)}</span>
-              <span className="cloud-confirm">
-                <button
-                  type="button"
-                  className="notice-exit"
-                  disabled={busy}
-                  onClick={() => finish(api.remoteSetup.adopt({ computerId: computer.id, personId: adopting.id }), adopting.name)}
-                >
-                  {t.cloud.adoptConfirm(adopting.name)}
-                </button>
-                <button type="button" className="notice-exit" disabled={busy} onClick={() => setAdopting(null)}>
-                  {t.cloud.cancel}
-                </button>
-              </span>
-            </div>
-          )}
-        </div>
-      )}
+      </div>
+      <NamePicker
+        view={view}
+        busy={busy}
+        onPick={setPickedId}
+        onCancel={() => setPickedId(null)}
+        onConfirm={(choice) => finish(api.remoteSetup.adopt({ computerId: computer.id, personId: choice.personId }), choice.name)}
+      />
       {props.onCancel !== undefined && (
         <div className="cloud-editor-foot">
-          <button type="button" className="pv-btn" onClick={props.onCancel}>
+          <button type="button" className="pv-btn line" onClick={props.onCancel}>
             {t.cloud.cancel}
           </button>
         </div>
@@ -540,12 +504,12 @@ function CloudCard(props: {
               />
             )}
           </span>
-          <span className="cloud-row-name">{computer.name}</span>
-          {row.count !== null && <span className="cloud-row-count">{t.cloud.peopleCount(row.count)}</span>}
+          <span className="cloud-row-name cloud-title">{computer.name}</span>
+          {row.count !== null && <span className="cloud-row-count cloud-secondary">{t.cloud.peopleCount(row.count)}</span>}
           <span className="row-trailing cloud-row-trailing">
             {row.invite && (
-              <button type="button" className="pv-btn sm" onClick={props.onInvite}>
-                <Icon name="user" size={12} strokeWidth={1.8} />
+              <button type="button" className="pv-btn line" onClick={props.onInvite}>
+                <Icon name="user" size={14} strokeWidth={1.8} />
                 {t.cloud.invite.action}
               </button>
             )}
@@ -670,7 +634,7 @@ function MembersSection(props: {
   const meName = props.people.find((person) => person.id === props.meId)?.name ?? null;
   return (
     <div className="cloud-section cloud-members" data-stale={props.staleSince !== null || undefined}>
-      <div className="cloud-section-title">{words.title}</div>
+      <div className="cloud-section-title cloud-secondary">{words.title}</div>
       {props.staleSince !== null && <p className="cloud-field-hint">{words.stale(relativeTime(props.staleSince, t))}</p>}
       <ul className="cloud-people-grid">
         {memberOrderOf(props.people, props.meId).map((person) => {
@@ -695,9 +659,9 @@ function MembersSection(props: {
               )}
               <span className="cloud-person-text">
                 <span className="cloud-person-name">{person.name}</span>
-                {caption !== "" && <span className="cloud-person-caption">{caption}</span>}
+                {caption !== "" && <span className="cloud-person-caption cloud-secondary">{caption}</span>}
               </span>
-              {busy === person.id && <Icon name="loader-circle" size={12} spin />}
+              {busy === person.id && <Icon name="loader-circle" size={14} spin />}
               {items.length > 0 && busy !== person.id && (
                 <Menu
                   items={items}
@@ -724,23 +688,23 @@ function MembersSection(props: {
       {choosing && meName !== null && <PictureChooser name={meName} onClose={() => setChoosing(false)} />}
       {pending !== null && pendingPerson !== undefined && (
         <div className="cloud-confirm cloud-member-confirm" role="alert">
-          <span>
+          <p>
             {pending.kind === "step-down"
               ? words.stepDownAsk
               : pendingPerson.hasKey
                 ? words.removeAsk.key(pendingPerson.name, props.computer.name)
                 : words.removeAsk.noKey(pendingPerson.name, props.computer.name)}
-          </span>
-          <span className="cloud-confirm-actions">
+          </p>
+          <span className="cloud-actions">
             <button
               type="button"
-              className="notice-exit cloud-danger"
+              className="pv-btn danger-solid"
               disabled={busy !== null}
               onClick={() => (pending.kind === "step-down" ? mark(pendingPerson, "manager", false) : remove(pendingPerson))}
             >
               {pending.kind === "step-down" ? words.stepDownConfirm : words.removeConfirm}
             </button>
-            <button type="button" className="notice-exit" disabled={busy !== null} onClick={() => setAsked(null)}>
+            <button type="button" className="pv-btn line" disabled={busy !== null} onClick={() => setAsked(null)}>
               {pending.kind === "step-down" ? words.stepDownKeep : words.removeKeep}
             </button>
           </span>
@@ -761,13 +725,13 @@ function RemovalLine(props: { notice: RemovalNotice }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="cloud-removed" role="status" data-bad={props.notice.bad || undefined}>
-      <span>{props.notice.text}</span>
+      <Note tone={props.notice.bad ? "warn" : "ok"}>{props.notice.text}</Note>
       {props.notice.detail !== "" && (
-        <button type="button" className="notice-exit" onClick={() => setOpen((v) => !v)}>
+        <Disclosure open={open} onToggle={() => setOpen((v) => !v)}>
           {open ? t.cloud.hideDetail : t.cloud.showDetail}
-        </button>
+        </Disclosure>
       )}
-      {open && <pre className="remote-detail cloud-detail">{props.notice.detail}</pre>}
+      {open && <pre className="cloud-detail cloud-mono">{props.notice.detail}</pre>}
     </div>
   );
 }
@@ -790,12 +754,13 @@ function StatusSection(props: {
 }) {
   const t = useT();
   const [armed, setArmed] = useState(false);
+  const [longer, setLonger] = useState(false);
   /** 确认之后重测还报第一次连，就不再显示同一屏指纹 */
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const { computer, probe } = props;
   const dot = statusDotOf(props.fact);
-  const upkeep = props.viewer === "manager" && probe !== undefined && probe.reachable;
   const os = osOf(computer, probe);
+  const retention = probe !== undefined && probe.reachable && probe.python3 ? retentionRowOf(probe.retention, props.viewer) : null;
   const details = statusDetailsOf(props.fact, probe, props.viewer);
   const routeRow = routeRowOf(routeOf(computer, probe), props.viewer);
   return (
@@ -814,14 +779,14 @@ function StatusSection(props: {
         <div className="cloud-status-body">
           <dl className="cloud-facts">
             <dt>{t.cloud.address}</dt>
-            <dd className="cloud-mono">{computer.ssh}</dd>
+            <dd>{computer.ssh}</dd>
             <dt>{t.cloud.route.label}</dt>
             <dd className="route-fact" data-route-row={routeRow.kind === "set" ? routeRow.route : "unset"}>
               <span>{routeRow.kind === "set" ? t.cloud.route.kind[routeRow.route] : routeRow.pick ? t.cloud.route.unset : t.cloud.route.unsetMember}</span>
               {(routeRow.kind === "set" || routeRow.pick) && (
-                <button type="button" className="notice-exit route-fact-link" onClick={props.onRoute}>
+                <button type="button" className="pv-btn line route-fact-link" onClick={props.onRoute}>
                   {routeRow.kind === "set" ? (routeRow.link === "team" ? t.cloud.route.linkTeam : t.cloud.route.linkMine) : t.cloud.route.unsetPick}
-                  <Icon name="chevron-right" size={12} strokeWidth={1.8} />
+                  <Icon name="chevron-right" size={14} strokeWidth={1.8} />
                 </button>
               )}
             </dd>
@@ -835,18 +800,29 @@ function StatusSection(props: {
             {details.claude && (
               <>
                 <dt>{t.cloud.claude}</dt>
-                <dd data-bad>{t.cloud.claudeMissing(computer.name)}</dd>
+                <dd data-bad>
+                  <Icon name="triangle-alert" size={14} strokeWidth={1.8} />
+                  {t.cloud.claudeMissing(computer.name)}
+                </dd>
               </>
             )}
             {details.login !== null && probe !== undefined && probe.reachable && <LoginRow probe={probe} computer={computer.name} how={details.login} now={props.now} t={t} />}
+            {retention !== null && (
+              <>
+                <dt>{t.cloud.retention.label}</dt>
+                <dd data-retention={retention.value.kind}>
+                  <span>{retention.value.kind === "days" ? t.cloud.retention.value(retention.value.days) : t.cloud.retention.unknownValue}</span>
+                  {retention.longer && (
+                    <Disclosure open={longer} onToggle={() => setLonger((v) => !v)}>
+                      {t.cloud.retention.longer}
+                    </Disclosure>
+                  )}
+                </dd>
+              </>
+            )}
           </dl>
-          {upkeep && probe.python3 && probe.retention !== undefined && (
-            <RetentionNotice
-              computer={computer.name}
-              retention={probe.retention}
-              home={probe.home}
-              account={computer.ssh.includes("@") ? (computer.ssh.split("@")[0] ?? null) : null}
-            />
+          {retention !== null && retention.longer && longer && probe !== undefined && probe.reachable && probe.retention !== undefined && (
+            <RetentionDetail retention={probe.retention} home={probe.home} account={computer.ssh.includes("@") ? (computer.ssh.split("@")[0] ?? null) : null} />
           )}
           {probe === undefined && <Waiting label={t.cloud.checking} />}
           {/* 修好之后在这里再测一次 */}
@@ -868,21 +844,23 @@ function StatusSection(props: {
           )}
           <div className="cloud-card-foot">
             {armed ? (
-              <span className="cloud-confirm" role="alert">
-                <span>{t.cloud.removeAsk(computer.name)}</span>
-                <button type="button" className="notice-exit cloud-danger" onClick={props.onRemove}>
-                  {t.cloud.removeConfirm}
-                </button>
-                <button type="button" className="notice-exit" onClick={() => setArmed(false)}>
-                  {t.cloud.cancel}
-                </button>
-              </span>
+              <div className="cloud-confirm" role="alert">
+                <p>{t.cloud.removeAsk(computer.name)}</p>
+                <span className="cloud-actions">
+                  <button type="button" className="pv-btn danger-solid" onClick={props.onRemove}>
+                    {t.cloud.removeConfirm}
+                  </button>
+                  <button type="button" className="pv-btn line" onClick={() => setArmed(false)}>
+                    {t.cloud.cancel}
+                  </button>
+                </span>
+              </div>
             ) : (
               <>
-                <button type="button" className="pv-btn sm" onClick={props.onEdit}>
+                <button type="button" className="pv-btn line" onClick={props.onEdit}>
                   {t.cloud.edit}
                 </button>
-                <button type="button" className="pv-btn sm" onClick={() => setArmed(true)}>
+                <button type="button" className="pv-btn line cloud-remove" onClick={() => setArmed(true)}>
                   {t.cloud.remove}
                 </button>
               </>
@@ -903,8 +881,9 @@ function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; comp
       <>
         <dt>{t.cloud.login}</dt>
         <dd data-bad>
+          <Icon name="triangle-alert" size={14} strokeWidth={1.8} />
           {state.latest.expiresAt !== null && t.cloud.loginExpiredOn(shortDate(state.latest.expiresAt, props.now))}
-          <span className="cloud-sub cloud-mono">{state.latest.dir}</span>
+          <span className="cloud-sub cloud-secondary">{state.latest.dir}</span>
         </dd>
       </>
     );
@@ -915,7 +894,7 @@ function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; comp
         <dt>{t.cloud.login}</dt>
         <dd>
           {t.cloud.loginUnknownKeychain(props.computer)}
-          {state.dir !== null && <span className="cloud-sub cloud-mono">{state.dir.dir}</span>}
+          {state.dir !== null && <span className="cloud-sub cloud-secondary">{state.dir.dir}</span>}
         </dd>
       </>
     );
@@ -925,7 +904,7 @@ function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; comp
     return (
       <>
         <dt>{t.cloud.login}</dt>
-        <dd className="cloud-mono">{state.dir.dir}</dd>
+        <dd>{state.dir.dir}</dd>
       </>
     );
   }
@@ -951,11 +930,11 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; com
   }
   return (
     <dd data-bad>
-      <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
+      <Icon name="triangle-alert" size={14} strokeWidth={1.8} />
       {state.latest === null || state.latest.expiresAt === null
         ? t.cloud.loginExpiredNoDate(props.computer)
         : t.cloud.loginExpired(shortDate(state.latest.expiresAt, props.now), props.computer)}
-      {state.latest !== null && <span className="cloud-sub cloud-mono">{state.latest.dir}</span>}
+      {state.latest !== null && <span className="cloud-sub cloud-secondary">{state.latest.dir}</span>}
     </dd>
   );
 }
@@ -994,7 +973,7 @@ function CloudEditor(props: {
   };
   return (
     <div className="cloud-editor">
-      <div className="cloud-editor-title">{`${t.cloud.edit} · ${props.initial.name}`}</div>
+      <div className="cloud-editor-title cloud-title">{`${t.cloud.edit} · ${props.initial.name}`}</div>
       <label className="cloud-field">
         <span>{t.cloud.nameLabel}</span>
         <input className="pv-input" value={name} placeholder={t.cloud.namePlaceholder} maxLength={40} onChange={(e) => setName(e.target.value)} />
@@ -1003,7 +982,7 @@ function CloudEditor(props: {
         <span>{t.cloud.sshField}</span>
         <span className="cloud-field-row">
           <input
-            className="pv-input cloud-mono"
+            className="pv-input"
             value={ssh}
             placeholder={t.cloud.sshPlaceholder}
             aria-invalid={ssh !== "" && !sshOk ? true : undefined}
@@ -1015,8 +994,8 @@ function CloudEditor(props: {
               if (isFieldSubmitKey(e, "enter")) test();
             }}
           />
-          <button type="button" className="pv-btn" disabled={!sshOk || testing} onClick={test}>
-            {testing && <Icon name="loader-circle" size={13} spin />}
+          <button type="button" className="pv-btn line" disabled={!sshOk || testing} onClick={test}>
+            {testing && <Icon name="loader-circle" size={14} spin />}
             {t.cloud.test}
           </button>
         </span>
@@ -1025,11 +1004,9 @@ function CloudEditor(props: {
       {testing && <Waiting label={t.cloud.checking} />}
       {tested !== null &&
         (tested.reachable ? (
-          <p className="cloud-test-ok" role="status">
-            <Icon name="circle-check" size={13} strokeWidth={1.8} />
-            {t.cloud.testOk}{" "}
-            {tested.claudePath === null ? t.cloud.claudeMissing(props.initial.name) : `${t.cloud.claude} ${t.cloud.claudeFound}`}
-          </p>
+          <Note tone="ok" role="status">
+            {`${t.cloud.testOk} ${t.cloud.claude} ${tested.claudePath === null ? t.cloud.claudeMissing(props.initial.name) : t.cloud.claudeFound}`}
+          </Note>
         ) : (
           <Unreachable
             reason={tested.reason}
@@ -1045,8 +1022,10 @@ function CloudEditor(props: {
             }}
           />
         ))}
-      <details className="cloud-advanced" open={advancedOpen} onToggle={(e) => setAdvanced((e.target as HTMLDetailsElement).open)}>
-        <summary>{t.cloud.advanced}</summary>
+      <Disclosure open={advancedOpen} onToggle={() => setAdvanced(!advancedOpen)}>
+        {t.cloud.advanced}
+      </Disclosure>
+      {advancedOpen && (
         <div className="cloud-field">
           <span>{t.cloud.loginDirLabel}</span>
           {probe === null || !probe.reachable ? (
@@ -1060,8 +1039,8 @@ function CloudEditor(props: {
               {probe.loginDirs.map((d) => (
                 <label key={d.dir} data-bad={d.state === "expired" || undefined}>
                   <input type="radio" checked={loginDir === d.dir} onChange={() => setLoginDir(d.dir)} />
-                  <span className="cloud-mono">{d.dir}</span>
-                  <span className="cloud-sub">
+                  <span>{d.dir}</span>
+                  <span className="cloud-sub cloud-secondary">
                     {d.state === "unknown"
                       ? t.cloud.loginDirUnknown
                       : d.expiresAt === null
@@ -1078,13 +1057,13 @@ function CloudEditor(props: {
             </div>
           )}
         </div>
-      </details>
+      )}
       <div className="cloud-editor-foot">
-        <button type="button" className="pv-btn" onClick={props.onCancel}>
-          {t.cloud.cancel}
-        </button>
         <button type="button" className="pv-btn accent" disabled={!valid} onClick={() => props.onSave(draft)}>
           {t.cloud.save}
+        </button>
+        <button type="button" className="pv-btn line" onClick={props.onCancel}>
+          {t.cloud.cancel}
         </button>
       </div>
     </div>

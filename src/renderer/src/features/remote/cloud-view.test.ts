@@ -1,4 +1,5 @@
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, doesNotMatch, ok, strictEqual } from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CloudComputer, CloudMember, CloudProbe } from "@shared/remote-setup";
 import { en } from "../../messages-en.ts";
@@ -13,6 +14,7 @@ import {
   needsName,
   osOf,
   pendingMemberOf,
+  retentionRowOf,
   roleOf,
   rosterStateOf,
   shortDate,
@@ -83,14 +85,14 @@ describe("互联电脑状态：一件事、一个小点、一句话", () => {
     }
     strictEqual(statusStartsOpen({ kind: "offline", reason: "timeout", slow: false }), true);
   });
-  it("一句话站在看的人的位置：管理员说该做什么，成员说该告诉谁；连不上照旧说原因（中英原样）", () => {
+  it("一句话站在看的人的位置：管理员说该做什么，成员说该告诉谁；连不上说原因；都不再报这台的名字或地址（中英原样）", () => {
     strictEqual(statusLineOf({ kind: "ok" }, "member", "周航", "dev@x", "gpubox", zh), "状态：一切正常");
-    strictEqual(statusLineOf({ kind: "login-expired" }, "manager", "", "dev@x", "gpubox", zh), "Claude Code 登录过期了：到 gpubox 上重新登录");
+    strictEqual(statusLineOf({ kind: "login-expired" }, "manager", "", "dev@x", "gpubox", zh), "Claude Code 登录过期了：到那边重新登录");
     strictEqual(statusLineOf({ kind: "login-expired" }, "member", "周航", "dev@x", "gpubox", zh), "Claude Code 登录过期了，请告诉管理员周航");
-    strictEqual(statusLineOf({ kind: "claude" }, "member", "Sam Lee", "dev@x", "gpubox", zh), "gpubox 上没有装 Claude Code，请告诉管理员 Sam Lee");
+    strictEqual(statusLineOf({ kind: "claude" }, "member", "Sam Lee", "dev@x", "gpubox", zh), "那边没有装 Claude Code，请告诉管理员 Sam Lee");
     strictEqual(statusLineOf({ kind: "claude" }, "member", "", "dev@x", "gpubox", zh), zh.cloud.status.self.claude("gpubox"));
     strictEqual(statusLineOf({ kind: "unnamed" }, "member", "周航", "dev@x", "gpubox", zh), zh.cloud.status.self.unnamed("gpubox"));
-    strictEqual(statusLineOf({ kind: "offline", reason: "timeout", slow: false }, "member", "周航", "dev@x", "gpubox", zh), "连不上 dev@x：连接超时。");
+    strictEqual(statusLineOf({ kind: "offline", reason: "timeout", slow: false }, "member", "周航", "dev@x", "gpubox", zh), "连不上：连接超时。");
     const slow = statusFactOf({ reachable: false, reason: "timeout", detail: "Connection timed out during banner exchange" });
     deepStrictEqual(slow, { kind: "offline", reason: "timeout", slow: true });
     strictEqual(statusLineOf(slow, "manager", "", "dev@x", "gpubox", zh), zh.cloud.reason.timeout("dev@x", true));
@@ -259,19 +261,19 @@ describe("Mac 当互联电脑：缺 python3 说命令行工具、登录看不出
     const fact = statusFactOf({ ...mac, python3: false });
     strictEqual(
       statusLineOf(fact, "manager", "", "alex@mac-mini", "mac-mini", zh),
-      "mac-mini 上没有能用的 python3，Orbita 用不了它：Mac 上的 python3 随命令行工具一起装，在 mac-mini 上运行 xcode-select --install 后再试一次",
+      "那边没有能用的 python3，Orbita 用不了它：Mac 上的 python3 随命令行工具一起装，在那边运行 xcode-select --install 后再试一次",
     );
     strictEqual(
       statusLineOf(fact, "manager", "", "alex@mac-mini", "mac-mini", en),
-      "mac-mini has no working python3, so Orbita can't use it. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on mac-mini, then try again",
+      "It has no working python3, so Orbita can't use it. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install there, then try again",
     );
     strictEqual(
       statusLineOf(fact, "member", "周航", "alex@mac-mini", "mac-mini", zh),
-      "mac-mini 上没有能用的 python3，Orbita 用不了它（Mac 上它随命令行工具一起装），请告诉管理员周航",
+      "那边没有能用的 python3，Orbita 用不了它（Mac 上它随命令行工具一起装），请告诉管理员周航",
     );
     strictEqual(
       statusLineOf(fact, "member", "Sam Lee", "alex@mac-mini", "mac-mini", en),
-      "mac-mini has no working python3, so Orbita can't use it (on a Mac it comes with the Command Line Tools). Please tell Sam Lee, who manages it",
+      "It has no working python3, so Orbita can't use it (on a Mac it comes with the Command Line Tools). Please tell Sam Lee, who manages it",
     );
     strictEqual(statusLineOf(fact, "member", "", "alex@mac-mini", "mac-mini", en), en.cloud.status.self.python3Mac("mac-mini"));
     strictEqual(statusLineOf(statusFactOf({ ...base, python3: false }), "manager", "", "dev@gpubox", "gpubox", en), en.cloud.status.self.python3("gpubox"));
@@ -302,19 +304,175 @@ describe("Mac 当互联电脑：缺 python3 说命令行工具、登录看不出
   it("钥匙串那一句与加电脑时那一句（中英）", () => {
     strictEqual(
       zh.cloud.loginUnknownKeychain("mac-mini"),
-      "从这里看不出 Claude Code 是否已登录：Mac 上它把登录存在钥匙串里。如果在 mac-mini 上对话失败，经 ssh 登上去运行 claude doctor，看有没有钥匙串的警告。",
+      "从这里看不出 Claude Code 是否已登录：Mac 上它把登录存在钥匙串里。如果在那边对话失败，经 ssh 登上去运行 claude doctor，看有没有钥匙串的警告。",
     );
     strictEqual(
       en.cloud.loginUnknownKeychain("mac-mini"),
-      "Can't tell from here whether Claude Code is signed in: on a Mac it keeps the login in the Keychain. If chats on mac-mini fail, run claude doctor there over ssh and look for a Keychain warning.",
+      "Can't tell from here whether Claude Code is signed in: on a Mac it keeps the login in the Keychain. If chats there fail, run claude doctor there over ssh and look for a Keychain warning.",
     );
     strictEqual(
       zh.cloud.connect.python3Mac("工作室"),
-      "连上了，但工作室上没有能用的 python3，Orbita 要用它。Mac 上的 python3 随命令行工具一起装：在工作室上运行 xcode-select --install，装好之后再试一次。",
+      "连上了，但那边没有能用的 python3，Orbita 要用它。Mac 上的 python3 随命令行工具一起装：在那边运行 xcode-select --install，装好之后再试一次。",
     );
     strictEqual(
       en.cloud.connect.python3Mac("studio"),
-      "Connected, but studio has no working python3, which Orbita needs. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on studio, then try again.",
+      "Connected, but it has no working python3, which Orbita needs. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install there, then try again.",
     );
   });
 });
+
+describe("会话保留：一行，管理员多一个「保留更久」", () => {
+  it("没设过（Claude Code 默认 30 天）：谁都看得到「30 天后删除」，只有管理员有按钮", () => {
+    deepStrictEqual(retentionRowOf({ dir: "/h/.claude", days: "default" }, "manager"), { value: { kind: "days", days: 30 }, longer: true });
+    deepStrictEqual(retentionRowOf({ dir: "/h/.claude", days: "default" }, "member"), { value: { kind: "days", days: 30 }, longer: false });
+    deepStrictEqual(retentionRowOf({ dir: "/h/.claude", days: 14 }, "manager"), { value: { kind: "days", days: 14 }, longer: true });
+  });
+
+  it("已经够长：照实写天数，没有按钮", () => {
+    deepStrictEqual(retentionRowOf({ dir: "/h/.claude", days: 3650 }, "manager"), { value: { kind: "days", days: 3650 }, longer: false });
+  });
+
+  it("读不出：写读不出，没有按钮；旧版助手不报这一项：不出这一行", () => {
+    for (const viewer of ["manager", "member"] as const) deepStrictEqual(retentionRowOf({ dir: "/h/.claude", days: "unknown" }, viewer), { value: { kind: "unknown" }, longer: false });
+    strictEqual(retentionRowOf(undefined, "manager"), null);
+  });
+
+  it("文案：标签、值、按钮", () => {
+    deepStrictEqual([zh.cloud.retention.label, zh.cloud.retention.value(30), zh.cloud.retention.longer], ["会话保留", "30 天后删除", "保留更久"]);
+    deepStrictEqual([en.cloud.retention.label, en.cloud.retention.value(30), en.cloud.retention.longer], ["Session retention", "Deleted after 30 days", "Keep them longer"]);
+  });
+
+  it("界面：按钮默认收着，打开的才是原来那一块（为什么、谁来跑、命令）", () => {
+    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    ok(source.includes("const [longer, setLonger] = useState(false);"));
+    ok(source.includes("retention.longer && longer &&") && source.includes("<RetentionDetail"));
+  });
+});
+
+describe("成员那一块：行本身不可点就没有悬停；有事可做的行「⋯」一直在，没事可做的行没有", () => {
+  const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+  const rules = (selector: RegExp): string[] => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter((m) => selector.test(m[1] ?? "")).map((m) => `${m[1]}{${m[2]}}`);
+
+  it("cloud.css 里成员行没有 :hover / :focus-within，「⋯」平时不藏", () => {
+    deepStrictEqual(rules(/\.cloud-person[^-\w]*:(hover|focus-within)/), []);
+    for (const rule of rules(/\.cloud-person-more/)) doesNotMatch(rule, /opacity\s*:\s*0|visibility\s*:\s*hidden|display\s*:\s*none/);
+  });
+
+  it("「⋯」有没有只看菜单里有没有东西", () => {
+    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    ok(source.includes("{items.length > 0 && busy !== person.id && ("));
+  });
+
+  it("谁看到什么：管理员对别人、对自己都有；成员只对自己有；连不上、我还没起名时谁都没有", () => {
+    const me = member(ME, "Alex Lin", { manager: true });
+    const sam = member(SAM, "Sam Lee");
+    const people = [me, sam];
+    ok(memberMenuOf(sam, people, ME, "manager", true).length > 0);
+    ok(memberMenuOf(me, people, ME, "manager", true).length > 0);
+    ok(memberMenuOf(sam, [member(ME, "Alex Lin"), sam], ME, "member", true).length === 0);
+    ok(memberMenuOf(member(ME, "Alex Lin"), [member(ME, "Alex Lin"), sam], ME, "member", true).length > 0);
+    for (const person of people) {
+      strictEqual(memberMenuOf(person, people, ME, "manager", false).length, 0);
+      strictEqual(memberMenuOf(person, people, null, "unnamed", true).length, 0);
+    }
+  });
+});
+
+describe("互联设置各页：字只有四种、动作都是按钮、没有下划线", () => {
+  const css = ["cloud.css", "join.css", "route.css"].map((file) => readFileSync(new URL(`./${file}`, import.meta.url), "utf8")).join("\n");
+
+  it("字号只有 base 与 sm，字重只有常规与半粗，字体只多一个等宽", () => {
+    deepStrictEqual([...new Set([...css.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1]))].sort(), ["var(--font-size-base)", "var(--font-size-sm)"]);
+    deepStrictEqual([...new Set([...css.matchAll(/font-weight:\s*([^;]+);/g)].map((m) => m[1]))].sort(), ["var(--weight-regular)", "var(--weight-semibold)"]);
+    deepStrictEqual([...new Set([...css.matchAll(/font-family:\s*([^;]+);/g)].map((m) => m[1]))].sort(), ["var(--font-family-base)", "var(--font-family-mono)"]);
+  });
+
+  it("没有下划线；文字按钮 notice-exit 只剩「在等对方」那一行句尾的出口", () => {
+    doesNotMatch(css, /text-decoration\s*:\s*underline/);
+    const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "UnfinishedRow.tsx"];
+    const uses = pages.flatMap((file) => [...readFileSync(new URL(`./${file}`, import.meta.url), "utf8").matchAll(/className="notice-exit[^"]*"/g)].map((m) => `${file}: ${m[0]}`));
+    deepStrictEqual(uses, ['JoinCloudComputer.tsx: className="notice-exit join-check"']);
+  });
+
+  it("状态那一块：编辑、移除、线路那一行的「选一条」都是带框的按钮", () => {
+    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    ok(source.includes('<button type="button" className="pv-btn line" onClick={props.onEdit}>'));
+    ok(source.includes('<button type="button" className="pv-btn line cloud-remove" onClick={() => setArmed(true)}>'));
+    ok(source.includes('<button type="button" className="pv-btn line route-fact-link" onClick={props.onRoute}>'));
+  });
+});
+
+describe("互联设置各页：按钮看起来就是按钮", () => {
+  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "UnfinishedRow.tsx"];
+  const FRAMED = new Set(["line", "accent", "danger-solid"]);
+  /** 图标按钮、顶上的返回行、整行可点的展开头，和留给设计规则分支的那一个 notice-exit */
+  const ALLOWED = new Set(["cloud-dot", "cloud-row-toggle", "cloud-person-picture", "cloud-person-more", "cloud-status-head", "join-back", "join-check"]);
+
+  /** 从 from 起读一个 JSX 属性值或整个开标签：花括号里的 > 不算结束 */
+  function readUntil(source: string, from: number, stop: (ch: string) => boolean): string {
+    let depth = 0;
+    for (let i = from; i < source.length; i++) {
+      const ch = source[i] ?? "";
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      if (depth === 0 && i > from && stop(ch)) return source.slice(from, i + 1);
+    }
+    return source.slice(from);
+  }
+
+  function classChoices(value: string): string[] {
+    if (value.startsWith('"')) return [value.slice(1, value.indexOf('"', 1))];
+    if (value.startsWith("{`")) {
+      const body = value.slice(2);
+      const cut = body.search(/\$\{|`/);
+      return [cut < 0 ? body : body.slice(0, cut)];
+    }
+    return [...value.replace(/[=!]==\s*"[^"]*"/g, "").matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
+  }
+
+  function buttonsOf(source: string): { at: string; choices: string[] }[] {
+    return [...source.matchAll(/<button\b/g)].map((m) => {
+      const start = m.index ?? 0;
+      const tag = readUntil(source, start, (ch) => ch === ">");
+      const at = tag.indexOf("className=");
+      const value = at < 0 ? "" : tag.startsWith('"', at + 10) ? readUntil(tag, at + 10, (ch) => ch === '"') : readUntil(tag, at + 10, (ch) => ch === "}");
+      return { at: `:${source.slice(0, start).split("\n").length}`, choices: value === "" ? [] : classChoices(value) };
+    });
+  }
+
+  it("每个 <button> 都带框（line / accent / danger-solid），或者在短短的放行单上", () => {
+    const bare: string[] = [];
+    for (const file of pages) {
+      for (const button of buttonsOf(readFileSync(new URL(`./${file}`, import.meta.url), "utf8"))) {
+        const ok = button.choices.length > 0 && button.choices.every((choice) => {
+          const tokens = choice.split(/\s+/);
+          return (tokens.includes("pv-btn") && tokens.some((token) => FRAMED.has(token))) || tokens.some((token) => ALLOWED.has(token));
+        });
+        if (!ok) bare.push(`${file}${button.at}: ${button.choices.join(" | ") || "(没有 className)"}`);
+      }
+    }
+    deepStrictEqual(bare, []);
+  });
+
+  it("点击只挂在 <button> 上：不拿 div / span / li 当按钮", () => {
+    const misuse: string[] = [];
+    for (const file of pages) {
+      const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+      for (const m of source.matchAll(/\sonClick=/g)) {
+        const before = source.slice(0, m.index ?? 0);
+        const tag = /<([A-Za-z][\w.]*)\b[^<]*$/.exec(before)?.[1];
+        if (tag !== "button") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
+      }
+    }
+    deepStrictEqual(misuse, []);
+  });
+
+  it("用户点名的几个：第 4 步的取消、「我自己来」、「显示指纹」、展开键都带框", () => {
+    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    ok(join.includes('className="pv-btn line cloud-self"'));
+    ok(join.includes('<button type="button" className="pv-btn line" disabled={props.busy} onClick={props.onCancel}>'));
+    ok(readFileSync(new URL("./ConnectHelp.tsx", import.meta.url), "utf8").includes('"pv-btn line cloud-disclosure"'));
+    ok(readFileSync(new URL("./SetupGuide.tsx", import.meta.url), "utf8").includes("className={`pv-btn line cloud-disclosure"));
+  });
+});
+

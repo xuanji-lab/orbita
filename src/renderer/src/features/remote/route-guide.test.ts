@@ -140,8 +140,8 @@ describe("线路此刻是什么、谁看到什么", () => {
     deepStrictEqual(inviteRouteNoteOf(null, "dev@nuc.lan", "member"), { kind: "private", address: "dev@nuc.lan", pick: false });
     strictEqual(inviteRouteNoteOf(null, "dev@gpubox", "manager"), null);
     strictEqual(inviteRouteNoteOf(null, "dev@100.64.0.10", "manager"), null);
-    strictEqual(zh.cloud.route.inviteTailscale("studio"), "studio 走 Tailscale，同事还要先做 4 步。");
-    strictEqual(zh.cloud.route.inviteRelay("mac-mini"), "mac-mini 走中转站，同事什么都不用装。");
+    strictEqual(zh.cloud.route.inviteTailscale("studio"), "它走 Tailscale，同事还要先做 4 步。");
+    strictEqual(zh.cloud.route.inviteRelay("mac-mini"), "它走中转站，同事什么都不用装。");
     strictEqual(zh.cloud.route.invitePrivate("dev@192.168.1.20"), "邀请里的地址 dev@192.168.1.20 是内网地址，不在同一个网里的同事连不上。");
     strictEqual(zh.cloud.route.askManager("Sam Lee"), "请管理员 Sam Lee 先定线路。");
     strictEqual(zh.cloud.route.copySteps, "复制这 4 步");
@@ -156,21 +156,21 @@ describe("线路此刻是什么、谁看到什么", () => {
 
   it("线路页是哪一种：连不上只读；连上了按我是谁", () => {
     deepStrictEqual([guideModeOf("manager", true), guideModeOf("member", true), guideModeOf("manager", false), guideModeOf("member", false)], ["manager", "member", "offline", "offline"]);
-    strictEqual(zh.cloud.route.offline("gpu-lab"), "连不上 gpu-lab，现在改不了线路。");
+    strictEqual(zh.cloud.route.offline("gpu-lab"), "连不上它，现在改不了线路。");
   });
 
   it("成员页开头那一句与添加第 1 步连不上时那一句；没写线路的邀请照旧（null）", () => {
-    strictEqual(memberStatementOf(zh.cloud.route, "relay", "mac-mini"), "mac-mini 走中转站。你这边不用做任何事。");
+    strictEqual(memberStatementOf(zh.cloud.route, "relay", "mac-mini"), "它走中转站。你这边不用做任何事。");
     strictEqual(memberStatementOf(zh.cloud.route, "tailscale", "studio"), "studio 走 Tailscale。你这边要做 4 步：");
-    strictEqual(memberStatementOf(zh.cloud.route, "direct", "gpu-lab"), "gpu-lab 要在同一个内网里才能连。");
+    strictEqual(memberStatementOf(zh.cloud.route, "direct", "gpu-lab"), "它要在同一个内网里才能连。");
     strictEqual(zh.cloud.route.memberTell("Alex Lin"), "连不上时请告诉管理员 Alex Lin。");
     strictEqual(zh.cloud.route.memberTell("周航"), "连不上时请告诉管理员周航。");
     strictEqual(joinRouteSentenceOf(zh.cloud.route, undefined, "studio"), null);
-    strictEqual(joinRouteSentenceOf(zh.cloud.route, "tailscale", "studio"), "studio 走 Tailscale。先做完这 3 步，再点「再试一次」：");
-    strictEqual(joinRouteSentenceOf(en.cloud.route, "tailscale", "studio"), "studio uses Tailscale. Do these 3 steps first, then click Try again:");
-    strictEqual(joinRouteSentenceOf(zh.cloud.route, "relay", "mac-mini"), "mac-mini 走中转站，你这边不用装东西。连不上多半是中转站那头的问题，请告诉邀请你的人。");
-    strictEqual(joinRouteSentenceOf(zh.cloud.route, "direct", "gpu-lab"), "gpu-lab 要在同一个网里才能连。");
-    strictEqual(joinRouteSentenceOf(en.cloud.route, "direct", "gpu-lab"), "gpu-lab has to be on the same network as you to connect.");
+    strictEqual(joinRouteSentenceOf(zh.cloud.route, "tailscale", "studio"), "它走 Tailscale。先做完这 3 步，再点「再试一次」：");
+    strictEqual(joinRouteSentenceOf(en.cloud.route, "tailscale", "studio"), "It uses Tailscale. Do these 3 steps first, then click Try again:");
+    strictEqual(joinRouteSentenceOf(zh.cloud.route, "relay", "mac-mini"), "它走中转站，你这边不用装东西。连不上多半是中转站那头的问题，请告诉邀请你的人。");
+    strictEqual(joinRouteSentenceOf(zh.cloud.route, "direct", "gpu-lab"), "它要在同一个网里才能连。");
+    strictEqual(joinRouteSentenceOf(en.cloud.route, "direct", "gpu-lab"), "It has to be on the same network as you to connect.");
   });
 });
 
@@ -384,11 +384,11 @@ describe("要问中转站主人的话", () => {
 describe("试一次的几种结果（文案）", () => {
   it("中文原话", () => {
     const r = zh.cloud.route.result;
-    strictEqual(r.match("mac-mini", "alex@relay.example.net:2222"), "通了，对面就是 mac-mini。之后的邀请会写 alex@relay.example.net:2222，同事那边 0 步。");
-    strictEqual(r.mismatch("mac-mini"), "连上了，但对面不是 mac-mini（主机指纹不一样）。");
+    strictEqual(r.match("mac-mini", "alex@relay.example.net:2222"), "通了，对面就是它。之后的邀请会写 alex@relay.example.net:2222，同事那边 0 步。");
+    strictEqual(r.mismatch("mac-mini"), "连上了，但对面不是它（主机指纹不一样）。");
     strictEqual(r.refused, "连接被拒绝。多半是转发没起来，或者中转站没允许外面连进来（GatewayPorts）。");
     strictEqual(r.timeout, "没有回应。多半是端口没放行（防火墙或云厂商的安全组），或者地址不对。");
-    strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：lab-pc 现在只收密钥。");
+    strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：它现在只收密钥。");
     strictEqual(zh.cloud.route.titleManager("gpubox"), "同事怎么连到 gpubox");
     strictEqual(zh.cloud.route.titleMember("studio"), "怎么连到 studio");
   });

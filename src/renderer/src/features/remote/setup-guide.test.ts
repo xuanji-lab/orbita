@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, doesNotMatch, match, ok, strictEqual } from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -30,7 +30,13 @@ import {
   switchAccountCommand,
   timeoutKindOf,
   nextStepOf,
+  AGENT_EXAMPLE,
+  agentExampleBlock,
+  agentSetupPrompt,
+  hostKeyActionsOf,
+  hostKeyPlanOf,
 } from "./setup-guide.ts";
+import { readInvitation } from "./invitation.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 
@@ -437,44 +443,130 @@ describe("超时分两种：连到了但没答完 / 根本没连到", () => {
   });
 });
 
-describe("连不上时的下一步：卡上说名字，添加那一屏（还没有名字）照旧", () => {
+describe("连不上时的下一步：不再说这台的名字或地址（标题或卡头已经点了名）", () => {
   const tcp = "ssh: connect to host gpu-lab port 22: Operation timed out";
   const slow = "Connection timed out during banner exchange\nConnection to gpu-lab port 22 timed out";
 
-  it("设置里的卡（知道名字）：超时、拒绝、主机密钥变了都说这台的名字", () => {
-    strictEqual(
-      nextStepOf(zh.cloud, "timeout", tcp, "gpu-lab"),
-      "看看 gpu-lab 开着没有，以及两台电脑能不能互相连通（比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具）。",
-    );
-    strictEqual(nextStepOf(zh.cloud, "refused", "", "gpu-lab"), "看看 gpu-lab 上的 ssh 服务开了没有。");
-    strictEqual(nextStepOf(zh.cloud, "refused", "", "实验室"), "看看实验室上的 ssh 服务开了没有。");
-    ok(nextStepOf(zh.cloud, "host-key-changed", "", "gpu-lab").includes("先问管 gpu-lab 的人"));
-    strictEqual(
-      nextStepOf(en.cloud, "timeout", tcp, "gpu-lab"),
-      "Check that gpu-lab is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
-    );
-    strictEqual(nextStepOf(en.cloud, "refused", "", "gpu-lab"), "Check that ssh is enabled on gpu-lab.");
-    ok(nextStepOf(en.cloud, "host-key-changed", "", "gpu-lab").includes("Ask whoever manages gpu-lab first"));
+  it("超时分两种：没连到说看看开着没有，连到了但慢说再试一次", () => {
+    strictEqual(nextStepOf(zh.cloud, "timeout", tcp), zh.cloud.next.timeout(false));
+    strictEqual(nextStepOf(zh.cloud, "timeout", slow), zh.cloud.next.timeout(true));
+    ok(nextStepOf(zh.cloud, "timeout", tcp).startsWith("看看那台互联电脑开着没有"));
+    strictEqual(nextStepOf(en.cloud, "timeout", slow), en.cloud.next.timeout(true));
+  });
+
+  it("别的原因照表取；句子里没有地址", () => {
     for (const table of [zh, en]) {
-      for (const reason of ["timeout", "refused", "host-key-changed"] as const) {
-        const text = nextStepOf(table.cloud, reason, tcp, "gpu-lab");
-        ok(!text.includes("那台互联电脑") && !text.includes("the linked computer"), text);
+      for (const reason of ["no-key", "host-key", "host-key-changed", "not-found", "refused", "unknown"] as const) {
+        strictEqual(nextStepOf(table.cloud, reason, ""), table.cloud.next[reason]);
+      }
+      for (const reason of ["no-key", "host-key", "host-key-changed", "not-found", "refused", "unknown", "timeout"] as const) {
+        const said = `${table.cloud.reason[reason]("dev@gpu-lab")} ${nextStepOf(table.cloud, reason, tcp)}`;
+        ok(!said.includes("gpu-lab"), said);
+      }
+    }
+  });
+});
+
+describe("给智能体的那段话（让智能体帮我配）", () => {
+  const key = edLine("alex@laptop");
+
+  it("带着这台电脑的公钥，原样一行", () => {
+    for (const table of [zh, en]) {
+      const prompt = agentSetupPrompt(table.cloud, `  ${key}\n`);
+      ok(prompt.split("\n").includes(key), "公钥不是单独一行");
+    }
+  });
+
+  it("按顺序说：目标 → 只读检查 → 动手前停下来问 → 只许做的改动（公钥就在这里）→ 在哪跑都行 → 成了回邀请 → 没成不回", () => {
+    const order = {
+      zh: ["目标：", "服务器上不装 Orbita", "只读检查", "用户@主机", "python3", "Claude Code", "不要读取或打印任何凭据、令牌或私钥", "在服务器本机上", "ED25519", "先停下来问我", "怎么撤销", "只允许", "authorized_keys", "防火墙", "ssh 端口", "密码", "/login", "模型请求", key, "两种都行", "做成了", "改了什么", "没能确认", "名称：", "没做成", "不要回上面那一段", "卡在哪里"],
+      en: ["Goal:", "Orbita itself is not installed on the server", "read-only check", "user@host", "python3", "Claude Code", "never read or print credentials, tokens or private keys", "ED25519", "on the server itself", "stop and ask me", "how to undo", "The only changes allowed", "authorized_keys", "firewall", "ssh port", "passwords", "/login", "model requests", key, "either works", "On success", "what you changed", "could not verify", "Name:", "On failure", "do not return that block", "where you are stuck"],
+    };
+    for (const [lang, table] of [["zh", zh], ["en", en]] as const) {
+      const prompt = agentSetupPrompt(table.cloud, key);
+      let at = -1;
+      for (const phrase of order[lang]) {
+        const next = prompt.indexOf(phrase, at + 1);
+        ok(next > at, `${lang}: 「${phrase}」不在「上一项」之后`);
+        at = next;
+      }
+      match(prompt, lang === "zh" ? /端口不是 22 时/ : /when the port is not 22/);
+    }
+  });
+
+  it("示例邀请就是邀请消息的同一个模板：从提示词里读回名称、地址、指纹（中英各一次）", () => {
+    for (const table of [zh, en]) {
+      const prompt = agentSetupPrompt(table.cloud, key);
+      const block = agentExampleBlock(table.cloud);
+      ok(prompt.includes(block));
+      ok(table.cloud.invite.message(AGENT_EXAMPLE.name, AGENT_EXAMPLE.ssh, [AGENT_EXAMPLE.fingerprint]).endsWith(block));
+      const fromBlock = readInvitation(block);
+      const fromPrompt = readInvitation(prompt);
+      for (const read of [fromBlock, fromPrompt]) {
+        deepStrictEqual(read.kind === "ok" ? [read.name, read.ssh, read.fingerprints] : read, [AGENT_EXAMPLE.name, AGENT_EXAMPLE.ssh, [AGENT_EXAMPLE.fingerprint]]);
       }
     }
   });
 
-  it("添加那一屏（没有名字）：还是原来那几句", () => {
-    strictEqual(nextStepOf(zh.cloud, "timeout", tcp, null), zh.cloud.next.timeout(false));
-    strictEqual(nextStepOf(zh.cloud, "refused", "", null), zh.cloud.next.refused);
-    strictEqual(nextStepOf(en.cloud, "host-key-changed", "", null), en.cloud.next["host-key-changed"]);
-    ok(nextStepOf(zh.cloud, "timeout", tcp, null).startsWith("看看那台互联电脑开着没有"));
-  });
-
-  it("不提这台的那几句，有没有名字都一样（线路慢、名字解析不了、看原话）", () => {
-    for (const computer of ["gpu-lab", null]) {
-      strictEqual(nextStepOf(zh.cloud, "timeout", slow, computer), zh.cloud.next.timeout(true));
-      strictEqual(nextStepOf(zh.cloud, "not-found", "", computer), zh.cloud.next["not-found"]);
-      strictEqual(nextStepOf(en.cloud, "unknown", "", computer), en.cloud.next.unknown);
-    }
+  it("什么都不发出去：按钮只放剪贴板，页面里没有别的调用", () => {
+    const source = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    const sheet = source.slice(source.indexOf("function AgentSheet("), source.indexOf("function JoinRouteNote("));
+    ok(sheet.includes("agentSetupPrompt(") && sheet.includes("<CopyBox"));
+    doesNotMatch(sheet, /api\./);
   });
 });
+
+describe("第 2 步（主机指纹）：没有可比的就一句话加「继续」；对不上、变了一律拦下", () => {
+  const FP = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
+
+  it("邀请里有读得出的指纹：Orbita 自己比，不请人看", () => {
+    deepStrictEqual(hostKeyPlanOf("host-key", [FP], true), { kind: "auto-check" });
+    deepStrictEqual(hostKeyPlanOf("host-key", [FP], false), { kind: "auto-check" });
+  });
+
+  it("手填地址第一次连：一句「没有邀请可以核对」；邀请里没带或读不出指纹：一句「邀请里没有」", () => {
+    deepStrictEqual(hostKeyPlanOf("host-key", [], false), { kind: "continue", why: "no-invitation" });
+    deepStrictEqual(hostKeyPlanOf("host-key", [], true), { kind: "continue", why: "invitation-none" });
+    const unreadable = readInvitation("名称：gpubox\n地址：dev@gpubox\n主机指纹：SHA256:坏了");
+    ok(unreadable.kind === "ok");
+    deepStrictEqual(unreadable.kind === "ok" ? hostKeyPlanOf("host-key", unreadable.fingerprints, true) : null, { kind: "continue", why: "invitation-none" });
+  });
+
+  it("主机密钥变了：不管邀请里写了什么都拦下", () => {
+    for (const expected of [[], [FP]]) for (const invited of [true, false]) deepStrictEqual(hostKeyPlanOf("host-key-changed", expected, invited), { kind: "blocked" });
+  });
+
+  it("按钮：继续是唯一的主按钮、显示指纹是安静的；变了和对不上那两屏没有任何继续的路", () => {
+    deepStrictEqual(hostKeyActionsOf("continue", false), [
+      { id: "continue", primary: true },
+      { id: "show-fingerprint", primary: false },
+    ]);
+    deepStrictEqual(hostKeyActionsOf("changed", true), []);
+    deepStrictEqual(hostKeyActionsOf("changed", false), []);
+    deepStrictEqual(hostKeyActionsOf("mismatch", true), [{ id: "repaste", primary: false }]);
+    deepStrictEqual(hostKeyActionsOf("mismatch", false), []);
+    deepStrictEqual(hostKeyActionsOf("retry", false), [{ id: "retry", primary: false }]);
+  });
+
+  it("界面照这些走：变了那一屏不调记下指纹；添加时把邀请里的指纹交给第 2 步", () => {
+    const help = readFileSync(new URL("./ConnectHelp.tsx", import.meta.url), "utf8");
+    const changed = help.slice(help.indexOf("function ChangedHostKey("), help.indexOf("function portHint("));
+    doesNotMatch(changed, /hostKeyTrust|onTrusted|onConfirmed/);
+    ok(changed.includes('hostKeyActionsOf("changed"'));
+    const mismatch = help.slice(help.indexOf("export function HostKeyMismatch("), help.indexOf("/**\n * onTrusted"));
+    doesNotMatch(mismatch, /hostKeyTrust|onTrusted/);
+    ok(help.includes('hostKeyPlanOf("host-key", props.expected ?? [], props.invited === true)'));
+    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    ok(join.includes("expected={target.fingerprints}") && join.includes("invited={target.invited}"));
+  });
+
+  it("那一句话：第一次连、没有可比的；不再请人去问对方指纹应该是什么", () => {
+    for (const table of [zh, en]) {
+      const all = JSON.stringify(table.cloud.connect, (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
+      doesNotMatch(all, /ask them what it should be|问对方它应该是什么|一致再继续|It matches, continue/);
+    }
+    strictEqual(zh.cloud.connect.hostKeyTrust, "继续");
+    strictEqual(en.cloud.connect.hostKeyTrust, "Continue");
+  });
+});
+
