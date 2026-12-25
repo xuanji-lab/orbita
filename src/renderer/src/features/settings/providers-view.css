@@ -475,59 +475,15 @@
   color: var(--color-text-tertiary);
 }
 
-/* ---------- 卡片墙：工具条 + 三个分区的厂商卡片 ---------- */
+/* ---------- 卡片墙：厂商卡片 ---------- */
 
-.pv-wall {
-  display: grid;
-  /* 单列 minmax(0, 1fr)：只定义行不定义列时是隐式 auto 列，最小宽 = 内容的固有宽，右栏打开、
-   * 设置内容区收窄后工具条把整列撑出 26px（经典滚动条下就是横向滚动条） */
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-3);
-  align-content: start;
-}
-.pv-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.pv-search {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--control-height-md);
-  padding: 0 var(--space-2-5);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  color: var(--color-text-tertiary);
-}
-.pv-search:focus-within {
-  border-color: var(--color-accent);
-}
-.pv-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--color-text-primary);
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-base);
-}
-.pv-search input::placeholder {
-  color: var(--color-text-tertiary);
-}
-/* 开关态的按钮（仅显示已添加）：按下 = 选中行的那层洗色，与设置 tab 同源 */
+/* 互联页还在用 .pv-btn 的按下态 */
 .pv-btn[aria-pressed="true"] {
   background: var(--color-bg-active);
   border-color: transparent;
   color: var(--color-text-primary);
   font-weight: var(--weight-semibold);
 }
-/* 大 / 小两档：一组分段按钮 */
-/* 分段（接入协议、卡片大小）用全应用同一个配方 .seg-control（styles.css）：外框 28、段 24 */
-
 .pv-wall-group {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -582,7 +538,8 @@
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
   white-space: nowrap;
 }
 .pv-untested-badge .orbita-icon {

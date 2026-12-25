@@ -77,7 +77,7 @@ describe("plugins.css：容器查询", () => {
     match(css, /\.pl-page\[data-chrome="page"\]\s+\.pl-grp\s*\{[^}]*display:\s*none/);
     match(css, /\.pl-wall\s*\{[^}]*display:\s*grid/);
     // 窄档：卡片墙与大小切换收起，列表回来
-    match(narrow ?? "", /\.pl-wall,\s*\.pl-bar\s+\.pl-size-seg\s*\{[^}]*display:\s*none/);
+    match(narrow ?? "", /\.pl-wall,\s*\.wall-toolbar\s+\.pl-size-seg\s*\{[^}]*display:\s*none/);
     match(narrow ?? "", /\.pl-page\[data-chrome="page"\]\s+\.pl-grp\s*\{[^}]*display:\s*block/);
   });
 

@@ -5,7 +5,7 @@ import {
   type MemoryEntryView,
   type MemoryScopeSummary,
 } from "@shared/memory";
-import { Icon, type IconName } from "../../shell/Icon";
+import { Icon } from "../../shell/Icon";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { useT } from "../../locale.ts";
@@ -17,19 +17,19 @@ import {
   manualDraftProblem,
   MEMORY_TYPE_ORDER,
   scopeNameOf,
-  type MemoryNav,
   type MemorySourceFilter,
   type MemoryTypeFilter,
 } from "./memory-view.ts";
 import { mutateMemory, useMemoryEntries, useMemoryHistory, useMemoryScopes } from "./useMemory.ts";
 import { HistoryImport } from "./HistoryImport";
 import { historyActive } from "./history-view.ts";
+import { WallButton, WallFilter, WallGroupHead, WallSearch, WallToolbar } from "../settings/WallToolbar";
+import { memoryScopeOptions, type WallFilterOption } from "../settings/wall-toolbar.ts";
 import "./memory.css";
 
 /**
- * 记忆库：设置里的一个页签（2026-11-06 从右侧图标条挪进来）——
- * 范围 / 管理导航收在页内，内容面按导航位置画两种页：某个范围的条目、向量模型。没有「待你确认」页（2026-10-29
- * 用户：「我不想去确认记忆」）——agent 判断的结果直接生效，撤销在各条目卡上。
+ * 记忆库：设置里的一个页签。条目是一句话、没有图标与状态，所以是行不是卡。
+ * 没有「待你确认」页：agent 判断的结果直接生效，撤销在各条目卡上。
  * 不是 Markdown 文件视图（2026-10-29 用户裁决：不要 Proma 那种）。
  */
 export function MemoryLibraryView(props: {
@@ -40,95 +40,120 @@ export function MemoryLibraryView(props: {
   onOpenGeneral: () => void;
 }) {
   const t = useT();
-  // 范围导航收进页面里（设置的左栏是设置导航）：宽时页内左右两栏，窄时上下（见 memory.css 的 @container mem）
-  const [nav, setNav] = useState<MemoryNav>({ kind: "scope", token: "all" });
+  const [vector, setVector] = useState(false);
+  const [token, setToken] = useState("all");
+  const [type, setType] = useState<MemoryTypeFilter>("all");
+  const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const scopes = useMemoryScopes(true);
-  const total = scopes.data?.reduce((sum, scope) => sum + scope.count, 0);
+  // 看着向量模型时再去搜、筛、添加，要的是条目
+  const backToEntries = (): void => setVector(false);
+  const scopeOptions = memoryScopeOptions(scopes.data, {
+    all: t.memory.navAll,
+    user: t.memory.scopeUser,
+    missingNote: t.memory.scopeMissingHint,
+  });
+  const typeOptions: WallFilterOption[] = [
+    { id: "all", label: t.memory.typeAll },
+    ...MEMORY_TYPE_ORDER.map((each): WallFilterOption => ({ id: each, label: t.memory.typeName(each), icon: MEMORY_TYPE_ICON[each] })),
+  ];
   return (
-    <div className="scroll mem-lib" style={{ height: "100%", minHeight: 0 }}>
-      <div className="mem-lib-grid">
-        <nav className="mem-nav" aria-label={t.memory.title}>
-          <span className="mem-nav-label">{t.memory.navScopes}</span>
-          <NavItem
-            icon="layers"
-            label={t.memory.navAll}
-            count={total}
-            active={nav.kind === "scope" && nav.token === "all"}
-            onClick={() => setNav({ kind: "scope", token: "all" })}
+    <div className="wall-page mem-lib">
+      <div className="wall">
+        <WallToolbar label={t.memory.title}>
+          <WallSearch
+            value={query}
+            placeholder={t.memory.search}
+            onChange={(next) => {
+              setQuery(next);
+              if (vector) backToEntries();
+            }}
           />
-          {(scopes.data ?? []).map((scope) => (
-            <NavItem
-              key={scope.token}
-              icon={scope.kind === "user" ? "user" : scope.kind === "missing" ? "archive" : "folder"}
-              label={scope.kind === "user" ? t.memory.scopeUser : scope.name}
-              {...(scope.kind === "missing" ? { hint: t.memory.scopeMissingHint(scope.path ?? scope.name) } : {})}
-              count={scope.count}
-              active={nav.kind === "scope" && nav.token === scope.token}
-              onClick={() => setNav({ kind: "scope", token: scope.token })}
-            />
-          ))}
-          <span className="mem-nav-label mem-nav-manage">{t.memory.navManage}</span>
-          <NavItem
+          <WallFilter
+            label={t.memory.navScopes}
+            options={scopeOptions}
+            selected={token}
+            onSelect={(next) => {
+              setToken(next);
+              backToEntries();
+            }}
+          />
+          <WallFilter
+            label={t.memory.typeLabel}
+            options={typeOptions}
+            selected={type}
+            onSelect={(next) => {
+              setType(next === "all" ? "all" : (MEMORY_TYPE_ORDER.find((each) => each === next) ?? "all"));
+              if (vector) backToEntries();
+            }}
+          />
+          <WallButton
+            icon="history"
+            label={t.memory.historyOpen}
+            pressed={historyOpen}
+            onClick={() => {
+              setHistoryOpen((value) => !value);
+              if (vector) backToEntries();
+            }}
+          />
+          <WallButton
+            icon="plus"
+            label={t.memory.add}
+            pressed={adding}
+            onClick={() => {
+              setAdding((value) => !value);
+              if (vector) backToEntries();
+            }}
+          />
+          <WallButton
             icon="cpu"
             label={t.memory.vector}
-            active={nav.kind === "vector"}
-            onClick={() => setNav({ kind: "vector" })}
+            pressed={vector}
+            onClick={() => setVector((value) => !value)}
           />
-        </nav>
-        <div className="mem-page">
-          {nav.kind === "vector" ? (
-            <VectorModelView choreLabel={props.choreLabel} onOpenGeneral={props.onOpenGeneral} />
-          ) : (
-            <ScopePage token={nav.token} scopes={scopes.data} onJump={props.onJump} />
-          )}
-        </div>
+        </WallToolbar>
+        {vector ? (
+          <VectorModelView choreLabel={props.choreLabel} onOpenGeneral={props.onOpenGeneral} />
+        ) : (
+          <ScopeEntries
+            token={token}
+            scopes={scopes.data}
+            type={type}
+            query={query}
+            adding={adding}
+            onAddDone={() => setAdding(false)}
+            historyOpen={historyOpen}
+            onHistoryClose={() => setHistoryOpen(false)}
+            onJump={props.onJump}
+          />
+        )}
       </div>
     </div>
   );
 }
 
-function NavItem(props: {
-  icon: IconName;
-  label: string;
-  count?: number | undefined;
-  hint?: string;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="option-row mem-nav-item"
-      aria-pressed={props.active}
-      title={props.hint ?? props.label}
-      onClick={props.onClick}
-    >
-      <Icon name={props.icon} size={14} strokeWidth={1.8} />
-      <span className="mem-nav-name">{props.label}</span>
-      {props.count !== undefined && <span className="mem-nav-count">{props.count}</span>}
-    </button>
-  );
-}
-
-function ScopePage(props: {
+function ScopeEntries(props: {
   token: string;
   scopes: readonly MemoryScopeSummary[] | null;
+  type: MemoryTypeFilter;
+  query: string;
+  adding: boolean;
+  onAddDone: () => void;
+  historyOpen: boolean;
+  onHistoryClose: () => void;
   onJump: (view: MemoryEntryView) => void;
 }) {
   const t = useT();
   const entries = useMemoryEntries(props.token);
-  const [type, setType] = useState<MemoryTypeFilter>("all");
   // 来源筛选（来自对话 / 对话里改正 / 手动）从页面上撤了（2026-10-30 收敛：三层筛选太多）；
   // filterMemoryEntries 的口径不变，这里恒「全部」
   const source: MemorySourceFilter = "all";
   const [showInactive, setShowInactive] = useState(false);
-  const [query, setQuery] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const history = useMemoryHistory(true);
   const all = props.token === "all";
-  const scope = all ? null : (props.scopes?.find((item) => item.token === props.token) ?? null);
   const items = entries.data?.items ?? null;
+  const { type, query } = props;
   const shown = useMemo(
     () => (items === null ? [] : filterMemoryEntries(items, { type, source, query })),
     [items, type, source, query],
@@ -140,67 +165,15 @@ function ScopePage(props: {
 
   return (
     <>
-      {/* 一行页头：标题 · 搜索 · 类型 · 添加（2026-10-30：原来标题行 + 说明 + 两行筛选，三层） */}
-      <header className="mem-page-head">
-        <h2 className="mem-page-title">
-          {scope === null ? t.memory.allTitle : scopeNameOf(props.scopes, scope.token, t.memory.scopeUser)}
-        </h2>
-        <label className="mem-search">
-          <Icon name="search" size={12} strokeWidth={1.8} />
-          <input
-            value={query}
-            placeholder={t.memory.search}
-            aria-label={t.memory.search}
-            spellCheck={false}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && query !== "") {
-                event.stopPropagation();
-                setQuery("");
-              }
-            }}
-          />
-          {query !== "" && (
-            <button type="button" className="mem-icon-btn" aria-label={t.memory.clearSearch} onClick={() => setQuery("")}>
-              <Icon name="x" size={12} strokeWidth={1.8} />
-            </button>
-          )}
-        </label>
-        <div className="mem-seg" role="group" aria-label={t.memory.title}>
-          <button type="button" aria-pressed={type === "all"} onClick={() => setType("all")}>
-            {t.memory.filterAll}
-          </button>
-          {MEMORY_TYPE_ORDER.map((each) => (
-            <button key={each} type="button" aria-pressed={type === each} onClick={() => setType(each)}>
-              <Icon name={MEMORY_TYPE_ICON[each]} size={12} strokeWidth={1.8} />
-              {t.memory.typeName(each)}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          className="mem-btn"
-          aria-pressed={historyOpen}
-          onClick={() => setHistoryOpen((value) => !value)}
-        >
-          <Icon name="history" size={12} strokeWidth={1.8} />
-          {t.memory.historyOpen}
-        </button>
-        <button type="button" className="mem-btn" onClick={() => setAdding((value) => !value)}>
-          <Icon name="plus" size={12} strokeWidth={1.8} />
-          {t.memory.add}
-        </button>
-      </header>
-
-      {(historyOpen || historyActive(history)) && (
-        <HistoryImport token={props.token} status={history} onClose={() => setHistoryOpen(false)} />
+      {(props.historyOpen || historyActive(history)) && (
+        <HistoryImport token={props.token} status={history} onClose={props.onHistoryClose} />
       )}
 
-      {adding && (
+      {props.adding && (
         <ManualForm
           token={all ? MEMORY_USER_TOKEN : props.token}
           scopeName={all ? t.memory.scopeUser : scopeNameOf(props.scopes, props.token, t.memory.scopeUser)}
-          onDone={() => setAdding(false)}
+          onDone={props.onAddDone}
         />
       )}
 
@@ -223,13 +196,8 @@ function ScopePage(props: {
       ) : (
         <>
           {groups.map((group) => (
-            <section key={group.type} className="mem-group">
-              {/* 组头：图标 + 类型名 + 计数；类型说明放悬停（原来常驻一行灰字，每组都在） */}
-              <header className="mem-group-head" title={t.memory.typeHint(group.type)}>
-                <Icon name={MEMORY_TYPE_ICON[group.type]} size={14} strokeWidth={1.8} />
-                <span className="mem-group-title">{t.memory.typeName(group.type)}</span>
-                <span className="mem-group-count">{group.items.length}</span>
-              </header>
+            <section key={group.type} className="pv-wall-group mem-group">
+              <WallGroupHead title={t.memory.typeName(group.type)} hint={t.memory.typeHint(group.type)} />
               <ul className="mem-list">
                 {group.items.map((view) => (
                   <MemoryEntryCard
@@ -245,7 +213,7 @@ function ScopePage(props: {
             </section>
           ))}
           {inactive.length > 0 && (
-            <section className="mem-group">
+            <section className="pv-wall-group mem-group">
               <button
                 type="button"
                 className="mem-fold"

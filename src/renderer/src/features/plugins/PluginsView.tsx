@@ -2,20 +2,19 @@
  * 插件页：一个组件、两层外壳。
  * - `chrome="rail"`：右栏单列版。右侧图标条的积木图标打开，与 Files 等共用右栏面板位，
  *   页头住工具栏的右栏胶囊（标题 + 筛选；详情里是返回 + 标题），用户可以一边看对话一边看它。
- * - `chrome="page"`：设置页的「插件」页签，全屏版，页头（发现 / 已装 + 动作）画在页内。
+ * - `chrome="page"`：设置页的「能力」页签，全屏版。
  * 排法**不看外壳看宽度**：根上 `container-type: inline-size`，窄于 640px 一律单列（详情的两列叠成一列、
  * 列表行的次要列收起），见 plugins.css 末尾那一个 `@container pl`。别的 PR 往详情里加的卡片
  * 放进 `.pl-col` 就自动跟着单列，不用逐个适配右栏。
  *
  * 全屏版的列表是**按工作区分组的卡片墙**（学设置 › 模型服务的大 / 小卡，样式在 settings/card-wall.css）：
  * 大卡 = 头像 + 名字 + 一句话 + 来源 · 里面有什么，右上「已启用」；小卡一行 = 头像 + 名字 + 启用勾；
- * 启用开关悬停（或键盘聚焦）才浮出，与模型服务卡的「+」同一处理。页头的「大 / 小」与「仅显示已启用」
+ * 启用开关悬停（或键盘聚焦）才浮出，与模型服务卡的「+」同一处理。「大 / 小」与「仅显示已启用」
  * 记在设置里（AppSettings.pluginsPage，切页 / 重载后保持）。窄于 640 时同一页退回安静列表——
  * 卡片墙与列表是页签里的两棵子树，哪棵显示由 plugins.css 的容器查询定，JS 不量宽度；
  * 右栏版只有列表，也不受这两个状态影响。
  *
- * 本期：页签「发现」是计划中（显示、禁用、写明）；「已装」按工作区分组——
- * 真插件、你原来的技能、你原来的 MCP 都是这张表里的一行（旧的不搬文件，只是投影），
+ * 列表按工作区分组——真插件、你原来的技能、你原来的 MCP 都是这张表里的一行（旧的不搬文件，只是投影），
  * 行尾开关、点行进详情。「接入本地插件」打开安装确认（模态框，两种外壳都一样）。
  * 「/ + 空格」选取态（右栏版、App 传 picker）：同一张列表换成选取排法——顶上搜索框接筛选、↑↓ 选、↵ 插入整个插件、
  * → 展开里面的技能、Esc 取消；这个工作区没启用的排下面灰着、选了只提示（PluginPicker.tsx、plugin-picker.ts）。
@@ -31,8 +30,10 @@ import { Icon } from "../../shell/Icon";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { PanelFilter, PanelIconButton, PanelTitle, RightPanelFrame } from "../../shell/RightPanel";
 import { relativeTime } from "../../shell/relative-time";
-import { WorkspaceFilterBar, useScrolledEdge, useWorkspaceFilter } from "../../shell/WorkspaceFilterBar.tsx";
-import { buildOptions, defaultFilter, resolveFilter, type WsAllow, type WsFilter } from "../../shell/workspace-filter.ts";
+import { WorkspaceFilterBar, useWorkspaceFilter } from "../../shell/WorkspaceFilterBar.tsx";
+import { buildOptions, defaultFilter, filterKey, resolveFilter, type WsAllow, type WsFilter } from "../../shell/workspace-filter.ts";
+import { WallButton, WallFilter, WallGroupHead, WallSearch, WallSize, WallToggle, WallToolbar } from "../settings/WallToolbar";
+import { workspaceFilterOptions } from "../settings/wall-toolbar.ts";
 import type { TokenPickerControl } from "../../shell/panel-token.ts";
 import { parsePluginsSub, resolvePluginsSub, type PluginsSub } from "../../shell/right-panel-memory.ts";
 import { useReportSub } from "../../shell/use-report-sub.ts";
@@ -306,8 +307,10 @@ export function PluginsView(props: {
     const counts = pluginFilterCounts(state.plugins, workspaces);
     return buildOptions({ workspaces, total: counts.total, perWorkspace: counts.perWorkspace, tasks: null, global: counts.global, selected: wsFilter, hideEmpty: false });
   }, [state.plugins, workspaces, wsFilter]);
-  // 全屏版的选择条夹在页头与滚动正文之间：正文滚起来时在它下面画发丝线
-  const pageEdge = useScrolledEdge(selectedId);
+  const scopeOptions = useMemo(
+    () => workspaceFilterOptions(wsOptions, workspaces, { all: messages.sidebar.wsFilterAll, tasks: messages.sidebar.wsFilterTasks, global: messages.sidebar.wsFilterGlobal }),
+    [wsOptions, workspaces, messages],
+  );
   const wsBar = <WorkspaceFilterBar options={wsOptions} workspaces={workspaces} selected={wsFilter} onSelect={setWsFilter} />;
   // 「全部」= 按位置分组；选了某个工作区 / 全局 = 一组「它能用的」，每行小字写范围
   const groups = useMemo(() => groupUsable(filtered, workspaces, wsFilter), [filtered, workspaces, wsFilter]);
@@ -334,7 +337,7 @@ export function PluginsView(props: {
   };
 
   // 「接入本地插件」「和智能体一起做一个」：两种外壳同一对按钮，只是摆的位置不同（右栏在列表顶上，全屏在页头右侧）
-  const actions = (
+  const actions = rail ? (
     <>
       <button type="button" className="pl-btn" onClick={() => setInstalling(true)}>
         <Icon name="folder-open" size={13} strokeWidth={1.8} />
@@ -351,6 +354,17 @@ export function PluginsView(props: {
         {t.makeWithAgent}
       </button>
     </>
+  ) : (
+    <>
+      <WallButton icon="folder-open" label={t.connectLocal} onClick={() => setInstalling(true)} />
+      <WallButton
+        icon="bot"
+        label={t.makeWithAgent}
+        disabled={!makeAvailable}
+        title={makeAvailable ? t.makeWithAgentTip : t.makeWithAgentOffTip}
+        onClick={props.onMakeWithAgent}
+      />
+    </>
   );
 
   const listBody = (
@@ -358,41 +372,22 @@ export function PluginsView(props: {
       {rail ? (
         <div className="pl-top">{actions}</div>
       ) : (
-        <div className="pl-bar">
-          <label className="pl-search">
-            <Icon name="search" size={13} strokeWidth={1.8} />
-            <input
-              value={query}
-              placeholder={t.filterPlaceholder}
-              aria-label={t.filterAria}
-              spellCheck={false}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
-          <span className="pl-chips" role="group">
-            <button type="button" aria-pressed={true}>
-              {t.groupByWorkspace}
-            </button>
-            <button type="button" disabled title={t.planned} aria-pressed={false}>
-              {t.groupByRecent}
-            </button>
-          </span>
-          <span className="pl-bar-end">
-            <button type="button" className="pl-btn" aria-pressed={onlyEnabled} onClick={() => setOnlyEnabled(!onlyEnabled)}>
-              <Icon name="list-filter" size={13} strokeWidth={1.8} />
-              {t.onlyEnabled}
-              <span className="pl-seg-count">{enabledCount}</span>
-            </button>
-            {/* 窄了（退回列表）这一组收起：列表没有大小之分 */}
-            <span className="pv-seg pl-size-seg" role="group" aria-label={t.cardSize}>
-              {(["large", "small"] as const).map((size) => (
-                <button key={size} type="button" aria-pressed={cardSize === size} title={t.cardSizes[size]} onClick={() => setCardSize(size)}>
-                  <Icon name={size === "large" ? "layout-grid" : "grid-3x3"} size={13} strokeWidth={1.8} /> {t.cardSizes[size]}
-                </button>
-              ))}
-            </span>
-          </span>
-        </div>
+        <WallToolbar label={t.title}>
+          <WallSearch value={query} onChange={setQuery} placeholder={t.filterPlaceholder} />
+          <WallFilter
+            label={messages.sidebar.wsFilterAria}
+            options={scopeOptions}
+            selected={filterKey(wsFilter)}
+            onSelect={(id) => {
+              const next = wsOptions.find((option) => filterKey(option.filter) === id);
+              if (next !== undefined) setWsFilter(next.filter);
+            }}
+          />
+          <WallToggle label={t.onlyEnabled} count={enabledCount} pressed={onlyEnabled} onToggle={() => setOnlyEnabled(!onlyEnabled)} />
+          {/* 窄了（退回列表）这一组收起：列表没有大小之分 */}
+          <WallSize label={t.cardSize} names={t.cardSizes} size={cardSize} onSize={setCardSize} className="pl-size-seg" />
+          {actions}
+        </WallToolbar>
       )}
 
       {list.error !== null && (
@@ -637,25 +632,13 @@ export function PluginsView(props: {
 
   return (
     <div className="pl-page" data-chrome="page">
-      {selected === null && (
-        <div className="pl-head">
-          <span className="pl-seg" role="group" aria-label={t.title}>
-            <button type="button" disabled title={t.tabFindTip} aria-pressed={false}>
-              {t.tabFind}
-            </button>
-            <button type="button" aria-pressed={true}>
-              {t.tabInstalled} <span className="pl-seg-count">{state.plugins.length}</span>
-            </button>
-          </span>
-          <span className="pl-head-actions">{actions}</span>
+      {selected === null ? (
+        <div className="wall-page">
+          <div className="wall">{listBody}</div>
         </div>
+      ) : (
+        <div className="pl-body scroll">{detailBody}</div>
       )}
-      {selected === null && (
-        <div style={pageEdge.edgeStyle}>
-          <div className="pl-wsbar">{wsBar}</div>
-        </div>
-      )}
-      <div className="pl-body scroll" onScroll={pageEdge.onScroll}>{selected === null ? listBody : detailBody}</div>
       {dialog}
     </div>
   );
@@ -720,7 +703,7 @@ function WallGroup(props: {
   const { group } = props;
   return (
     <section className="pv-wall-group" aria-label={groupTitle(t, group)}>
-      <GroupHead group={group} />
+      <WallGroupHead title={groupTitle(t, group)} count={group.items.length} />
       <div className={`pv-cards ${props.size}`}>
         {group.items.map((view) => (
           <PluginCard key={view.id} view={view} range={group.kind === "usable" ? rangeOf(view, props.workspaces) : null} size={props.size} onOpen={() => props.onOpen(view.id)} onToggle={() => props.onToggle(view)} />

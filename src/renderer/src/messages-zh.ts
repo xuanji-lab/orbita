@@ -167,6 +167,7 @@ export const zh: Messages = {
     openInFilesPanel: "在文件面板看",
   },
   common: {
+    clearSearch: "清空搜索",
     more: "更多",
     cancel: "取消",
     close: "关闭",
@@ -194,7 +195,7 @@ export const zh: Messages = {
   memory: {
     title: "记忆库",
     navScopes: "范围",
-    navManage: "管理",
+    typeLabel: "类型",
     navAll: "全部",
     vector: "向量模型",
     typeName: (type) => (type === "preference" ? "偏好" : type === "insight" ? "经验" : "事实"),
@@ -205,10 +206,9 @@ export const zh: Messages = {
         : type === "insight"
           ? "从具体选择里抽出、能用到别处的做事原则，必须有依据"
           : "发生过的事和定下来的结论",
-    allTitle: "全部记忆",
+    typeAll: "全部类型",
     pageHint: "按类型分组；点一条看原话、出处和演变。",
     search: "搜索记忆、原话或出处",
-    clearSearch: "清空搜索",
     filterAll: "全部",
     sourceAll: "全部来源",
     sourceName: (source) => (source === "chat" ? "对话整理" : source === "agent" ? "对话里改正" : "手动添加"),
@@ -1559,6 +1559,10 @@ export const zh: Messages = {
     guideSeen: "已看过，可随时重看",
     guideUnseen: "还没看完",
     guideChapterOpen: (name: string) => `打开：${name}`,
+    experimentalGroup: "实验中的功能",
+    experimentalSearch: "搜索实验功能",
+    experimentalNoMatch: "没有匹配的实验功能",
+    panelUsageButton: "面板打开次数",
     experimentalLead:
       "这些功能还在打磨，可能会变、会坏。每项单独开关；关掉只藏入口，数据原样保留。",
     experimentalAllChanges: (count) => `全部 ${count} 条`,
@@ -3000,9 +3004,6 @@ export const zh: Messages = {
   },
   plugins: {
     title: "能力",
-    tabFind: "发现",
-    tabFindTip: "计划中 · 插件市场还没做",
-    tabInstalled: "已装",
     connectLocal: "接入本地插件",
     makeWithAgent: "和智能体一起做一个",
     makeWithAgentTip: "在当前工作区新开一个任务，让智能体和你从头做一个插件",
@@ -3010,7 +3011,6 @@ export const zh: Messages = {
     // 预填输入框的一句引导：**完整的一句话**，不以冒号结尾（以前半句「希望它做到：」会让用户以为后面必须接着写，也让智能体拿到的只有一句英文包装 + 半句话）；
     // 开头的 /skill:plugin-creator 点名内置的做插件技能
     makeWithAgentDraft: "/skill:plugin-creator 我想和你一起做一个插件。",
-    planned: "计划中",
     filterPlaceholder: "筛选",
     filterAria: "筛选能力",
     // 「/ + 空格」选取态（输入框里打 / 加空格打开的插件面板）
@@ -3026,8 +3026,6 @@ export const zh: Messages = {
     keyCollapse: "收起",
     keyEscCap: "Esc",
     keyEsc: "取消",
-    groupByWorkspace: "按工作区",
-    groupByRecent: "按最近使用",
     legacyNote: (skills, mcp) =>
       `你原来的 ${skills} 个技能和 ${mcp} 个 MCP 已经各自显示成插件，文件没有动，还在原来的位置。`,
     groupAll: "所有工作区",

@@ -6,6 +6,7 @@ import { Icon } from "../../shell/Icon";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { useT } from "../../locale.ts";
 import { SettingGroup, SettingRow } from "../settings/SettingRow";
+import { WallGroupHead } from "../settings/WallToolbar";
 import "../settings/settings-view.css";
 import { useVectorStatus } from "./useMemory.ts";
 import { vectorFileView } from "./vector-view.ts";
@@ -24,7 +25,7 @@ function megabytes(bytes: number): string {
 }
 
 /**
- * 向量模型页（记忆库 › 管理）：先认这台电脑（芯片、内存、电池）给出推荐，再管本地
+ * 向量模型页：先认这台电脑（芯片、内存、电池）给出推荐，再管本地
  * 向量召回的开关、模型、文件、推理程序与补算。默认关闭；模型文件首次启用时下载
  * （2026-10-29 用户拍板方案 A：推理程序随安装包、模型按需下载）。
  * 云端向量服务是后续版本——这里只在推荐文案里说明，不画一个点不动的选项。
@@ -83,10 +84,10 @@ export function VectorModelView(props: { choreLabel: string | null; onOpenGenera
 
   return (
     <>
-      <header className="mem-page-head">
-        <h2 className="mem-page-title">{t.memory.vector}</h2>
-      </header>
-      <p className="mem-page-hint">{t.memory.vectorIntro}</p>
+      <section className="pv-wall-group">
+        <WallGroupHead title={t.memory.vector} />
+        <p className="mem-page-hint">{t.memory.vectorIntro}</p>
+      </section>
 
       <div className="set-page" style={{ width: "100%" }}>
         <SettingGroup label={t.memory.device}>

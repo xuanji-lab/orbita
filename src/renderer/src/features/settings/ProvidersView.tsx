@@ -59,6 +59,7 @@ import { shouldShowPriceChart } from "./price-chart-model.ts";
 import { rateInputText, usdOf } from "../../utils/money.ts";
 import { useBuiltinCatalog } from "./model-menu";
 import { VendorLogo } from "./VendorLogo";
+import { WallGroupHead, WallSearch, WallSize, WallToggle, WallToolbar } from "./WallToolbar";
 import { QuotaBlock } from "./QuotaBlock";
 import { ipcErrorText } from "../../utils/ipc-error.ts";
 
@@ -1634,42 +1635,14 @@ function ProviderGrid(props: {
   });
   const addedKinds = new Set(props.providers.map((provider) => kindOf(provider))).size;
   return (
-    <div className="pv-scroll">
-      <div className="pv-wall">
+    <div className="wall-page">
+      <div className="wall">
         {props.banner}
-        <div className="pv-toolbar">
-          <label className="pv-search">
-            <Icon name="search" size={14} />
-            <input
-              value={props.query}
-              placeholder={t.providers.searchProviders}
-              aria-label={t.providers.searchProviders}
-              onChange={(e) => props.onQuery(e.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            className="pv-btn line"
-            aria-pressed={props.onlyAdded}
-            onClick={() => props.onOnlyAdded(!props.onlyAdded)}
-          >
-            <Icon name="list-filter" size={13} /> {t.providers.onlyAdded}
-            <span className="pv-row-count">{addedKinds}</span>
-          </button>
-          <span className="seg-control" role="group" aria-label={t.providers.cardSize}>
-            {(["large", "small"] as const).map((size) => (
-              <button
-                key={size}
-                type="button"
-                aria-pressed={props.size === size}
-                title={t.providers.cardSizes[size]}
-                onClick={() => props.onSize(size)}
-              >
-                <Icon name={size === "large" ? "layout-grid" : "grid-3x3"} size={13} /> {t.providers.cardSizes[size]}
-              </button>
-            ))}
-          </span>
-        </div>
+        <WallToolbar label={t.providers.searchProviders}>
+          <WallSearch value={props.query} onChange={props.onQuery} placeholder={t.providers.searchProviders} />
+          <WallToggle label={t.providers.onlyAdded} count={addedKinds} pressed={props.onlyAdded} onToggle={() => props.onOnlyAdded(!props.onlyAdded)} />
+          <WallSize label={t.providers.cardSize} names={t.providers.cardSizes} size={props.size} onSize={props.onSize} />
+        </WallToolbar>
         {groups.length === 0 && (
           <PanelEmpty icon={props.onlyAdded && props.query.trim() === "" ? "cpu" : "search"} className="pv-wall-empty">
             {props.onlyAdded && props.query.trim() === "" ? t.providers.noneAdded : t.providers.noProvidersMatch}
@@ -1677,7 +1650,7 @@ function ProviderGrid(props: {
         )}
         {groups.map(({ group, cards }) => (
           <section key={group} className="pv-wall-group">
-            <span className="section-label">{t.providers.catalogGroups[group]}</span>
+            <WallGroupHead title={t.providers.catalogGroups[group]} />
             <div className={`pv-cards ${props.size}`}>
               {cards.map((card) => (
                 <ProviderGridCard
