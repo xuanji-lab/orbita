@@ -20,9 +20,13 @@ export type BoardRow = [name: string, score: number, lower: number, upper: numbe
 const BOARD_MODEL_IDS: Readonly<Record<string, readonly string[]>> = {
   "Kimi K3.1 Pro": ["kimi-k3.1-pro", "k3.1-pro", "kimi-k3.1-pro-highspeed", "k3.1-pro-highspeed"],
   "Kimi K3": ["kimi-k3", "k3", "k3-256k"],
+  "Kimi K3.2 Flash": ["kimi-k3.2-flash", "k3.2-flash"],
   "Kimi K2.7 Code": ["kimi-k2.7-code"],
   "Kimi K2.6": ["kimi-k2.6"],
   "Claude Opus 5.5": ["claude-opus-5-5"],
+  "Claude Opus 5.6": ["claude-opus-5-6"],
+  "Claude Sonnet 5.6": ["claude-sonnet-5-6"],
+  "Gemini Helium": ["gemini-helium"],
   "Claude Sonnet 5.5": ["claude-sonnet-5-5"],
   "Claude Haiku 5.5": ["claude-haiku-5-5"],
   "Claude Fable 5.2": ["claude-fable-5-2"],

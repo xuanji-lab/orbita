@@ -41,6 +41,14 @@ describe("Orbita id → 榜单基名", () => {
     assert.equal(one("DeepSeek-V4.1-Flash-20261017 (Max)", "deepseek-flash")?.thinking, "max");
   });
 
+  test("2026-12-25 新发布的型号也能对上 id 与档位", () => {
+    assert.equal(one("Claude Opus 5.6 (High)", "claude-opus-5-6")?.thinking, "high");
+    assert.equal(one("Claude Sonnet 5.6 (Max)", "claude-sonnet-5-6")?.thinking, "max");
+    assert.equal(one("Gemini Helium (xHigh)", "gemini-helium")?.thinking, "xhigh");
+    assert.equal(one("Kimi K3.2 Flash (Max)", "kimi-k3.2-flash")?.thinking, "max");
+    assert.equal(one("Kimi K3.2 Flash (Max)", "k3.2-flash")?.thinking, "max");
+  });
+
   test("聚合网关的前缀写法取最后一段", () => {
     assert.equal(one("GLM-5.3 (Max)", "z-ai/glm-5.3")?.thinking, "max");
   });
@@ -121,11 +129,11 @@ describe("随应用分发的快照", () => {
     assert.equal(snapshot.categories.agent.unit, "net-improvement");
   });
 
-  test("真实快照里 Kimi K3.1 Pro 除数学外都上榜了，档是 max", () => {
+  test("真实快照里 Kimi K3.1 Pro 六类都上榜了，档是 max（数学在 2026-12 新上榜）", () => {
     for (const [category, board] of Object.entries(snapshot.categories)) {
       const rows = board.rows as BoardRow[];
       const entries = boardEntriesFor(rows, "kimi-k3.1-pro", board.publishDate);
-      assert.equal(entries.length > 0, category !== "math", category);
+      assert.ok(entries.length > 0, category);
       assert.ok(entries.every((e) => e.thinking === "max"), category);
     }
   });
@@ -141,6 +149,28 @@ describe("随应用分发的快照", () => {
       boardEntriesFor(webdev.rows as BoardRow[], "claude-fable-5-2", webdev.publishDate).map((e) => e.thinking),
       ["xhigh"],
     );
+  });
+
+  test("2026-12-25 快照：本波四个新型号都有映射，DeepSeek 选 20261214 而不是 20261017", () => {
+    const expected: Record<string, Record<string, string | null>> = {
+      "claude-opus-5-6": { agent: "high", overall: "medium", coding: "medium", webdev: "high", math: null, instruction_following: "medium" },
+      "claude-sonnet-5-6": { agent: "max", overall: "medium", coding: "medium", webdev: null, math: null, instruction_following: "medium" },
+      "gemini-helium": { agent: "xhigh", overall: "xhigh", coding: "xhigh", webdev: "xhigh", math: "xhigh", instruction_following: "xhigh" },
+      "k3.2-flash": { agent: "max", overall: "max", coding: "max", webdev: "max", math: null, instruction_following: "max" },
+    };
+    for (const [modelId, categories] of Object.entries(expected)) {
+      for (const [category, level] of Object.entries(categories)) {
+        const board = snapshot.categories[category as keyof typeof snapshot.categories];
+        const entries = boardEntriesFor(board.rows as BoardRow[], modelId, board.publishDate);
+        assert.deepEqual(entries.map((entry) => entry.thinking), level === null ? [] : [level], `${modelId} · ${category}`);
+      }
+    }
+    for (const category of ["agent", "webdev"] as const) {
+      const board = snapshot.categories[category];
+      assert.deepEqual(boardEntriesFor(board.rows as BoardRow[], "deepseek-flash", board.publishDate).map((entry) => entry.name), [
+        "DeepSeek-V4.1-Flash-20261214 (Max)",
+      ]);
+    }
   });
 
   test("真实快照：MiniMax-M3.1-Flash 在 Agent 榜上对得到 minimax-m3.1-flash（榜单没标档）", () => {
