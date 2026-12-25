@@ -13,6 +13,13 @@ import { api } from "../../api.ts";
 import { useT } from "../../locale.ts";
 import { CONSERVATIVE_CONPTY_BUILD, readTerminalMetrics, readTerminalTheme } from "./terminal-theme.ts";
 import { shouldTerminalTakeFocus } from "./terminal-tabs.ts";
+import { createPasteGate, inputBytesOf, type PasteGate, type TerminalInput } from "./terminal-input.ts";
+
+function deliverInput(terminal: Terminal, terminalId: string, input: TerminalInput, shell: string): void {
+  const bytes = inputBytesOf(input, shell);
+  terminal.paste(bytes.paste);
+  if (bytes.enter) void api.terminal.input(terminalId, "\r").catch(() => undefined);
+}
 
 // 字体、字号、行高都是 token（--font-family-mono / --font-size-terminal / --line-height-terminal），
 // 在 effect 里运行时读——不在这里写数字
@@ -32,8 +39,8 @@ export function TerminalView(props: {
    * 换成真 tab。视图已卸载（tab 在创建途中被关）就不报——不会把关掉的 tab 复活。
    */
   onCreated: (info: TerminalInfo) => void;
-  /** 一次性粘贴（「在终端安装」）：PTY 就绪后贴进 xterm，不回车 */
-  paste?: { text: string; token: number } | null;
+  /** 一次性粘贴（「在终端安装」）：shell 出过第一声后贴进 xterm；run 才回车 */
+  paste?: TerminalInput | null;
   onPasted?: () => void;
 }) {
   const t = useT();
@@ -43,6 +50,9 @@ export function TerminalView(props: {
   const readyRef = useRef(false);
   const termRef = useRef<Terminal | null>(null);
   const pastedTokenRef = useRef(0);
+  const gateRef = useRef<PasteGate | null>(null);
+  /** create 回来时记下：命令按跑起来的 shell 写 */
+  const shellRef = useRef("");
   const pasteRef = useRef(props.paste ?? null);
   pasteRef.current = props.paste ?? null;
   // 回调走 ref：视图 effect 只认 terminalId，父组件换回调不该重建 xterm
@@ -77,15 +87,18 @@ export function TerminalView(props: {
     termRef.current = terminal;
     readyRef.current = false;
     pastedTokenRef.current = 0;
+    const gate = createPasteGate((input) => {
+      terminal.focus();
+      deliverInput(terminal, props.terminalId, input, shellRef.current);
+      onPastedRef.current?.();
+    });
+    gateRef.current = gate;
 
-    /** 有待贴的命令且还没贴过：贴进去、聚焦，但**不回车** */
     const flushPaste = (): void => {
       const pending = pasteRef.current;
       if (pending === null || pastedTokenRef.current === pending.token) return;
       pastedTokenRef.current = pending.token;
-      terminal.focus();
-      terminal.paste(pending.text);
-      onPastedRef.current?.();
+      gate.request(pending);
     };
 
     const fitNow = (): void => {
@@ -141,6 +154,7 @@ export function TerminalView(props: {
 
     const unsubscribe = api.terminal.onEvent((event) => {
       if (event.type === "output" && event.event.terminalId === props.terminalId) {
+        gate.output();
         if (restoring) pendingOutputs.push({ sequence: event.event.sequence, data: event.event.data });
         else renderOutput(event.event.sequence, event.event.data);
         return;
@@ -166,17 +180,14 @@ export function TerminalView(props: {
           ...(props.cwd !== null && props.cwd !== "" ? { cwd: props.cwd } : {}),
         });
         if (disposed) return;
+        shellRef.current = info.shell;
         onCreatedRef.current(info);
         fitNow();
-        /*
-         * PTY 已经活了：**先把待贴的命令送进去，不等 snapshot 的渲染回调**。
-         * 窗口被遮住 / 在后台时，xterm 的写队列会评得很慢（验收实测：隐藏窗口里
-         * `terminal.write(..., cb)` 的 cb 一直不来，粘贴永远等不到）；而输入不靠
-         * 渲染，ConPTY 会先把字节收下。这里只等 create 回来（真正的「ready」）。
-         */
+        const snapshot = await api.terminal.snapshot(props.terminalId);
+        if (disposed) return;
+        if (snapshot.sequence > 0 || snapshot.output !== "") gate.output();
         readyRef.current = true;
         flushPaste();
-        const snapshot = await api.terminal.snapshot(props.terminalId);
         terminal.write(snapshot.output, () => {
           if (disposed) return;
           lastRendered = snapshot.sequence;
@@ -203,6 +214,8 @@ export function TerminalView(props: {
       inputDisposable.dispose();
       unsubscribe();
       cancelAnimationFrame(raf);
+      gate.dispose();
+      gateRef.current = null;
       terminal.dispose();
       fitRef.current = null;
       termRef.current = null;
@@ -219,11 +232,7 @@ export function TerminalView(props: {
     const pending = props.paste;
     if (pending == null || !readyRef.current || pastedTokenRef.current === pending.token) return;
     pastedTokenRef.current = pending.token;
-    const terminal = termRef.current;
-    if (terminal === null) return;
-    terminal.focus();
-    terminal.paste(pending.text);
-    onPastedRef.current?.();
+    gateRef.current?.request(pending);
   }, [props.paste?.token]);
 
   return (

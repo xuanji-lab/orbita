@@ -70,25 +70,3 @@ export function lineStateOf(result: LineCheckResult | null, m: LineMessages): Li
   const view = result === null ? null : lineViewOf(result, m);
   return view === null ? { kind: "never" } : { kind: "done", view };
 }
-
-/** 「线路」那一行：一句结论、多久前量的；在量时只说在量，从没量过只有「还没量」 */
-export function lineRowOf(state: LineState, ago: string | null, m: LineMessages): string {
-  if (state.kind === "measuring") return m.measuring;
-  if (state.kind === "never") return m.never;
-  const { view } = state;
-  return ago === null || view.measuredAt === null ? view.fact : [view.fact, ago].join(m.separator);
-}
-
-/** 行头那一句：「线路」里正在重量时说在量；量了正在用的那条、比上次单量的新，就按它说 */
-export function summaryStateOf(state: LineState, measured: LineCheckResult | null, comparing: boolean, m: LineMessages): LineState {
-  const settled = settledStateOf(state, measured, m);
-  if (!comparing || settled.kind === "measuring") return settled;
-  return { kind: "measuring", previous: settled.kind === "done" ? settled.view : null };
-}
-
-function settledStateOf(state: LineState, measured: LineCheckResult | null, m: LineMessages): LineState {
-  if (measured === null || measured.outcome === "invalid" || state.kind === "measuring") return state;
-  const before = state.kind === "done" ? state.view.measuredAt : null;
-  if (before !== null && before >= measured.measuredAt) return state;
-  return lineStateOf(measured, m);
-}

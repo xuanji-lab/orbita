@@ -9,13 +9,11 @@ import {
   addressSaveOf,
   askShownOf,
   bySeen,
-  detailControlOf,
   joinActionOf,
   joinFinishedOf,
   keyAfterMove,
   linksLabelOf,
   loginChoicesOf,
-  membersSummaryOf,
   nameSaveOf,
   rowBodyOf,
   rowNameOf,
@@ -127,20 +125,6 @@ describe("行头", () => {
   });
 });
 
-describe("成员那一行说的话", () => {
-  const person = (id: string, name: string, manager = false): CloudMember => ({ id, name, manager, mayInvite: false, hasKey: true });
-
-  it("我在最前写「你」，管理员带标注，最多三个名字，其余说另几人", () => {
-    const people = [person("a", "周宁"), person("b", "陈一", true), person("me", "林夕"), person("c", "吴桐"), person("d", "赵乐")];
-    strictEqual(membersSummaryOf(people, "me", rows), "你、陈一（管理员）、周宁，另 2 人");
-    strictEqual(membersSummaryOf(people.slice(0, 2), null, rows), "陈一（管理员）、周宁");
-  });
-
-  it("名册还读不到", () => {
-    strictEqual(membersSummaryOf([], "me", rows), rows.noMembers);
-  });
-});
-
 describe("加一台那一行接上 V0：每一次量、试都带着 run，失败也收尾", () => {
   const source = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
 
@@ -158,7 +142,6 @@ describe("加一台那一行接上 V0：每一次量、试都带着 run，失败
     ok(/onMoved\?\.\(from\.ssh, next\.ssh\);\s*const record = pendingRecordOf\(\{ \.\.\.startProgress\(\), target: next \}\);\s*\(record === null \? Promise\.resolve\(\) : api\.remoteSetup\.pendingSave\(record\)\)\s*\.then\(\(\) => api\.remoteSetup\.pendingForget\(\{ ssh: from\.ssh \}\)\)/.test(source));
     ok(source.includes('if (resumeStartOf(target) === "join") joinOver(target, (next) => (sameSshAddress(next.ssh, target.ssh) ? run(target, false) : moveTo(target, next)));'));
     ok(source.includes("else run(target, false, true);"));
-    ok(source.includes("invitedMeasure: lineSsh !== null && invitation.current !== null"));
   });
 
   it("invoke 失败：量的那一次补一个 end，试线路的那一次照样收尾、退回第一条", () => {
@@ -184,9 +167,9 @@ describe("没加完的那台换了地址，行的 key 不变", () => {
 
   it("页面按它来定 key、点开的状态与 body id", () => {
     const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    ok(page.includes("const keyOf = (subject: RowSubject): string => keyAfterMove(moved, rowKey(subject));"));
+    ok(page.includes("const keyOf = (subject: CardSubject): string => keyAfterMove(moved, cardKey(subject));"));
     ok(page.includes("const key = keyOf(subject);"));
-    ok(page.includes("const bodyId = `cl-body-${props.rowId}`;"));
+    ok(page.includes("open={open === key}"));
     ok(page.includes("onMoved={props.onMoved}"));
   });
 });
@@ -255,19 +238,12 @@ describe("第五环成立的那一刻：这一行自己换成配好的样子", (
     ok(/if \(!props\.open\) \{\s*setJoining\(false\);\s*setFinished\(false\);/.test(page));
     ok(page.includes("links={props.heldLinks ?? props.links}"));
     ok(page.includes("opened={body.opened}"));
-    ok(page.includes("const [opened, setOpened] = useState<FactOpen>(props.opened);"));
+    ok(page.includes("const [tab, setTab] = useState<CardTab>(cardTabOf(props.opened));"));
+    ok(page.includes('const [asked, setAsked] = useState(props.opened === "line");'));
   });
 });
 
 describe("详情：在行里改名字与地址，一次只改一行", () => {
-  it("在改的那一行是「保存」「取消」，别的行照常", () => {
-    strictEqual(detailControlOf("name", null), "edit");
-    strictEqual(detailControlOf("name", "name"), "save-cancel");
-    strictEqual(detailControlOf("address", "name"), "edit");
-    strictEqual(detailControlOf("address", "address"), "save-cancel");
-    strictEqual(detailControlOf("me", "address"), "edit");
-  });
-
   it("名字：空着、超过 40 个字点不了并说为什么；和现在一样点不了但不说", () => {
     deepStrictEqual(nameSaveOf("实验室", "gpubox", isCloudComputerName), { enabled: true, invalid: false });
     deepStrictEqual(nameSaveOf("  gpubox ", "gpubox", isCloudComputerName), { enabled: false, invalid: false });
@@ -299,10 +275,10 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
     ok(!page.includes("CloudEditor"));
     ok(!page.includes("sshField") && !page.includes("t.cloud.advanced") && !page.includes("t.cloud.test}"));
     ok(!page.includes("pv-btn accent"));
-    ok(/\.probe\(\{ draft: draft\(\) \}\)\s*\.then\(async \(probe\) => \{\s*if \(!probe\.reachable\) \{\s*setFailed\(probe\);\s*return;\s*\}\s*props\.onSaved\(await api\.remoteSetup\.update/.test(page));
-    ok(page.includes('if (isFieldSubmitKey(event, "enter")) save();\n            else if (event.key === "Escape") props.onCancel();'));
-    strictEqual(page.split('else if (event.key === "Escape") props.onCancel();').length - 1, 2);
-    ok(page.includes("ref.current?.select();"));
+    ok(/\.probe\(\{ draft: next \}\)\s*\.then\(async \(probe\) => \{\s*if \(!probe\.reachable\) \{\s*setFailed\(probe\);\s*return;\s*\}\s*props\.onSaved\(await api\.remoteSetup\.update\(\{ id: computer\.id, \.\.\.next \}\)\);/.test(page));
+    const field = page.slice(page.indexOf("function InlineField("), page.indexOf("function NameField("));
+    ok(/if \(isFieldSubmitKey\(event, "enter"\)\) \{\s*event\.preventDefault\(\);\s*if \(props\.canSave && !props\.busy\) props\.onSave\(\);/.test(field));
+    ok(/else if \(event\.key === "Escape" && !event\.nativeEvent\.isComposing && dirty\) \{\s*event\.preventDefault\(\);\s*props\.onDraft\(props\.value\);/.test(field));
     for (const words of [zh, en]) {
       ok(!JSON.stringify(words.cloud).includes("SSH 目标") && !JSON.stringify(words.cloud).includes("SSH target"));
     }
@@ -311,7 +287,7 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
 
 describe("每一行名字前的方块", () => {
   it("看出系统：系统的记号；没连上、新的一行：虚线空方块", () => {
-    for (const os of ["linux", "macos", "windows", "harmony"] as const) deepStrictEqual(rowAvatarOf(os), { kind: "system", os, icon: "server" });
+    for (const os of ["linux", "macos", "windows", "harmony"] as const) deepStrictEqual(rowAvatarOf(os), { kind: "system", os });
     deepStrictEqual(rowAvatarOf("unknown"), { kind: "pending" });
     deepStrictEqual(rowAvatarOf(null), { kind: "pending" });
   });

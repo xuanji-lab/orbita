@@ -18,21 +18,14 @@ import {
   hostKeyStepOf,
   keySummary,
   copyText,
-  createAccountCommand,
-  isAccountName,
   isServerHost,
   portHintOf,
   RETENTION_DAYS,
   retentionCommand,
   retentionNoticeOf,
-  sshTargetFor,
   stuckDetailOf,
-  switchAccountCommand,
   timeoutKindOf,
   nextStepOf,
-  AGENT_EXAMPLE,
-  agentExampleBlock,
-  agentSetupPrompt,
   hostKeyActionsOf,
   hostKeyPlanOf,
 } from "./setup-guide.ts";
@@ -58,46 +51,7 @@ function valid(text: string): ValidPublicKey {
   return parsed;
 }
 
-describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
-  it("建账号、切换账号；账号名不合法不出命令", () => {
-    strictEqual(createAccountCommand("team"), "sudo useradd --create-home --shell /bin/bash team");
-    strictEqual(switchAccountCommand("team"), "sudo -iu team");
-    for (const bad of ["", "Team", "-team", "team;id", "te am", "$(id)", "team'", "a".repeat(33), "root\n"]) {
-      strictEqual(isAccountName(bad), false, bad);
-      strictEqual(createAccountCommand(bad), null, bad);
-      strictEqual(switchAccountCommand(bad), null, bad);
-    }
-  });
-
-  it("发给队友的 SSH 目标：账号@地址；地址不能带用户、空白与元字符（同 isSshTarget）", () => {
-    strictEqual(sshTargetFor("team", "labbox"), "team@labbox");
-    strictEqual(sshTargetFor("team", "100.64.0.7"), "team@100.64.0.7");
-    for (const bad of ["", "x@labbox", "lab box", "labbox;id", "-oProxyCommand=x", "$(id)"]) {
-      strictEqual(isServerHost(bad), false, bad);
-      strictEqual(sshTargetFor("team", bad), null, bad);
-    }
-    strictEqual(sshTargetFor("Bad", "labbox"), null);
-  });
-
-  it("服务器地址可带端口（转发机给的 1.2.3.4:2201）：发给队友的是 账号@地址:端口；端口写坏的不出", () => {
-    strictEqual(sshTargetFor("team", "10.0.0.7:2201"), "team@10.0.0.7:2201");
-    strictEqual(sshTargetFor("team", "labbox:2201"), "team@labbox:2201");
-    for (const bad of ["labbox:", "labbox:0", "labbox:70000", "labbox:22a", "[::1]:22"]) strictEqual(sshTargetFor("team", bad), null, bad);
-  });
-
-  it("拼进命令的目标只许 ASCII 字母数字与 . _ : % -：IPv4、带 zone id 的 IPv6、ssh 别名照过", () => {
-    for (const good of ["labbox", "lab-box.example", "100.64.0.7", "fe80::1%eth0", "gpu_box"]) {
-      strictEqual(sshTargetFor("team", good), `team@${good}`, good);
-    }
-  });
-
-  it("弯引号（两种）、逗号、! ^ = /、非 ASCII、不间断空格：isSshTarget 放得过，但不进可复制的命令", () => {
-    for (const host of ["lab\u2019box", "lab\u2018box", "lab,box", "lab!box", "lab^box", "lab=box", "lab/box", "實驗室", "labbox\u00e9", "lab\u00a0box"]) {
-      strictEqual(isServerHost(host), false, host);
-      strictEqual(sshTargetFor("team", host), null, host);
-    }
-  });
-
+describe("加公钥的命令（POSIX）", () => {
   it("加公钥的命令：建 ~/.ssh 与 authorized_keys、按「类型 本体」查重、补换行；不含双引号与 $", () => {
     const line = edLine("alex@laptop");
     const [type, body] = line.split(" ");
@@ -464,55 +418,6 @@ describe("连不上时的下一步：不再说这台的名字或地址（标题�
         ok(!said.includes("gpu-lab"), said);
       }
     }
-  });
-});
-
-describe("给智能体的那段话（让智能体帮我配）", () => {
-  const key = edLine("alex@laptop");
-
-  it("带着这台电脑的公钥，原样一行", () => {
-    for (const table of [zh, en]) {
-      const prompt = agentSetupPrompt(table.cloud, `  ${key}\n`);
-      ok(prompt.split("\n").includes(key), "公钥不是单独一行");
-    }
-  });
-
-  it("按顺序说：目标 → 只读检查 → 动手前停下来问 → 只许做的改动（公钥就在这里）→ 在哪跑都行 → 成了回邀请 → 没成不回", () => {
-    const order = {
-      zh: ["目标：", "服务器上不装 Orbita", "只读检查", "用户@主机", "python3", "Claude Code", "不要读取或打印任何凭据、令牌或私钥", "在服务器本机上", "ED25519", "先停下来问我", "怎么撤销", "只允许", "authorized_keys", "防火墙", "ssh 端口", "密码", "/login", "模型请求", key, "两种都行", "做成了", "改了什么", "没能确认", "名称：", "没做成", "不要回上面那一段", "卡在哪里"],
-      en: ["Goal:", "Orbita itself is not installed on the server", "read-only check", "user@host", "python3", "Claude Code", "never read or print credentials, tokens or private keys", "ED25519", "on the server itself", "stop and ask me", "how to undo", "The only changes allowed", "authorized_keys", "firewall", "ssh port", "passwords", "/login", "model requests", key, "either works", "On success", "what you changed", "could not verify", "Name:", "On failure", "do not return that block", "where you are stuck"],
-    };
-    for (const [lang, table] of [["zh", zh], ["en", en]] as const) {
-      const prompt = agentSetupPrompt(table.cloud, key);
-      let at = -1;
-      for (const phrase of order[lang]) {
-        const next = prompt.indexOf(phrase, at + 1);
-        ok(next > at, `${lang}: 「${phrase}」不在「上一项」之后`);
-        at = next;
-      }
-      match(prompt, lang === "zh" ? /端口不是 22 时/ : /when the port is not 22/);
-    }
-  });
-
-  it("示例邀请就是邀请消息的同一个模板：从提示词里读回名称、地址、指纹（中英各一次）", () => {
-    for (const table of [zh, en]) {
-      const prompt = agentSetupPrompt(table.cloud, key);
-      const block = agentExampleBlock(table.cloud);
-      ok(prompt.includes(block));
-      ok(table.cloud.invite.message(AGENT_EXAMPLE.name, AGENT_EXAMPLE.ssh, [AGENT_EXAMPLE.fingerprint]).endsWith(block));
-      const fromBlock = readInvitation(block);
-      const fromPrompt = readInvitation(prompt);
-      for (const read of [fromBlock, fromPrompt]) {
-        deepStrictEqual(read.kind === "ok" ? [read.name, read.ssh, read.fingerprints] : read, [AGENT_EXAMPLE.name, AGENT_EXAMPLE.ssh, [AGENT_EXAMPLE.fingerprint]]);
-      }
-    }
-  });
-
-  it("什么都不发出去：按钮只放剪贴板，页面里没有别的调用", () => {
-    const source = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
-    const sheet = source.slice(source.indexOf("function AgentSheet("), source.indexOf("function JoinRouteNote("));
-    ok(sheet.includes("agentSetupPrompt(") && sheet.includes("<CopyBox"));
-    doesNotMatch(sheet, /api\./);
   });
 });
 

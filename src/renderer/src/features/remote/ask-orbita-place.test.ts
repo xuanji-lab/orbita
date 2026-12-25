@@ -36,17 +36,22 @@ describe("「问璇玑」的位置：只在出了错、停在那里时，终端�
     ok(row.includes("{row.why && actions !== null && ("));
   });
 
-  it("加一台：只在 askShownOf 说出了错时给 ErrorActions；存下的那台只在有一格红时给", () => {
+  it("加一台：只在 askShownOf 说出了错、或第 5 步缺东西时给 ErrorActions；存下的那台只在有一格红时、在那一行原因旁给", () => {
     const join = read("./JoinCloudComputer.tsx");
     deepStrictEqual(
       [...join.matchAll(/askShownOf\(action\)/g)].length,
       2,
     );
-    ok(join.includes("if (askShownOf(action)) return <ErrorActions"));
+    ok(/if \(askShownOf\(action\)\) \{\s*return \(\s*<>\s*<StepSay bad>[^\n]*\n\s*<ErrorActions/.test(join));
     ok(join.includes("ask={askShownOf(action) ? snapshot : null}"));
+    strictEqual(join.split("<ErrorActions").length - 1, 3);
+    const teach = join.slice(join.indexOf("export function AgentTeachStep("), join.indexOf("export function NamePicker("));
+    ok(teach.includes("<ErrorActions retry={null} snapshot={props.snapshot}>"));
+    ok(join.includes("const teachShown = teach !== null && teachProbe !== null"));
     const saved = read("./CloudSettings.tsx");
     strictEqual(saved.split("<ErrorActions").length - 1, 1);
-    ok(/\{body === "broken" && \(\s*<>\s*<Terminal/.test(saved));
+    ok(/\{reason !== null && reason !== "login-unknown" && \(\s*<div className="cl-problem"/.test(saved));
+    ok(saved.includes('const broken = body === "broken" ? links.links.find((link) => link.state === "broken") : undefined;'));
   });
 
   it("带过去的卡是点开的这一台：列表页那张卡里只有这一台", () => {

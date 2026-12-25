@@ -81,7 +81,11 @@ export class RouteService {
   async authMethods(computerId: string): Promise<CloudAuthMethods> {
     const computer = await this.deps.computer(computerId);
     if (computer === null) return { state: "unknown", detail: `no linked computer with id ${computerId}` };
-    const result = await this.deps.run("ssh", authMethodsArgs(computer.ssh), AUTH_TIMEOUT_MS);
+    return this.authMethodsAt(computer.ssh);
+  }
+
+  async authMethodsAt(ssh: string): Promise<CloudAuthMethods> {
+    const result = await this.deps.run("ssh", authMethodsArgs(ssh), AUTH_TIMEOUT_MS);
     if (result.spawnError !== null) return { state: "unknown", detail: result.spawnError };
     if (result.code === 0) return { state: "unknown", detail: "the server let this connection in without any authentication" };
     return parseAuthMethods(result.stderr);

@@ -36,6 +36,14 @@ test("密码登录：lab-pc 第一轮还开着（一秒内连问两遍也是）�
   assert.equal(fixture.authMethods("gpu-lab").state, "unknown");
 });
 
+test("还没存下的地址问登录方式：只收密钥的、还收密码的、问不出来的", () => {
+  const fixture = new RemoteSetupFixture("full", "full");
+  assert.deepEqual(fixture.authMethodsAt("dev@nokey-nopassword"), { state: "off", methods: ["publickey"] });
+  assert.deepEqual(fixture.authMethodsAt("dev@nokey-box"), { state: "on", methods: ["publickey", "password"] });
+  assert.deepEqual(fixture.authMethodsAt("alice@127.0.0.1:9"), { state: "on", methods: ["publickey", "password"] });
+  assert.equal(fixture.authMethodsAt("dev@studio").state, "unknown");
+});
+
 test("不是管理员定不了线路", () => {
   const fixture = new RemoteSetupFixture("full", "full");
   const result = fixture.setRoute("nuc", { kind: "direct", address: "dev@nuc.lan" });

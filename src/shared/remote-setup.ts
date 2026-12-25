@@ -410,6 +410,8 @@ export const remoteSetupChannels = {
   routeSet: "remote-setup:route-set",
   /** 不登录 */
   authMethods: "remote-setup:auth-methods",
+  /** 同上，问的是一个还没存下的地址（加到一半、它还不认识这台电脑的时候） */
+  authMethodsAt: "remote-setup:auth-methods-at",
   /** 读中转站那个端口上的主机密钥，和这台互联电脑自己的比，一致才把线路存成中转站 */
   relayTest: "remote-setup:relay-test",
   relayDrafts: "remote-setup:relay-drafts",
@@ -998,6 +1000,14 @@ export function isCloudInviteHoldArgs(value: unknown): value is CloudInviteHoldA
 }
 
 export function isCloudInviteRedeemArgs(value: unknown): value is CloudInviteRedeemArgs {
+  return typeof value === "object" && value !== null && isSshTarget(Reflect.get(value, "ssh"));
+}
+
+export interface CloudAuthMethodsAtArgs {
+  ssh: string;
+}
+
+export function isCloudAuthMethodsAtArgs(value: unknown): value is CloudAuthMethodsAtArgs {
   return typeof value === "object" && value !== null && isSshTarget(Reflect.get(value, "ssh"));
 }
 

@@ -1,14 +1,11 @@
-/**
- * 在一行里加一台：贴邀请或填地址、按「连接」，之后黑绿终端接手。哪一环成立由 join-flow.ts 的事实定，
- * 终端里的「[n/5]」与行头的格子都从 computerLinks（shared/remote-links.ts）来；要人动手的那一环终端停下，下面只有那一件事。
- * 找到之后就记下这一条（重启也在），中途收起再点开从停下的那一环接着走。
- */
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { CloudHostKeyRecorded, CloudIdentityChoice, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { CloudAuthMethods, CloudHostKeyRecorded, CloudIdentityChoice, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
 import { PERSON_NAME_MAX, personNameProblem, sameSshAddress } from "@shared/remote-setup";
 import { classifyLine, type InvitationLine, type LineCheckDone, type LineProgressBody } from "@shared/remote-line";
+import { decodeInviteCode, encodeInviteCode } from "@shared/invite-code";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
+import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale.ts";
 import "./join.css";
@@ -38,19 +35,21 @@ import {
   type JoinTarget,
   type NameFormView,
 } from "./join-flow.ts";
-import { AddressHint, CopyBox, useLocalKey } from "./SetupGuide.tsx";
-import { agentSetupPrompt, connectStepOf, existingComputerOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { AddressHint, useLocalKey } from "./SetupGuide.tsx";
+import { connectStepOf, existingComputerOf, nextStepOf, portHintOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import type { AskPageState, InviteEnd } from "./ask-orbita.ts";
 import { autoLineStart } from "./line-runs.ts";
 import { askShownOf, joinActionOf, joinFinishedOf } from "./computer-row.ts";
 import { joinRouteSentenceOf } from "./route-guide.ts";
 import { CopyButton, TailscaleSteps } from "./RouteGuide.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
-import { adviceOf, eventsOfResults, joinStep, measureStep, NO_JOIN, NO_MEASURE, terminalLines, type JoinRun, type MeasureRun } from "./terminal.ts";
+import { adviceOf, eventsOfResults, joinStep, measureStep, NO_JOIN, NO_MEASURE, type JoinRun, type MeasureRun } from "./line-progress.ts";
 import { followRun } from "./progress-run.ts";
-import { useFollowBottom } from "./follow-bottom.ts";
-import { Terminal } from "./Terminal.tsx";
 import { ErrorActions } from "./ErrorActions.tsx";
+import { admitOfferOf, agentTeachOf, stepRightOf, stepRowsOf, type StepFacts } from "./step-rows.ts";
+import { StepActions, StepList, StepSay, type StepItem } from "./StepList.tsx";
+import { passwordKeyCommand, shellKindOf, sshSessionCommand, claudeLoginRemote, type ShellKind } from "./terminal-command.ts";
+import { RunInTerminalContext } from "../terminal/terminal-input.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -58,10 +57,11 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** 存下之后（起好名字）这一行接着用存下的那台的五个环节，终端接着打第 4、5 环 */
 export interface JoinedComputer {
   links: ComputerLinks;
   name: string | null;
+  probe: CloudProbe | undefined;
+  recheck: () => void;
 }
 
 export function linksOfProgress(progress: JoinProgress, attempted: string | null): ComputerLinks | null {
@@ -87,7 +87,6 @@ export function JoinRow(props: {
   /** 没加完的那台换了一条线路接着加：地址从 from 变成 to */
   onMoved?: (from: string, to: string) => void;
   onDone: (settings: CloudSettings) => void;
-  /** 五环都成立、量线路都停了：这一行换成配好的样子 */
   onFinished: () => void;
 }) {
   const t = useT();
@@ -480,46 +479,65 @@ export function JoinRow(props: {
   useEffect(() => {
     if (finished) onFinished();
   }, [finished, onFinished]);
-  const working = joining || choosing || (!done && (busy || redeeming || measuring || action === "none"));
-  const lines =
-    shownSsh === null
-      ? null
-      : terminalLines(
-          {
-            ssh: shownSsh,
-            log:
-              links === null
-                ? null
-                : {
-                    links,
-                    words: outcome !== null && !outcome.reachable ? outcome.detail : null,
-                    verified: progress.verified,
-                    codeUsed: codeRun && links.links[2]?.state === "ok",
-                    name: props.joined?.name ?? null,
-                    invited: target?.invited ?? false,
-                    hostChecking: target !== null && target.fingerprints.length > 0,
-                    shown: action === "confirm-host" || action === "send-key" ? shownKey : null,
-                  },
-            measure: shownMeasure,
-            invitedMeasure: lineSsh !== null && invitation.current !== null && invitation.current.lines.some((line) => sameSshAddress(line.ssh, lineSsh)),
-            advice,
-            stopNote,
-            join,
-            after,
-            afterAdvice,
-          },
-          rows,
-          t.cloud.line,
-        );
 
-  const joinRef = useRef<HTMLDivElement>(null);
-  useFollowBottom(joinRef);
+  // 人在终端里补第 5 步，补好了这里得自己发现；越等问得越疏，不一直打扰那台
+  const agentRow = stepRowsOf(links)[4];
+  const teach = agentRow !== undefined && agentRow.state === "current" && agentRow.reason !== null ? agentTeachOf(agentRow.reason) : null;
+  const agentProbe = props.joined !== null ? props.joined.probe : outcome;
+  const teachProbe = agentProbe !== null && agentProbe !== undefined && agentProbe.reachable ? agentProbe : null;
+  const teachShown = teach !== null && teachProbe !== null && (action === "none" || action === "retry" || action === "name") && !busy && !measuring && !choosing;
+  const agentSince = useRef<number | null>(null);
+  const [agentTick, setAgentTick] = useState(0);
+  const recheckAgent = props.joined?.recheck ?? null;
+  useEffect(() => {
+    if (!teachShown) {
+      agentSince.current = null;
+      return;
+    }
+    const since = agentSince.current ?? Date.now();
+    agentSince.current = since;
+    const timer = setTimeout(() => {
+      if (recheckAgent !== null) recheckAgent();
+      else if (progressRef.current.target !== null) run(progressRef.current.target, false);
+      setAgentTick((n) => n + 1);
+    }, recheckDelayMs(Date.now() - since));
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teachShown, agentTick, recheckAgent]);
 
-  // 要人做的那一件出来时，焦点挪过去；挪焦点不滚页面（要不要滚由 useFollowBottom 定，人自己滚开了就不动）
+  const [codeProblem, setCodeProblem] = useState<string | null>(null);
+  const useCode = (code: string): void => {
+    const held = progressRef.current.target;
+    if (held === null || busy || redeeming) return;
+    setCodeProblem(null);
+    setInviteEnd(null);
+    setCode(true);
+    setBusy(true);
+    api.remoteSetup
+      .inviteHold({ ssh: held.ssh, code })
+      .then((result) => {
+        if (!result.ok) {
+          setCode(false);
+          setBusy(false);
+          setCodeProblem(t.cloud.cards.say.codeBad);
+          return;
+        }
+        const next = { ...held, invite: { expiresAt: result.expiresAt } };
+        update({ ...progressRef.current, target: next });
+        run(next, false);
+      })
+      .catch(() => {
+        setCode(false);
+        setBusy(false);
+        setCodeProblem(t.cloud.cards.say.codeBad);
+      });
+  };
+
   const actionRef = useRef<HTMLDivElement>(null);
+  const focusKey = `${action}:${teachShown ? "teach" : ""}`;
   useEffect(() => {
     const box = actionRef.current;
-    if (box === null || action === "none") return;
+    if (box === null || (action === "none" && !teachShown)) return;
     const focusMain = (): boolean => {
       const main =
         box.querySelector<HTMLElement>("[data-focus]:not([disabled])") ??
@@ -535,11 +553,41 @@ export function JoinRow(props: {
     });
     observer.observe(box, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
     return () => observer.disconnect();
-  }, [action]);
+  }, [focusKey]);
 
   const snapshot = (): AskPageState => ({ page: "add", progress: progressRef.current, read, codeRun: codeRunRef.current, inviteEnd, nameProblem: nameProblem.current, line: null });
 
+  const w = t.cloud.cards;
+  const lastTry = join?.tries.at(-1)?.ssh ?? null;
+  const busyWord =
+    joining && lastTry !== null
+      ? w.busy.connecting(lastTry)
+      : redeeming
+        ? w.busy.code
+        : measuring || choosing
+          ? w.busy.lines
+          : busy && shownSsh !== null
+            ? w.busy.connecting(shownSsh)
+            : null;
+  const facts: StepFacts = {
+    ssh: shownSsh,
+    verified: progress.verified,
+    codeUsed: codeRun && links?.links[2]?.state === "ok",
+    name: props.joined?.name ?? null,
+    loginUnknown: links?.links[4]?.reason === "login-unknown",
+  };
+  const items: StepItem[] = stepRowsOf(links).map((row) => ({
+    id: row.id,
+    name: rows.linkName[row.id],
+    state: row.state,
+    broken: row.reason !== null && row.reason !== "login-unknown",
+    right: stepRightOf(row, facts, row.state === "current" ? busyWord : null, w, rows),
+  }));
+
   const actionBody = (): React.ReactNode => {
+    if (teachShown && teach !== null && teachProbe !== null && shownSsh !== null) {
+      return <AgentTeachStep teach={teach} probe={teachProbe} ssh={shownSsh} computer={props.joined?.name === undefined ? (target?.name ?? shownSsh) : (target?.name ?? shownSsh)} snapshot={snapshot} />;
+    }
     if (action === "connect" || action === "connect-again") {
       return (
         <FindField
@@ -547,6 +595,7 @@ export function JoinRow(props: {
           read={read}
           existing={existing?.name ?? null}
           busy={busy}
+          failure={action === "connect-again" && outcome !== null && !outcome.reachable && attempted !== null ? { outcome, ssh: attempted } : null}
           onText={(next) => {
             setText(next);
             const pasted = readInvitation(next);
@@ -560,14 +609,24 @@ export function JoinRow(props: {
     if (target === null || outcome === null) return null;
     if (action === "repaste") {
       return (
-        <div className="cl-actions">
-          <button type="button" className="pv-btn line" data-focus onClick={repaste}>
-            {m.repaste}
-          </button>
-        </div>
+        <>
+          {stopNote !== null && <StepSay bad>{stopNote}</StepSay>}
+          <StepActions>
+            <button type="button" className="pv-btn line" data-focus onClick={repaste}>
+              {m.repaste}
+            </button>
+          </StepActions>
+        </>
       );
     }
-    if (askShownOf(action)) return <ErrorActions retry={{ label: rows.retry, busy: busy || redeeming, onRetry: retry }} snapshot={snapshot} />;
+    if (askShownOf(action)) {
+      return (
+        <>
+          <StepSay bad>{stopNote ?? failureSentenceOf(outcome, target.ssh, t)}</StepSay>
+          <ErrorActions retry={{ label: rows.retry, busy: busy || redeeming, onRetry: retry }} snapshot={snapshot} />
+        </>
+      );
+    }
     if (action === "confirm-host" && !outcome.reachable) {
       return (
         <Unreachable
@@ -591,10 +650,13 @@ export function JoinRow(props: {
         />
       );
     }
-    if (action === "send-key") return <AdmitStep onKey={setShownKey} />;
+    if (action === "send-key") return <AdmitStep ssh={target.ssh} invited={target.invited} busy={busy || redeeming} onCode={useCode} codeProblem={codeProblem} />;
     if (action === "name" && outcome.reachable) {
+      const lineAdvice = afterAdvice ?? advice;
       return (
-        <NameStep
+        <>
+          {lineAdvice !== null && <StepSay>{lineAdvice}</StepSay>}
+          <NameStep
           key={attempt}
           problemRef={nameProblem}
           target={target}
@@ -603,19 +665,27 @@ export function JoinRow(props: {
           addRun={startAfter}
           onDone={props.onDone}
         />
+        </>
       );
     }
     return null;
   };
 
+  const body = actionBody();
   return (
-    <div className="cl-join" data-join-action={action} ref={joinRef}>
-      {lines !== null && <Terminal lines={lines} working={working} />}
-      <div className="cl-join-action" ref={actionRef}>
-        {actionBody()}
-      </div>
+    <div className="cl-join" data-join-action={teachShown ? "teach" : action} data-shown-key={shownKey ?? undefined}>
+      <StepList items={items} label={t.cloud.ask.page.add} current={<div className="cl-join-action" ref={actionRef}>{body}</div>} />
     </div>
   );
+}
+
+function failureSentenceOf(outcome: CloudProbe, ssh: string, t: ReturnType<typeof useT>): string {
+  if (outcome.reachable) return t.cloud.rows.linkBroken[outcome.python3 ? "no-claude" : "no-python3"];
+  const reason = outcome.reason;
+  if (reason === "host-key" || reason === "host-key-changed" || reason === "no-key") return t.cloud.reason[reason](ssh);
+  const port = portHintOf(ssh, reason, outcome.detail);
+  const head = reason === "timeout" ? t.cloud.reason.timeout(ssh, false) : t.cloud.reason[reason](ssh);
+  return `${head} ${nextStepOf(t.cloud, reason, outcome.detail)}${port === null ? "" : ` ${t.cloud.checkPort(port)}`}`;
 }
 
 function FindField(props: {
@@ -623,9 +693,9 @@ function FindField(props: {
   read: InvitationRead;
   existing: string | null;
   busy: boolean;
+  failure: { outcome: Extract<CloudProbe, { reachable: false }>; ssh: string } | null;
   onText: (text: string) => void;
   onConnect: () => void;
-  /** 刚才没连成：「连接」旁边并排「问璇玑」 */
   ask: (() => AskPageState) | null;
 }) {
   const t = useT();
@@ -639,24 +709,27 @@ function FindField(props: {
       {t.cloud.connect.connect}
     </button>
   );
+  const field = (
+    <textarea
+      className="pv-input cl-paste"
+      value={props.text}
+      rows={1}
+      spellCheck={false}
+      data-focus
+      aria-label={m.pasteLabel}
+      placeholder={t.cloud.lines.addressPlaceholder}
+      aria-invalid={read.kind === "address-problem" || read.kind === "two-addresses" || read.kind === "no-address" ? true : undefined}
+      onChange={(event) => props.onText(event.target.value)}
+      onKeyDown={(event) => {
+        if (!isFieldSubmitKey(event, "enter")) return;
+        event.preventDefault();
+        props.onConnect();
+      }}
+    />
+  );
   return (
     <div className="cl-find">
-      <textarea
-        className="pv-input cl-paste"
-        value={props.text}
-        rows={4}
-        spellCheck={false}
-        data-focus
-        aria-label={m.pasteLabel}
-        placeholder={t.cloud.rows.pastePlaceholder}
-        aria-invalid={read.kind === "address-problem" || read.kind === "two-addresses" || read.kind === "no-address" ? true : undefined}
-        onChange={(event) => props.onText(event.target.value)}
-        onKeyDown={(event) => {
-          if (!isFieldSubmitKey(event, "enter")) return;
-          event.preventDefault();
-          props.onConnect();
-        }}
-      />
+      <StepSay bad={props.failure !== null}>{props.failure === null ? t.cloud.cards.say.address : failureSentenceOf(props.failure.outcome, props.failure.ssh, t)}</StepSay>
       {(ok?.badCode === true || read.kind === "address-problem" || read.kind === "no-address" || read.kind === "two-addresses" || props.existing !== null) && (
         <div className="cl-find-hints" role="status">
           {ok?.badCode === true && <span className="cloud-field-hint">{m.badCode}</span>}
@@ -675,25 +748,19 @@ function FindField(props: {
         </div>
       )}
       {props.ask !== null && ok !== null && <JoinRouteNote read={ok} />}
-      {props.ask === null ? <div className="cl-actions">{connectButton}</div> : <ErrorActions retry={null} snapshot={props.ask}>{connectButton}</ErrorActions>}
-    </div>
-  );
-}
-
-/** 只把一段话放上剪贴板，什么都不发出去：人把它交给能操作服务器的智能体，再把回答整段贴回来 */
-export function AgentSheet(props: { onSelf: () => void }) {
-  const t = useT();
-  const a = t.cloud.agent;
-  const [local, , setKey] = useLocalKey();
-  const key = local.state === "ready" ? local.key : null;
-  return (
-    <div className="join-agent" data-agent-sheet={key === null ? "no-key" : "prompt"}>
-      <LocalKeyPanel local={local} onGenerated={setKey} note={a.howTo} primary={false} noKeyText={a.needKey}>
-        {key !== null && <CopyBox text={agentSetupPrompt(t.cloud, key.line)} tall />}
-      </LocalKeyPanel>
-      <button type="button" className="pv-btn line cloud-self" onClick={props.onSelf}>
-        {a.self}
-      </button>
+      {props.ask === null ? (
+        <StepActions>
+          {field}
+          {connectButton}
+        </StepActions>
+      ) : (
+        <>
+          <StepActions>{field}</StepActions>
+          <ErrorActions retry={null} snapshot={props.ask}>
+            {connectButton}
+          </ErrorActions>
+        </>
+      )}
     </div>
   );
 }
@@ -707,37 +774,136 @@ function JoinRouteNote(props: { read: Extract<InvitationRead, { kind: "ok" }> })
   if (sentence === null) return null;
   return (
     <div className="route-join-note" data-route={read.route}>
-      <p>{sentence}</p>
+      <StepSay>{sentence}</StepSay>
       {read.route === "tailscale" && <TailscaleSteps computer={computer} address={read.ssh} copyAll={false} theirs={false} inAddFlow />}
     </div>
   );
 }
 
-/** 第 3 环：把本机的公钥发过去；对方加上之后自己接着走，也可以马上再看一次 */
-/** 公钥印在终端里，下面只有「复制公钥」；对方加上之后这一行自己接着走 */
-function AdmitStep(props: { onKey: (line: string | null) => void }) {
+/** 不在主窗口里就没有右栏终端，只能复制 */
+export function TerminalButton(props: { label: string; build: (shell: ShellKind) => string | null; primary?: boolean }) {
   const t = useT();
-  const [local, , setKey] = useLocalKey();
-  const line = local.state === "ready" && local.key !== null ? local.key.line : null;
-  const { onKey } = props;
-  useEffect(() => {
-    onKey(line);
-  }, [onKey, line]);
-  useEffect(() => () => onKey(null), [onKey]);
+  const runIn = useContext(RunInTerminalContext);
+  const local = props.build(shellKindOf("", api.platform));
+  if (local === null) return null;
+  if (runIn === null) return <CopyButton text={local} label={t.cloud.cards.action.copyCommand} />;
   return (
-    <div className="join-admit" data-step="key">
-      {admitWaitingShown(local) && line !== null ? (
-        <div className="cl-actions">
-          <CopyButton text={line} label={t.cloud.rows.copyKey} />
-        </div>
-      ) : (
-        <LocalKeyPanel local={local} onGenerated={setKey} note="" primary={false} />
-      )}
-    </div>
+    <button type="button" className="pv-btn line" data-focus={props.primary || undefined} data-terminal-run onClick={() => runIn((shell) => props.build(shellKindOf(shell, api.platform)) ?? "")}>
+      <Icon name={FEATURE_ICON.terminal} size={14} strokeWidth={1.8} />
+      {props.label}
+    </button>
   );
 }
 
-/** 起名那一环与「详情」里改名字共用 */
+function AdmitStep(props: { ssh: string; invited: boolean; busy: boolean; onCode: (code: string) => void; codeProblem: string | null }) {
+  const t = useT();
+  const w = t.cloud.cards;
+  const [local, , setKey] = useLocalKey();
+  const [auth, setAuth] = useState<{ state: "checking" } | CloudAuthMethods>({ state: "checking" });
+  const [coding, setCoding] = useState(false);
+  const runIn = useContext(RunInTerminalContext);
+  useEffect(() => {
+    let live = true;
+    setAuth({ state: "checking" });
+    api.remoteSetup
+      .authMethodsAt({ ssh: props.ssh })
+      .then((next) => live && setAuth(next))
+      .catch((cause: unknown) => live && setAuth({ state: "unknown", detail: errorText(cause) }));
+    return () => {
+      live = false;
+    };
+  }, [props.ssh]);
+  const key = local.state === "ready" && local.key !== null ? local.key.line : null;
+  if (!admitWaitingShown(local) || key === null) return <LocalKeyPanel local={local} onGenerated={setKey} note="" primary={false} />;
+  if (coding) return <CodeField busy={props.busy} problem={props.codeProblem} onUse={props.onCode} onCancel={() => setCoding(false)} />;
+  const offer = admitOfferOf(auth);
+  const codeButton = (
+    <button type="button" className="pv-btn line" onClick={() => setCoding(true)}>
+      {w.action.useCode}
+    </button>
+  );
+  return (
+    <>
+      <StepSay>{offer === "checking" ? w.say.checkingAuth : offer === "ask-manager" ? w.say.askManager(props.invited) : runIn === null ? w.say.passwordCopy : w.say.password}</StepSay>
+      <StepActions>
+        {codeButton}
+        {offer === "ask-manager" && <CopyButton text={key} label={t.cloud.rows.copyKey} />}
+        {offer === "terminal" && <TerminalButton label={w.action.password} build={(shell) => passwordKeyCommand(props.ssh, key, shell)} primary />}
+      </StepActions>
+    </>
+  );
+}
+
+/** 码只交给 inviteHold：它等于一把钥匙，不进日志和别处 */
+function CodeField(props: { busy: boolean; problem: string | null; onUse: (code: string) => void; onCancel: () => void }) {
+  const t = useT();
+  const w = t.cloud.cards;
+  const [text, setText] = useState("");
+  const decoded = decodeInviteCode(text);
+  const use = (): void => {
+    if (decoded === null || props.busy) return;
+    props.onUse(encodeInviteCode(decoded));
+  };
+  const bad = text.trim() !== "" && decoded === null;
+  return (
+    <>
+      <StepSay bad={props.problem !== null}>{props.problem ?? w.say.code}</StepSay>
+      {bad && (
+        <span className="cloud-field-hint" data-bad role="status">
+          {w.say.codeBad}
+        </span>
+      )}
+      <StepActions>
+        <input
+          className="pv-input cl-code-input"
+          value={text}
+          spellCheck={false}
+          autoComplete="off"
+          data-focus
+          aria-label={w.codeLabel}
+          placeholder={w.codeLabel}
+          aria-invalid={bad || undefined}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (isFieldSubmitKey(event, "enter")) use();
+            else if (event.key === "Escape" && text !== "") {
+              event.stopPropagation();
+              setText("");
+            }
+          }}
+        />
+        <button type="button" className="pv-btn line" disabled={decoded === null || props.busy} onClick={use}>
+          {props.busy && <Icon name="loader-circle" size={14} spin />}
+          {w.action.confirm}
+        </button>
+        <button type="button" className="pv-btn line" onClick={props.onCancel}>
+          {t.cloud.cancel}
+        </button>
+      </StepActions>
+    </>
+  );
+}
+
+export function AgentTeachStep(props: { teach: NonNullable<ReturnType<typeof agentTeachOf>>; probe: Reachable; ssh: string; computer: string; snapshot: () => AskPageState }) {
+  const t = useT();
+  const w = t.cloud.cards;
+  const { teach, probe } = props;
+  const claude = probe.claudePath;
+  const loginDir = probe.loginDir?.dir ?? probe.loginDirs[0]?.dir ?? null;
+  return (
+    <>
+      <StepSay bad>{teach.kind === "login" ? w.say.login(props.computer) : w.say.install(props.computer, teach.missing === "python3" ? "python3" : "Claude Code")}</StepSay>
+      <ErrorActions retry={null} snapshot={props.snapshot}>
+        {teach.kind === "login" && claude !== null ? (
+          <TerminalButton label={w.action.loginThere} build={(shell) => sshSessionCommand(props.ssh, shell, claudeLoginRemote(claude, loginDir, probe.home))} primary />
+        ) : (
+          <TerminalButton label={w.action.connectThere} build={(shell) => sshSessionCommand(props.ssh, shell)} primary />
+        )}
+      </ErrorActions>
+    </>
+  );
+}
+
 export function NamePicker(props: {
   view: NameFormView;
   busy: boolean;
@@ -750,26 +916,26 @@ export function NamePicker(props: {
   if (view.names.length === 0) return null;
   return (
     <div className="join-adopt" data-adopt>
-      <p className="cloud-secondary">{t.cloud.adoptIntro}</p>
-      <div className="cloud-people">
+      <StepSay>{t.cloud.adoptIntro}</StepSay>
+      <StepActions>
         {view.names.map((person) => (
           <button key={person.id} type="button" className="pv-btn line" disabled={props.busy} aria-pressed={person.picked} onClick={() => props.onPick(person.id)}>
             <Icon name="user" size={14} strokeWidth={1.8} />
             {person.name}
           </button>
         ))}
-      </div>
+      </StepActions>
       {view.confirm !== null && (
         <div className="cloud-adopt-confirm" role="alert">
-          <p>{t.cloud.adoptAsk(view.confirm.name)}</p>
-          <span className="cloud-actions">
+          <StepSay>{t.cloud.adoptAsk(view.confirm.name)}</StepSay>
+          <StepActions>
             <button type="button" className="pv-btn line" data-role="adopt" disabled={props.busy} onClick={() => view.confirm !== null && props.onConfirm(view.confirm)}>
               {t.cloud.adoptConfirm(view.confirm.name)}
             </button>
             <button type="button" className="pv-btn line" disabled={props.busy} onClick={props.onCancel}>
               {t.cloud.cancel}
             </button>
-          </span>
+          </StepActions>
         </div>
       )}
     </div>
@@ -847,35 +1013,34 @@ function NameStep(props: {
   };
   return (
     <div className="join-name">
-      <div className="cloud-field">
-        <span className="cloud-field-row">
-          <input
-            className="pv-input cloud-me-input"
-            data-focus
-            value={name}
-            aria-label={t.cloud.identityLabel}
-            placeholder={t.cloud.identityPlaceholder}
-            aria-invalid={hint !== null ? true : undefined}
-            onChange={(event) => {
-              setName(event.target.value);
-              setProblem(null);
-              setPickedId(null);
-            }}
-            onKeyDown={(event) => {
-              if (isFieldSubmitKey(event, "enter")) save();
-            }}
-          />
-          <button type="button" className="pv-btn line" data-role="save" disabled={!valid || saving} onClick={save}>
-            {saving && pickedId === null && <Icon name="loader-circle" size={14} spin />}
-            {t.cloud.identitySave}
-          </button>
+      <StepSay>{t.cloud.rows.todo.named}</StepSay>
+      {hint !== null && (
+        <span className="cloud-field-hint" data-bad role="alert">
+          {hint}
         </span>
-        {hint !== null && (
-          <span className="cloud-field-hint" data-bad role="alert">
-            {hint}
-          </span>
-        )}
-      </div>
+      )}
+      <StepActions>
+        <input
+          className="pv-input cloud-me-input"
+          data-focus
+          value={name}
+          aria-label={t.cloud.identityLabel}
+          placeholder={t.cloud.identityPlaceholder}
+          aria-invalid={hint !== null ? true : undefined}
+          onChange={(event) => {
+            setName(event.target.value);
+            setProblem(null);
+            setPickedId(null);
+          }}
+          onKeyDown={(event) => {
+            if (isFieldSubmitKey(event, "enter")) save();
+          }}
+        />
+        <button type="button" className="pv-btn line" data-role="save" disabled={!valid || saving} onClick={save}>
+          {saving && pickedId === null && <Icon name="loader-circle" size={14} spin />}
+          {t.cloud.cards.action.save}
+        </button>
+      </StepActions>
       <NamePicker view={view} busy={saving} onPick={setPickedId} onCancel={() => setPickedId(null)} onConfirm={(choice) => submit({ personId: choice.personId }, choice.name)} />
     </div>
   );

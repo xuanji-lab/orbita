@@ -717,6 +717,10 @@ Checkboxes have no recipe: the ones in use (the Providers model list, the migrat
   - A model without its own avatar falls back to its family mark, then to the provider mark — both
     from `assets/vendor-logos/` (SVG). Vendor marks stay vector; a vendor that only publishes a raster
     mark may ship one PNG rendered as a `currentColor` mask, noted in `vendor-logos/LICENSE`.
+- **System marks** (`assets/os-marks/`): Tux, the Apple mark and the Windows mark, shown in the logo box of a
+  settings › 互联 card to say which system a shared computer runs. Same kind of use as the vendor marks: SVG,
+  monochrome `currentColor`, taken from published open icon sets (Simple Icons, CC0; devicon, MIT) with source,
+  version and changes in `os-marks/LICENSE`. A system without a shipped mark shows Lucide's `server`; an unknown one a dashed empty box.
 
 ## Index
 
@@ -733,6 +737,7 @@ Checkboxes have no recipe: the ones in use (the Providers model list, the migrat
 | `assets/fonts/` | Literata, Manrope, Source Han Serif SC Medium, Source Han Sans SC Regular (+ licences). |
 | `assets/icons/lucide/` | The Lucide glyphs copied in from upstream Lucide; only those registered in `Icon.tsx` ship. The ISC licence sits beside it, `assets/icons/LICENSE-lucide.txt`. |
 | `assets/vendor-logos/`, `assets/model-avatars/` | Provider marks (SVG) and per-model avatars (the one raster exception, see *Iconography*), each with its own licence / `NOTICE`. |
+| `assets/os-marks/` | Operating-system marks for the 互联 cards (SVG, see *Iconography*), with their `LICENSE`. |
 | `assets/app-icon.svg` | The Dock / Finder icon (see *No logo*). |
 
 There are no specimen components here: the real components are the renderer's `.tsx` files under

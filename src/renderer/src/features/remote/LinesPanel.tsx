@@ -1,7 +1,3 @@
-/**
- * 「线路」点开之后：同一块终端把这台的每条线一条接一条量（lineCompare），下面一行一条线路，
- * 换过线时一句从哪条到哪条，换走的那一行上是「换回去」；管理员在列表末尾加地址或中转站，在额外线路的 ⋯ 里删掉。
- */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CloudComputer, CloudProbe } from "@shared/remote-setup";
 import { sameLine, type LineCheckDone, type LineChooseResult, type LinesView } from "@shared/remote-line";
@@ -9,27 +5,22 @@ import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { Icon } from "../../shell/Icon";
-import { Menu } from "../../shell/Menu";
+import { Menu, type MenuItem } from "../../shell/Menu";
 import type { CloudViewer } from "./cloud-view.ts";
-import { addButtonsOf, addKindOf, lastResultsOf, lineActionBlocked, lineEditText, lineNameOf, lineRowsOf, measureOnOpen, redrawOf, switchedViewOf, switchLineOf } from "./lines-panel.ts";
+import { addButtonsOf, addKindOf, lastResultsOf, lineActionBlocked, lineEditText, lineNameOf, lineRowsOf, measureOnOpen, redrawOf, remeasureEnabled, switchedViewOf, switchLineOf } from "./lines-panel.ts";
 import { followRun } from "./progress-run.ts";
 import { RelayLineSteps } from "./RouteGuide.tsx";
-import { eventsOfResults, panelAdviceOf, measureStep, measureTerminal, NO_MEASURE, type MeasureRun } from "./terminal.ts";
-import { Terminal } from "./Terminal.tsx";
-import { useFollowBottom } from "./follow-bottom.ts";
+import { eventsOfResults, lineFactOf, lineFactText, lineKindWordOf, measureStep, NO_MEASURE, panelAdviceOf, type MeasureRun } from "./line-progress.ts";
 
 export function LinesPanel(props: {
   computer: CloudComputer;
   probe: CloudProbe | undefined;
   viewer: CloudViewer;
-  /** 量完正在用的那条：行头那一句跟着它 */
   onInUse: (result: LineCheckDone) => void;
   onMeasuring: (measuring: boolean) => void;
-  /** 行尾的「再量一次」点过、还没量：量每一条，不管多新 */
+  /** 刚加完换过来：不管多新都量一遍 */
   asked: boolean;
   onAskTaken: () => void;
-  /** 加完那一刻换过来、已经开着：终端摆上加时量的那一遍，页面不跟着往下滚 */
-  still: boolean;
 }) {
   const t = useT();
   const m = t.cloud.line;
@@ -43,11 +34,8 @@ export function LinesPanel(props: {
   const [asking, setAsking] = useState<string | null>(null);
   const [adding, setAdding] = useState<"address" | "relay" | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
-  const boxRef = useRef<HTMLDivElement>(null);
-  useFollowBottom(boxRef, !props.still);
   const askedRef = useRef(props.asked);
   askedRef.current = props.asked;
-  const loaded = useRef(false);
 
   const show = (results: readonly LineCheckDone[], next: LinesView): void => {
     setRun(eventsOfResults(results).reduce(measureStep, NO_MEASURE));
@@ -92,7 +80,6 @@ export function LinesPanel(props: {
       .lines({ computerId: computer.id })
       .then((next) => {
         if (!live || next === null) return;
-        loaded.current = true;
         setView(next);
         const last = lastResultsOf(next, computer.ssh);
         const asked = askedRef.current;
@@ -112,13 +99,6 @@ export function LinesPanel(props: {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [computer.id]);
-
-  useEffect(() => {
-    if (!props.asked || !loaded.current) return;
-    onAskTaken();
-    measure();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.asked]);
 
   const chosen = (result: LineChooseResult): void => {
     if (result.ok) {
@@ -181,76 +161,106 @@ export function LinesPanel(props: {
   const reachable = props.probe !== undefined && props.probe.reachable;
   const listed = view === null ? null : lineRowsOf(view, props.viewer, computer.ssh, reachable);
   const change = view === null ? null : switchLineOf(view, (address) => lineNameOf(view, address, kindWord), words);
-  const asked = listed?.rows.find((row) => row.remove && row.address === asking) ?? null;
   const blocked = lineActionBlocked(busy, measuring);
-  const addButtons = listed === null ? null : addButtonsOf(listed.add, adding !== null, asked !== null);
-  const shown = run ?? NO_MEASURE;
+  const addButtons = listed === null ? null : addButtonsOf(listed.add, adding !== null, false);
+  const lastOf = (address: string): LineCheckDone | null => view?.lines.find((line) => sameLine(line.line.address, address))?.last ?? null;
+  const kinds = listed?.rows.map((row) => row.kind) ?? [];
+  const addItems: MenuItem[] = [
+    ...(addButtons?.address === true ? [{ id: "address", label: words.addAddress, onSelect: () => setAdding("address") }] : []),
+    ...(addButtons?.relay === true ? [{ id: "relay", label: words.addRelay, onSelect: () => setAdding("relay") }] : []),
+  ];
+  const menuOf = (address: string): MenuItem[] =>
+    asking === address
+      ? [
+          { id: "ask", label: words.removeAsk(address), fact: true },
+          { id: "cancel", label: words.removeKeep, icon: "x", keepOpen: true, onSelect: () => setAsking(null) },
+          { id: "confirm", label: words.removeConfirm, icon: "trash-2", danger: true, disabled: busy !== null, onSelect: () => remove(address) },
+        ]
+      : [{ id: "remove", label: words.remove, icon: "trash-2", danger: true, keepOpen: true, onSelect: () => setAsking(address) }];
   return (
-    <div className="cl-lines-panel" ref={boxRef}>
-      {(run !== null || view !== null) && <Terminal lines={measureTerminal(shown, advice, m)} working={measuring} />}
-      {change !== null && <p className="cl-switch">{change}</p>}
+    <div className="cl-lines-panel">
+      {change !== null && <p className="cl-step-say cl-switch">{change}</p>}
       {listed !== null && (
-        <ul className="cl-lines" data-menu={listed.menuColumn || undefined}>
-          {listed.rows.map((row) => (
-            <li key={row.address} className="cl-line" data-in-use={row.inUse || undefined}>
-              <span className="cl-line-kind cloud-secondary">{kindWord(row.kind)}</span>
-              <span className="cl-line-address">{row.address}</span>
-              <span className="cl-line-ms cloud-secondary">{row.medianMs !== null ? m.ms(Math.round(row.medianMs)) : row.broken ? words.broken : ""}</span>
-              <span className="cl-line-end">
-                {row.action === "in-use" ? (
-                  <span className="cloud-secondary">{words.inUse}</span>
-                ) : row.action === "back" ? (
-                  <button type="button" className="pv-btn line cl-row-btn" disabled={blocked} onClick={back}>
-                    {words.back}
-                  </button>
-                ) : (
-                  <button type="button" className="pv-btn line cl-row-btn" disabled={blocked} onClick={() => choose(row.address)}>
-                    {words.choose}
-                  </button>
-                )}
-              </span>
-              {listed.menuColumn && (
-                <span className="cl-line-more">
-                  {row.remove ? (
-                    <Menu
-                      items={[{ id: "remove", label: words.remove, danger: true, onSelect: () => setAsking(row.address) }]}
-                      panelMinWidth={160}
-                      trigger={({ open, toggle }) => (
-                        <button
-                          type="button"
-                          className="quiet-control cloud-person-more"
-                          data-open={open || undefined}
-                          aria-label={words.more(row.address)}
-                          title={words.more(row.address)}
-                          disabled={busy !== null}
-                          onClick={toggle}
-                        >
-                          <Icon name="ellipsis-vertical" size={14} strokeWidth={1.8} />
-                        </button>
-                      )}
-                    />
-                  ) : null}
+        <ul className="cl-rows cl-lines">
+          {listed.rows.map((row) => {
+            const last = lastOf(row.address);
+            const fact = lineFactOf(row.address, last, run);
+            const shared = kinds.filter((kind) => kind === row.kind).length > 1;
+            return (
+              <li key={row.address} className="cl-row cl-line" data-in-use={row.inUse || undefined} data-fact={fact.kind}>
+                <span className="cl-row-name cl-line-kind" title={row.address}>
+                  {shared ? `${lineKindWordOf(row.kind, last, m)} ${row.address}` : lineKindWordOf(row.kind, last, m)}
                 </span>
+                <span className="cl-row-fact cloud-secondary">{lineFactText(fact, m, words)}</span>
+                <span className="cl-row-end">
+                  {row.action === "in-use" ? (
+                    <span className="cloud-secondary">{words.inUse}</span>
+                  ) : row.action === "back" ? (
+                    <button type="button" className="pv-btn line" disabled={blocked} onClick={back}>
+                      {words.back}
+                    </button>
+                  ) : (
+                    <button type="button" className="pv-btn line" disabled={blocked} onClick={() => choose(row.address)}>
+                      {words.choose}
+                    </button>
+                  )}
+                  {listed.menuColumn &&
+                    (row.remove ? (
+                      <Menu
+                        items={menuOf(row.address)}
+                        align="end"
+                        panelMinWidth={200}
+                        panelMaxWidth={280}
+                        onOpenChange={(open) => {
+                          if (!open) setAsking((was) => (was === row.address ? null : was));
+                        }}
+                        trigger={({ open, toggle }) => (
+                          <button
+                            type="button"
+                            className="quiet-control cl-more"
+                            data-open={open || undefined}
+                            aria-label={words.more(row.address)}
+                            title={words.more(row.address)}
+                            disabled={busy !== null}
+                            onClick={toggle}
+                          >
+                            <Icon name="ellipsis-vertical" size={14} strokeWidth={1.8} />
+                          </button>
+                        )}
+                      />
+                    ) : (
+                      <span className="cl-more-slot" aria-hidden="true" />
+                    ))}
+                </span>
+              </li>
+            );
+          })}
+          <li className="cl-row cl-row-last" data-row="advice">
+            <span className="cl-row-fact cloud-secondary" role="status">
+              {measuring ? t.cloud.cards.busy.lines : (advice ?? "")}
+            </span>
+            <span className="cl-row-end">
+              {addItems.length > 0 && (
+                <Menu
+                  items={addItems}
+                  align="end"
+                  panelMinWidth={160}
+                  trigger={({ open, toggle }) => (
+                    <button type="button" className="pv-btn line" data-add-line aria-expanded={open} onClick={toggle}>
+                      {words.addLine}
+                    </button>
+                  )}
+                />
               )}
-            </li>
-          ))}
+              <button type="button" className="pv-btn line" data-remeasure disabled={!remeasureEnabled(measuring, false) || busy !== null} onClick={measure}>
+                {words.remeasure}
+              </button>
+            </span>
+          </li>
         </ul>
       )}
-      {asked !== null && (
-        <div className="cloud-confirm cl-line-confirm" role="alert">
-          <p>{words.removeAsk(asked.address)}</p>
-          <span className="cloud-actions">
-            <button type="button" className="pv-btn danger-solid" disabled={busy !== null} onClick={() => remove(asked.address)}>
-              {words.removeConfirm}
-            </button>
-            <button type="button" className="pv-btn line" disabled={busy !== null} onClick={() => setAsking(null)}>
-              {words.removeKeep}
-            </button>
-          </span>
-        </div>
-      )}
       {note !== null && (
-        <p className="cl-line-note" role="alert">
+        <p className="cl-step-say" data-bad role="alert">
           {note}
         </p>
       )}
@@ -259,20 +269,6 @@ export function LinesPanel(props: {
         <div className="cl-add-line" data-kind="relay">
           <p className="cloud-secondary">{words.hint.relay}</p>
           <RelayLineSteps computer={computer} probe={props.probe} onAdded={added} onCancel={() => setAdding(null)} />
-        </div>
-      )}
-      {addButtons !== null && (addButtons.address || addButtons.relay) && (
-        <div className="cl-actions">
-          {addButtons.address && (
-            <button type="button" className="pv-btn line" onClick={() => setAdding("address")}>
-              {words.addAddress}
-            </button>
-          )}
-          {addButtons.relay && (
-            <button type="button" className="pv-btn line" onClick={() => setAdding("relay")}>
-              {words.addRelay}
-            </button>
-          )}
         </div>
       )}
     </div>
@@ -323,18 +319,18 @@ function AddAddress(props: { computer: CloudComputer; onAdded: (view: LinesView)
           if (isFieldSubmitKey(event, "enter")) add();
         }}
       />
-      {address.trim() !== "" && <p className="cloud-secondary">{kind === null ? words.addressInvalid : words.hint[kind]}</p>}
+      {address.trim() !== "" && <p className="cl-step-say">{kind === null ? words.addressInvalid : words.hint[kind]}</p>}
       {failed !== null && (
-        <p className="cl-line-note" role="alert">
+        <p className="cl-step-say" data-bad role="alert">
           {failed}
         </p>
       )}
-      <div className="cl-actions">
-        <button type="button" className="pv-btn line" disabled={kind === null || saving} onClick={add}>
-          {saving ? words.adding : words.addConfirm}
-        </button>
+      <div className="cl-step-actions">
         <button type="button" className="pv-btn line" onClick={props.onCancel}>
           {words.cancel}
+        </button>
+        <button type="button" className="pv-btn line" disabled={kind === null || saving} onClick={add}>
+          {saving ? words.adding : words.addConfirm}
         </button>
       </div>
     </div>

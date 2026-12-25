@@ -21,6 +21,7 @@ import {
   type HostKeyConfirmed,
   type HostKeyPlan,
 } from "./setup-guide.ts";
+import { StepActions, StepSay } from "./StepList.tsx";
 
 /** 第一次连接要等到 15 秒才算超时 */
 const STILL_TRYING_MS = 8_000;
@@ -229,7 +230,6 @@ function HostKeyConfirm(props: {
   onRetry: () => void;
   expected?: readonly string[];
   onRepaste?: () => void;
-  /** 为什么要核对、读出的指纹都写在终端里：这里只留「继续」 */
   quiet?: boolean;
   onKey?: (fingerprint: string | null) => void;
 }) {
@@ -350,18 +350,19 @@ function HostKeyConfirm(props: {
   if (props.quiet === true) {
     return (
       <div className="cloud-hostkey" role="alert" data-step="host-key" data-why={props.plan.kind === "continue" ? props.plan.why : undefined}>
+        <StepSay>{t.cloud.cards.say.fingerprint(key.fingerprint)}</StepSay>
         {state.problem !== null && (
           <span className="cloud-field-hint" data-bad role="status">
             {state.problem}
           </span>
         )}
-        <span className="cloud-actions">
+        <StepActions>
+          {state.problem !== null && <RetryButton onRetry={again} />}
           <button type="button" data-action="continue" className="pv-btn line" data-focus disabled={state.busy} onClick={trust}>
             {state.busy && <Icon name="loader-circle" size={14} spin />}
-            {c.hostKeyTrust}
+            {t.cloud.cards.action.confirm}
           </button>
-        </span>
-        {state.problem !== null && <RetryButton onRetry={again} />}
+        </StepActions>
       </div>
     );
   }

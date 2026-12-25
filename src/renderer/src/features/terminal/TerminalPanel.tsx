@@ -19,6 +19,7 @@ import { PanelTitle, RightPanelFrame } from "../../shell/RightPanel";
 import type { TerminalInfo } from "@shared/terminal";
 import { TerminalView } from "./TerminalView";
 import { activeTerminalId, mergeTerminals } from "./terminal-tabs.ts";
+import type { TerminalInput } from "./terminal-input.ts";
 import "./terminal.css";
 
 export function TerminalPanel(props: {
@@ -32,11 +33,11 @@ export function TerminalPanel(props: {
   activateId: string | null;
   onActivated: () => void;
   /**
-   * 一次性粘贴（文件面板的「在终端安装」）：命令已填好，**不回车**——tlmgr 可能
-   * 要管理员密码，提权与执行都由终端前的人决定。token 单调递增，同一文本连点
-   * 两次也重新粘贴。
+   * 一次性粘贴：文件面板的「在终端安装」命令已填好，**不回车**——tlmgr 可能
+   * 要管理员密码，提权与执行都由终端前的人决定；互联页的 ssh 命令带 run，贴了就跑。
+   * token 单调递增，同一文本连点两次也重新粘贴。
    */
-  pendingInput?: { text: string; token: number } | null;
+  pendingInput?: TerminalInput | null;
   /** 粘贴完成（面板清掉信号，避免切 tab 后又贴一次） */
   onInputDone?: () => void;
 }) {

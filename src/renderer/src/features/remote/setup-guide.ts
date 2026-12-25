@@ -17,11 +17,6 @@ import type { Messages } from "../../messages-en.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 
-/** Linux 常见的规矩：小写字母或 _ 开头，小写字母、数字、_、-，至多 32 个 */
-export function isAccountName(value: string): boolean {
-  return /^[a-z_][a-z0-9_-]{0,31}$/.test(value);
-}
-
 /**
  * 比 parseSshAddress 严：那条管的是直接交给 ssh 的参数（不经 shell）；这里的串要被人贴进 POSIX shell 或 PowerShell，
  * 弯引号（PowerShell 当引号）、逗号（PowerShell 拿它分参数）、! ^ = / 与非 ASCII 字符一律不要
@@ -63,22 +58,6 @@ export function portHintOf(ssh: string, reason: CloudUnreachable, detail: string
   if (reason === "refused") return port;
   if (reason === "timeout" && timeoutKindOf(detail) !== "slow") return port;
   return null;
-}
-
-/** 任一不合法回 null */
-export function sshTargetFor(account: string, host: string): string | null {
-  if (!isAccountName(account) || !isServerHost(host)) return null;
-  const target = `${account}@${host}`;
-  return isCommandTarget(target) ? target : null;
-}
-
-/** 不设密码：只用密钥登录 */
-export function createAccountCommand(account: string): string | null {
-  return isAccountName(account) ? `sudo useradd --create-home --shell /bin/bash ${account}` : null;
-}
-
-export function switchAccountCommand(account: string): string | null {
-  return isAccountName(account) ? `sudo -iu ${account}` : null;
 }
 
 const KEYS = "~/.ssh/authorized_keys";
@@ -303,17 +282,3 @@ export function keySummary(key: Extract<PublicKeyParse, { ok: true }>): { type: 
   return { type: KEY_TYPE_LABEL[type] ?? type, comment: comment === "" ? null : comment };
 }
 
-/** 示例邀请用邀请消息的同一个模板拼，示例值要能被 readInvitation 读回来：智能体照抄格式、换上真值，贴回第 1 步就能读 */
-export const AGENT_EXAMPLE = {
-  name: "lab-server",
-  ssh: "orbita@lab-server.example",
-  fingerprint: `SHA256:${"Example".repeat(6)}A`,
-} as const;
-
-export function agentExampleBlock(t: Pick<Messages["cloud"], "invite">): string {
-  return t.invite.block(AGENT_EXAMPLE.name, AGENT_EXAMPLE.ssh, [AGENT_EXAMPLE.fingerprint]);
-}
-
-export function agentSetupPrompt(t: Pick<Messages["cloud"], "agent" | "invite">, publicKey: string): string {
-  return t.agent.prompt(publicKey.trim(), agentExampleBlock(t));
-}

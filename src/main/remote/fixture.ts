@@ -2736,6 +2736,15 @@ export class RemoteSetupFixture {
     return { state: "off", methods: ["publickey"] };
   }
 
+  /** 加到一半、它还不认识这台电脑时问的：带 nopassword 的只收密钥；还不认识本机的（alice、nokey、waitkey）还收密码；其余问不出来 */
+  authMethodsAt(ssh: string): CloudAuthMethods {
+    const host = hostOf(ssh);
+    const user = ssh.includes("@") ? ssh.slice(0, ssh.indexOf("@")) : "";
+    if (host.includes("nopassword")) return { state: "off", methods: ["publickey"] };
+    if (user === "alice" || host.includes("nokey") || host.includes("waitkey")) return { state: "on", methods: ["publickey", "password"] };
+    return { state: "unknown", detail: `Connection closed by ${host} port ${String(portOf(ssh))}` };
+  }
+
   /** null = 对上了 */
   private relayProbe(computerId: string, relay: CloudRelay): Exclude<CloudRelayTestResult, { outcome: "match" }> | null {
     const entry = this.computers.find((c) => c.computer.id === computerId);

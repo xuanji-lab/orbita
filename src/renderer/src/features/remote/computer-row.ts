@@ -1,10 +1,6 @@
-/**
- * 一台一行：行头只有名字、人数、五个格子与「n/5」；点开之后任何时候最多只有一件要人做的事。
- */
-import type { CloudMember, CloudProbe } from "../../../../shared/remote-setup.ts";
+import type { CloudProbe } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { InviteEnd } from "./ask-orbita.ts";
-import { memberOrderOf } from "./cloud-view.ts";
 import type { StepId } from "./join-flow.ts";
 import type { ComputerLinks } from "../../../../shared/remote-links.ts";
 import { lineAddressKey } from "../../../../shared/remote-line.ts";
@@ -74,16 +70,6 @@ export function linksLabelOf(links: ComputerLinks, rows: RowMessages): string {
   return rows.linksLabel(links.okCount, parts);
 }
 
-/** 前三个名字（我写「你」、管理员带标注），其余说另几人 */
-export function membersSummaryOf(people: readonly CloudMember[], meId: string | null, rows: RowMessages): string {
-  if (people.length === 0) return rows.noMembers;
-  const ordered = memberOrderOf(people, meId);
-  const shown = ordered.slice(0, 3).map((person) => (person.id === meId ? rows.you : person.manager ? rows.managerMark(person.name) : person.name));
-  const names = shown.join(rows.nameSeparator);
-  const rest = ordered.length - shown.length;
-  return rest > 0 ? rows.othersMore(names, rest) : names;
-}
-
 /** 行头的名字：还没加完、连名字都还没有的新一行写「新的互联电脑」 */
 export function rowNameOf(name: string | null, rows: RowMessages): { text: string; placeholder: boolean } {
   return name === null || name.trim() === "" ? { text: rows.newName, placeholder: true } : { text: name, placeholder: false };
@@ -139,14 +125,6 @@ export function rowBodyOf(input: { savedRow: boolean; stored: boolean; joining: 
   if (input.stored && input.finished) return { kind: "saved", opened: "line" };
   if (input.savedRow && !input.joining) return { kind: "saved", opened: null };
   return { kind: "join" };
-}
-
-/** 详情里能改的几行：同一时间只改一行 */
-export type DetailEdit = "name" | "address" | "me" | null;
-
-/** 行尾那一样：在改的那一行是「保存」「取消」，别的行照常是它的按钮（点了就改那一行） */
-export function detailControlOf(row: Exclude<DetailEdit, null>, editing: DetailEdit): "edit" | "save-cancel" {
-  return editing === row ? "save-cancel" : "edit";
 }
 
 /** 名字那一行的「保存」：要是一个能用的名字、和现在的不一样 */

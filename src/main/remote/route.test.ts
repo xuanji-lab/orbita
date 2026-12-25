@@ -199,6 +199,18 @@ describe("登录方式：经注入的执行器", () => {
     }
   });
 
+  test("还没存下的地址：问的就是那个地址，端口拆成 -p", async () => {
+    const { route, calls, dir } = await service({ run: { code: 255, stdout: "", stderr: "dev@10.0.0.5: Permission denied (publickey).", timedOut: false, spawnError: null } });
+    try {
+      assert.deepEqual(await route.authMethodsAt("dev@10.0.0.5:2201"), { state: "off", methods: ["publickey"] });
+      const args = calls.ran[0] ?? [];
+      assert.equal(calls.ran[0]?.[0], "ssh");
+      assert.deepEqual(args.slice(-5), ["-p", "2201", "--", "dev@10.0.0.5", "true"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("竟然不认证就进去了 / ssh 跑不起来：问不出", async () => {
     for (const run of [
       { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null },

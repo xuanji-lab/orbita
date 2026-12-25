@@ -26,7 +26,7 @@ import {
   statusLineOf,
   viewerOf,
 } from "./cloud-view.ts";
-import { osIconOf } from "./os-mark.ts";
+import { osMarkOf } from "./os-mark.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -142,8 +142,8 @@ describe("列表的一行", () => {
     strictEqual(osOf(computer(), { ...base, python3: false, os: "unknown" }), "unknown");
     strictEqual(osOf(computer({ roster: { people: [], seenAt: 1, os: "windows" } }), { ...base, python3: false, os: "unknown" }), "windows");
     strictEqual(osOf(computer(), undefined), "unknown");
+    deepStrictEqual((["linux", "macos", "windows", "harmony"] as const).map(osMarkOf), ["linux", "apple", "windows", "other"]);
     for (const os of ["linux", "macos", "windows", "harmony", "unknown"] as const) {
-      strictEqual(osIconOf(os), "server", os);
       strictEqual(zh.cloud.os[os].length > 0 && en.cloud.os[os].length > 0, true, os);
     }
     strictEqual(zh.cloud.os.harmony, "鸿蒙");
@@ -350,26 +350,28 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
 
   it("没有下划线；没有文字按钮 notice-exit", () => {
     doesNotMatch(css, /text-decoration\s*:\s*underline/);
-    const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "Terminal.tsx"];
+    const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx"];
     const uses = pages.flatMap((file) => [...readFileSync(new URL(`./${file}`, import.meta.url), "utf8").matchAll(/className="notice-exit[^"]*"/g)].map((m) => `${file}: ${m[0]}`));
     deepStrictEqual(uses, []);
   });
 
-  it("详情里的「修改」「改名字」、最下面的「从这台设备移除」、出错时的「再试一次」都是带框的按钮", () => {
+  it("详情里的「保存」、「移除」与它的确认、出错时的「再试一次」都是带框的按钮；名字、地址、我在这台上叫是框本身", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    ok(source.includes('<button type="button" className="pv-btn line cl-row-btn" data-edit onClick={() => props.onEditing("address")}>'));
-    ok(source.includes('<button type="button" className="pv-btn line cl-row-btn" data-rename-computer onClick={() => props.onEditing("name")}>'));
-    ok(source.includes('<button type="button" className="pv-btn line cl-row-btn" data-rename onClick={() => props.onEditing("me")}>'));
-    ok(source.includes('<button type="button" className="pv-btn line" onClick={() => setArmed(true)}>'));
+    const field = source.slice(source.indexOf("function InlineField("), source.indexOf("function NameField("));
+    ok(field.includes('<button type="button" className="pv-btn line" data-role="save"'));
+    ok(field.includes('className="pv-input cl-field"'));
+    for (const used of ["<NameField ", "<AddressField ", "<MeField "]) ok(source.includes(used), used);
+    ok(source.includes('<button type="button" className="pv-btn line" data-remove onClick={() => setArmed(true)}>'));
+    ok(source.includes('className="pv-btn danger-solid"'));
     ok(readFileSync(new URL("./ErrorActions.tsx", import.meta.url), "utf8").includes('<button type="button" className="pv-btn line" data-focus data-retry'));
   });
 });
 
 describe("互联设置各页：按钮看起来就是按钮", () => {
-  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "Terminal.tsx"];
+  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx"];
   const FRAMED = new Set(["line", "accent", "danger-solid"]);
-  /** 图标按钮、整行可点的行头（一台一行的行头、成员 / 线路 / 详情） */
-  const ALLOWED = new Set(["cl-head", "cl-fact-head", "cloud-person-picture", "cloud-person-more"]);
+  /** 收起的卡（整张是一个按钮）、点开那张卡的卡头、标签、做完可点回去的步骤行、头像、⋯ */
+  const ALLOWED = new Set(["cl-card", "cl-card-head-main", "cl-tab", "cl-step-reopen", "cloud-person-picture", "cl-more"]);
 
   /** 从 from 起读一个 JSX 属性值或整个开标签：花括号里的 > 不算结束 */
   function readUntil(source: string, from: number, stop: (ch: string) => boolean): string {
@@ -431,31 +433,28 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
     deepStrictEqual(misuse, []);
   });
 
-  it("一台一行的行头与成员 / 线路 / 详情的行头里只有字和格子（行头前面一个系统的方块）：没有按钮、没有三角、没有图标上的点", () => {
+  it("收起的卡与点开那张的卡头里只有系统记号、字和格子：没有别的按钮、三角、图标上的点", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    for (const head of ["cl-head", "cl-fact-head"]) {
-      const at = source.indexOf(`className="${head}"`);
+    for (const head of ['className="pv-vcard cl-card" data-row', 'className="cl-card-head-main"']) {
+      const at = source.indexOf(head);
       ok(at > 0, head);
       const inside = source.slice(at, source.indexOf("</button>", at));
       const tags = [...inside.matchAll(/<([A-Za-z][\w.]*)/g)].map((m) => m[1]);
-      deepStrictEqual([...new Set(tags)].filter((tag) => tag !== "span" && tag !== "i" && !(head === "cl-head" && tag === "Icon")), [], head);
-      strictEqual(source.split(`className="${head}"`).length - 1, 1, head);
-      if (head === "cl-head") {
-        const icons = [...inside.matchAll(/<Icon /g)].length;
-        strictEqual(icons, 1);
-        ok(/<span className="cl-avatar" role="img"[^>]*>\s*<Icon name=\{avatar\.icon\}/.test(inside));
-        doesNotMatch(inside, /cloud-dot|cl-dot/);
-      }
+      deepStrictEqual([...new Set(tags)].sort(), ["Squares", "SystemMark", "span"], head);
+      ok(inside.includes("{stateLine}"), head);
+      doesNotMatch(inside, /cloud-dot|cl-dot|<Icon /);
     }
-  });
+    const mark = source.slice(source.indexOf("function SystemMark("), source.indexOf("function Squares("));
+    ok(mark.includes('<span className="pv-logo-tile cl-mark" data-pending aria-hidden="true" />'));
+    ok(mark.includes("<OsMark os={os.os} size={22} label={t.cloud.os[os.os]} />"));
+  });;
 
-  it("用户点名的几个：第 4 步的取消、「我自己来」、「显示指纹」、展开键都带框", () => {
+  it("用户点名的几个：填邀请码时的取消、「显示指纹」、展开键都带框", () => {
     const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
-    ok(join.includes('className="pv-btn line cloud-self"'));
-    ok(join.includes('<button type="button" className="pv-btn line" disabled={props.busy} onClick={props.onCancel}>'));
+    ok(join.includes('<button type="button" className="pv-btn line" onClick={props.onCancel}>'));
     ok(readFileSync(new URL("./ConnectHelp.tsx", import.meta.url), "utf8").includes('"pv-btn line cloud-disclosure"'));
     ok(readFileSync(new URL("./SetupGuide.tsx", import.meta.url), "utf8").includes("className={`pv-btn line cloud-disclosure"));
-  });
+  });;
 });
 
 

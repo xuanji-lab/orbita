@@ -1,37 +1,24 @@
-/**
- * 互联设置：一台一行，存下的和没加完的是同一种行；加一台、量线路、修坏了的都在点开的那一行里。
- * 给谁看什么由 cloud-view.ts 定；行头的五个格子与终端里的「[n/5]」都从 computerLinks（shared/remote-links.ts）来。
- */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import "../settings/providers-view.css";
+import "../settings/card-wall.css";
 import "./cloud.css";
-import type {
-  CloudComputer,
-  CloudComputerDraft,
-  CloudInvite,
-  CloudLoginDir,
-  CloudMark,
-  CloudMember,
-  CloudNameResult,
-  CloudPendingAddition,
-  CloudProbe,
-  CloudSettings,
-} from "@shared/remote-setup";
+import type { CloudComputer, CloudInvite, CloudLoginDir, CloudMark, CloudMember, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem, sameSshAddress } from "@shared/remote-setup";
 import type { LineCheckDone } from "@shared/remote-line";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
+import { isUnclaimedEscape } from "../../shell/escape-key.ts";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { relativeTime } from "../../shell/relative-time.ts";
-import { SettingGroup } from "../settings/SettingRow";
+import { WallGroupHead } from "../settings/WallToolbar";
 import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { AgentSheet, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
+import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
-import { LocalKeyPanel, Unreachable, Waiting } from "./ConnectHelp.tsx";
+import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
 import { routeOf } from "./route-guide.ts";
 import {
@@ -63,48 +50,37 @@ import { PersonAvatar } from "./PersonAvatar.tsx";
 import { PictureChooser } from "./PictureChooser.tsx";
 import { pictureOf } from "./person-picture-urls.ts";
 import { usePersonPictures } from "./usePersonPictures.ts";
-import { AddressHint, Disclosure, Note, ProvideGuide, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
+import { AddressHint, Disclosure, Note, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { NO_LINES, type AskPageState } from "./ask-orbita.ts";
-import {
-  addressKey,
-  addressSaveOf,
-  bySeen,
-  detailControlOf,
-  keyAfterMove,
-  linksLabelOf,
-  loginChoicesOf,
-  membersSummaryOf,
-  nameSaveOf,
-  rowBodyOf,
-  rowNameOf,
-  savedBodyOf,
-  withMove,
-  withSeen,
-  type DetailEdit,
-} from "./computer-row.ts";
+import { addressKey, addressSaveOf, bySeen, keyAfterMove, linksLabelOf, loginChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
 import { rowAvatarOf } from "./os-mark.ts";
-import { remeasureEnabled } from "./lines-panel.ts";
+import { OsMark } from "./OsMark.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
-import { terminalLines } from "./terminal.ts";
-import { Terminal } from "./Terminal.tsx";
 import { ErrorActions } from "./ErrorActions.tsx";
 import { useLineCheck } from "./LineMeasure.tsx";
 import { memberLineRow, memberLineText } from "./member-line.ts";
 import { LinesPanel } from "./LinesPanel.tsx";
-import { lineRowOf, summaryStateOf } from "./line-view.ts";
+import { lineKindWordOf } from "./line-progress.ts";
+import { CardWall, type WallItem } from "./CardWall.tsx";
+import { StepList, StepActions, StepSay } from "./StepList.tsx";
+import { agentTeachOf, closedLineOf, closedLineText, stepRightOf, stepRowsOf, type ClosedLine } from "./step-rows.ts";
+import { cardTabOf, type CardTab } from "./card-wall.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
-/** unnamed = 旧版存进本机配置、还没起名的那台；new = 刚点「添加互联电脑」多出来的那一行 */
-type RowSubject =
+/** unnamed：旧版存进本机配置、还没起名的那台 */
+type CardSubject =
   | { kind: "saved"; computer: CloudComputer }
   | { kind: "unnamed"; computer: CloudComputer }
   | { kind: "pending"; addition: CloudPendingAddition }
   | { kind: "new" };
 
-function rowKey(subject: RowSubject): string {
-  if (subject.kind === "new") return "new";
+const ADD_KEY = "add";
+const NEW_KEY = "new";
+
+function cardKey(subject: CardSubject): string {
+  if (subject.kind === "new") return NEW_KEY;
   return addressKey(subject.kind === "pending" ? subject.addition.ssh : subject.computer.ssh);
 }
 
@@ -117,8 +93,7 @@ function viewOfComputer(computer: CloudComputer, probe: CloudProbe | undefined, 
   };
 }
 
-/** 页面上要改设置、名册、邀请、线路的那几样，一行一行往下传 */
-interface RowActions {
+interface CardActions {
   apply: (next: CloudSettings, reprobe?: readonly string[]) => void;
   rosterChanged: (id: string, next: CloudSettings, people: CloudMember[]) => void;
   invitesChanged: (id: string, invites: CloudInvite[]) => void;
@@ -134,16 +109,15 @@ export function CloudSettingsView(props: { now?: number }) {
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
   const [pending, setPending] = useState<CloudPendingAddition[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [open, setOpen] = useState<string | null>(null);
+  const focusBack = useRef<string | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
   const [moved, setMoved] = useState<ReadonlyMap<string, string>>(new Map());
-  const keyOf = (subject: RowSubject): string => keyAfterMove(moved, rowKey(subject));
+  const keyOf = (subject: CardSubject): string => keyAfterMove(moved, cardKey(subject));
   const onMoved = useCallback((from: string, to: string) => setMoved((current) => withMove(current, from, to)), []);
   const seen = useRef<readonly string[]>([]);
-  /** 新的一行：text = 带进输入框的（从「自己准备一台」回来时的地址） */
-  const [adding, setAdding] = useState<{ text: string; serial: number } | null>(null);
+  const [adding, setAdding] = useState<{ serial: number } | null>(null);
   const [addingSsh, setAddingSsh] = useState<string | null>(null);
-  const [preparing, setPreparing] = useState(false);
-  const [agentOpen, setAgentOpen] = useState(false);
   const now = props.now ?? Date.now();
 
   /** automatic：打开页面时自己测的那一遍（短等待、不重试）；其余都跟在人点了什么之后 */
@@ -183,25 +157,34 @@ export function CloudSettingsView(props: { now?: number }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 名册被清过的那台起名是必需的：探测一说没有我，那一行就自己点开
+  // 名册被清过的那台起名是必需的：探测一说没有我、又没有别的开着，那一张就自己点开
   const needing = settings === null ? [] : finishedComputers(settings.computers).filter((c) => needsName(probes.get(c.id)));
   const needingKey = needing.map((c) => c.id).join(",");
   useEffect(() => {
-    if (needing.length === 0) return;
-    setOpen((current) => new Set([...current, ...needing.map((c) => keyOf({ kind: "saved", computer: c }))]));
+    const first = needing[0];
+    if (first === undefined) return;
+    setOpen((current) => current ?? keyOf({ kind: "saved", computer: first }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needingKey]);
+
+  useEffect(() => {
+    const back = focusBack.current;
+    if (open !== null || back === null) return;
+    focusBack.current = null;
+    const cell = Array.from(pageRef.current?.querySelectorAll<HTMLElement>(".cl-cell") ?? []).find((each) => each.dataset.key === back);
+    cell?.querySelector<HTMLElement>(".cl-card")?.focus({ preventScroll: true });
+  }, [open]);
 
   const onAddingTarget = useCallback((target: { ssh: string; name: string } | null) => setAddingSsh(target === null ? null : target.ssh), []);
 
   if (settings === null) {
     return (
-      <div className="set-page">
+      <div className="wall-page cloud-page">
         {error === null ? <PanelEmpty busy>{t.cloud.checking}</PanelEmpty> : <PanelEmpty tone="danger">{error}</PanelEmpty>}
       </div>
     );
   }
-  const actions: RowActions = {
+  const actions: CardActions = {
     apply,
     rosterChanged: (id, next, people) => {
       setSettings(next);
@@ -218,145 +201,182 @@ export function CloudSettingsView(props: { now?: number }) {
     setPending,
   };
   const held = (ssh: string): boolean => adding !== null && addingSsh !== null && sameSshAddress(ssh, addingSsh);
-  const listed: RowSubject[] = [
-    ...finishedComputers(settings.computers).map((computer): RowSubject => ({ kind: "saved", computer })),
-    ...unfinishedRows(settings.computers, pending).map((row): RowSubject => (row.kind === "pending" ? { kind: "pending", addition: row.addition } : { kind: "unnamed", computer: row.computer })),
+  const listed: CardSubject[] = [
+    ...finishedComputers(settings.computers).map((computer): CardSubject => ({ kind: "saved", computer })),
+    ...unfinishedRows(settings.computers, pending).map((row): CardSubject => (row.kind === "pending" ? { kind: "pending", addition: row.addition } : { kind: "unnamed", computer: row.computer })),
   ].filter((subject) => subject.kind === "new" || !held(subject.kind === "pending" ? subject.addition.ssh : subject.computer.ssh));
   seen.current = withSeen(seen.current, listed.map(keyOf));
   const subjects = bySeen(listed, keyOf, seen.current);
-  const toggle = (key: string): void =>
-    setOpen((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  const linksOf = (subject: RowSubject): ComputerLinks => {
+  const linksOf = (subject: CardSubject): ComputerLinks => {
     if (subject.kind === "pending") return computerLinks({ kind: "pending", addition: subject.addition, probe: null });
     if (subject.kind === "new") return computerLinks({ kind: "pending", addition: { ssh: "", name: "", fingerprints: [], verified: null }, probe: null });
     const { computer } = subject;
     return computerLinks({ kind: "saved", computer, probe: probes.get(computer.id) ?? null, lastReachable: lastReachable.get(computer.id) ?? null });
   };
-  const openAdd = (text = ""): void => {
-    setPreparing(false);
-    setAgentOpen(false);
-    setAdding((current) => ({ text, serial: (current?.serial ?? 0) + 1 }));
+  const openAdd = (): void => {
+    setAdding((current) => ({ serial: (current?.serial ?? 0) + 1 }));
     setAddingSsh(null);
-    setOpen((current) => new Set(current).add("new"));
+    setOpen(NEW_KEY);
   };
-  const closeAdd = (): void => {
-    setAdding(null);
-    setAddingSsh(null);
-    setOpen((current) => {
-      const next = new Set(current);
-      next.delete("new");
-      return next;
-    });
+  const close = (key: string): void => {
+    if (key === NEW_KEY) {
+      setAdding(null);
+      setAddingSsh(null);
+      focusBack.current = ADD_KEY;
+    } else focusBack.current = key;
+    setOpen((current) => (current === key ? null : current));
   };
   const heldComputer = addingSsh === null ? undefined : settings.computers.find((c) => sameSshAddress(c.ssh, addingSsh));
-  const addingOpen = adding !== null && (heldComputer === undefined || heldComputer.me === null);
-  const empty = subjects.length === 0 && adding === null;
+  const items: WallItem[] = subjects.map((subject) => {
+    const key = keyOf(subject);
+    const computer = subject.kind === "saved" || subject.kind === "unnamed" ? subject.computer : null;
+    return {
+      key,
+      node: (
+        <ComputerCard
+          cardId={key}
+          subject={subject}
+          probe={computer === null ? undefined : probes.get(computer.id)}
+          checking={computer !== null && checking.has(computer.id)}
+          links={linksOf(subject)}
+          open={open === key}
+          onOpen={() => setOpen(key)}
+          onClose={() => close(key)}
+          settings={settings}
+          now={now}
+          actions={actions}
+          onMoved={onMoved}
+        />
+      ),
+    };
+  });
+  if (adding !== null) {
+    items.push({
+      key: NEW_KEY,
+      node: (
+        <ComputerCard
+          key={`new-${String(adding.serial)}`}
+          cardId={NEW_KEY}
+          subject={{ kind: "new" }}
+          probe={heldComputer === undefined ? undefined : probes.get(heldComputer.id)}
+          held={heldComputer}
+          heldLinks={heldComputer === undefined || heldComputer.me === null ? null : linksOf({ kind: "saved", computer: heldComputer })}
+          checking={heldComputer !== undefined && checking.has(heldComputer.id)}
+          links={linksOf({ kind: "new" })}
+          open={open === NEW_KEY}
+          onOpen={() => setOpen(NEW_KEY)}
+          onClose={() => close(NEW_KEY)}
+          onTarget={onAddingTarget}
+          settings={settings}
+          now={now}
+          actions={actions}
+        />
+      ),
+    });
+  }
+  if (adding === null || addingSsh !== null) {
+    items.push({
+      key: ADD_KEY,
+      node: (
+        <button type="button" className="pv-vcard blank cl-card cl-add-card" data-add onClick={openAdd}>
+          <Icon name="plus" size={16} strokeWidth={1.8} />
+          <span>{t.cloud.add}</span>
+        </button>
+      ),
+    });
+  }
   return (
-    <div className="set-page cloud-page">
-      <SettingGroup label={t.cloud.title}>
-        <p className="cloud-intro set-row-desc">{t.cloud.intro}</p>
-        {!empty && (
-          <ul className="cl-list">
-            {subjects.map((subject) => {
-              const key = keyOf(subject);
-              const computer = subject.kind === "saved" || subject.kind === "unnamed" ? subject.computer : null;
-              return (
-                <ComputerRow
-                  key={key}
-                  rowId={key}
-                  subject={subject}
-                  probe={computer === null ? undefined : probes.get(computer.id)}
-                  checking={computer !== null && checking.has(computer.id)}
-                  links={linksOf(subject)}
-                  open={open.has(key)}
-                  onToggle={() => toggle(key)}
-                  settings={settings}
-                  now={now}
-                  actions={actions}
-                  onMoved={onMoved}
-                />
-              );
-            })}
-            {adding !== null && (
-              <ComputerRow
-                key={`new-${adding.serial}`}
-                rowId="new"
-                subject={{ kind: "new" }}
-                initialText={adding.text}
-                probe={heldComputer === undefined ? undefined : probes.get(heldComputer.id)}
-                held={heldComputer}
-                heldLinks={heldComputer === undefined || heldComputer.me === null ? null : linksOf({ kind: "saved", computer: heldComputer })}
-                checking={heldComputer !== undefined && checking.has(heldComputer.id)}
-                links={linksOf({ kind: "new" })}
-                open={open.has("new")}
-                onToggle={closeAdd}
-                onTarget={onAddingTarget}
-                settings={settings}
-                now={now}
-                actions={actions}
-              />
-            )}
-          </ul>
-        )}
-        <div className="cl-add">
-          <button type="button" className="pv-btn line" disabled={addingOpen} onClick={() => openAdd()}>
-            <Icon name="plus" size={14} strokeWidth={1.8} />
-            {t.cloud.add}
-          </button>
-          {empty && (
-            <button type="button" className="pv-btn line" aria-expanded={agentOpen} data-agent-toggle onClick={() => setAgentOpen((v) => !v)}>
-              <Icon name="bot" size={14} strokeWidth={1.8} />
-              {t.cloud.agent.action}
-            </button>
-          )}
-        </div>
-        {empty && agentOpen && !preparing && <AgentSheet onSelf={() => setPreparing(true)} />}
-        {empty && preparing && <ProvideGuide onBack={() => setPreparing(false)} onDone={() => setPreparing(false)} onAddHere={(ssh) => openAdd(ssh)} />}
-      </SettingGroup>
+    <div className="wall-page cloud-page" ref={pageRef}>
+      <div className="wall">
+        <section className="pv-wall-group">
+          <WallGroupHead title={t.cloud.title} />
+          <p className="cl-lead">{t.cloud.intro}</p>
+          <CardWall items={items} openKey={open} label={t.cloud.title} />
+        </section>
+      </div>
     </div>
   );
 }
 
-function ComputerRow(props: {
-  /** 行的 key：没加完的那台换了地址也不变 */
-  rowId: string;
-  subject: RowSubject;
+function SystemMark(props: { os: ReturnType<typeof rowAvatarOf> }) {
+  const t = useT();
+  const { os } = props;
+  if (os.kind === "pending") return <span className="pv-logo-tile cl-mark" data-pending aria-hidden="true" />;
+  return (
+    <span className="pv-logo-tile cl-mark">
+      <OsMark os={os.os} size={22} label={t.cloud.os[os.os]} />
+    </span>
+  );
+}
+
+function Squares(props: { links: ComputerLinks }) {
+  const rows = useT().cloud.rows;
+  return (
+    <span className="cl-squares" role="img" aria-label={linksLabelOf(props.links, rows)}>
+      {props.links.links.map((link) => (
+        <i key={link.id} data-state={link.state} />
+      ))}
+    </span>
+  );
+}
+
+function SavedState(props: { computer: CloudComputer; links: ComputerLinks; checking: boolean; people: number | null; measured: LineCheckDone | null; comparing: boolean }) {
+  const t = useT();
+  const check = useLineCheck({ computerId: props.computer.id });
+  const result = props.measured ?? check.done;
+  const line: Parameters<typeof closedLineOf>[0]["line"] =
+    props.comparing || check.state.kind === "measuring"
+      ? "measuring"
+      : result !== null && result.outcome === "measured" && result.medianMs !== null
+        ? { kind: lineKindWordOf(result.kind, result, t.cloud.line), ms: Math.round(result.medianMs) }
+        : null;
+  return <CardStateText line={closedLineOf({ links: props.links, saved: true, checking: props.checking, people: props.people, line })} />;
+}
+
+function CardStateText(props: { line: ClosedLine }) {
+  const t = useT();
+  return (
+    <span className="pv-vcard-note cl-card-state" data-state={props.line.kind}>
+      {closedLineText(props.line, t.cloud.cards, t.cloud.rows, t.cloud.peopleCount)}
+    </span>
+  );
+}
+
+function ComputerCard(props: {
+  /** 没加完的那台换了地址，卡也不能换（不然动画和焦点都断了） */
+  cardId: string;
+  subject: CardSubject;
   probe: CloudProbe | undefined;
   checking: boolean;
   links: ComputerLinks;
   open: boolean;
-  onToggle: () => void;
+  onOpen: () => void;
+  onClose: () => void;
   settings: CloudSettings;
   now: number;
-  actions: RowActions;
-  initialText?: string;
-  /** 新的一行起好名字之后存下的那台 */
+  actions: CardActions;
   held?: CloudComputer;
   heldLinks?: ComputerLinks | null;
   onTarget?: (target: { ssh: string; name: string } | null) => void;
   onMoved?: (from: string, to: string) => void;
 }) {
   const t = useT();
+  const w = t.cloud.cards;
   const rows = t.cloud.rows;
   const { subject, actions } = props;
-  /** 点开时还没加完：这一行是加的那一屏，起好名字之后终端接着打第 4、5 环，五环都成立就换成配好的样子 */
   const [joining, setJoining] = useState(subject.kind !== "saved" && props.open);
   const [finished, setFinished] = useState(false);
   const finish = useCallback(() => setFinished(true), []);
   const [liveLinks, setLiveLinks] = useState<ComputerLinks | null>(null);
   const [joinedTarget, setJoinedTarget] = useState<{ ssh: string; name: string } | null>(null);
+  const [measured, setMeasured] = useState<LineCheckDone | null>(null);
+  const [comparing, setComparing] = useState(false);
   useEffect(() => {
     if (!props.open) {
       setJoining(false);
       setFinished(false);
     } else if (subject.kind !== "saved") setJoining(true);
   }, [props.open, subject.kind]);
-  const bodyId = `cl-body-${props.rowId}`;
   const computer = subject.kind === "saved" || subject.kind === "unnamed" ? subject.computer : (props.held ?? null);
   const savedComputer = subject.kind === "saved" ? subject.computer : props.held !== undefined && props.held.me !== null ? props.held : null;
   const headLinks = (joining || subject.kind !== "saved") && liveLinks !== null ? liveLinks : (props.heldLinks ?? props.links);
@@ -373,126 +393,183 @@ function ComputerRow(props: {
     },
     [onTarget],
   );
-  const joined =
-    savedComputer === null
-      ? null
-      : { links: props.heldLinks ?? props.links, name: shownMeOf(savedComputer, props.probe)?.name ?? null };
+  const recheckId = savedComputer?.id ?? null;
+  const { apply } = actions;
+  const settingsNow = props.settings;
+  const recheck = useCallback(() => {
+    if (recheckId !== null) apply(settingsNow, [recheckId]);
+  }, [apply, settingsNow, recheckId]);
+  const joined = savedComputer === null ? null : { links: props.heldLinks ?? props.links, name: shownMeOf(savedComputer, props.probe)?.name ?? null, probe: props.probe, recheck };
   const stored = subject.kind !== "new" || joinedTarget !== null;
   const body = rowBodyOf({ savedRow: subject.kind === "saved", stored: savedComputer !== null, joining, finished });
   const avatar = rowAvatarOf(computer === null ? null : osOf(computer, props.probe));
+  const stepsShown = body.kind === "join" || savedComputer === null;
+  const stateLine =
+    !stepsShown && savedComputer !== null ? (
+      <SavedState computer={savedComputer} links={props.heldLinks ?? props.links} checking={props.checking} people={count} measured={measured} comparing={comparing} />
+    ) : (
+      <CardStateText line={closedLineOf({ links: headLinks, saved: false, checking: false, people: null, line: null })} />
+    );
   const remove = (): Promise<void> => {
     if (subject.kind === "pending") return api.remoteSetup.pendingForget({ ssh: subject.addition.ssh }).then(actions.setPending);
     if (computer !== null) return api.remoteSetup.remove(computer.id).then((next) => actions.apply(next));
     if (joinedTarget !== null)
       return api.remoteSetup.pendingForget({ ssh: joinedTarget.ssh }).then((list) => {
         actions.setPending(list);
-        props.onToggle();
+        props.onClose();
       });
     return Promise.resolve();
   };
-  return (
-    <li className="cl-item" data-open={props.open || undefined} data-row={subject.kind}>
-      <button type="button" className="cl-head" aria-expanded={props.open} aria-controls={props.open ? bodyId : undefined} onClick={props.onToggle}>
-        {avatar.kind === "system" ? (
-          <span className="cl-avatar" role="img" title={t.cloud.os[avatar.os]} aria-label={t.cloud.os[avatar.os]}>
-            <Icon name={avatar.icon} size={14} strokeWidth={1.8} />
-          </span>
-        ) : (
-          <span className="cl-avatar" data-pending aria-hidden="true" />
-        )}
-        <span className="cl-title">
-          <span className={shownName.placeholder ? "cl-name cloud-secondary" : "cl-name cloud-title"} data-placeholder={shownName.placeholder || undefined}>
+
+  const cardRef = useRef<HTMLElement>(null);
+  const headRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!props.open) return;
+    const card = cardRef.current;
+    if (card === null || card.contains(document.activeElement)) return;
+    headRef.current?.focus({ preventScroll: true });
+  }, [props.open]);
+
+  if (!props.open) {
+    return (
+      <button type="button" className="pv-vcard cl-card" data-row={subject.kind} aria-expanded={false} onClick={props.onOpen}>
+        <span className="pv-vcard-top">
+          <SystemMark os={avatar} />
+          <Squares links={headLinks} />
+        </span>
+        <span className="pv-vcard-text cl-card-text">
+          <span className="pv-vcard-name" data-placeholder={shownName.placeholder || undefined}>
             {shownName.text}
           </span>
-          {count !== null && <span className="cl-count cloud-secondary">{t.cloud.peopleCount(count)}</span>}
-        </span>
-        <span className="cl-squares" role="img" aria-label={linksLabelOf(headLinks, rows)}>
-          {headLinks.links.map((link) => (
-            <i key={link.id} data-state={link.state} />
-          ))}
-        </span>
-        <span className="cl-n cloud-secondary" aria-hidden="true">
-          {rows.count(headLinks.okCount)}
+          {stateLine}
         </span>
       </button>
-      {props.open && (
-        <div className="cl-body" id={bodyId}>
-          {body.kind === "join" || savedComputer === null ? (
-            <JoinRow
-              settings={props.settings}
-              initialText={props.initialText ?? ""}
-              resume={resume}
-              joined={joined}
-              onTarget={reportTarget}
-              onLinks={setLiveLinks}
-              onPending={actions.setPending}
-              onMoved={props.onMoved}
-              onFinished={finish}
-              onDone={(next) => {
-                const known = new Set(props.settings.computers.filter((c) => c.me !== null).map((c) => c.id));
-                actions.apply(
-                  next,
-                  next.computers.filter((c) => c.me !== null && !known.has(c.id)).map((c) => c.id),
-                );
-                api.remoteSetup.pendingList().then(actions.setPending).catch(() => undefined);
-              }}
-            />
-          ) : (
-            <SavedBody
-              computer={savedComputer}
-              probe={props.probe}
-              checking={props.checking}
-              links={props.heldLinks ?? props.links}
-              settings={props.settings}
-              now={props.now}
-              actions={actions}
-              opened={body.opened}
-            />
-          )}
-          {stored && <RemoveFromDevice name={shownName.placeholder ? null : shownName.text} pending={computer === null} onRemove={remove} />}
-        </div>
-      )}
-    </li>
-  );
-}
-
-function RemoveFromDevice(props: { name: string | null; pending: boolean; onRemove: () => Promise<void> }) {
-  const t = useT();
-  const [armed, setArmed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  if (!armed) {
-    return (
-      <div className="cl-remove">
-        <button type="button" className="pv-btn line" onClick={() => setArmed(true)}>
-          {t.cloud.rows.remove}
-        </button>
-      </div>
     );
   }
   return (
-    <div className="cl-remove cloud-confirm" role="alert">
-      <p>{props.pending ? t.cloud.rows.removePending : t.cloud.removeAsk(props.name ?? "")}</p>
-      <span className="cloud-actions">
-        <button
-          type="button"
-          className="pv-btn danger-solid"
-          disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            void props.onRemove().finally(() => setBusy(false));
-          }}
-        >
-          {t.cloud.removeConfirm}
+    <section
+      ref={cardRef}
+      className="pv-vcard cl-card"
+      data-open
+      data-row={subject.kind}
+      aria-label={shownName.text}
+      onKeyDown={(event) => {
+        if (!isUnclaimedEscape(event.nativeEvent)) return;
+        event.preventDefault();
+        props.onClose();
+      }}
+    >
+      <div className="cl-card-head">
+        <button type="button" ref={headRef} className="cl-card-head-main" aria-expanded onClick={props.onClose}>
+          <SystemMark os={avatar} />
+          <span className="pv-vcard-text cl-card-text">
+            <span className="pv-vcard-name" data-placeholder={shownName.placeholder || undefined}>
+              {shownName.text}
+            </span>
+            {stateLine}
+          </span>
+          <Squares links={headLinks} />
         </button>
-        <button type="button" className="pv-btn line" disabled={busy} onClick={() => setArmed(false)}>
-          {t.cloud.cancel}
+        <button type="button" className="pv-btn line cl-icon-btn" data-collapse aria-label={w.collapse} title={w.collapse} onClick={props.onClose}>
+          <Icon name="chevron-up" size={14} strokeWidth={1.8} />
         </button>
+      </div>
+      {stepsShown ? (
+        <div className="cl-body">
+          <JoinRow
+            settings={props.settings}
+            initialText=""
+            resume={resume}
+            joined={joined}
+            onTarget={reportTarget}
+            onLinks={setLiveLinks}
+            onPending={actions.setPending}
+            onMoved={props.onMoved}
+            onFinished={finish}
+            onDone={(next) => {
+              const known = new Set(props.settings.computers.filter((c) => c.me !== null).map((c) => c.id));
+              actions.apply(
+                next,
+                next.computers.filter((c) => c.me !== null && !known.has(c.id)).map((c) => c.id),
+              );
+              api.remoteSetup.pendingList().then(actions.setPending).catch(() => undefined);
+            }}
+          />
+          {stored && <RemoveRow label={w.removePending} description={null} pending={computer === null} name={shownName.placeholder ? null : shownName.text} onRemove={remove} />}
+        </div>
+      ) : (
+        <SavedBody
+          computer={savedComputer}
+          probe={props.probe}
+          checking={props.checking}
+          links={props.heldLinks ?? props.links}
+          settings={props.settings}
+          now={props.now}
+          actions={actions}
+          opened={body.opened}
+          onInUse={setMeasured}
+          onMeasuring={setComparing}
+          onRemove={remove}
+        />
+      )}
+    </section>
+  );
+}
+
+/** 二段式照模型服务里删服务商：就地换成后果、标红的确认与取消 */
+function RemoveRow(props: { label: string; description: string | null; name: string | null; pending: boolean; onRemove: () => Promise<void> }) {
+  const t = useT();
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (armed) confirmRef.current?.focus({ preventScroll: true });
+  }, [armed]);
+  const ask = props.pending ? t.cloud.rows.removePending : t.cloud.removeAsk(props.name ?? "");
+  return (
+    <div className="cl-row cl-remove" data-row="remove" data-armed={armed || undefined}>
+      <span className="cl-row-text">
+        <span className="cl-row-name">{props.label}</span>
+        {armed ? (
+          <span className="cl-row-desc cloud-secondary" role="alert">
+            {ask}
+          </span>
+        ) : (
+          props.description !== null && <span className="cl-row-desc cloud-secondary">{props.description}</span>
+        )}
+      </span>
+      <span className="cl-row-end">
+        {armed ? (
+          <>
+            <button type="button" className="pv-btn line" disabled={busy} onClick={() => setArmed(false)}>
+              {t.cloud.cancel}
+            </button>
+            <button
+              type="button"
+              ref={confirmRef}
+              className="pv-btn danger-solid"
+              data-confirm
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                void props.onRemove().finally(() => setBusy(false));
+              }}
+            >
+              {busy && <Icon name="loader-circle" size={14} spin />}
+              {t.cloud.removeConfirm}
+            </button>
+          </>
+        ) : (
+          <button type="button" className="pv-btn line" data-remove onClick={() => setArmed(true)}>
+            {t.cloud.cards.action.remove}
+          </button>
+        )}
       </span>
     </div>
   );
 }
 
-/** 点开一台存下的：坏了先是那一次检查；名册里没有我了只差起名字；其余是成员、线路、详情三行 */
+/** 连不上时标签里照样是记着的那份：比空着更有用 */
 function SavedBody(props: {
   computer: CloudComputer;
   probe: CloudProbe | undefined;
@@ -500,17 +577,22 @@ function SavedBody(props: {
   links: ComputerLinks;
   settings: CloudSettings;
   now: number;
-  actions: RowActions;
-  /** 加完那一刻是 line：「线路」开着，摆加时量的那一遍 */
+  actions: CardActions;
   opened: "line" | null;
+  onInUse: (result: LineCheckDone) => void;
+  onMeasuring: (measuring: boolean) => void;
+  onRemove: () => Promise<void>;
 }) {
   const t = useT();
   const rows = t.cloud.rows;
+  const w = t.cloud.cards;
   const { computer, probe, links, actions } = props;
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
+  const [tab, setTab] = useState<CardTab>(cardTabOf(props.opened));
+  const [asked, setAsked] = useState(props.opened === "line");
+  const takeAsk = useCallback(() => setAsked(false), []);
   const body = savedBodyOf(links, probe);
   const reprobe = (): void => actions.apply(props.settings, [computer.id]);
-  const me = shownMeOf(computer, probe);
   const view = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
   const snapshot = (): AskPageState => ({
     page: "list",
@@ -520,52 +602,126 @@ function SavedBody(props: {
     editing: null,
     lines: NO_LINES,
   });
-  const lines = terminalLines(
-    {
-      ssh: computer.ssh,
-      log: { links, words: probe !== undefined && !probe.reachable ? probe.detail : null, verified: null, codeUsed: false, name: me?.name ?? null, invited: false, hostChecking: false, shown: null },
-      measure: null,
-      advice: null,
-      stopNote: null,
-    },
-    rows,
-    t.cloud.line,
-  );
+  const tabsRef = useRef<HTMLDivElement>(null);
   if (body === "name" && probe !== undefined && probe.reachable) {
     const others = props.settings.computers.find((c) => c.id !== computer.id && c.me !== null)?.me?.name ?? "";
+    const items = stepRowsOf(links).map((row) => ({
+      id: row.id,
+      name: rows.linkName[row.id],
+      state: row.state,
+      broken: false,
+      right: stepRightOf(row, { ssh: computer.ssh, verified: null, codeUsed: false, name: null, loginUnknown: false }, null, w, rows),
+    }));
     return (
-      <>
-        <Terminal lines={lines} working={false} />
-        <IdentityEditor computer={computer} probe={probe} renaming={false} suggestion={computer.me?.name ?? others} onCancel={undefined} onDone={(next) => actions.apply(next, [computer.id])} />
-      </>
+      <div className="cl-body">
+        <StepList
+          items={items}
+          label={computer.name}
+          current={<IdentityEditor computer={computer} probe={probe} suggestion={computer.me?.name ?? others} onDone={(next) => actions.apply(next, [computer.id])} />}
+        />
+      </div>
     );
   }
-  const reason = probe !== undefined && !probe.reachable ? probe.reason : null;
+  const broken = body === "broken" ? links.links.find((link) => link.state === "broken") : undefined;
+  const reason = broken !== undefined && broken.state === "broken" ? broken.reason : null;
+  const unreachable = probe !== undefined && !probe.reachable ? probe : null;
+  const teach = agentTeachOf(reason);
+  const seenAt = membersOf(probe, computer)?.staleSince ?? null;
+  const tabNames: Record<CardTab, string> = { members: rows.members, lines: rows.line, details: rows.details };
+  const pick = (next: CardTab): void => {
+    setTab(next);
+    requestAnimationFrame(() => tabsRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus({ preventScroll: true }));
+  };
+  const order: CardTab[] = ["members", "lines", "details"];
   return (
     <>
-      {body === "broken" && (
-        <>
-          <Terminal lines={lines} working={props.checking} />
-          {reason === "host-key" && probe !== undefined && !probe.reachable && (
-            <Unreachable
-              quiet
-              reason="host-key"
-              detail={probe.detail}
-              ssh={computer.ssh}
-              computer={computer.name}
-              onRetry={reprobe}
-              confirmed={confirmed}
-              onConfirmed={(recheck) => {
-                setConfirmed({ ssh: computer.ssh, recheck });
-                reprobe();
-              }}
-            />
+      {reason !== null && reason !== "login-unknown" && (
+        <div className="cl-problem" data-reason={reason}>
+          {teach !== null && probe !== undefined && probe.reachable ? (
+            <div className="cl-row cl-problem-row">
+              <span className="cl-row-text">
+                <span className="cl-row-name" data-bad>
+                  {rows.linkBroken[reason]}
+                </span>
+              </span>
+              <div className="cl-row-under">
+                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} snapshot={snapshot} />
+              </div>
+            </div>
+          ) : (
+            <div className="cl-row cl-problem-row">
+              <span className="cl-row-text">
+                <span className="cl-row-name" data-bad>
+                  {props.checking ? w.checking : rows.linkBroken[reason]}
+                </span>
+                <span className="cl-row-desc cloud-secondary">{seenAt === null ? w.neverSeen : w.lastSeen(relativeTime(seenAt, t))}</span>
+              </span>
+              <span className="cl-row-end">
+                <ErrorActions retry={reason === "host-key" ? null : { label: rows.retry, busy: props.checking, onRetry: reprobe }} snapshot={snapshot} />
+              </span>
+              {reason === "host-key" && unreachable !== null && (
+                <div className="cl-row-under">
+                  <Unreachable
+                    quiet
+                    reason="host-key"
+                    detail={unreachable.detail}
+                    ssh={computer.ssh}
+                    computer={computer.name}
+                    onRetry={reprobe}
+                    confirmed={confirmed}
+                    onConfirmed={(recheck) => {
+                      setConfirmed({ ssh: computer.ssh, recheck });
+                      reprobe();
+                    }}
+                  />
+                </div>
+              )}
+              {reason === "no-key" && (
+                <div className="cl-row-under">
+                  <KeyToSend />
+                </div>
+              )}
+            </div>
           )}
-          {reason === "no-key" && <KeyToSend />}
-          <ErrorActions retry={reason === "host-key" ? null : { label: rows.retry, busy: props.checking, onRetry: reprobe }} snapshot={snapshot} />
-        </>
+        </div>
       )}
-      <FactRows computer={computer} probe={probe} settings={props.settings} now={props.now} actions={actions} opened={props.opened} />
+      <div
+        className="cl-tabs"
+        role="tablist"
+        aria-label={w.tabs(computer.name)}
+        ref={tabsRef}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+          event.preventDefault();
+          const at = order.indexOf(tab);
+          const next = order[(at + (event.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
+          if (next !== undefined) pick(next);
+        }}
+      >
+        {order.map((each) => (
+          <button
+            key={each}
+            type="button"
+            role="tab"
+            className="cl-tab"
+            data-tab={each}
+            id={`cl-tab-${computer.id}-${each}`}
+            aria-selected={tab === each}
+            aria-controls={`cl-panel-${computer.id}`}
+            tabIndex={tab === each ? 0 : -1}
+            onClick={() => setTab(each)}
+          >
+            {tabNames[each]}
+          </button>
+        ))}
+      </div>
+      <div className="cl-body" role="tabpanel" id={`cl-panel-${computer.id}`} aria-labelledby={`cl-tab-${computer.id}-${tab}`} data-panel={tab}>
+        {tab === "members" && <MembersTab computer={computer} probe={probe} settings={props.settings} now={props.now} actions={actions} onRename={() => setTab("details")} />}
+        {tab === "lines" && (
+          <LinesPanel computer={computer} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
+        )}
+        {tab === "details" && <DetailsPanel computer={computer} probe={probe} viewer={view.viewer} now={props.now} settings={props.settings} actions={actions} onRemove={props.onRemove} />}
+      </div>
     </>
   );
 }
@@ -575,424 +731,320 @@ function KeyToSend() {
   return <LocalKeyPanel local={local} onGenerated={setKey} note="" primary={false} />;
 }
 
-type FactOpen = "members" | "line" | "details" | null;
-
-/** 成员、线路、详情：每一行整行是按钮，点开在它下面；「邀请同事」在成员那一行的行尾 */
-function FactRows(props: { computer: CloudComputer; probe: CloudProbe | undefined; settings: CloudSettings; now: number; actions: RowActions; opened: "line" | null }) {
+function MembersTab(props: { computer: CloudComputer; probe: CloudProbe | undefined; settings: CloudSettings; now: number; actions: CardActions; onRename: () => void }) {
   const t = useT();
   const rows = t.cloud.rows;
   const { computer, probe, actions } = props;
-  const [opened, setOpened] = useState<FactOpen>(props.opened);
   const [inviting, setInviting] = useState(false);
-  const [editing, setEditing] = useState<DetailEdit>(null);
-  const [asked, setAsked] = useState(false);
-  const line = useLineCheck({ computerId: computer.id });
   const row = cloudRowOf(computer, probe);
   const members = membersOf(probe, computer);
   const me = shownMeOf(computer, probe);
   const role = roleOf(me, members?.people ?? null);
   const { viewer, managerNames } = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
   const live = probe !== undefined && probe.reachable && probe.python3;
-  const os = osOf(computer, probe);
-  const [measured, setMeasured] = useState<LineCheckDone | null>(null);
-  const [comparing, setComparing] = useState(false);
-  const takeAsk = useCallback(() => setAsked(false), []);
-  const lineState = summaryStateOf(line.state, measured, comparing, t.cloud.line);
-  const lineText = lineRowOf(lineState, lineState.kind === "done" && lineState.view.measuredAt !== null ? relativeTime(lineState.view.measuredAt, t) : null, t.cloud.line);
-  const flip = (which: Exclude<FactOpen, null>): void => setOpened((current) => (current === which ? null : which));
-  const others = props.settings.computers.find((c) => c.id !== computer.id && c.me !== null)?.me?.name ?? "";
   return (
-    <div className="cl-facts">
-      <FactRow
-        label={rows.members}
-        open={opened === "members"}
-        onToggle={() => {
-          if (opened === "members") setInviting(false);
-          flip("members");
-        }}
-        value={members === null ? rows.noMembers : membersSummaryOf(members.people, me?.id ?? null, rows)}
-        end={
-          row.invite ? (
-            <button
-              type="button"
-              className="pv-btn line cl-row-btn"
-              data-invite
-              onClick={() => {
-                setOpened("members");
-                setInviting(true);
-              }}
-            >
+    <div className="cl-members">
+      {members === null || members.people.length === 0 ? (
+        <p className="cl-step-say">{rows.noMembers}</p>
+      ) : (
+        <MembersSection
+          computer={computer}
+          people={members.people}
+          meId={me?.id ?? null}
+          role={role}
+          staleSince={members.staleSince}
+          live={live && members.staleSince === null}
+          onRename={props.onRename}
+          onSetMark={(personId, mark, value) =>
+            api.remoteSetup.setMark({ computerId: computer.id, personId, mark, value }).then((result) => {
+              if (!result.ok) {
+                if (result.failure === "not-manager") actions.apply(props.settings, [computer.id]);
+                return t.cloud.members.failed[result.failure](computer.name);
+              }
+              actions.rosterChanged(computer.id, result.settings, result.people);
+              return null;
+            })
+          }
+          onRemovePerson={(person) =>
+            api.remoteSetup.removePerson({ computerId: computer.id, personId: person.id }).then((result) => {
+              if (!result.ok) {
+                if (result.failure === "not-manager") actions.apply(props.settings, [computer.id]);
+                return { text: t.cloud.members.failed[result.failure](computer.name), bad: true, detail: "" };
+              }
+              actions.rosterChanged(computer.id, result.settings, result.people);
+              const removed = t.cloud.members.removed;
+              const keys = result.keys;
+              if (keys.state === "deleted") return { text: removed.deleted(person.name, keys.count, computer.name), bad: false, detail: "" };
+              if (keys.state === "failed") return { text: removed.failed(person.name), bad: true, detail: keys.detail };
+              if (keys.state === "shared") return { text: removed.shared(person.name, keys.count), bad: true, detail: "" };
+              return { text: removed[keys.state](person.name, computer.name), bad: true, detail: "" };
+            })
+          }
+          invites={invitesShownOf(probe?.reachable === true ? probe.invites : undefined, row.invite && live && members.staleSince === null, props.now)}
+          now={props.now}
+          onWithdraw={(inviteId) =>
+            api.remoteSetup.inviteWithdraw({ computerId: computer.id, inviteId }).then((result) => {
+              if (!result.ok) {
+                if (result.failure === "not-allowed") actions.apply(props.settings, [computer.id]);
+                return t.cloud.members.withdrawFailed;
+              }
+              actions.invitesChanged(computer.id, result.invites);
+              return null;
+            })
+          }
+        />
+      )}
+      {row.invite && !inviting && (
+        <div className="cl-row cl-row-last" data-row="invite">
+          <span className="cl-row-text" />
+          <span className="cl-row-end">
+            <button type="button" className="pv-btn line" data-invite onClick={() => setInviting(true)}>
               {t.cloud.invite.action}
             </button>
-          ) : null
-        }
-      >
-        {members !== null && members.people.length > 0 && (
-          <MembersSection
-            computer={computer}
-            people={members.people}
-            meId={me?.id ?? null}
-            role={role}
-            staleSince={members.staleSince}
-            live={live && members.staleSince === null}
-            onRename={() => {
-              setOpened("details");
-              setEditing("me");
-            }}
-            onSetMark={(personId, mark, value) =>
-              api.remoteSetup.setMark({ computerId: computer.id, personId, mark, value }).then((result) => {
-                if (!result.ok) {
-                  if (result.failure === "not-manager") actions.apply(props.settings, [computer.id]);
-                  return t.cloud.members.failed[result.failure](computer.name);
-                }
-                actions.rosterChanged(computer.id, result.settings, result.people);
-                return null;
-              })
-            }
-            onRemovePerson={(person) =>
-              api.remoteSetup.removePerson({ computerId: computer.id, personId: person.id }).then((result) => {
-                if (!result.ok) {
-                  if (result.failure === "not-manager") actions.apply(props.settings, [computer.id]);
-                  return { text: t.cloud.members.failed[result.failure](computer.name), bad: true, detail: "" };
-                }
-                actions.rosterChanged(computer.id, result.settings, result.people);
-                const removed = t.cloud.members.removed;
-                const keys = result.keys;
-                if (keys.state === "deleted") return { text: removed.deleted(person.name, keys.count, computer.name), bad: false, detail: "" };
-                if (keys.state === "failed") return { text: removed.failed(person.name), bad: true, detail: keys.detail };
-                if (keys.state === "shared") return { text: removed.shared(person.name, keys.count), bad: true, detail: "" };
-                return { text: removed[keys.state](person.name, computer.name), bad: true, detail: "" };
-              })
-            }
-            invites={invitesShownOf(probe?.reachable === true ? probe.invites : undefined, row.invite && live && members.staleSince === null, props.now)}
-            now={props.now}
-            onWithdraw={(inviteId) =>
-              api.remoteSetup.inviteWithdraw({ computerId: computer.id, inviteId }).then((result) => {
-                if (!result.ok) {
-                  if (result.failure === "not-allowed") actions.apply(props.settings, [computer.id]);
-                  return t.cloud.members.withdrawFailed;
-                }
-                actions.invitesChanged(computer.id, result.invites);
-                return null;
-              })
-            }
-          />
-        )}
-        {inviting && probe !== undefined && probe.reachable && (
-          <InviteSheet
-            computer={computer}
-            probe={probe}
-            route={routeOf(computer, probe)}
-            viewer={viewer}
-            managerNames={managerNames}
-            onRoute={() => {
-              setInviting(false);
-              setOpened("line");
-            }}
-            onInvites={(invites) => actions.invitesChanged(computer.id, invites)}
-            onClose={() => setInviting(false)}
-          />
-        )}
-      </FactRow>
-      <FactRow
-        label={rows.line}
-        open={opened === "line"}
-        onToggle={() => flip("line")}
-        value={lineText}
-        end={
-          <button
-            type="button"
-            className="pv-btn line cl-row-btn"
-            data-remeasure
-            disabled={!remeasureEnabled(comparing || asked, line.state.kind === "measuring")}
-            onClick={() => {
-              setOpened("line");
-              setAsked(true);
-            }}
-          >
-            {t.cloud.lines.remeasure}
-          </button>
-        }
-      >
-        <LinesPanel computer={computer} probe={probe} viewer={viewer} onInUse={setMeasured} onMeasuring={setComparing} asked={asked} onAskTaken={takeAsk} still={props.opened === "line"} />
-      </FactRow>
-      <FactRow label={rows.details} open={opened === "details"} onToggle={() => flip("details")} value={rows.detailsSummary(computer.ssh, os === "unknown" ? null : t.cloud.os[os])}>
-        <DetailsPanel
+          </span>
+        </div>
+      )}
+      {inviting && probe !== undefined && probe.reachable && (
+        <InviteSheet
           computer={computer}
           probe={probe}
+          route={routeOf(computer, probe)}
           viewer={viewer}
-          now={props.now}
-          editing={editing}
-          onEditing={setEditing}
-          onSaved={(next, reprobe) => {
-            setEditing(null);
-            actions.apply(next, reprobe ? [computer.id] : []);
-          }}
-          onLoginDir={(dir) => {
-            void api.remoteSetup
-              .update({ id: computer.id, name: computer.name, ssh: computer.ssh, claudeConfigDir: dir })
-              .then((next) => actions.apply(next, [computer.id]));
-          }}
+          managerNames={managerNames}
+          onRoute={() => setInviting(false)}
+          onInvites={(invites) => actions.invitesChanged(computer.id, invites)}
+          onClose={() => setInviting(false)}
         />
-        {editing === "me" && probe !== undefined && probe.reachable && (
-          <IdentityEditor
-            computer={computer}
-            probe={probe}
-            renaming
-            suggestion={computer.me?.name ?? others}
-            onCancel={() => setEditing(null)}
-            onDone={(next) => {
-              setEditing(null);
-              actions.apply(next, [computer.id]);
-            }}
-          />
-        )}
-      </FactRow>
+      )}
     </div>
   );
 }
 
-function FactRow(props: { label: string; value: React.ReactNode; open: boolean; onToggle: () => void; end?: React.ReactNode; children: React.ReactNode }) {
+function DetailRow(props: { label: string; row: string; value: React.ReactNode; under?: React.ReactNode; title?: string }) {
   return (
-    <div className="cl-fact" data-open={props.open || undefined}>
-      <div className="cl-fact-row">
-        <button type="button" className="cl-fact-head" aria-expanded={props.open} onClick={props.onToggle}>
-          <span className="cl-fact-label cloud-secondary">{props.label}</span>
-          <span className="cl-fact-value">{props.value}</span>
-        </button>
-        {props.end !== null && props.end !== undefined && <span className="cl-fact-end">{props.end}</span>}
-      </div>
-      {props.open && <div className="cl-fact-body">{props.children}</div>}
-    </div>
-  );
-}
-
-/** 详情一行：标签 · 值 · 行尾的按钮；under 是这一行下面的一句（为什么点不了、连不上时的说明） */
-function DetailRow(props: { label: string; row?: string; bad?: boolean; title?: string; value: React.ReactNode; end?: React.ReactNode; under?: React.ReactNode }) {
-  return (
-    <div className="cl-detail" data-row={props.row}>
-      <dt>{props.label}</dt>
-      <dd className="cl-detail-value" data-bad={props.bad || undefined} title={props.title}>
+    <div className="cl-row cl-detail" data-row={props.row}>
+      <span className="cl-row-name">{props.label}</span>
+      <span className="cl-row-end cl-detail-value" title={props.title}>
         {props.value}
-      </dd>
-      {props.end !== undefined && props.end !== null && <dd className="cl-detail-end">{props.end}</dd>}
-      {props.under !== undefined && props.under !== null && props.under !== false && <dd className="cl-detail-under">{props.under}</dd>}
+      </span>
+      {props.under !== undefined && props.under !== null && props.under !== false && <div className="cl-row-under">{props.under}</div>}
     </div>
   );
 }
 
-/** 卡上以前的那些事实：名字与地址（在行里改）、系统、Claude Code、登录（几个登录目录时行尾选一个）、记录保留多久、我在这台上的名字 */
 function DetailsPanel(props: {
   computer: CloudComputer;
   probe: CloudProbe | undefined;
   viewer: CloudViewer;
   now: number;
-  editing: DetailEdit;
-  onEditing: (edit: DetailEdit) => void;
-  onSaved: (next: CloudSettings, reprobe: boolean) => void;
-  onLoginDir: (dir: string | null) => void;
+  settings: CloudSettings;
+  actions: CardActions;
+  onRemove: () => Promise<void>;
 }) {
   const t = useT();
+  const w = t.cloud.cards;
   const [longer, setLonger] = useState(false);
-  const { computer, probe, editing } = props;
+  const { computer, probe, actions } = props;
   const os = osOf(computer, probe);
   const reachable = probe !== undefined && probe.reachable ? probe : null;
   const retention = reachable !== null && reachable.python3 ? retentionRowOf(reachable.retention, props.viewer) : null;
   const me = shownMeOf(computer, probe);
-  const login = reachable !== null && reachable.python3 ? loginStateOf(reachable) : null;
+  const login = reachable !== null && reachable.python3 && reachable.claudePath !== null ? loginStateOf(reachable) : null;
   const choices = reachable !== null && reachable.python3 ? loginChoicesOf(reachable.loginDirs) : null;
-  const cancel = (): void => props.onEditing(null);
+  const saved = (next: CloudSettings, reprobe: boolean): void => actions.apply(next, reprobe ? [computer.id] : []);
   return (
-    <>
-      <dl className="cl-details">
-        {detailControlOf("name", editing) === "save-cancel" ? (
-          <NameEditRow computer={computer} onCancel={cancel} onSaved={(next) => props.onSaved(next, false)} />
-        ) : (
-          <DetailRow
-            label={t.cloud.nameLabel}
-            row="name"
-            value={<span>{computer.name}</span>}
-            end={
-              <button type="button" className="pv-btn line cl-row-btn" data-rename-computer onClick={() => props.onEditing("name")}>
-                {t.cloud.rename}
-              </button>
-            }
-          />
-        )}
-        {detailControlOf("address", editing) === "save-cancel" ? (
-          <AddressEditRow computer={computer} onCancel={cancel} onSaved={(next) => props.onSaved(next, true)} />
-        ) : (
-          <DetailRow
-            label={t.cloud.address}
-            row="address"
-            value={<span>{computer.ssh}</span>}
-            end={
-              <button type="button" className="pv-btn line cl-row-btn" data-edit onClick={() => props.onEditing("address")}>
-                {t.cloud.edit}
-              </button>
-            }
-          />
-        )}
-        {os !== "unknown" && <DetailRow label={t.cloud.osLabel} row="os" value={t.cloud.os[os]} />}
-        {reachable !== null && reachable.claudePath === null && (
-          <DetailRow
-            label={t.cloud.claude}
-            row="claude"
-            bad
-            value={
-              <>
-                <Icon name="triangle-alert" size={14} strokeWidth={1.8} />
-                {t.cloud.claudeMissing(computer.name)}
-              </>
-            }
-          />
-        )}
-        {reachable !== null && login !== null && (
-          <DetailRow
-            label={t.cloud.login}
-            row="login"
-            bad={login.kind === "expired"}
-            title={login.kind === "expired" ? undefined : login.dir?.dir}
-            value={<LoginValue state={login} probe={reachable} computer={computer.name} now={props.now} t={t} />}
-            end={choices === null ? null : <LoginChoice choices={choices} current={computer.claudeConfigDir} computer={computer.name} now={props.now} onPick={props.onLoginDir} />}
-          />
-        )}
-        {retention !== null && (
-          <DetailRow
-            label={t.cloud.retention.label}
-            row="retention"
-            value={<span>{retention.value.kind === "days" ? t.cloud.retention.value(retention.value.days) : t.cloud.retention.unknownValue}</span>}
-            end={
-              retention.longer ? (
-                <Disclosure className="cl-row-btn" open={longer} onToggle={() => setLonger((v) => !v)}>
+    <div className="cl-details">
+      <NameField computer={computer} onSaved={(next) => saved(next, false)} />
+      <AddressField computer={computer} onSaved={(next) => saved(next, true)} />
+      {os !== "unknown" && <DetailRow label={t.cloud.osLabel} row="os" value={<span className="cloud-secondary">{t.cloud.os[os]}</span>} />}
+      {reachable !== null && login !== null && (
+        <DetailRow
+          label={t.cloud.login}
+          row="login"
+          title={choices === null && login.kind !== "expired" ? login.dir?.dir : undefined}
+          value={
+            choices === null ? (
+              <span className="cloud-secondary">
+                <LoginValue state={login} probe={reachable} computer={computer.name} now={props.now} t={t} />
+              </span>
+            ) : (
+              <LoginChoice
+                choices={choices}
+                current={computer.claudeConfigDir}
+                computer={computer.name}
+                now={props.now}
+                onPick={(dir) => {
+                  void api.remoteSetup.update({ id: computer.id, name: computer.name, ssh: computer.ssh, claudeConfigDir: dir }).then((next) => saved(next, true));
+                }}
+              />
+            )
+          }
+        />
+      )}
+      {retention !== null && (
+        <DetailRow
+          label={t.cloud.retention.label}
+          row="retention"
+          value={
+            <>
+              <span className="cloud-secondary">{retention.value.kind === "days" ? t.cloud.retention.value(retention.value.days) : t.cloud.retention.unknownValue}</span>
+              {retention.longer && (
+                <Disclosure open={longer} onToggle={() => setLonger((v) => !v)}>
                   {t.cloud.retention.longer}
                 </Disclosure>
-              ) : null
-            }
-          />
-        )}
-        {me !== null && (
-          <DetailRow
-            label={t.cloud.rows.meName}
-            row="me"
-            value={<span>{me.name}</span>}
-            end={
-              reachable !== null && reachable.python3 && detailControlOf("me", editing) === "edit" ? (
-                <button type="button" className="pv-btn line cl-row-btn" data-rename onClick={() => props.onEditing("me")}>
-                  {t.cloud.renameMe}
-                </button>
-              ) : null
-            }
-          />
-        )}
-      </dl>
-      {retention !== null && retention.longer && longer && reachable !== null && reachable.retention !== undefined && (
-        <RetentionDetail retention={reachable.retention} home={reachable.home} account={computer.ssh.includes("@") ? (computer.ssh.split("@")[0] ?? null) : null} />
+              )}
+            </>
+          }
+          under={
+            retention.longer && longer && reachable !== null && reachable.retention !== undefined ? (
+              <RetentionDetail retention={reachable.retention} home={reachable.home} account={computer.ssh.includes("@") ? (computer.ssh.split("@")[0] ?? null) : null} />
+            ) : null
+          }
+        />
       )}
-    </>
+      {me !== null && <MeField computer={computer} probe={reachable} name={me.name} onDone={(next) => saved(next, true)} />}
+      <RemoveRow label={w.removeComputer} description={w.removeComputerDesc} name={computer.name} pending={false} onRemove={props.onRemove} />
+    </div>
   );
 }
 
-/** 打开时光标在框里、字全选上；Enter 存（输入法组字时不算），Esc 不改 */
-function useEditField(): React.RefObject<HTMLInputElement | null> {
-  const ref = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    ref.current?.focus({ preventScroll: true });
-    ref.current?.select();
-  }, []);
-  return ref;
-}
-
-function NameEditRow(props: { computer: CloudComputer; onCancel: () => void; onSaved: (next: CloudSettings) => void }) {
+/** 没改过时 Esc 不在这里吞掉，照常收起卡片 */
+function InlineField(props: {
+  label: string;
+  row: string;
+  value: string;
+  draft: string;
+  onDraft: (next: string) => void;
+  canSave: boolean;
+  busy: boolean;
+  onSave: () => void;
+  invalid: boolean;
+  placeholder?: string;
+  maxLength?: number;
+  mono?: boolean;
+  under?: React.ReactNode;
+  disabled?: boolean;
+}) {
   const t = useT();
-  const { computer } = props;
-  const [name, setName] = useState(computer.name);
-  const [saving, setSaving] = useState(false);
-  const ref = useEditField();
-  const state = nameSaveOf(name, computer.name, isCloudComputerName);
-  const save = (): void => {
-    if (!state.enabled || saving) return;
-    setSaving(true);
-    void api.remoteSetup
-      .update({ id: computer.id, name: name.trim(), ssh: computer.ssh, claudeConfigDir: computer.claudeConfigDir })
-      .then(props.onSaved)
-      .finally(() => setSaving(false));
-  };
+  const dirty = props.draft !== props.value;
   return (
     <DetailRow
-      label={t.cloud.nameLabel}
-      row="name"
+      label={props.label}
+      row={props.row}
       value={
-        <input
-          ref={ref}
-          className="pv-input cl-detail-input"
-          value={name}
-          maxLength={40}
-          aria-label={t.cloud.nameLabel}
-          aria-invalid={state.invalid || undefined}
-          onChange={(event) => setName(event.target.value)}
-          onKeyDown={(event) => {
-            if (isFieldSubmitKey(event, "enter")) save();
-            else if (event.key === "Escape") props.onCancel();
-          }}
-        />
+        <>
+          {(dirty || props.busy) && (
+            <button type="button" className="pv-btn line" data-role="save" disabled={!props.canSave || props.busy} onClick={props.onSave}>
+              {props.busy && <Icon name="loader-circle" size={14} spin />}
+              {t.cloud.cards.action.save}
+            </button>
+          )}
+          <input
+            className="pv-input cl-field"
+            value={props.draft}
+            spellCheck={false}
+            maxLength={props.maxLength}
+            disabled={props.disabled}
+            aria-label={props.label}
+            placeholder={props.placeholder}
+            aria-invalid={props.invalid || undefined}
+            onChange={(event) => props.onDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (isFieldSubmitKey(event, "enter")) {
+                event.preventDefault();
+                if (props.canSave && !props.busy) props.onSave();
+              } else if (event.key === "Escape" && !event.nativeEvent.isComposing && dirty) {
+                event.preventDefault();
+                props.onDraft(props.value);
+              }
+            }}
+          />
+        </>
       }
-      end={<SaveCancel saveLabel={t.cloud.save} disabled={!state.enabled || saving} onSave={save} onCancel={props.onCancel} />}
-      under={state.invalid ? <span className="cloud-field-hint" data-bad role="alert">{t.cloud.nameInvalid}</span> : null}
+      under={props.under}
     />
   );
 }
 
-/** 存地址之前先连一次：连不上什么都不存，那一行还在改，下面是连不上的说明（主机钥匙变了的那一条也在这里确认） */
-function AddressEditRow(props: { computer: CloudComputer; onCancel: () => void; onSaved: (next: CloudSettings) => void }) {
+function NameField(props: { computer: CloudComputer; onSaved: (next: CloudSettings) => void }) {
   const t = useT();
   const { computer } = props;
-  const [ssh, setSsh] = useState(computer.ssh);
+  const [draft, setDraft] = useState(computer.name);
+  const [saving, setSaving] = useState(false);
+  useLayoutEffect(() => setDraft(computer.name), [computer.name]);
+  const state = nameSaveOf(draft, computer.name, isCloudComputerName);
+  const save = (): void => {
+    if (!state.enabled || saving) return;
+    setSaving(true);
+    void api.remoteSetup
+      .update({ id: computer.id, name: draft.trim(), ssh: computer.ssh, claudeConfigDir: computer.claudeConfigDir })
+      .then(props.onSaved)
+      .finally(() => setSaving(false));
+  };
+  return (
+    <InlineField
+      label={t.cloud.nameLabel}
+      row="name"
+      value={computer.name}
+      draft={draft}
+      onDraft={setDraft}
+      canSave={state.enabled}
+      busy={saving}
+      onSave={save}
+      invalid={state.invalid}
+      maxLength={40}
+      under={
+        state.invalid ? (
+          <span className="cloud-field-hint" data-bad role="alert">
+            {t.cloud.nameInvalid}
+          </span>
+        ) : null
+      }
+    />
+  );
+}
+
+/** 先连一次再存：存下一个连不上的地址，整张卡就坏了 */
+function AddressField(props: { computer: CloudComputer; onSaved: (next: CloudSettings) => void }) {
+  const t = useT();
+  const { computer } = props;
+  const [draft, setDraft] = useState(computer.ssh);
   const [connecting, setConnecting] = useState(false);
   const [failed, setFailed] = useState<Extract<CloudProbe, { reachable: false }> | null>(null);
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
-  const ref = useEditField();
-  const state = addressSaveOf(ssh, computer.ssh, addressProblemOf(ssh), connecting);
-  const draft = (): CloudComputerDraft => ({ name: computer.name, ssh: ssh.trim(), claudeConfigDir: computer.claudeConfigDir });
+  useLayoutEffect(() => setDraft(computer.ssh), [computer.ssh]);
+  const state = addressSaveOf(draft, computer.ssh, addressProblemOf(draft), connecting);
   const save = (): void => {
     if (!state.enabled) return;
+    const next = { name: computer.name, ssh: draft.trim(), claudeConfigDir: computer.claudeConfigDir };
     setConnecting(true);
     setFailed(null);
     void api.remoteSetup
-      .probe({ draft: draft() })
+      .probe({ draft: next })
       .then(async (probe) => {
         if (!probe.reachable) {
           setFailed(probe);
           return;
         }
-        props.onSaved(await api.remoteSetup.update({ id: computer.id, ...draft() }));
+        props.onSaved(await api.remoteSetup.update({ id: computer.id, ...next }));
       })
       .finally(() => setConnecting(false));
   };
   return (
-    <DetailRow
+    <InlineField
       label={t.cloud.address}
       row="address"
-      value={
-        <input
-          ref={ref}
-          className="pv-input cl-detail-input"
-          value={ssh}
-          spellCheck={false}
-          aria-label={t.cloud.address}
-          placeholder={t.cloud.sshPlaceholder}
-          aria-invalid={state.problem !== null || undefined}
-          onChange={(event) => {
-            setSsh(event.target.value);
-            setFailed(null);
-          }}
-          onKeyDown={(event) => {
-            if (isFieldSubmitKey(event, "enter")) save();
-            else if (event.key === "Escape") props.onCancel();
-          }}
-        />
-      }
-      end={<SaveCancel saveLabel={connecting ? t.cloud.checking : t.cloud.save} busy={connecting} disabled={!state.enabled} onSave={save} onCancel={props.onCancel} />}
+      value={computer.ssh}
+      draft={draft}
+      onDraft={(next) => {
+        setDraft(next);
+        setFailed(null);
+      }}
+      canSave={state.enabled}
+      busy={connecting}
+      onSave={save}
+      invalid={state.problem !== null}
+      placeholder={t.cloud.sshPlaceholder}
       under={
         state.problem !== null ? (
           <AddressHint problem={state.problem} invalid={t.cloud.sshInvalid} />
@@ -1000,13 +1052,13 @@ function AddressEditRow(props: { computer: CloudComputer; onCancel: () => void; 
           <Unreachable
             reason={failed.reason}
             detail={failed.detail}
-            ssh={ssh.trim()}
+            ssh={draft.trim()}
             computer={computer.name}
             onRetry={save}
             busy={connecting}
             confirmed={confirmed}
             onConfirmed={(recheck) => {
-              setConfirmed({ ssh: ssh.trim(), recheck });
+              setConfirmed({ ssh: draft.trim(), recheck });
               save();
             }}
           />
@@ -1016,40 +1068,16 @@ function AddressEditRow(props: { computer: CloudComputer; onCancel: () => void; 
   );
 }
 
-function SaveCancel(props: { saveLabel: string; busy?: boolean; disabled: boolean; onSave: () => void; onCancel: () => void }) {
+/** 改名字要那边的助手来写，连不上、没有 python3 时只读 */
+function MeField(props: { computer: CloudComputer; probe: Reachable | null; name: string; onDone: (next: CloudSettings) => void }) {
   const t = useT();
-  return (
-    <span className="cl-detail-actions">
-      <button type="button" className="pv-btn line cl-row-btn" data-role="save" disabled={props.disabled} onClick={props.onSave}>
-        {props.busy === true && <Icon name="loader-circle" size={14} spin />}
-        {props.saveLabel}
-      </button>
-      <button type="button" className="pv-btn line cl-row-btn" data-role="cancel" onClick={props.onCancel}>
-        {t.cloud.cancel}
-      </button>
-    </span>
-  );
-}
-
-function IdentityEditor(props: {
-  computer: CloudComputer;
-  probe: Reachable;
-  renaming: boolean;
-  suggestion: string;
-  /** 第一次起名没有取消：起名是必需的 */
-  onCancel: (() => void) | undefined;
-  onDone: (settings: CloudSettings) => void;
-}) {
-  const t = useT();
-  const { computer, probe } = props;
-  const [name, setName] = useState(props.renaming ? (probe.me?.name ?? props.suggestion) : props.suggestion);
+  const { computer } = props;
+  const [draft, setDraft] = useState(props.name);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [pickedId, setPickedId] = useState<string | null>(null);
-  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: props.renaming });
-  const nameProblem = personNameProblem(name);
-  const valid = nameProblem === null && !(props.renaming && name.trim() === probe.me?.name);
-  /** 助手 / 调用的失败优先；空着不说 */
+  useLayoutEffect(() => setDraft(props.name), [props.name]);
+  const nameProblem = personNameProblem(draft);
+  const editable = props.probe !== null && props.probe.python3;
   const hint =
     problem ??
     (nameProblem === "too-long"
@@ -1057,11 +1085,69 @@ function IdentityEditor(props: {
       : nameProblem === "bad-char" || nameProblem === "invisible"
         ? t.cloud.identityNameProblem[nameProblem]
         : null);
-  // 从侧栏「起个名字」跳过来时那一行可能在下面：打开时滚进视野并聚焦输入框
+  const canSave = editable && nameProblem === null && draft.trim() !== props.name;
+  const save = (): void => {
+    if (!canSave || busy) return;
+    const trimmed = draft.trim();
+    setBusy(true);
+    setProblem(null);
+    void api.remoteSetup
+      .setName({ computerId: computer.id, name: trimmed })
+      .then((outcome) => {
+        if (outcome.ok) props.onDone(outcome.settings);
+        else if (outcome.failure === "taken") setProblem(t.cloud.identityTaken(trimmed, computer.name));
+        else setProblem(t.cloud.identityFailed[outcome.failure](computer.name));
+      })
+      .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <InlineField
+      label={t.cloud.rows.meName}
+      row="me"
+      value={props.name}
+      draft={draft}
+      onDraft={(next) => {
+        setDraft(next);
+        setProblem(null);
+      }}
+      canSave={canSave}
+      busy={busy}
+      onSave={save}
+      invalid={hint !== null && draft !== props.name}
+      disabled={!editable}
+      placeholder={t.cloud.identityPlaceholder}
+      under={
+        hint !== null && draft !== props.name ? (
+          <span className="cloud-field-hint" data-bad role="alert">
+            {hint}
+          </span>
+        ) : null
+      }
+    />
+  );
+}
+
+function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; suggestion: string; onDone: (settings: CloudSettings) => void }) {
+  const t = useT();
+  const { computer, probe } = props;
+  const [name, setName] = useState(props.suggestion);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: false });
+  const nameProblem = personNameProblem(name);
+  const valid = nameProblem === null;
+  const hint =
+    problem ??
+    (nameProblem === "too-long"
+      ? t.cloud.identityNameProblem["too-long"](PERSON_NAME_MAX)
+      : nameProblem === "bad-char" || nameProblem === "invisible"
+        ? t.cloud.identityNameProblem[nameProblem]
+        : null);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    inputRef.current?.scrollIntoView({ block: "center" });
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   }, [computer.id]);
   const finish = (result: Promise<CloudNameResult>, attempted: string): void => {
     setBusy(true);
@@ -1083,36 +1169,36 @@ function IdentityEditor(props: {
     finish(api.remoteSetup.setName({ computerId: computer.id, name: trimmed }), trimmed);
   };
   return (
-    <div className="cloud-editor cloud-identity" data-computer={computer.id}>
-      <div className="cloud-field">
-        <span className="cloud-field-row">
-          <input
-            ref={inputRef}
-            className="pv-input cloud-me-input"
-            value={name}
-            aria-label={t.cloud.identityLabel}
-            placeholder={t.cloud.identityPlaceholder}
-            aria-invalid={hint !== null ? true : undefined}
-            onChange={(event) => {
-              setName(event.target.value);
-              setProblem(null);
-              setPickedId(null);
-            }}
-            onKeyDown={(event) => {
-              if (isFieldSubmitKey(event, "enter")) save();
-            }}
-          />
-          <button type="button" className="pv-btn line" data-role="save" disabled={!valid || busy} onClick={save}>
-            {busy && pickedId === null && <Icon name="loader-circle" size={14} spin />}
-            {t.cloud.identitySave}
-          </button>
+    <div className="cloud-identity" data-computer={computer.id}>
+      <StepSay>{t.cloud.rows.todo.named}</StepSay>
+      {hint !== null && (
+        <span className="cloud-field-hint" data-bad role="alert">
+          {hint}
         </span>
-        {hint !== null && (
-          <span className="cloud-field-hint" data-bad role="alert">
-            {hint}
-          </span>
-        )}
-      </div>
+      )}
+      <StepActions>
+        <input
+          ref={inputRef}
+          className="pv-input cloud-me-input"
+          data-focus
+          value={name}
+          aria-label={t.cloud.identityLabel}
+          placeholder={t.cloud.identityPlaceholder}
+          aria-invalid={hint !== null ? true : undefined}
+          onChange={(event) => {
+            setName(event.target.value);
+            setProblem(null);
+            setPickedId(null);
+          }}
+          onKeyDown={(event) => {
+            if (isFieldSubmitKey(event, "enter")) save();
+          }}
+        />
+        <button type="button" className="pv-btn line" data-role="save" disabled={!valid || busy} onClick={save}>
+          {busy && pickedId === null && <Icon name="loader-circle" size={14} spin />}
+          {t.cloud.cards.action.save}
+        </button>
+      </StepActions>
       <NamePicker
         view={view}
         busy={busy}
@@ -1120,13 +1206,6 @@ function IdentityEditor(props: {
         onCancel={() => setPickedId(null)}
         onConfirm={(choice) => finish(api.remoteSetup.adopt({ computerId: computer.id, personId: choice.personId }), choice.name)}
       />
-      {props.onCancel !== undefined && (
-        <div className="cloud-editor-foot">
-          <button type="button" className="pv-btn line" onClick={props.onCancel}>
-            {t.cloud.cancel}
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -1204,110 +1283,106 @@ function MembersSection(props: {
         case "remove":
           return [
             { id: "rule", label: "", rule: true },
-            { id: item.kind, label: words.remove, danger: true, onSelect: () => setAsked({ kind: "remove", personId: person.id }) },
+            { id: item.kind, label: words.remove, icon: "trash-2", danger: true, keepOpen: true, onSelect: () => setAsked({ kind: "remove", personId: person.id }) },
           ];
         case "rename-me":
           return [{ id: item.kind, label: t.cloud.renameMe, onSelect: props.onRename }];
         case "picture-me":
           return [{ id: item.kind, label: words.changePicture, onSelect: () => setChoosing(true) }];
         case "step-down":
-          return [{ id: item.kind, label: words.stepDownMe, onSelect: () => setAsked({ kind: "step-down", personId: person.id }) }];
+          return [{ id: item.kind, label: words.stepDownMe, keepOpen: true, onSelect: () => setAsked({ kind: "step-down", personId: person.id }) }];
         case "step-down-blocked":
           return [{ id: item.kind, label: words.stepDownMe, subLabel: words.lastManager, disabled: true }];
       }
     });
-  const pendingPerson = pending === null ? undefined : props.people.find((person) => person.id === pending.personId);
+  /** 二段式照侧栏移除共享工作区：菜单里第二屏是后果、取消与标红的确认 */
+  const confirmOf = (person: CloudMember): MenuItem[] | null => {
+    if (pending === null || pending.personId !== person.id) return null;
+    const stepDown = pending.kind === "step-down";
+    const ask = stepDown ? words.stepDownAsk : person.hasKey ? words.removeAsk.key(person.name, props.computer.name) : words.removeAsk.noKey(person.name, props.computer.name);
+    return [
+      { id: "ask", label: ask, fact: true },
+      { id: "cancel", label: stepDown ? words.stepDownKeep : words.removeKeep, icon: "x", keepOpen: true, onSelect: () => setAsked(null) },
+      {
+        id: "confirm",
+        label: stepDown ? words.stepDownConfirm : words.removeConfirm,
+        icon: stepDown ? undefined : "trash-2",
+        danger: true,
+        disabled: busy !== null,
+        onSelect: () => (stepDown ? mark(person, "manager", false) : remove(person)),
+      },
+    ];
+  };
   const meName = props.people.find((person) => person.id === props.meId)?.name ?? null;
   return (
-    <div className="cloud-section cloud-members" data-stale={props.staleSince !== null || undefined}>
-      {props.staleSince !== null && <p className="cloud-field-hint">{words.stale(relativeTime(props.staleSince, t))}</p>}
-      <ul className="cloud-people-grid">
+    <div className="cloud-members" data-stale={props.staleSince !== null || undefined}>
+      {props.staleSince !== null && <p className="cl-step-say">{words.stale(relativeTime(props.staleSince, t))}</p>}
+      <ul className="cl-rows cl-people">
         {memberOrderOf(props.people, props.meId).map((person) => {
-          const items = menuOf(person);
+          const items = confirmOf(person) ?? menuOf(person);
           const caption = memberCaptionOf(person, props.meId)
             .map((part) => words[part])
             .join(words.captionSeparator);
           return (
-            <li key={person.id} className="cloud-person" data-busy={busy === person.id || undefined}>
+            <li key={person.id} className="cl-row cloud-person" data-busy={busy === person.id || undefined}>
               {person.id === props.meId ? (
-                <button
-                  type="button"
-                  className="cloud-person-picture"
-                  aria-label={words.changePicture}
-                  title={words.changePicture}
-                  onClick={() => setChoosing(true)}
-                >
-                  <PersonAvatar name={person.name} size={32} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
+                <button type="button" className="cloud-person-picture" aria-label={words.changePicture} title={words.changePicture} onClick={() => setChoosing(true)}>
+                  <PersonAvatar name={person.name} size={24} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
                 </button>
               ) : (
-                <PersonAvatar name={person.name} size={32} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
+                <PersonAvatar name={person.name} size={24} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
               )}
-              <span className="cloud-person-text">
-                <span className="cloud-person-name">{person.name}</span>
+              <span className="cl-row-name cloud-person-name">{person.name}</span>
+              <span className="cl-row-fact">
                 {caption !== "" && <span className="cloud-person-caption cloud-secondary">{caption}</span>}
+                <MemberLine line={person.line} now={props.now} />
               </span>
-              <MemberLine line={person.line} now={props.now} />
-              {busy === person.id && <Icon name="loader-circle" size={14} spin />}
-              {items.length > 0 && busy !== person.id && (
-                <Menu
-                  items={items}
-                  panelMinWidth={160}
-                  trigger={({ open, toggle }) => (
-                    <button
-                      type="button"
-                      className="quiet-control cloud-person-more"
-                      data-open={open || undefined}
-                      aria-label={words.more(person.name)}
-                      title={words.more(person.name)}
-                      disabled={busy !== null}
-                      onClick={toggle}
-                    >
-                      <Icon name="ellipsis-vertical" size={14} strokeWidth={1.8} />
-                    </button>
-                  )}
-                />
-              )}
+              <span className="cl-row-end">
+                {busy === person.id && <Icon name="loader-circle" size={14} spin />}
+                {items.length > 0 && busy !== person.id && (
+                  <Menu
+                    items={items}
+                    align="end"
+                    panelMinWidth={200}
+                    panelMaxWidth={280}
+                    onOpenChange={(open) => {
+                      if (!open) setAsked((was) => (was?.personId === person.id ? null : was));
+                    }}
+                    trigger={({ open, toggle }) => (
+                      <button
+                        type="button"
+                        className="quiet-control cl-more"
+                        data-open={open || undefined}
+                        aria-label={words.more(person.name)}
+                        title={words.more(person.name)}
+                        disabled={busy !== null}
+                        onClick={toggle}
+                      >
+                        <Icon name="ellipsis-vertical" size={14} strokeWidth={1.8} />
+                      </button>
+                    )}
+                  />
+                )}
+              </span>
             </li>
           );
         })}
         {props.invites.map((invite) => (
-          <li key={invite.id} className="cloud-person cloud-person-invite" data-invite={invite.id} data-busy={busy === invite.id || undefined}>
+          <li key={invite.id} className="cl-row cloud-person-invite" data-invite={invite.id} data-busy={busy === invite.id || undefined}>
             <span className="cloud-invite-mark" aria-hidden="true">
-              <Icon name="user" size={16} strokeWidth={1.8} />
+              <Icon name="user" size={14} strokeWidth={1.8} />
             </span>
-            <span className="cloud-person-text cloud-secondary">{words.inviting(invite.hoursLeft)}</span>
-            <button type="button" className="pv-btn line cl-row-btn" disabled={busy !== null} onClick={() => run(invite.id, () => props.onWithdraw(invite.id).then(setProblem))}>
-              {busy === invite.id && <Icon name="loader-circle" size={14} spin />}
-              {words.withdraw}
-            </button>
+            <span className="cl-row-fact cloud-secondary">{words.inviting(invite.hoursLeft)}</span>
+            <span className="cl-row-end">
+              <button type="button" className="pv-btn line" disabled={busy !== null} onClick={() => run(invite.id, () => props.onWithdraw(invite.id).then(setProblem))}>
+                {busy === invite.id && <Icon name="loader-circle" size={14} spin />}
+                {words.withdraw}
+              </button>
+            </span>
           </li>
         ))}
       </ul>
       {choosing && meName !== null && <PictureChooser name={meName} onClose={() => setChoosing(false)} />}
-      {pending !== null && pendingPerson !== undefined && (
-        <div className="cloud-confirm cloud-member-confirm" role="alert">
-          <p>
-            {pending.kind === "step-down"
-              ? words.stepDownAsk
-              : pendingPerson.hasKey
-                ? words.removeAsk.key(pendingPerson.name, props.computer.name)
-                : words.removeAsk.noKey(pendingPerson.name, props.computer.name)}
-          </p>
-          <span className="cloud-actions">
-            <button
-              type="button"
-              className="pv-btn danger-solid"
-              disabled={busy !== null}
-              onClick={() => (pending.kind === "step-down" ? mark(pendingPerson, "manager", false) : remove(pendingPerson))}
-            >
-              {pending.kind === "step-down" ? words.stepDownConfirm : words.removeConfirm}
-            </button>
-            <button type="button" className="pv-btn line" disabled={busy !== null} onClick={() => setAsked(null)}>
-              {pending.kind === "step-down" ? words.stepDownKeep : words.removeKeep}
-            </button>
-          </span>
-        </div>
-      )}
       {notice !== null && <RemovalLine notice={notice} />}
       {problem !== null && (
         <span className="cloud-field-hint" data-bad role="alert">

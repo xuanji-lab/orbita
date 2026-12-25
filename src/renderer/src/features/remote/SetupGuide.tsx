@@ -6,17 +6,10 @@ import { api } from "../../api";
 import { Icon, type IconName } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import {
-  addressProblemOf,
-  authorizeKeyCommand,
-  CLAUDE_DEFAULT_RETENTION_DAYS,
   copyText,
-  createAccountCommand,
-  isAccountName,
   RETENTION_DAYS,
   retentionCommand,
   retentionNoticeOf,
-  sshTargetFor,
-  switchAccountCommand,
 } from "./setup-guide.ts";
 
 /** 一句带状态的话：状态色只在图标上，字是正文（quiet = 次要） */
@@ -86,17 +79,6 @@ function folded(command: string): string {
   return `${command.slice(0, command.indexOf("'") + 1)}…${command.slice(command.lastIndexOf("'"))}`;
 }
 
-function SharingNotice() {
-  const g = useT().cloud.guide;
-  return (
-    <div className="cloud-notice" role="note">
-      <Note tone="warn">{g.noticeTitle}</Note>
-      <p>{g.noticeAccess}</p>
-      <p>{g.noticeBilling}</p>
-    </div>
-  );
-}
-
 export type LocalKey = { state: "loading" } | { state: "failed" } | { state: "ready"; key: CloudPublicKey | null };
 
 /** 取第一把校验得过的 */
@@ -148,139 +130,3 @@ export function AddressHint(props: { problem: SshAddressProblem | null; invalid:
   );
 }
 
-export function ProvideGuide(props: { onBack: () => void; onDone: () => void; onAddHere: (ssh: string) => void }) {
-  const t = useT();
-  const g = t.cloud.guide;
-  const [account, setAccount] = useState("team");
-  const [host, setHost] = useState("");
-  const [keyText, setKeyText] = useState("");
-  /** 框已清空，警告留到下一次输入 */
-  const [pastedPrivate, setPastedPrivate] = useState(false);
-  const [local] = useLocalKey();
-  const accountOk = isAccountName(account);
-  const hostTrimmed = host.trim();
-  const target = sshTargetFor(account, hostTrimmed);
-  const hostProblem = hostTrimmed === "" ? null : addressProblemOf(hostTrimmed, { serverHost: true });
-  const parsed = keyText.trim() === "" ? null : parsePublicKey(keyText);
-  const admin = { icon: "server" as const, label: g.runOnServerAdmin };
-  const asAccount = { icon: "server" as const, label: g.runOnServerAs(account) };
-  const createCommand = createAccountCommand(account);
-  const switchCommand = switchAccountCommand(account);
-  const retentionDefault = retentionCommand("default");
-  const onKeyInput = (next: string): void => {
-    const check = parsePublicKey(next);
-    if (!check.ok && check.problem === "private-key") {
-      // 私钥不回显
-      setKeyText("");
-      setPastedPrivate(true);
-      return;
-    }
-    setKeyText(next);
-    setPastedPrivate(false);
-  };
-  return (
-    <div className="cloud-editor cloud-guide" data-path="provide">
-      <div className="cloud-editor-title cloud-title">{g.provideTitle}</div>
-      <p>{g.provideIntro}</p>
-      <label className="cloud-field">
-        <span>{g.accountLabel}</span>
-        <input
-          className="pv-input cloud-mono cloud-account-input"
-          value={account}
-          maxLength={32}
-          aria-invalid={accountOk ? undefined : true}
-          onChange={(event) => setAccount(event.target.value)}
-        />
-        {/* 下一步拿这个名字在服务器上新建账号 */}
-        <span className="cloud-field-hint">{g.accountHint}</span>
-        {!accountOk && (
-          <span className="cloud-field-hint" data-bad>
-            {g.accountInvalid}
-          </span>
-        )}
-      </label>
-      <ol className="cloud-steps">
-        <li className="cloud-step">
-          <p className="cloud-step-text">{g.stepAccount}</p>
-          {createCommand !== null && <CopyBox text={createCommand} where={admin} />}
-          <p className="cloud-field-hint">{g.stepAccountNote}</p>
-        </li>
-        <li className="cloud-step">
-          <p className="cloud-step-text">{g.stepClaude(accountOk ? account : "…")}</p>
-          {switchCommand !== null && <CopyBox text={switchCommand} where={admin} />}
-        </li>
-        <li className="cloud-step">
-          <p className="cloud-step-text">{g.stepRetention(CLAUDE_DEFAULT_RETENTION_DAYS, RETENTION_DAYS)}</p>
-          {accountOk && retentionDefault !== null && <CopyBox text={retentionDefault} where={asAccount} preview={folded(retentionDefault)} />}
-        </li>
-        <li className="cloud-step">
-          <p className="cloud-step-text">{g.stepKey(accountOk ? account : "…")}</p>
-          <span className="cloud-field-row">
-            <textarea
-              className="pv-input cloud-mono cloud-key-paste"
-              value={keyText}
-              rows={3}
-              spellCheck={false}
-              placeholder={g.keyPlaceholder}
-              aria-invalid={pastedPrivate || (parsed !== null && !parsed.ok) ? true : undefined}
-              onChange={(event) => onKeyInput(event.target.value)}
-            />
-          </span>
-          {local.state === "ready" && local.key !== null && keyText === "" && (
-            <button type="button" className="pv-btn line cloud-use-mine" onClick={() => local.key !== null && onKeyInput(local.key.line)}>
-              {g.useMine}
-            </button>
-          )}
-          {pastedPrivate ? (
-            <span className="cloud-field-hint" data-bad role="alert" data-problem="private-key">
-              {g.keyProblem["private-key"]}
-            </span>
-          ) : parsed === null ? null : parsed.ok ? (
-            <>
-              {parsed.commentDropped && <span className="cloud-field-hint">{g.commentDropped}</span>}
-              {accountOk && <CopyBox text={authorizeKeyCommand(parsed)} where={asAccount} />}
-            </>
-          ) : parsed.problem === "empty" ? null : (
-            <span className="cloud-field-hint" data-bad role="alert" data-problem={parsed.problem}>
-              {g.keyProblem[parsed.problem]}
-            </span>
-          )}
-        </li>
-        <li className="cloud-step">
-          <p className="cloud-step-text">{g.stepTarget}</p>
-          <label className="cloud-field">
-            <span>{g.hostLabel}</span>
-            <input
-              className="pv-input cloud-mono"
-              value={host}
-              placeholder={g.hostPlaceholder}
-              aria-invalid={hostProblem !== null ? true : undefined}
-              onChange={(event) => setHost(event.target.value)}
-            />
-            <AddressHint problem={hostProblem} invalid={g.hostInvalid} />
-          </label>
-          {target === null ? <span className="cloud-field-hint">{g.targetPending}</span> : <CopyBox text={target} />}
-          <p className="cloud-field-hint">{g.reach}</p>
-        </li>
-      </ol>
-      <SharingNotice />
-      <div className="cloud-editor-foot">
-        <button
-          type="button"
-          className="pv-btn accent"
-          disabled={target === null}
-          onClick={() => target !== null && props.onAddHere(target)}
-        >
-          {g.addHere}
-        </button>
-        <button type="button" className="pv-btn line" onClick={props.onDone}>
-          {g.done}
-        </button>
-        <button type="button" className="pv-btn line cloud-back" onClick={props.onBack}>
-          <Icon name="arrow-left" size={14} strokeWidth={1.8} />
-          {g.back}
-        </button>
-      </div>
-    </div>
-  );
-}

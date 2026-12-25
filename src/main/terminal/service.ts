@@ -68,6 +68,8 @@ export class TerminalService {
   private readonly terminals = new Map<string, TerminalInfo>();
   private readonly buffers = new Map<string, { output: string; sequence: number }>();
   private readonly pendingCreates = new Map<string, PendingCreate>();
+  /** 从调用那一刻就登记：pendingCreates 要等运行时起来才有，这之间来的第二次 create 也得拿到同一个 */
+  private readonly opening = new Map<string, Promise<TerminalInfo>>();
   /** 创建途中被 kill 的 id：created 回来后补杀，防泄漏（Proma 的同款竞态修复） */
   private readonly cancelledCreates = new Set<string>();
 
@@ -80,9 +82,6 @@ export class TerminalService {
     if (!isTerminalId(request.terminalId)) throw new Error(`终端 id 不合法：${String(request.terminalId)}`);
     const existing = this.terminals.get(request.terminalId);
     if (existing !== undefined) return Promise.resolve(existing);
-    // 并发 create 同一 id（手快双击）共享同一个 promise
-    const inFlight = this.pendingCreates.get(request.terminalId);
-    if (inFlight !== undefined) return inFlight.promise;
     return this.open({ ...request, owner: { kind: "human" } });
   }
 
@@ -107,9 +106,14 @@ export class TerminalService {
     const existing = this.terminals.get(request.terminalId);
     if (existing !== undefined) return Promise.resolve(existing);
     // 并发 create 同一 id（手快双击）共享同一个 promise
-    const inFlight = this.pendingCreates.get(request.terminalId);
-    if (inFlight !== undefined) return inFlight.promise;
-    return this.startCreate(request);
+    const opening = this.opening.get(request.terminalId);
+    if (opening !== undefined) return opening;
+    const terminalId = request.terminalId;
+    const promise = this.startCreate(request).finally(() => {
+      if (this.opening.get(terminalId) === promise) this.opening.delete(terminalId);
+    });
+    this.opening.set(terminalId, promise);
+    return promise;
   }
 
   private async startCreate(request: TerminalOpenRequest): Promise<TerminalInfo> {
