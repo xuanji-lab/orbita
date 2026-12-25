@@ -18,7 +18,7 @@ import type { FileChangePayload, FileChangeView, MediaArtifact } from "./revert.
 import type { PromptImage, SentImage } from "./prompt-images.ts";
 import type { PromptFileRef, SentFileRef } from "./prompt-attachments.ts";
 import type { ReplyLang } from "./reply-language.ts";
-import type { CompactionSetting, Language } from "./settings.ts";
+import type { AnswerPreferences, AppSettings, CompactionSetting, Language } from "./settings.ts";
 import type { BrowserToolOutcome, BrowserToolRequest } from "./browser.ts";
 import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "./computer-use.ts";
 import type {
@@ -1089,6 +1089,8 @@ export type AgentCommand =
       attributionLanguage?: Language;
       /** 「先给我看计划」偏好（settings.planFirst）：主进程每轮现读；缺席 = 关 */
       planFirst?: boolean;
+      /** 回答偏好（全局 + 本会话工作区那一层）：主进程每轮现读；两层都空时不带。runtime 只给根会话用 */
+      answerPreferences?: AnswerPreferences;
       /**
        * 插件工具的注册开关。用户开轮时主进程恒带 true（插件 2026-11-06 转正）；runtime 据此注册
        * install_plugin / list_plugins / preview_plugin（只给根会话）。缺席 = 不注册（不经 submitTurn 的开轮）
@@ -1238,6 +1240,8 @@ export type AgentCommand =
       attributionLanguage?: Language;
       /** 「先给我看计划」偏好（settings.planFirst）：主进程每轮现读；缺席 = 关 */
       planFirst?: boolean;
+      /** 回答偏好，语义同 submit */
+      answerPreferences?: AnswerPreferences;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
       /** 意图系统（实验），语义同 submit：开关开时主进程装配；缺席 = 走与 main 一致的路径 */
@@ -1337,6 +1341,8 @@ export type AgentCommand =
       path?: string;
       error?: string;
     }
+  /** 主进程对 preferenceWriteRequest 的回执 */
+  | ({ type: "preferenceWriteResult"; requestId: string } & PreferenceWriteOutcome)
   /** 4-3：主进程对 mcpWriteRequest 的回执 */
   | {
       type: "mcpWriteResult";
@@ -1561,6 +1567,8 @@ export interface ContextRulesInventory {
   segments: { id: string; tokens: number }[];
 }
 
+export type PreferenceWriteOutcome = { ok: true } | { ok: false; error: string };
+
 export type AgentEvent =
   | { type: "ready" }
   | { type: "builtins"; providers: BuiltinProvider[] }
@@ -1584,6 +1592,11 @@ export type AgentEvent =
       body: string;
       scope: "global" | "workspace";
     }
+  /** agent 工具 update_preferences：改回答偏好的一层（写设置在主进程）。text 为空串 = 清掉这一层 */
+  | ({ type: "preferenceWriteRequest"; requestId: string; text: string } & (
+      | { scope: "global" }
+      | { scope: "workspace"; workspaceId: string }
+    ))
   /** 4-3：agent 工具 add_mcp_server 的写盘请求（MCP 无 workspace 语义） */
   | {
       type: "mcpWriteRequest";
@@ -1822,6 +1835,8 @@ export type AgentEvent =
  * 没有 sessionId：归属是全局事实，不属于哪条会话（同 mcp 事件）。
  */
 | { type: "skillsChanged" }
+/** 设置被 renderer 以外的人写了（agent 的 update_preferences）：窗口拿这份替换手里的设置 */
+| { type: "settingsChanged"; settings: AppSettings }
 /**
  * 子智能体档案变了（主进程写完广播，聊天里的工具与面板都走这里）：renderer 重读这座星系的 planet/；
  * 聊天里新建的、且正看着那条会话时，弹出右栏星系设计面板停在新行星上。

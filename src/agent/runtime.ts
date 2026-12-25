@@ -23,6 +23,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentCommand, AgentEvent, ProviderSecrets } from "../shared/agent-ipc.ts";
 import type { MemoryRecallOutcome } from "../shared/memory.ts";
+import type { AnswerPreferences } from "../shared/settings.ts";
 import {
   registerAndResolveModel,
   toBuiltinProvider,
@@ -93,7 +94,7 @@ import { createPdfTools } from "./pdf-tools.ts";
 import { createSlidesTools } from "./slides-tools.ts";
 import { createPluginTools, PLUGIN_TOOL_NAMES } from "./plugin-tools.ts";
 import { RequestBroker } from "./request-broker.ts";
-import { createStoreTools } from "./store-tools.ts";
+import { createPreferenceTool, createStoreTools } from "./store-tools.ts";
 import { createMemoryTools, MEMORY_TOOL_NAMES } from "./memory-tools.ts";
 import { createTaskTools } from "./task-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
@@ -778,6 +779,7 @@ function extraToolNames(
     ...mcpHub.toolsFor(workspaceId ?? "").map((tool) => tool.name),
     "create_skill",
     "add_mcp_server",
+    ...(role === "root" ? ["update_preferences"] : []),
     "read_task",
     ...TERMINAL_TOOL_NAMES,
     // LaTeX 编译：同样逐档判——plan 档下编译（会写 build/）被拒，manual 档下要问
@@ -985,6 +987,11 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
    * （用户旅行）下一轮自然换标，代价是那一轮历史前缀重算一次、缓存失效一回。
    */
   const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  // 子会话向父会话汇报，不直接对用户作答：偏好只给根会话。update_preferences 写成功后就地改它，本轮下一次请求即带新文本
+  const answerPreferences: AnswerPreferences =
+    role === "root" && "answerPreferences" in command && command.answerPreferences !== undefined
+      ? { ...command.answerPreferences }
+      : {};
   /**
    * 规则注入清单的原料（上下文面板「规则与说明」组）：services 建好后读一次，
    * before_agent_start（首个 LLM 调用前）组装成 contextInventory 事件。空串段
@@ -1202,7 +1209,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
           factory: (pi: PiExtensionApi) => {
             pi.on("context", (event) => {
               try {
-                return injectUserContext(event.messages, userTimeZone);
+                return injectUserContext(event.messages, userTimeZone, answerPreferences);
               } catch (cause) {
                 // fail-open：情境是锦上添花，自己的故障不该砸掉对话，本轮按原样发送
                 console.error("[user-context] 注入失败，本轮请求按原样发送", cause);
@@ -1373,6 +1380,13 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     // update_goal（./goal-tools.ts）：agent 替用户记下会话级目标；目标就在转录里，不另存
     ...createGoalTools({ branch: () => sessionManager.getBranch() }),
     ...createStoreTools(requestBroker, command.sessionId),
+    ...(role === "root"
+      ? [
+          createPreferenceTool(requestBroker, command.workspaceId, (scope, text) => {
+            answerPreferences[scope] = text;
+          }),
+        ]
+      : []),
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
     ...createTaskTools(requestBroker, command.sessionId),
     ...createBrowserTools(requestBroker, command.sessionId),
@@ -2282,6 +2296,10 @@ async function handle(command: AgentCommand): Promise<void> {
         ? { ok: true, ...(command.path === undefined ? {} : { path: command.path }) }
         : { ok: false, error: command.error ?? "Write failed" },
     );
+    return;
+  }
+  if (command.type === "preferenceWriteResult") {
+    requestBroker.resolve(command.requestId, command);
     return;
   }
   if (command.type === "mcpWriteResult") {

@@ -1421,6 +1421,17 @@ export const zh: Messages = {
       memory: "记忆库",
       experimental: "实验功能",
       "computer-use": "电脑使用",
+      preferences: "偏好",
+    },
+    preferences: {
+      lead: "每条消息都会带上这段话发给智能体，让它知道你希望回答怎样呈现；随时可以改。",
+      global: "全局",
+      globalAria: "所有会话的偏好",
+      workspaces: "工作区",
+      workspaceAria: (name: string) => `${name} 的偏好`,
+      count: (used: number, max: number) => `${used} / ${max}`,
+      add: "为工作区添加",
+      remove: "移除",
     },
     /** Office 渲染（OfficeCLI）：状态行 + 显式路径（绝对路径，留空走自动定位） */
     office: {

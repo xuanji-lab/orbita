@@ -254,6 +254,14 @@ export function App() {
       .catch(() => setSettings(DEFAULT_SETTINGS));
   }, [refresh]);
 
+  useEffect(
+    () =>
+      api.agent.onEvent((event) => {
+        if (event.type === "settingsChanged") setSettings(event.settings);
+      }),
+    [],
+  );
+
   /** 先落盘再回填：写失败时 UI 不该显示一个其实没存下来的选择 */
   const changeSettings = useCallback((patch: SettingsPatch) => {
     void api.settings.set(patch).then(setSettings);

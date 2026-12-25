@@ -1,6 +1,8 @@
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { describe, it } from "node:test";
-import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf,
+import { GALAXY_TILT, galaxyBatterySaverOf,
+  ANSWER_PREFERENCE_MAX_LENGTH,
+  answerPreferencesFor, galaxyZoomOf, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf,
   APP_MODE_DEFAULT,
   ORCHESTRA_VIEW_DEFAULT,
   ORCHESTRA_ENTRY_DEFAULT,
@@ -680,6 +682,33 @@ describe("parseSettings 的常驻对话指针与入口选择（按工作区记�
     deepStrictEqual(parseSettings({ orchestraEntry: { ws1: "main", ws2: "new", ws3: "both" } }).orchestraEntry, { ws1: "main", ws2: "new" });
     deepStrictEqual("orchestraEntry" in parseSettings({ orchestraEntry: { ws1: "Main" } }), false);
     deepStrictEqual(ORCHESTRA_ENTRY_DEFAULT, "new");
+  });
+});
+
+describe("回答偏好（全局一层 + 按工作区一层）", () => {
+  it("原文留下（不 trim，设置页逐字编辑）；全空白、超长、非字符串都不落键", () => {
+    deepStrictEqual(parseSettings({ answerPreference: "  能画图就画图\n" }).answerPreference, "  能画图就画图\n");
+    const limit = "x".repeat(ANSWER_PREFERENCE_MAX_LENGTH);
+    deepStrictEqual(parseSettings({ answerPreference: limit }).answerPreference, limit);
+    for (const bad of ["", "  \n ", `${limit}x`, 3, null, ["a"]]) deepStrictEqual("answerPreference" in parseSettings({ answerPreference: bad }), false);
+  });
+
+  it("工作区一层按 id 记，坏项逐个丢；一项不剩就不落键", () => {
+    deepStrictEqual(
+      parseSettings({ workspaceAnswerPreferences: { ws1: "只要文字", ws2: "", ws3: " ", "": "x", ws4: 1, ws5: "y".repeat(501) } }).workspaceAnswerPreferences,
+      { ws1: "只要文字" },
+    );
+    for (const bad of [null, "a", ["a"], {}, { ws1: "" }]) deepStrictEqual("workspaceAnswerPreferences" in parseSettings({ workspaceAnswerPreferences: bad }), false);
+  });
+
+  it("answerPreferencesFor：两层都有就都带；别的工作区 / 不属于工作区只带全局；都没有 = undefined", () => {
+    const settings = { answerPreference: "G", workspaceAnswerPreferences: { ws1: "W" } };
+    deepStrictEqual(answerPreferencesFor(settings, "ws1"), { global: "G", workspace: "W" });
+    deepStrictEqual(answerPreferencesFor(settings, "ws2"), { global: "G" });
+    deepStrictEqual(answerPreferencesFor(settings, null), { global: "G" });
+    deepStrictEqual(answerPreferencesFor({ workspaceAnswerPreferences: { ws1: "W" } }, "ws1"), { workspace: "W" });
+    deepStrictEqual(answerPreferencesFor({}, "ws1"), undefined);
+    deepStrictEqual(answerPreferencesFor({ workspaceAnswerPreferences: { ws1: "W" } }, null), undefined);
   });
 });
 

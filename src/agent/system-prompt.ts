@@ -138,7 +138,7 @@ export function orbitaSystemSegments(input: SystemPromptInput): PromptSegment[] 
     ...(input.subAgent === undefined ? [] : [{ name: "sub-agent", text: describeSubAgentIdentity(input.subAgent) }]),
     ...(input.subAgentsGuideline === true ? [{ name: "sub-agents", text: SUB_AGENTS_MAIN_GUIDELINE }] : []),
     ...(input.memoryToolsGuideline ? [{ name: "memory-tools", text: MEMORY_TOOLS_GUIDELINE }] : []),
-    { name: "store-tools", text: storeToolsGuideline(input.workspace, input.cwd) },
+    { name: "store-tools", text: storeToolsGuideline(input.workspace, input.cwd, input.role) },
     { name: "tool-guidelines", text: TOOL_GUIDELINES },
     { name: "expected-seconds", text: EXPECTED_SECONDS_GUIDELINE },
     ...(input.longTaskAutomationGuideline ? [{ name: "long-task-automation", text: LONG_TASK_AUTOMATION_GUIDELINE }] : []),

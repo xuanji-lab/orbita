@@ -79,6 +79,13 @@ describe("orbitaSystemSegments —— 派出 / 删除子会话不改系统提示
   });
 });
 
+describe("orbitaSystemSegments —— update_preferences 只讲给根会话", () => {
+  test("根会话的提示词讲 update_preferences；子会话一个字都不提（它没有这个工具）", () => {
+    assert.ok(joinSystemPrompt(orbitaSystemSegments(input())).includes("update_preferences"));
+    assert.ok(!joinSystemPrompt(orbitaSystemSegments(input({ role: "child" }))).includes("update_preferences"));
+  });
+});
+
 describe("orbitaSystemSegments —— 段序与空段", () => {
   test("段序锁死：pi-base 在最前、reply-language 在最末", () => {
     const names = orbitaSystemSegments(input()).map((segment) => segment.name);

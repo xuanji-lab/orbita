@@ -8,6 +8,7 @@ import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 export type SettingsTab =
   | "general"
   | "guide"
+  | "preferences"
   | "providers"
   | "migration"
   | "browser"
@@ -29,6 +30,7 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "general", icon: "sliders" },
   // 新手引导：全屏引导的唯一常驻入口（2026-11-07 用户：「应该在设置里有个独立的 tab」）
   { id: "guide", icon: FEATURE_ICON.guide },
+  { id: "preferences", icon: "user" },
   { id: "providers", icon: "cpu" },
   { id: "migration", icon: "download" },
   { id: "browser", icon: FEATURE_ICON.browser },

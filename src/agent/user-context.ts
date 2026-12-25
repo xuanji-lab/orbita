@@ -27,6 +27,7 @@
  * 纯模块：不 import electron、不 import 进程相关的东西，可被 `node --test` 直接加载。
  */
 import { replyLanguageNote } from "../shared/reply-language.ts";
+import type { AnswerPreferences } from "../shared/settings.ts";
 import type { ContextMessage } from "./image-byte-budget.ts";
 import { replyLangsOf } from "./reply-language.ts";
 
@@ -36,6 +37,7 @@ export interface UserContext {
   sentAt: number;
   /** IANA 时区名（如 `Asia/Shanghai`），由运行环境解析 */
   timeZone: string;
+  preferences?: AnswerPreferences;
 }
 
 /**
@@ -51,7 +53,31 @@ export interface UserContext {
  * 与运行环境 locale 无关——同一份输入在任何机器上字节相同（前缀缓存的硬要求）。
  */
 export function formatUserContext(ctx: UserContext): string {
-  return `<user_context>\nsent_at: ${formatSentAt(ctx.sentAt, ctx.timeZone)} (${ctx.timeZone})\n</user_context>`;
+  const lines = [`sent_at: ${formatSentAt(ctx.sentAt, ctx.timeZone)} (${ctx.timeZone})`, ...preferenceLines(ctx.preferences)];
+  return `<user_context>\n${lines.join("\n")}\n</user_context>`;
+}
+
+function preferenceLines(preferences: AnswerPreferences | undefined): string[] {
+  const global = preferenceText(preferences?.global);
+  const workspace = preferenceText(preferences?.workspace);
+  const lines: string[] = [];
+  if (global !== null) lines.push("answer_preferences (global):", global);
+  if (workspace !== null) {
+    lines.push(
+      global === null
+        ? "answer_preferences (workspace):"
+        : "answer_preferences (workspace; wins where it conflicts with the global text):",
+      workspace,
+    );
+  }
+  return lines;
+}
+
+/** 用户写的字进的是我们的标签里面：去掉能提前合上 / 另开这个块的标签 */
+function preferenceText(text: string | undefined): string | null {
+  if (text === undefined) return null;
+  const cleaned = text.replace(/<\s*\/?\s*user_context\s*>/gi, "").trim();
+  return cleaned === "" ? null : cleaned;
 }
 
 /** `YYYY-MM-DD HH:mm 周几缩写`，按 ctx.timeZone 呈现（不带秒——分钟粒度够模型用了） */
@@ -93,6 +119,7 @@ function formatSentAt(sentAt: number, timeZone: string): string {
 export function injectUserContext(
   messages: readonly ContextMessage[],
   timeZone: string,
+  preferences?: AnswerPreferences,
 ): { messages: ContextMessage[] } | undefined {
   let touched = false;
   const next: ContextMessage[] = [];
@@ -107,7 +134,7 @@ export function injectUserContext(
       next.push(message);
       continue;
     }
-    const prefix = formatUserContext({ sentAt: record.timestamp, timeZone });
+    const prefix = formatUserContext({ sentAt: record.timestamp, timeZone, preferences });
     const lang = langs[index] ?? null;
     next.push(withNotes(message, prefix, lang === null ? null : replyLanguageNote(lang)));
     touched = true;

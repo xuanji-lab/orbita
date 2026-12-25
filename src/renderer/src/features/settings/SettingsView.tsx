@@ -55,6 +55,7 @@ import { allShownTicked, importedFirst, setShown } from "./login-sites.ts";
 import { formatDay } from "./migration-groups.ts";
 import { MigrationView } from "./MigrationView";
 import { GuideSettings } from "./GuideSettings";
+import { PreferencesSettings } from "./PreferencesSettings";
 import { LatexSettings } from "./LatexSettings";
 import { SettingGroup, SettingRow } from "./SettingRow";
 import { WordExportSettings } from "./WordExportSettings";
@@ -230,6 +231,10 @@ export function SettingsView(props: {
       ) : props.tab === "guide" ? (
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
           <GuideSettings seen={props.settings.onboardingSeen === true} onOpen={props.onOpenOnboarding} />
+        </div>
+      ) : props.tab === "preferences" ? (
+        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
+          <PreferencesSettings settings={props.settings} workspaces={props.workspaces} onChange={props.onSettingsChange} />
         </div>
       ) : props.tab === "plugins" ? (
         // 插件页的全屏版：自己带滚动区；窄了（右栏同时开着）由它自己的容器查询收成单列
