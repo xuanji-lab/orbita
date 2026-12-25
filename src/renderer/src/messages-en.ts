@@ -6149,6 +6149,7 @@ export const en = {
       offline: (_computer: string) => "Can't connect to it, so the route can't be changed right now.",
       inviteTailscale: (_computer: string) => "It uses Tailscale, so your teammate has 4 steps to do first.",
       seeSteps: "See the steps",
+      hideSteps: "Hide steps",
       inviteRelay: (_computer: string) => "It uses a relay, so your teammates don't need to install anything.",
       invitePrivate: (address: string) => `The address in the invitation, ${address}, is a local network address; teammates on a different network can't connect.`,
       pickRoute: "Choose a route",

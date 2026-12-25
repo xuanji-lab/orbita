@@ -5805,6 +5805,7 @@ export const zh: Messages = {
       offline: () => "连不上它，现在改不了线路。",
       inviteTailscale: () => "它走 Tailscale，队友还要先做 4 步。",
       seeSteps: "看步骤",
+      hideSteps: "收起步骤",
       inviteRelay: () => "它走中转站，队友什么都不用装。",
       invitePrivate: (address) => `邀请里的地址 ${address} 是内网地址，不在同一个网里的队友连不上。`,
       pickRoute: "选一条线路",

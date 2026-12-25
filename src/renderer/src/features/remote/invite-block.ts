@@ -15,6 +15,9 @@ export interface InviteBlockFacts {
   confirming: boolean;
   busy: boolean;
   outcome: InviteOutcome | null;
+  /** 邀请里的线路是 Tailscale：队友要先做的那几步可以就地展开 */
+  tailscaleNote: boolean;
+  stepsOpen: boolean;
 }
 
 export type InviteSay = "reading" | "making" | "key" | "unsupported" | "failed";
@@ -30,6 +33,8 @@ export interface InviteBlockView {
   add: { enabled: boolean } | null;
   confirm: { busy: boolean } | null;
   outcome: InviteOutcome | null;
+  /** Tailscale 那几步：shown = 正文里摆出来；toggle = 按钮现在是「看步骤」还是「收起步骤」 */
+  steps: { shown: boolean; toggle: "show" | "hide" } | null;
 }
 
 export function inviteBlockOf(facts: InviteBlockFacts): InviteBlockView {
@@ -46,6 +51,7 @@ export function inviteBlockOf(facts: InviteBlockFacts): InviteBlockView {
     add: paste && !confirming ? { enabled: facts.key === "valid" } : null,
     confirm: confirming ? { busy: facts.busy } : null,
     outcome: paste ? facts.outcome : null,
+    steps: !waiting && facts.tailscaleNote ? { shown: facts.stepsOpen, toggle: facts.stepsOpen ? "hide" : "show" } : null,
   };
 }
 

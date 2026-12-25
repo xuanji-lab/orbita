@@ -8,20 +8,20 @@ import { inviteBlockOf, inviteOpening, inviteOutcomeOf, type InviteBlockFacts, t
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
-const base: InviteBlockFacts = { code: { s: "ok", code: "C" }, fingerprintsRead: true, pasteOpen: false, key: "empty", confirming: false, busy: false, outcome: null };
+const base: InviteBlockFacts = { code: { s: "ok", code: "C" }, fingerprintsRead: true, pasteOpen: false, key: "empty", confirming: false, busy: false, outcome: null, tailscaleNote: false, stepsOpen: false };
 const of = (patch: Partial<InviteBlockFacts>) => inviteBlockOf({ ...base, ...patch });
 
 describe("邀请块：每种情形摆哪几行、哪几个按钮", () => {
   it("正在读指纹 / 正在生成：只有那一句和「关闭」，没有消息、没有贴公钥", () => {
-    deepStrictEqual(of({ fingerprintsRead: false, code: { s: "making" } }), { say: "reading", message: false, pasteToggle: null, paste: false, add: null, confirm: null, outcome: null });
-    deepStrictEqual(of({ code: { s: "making" } }), { say: "making", message: false, pasteToggle: null, paste: false, add: null, confirm: null, outcome: null });
+    deepStrictEqual(of({ fingerprintsRead: false, code: { s: "making" } }), { say: "reading", message: false, pasteToggle: null, paste: false, add: null, confirm: null, outcome: null, steps: null });
+    deepStrictEqual(of({ code: { s: "making" } }), { say: "making", message: false, pasteToggle: null, paste: false, add: null, confirm: null, outcome: null, steps: null });
     strictEqual(of({ fingerprintsRead: false }).say, "reading");
     strictEqual(of({ fingerprintsRead: false }).message, false);
     strictEqual(of({ fingerprintsRead: false, code: { s: "none", why: "unsupported" } }).paste, false);
   });
 
   it("码开好了：说钥匙的那一句、消息与复制；贴公钥收在按钮后面", () => {
-    deepStrictEqual(of({}), { say: "key", message: true, pasteToggle: "show", paste: false, add: null, confirm: null, outcome: null });
+    deepStrictEqual(of({}), { say: "key", message: true, pasteToggle: "show", paste: false, add: null, confirm: null, outcome: null, steps: null });
   });
 
   it("旧版那条路：按一下露出框，按钮改成收起；收起后框和结果都不在了", () => {
@@ -98,6 +98,44 @@ function harness(createResult: CloudInviteCreateResult | Error, withdrawResult: 
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const OK: CloudInviteCreateResult = { ok: true, code: "CODE", invite: INVITE, invites: [INVITE] };
+
+describe("邀请块：Tailscale 那几步就地展开", () => {
+  it("线路不是 Tailscale：没有这颗按钮，也没有步骤", () => {
+    strictEqual(of({}).steps, null);
+    strictEqual(of({ stepsOpen: true }).steps, null);
+  });
+
+  it("是 Tailscale：收着时按钮是「看步骤」，正文里没有步骤", () => {
+    deepStrictEqual(of({ tailscaleNote: true }).steps, { shown: false, toggle: "show" });
+  });
+
+  it("展开后步骤摆出来，按钮换成「收起步骤」", () => {
+    deepStrictEqual(of({ tailscaleNote: true, stepsOpen: true }).steps, { shown: true, toggle: "hide" });
+  });
+
+  it("没码的块里一样能展开；消息还没出来时连说明一起不出现", () => {
+    deepStrictEqual(of({ tailscaleNote: true, stepsOpen: true, code: { s: "none", why: "unsupported" } }).steps, { shown: true, toggle: "hide" });
+    strictEqual(of({ tailscaleNote: true, code: { s: "making" } }).steps, null);
+    strictEqual(of({ tailscaleNote: true, fingerprintsRead: false }).steps, null);
+  });
+
+  it("步骤与「复制这 n 步」是同一段字，摆成消息那种字；按钮带 aria-expanded，按的是展开收起，不再切页签", () => {
+    const sheet = read("./InviteSheet.tsx");
+    match(sheet, /const text = tailscaleStepsText\(r, props\.computer, props\.address\);/);
+    match(sheet, /<p className="cl-step-say relay-text" data-tailscale-steps>\s*\{text\}/);
+    match(sheet, /<CopyButton text=\{text\} label=\{r\.copySteps\} \/>/);
+    match(sheet, /data-steps-toggle aria-expanded=\{props\.steps\.shown\} onClick=\{props\.onSteps\}/);
+    match(sheet, /\{props\.steps\.toggle === "show" \? r\.seeSteps : r\.hideSteps\}/);
+    doesNotMatch(sheet, /link\(r\.seeSteps\)/);
+    match(sheet, /link\(r\.pickRoute\)/);
+    const say = sheet.indexOf('data-note="tailscale"');
+    const steps = sheet.indexOf("data-tailscale-steps");
+    const row = sheet.indexOf("<CopyButton text={text}");
+    ok(say > 0 && steps > say && row > steps);
+    strictEqual(zh.cloud.route.hideSteps, "收起步骤");
+    strictEqual(en.cloud.route.hideSteps, "Hide steps");
+  });
+});
 
 describe("邀请块：一次打开只开一份，没人复制就撤掉", () => {
   it("StrictMode 下 mount → unmount → mount：只开一份，码照样给出来，不撤", async () => {
@@ -241,7 +279,7 @@ describe("邀请块：卡的语言", () => {
 
   it("滚进眼前用 revealScrollOf，没有第二条滚动规则", () => {
     match(sheet, /revealScrollOf\(spanOf\(scroller\), \{ top: block\.getBoundingClientRect\(\)\.top, bottom: spanOf\(say\)\.bottom \}, last === null \? null : spanOf\(last\)\)/);
-    match(sheet, /\}, \[view\.message, view\.paste, view\.confirm !== null, view\.outcome\]\);/);
+    match(sheet, /\}, \[view\.message, view\.paste, view\.confirm !== null, view\.outcome, view\.steps\?\.shown\]\);/);
     doesNotMatch(sheet, /scrollIntoView|scrollTo\(/);
   });
 

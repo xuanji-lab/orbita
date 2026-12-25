@@ -12,7 +12,7 @@ import { CopyButton } from "./RouteGuide.tsx";
 import { CopyAction, StepActions, StepSay } from "./StepList.tsx";
 import { scrollerOf, spanOf } from "./CardWall.tsx";
 import { revealScrollOf } from "./card-wall.ts";
-import { inviteBlockOf, inviteOpening, inviteOutcomeOf, type InviteCode, type InviteKeyState, type InviteOpening, type InviteOutcome } from "./invite-block.ts";
+import { inviteBlockOf, inviteOpening, inviteOutcomeOf, type InviteBlockView, type InviteCode, type InviteKeyState, type InviteOpening, type InviteOutcome } from "./invite-block.ts";
 
 export function InviteSheet(props: {
   computer: CloudComputer;
@@ -38,6 +38,7 @@ export function InviteSheet(props: {
   const supported = props.probe.invites !== undefined;
   const [code, setCode] = useState<InviteCode>(supported ? { s: "making" } : { s: "none", why: "unsupported" });
   const [pasteOpen, setPasteOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
   const blockRef = useRef<HTMLDivElement>(null);
   const sayRef = useRef<HTMLParagraphElement>(null);
   const computerId = computer.id;
@@ -71,7 +72,9 @@ export function InviteSheet(props: {
   const parsed = keyText.trim() === "" ? null : parsePublicKey(keyText);
   const valid = parsed !== null && parsed.ok ? parsed : null;
   const keyState: InviteKeyState = pastedPrivate ? "private" : valid !== null ? "valid" : parsed === null || (!parsed.ok && parsed.problem === "empty") ? "empty" : "bad";
-  const view = inviteBlockOf({ code, fingerprintsRead: fingerprints !== undefined, pasteOpen, key: keyState, confirming, busy, outcome });
+  const address = inviteAddressOf(computer.ssh, props.route);
+  const note = inviteRouteNoteOf(props.route, address, props.viewer);
+  const view = inviteBlockOf({ code, fingerprintsRead: fingerprints !== undefined, pasteOpen, key: keyState, confirming, busy, outcome, tailscaleNote: note?.kind === "tailscale", stepsOpen });
 
   useLayoutEffect(() => {
     const block = blockRef.current;
@@ -88,7 +91,7 @@ export function InviteSheet(props: {
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [view.message, view.paste, view.confirm !== null, view.outcome]);
+  }, [view.message, view.paste, view.confirm !== null, view.outcome, view.steps?.shown]);
 
   const onKeyInput = (next: string): void => {
     setOutcome(null);
@@ -117,9 +120,7 @@ export function InviteSheet(props: {
       .finally(() => setBusy(false));
   };
   const summary = valid === null ? null : keySummary(valid);
-  const address = inviteAddressOf(computer.ssh, props.route);
   const otherLines = inviteOtherLinesOf(props.probe.lines, address);
-  const note = inviteRouteNoteOf(props.route, address, props.viewer);
   const say =
     view.say === "reading" ? v.fingerprintReading(computer.name) : view.say === "making" ? v.making : view.say === "key" ? v.codeKey(computer.name) : v.noCode[view.say];
   const markCopied = (): void => opening.current?.copied();
@@ -141,7 +142,17 @@ export function InviteSheet(props: {
             {message}
           </p>
           {fingerprints.length === 0 && <StepSay>{v.fingerprintMissing}</StepSay>}
-          {note !== null && <InviteRouteLine note={note} computer={computer.name} address={address} managerNames={props.managerNames} onRoute={props.onRoute} />}
+          {note !== null && (
+            <InviteRouteLine
+              note={note}
+              computer={computer.name}
+              address={address}
+              managerNames={props.managerNames}
+              steps={view.steps}
+              onSteps={() => setStepsOpen((open) => !open)}
+              onRoute={props.onRoute}
+            />
+          )}
         </>
       )}
       <StepActions>
@@ -212,7 +223,15 @@ export function InviteSheet(props: {
   );
 }
 
-function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer: string; address: string; managerNames: string; onRoute: () => void }) {
+function InviteRouteLine(props: {
+  note: Exclude<InviteRouteNote, null>;
+  computer: string;
+  address: string;
+  managerNames: string;
+  steps: InviteBlockView["steps"];
+  onSteps: () => void;
+  onRoute: () => void;
+}) {
   const r = useT().cloud.route;
   const { note } = props;
   const link = (label: string) => (
@@ -228,14 +247,24 @@ function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer
     );
   }
   if (note.kind === "tailscale") {
+    const text = tailscaleStepsText(r, props.computer, props.address);
     return (
       <>
         <p className="cl-step-say" data-note="tailscale">
           {r.inviteTailscale(props.computer)}
         </p>
+        {props.steps?.shown === true && (
+          <p className="cl-step-say relay-text" data-tailscale-steps>
+            {text}
+          </p>
+        )}
         <StepActions>
-          <CopyButton text={tailscaleStepsText(r, props.computer, props.address)} label={r.copySteps} />
-          {link(r.seeSteps)}
+          <CopyButton text={text} label={r.copySteps} />
+          {props.steps !== null && (
+            <button type="button" className="pv-btn line" data-steps-toggle aria-expanded={props.steps.shown} onClick={props.onSteps}>
+              {props.steps.toggle === "show" ? r.seeSteps : r.hideSteps}
+            </button>
+          )}
         </StepActions>
       </>
     );
