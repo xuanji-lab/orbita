@@ -130,7 +130,7 @@ describe("聊天行菜单", () => {
     deepStrictEqual(items.map((item) => item.label), ["留在本地…"]);
     items[0]?.onSelect?.();
     const confirm = chatShareStepItems("chat-keep-local", one, zh, actions);
-    strictEqual(confirm[0]?.label, "同伴将看不到这条聊天。他们已经看到的内容收不回来。");
+    strictEqual(confirm[0]?.label, "队友将看不到这条聊天。他们已经看到的内容收不回来。");
     confirm.find((item) => item.id === "confirm")?.onSelect?.();
     deepStrictEqual(calls, ["step:chat-keep-local", "share:null"]);
     const stale = chat({ sharedTo: { workspaceId: "w-a", linkId: LINK_B } });

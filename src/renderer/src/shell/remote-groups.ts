@@ -143,7 +143,7 @@ export function staleLine(workspace: RemoteWorkspace, t: Messages): string | nul
   return t.remote.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
 }
 
-/** 至多一样不为 null。同伴面板在右栏，不占主区，所以「同伴」一行不在这里亮 */
+/** 至多一样不为 null。同伴面板在右栏，不占主区，所以「队友」一行不在这里亮 */
 export interface SidebarActive {
   local: string | null;
   remote: string | null;

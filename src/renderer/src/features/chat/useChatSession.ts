@@ -473,7 +473,7 @@ export interface ChatSession {
   setKeepLocalNext: (next: boolean) => void;
   /**
    * 输入框上方「同伴能不能打开」那几行（share-scope.ts）的当下结论，由视图每次渲染写进来：发送时据此给引用标签写 share（给读者看），
-   * 并把留着「开给同伴」的会话 id 放进发送请求的 openRefs（主进程只认这份、再判一次）。null = 正在写的会话不共享
+   * 并把留着「开给队友」的会话 id 放进发送请求的 openRefs（主进程只认这份、再判一次）。null = 正在写的会话不共享
    */
   shareScopeRef: { current: ShareScope | null };
   /** 乐观回显：发出即画的用户气泡（真回显事件一到即清）。ephemeral */
@@ -1518,7 +1518,7 @@ function filesField(files: readonly ComposerFileRef[] | undefined): { files?: Pr
     : {};
 }
 
-/** 输入框上方留着「开给同伴」的会话：空就不带字段 */
+/** 输入框上方留着「开给队友」的会话：空就不带字段 */
 function openRefsField(ids: readonly string[] | undefined): { openRefs?: string[] } {
   return ids !== undefined && ids.length > 0 ? { openRefs: [...ids] } : {};
 }

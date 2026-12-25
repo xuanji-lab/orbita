@@ -546,7 +546,7 @@ export class MirrorService {
   }
 
   /**
-   * 输入框发送时用户留着「开给同伴」的会话：按此刻的 meta 与关联再判一次（openableOnSend），过了的记进写的会话的 openedRefs，
+   * 输入框发送时用户留着「开给队友」的会话：按此刻的 meta 与关联再判一次（openableOnSend），过了的记进写的会话的 openedRefs，
    * 其中原本留在本地的改回不留在本地。回真正记下的
    */
   async openOnSend(writingId: string, ids: readonly string[]): Promise<string[]> {

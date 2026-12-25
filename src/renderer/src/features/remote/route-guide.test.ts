@@ -119,9 +119,9 @@ describe("线路此刻是什么、谁看到什么", () => {
     deepStrictEqual(inviteRouteNoteOf(null, "dev@nuc.lan", "member"), { kind: "private", address: "dev@nuc.lan", pick: false });
     strictEqual(inviteRouteNoteOf(null, "dev@gpubox", "manager"), null);
     strictEqual(inviteRouteNoteOf(null, "dev@100.64.0.10", "manager"), null);
-    strictEqual(zh.cloud.route.inviteTailscale("studio"), "它走 Tailscale，同事还要先做 4 步。");
+    strictEqual(zh.cloud.route.inviteTailscale("studio"), "它走 Tailscale，队友还要先做 4 步。");
     strictEqual(zh.cloud.route.inviteRelay("mac-mini"), "它走中转站，队友什么都不用装。");
-    strictEqual(zh.cloud.route.invitePrivate("dev@192.168.1.20"), "邀请里的地址 dev@192.168.1.20 是内网地址，不在同一个网里的同事连不上。");
+    strictEqual(zh.cloud.route.invitePrivate("dev@192.168.1.20"), "邀请里的地址 dev@192.168.1.20 是内网地址，不在同一个网里的队友连不上。");
     strictEqual(zh.cloud.route.askManager("Sam Lee"), "请管理员 Sam Lee 先定线路。");
     strictEqual(zh.cloud.route.copySteps, "复制这 4 步");
   });

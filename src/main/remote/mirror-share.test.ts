@@ -266,7 +266,7 @@ describe("发送时开给同伴的会话只认发送请求里的清单", () => {
     assert.equal((await h.store.list()).find((entry) => entry.id === S4)?.keepLocal, undefined);
   });
 
-  test("私人评论：只经引用开给同伴的会话不带；留在本地、被特意「开给同伴」的照共享的规矩带上去，一次", async () => {
+  test("私人评论：只经引用开给同伴的会话不带；留在本地、被特意「开给队友」的照共享的规矩带上去，一次", async () => {
     await h.store.ensureSession(meta(S4, WS_SHARED, { keepLocal: true }));
     await h.store.record(S4, userItem("共享工作区里留在本地的"));
     await h.store.ensureSession(meta(S5, WS_PRIVATE, { keepLocal: true }));

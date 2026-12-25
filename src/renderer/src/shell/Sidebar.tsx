@@ -1720,7 +1720,7 @@ function SharedSection(props: {
  * 区别只在组头：行尾一个主机标记（服务器图标 + 主机名，一组只写一次——Orca 每行重复一遍 IP）
  * 与连接状态（在线不出声，同步旧了写多久前，连不上转红）。
  *
- * 组里只回答「我接着做哪条」（2026-12-20 侧栏减负）：我最近的三条、「我的全部 N 条」、一行「同伴」（几人、几条在跑、
+ * 组里只回答「我接着做哪条」（2026-12-20 侧栏减负）：我最近的三条、「我的全部 N 条」、一行「队友」（几人、几条在跑、
  * 给我的新留言数）。别人的会话、未署名的、归档的副本、留言都在右栏的同伴面板。没起名的组只有组头一行和起名入口。
  * 整组收起时组头汇总我的会话的运行态（与本地工作区折叠时同一个 aggregateRunStates），有新留言时挂角标。
  * 没接上的动作（打开远程会话、在服务器上新开）只在组里写一句「原型未接上」，不假装成功。
@@ -1769,7 +1769,7 @@ function SharedWorkspaceGroup(props: {
   const now = Date.now();
   const conn = workspace.connection;
   const offline = conn.status === "offline";
-  // 收起时组头的进度只数我的（同伴在做什么归「同伴」一行与同伴面板；归档了的副本不算，同本地：归档的不在主列表里）
+  // 收起时组头的进度只数我的（同伴在做什么归「队友」一行与同伴面板；归档了的副本不算，同本地：归档的不在主列表里）
   const agg =
     folded && me !== null
       ? aggregateRunStates(workspace.sessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me)))
@@ -1878,7 +1878,7 @@ function SharedWorkspaceGroup(props: {
             {t.remote.needNameExit}
           </button>
         )}
-        {/* 收起时「同伴」那一行看不见：给我的新留言数挂在组头（点它打开同伴面板的留言页签） */}
+        {/* 收起时「队友」那一行看不见：给我的新留言数挂在组头（点它打开同伴面板的留言页签） */}
         {folded && summary !== null && summary.newNotes > 0 && (
           <button
             type="button"
@@ -2364,7 +2364,7 @@ function NavRow(props: {
   /** 给了就整行可拖（会话行拖进输入框 = 任务引用）；由它往 dataTransfer 里写数据 */
   onDragStart?: ((event: React.DragEvent<HTMLButtonElement>) => void) | undefined;
   style?: React.CSSProperties;
-  /** 标题后、行内的尾巴（「同伴」一行的新留言角标）：在按钮里面，读屏读得到它的说明 */
+  /** 标题后、行内的尾巴（「队友」一行的新留言角标）：在按钮里面，读屏读得到它的说明 */
   trailing?: React.ReactNode;
   /** 这一行是开合键（「我的全部 N 条」）：给读屏说展开着没有 */
   ariaExpanded?: boolean;

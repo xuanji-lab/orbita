@@ -281,13 +281,13 @@ describe("sectionNavKey：去做别的了（新任务也算）", () => {
     strictEqual(stays({ ...home, remoteChat: "s1" }, { ...home, newTask: 1 }), false);
     strictEqual(stays({ ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } }, { ...home, newTask: 1 }), false);
   });
-  it("连不上时点了「+」被拒、接着点侧栏「同伴」一行打开同伴面板：那一句收起（同伴面板开着哪个工作区在指纹里）", () => {
+  it("连不上时点了「+」被拒、接着点侧栏「队友」一行打开同伴面板：那一句收起（同伴面板开着哪个工作区在指纹里）", () => {
     const page = { ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } };
     strictEqual(stays(home, page), false);
     strictEqual(stays(page, { ...page }), true, "同伴面板一直开着、别的没换：留着");
     strictEqual(stays(page, { ...home, teammates: { host: "gpubox", workspaceId: "ws-other" } }), false, "同伴面板换到另一个工作区");
   });
-  it("打开会话 / 同伴面板（侧栏「同伴」一行）/ 设置 / 文件：收起", () => {
+  it("打开会话 / 同伴面板（侧栏「队友」一行）/ 设置 / 文件：收起", () => {
     strictEqual(stays(home, { ...home, remoteChat: "s1" }), false);
     strictEqual(stays(home, { ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } }), false);
     strictEqual(stays(home, { ...home, overlay: "settings" }), false);
@@ -303,7 +303,7 @@ describe("sidebarActive：侧栏只亮主区放着的那一行（2026-12-24）",
   it("开着我的远程会话：只亮那一行", () => {
     deepStrictEqual(sidebarActive({ overlay: null, remoteChat: "s-mine", local: "l1" }), { local: null, remote: "s-mine" });
   });
-  it("回到本地会话：亮它，共享工作区节里一行都不亮（同伴面板开在右栏，不占主区，「同伴」一行不亮）", () => {
+  it("回到本地会话：亮它，共享工作区节里一行都不亮（同伴面板开在右栏，不占主区，「队友」一行不亮）", () => {
     deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, local: "l1" }), { local: "l1", remote: null });
     deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, local: null }), { local: null, remote: null });
   });

@@ -470,7 +470,7 @@ export function App() {
   const [teammatesTarget, setTeammatesTarget] = useState<TeammatesTarget | null>(null);
   /**
    * 每个共享工作区的同伴面板上次停在哪个页签、滚到哪、展开过什么（键 host/工作区 id）：从面板里打开别人的会话（右栏换成那条）
-   * 再点侧栏「同伴」回来，还是离开时的样子。只活在这次运行里
+   * 再点侧栏「队友」回来，还是离开时的样子。只活在这次运行里
    */
   const teammatesMemory = useRef(new Map<string, TeammatesMemory>());
   const openTeammates = (entry: MatesEntry): void => {
