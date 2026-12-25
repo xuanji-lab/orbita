@@ -5711,7 +5711,7 @@ export const zh: Messages = {
   },
   comments: {
     write: "评论",
-    writeTitle: "在这段话上给会话的主人写一条评论",
+    writeTitle: "在这段话旁边写一条评论",
     placeholder: "写一句评论",
     replyPlaceholder: "回复",
     hint: "Enter 发送 · Shift+Enter 换行 · Esc 取消",

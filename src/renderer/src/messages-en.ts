@@ -6043,7 +6043,7 @@ export const en = {
   },
   comments: {
     write: "Comment",
-    writeTitle: "Comment on this passage for the session's owner",
+    writeTitle: "Write a comment beside this passage",
     placeholder: "Write a comment",
     replyPlaceholder: "Reply",
     hint: "Enter to send · Shift+Enter for a new line · Esc to cancel",
