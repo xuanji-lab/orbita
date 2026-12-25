@@ -290,6 +290,16 @@ describe("官方单价", () => {
     assert.deepEqual(officialRates(kimi, "k3.1-pro-highspeed", {}, undefined), fast);
   });
 
+  test("本波新型号也取白名单官方价：Claude 5.6 与 Kimi K3.2 Flash（含缓存价）", () => {
+    const expected = new Map([
+      ["claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+      ["claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+      ["kimi-k3.2-flash", { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 }],
+      ["k3.2-flash", { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 }],
+    ]);
+    for (const [id, rates] of expected) assert.deepEqual(officialRates([], id, {}, undefined), rates, id);
+  });
+
   test("白名单里的型号在目录全缺时也查得到官方价；只有没有按量价的两条例外", () => {
     // 2026-11-12 用户：「你看看还有谁漏掉了，一起补了」。新加型号忘了写价，这条会红
     const unpriced = new Set([

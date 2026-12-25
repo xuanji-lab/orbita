@@ -282,6 +282,22 @@ describe("白名单档位 → pi 的 thinkingLevelMap（openai-completions；移
     assert.deepEqual(model.input, ["text", "image"]);
   });
 
+  test("Kimi K3.2 Flash：两个入口都注册 1M / 131072 与五档，off 夹到最低档", async () => {
+    for (const id of ["kimi-k3.2-flash", "k3.2-flash"]) {
+      const model = registered(id);
+      assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
+      assert.equal(await sentEffort(model, "low"), "low");
+      assert.equal(await sentEffort(model, "medium"), "medium");
+      assert.equal(await sentEffort(model, "high"), "high");
+      assert.equal(await sentEffort(model, "xhigh"), "xhigh");
+      assert.equal(await sentEffort(model, "max"), "max");
+      assert.equal(await sentEffort(model, "off"), "low");
+      assert.equal(model.contextWindow, 1_048_576);
+      assert.equal(model.maxTokens, 131_072);
+      assert.deepEqual(model.input, ["text", "image"]);
+    }
+  });
+
   test("白名单里 xhigh / max 是真档的型号（space-bunny）：它们原样发出去，不再被夹成 high", async () => {
     const model = registered("space-bunny");
     assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
@@ -733,7 +749,7 @@ describe("自适应思考 —— 新 Claude 只收 adaptive + effort，网关注
       getModel: (_id: string, id: string) => registered?.find((m) => m.id === id),
       getProviders: () => [copilot, anthropic, cloudflare],
     } as unknown as Parameters<typeof registerAndResolveModel>[0];
-    const declared = ["claude-opus-5", "claude-fable-5-1", "claude-sonnet-4-5", "claude-opus-5-5"].map((id) => ({ id }));
+    const declared = ["claude-opus-5", "claude-fable-5-1", "claude-sonnet-4-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"].map((id) => ({ id }));
     const model = registerAndResolveModel(
       runtime,
       { id: "my-gw", apiKey: "k", baseUrl: "https://gw.example", api, models: declared },
@@ -813,6 +829,22 @@ describe("自适应思考 —— 新 Claude 只收 adaptive + effort，网关注
     // pi 发送前按这个支持集夹档：正好是白名单的 low→max，xhigh / max 不会被夹走
     assert.ok(model !== undefined);
     assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
+  });
+
+  test("Claude 5.6：目录外的 Opus / Sonnet 都按白名单发 adaptive + effort，默认 medium、off 不提供", async () => {
+    for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+      const model = resolveOnGateway("anthropic-messages", id);
+      assert.deepEqual(model?.compat, { forceAdaptiveThinking: true });
+      assert.deepEqual(model?.thinkingLevelMap, { off: null, minimal: null, xhigh: "xhigh", max: "max" });
+      assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
+      assert.equal(model?.contextWindow, 1_000_000);
+      assert.equal(model?.maxTokens, 128_000);
+      for (const level of ["low", "medium", "high", "xhigh", "max"] as const) {
+        const payload = await outgoingParams(model, level);
+        assert.deepEqual(payload.thinking, { type: "adaptive", display: "summarized" });
+        assert.deepEqual(payload.output_config, { effort: level });
+      }
+    }
   });
 
   test("白名单的 adaptive 声明只对 anthropic-messages 生效：openai 兼容网关上的 opus-5-5 不带", () => {

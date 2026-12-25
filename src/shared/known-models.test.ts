@@ -46,7 +46,7 @@ describe("claude 的思考档按型号（白名单纠目录的「缺键默认支
     assert.equal(knownDisplayName("claude-fable-5-2"), "Claude Fable 5.2");
   });
 
-  test("opus-5-5 是唯一默认 medium 的 claude（官方 effort 文档）", () => {
+  test("opus-5-5 与 5.6 默认 medium（官方 effort 文档）", () => {
     assert.equal(knownModelParams("claude-opus-5-5").defaultThinkingLevel, "medium");
     assert.equal(knownModelParams("claude-opus-5-5").contextWindow, 1_000_000);
   });
@@ -248,6 +248,40 @@ describe("Kimi K3.1 Pro 与 K2.8 Preview（2026-10-24 按开放平台 quickstart
     assert.deepEqual(k28.thinkingLevels, ["low", "high", "max"]);
     assert.equal(k28.defaultThinkingLevel, "max");
     assert.equal("maxTokens" in k28, false);
+  });
+});
+
+describe("2026-12 本波新型号：Claude 5.6 与 Kimi K3.2 Flash", () => {
+  test("Claude 5.6：1M / 128K、五档默认 medium、adaptive 专用、官方价与显示名齐全", () => {
+    for (const [id, name, officialCost] of [
+      ["claude-opus-5-6", "Claude Opus 5.6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+      ["claude-sonnet-5-6", "Claude Sonnet 5.6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+    ] as const) {
+      const params = knownModelParams(id);
+      assert.equal(params.contextWindow, 1_000_000);
+      assert.equal(params.maxTokens, 128_000);
+      assert.equal(params.reasoning, true);
+      assert.deepEqual(params.thinkingLevels, ["low", "medium", "high", "xhigh", "max"]);
+      assert.equal(params.defaultThinkingLevel, "medium");
+      assert.equal(params.adaptiveThinking, true);
+      assert.deepEqual(params.officialCost, officialCost);
+      assert.equal(knownDisplayName(id), name);
+    }
+  });
+
+  test("Kimi K3.2 Flash：两个入口共用 1M / 131072、五档默认 max、官方价；未核的 adaptive 不猜", () => {
+    for (const id of ["kimi-k3.2-flash", "k3.2-flash"]) {
+      const params = knownModelParams(id);
+      assert.equal(params.contextWindow, 1_048_576);
+      assert.equal(params.maxTokens, 131_072);
+      assert.equal(params.reasoning, true);
+      assert.deepEqual(params.thinkingLevels, ["low", "medium", "high", "xhigh", "max"]);
+      assert.equal(params.defaultThinkingLevel, "max");
+      assert.equal("adaptiveThinking" in params, false);
+      assert.equal("input" in params, false);
+      assert.deepEqual(params.officialCost, { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 });
+      assert.equal(knownDisplayName(id), "Kimi K3.2 Flash");
+    }
   });
 });
 

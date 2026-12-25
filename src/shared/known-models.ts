@@ -136,6 +136,16 @@ const CLAUDE_ALWAYS_THINKING: ModelParams = {
   defaultThinkingLevel: "high",
 };
 
+/** Claude 5.6：思考恒开、五档默认 medium、只收 adaptive（官方 system card 与型号总览，2026-12-25） */
+const CLAUDE_56: ModelParams = {
+  contextWindow: 1_000_000,
+  maxTokens: 128_000,
+  reasoning: true,
+  thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+  defaultThinkingLevel: "medium",
+  adaptiveThinking: true,
+};
+
 /** Kimi 的思考档：恒开，只认 low / high / max（Kimi Code 与开放平台同一口径） */
 const KIMI_THINKING_LEVELS: ThinkingLevel[] = ["low", "high", "max"];
 
@@ -166,6 +176,18 @@ const KIMI_K31_PRO: ModelParams = {
 const KIMI_K31_PRO_HIGHSPEED: ModelParams = {
   ...KIMI_K31_PRO,
   officialCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
+};
+
+/** Kimi K3.2 Flash：Kimi Code 的 k3.2-flash 与开放平台 kimi-k3.2-flash 共用一份官方口径（2026-12-25） */
+const KIMI_K32_FLASH: ModelParams = {
+  contextWindow: 1_048_576,
+  maxTokens: 131_072,
+  reasoning: true,
+  thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+  defaultThinkingLevel: "max",
+  // 官方价（platform.kimi.ai/docs/pricing/chat 的 K3 Series 表）：输入 0.30、输出 1.20、
+  // 缓存命中 0.006、5m 写入 0.30（1h 是 0.60）；目录还没收录，不写就缺官方单价
+  officialCost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 },
 };
 
 export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
@@ -375,7 +397,7 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
   //   opus-5-5 思考恒开，关思考的请求被拒。
   // - opus-4-6 没有 xhigh（官方档位表只到 low / medium / high / max）。
   // - 默认档：省略 effort 时 API 默认 high，Claude Code 对这几个型号也落 high；
-  //   例外是 opus-5-5（官方默认 medium，2026-09-23 核对）。
+  //   例外是 opus-5-5 与 5.6（官方默认 medium，2026-09-23 / 2026-12-25 核对）。
   // 2026-10-10 补（#180）：effort 文档写的是「多数型号默认 high，**opus-5-5 与 haiku-5-5**
   // 默认 medium」——新加的两条照此，其余不动。
   "claude-sonnet-5": CLAUDE_WITH_OFF,
@@ -453,6 +475,21 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
     officialCost: { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 },
   },
 
+  /*
+   * Claude 5.6 两兄弟（2026-12-25 核对官方发布说明、型号总览与 System Card）：
+   * - 1M / 128K，五档 low → max、默认 medium，思考恒开、只收 adaptive；off 不提供。
+   * - Opus $4/$20、5m 写入 $5、命中 $0.20；Sonnet $2/$10、5m 写入 $2.50、命中 $0.10。
+   * pi 0.84.3 与 pi.dev 都还没收录，目录没给 compat / 显示名，全靠白名单。
+   */
+  "claude-opus-5-6": {
+    ...CLAUDE_56,
+    officialCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  },
+  "claude-sonnet-5-6": {
+    ...CLAUDE_56,
+    officialCost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  },
+
   // ── Kimi ──
   /*
    * 源（2026-10-24 核对）：
@@ -472,6 +509,10 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
   "k3.1-pro-highspeed": KIMI_K31_PRO_HIGHSPEED,
   "kimi-k3.1-pro": KIMI_K31_PRO,
   "kimi-k3.1-pro-highspeed": KIMI_K31_PRO_HIGHSPEED,
+  // K3.2 Flash：Kimi Code 的 k3.2-flash 与开放平台 kimi-k3.2-flash 共用窗口 / 输出 / 档位与单价。
+  // 官方 quickstart 写五档默认 max；Anthropic 端点的 adaptive 映射未核，不声明 adaptiveThinking。
+  "kimi-k3.2-flash": KIMI_K32_FLASH,
+  "k3.2-flash": KIMI_K32_FLASH,
   /*
    * K2.8 Preview（Kimi Code 里原地升级了 kimi-for-coding 这个 id）：1M、三档、默认 max。
    * pi 0.84.3 的内建目录还是 256K、没有档位表——目录联网刷新之前，白名单先纠过来。
@@ -507,6 +548,10 @@ const MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   "step-5-preview": "Step 5 Preview",
   // pi 0.84.3 快照与 pi.dev 都没收录（家族兜底借得到参数、借不到名字），不写就显示成小写 id；
   // 名字取官方型号总览（2026-11-12）。目录收录后可删
+  "claude-opus-5-6": "Claude Opus 5.6",
+  "claude-sonnet-5-6": "Claude Sonnet 5.6",
+  "kimi-k3.2-flash": "Kimi K3.2 Flash",
+  "k3.2-flash": "Kimi K3.2 Flash",
   "claude-fable-5-2": "Claude Fable 5.2",
   // 同上：GLM 没有家族兜底，目录没收就只剩小写 id；名字取 Coding Plan 文档的写法（2026-11-23）。目录收录后可删
   "glm-5.4": "GLM-5.4",
