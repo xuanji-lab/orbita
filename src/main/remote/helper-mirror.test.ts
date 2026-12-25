@@ -423,3 +423,57 @@ describe("helper：副本 meta 上的归档标记（2026-12-19）", () => {
     assert.equal(archived.at(-1)?.changedAt, 10_014, "挤掉的是最旧的 14 条归档副本");
   });
 });
+
+describe("helper：副本 meta 上的聊天标记", () => {
+  beforeEach(async () => {
+    await setup();
+    await link();
+  });
+
+  async function rawMeta(): Promise<Record<string, unknown>> {
+    return JSON.parse(await readFile(join(sessionsDir(), `${SID}.meta.json`), "utf8")) as Record<string, unknown>;
+  }
+
+  async function listed(): Promise<{ id: string; chat: boolean; archived: boolean }[]> {
+    const reply = await runHelper("list", { identityId: ID_ME });
+    assert.equal(reply.ok, true);
+    const workspaces = reply.data["workspaces"] as { id: string; mirrors: { id: string; chat: boolean; archived: boolean }[] }[];
+    return workspaces.find((workspace) => workspace.id === WS)?.mirrors ?? [];
+  }
+
+  test("append / meta / commit 带 kind = \"chat\" 才写这个键，别的值与不带都去掉；list 据此回 chat；日志不动", async () => {
+    const line = '{"n":1}\n';
+    assert.equal((await push([{ ...appendItem(line, { generation: 0, bytes: 0 }, 8), kind: "chat" }], line)).ok, true);
+    assert.equal((await rawMeta())["kind"], "chat");
+    assert.equal((await metaOnDisk())?.chat, true);
+    assert.deepEqual((await listed()).map((mirror) => [mirror.id, mirror.chat]), [[SID, true]]);
+    const before = await metaOnDisk();
+    assert.ok(before !== null);
+    const logPath = join(sessionsDir(), `${SID}.g${before.generation}.jsonl`);
+    const metaOp = (kind: unknown): Record<string, unknown> => ({
+      sessionId: SID,
+      op: "meta",
+      expect: { generation: before.generation, bytes: before.bytes },
+      length: 0,
+      sha256: sha(""),
+      title: "换个标题",
+      createdAt: 5,
+      ...(kind === undefined ? {} : { kind }),
+    });
+    assert.equal((await push([metaOp("chat")], "")).ok, true);
+    assert.equal((await rawMeta())["kind"], "chat", "改标题不丢聊天标记");
+    assert.equal((await rawMeta())["title"], "换个标题");
+    for (const other of [undefined, "agent", true]) {
+      assert.equal((await push([metaOp(other)], "")).ok, true);
+      assert.equal("kind" in (await rawMeta()), false, `kind=${String(other)} 不算聊天`);
+      assert.deepEqual((await listed()).map((mirror) => mirror.chat), [false]);
+    }
+    assert.equal(await readFile(logPath, "utf8"), line);
+    const all = line;
+    assert.equal((await push([{ sessionId: SID, op: "stage", expect: { generation: before.generation, partBytes: 0 }, length: Buffer.byteLength(all), sha256: sha(all) }], all)).ok, true);
+    const commit = { sessionId: SID, op: "commit", expect: { generation: before.generation, partBytes: Buffer.byteLength(all) }, length: 0, sha256: sha(""), source: { bytes: 8, anchor: ANCHOR }, title: "t", createdAt: 5, kind: "chat" };
+    assert.equal((await push([commit], "")).ok, true);
+    assert.equal((await metaOnDisk())?.chat, true, "换代之后照样是聊天");
+    assert.deepEqual((await listed()).map((mirror) => [mirror.chat, mirror.archived]), [[true, false]]);
+  });
+});

@@ -725,7 +725,7 @@ void app.whenReady().then(async () => {
   });
   // read_others（agent 读互联电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）。
   // 它只读会话，留言不在它能读的范围里（留言从不进模型）
-  const { reader: cloudSessions, handoffCloud } = registerRemoteIpc(
+  const { reader: cloudSessions, handoffCloud, cloudLinks } = registerRemoteIpc(
     remoteScene,
     remoteService,
     remoteChat,
@@ -2150,6 +2150,8 @@ void app.whenReady().then(async () => {
         memoryOnReverted(sessionId, reverted.fromTurn),
       ]);
     },
+    async (localWorkspaceId) =>
+      (await cloudLinks()).find((link) => link.localWorkspaceId === localWorkspaceId && link.state !== "pending-unlink")?.linkId ?? null,
   );
   // pi 的本子和我们的记录分开放，一眼看得出哪份归谁（guideline §四）
   /*

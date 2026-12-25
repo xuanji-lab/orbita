@@ -131,7 +131,7 @@ export function registerRemoteIpc(
   viewCache: ViewCache | null = null,
   notes: RemoteNotesService | null = null,
   pictures: PersonPictureStore | null = null,
-): { reader: CloudSessionsReader; handoffCloud: HandoffCloud } {
+): { reader: CloudSessionsReader; handoffCloud: HandoffCloud; cloudLinks: () => Promise<CloudLinkView[]> } {
   // 只给原型截「读取中」用，真实数据源不读它
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
   const fixtureDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
@@ -204,14 +204,14 @@ export function registerRemoteIpc(
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
   // fixture 用另一个文件：合成的地址不混进真的名单
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
-  registerRemoteSetupIpc(scene, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"));
+  const cloudLinks = registerRemoteSetupIpc(scene, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"));
   registerRemoteNotesIpc(scene, service, notes);
   registerRemotePicturesIpc(scene, pictures);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
-    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }) };
+    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks };
   }
-  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture) };
+  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks };
 }
 
 const NOTES_OFF = "shared workspace notes not available";
@@ -287,7 +287,7 @@ function registerRemoteSetupIpc(
   mirror: MirrorService | null,
   pending: PendingAdditionsStore,
   relayDraftsPath: string,
-): void {
+): () => Promise<CloudLinkView[]> {
   const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
   const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
   const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
@@ -382,9 +382,8 @@ function registerRemoteSetupIpc(
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removeWorkspace(raw);
     return fixture.removeWorkspace(raw);
   });
-  ipcMain.handle(remoteSetupChannels.links, (): CloudLinkView[] | Promise<CloudLinkView[]> =>
-    fixture !== null ? fixture.links() : mirror === null ? [] : mirror.links(),
-  );
+  const links = async (): Promise<CloudLinkView[]> => (fixture !== null ? fixture.links() : mirror === null ? [] : mirror.links());
+  ipcMain.handle(remoteSetupChannels.links, links);
   ipcMain.handle(remoteSetupChannels.linkWorkspace, async (_e, raw: unknown): Promise<CloudLinkResult> => {
     if (!isCloudLinkArgs(raw)) throw new Error("invalid link-workspace args");
     if (fixture === null) return mirror === null ? { ok: false, failure: "offline", detail: MIRROR_OFF } : mirror.link(raw);
@@ -479,6 +478,7 @@ function registerRemoteSetupIpc(
     if (fixture !== null) return fixture.saveRelayDraft(raw.computerId, raw.draft);
     return route === null ? {} : route.saveDraft(raw.computerId, raw.draft);
   });
+  return links;
 }
 
 const MIRROR_OFF = "workspace sharing service not available";

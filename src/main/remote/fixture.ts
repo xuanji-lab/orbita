@@ -226,6 +226,7 @@ interface MirrorRow extends Row {
   synced: number;
   readable?: boolean;
   archived?: true;
+  chat?: true;
 }
 
 const MIRROR_SAM: readonly MirrorRow[] = [
@@ -235,8 +236,12 @@ const MIRROR_SAM: readonly MirrorRow[] = [
   { title: "数据集去重脚本", ago: 40 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
   { title: "Baseline FID numbers", ago: 52 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
   { title: "这三张 loss 曲线截图，哪条在发散", ago: 50 * MIN, link: "sam-laptop", online: true, synced: 6_000 },
+  { title: "DDPM 和 score matching 到底差在哪", ago: 55 * MIN, link: "sam-laptop", online: true, synced: 6_000, chat: true },
 ];
-const MIRROR_ME: readonly MirrorRow[] = [{ title: "第 3 节引理的 LaTeX 排版", ago: 3 * HOUR, link: "me-desktop", online: true, synced: 9_000 }];
+const MIRROR_ME: readonly MirrorRow[] = [
+  { title: "第 3 节引理的 LaTeX 排版", ago: 3 * HOUR, link: "me-desktop", online: true, synced: 9_000 },
+  { title: "答辩幻灯片怎么排", ago: 5 * HOUR, link: "me-desktop", online: true, synced: 9_000, chat: true },
+];
 const MIRROR_JORDAN: readonly MirrorRow[] = [
   { title: "关卡编辑器的撤销栈", state: "running", ago: 3 * HOUR, link: "jordan-pc", online: false, synced: 3 * HOUR },
   { title: "碰撞层的分组", ago: 35 * DAY, link: "jordan-pc", online: false, synced: 3 * HOUR, archived: true },
@@ -266,6 +271,7 @@ function mirrorRows(host: string, dir: string, author: RemoteAuthor, list: reado
         ownerOnline: row.online,
         readable: row.readable ?? true,
         ...(row.archived === true ? { archived: true as const } : {}),
+        ...(row.chat === true ? { chat: true as const } : {}),
       },
     }))
     .filter((summary) => !FIXTURE_UNSHARED.has(summary.id));
@@ -1099,6 +1105,20 @@ function otherSessionTool(id: string, callId: string, at: number): RemoteRecord 
   return { id, role: "tool", toolCallId: callId, toolName: "read_task", input: {}, content: [], timestamp: at, status: "complete", isError: false, ...mark };
 }
 
+/** 合成的聊天：只有一问一答，没有工具调用 */
+const FIXTURE_CHATS: Readonly<Record<string, readonly string[]>> = {
+  "DDPM 和 score matching 到底差在哪": [
+    "DDPM 和 score matching 到底差在哪？我总觉得是同一件事换了个说法。",
+    "差不多是同一件事。DDPM 预测加进去的噪声 ε，score matching 估计 ∇log p_t(x)；在高斯加噪下两者只差一个系数：s(x, t) = −ε / σ_t。区别主要在训练目标的加权和采样器：DDPM 按离散步的变分下界加权，score-based 的 SDE 视角把它看成连续时间，采样可以换成 ODE 求解器。",
+    "那为什么 DDPM 论文里简化掉的损失反而效果更好？",
+    "简化损失把每个时间步的权重拉平了，等于给中等噪声水平更多权重——那一段对样本质量影响最大。按变分下界加权会把大部分权重压在很小的 t 上，似然好看，FID 反而差。",
+  ],
+  "答辩幻灯片怎么排": [
+    "答辩 20 分钟，幻灯片按什么顺序排比较好？",
+    "常见的排法：问题与动机 2 页，相关工作 1 页，方法 5 到 6 页，实验 5 页，局限与下一步 1 页，总结 1 页。方法部分先给一张总图，再逐块展开；实验先放主结果表，再放消融。",
+  ],
+};
+
 function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatState {
   const seed = summary.id.slice(0, 8);
   const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
@@ -1110,6 +1130,16 @@ function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatStat
     base.records.push(...picturesMirrorRecords(seed, SAM_REPO, summary.lastActiveAt));
     const first = base.records.find((record) => record.role === "user");
     if (first !== undefined) base.authors.push({ recordId: first.id, author: summary.author });
+    return base;
+  }
+  if (summary.origin?.chat === true) {
+    const at = summary.lastActiveAt - 6 * MIN;
+    const exchange = FIXTURE_CHATS[title] ?? FIXTURE_CHATS["DDPM 和 score matching 到底差在哪"] ?? [];
+    exchange.forEach((text, index) => {
+      const id = `${seed}-${index % 2 === 0 ? "u" : "a"}${index}`;
+      base.records.push(index % 2 === 0 ? userItem(id, text, at + index * 60_000) : assistantText(id, text, at + index * 60_000));
+      if (index % 2 === 0) base.authors.push({ recordId: id, author: summary.author });
+    });
     return base;
   }
   if (title === "Baseline FID numbers") {
@@ -1683,6 +1713,7 @@ const LIGHT_DIRS = ["datasets", "ddpm-generalization-theory", "game-dev", "gener
 export class RemoteSetupFixture {
   private readonly computers: FixtureComputer[];
   private seq = 0;
+  private linkSeq = 0;
   private readonly scene: RemoteFixtureScene;
   private readonly linkViews = new Map<string, CloudLinkView>();
   private readonly onLinks: (views: CloudLinkView[]) => void;
@@ -1729,6 +1760,7 @@ export class RemoteSetupFixture {
     if (target === undefined) return { ok: false, failure: "unknown-workspace", detail: args.cloudWorkspaceId };
     this.linkViews.set(args.localWorkspaceId, {
       localWorkspaceId: args.localWorkspaceId,
+      linkId: `lk-${createHash("sha1").update(`orbita-fixture-local-link:${args.localWorkspaceId}:${String(++this.linkSeq)}`).digest("hex").slice(0, 16)}`,
       computerId: entry.computer.id,
       computerName: host,
       cloudWorkspaceId: target.id,

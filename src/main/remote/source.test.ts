@@ -308,6 +308,25 @@ describe("syncRemote：镜像会话（别人本机会话的副本）", () => {
     assert.equal(byId.get(C)?.origin?.archived, undefined);
   });
 
+  test("聊天标记：chat === true 才带 origin.chat；老助手不回这个键、或不是 true，都当智能体会话照列", async () => {
+    const { exec } = fakeExecutor({
+      list: (target) =>
+        target === "100.64.0.10"
+          ? okResult({
+              me: ME_AUTHOR,
+              now: CLOUD_NOW,
+              workspaces: [workspace("/home/dev/ddpm", [], { mirrors: [mirror(A, { chat: true }), mirror(B), mirror(C, { chat: "chat" })] })],
+            })
+          : okResult({ workspaces: [], me: null }),
+    });
+    const snapshot = await syncRemote(exec, { config: CONFIG, now: NOW, previous: null });
+    const byId = new Map((snapshot.workspaces[0]?.sessions ?? []).map((row) => [row.id, row]));
+    assert.equal(byId.get(A)?.origin?.chat, true);
+    assert.equal(byId.get(B)?.origin !== undefined && "chat" in byId.get(B)!.origin!, false);
+    assert.equal(byId.get(C)?.origin?.chat, undefined);
+    assert.equal(byId.size, 3);
+  });
+
   test("老助手没回 now：副本照列，一律按主人不在线；连不上时沿用的旧副本不说在跑、不说主人在线", async () => {
     const { exec } = fakeExecutor({
       list: (target) =>

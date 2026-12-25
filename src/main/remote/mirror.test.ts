@@ -735,6 +735,145 @@ describe("共享上传：聊天探索从不出本机", () => {
   });
 });
 
+describe("共享上传：放进共享工作区的聊天", () => {
+  const CHAT_SECRET = "只放进来之后才给看的聊天-61d4";
+
+  async function cloudMetaOf(linkId: string, id: string): Promise<Record<string, unknown>> {
+    const path = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${id}.meta.json`);
+    return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+  }
+
+  test("放进来：副本传上去、meta 标着是聊天，图片不传；之后的消息与改名接着同步；没放进来的聊天照旧什么都不传", async () => {
+    await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
+    await h.store.record(S1, userItem(CHAT_SECRET));
+    await h.store.record(S1, imageItem());
+    await h.store.ensureSession(meta(S3, null, { kind: "chat" }));
+    await h.store.record(S3, userItem("另一条没放进来的聊天"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("智能体会话"));
+    const linkId = await linkShared();
+    await settled(linkId, S2);
+    assert.deepEqual(await cloudIds(linkId), [S2], "放进来之前聊天不上传");
+    assert.equal(await h.store.setChatShare(S1, { workspaceId: WS_SHARED, linkId }), true);
+    await settled(linkId, S1);
+    assert.equal((await cloudMetaOf(linkId, S1))["kind"], "chat");
+    assert.equal("kind" in (await cloudMetaOf(linkId, S2)), false);
+    const copy = await cloud(linkId, S1);
+    assert.ok(copy !== null && copy.text.includes(CHAT_SECRET));
+    assert.ok(!copy.text.includes("UElYRUxTLXNlY3JldA=="), "图片数据不出本机");
+    assert.ok(copy.text.includes('"omitted":"not-synced"'));
+    await h.store.record(S1, userItem("后来又说的一句-2b"));
+    await settled(linkId, S1);
+    assert.ok((await cloud(linkId, S1))?.text.includes("后来又说的一句-2b"));
+    await h.store.rename(S1, "聊天的新标题");
+    await waitFor(async () => (await cloudMetaOf(linkId, S1))["title"] === "聊天的新标题", 5000, "title synced");
+    assert.equal((await cloudMetaOf(linkId, S1))["kind"], "chat", "改名不丢聊天标记");
+    assert.deepEqual(await cloudIds(linkId), [S1, S2].sort());
+    assert.ok(!h.pushes.some((ids) => ids.includes(S3)), "没放进来的那条从没推过");
+    assert.ok(!(await everythingOnCloud()).includes("另一条没放进来的聊天"));
+  });
+
+  test("留在本地（收回）：副本从互联电脑上删掉，内容哪儿都不剩；之后再写也不传；同工作区的智能体会话不受影响", async () => {
+    await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
+    await h.store.record(S1, userItem(CHAT_SECRET));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("智能体会话"));
+    const linkId = await linkShared();
+    await h.store.setChatShare(S1, { workspaceId: WS_SHARED, linkId });
+    await settled(linkId, S1);
+    assert.deepEqual(await cloudIds(linkId), [S1, S2].sort());
+    assert.equal(await h.store.setChatShare(S1, null), true);
+    await waitFor(async () => (await cloudIds(linkId)).length === 1, 5000, "chat copy removed");
+    assert.deepEqual(await cloudIds(linkId), [S2]);
+    assert.ok(!(await everythingOnCloud()).includes(CHAT_SECRET), "收回之后互联电脑上不剩聊天的内容");
+    const since = h.pushes.length;
+    await h.store.record(S1, userItem("收回之后说的"));
+    await h.store.record(S2, userItem("S2 又写"));
+    await settled(linkId, S2);
+    assert.ok(!pushedSince(since, S1));
+    assert.ok(!(await everythingOnCloud()).includes("收回之后说的"));
+    assert.equal(h.views[0]?.pendingSessions, 0);
+  });
+
+  test("停止共享后再共享是新的关联：之前放进来的聊天不跟着重新上传", async () => {
+    await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
+    await h.store.record(S1, userItem(CHAT_SECRET));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("智能体会话"));
+    const first = await linkShared();
+    await h.store.setChatShare(S1, { workspaceId: WS_SHARED, linkId: first });
+    await settled(first, S1);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+    const since = h.pushes.length;
+    const second = await linkShared();
+    assert.notEqual(second, first);
+    await settled(second, S2);
+    await h.store.record(S1, userItem("再共享之后说的"));
+    await h.store.record(S2, userItem("S2 又写"));
+    await settled(second, S2);
+    assert.deepEqual(await cloudIds(second), [S2]);
+    assert.ok(!pushedSince(since, S1), "旧的放进不作数");
+    assert.ok(!(await everythingOnCloud()).includes(CHAT_SECRET));
+  });
+
+  test("收回时撞上断网：等着删的聊天不算「待同步」，同工作区的智能体会话照算", async () => {
+    await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
+    await h.store.record(S1, userItem(CHAT_SECRET));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("智能体会话"));
+    const linkId = await linkShared();
+    await h.store.setChatShare(S1, { workspaceId: WS_SHARED, linkId });
+    await settled(linkId, S1);
+    await settled(linkId, S2);
+    h.offline = true;
+    await h.store.setChatShare(S1, null);
+    await h.store.record(S1, userItem("收回之后说的"));
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    assert.equal(h.views[0]?.pendingSessions, 0, "没放进来的聊天算进待同步数，等于透露它存在");
+    await h.store.record(S2, userItem("断网时 S2 写"));
+    await waitFor(async () => h.views[0]?.pendingSessions === 1, 3000, "S2 counted");
+    h.offline = false;
+    await waitFor(async () => (await cloudIds(linkId)).length === 1, 5000, "chat copy removed once reachable");
+    assert.deepEqual(await cloudIds(linkId), [S2]);
+  });
+
+  test("互联电脑上副本的聊天标记不对（比如旧客户端写的）：只换 meta 改回来，日志不动", async () => {
+    await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
+    await h.store.record(S1, userItem(CHAT_SECRET));
+    const linkId = await linkShared();
+    await h.store.setChatShare(S1, { workspaceId: WS_SHARED, linkId });
+    await settled(linkId, S1);
+    const before = await cloud(linkId, S1);
+    await h.mirror.stop();
+    const path = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${S1}.meta.json`);
+    const { kind: _kind, ...withoutMark } = await cloudMetaOf(linkId, S1);
+    await writeFile(path, JSON.stringify(withoutMark));
+    const since = h.pushes.length;
+    await h.restart();
+    await waitFor(async () => (await cloudMetaOf(linkId, S1))["kind"] === "chat", 5000, "chat mark restored");
+    assert.equal((await cloud(linkId, S1))?.text, before?.text);
+    assert.ok(pushedSince(since, S1));
+  });
+
+  test("从放进来的聊天分出去的新聊天不带 sharedTo：它只在本机", async () => {
+    await h.store.ensureSession(meta(S1, null, { kind: "chat", piSessionFile: "/pi/s1.jsonl" }));
+    await h.store.record(S1, userItem("问"));
+    const linkId = await linkShared();
+    await h.store.setChatShare(S1, { workspaceId: WS_SHARED, linkId });
+    const answer: TranscriptItem = { id: "a-branch", role: "assistant", content: [{ type: "text", text: "答" }], timestamp: 9000 } as TranscriptItem;
+    await h.store.record(S1, answer);
+    const plan = await h.store.prepareBranch(S1, "a-branch");
+    assert.equal(plan.meta.kind, "chat");
+    assert.equal("sharedTo" in plan.meta, false);
+  });
+
+  test("setChatShare 只认聊天：智能体会话上调用不写 meta", async () => {
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    assert.equal(await h.store.setChatShare(S2, { workspaceId: WS_SHARED, linkId: "lk-0123456789abcdef" }), false);
+    assert.equal((await h.store.readMeta(S2))?.sharedTo, undefined);
+  });
+});
+
 function pushedSince(since: number, id: string): boolean {
   return h.pushes.slice(since).some((ids) => ids.includes(id));
 }

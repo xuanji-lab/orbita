@@ -22,7 +22,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { isMirroredSession, MIRROR_OWNER_ONLINE_MS, parseMirrorLink, parseMirrorSessionMeta, type MirrorSource } from "../../shared/cloud-mirror.ts";
+import { isMirroredSession, MIRROR_OWNER_ONLINE_MS, mirrorWorkspaceOf, parseMirrorLink, parseMirrorSessionMeta, type MirrorSource } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
@@ -100,6 +100,7 @@ interface CloudCopy {
   source: MirrorSource;
   title: string;
   archived: boolean;
+  chat: boolean;
 }
 
 interface Staging {
@@ -186,6 +187,8 @@ interface PushItem {
   createdAt?: number;
   /** 只有 true 才带；缺席 = 没归档 */
   archived?: true;
+  /** 只有聊天才带 */
+  kind?: "chat";
 }
 
 interface Step {
@@ -221,7 +224,7 @@ function anchorOf(head: Buffer, tail: Buffer): string {
 
 function copyOf(raw: unknown): CloudCopy | null {
   const meta = parseMirrorSessionMeta(raw);
-  return meta === null ? null : { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived };
+  return meta === null ? null : { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived, chat: meta.chat };
 }
 
 function parsePushResult(raw: unknown): PushResult | null {
@@ -284,9 +287,9 @@ function transformLines(raw: Buffer): Buffer {
   return Buffer.from(out.join(""), "utf8");
 }
 
-/** 缺席 = 没归档，与云端 meta 同一口径 */
-function archivedOf(meta: SessionMeta): { archived?: true } {
-  return meta.archived ? { archived: true } : {};
+/** 缺席 = 没归档 / 不是聊天，与云端 meta 同一口径 */
+function marksOf(meta: SessionMeta): { archived?: true; kind?: "chat" } {
+  return { ...(meta.archived ? { archived: true as const } : {}), ...(meta.kind === "chat" ? { kind: "chat" as const } : {}) };
 }
 
 function lastBytes(previous: Buffer, more: Buffer, max: number): Buffer {
@@ -417,10 +420,11 @@ export class MirrorService {
   }
 
   private linkOf(meta: SessionMeta | undefined): LinkRuntime | null {
-    if (meta === undefined || meta.workspaceId === null) return null;
-    const rt = this.runtimes.get(meta.workspaceId);
+    const workspaceId = meta === undefined ? null : mirrorWorkspaceOf(meta);
+    if (meta === undefined || workspaceId === null) return null;
+    const rt = this.runtimes.get(workspaceId);
     if (rt === undefined || rt.link.pendingUnlink) return null;
-    return isMirroredSession(meta, rt.link.localWorkspaceId) ? rt : null;
+    return isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId) ? rt : null;
   }
 
   async links(): Promise<CloudLinkView[]> {
@@ -727,7 +731,7 @@ export class MirrorService {
     const cloud = new Map<string, CloudCopy>();
     for (const raw of Array.isArray(rawSessions) ? rawSessions : []) {
       const meta = parseMirrorSessionMeta(raw);
-      if (meta !== null) cloud.set(meta.sessionId, { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived });
+      if (meta !== null) cloud.set(meta.sessionId, { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived, chat: meta.chat });
     }
     rt.cloud = cloud;
     rt.reconcileAt = this.deps.now();
@@ -922,8 +926,8 @@ export class MirrorService {
       const from = copy?.source.bytes ?? 0;
       const raw = size > from ? await readLines(handle, from, size, this.deps.tuning.pushBytes / 2) : Buffer.alloc(0);
       if (raw.length === 0) {
-        // 标题或归档变了只换云端的 meta（日志一个字节不动）
-        if (copy === undefined || (copy.title === meta.title && copy.archived === meta.archived)) return null;
+        // 标题、归档或聊天标记变了只换云端的 meta（日志一个字节不动）
+        if (copy === undefined || (copy.title === meta.title && copy.archived === meta.archived && copy.chat === (meta.kind === "chat"))) return null;
         const item: PushItem = {
           sessionId: id,
           op: "meta",
@@ -932,7 +936,7 @@ export class MirrorService {
           sha256: sha256(Buffer.alloc(0)),
           title: meta.title,
           createdAt: meta.createdAt,
-          ...archivedOf(meta),
+          ...marksOf(meta),
         };
         return this.simpleStep(rt, item, Buffer.alloc(0));
       }
@@ -949,7 +953,7 @@ export class MirrorService {
         source: { bytes: end, anchor: anchorOf(head, tail) },
         title: meta.title,
         createdAt: meta.createdAt,
-        ...archivedOf(meta),
+        ...marksOf(meta),
       };
       return this.simpleStep(rt, item, data);
     } finally {
@@ -1003,7 +1007,7 @@ export class MirrorService {
         source: { bytes: staging.offset, anchor: anchorOf(staging.head, staging.tail) },
         title: meta.title,
         createdAt: meta.createdAt,
-        ...archivedOf(meta),
+        ...marksOf(meta),
       };
       return {
         item,
@@ -1082,7 +1086,7 @@ export class MirrorService {
     const meta = this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id)) ?? undefined;
     if (meta !== undefined) {
       if (rt.link.pendingUnlink) return "keep"; // 停止共享中：整个关联一起删，不逐条动
-      return isMirroredSession(meta, rt.link.localWorkspaceId) ? "share" : "remove";
+      return isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId) ? "share" : "remove";
     }
     // meta 不在：只有日志也不在了才算删了（store.remove 删的就是这两样）
     try {
@@ -1108,19 +1112,26 @@ export class MirrorService {
   private views(): CloudLinkView[] {
     return [...this.runtimes.values()].map((rt) => ({
       localWorkspaceId: rt.link.localWorkspaceId,
+      linkId: rt.link.linkId,
       computerId: rt.link.computerId,
       computerName: rt.computerName,
       cloudWorkspaceId: rt.link.cloudWorkspaceId,
       cloudWorkspaceName: rt.link.cloudWorkspaceName,
       state: rt.link.pendingUnlink ? "pending-unlink" : rt.state,
       syncedAt: rt.syncedAt,
-      // 留在本地的不算「待同步」：数字里带上它，等于在状态里透露它存在过
+      // 留在本地的、没放进来的聊天不算「待同步」：数字里带上它，等于在状态里透露它存在过
       pendingSessions: rt.link.pendingUnlink
         ? 0
-        : [...new Set([...rt.dirty, ...rt.staging.keys()])].filter((id) => this.deps.sessions.indexedMeta(id)?.keepLocal !== true).length,
+        : [...new Set([...rt.dirty, ...rt.staging.keys()])].filter((id) => !this.hiddenFrom(rt, this.deps.sessions.indexedMeta(id))).length,
       rejectedSessions: rt.link.pendingUnlink ? 0 : [...rt.rejected.keys()].filter((id) => this.linkOf(this.deps.sessions.indexedMeta(id)) === rt).length,
       failure: rt.link.pendingUnlink || rt.state !== "failing" ? null : rt.failure,
     }));
+  }
+
+  private hiddenFrom(rt: LinkRuntime, meta: SessionMeta | undefined): boolean {
+    if (meta === undefined) return false;
+    if (meta.kind === "chat") return this.linkOf(meta) !== rt;
+    return meta.keepLocal === true;
   }
 
   private emit(): void {

@@ -2176,18 +2176,21 @@ def new_generation(meta):
     return max(1, now_ms())
 
 
-def with_archived(meta, archived):
-    # 归档标记：只有 true 才写，缺席 = 没归档。日志不动，只改 meta
+def with_marks(meta, item):
+    # 归档与聊天标记：只有是才写，缺席 = 没归档 / 智能体会话。日志不动，只改 meta
     updated = dict(meta)
     updated.pop("archived", None)
-    if archived:
+    updated.pop("kind", None)
+    if item["archived"]:
         updated["archived"] = True
+    if item["chat"]:
+        updated["kind"] = "chat"
     return updated
 
 
 def mirror_meta(item, generation, nbytes, changed_at, now):
     source = item["source"]
-    return with_archived({
+    return with_marks({
         "sessionId": item["sessionId"],
         "format": MIRROR_FORMAT,
         "title": item["title"],
@@ -2197,7 +2200,7 @@ def mirror_meta(item, generation, nbytes, changed_at, now):
         "source": {"bytes": source["bytes"], "anchor": source["anchor"]},
         "changedAt": changed_at,
         "syncedAt": now,
-    }, item["archived"])
+    }, item)
 
 
 def parse_mirror_item(raw):
@@ -2229,6 +2232,7 @@ def parse_mirror_item(raw):
         item["title"] = title[:MAX_TITLE] if isinstance(title, str) else ""
         item["createdAt"] = created if is_count(created) else 0
         item["archived"] = raw.get("archived") is True
+        item["chat"] = raw.get("kind") == "chat"
     if op in ("append", "commit"):
         source = raw.get("source")
         if not isinstance(source, dict) or not is_count(source.get("bytes")) or not isinstance(source.get("anchor"), str) or SHA256_RE.match(source["anchor"]) is None:
@@ -2281,7 +2285,7 @@ def mirror_apply(directory, item, data, now):
     if op == "meta":
         if meta is None:
             return conflict()
-        updated = with_archived(meta, item["archived"])
+        updated = with_marks(meta, item)
         updated["title"] = item["title"]
         updated["syncedAt"] = now
         write_private_json(meta_path, updated)
@@ -2577,6 +2581,7 @@ def reader_meta(sessions_dir, sid):
         "changedAt": raw["changedAt"],
         "syncedAt": raw["syncedAt"],
         "archived": raw.get("archived") is True,
+        "chat": raw.get("kind") == "chat",
     }, None
 
 
@@ -2642,6 +2647,7 @@ def list_mirrors(home, ws_ids, people, now):
                 "aliveAt": link["aliveAt"],
                 "running": sid in running,
                 "archived": meta["archived"],
+                "chat": meta["chat"],
             })
     for ws_id in out:
         out[ws_id].sort(key=lambda item: (item["archived"], -item["changedAt"]))

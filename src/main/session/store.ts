@@ -50,6 +50,7 @@ import {
   SESSION_PAGE_RECORDS,
   sortSessions,
   UNASSIGNED_PROVIDER_ID,
+  type ChatShare,
   type SessionDetail,
   type SessionMeta,
   type SessionOlderPage,
@@ -844,6 +845,14 @@ export class SessionStore {
    */
   setKeepLocal(id: string, keepLocal: boolean): Promise<void> {
     return this.update(id, { keepLocal: keepLocal ? true : undefined });
+  }
+
+  /**
+   * 聊天放进共享工作区（sharedTo）/ 收回本机（null，删掉这个键）。不是聊天就不动、回 false。
+   * 云端副本传不传、删不删，由上传服务经 onMetaWritten 当场处理
+   */
+  setChatShare(id: string, sharedTo: ChatShare | null): Promise<boolean> {
+    return this.updateExisting(id, (meta) => (meta.kind === "chat" ? { sharedTo: sharedTo ?? undefined } : null));
   }
 
   /**

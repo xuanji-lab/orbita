@@ -29,7 +29,7 @@ function ws(dir: string, extra: Partial<RemoteWorkspace> = {}): RemoteWorkspace 
         author: SAM,
         state: "idle",
         lastActiveAt: T - 3000,
-        origin: { kind: "mirror", linkId: "lk-00000000000000a1", syncedAt: T - 500, ownerOnline: true, readable: true, archived: true },
+        origin: { kind: "mirror", linkId: "lk-00000000000000a1", syncedAt: T - 500, ownerOnline: true, readable: true, archived: true, chat: true },
       },
     ],
     notes: {

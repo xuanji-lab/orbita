@@ -75,3 +75,19 @@ test("fixture 的归档副本：Sam Lee 两条、jordan（离线）一条，带 
     assert.equal(read.ok, true);
   }
 });
+
+test("fixture 的聊天副本：Sam Lee 共享了一条聊天、我另一台电脑也有一条；只读、读得出、没有工具调用", () => {
+  const sessions = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.sessions);
+  const chats = sessions.filter((s) => s.origin?.chat === true);
+  assert.deepEqual(chats.map((s) => s.author?.name).sort(), ["Alex Lin", "Sam Lee"]);
+  assert.ok(sessions.some((s) => s.origin !== undefined && s.origin.chat === undefined), "智能体任务的副本不带聊天标记");
+  const fixtureChat = new RemoteChatFixture("full");
+  for (const s of chats) {
+    const ref = { host: s.host, dir: s.dir, sessionId: s.id };
+    assert.equal(fixtureChat.readOnlyReason(ref), "mirror");
+    const read = fixtureChat.read(ref, undefined);
+    assert.ok(read.ok);
+    assert.ok(read.records.length >= 2);
+    assert.ok(read.records.every((r) => (r.role === "user" || r.role === "assistant") && r.content.every((b) => b.type === "text")));
+  }
+});
