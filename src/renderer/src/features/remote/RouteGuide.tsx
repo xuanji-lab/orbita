@@ -41,8 +41,6 @@ import {
   tailscaleStepsText,
 } from "./route-guide.ts";
 import type { AskRouteParts } from "./ask-orbita.ts";
-import { useAskReport } from "./ask-orbita-report.ts";
-import { AskOrbitaRow } from "./AskOrbitaRow.tsx";
 
 type RouteMessages = Messages["cloud"]["route"];
 
@@ -97,35 +95,24 @@ export function TailscaleSteps(props: { computer: string; address: string; copyA
   );
 }
 
-export function RouteGuide(props: {
+/** 点开的那一行「线路」里：管理员在这里定同事怎么连，成员看到管理员定的那一条 */
+export function RouteSetup(props: {
   computer: CloudComputer;
   probe: CloudProbe | undefined;
   viewer: CloudViewer;
   managerNames: string;
-  onBack: () => void;
   onSaved: (settings: CloudSettings, route: CloudRoute) => void;
 }) {
-  const t = useT();
-  const r = t.cloud.route;
+  const r = useT().cloud.route;
   const { computer, probe } = props;
   const route = routeOf(computer, probe);
   const connected = probe !== undefined && probe.reachable && probe.python3;
   const mode = guideModeOf(props.viewer, connected);
-  const title = props.viewer === "manager" ? r.titleManager(computer.name) : r.titleMember(computer.name);
   const parts = useRef<AskRouteParts>({ open: null, saveFailure: null, relay: null });
-  useAskReport(() => ({ page: "route", computer, probe, viewer: props.viewer, route, ...parts.current, line: null }));
   return (
-    <section className="join route" aria-labelledby="route-title">
-      <button type="button" className="pv-btn join-back" onClick={props.onBack}>
-        <Icon name="arrow-left" size={14} strokeWidth={1.8} />
-        {r.back}
-      </button>
-      <h2 className="join-title cloud-title" id="route-title">
-        {title}
-      </h2>
+    <div className="route route-inline">
       {mode === "offline" && (
         <div className="route-offline" data-route-mode="offline">
-          <Note tone="bad">{r.offline(computer.name)}</Note>
           <p>{r.lastKnown(route === null ? r.unset : r.kind[route.kind])}</p>
           {route !== null && props.viewer === "member" && <p>{memberStatementOf(r, route.kind, computer.name)}</p>}
         </div>
@@ -134,8 +121,7 @@ export function RouteGuide(props: {
       {mode === "manager" && probe !== undefined && probe.reachable && (
         <ManagerPage computer={computer} probe={probe} route={route} onSaved={props.onSaved} askRef={parts} />
       )}
-      <AskOrbitaRow />
-    </section>
+    </div>
   );
 }
 

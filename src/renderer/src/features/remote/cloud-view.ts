@@ -108,10 +108,6 @@ export function statusDotOf(fact: StatusFact): StatusDot | null {
   return null;
 }
 
-export function statusStartsOpen(fact: StatusFact): boolean {
-  return statusDotOf(fact) !== null;
-}
-
 /** managers 已经用顿号连好；空 = 名册看不出谁管，按管理员说。我还没起名的那一句恒是对我说的 */
 export function statusLineOf(fact: StatusFact, viewer: CloudViewer, managers: string, ssh: string, computer: string, t: Messages): string {
   if (fact.kind === "checking") return t.cloud.status.checking;
@@ -121,33 +117,6 @@ export function statusLineOf(fact: StatusFact, viewer: CloudViewer, managers: st
   if (fact.kind === "python3" && fact.mac) return self ? t.cloud.status.self.python3Mac(computer) : t.cloud.status.tell.python3Mac(managers, computer);
   if (self) return t.cloud.status.self[fact.kind](computer);
   return t.cloud.status.tell[fact.kind](managers, computer);
-}
-
-/** 只补头一行（statusLineOf）没说的，不把头一行重说一遍 */
-export interface StatusDetails {
-  claude: boolean;
-  login: "full" | "expired-on" | "dir" | "keychain" | null;
-  retry: boolean;
-}
-
-export function statusDetailsOf(fact: StatusFact, probe: CloudProbe | undefined, viewer: CloudViewer): StatusDetails {
-  if (probe === undefined || !probe.reachable) return { claude: false, login: null, retry: false };
-  const upkeep = viewer === "manager";
-  const login = loginStateOf(probe);
-  const loginRow = (): StatusDetails["login"] => {
-    if (!upkeep || !probe.python3) return null;
-    if (fact.kind === "login-expired") return login.kind === "expired" && login.latest !== null ? "expired-on" : null;
-    if (fact.kind === "login-unknown") {
-      if (probe.os === "macos") return "keychain";
-      return login.kind === "unknown" && login.dir !== null ? "dir" : null;
-    }
-    return "full";
-  };
-  return {
-    claude: upkeep && probe.claudePath === null && fact.kind !== "claude",
-    login: loginRow(),
-    retry: statusDotOf(fact) !== null && fact.kind !== "unnamed",
-  };
 }
 
 export interface CloudRowView {

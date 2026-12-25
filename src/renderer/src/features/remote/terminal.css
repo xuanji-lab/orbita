@@ -1,0 +1,76 @@
+/*
+ * 连接终端：每个主题下都是近黑底、绿字（--color-terminal-*），应用的等宽字。
+ * 一种字样：等宽、sm、常规；dim 给提示符与单位，bad 只给没成的那一环与没连成时 ssh 的原话。
+ * 长的一行在框里折行，不横着滚；命令打字时光标等它打完才出现在行尾。
+ */
+.term {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-terminal-bg);
+  color: var(--color-terminal-fg);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
+  line-height: var(--line-height-code);
+  min-width: 0;
+}
+.term:focus-visible {
+  outline: 2px solid var(--color-terminal-fg);
+  outline-offset: 2px;
+}
+.term-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: calc(var(--font-size-sm) * var(--line-height-code));
+}
+.term-dim {
+  color: var(--color-terminal-dim);
+}
+.term-bad {
+  color: var(--color-terminal-bad);
+}
+.term-cmd[data-typing] {
+  animation: term-type calc(var(--term-chars) * 18ms) steps(var(--term-chars)) both;
+}
+@keyframes term-type {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+.term-cursor {
+  display: inline-block;
+  width: 1ch;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--color-terminal-fg);
+  animation: term-blink 1s steps(1) infinite;
+}
+.term-cmd[data-typing] + .term-cursor {
+  animation:
+    term-wait calc(var(--term-chars) * 18ms) steps(1),
+    term-blink 1s steps(1) calc(var(--term-chars) * 18ms) infinite;
+}
+@keyframes term-wait {
+  from,
+  to {
+    visibility: hidden;
+  }
+}
+@keyframes term-blink {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .term-cmd[data-typing] {
+    animation: none;
+  }
+  .term-cursor,
+  .term-cmd[data-typing] + .term-cursor {
+    animation: none;
+  }
+}

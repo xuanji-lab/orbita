@@ -21,11 +21,9 @@ import {
   roleOf,
   rosterStateOf,
   shortDate,
-  statusDetailsOf,
   statusDotOf,
   statusFactOf,
   statusLineOf,
-  statusStartsOpen,
   viewerOf,
 } from "./cloud-view.ts";
 import { osIconOf } from "./os-mark.ts";
@@ -78,15 +76,13 @@ describe("互联电脑状态：一件事、一个小点、一句话", () => {
     strictEqual(statusFactOf({ ...base, loginDirs: [], loginDir: null }).kind, "login-unknown");
     strictEqual(statusFactOf(base).kind, "ok");
   });
-  it("小点：连不上红，要处理的琥珀；一切正常、还在连、登录看不出不画；有小点的状态卡一打开就展开", () => {
+  it("小点：连不上红，要处理的琥珀；一切正常、还在连、登录看不出不画", () => {
     strictEqual(statusDotOf({ kind: "offline", reason: "refused", slow: false }), "red");
     for (const kind of ["unnamed", "claude", "login-expired"] as const) strictEqual(statusDotOf({ kind }), "amber", kind);
     for (const mac of [false, true]) strictEqual(statusDotOf({ kind: "python3", mac }), "amber", String(mac));
     for (const kind of ["ok", "checking", "login-unknown"] as const) {
       strictEqual(statusDotOf({ kind }), null, kind);
-      strictEqual(statusStartsOpen({ kind }), false, kind);
     }
-    strictEqual(statusStartsOpen({ kind: "offline", reason: "timeout", slow: false }), true);
   });
   it("一句话站在看的人的位置：管理员说该做什么，成员说该告诉谁；连不上说原因；都不再报这台的名字或地址（中英原样）", () => {
     strictEqual(statusLineOf({ kind: "ok" }, "member", "周航", "dev@x", "gpubox", zh), "状态：一切正常");
@@ -100,35 +96,6 @@ describe("互联电脑状态：一件事、一个小点、一句话", () => {
     deepStrictEqual(slow, { kind: "offline", reason: "timeout", slow: true });
     strictEqual(statusLineOf(slow, "manager", "", "dev@x", "gpubox", zh), zh.cloud.reason.timeout("dev@x", true));
     strictEqual(statusLineOf({ kind: "login-expired" }, "member", "Sam Lee", "dev@x", "gpubox", en), en.cloud.status.tell["login-expired"]("Sam Lee"));
-  });
-});
-
-describe("状态那一块展开后只补头一行没说的", () => {
-  const expired: typeof base = { ...base, loginDirs: [{ dir: "/x", state: "expired", expiresAt: 5 }], loginDir: null };
-  const keychain: typeof base = { ...base, loginDirs: [{ dir: "/h", state: "unknown", expiresAt: null }], loginDir: { dir: "/h", state: "unknown", expiresAt: null } };
-  const details = (probe: CloudProbe | undefined, viewer: "manager" | "member" = "manager") => statusDetailsOf(statusFactOf(probe), probe, viewer);
-  it("一切正常：登录一行写有效到哪天，没有 Claude Code 一行、没有再试一次", () => {
-    deepStrictEqual(details(base), { claude: false, login: "full", retry: false });
-  });
-  it("连不上、还在连：都不出（原因的下一步、原话、再试一次在连不上的说明里）", () => {
-    deepStrictEqual(details(offline), { claude: false, login: null, retry: false });
-    deepStrictEqual(details(undefined), { claude: false, login: null, retry: false });
-  });
-  it("没有 python3：只在头一行说，不再出 Claude Code 那一行的「缺 python3」，也没有登录一行；给再试一次", () => {
-    deepStrictEqual(details({ ...base, python3: false }), { claude: false, login: null, retry: true });
-    deepStrictEqual(details({ ...base, python3: false, claudePath: null }), { claude: true, login: null, retry: true });
-  });
-  it("没装 Claude Code：头一行说的就是它，不出那一行", () => {
-    deepStrictEqual(details({ ...base, claudePath: null }), { claude: false, login: "full", retry: true });
-  });
-  it("登录过期：只补哪天与目录；看不出：只补目录，没有目录就不出", () => {
-    deepStrictEqual(details(expired), { claude: false, login: "expired-on", retry: true });
-    deepStrictEqual(details(keychain), { claude: false, login: "dir", retry: false });
-    deepStrictEqual(details({ ...base, loginDirs: [], loginDir: null }), { claude: false, login: null, retry: false });
-  });
-  it("还没起名：头一行说起名，登录照常写，不给再试一次；成员看不到维护的几行", () => {
-    deepStrictEqual(details({ ...base, me: null }), { claude: false, login: "full", retry: false });
-    deepStrictEqual(details(expired, "member"), { claude: false, login: null, retry: true });
   });
 });
 
@@ -250,14 +217,11 @@ describe("零散", () => {
 describe("Mac 当互联电脑：缺 python3 说命令行工具、登录看不出说钥匙串", () => {
   const mac: typeof base = { ...base, os: "macos" };
   const unknownLogin = { loginDirs: [{ dir: "/Users/a/.claude", state: "unknown" as const, expiresAt: null }], loginDir: { dir: "/Users/a/.claude", state: "unknown" as const, expiresAt: null } };
-  const details = (probe: CloudProbe, viewer: "manager" | "member" = "manager") => statusDetailsOf(statusFactOf(probe), probe, viewer);
-
   it("没有能跑的 python3：macOS 带 mac，别的系统不带；都是琥珀色、给再试一次", () => {
     deepStrictEqual(statusFactOf({ ...mac, python3: false }), { kind: "python3", mac: true });
     deepStrictEqual(statusFactOf({ ...base, python3: false }), { kind: "python3", mac: false });
     deepStrictEqual(statusFactOf({ ...base, python3: false, os: "unknown" }), { kind: "python3", mac: false });
     strictEqual(statusDotOf(statusFactOf({ ...mac, python3: false })), "amber");
-    deepStrictEqual(details({ ...mac, python3: false }), { claude: false, login: null, retry: true });
   });
 
   it("python3 那一句：Mac 上说命令行工具与 xcode-select --install（管理员）/ 告诉管理员（成员）；Linux 照旧", () => {
@@ -282,23 +246,17 @@ describe("Mac 当互联电脑：缺 python3 说命令行工具、登录看不出
     strictEqual(statusLineOf(statusFactOf({ ...base, python3: false }), "manager", "", "dev@gpubox", "gpubox", en), en.cloud.status.self.python3("gpubox"));
   });
 
-  it("登录看不出（Mac 上没有凭据文件）：不挡、没有小点、不自动展开；详情补钥匙串那一句（有没有目录都补）", () => {
+  it("登录看不出（Mac 上没有凭据文件）：不挡、没有小点", () => {
     for (const probe of [{ ...mac, ...unknownLogin }, { ...mac, loginDirs: [], loginDir: null }]) {
       const fact = statusFactOf(probe);
       strictEqual(fact.kind, "login-unknown");
       strictEqual(statusDotOf(fact), null);
-      strictEqual(statusStartsOpen(fact), false);
-      deepStrictEqual(details(probe), { claude: false, login: "keychain", retry: false });
-      deepStrictEqual(details(probe, "member"), { claude: false, login: null, retry: false });
     }
-    // API key 一类的登录没有凭据文件
-    deepStrictEqual(details({ ...base, ...unknownLogin }), { claude: false, login: "dir", retry: false });
     strictEqual(statusDotOf(statusFactOf({ ...base, ...unknownLogin })), null);
   });
 
   it("Mac 上文件明确说的照旧：有效到哪天是 ok，过期是 login-expired（琥珀色）", () => {
     strictEqual(statusFactOf(mac).kind, "ok");
-    deepStrictEqual(details(mac), { claude: false, login: "full", retry: false });
     const expired: typeof base = { ...mac, loginDirs: [{ dir: "/Users/a/.claude", state: "expired", expiresAt: 5 }], loginDir: null };
     strictEqual(statusFactOf(expired).kind, "login-expired");
     strictEqual(statusDotOf(statusFactOf(expired)), "amber");
@@ -390,26 +348,27 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
     deepStrictEqual([...new Set([...css.matchAll(/font-family:\s*([^;]+);/g)].map((m) => m[1]))].sort(), ["var(--font-family-base)", "var(--font-family-mono)"]);
   });
 
-  it("没有下划线；文字按钮 notice-exit 只剩「在等对方」那一行句尾的出口", () => {
+  it("没有下划线；没有文字按钮 notice-exit", () => {
     doesNotMatch(css, /text-decoration\s*:\s*underline/);
-    const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "UnfinishedRow.tsx"];
+    const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "Terminal.tsx"];
     const uses = pages.flatMap((file) => [...readFileSync(new URL(`./${file}`, import.meta.url), "utf8").matchAll(/className="notice-exit[^"]*"/g)].map((m) => `${file}: ${m[0]}`));
-    deepStrictEqual(uses, ['JoinCloudComputer.tsx: className="notice-exit join-check"']);
+    deepStrictEqual(uses, []);
   });
 
-  it("状态那一块：编辑、移除、线路那一行的「选一条」都是带框的按钮", () => {
+  it("详情里的「修改」「改名字」、最下面的「从这台设备移除」、出错时的「再试一次」都是带框的按钮", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    ok(source.includes('<button type="button" className="pv-btn line" onClick={props.onEdit}>'));
-    ok(source.includes('<button type="button" className="pv-btn line cloud-remove" onClick={() => setArmed(true)}>'));
-    ok(source.includes('<button type="button" className="pv-btn line route-fact-link" onClick={props.onRoute}>'));
+    ok(source.includes('<button type="button" className="pv-btn line" data-edit onClick={props.onEdit}>'));
+    ok(source.includes('<button type="button" className="pv-btn line" data-rename onClick={props.onRename}>'));
+    ok(source.includes('<button type="button" className="pv-btn line" onClick={() => setArmed(true)}>'));
+    ok(readFileSync(new URL("./ErrorActions.tsx", import.meta.url), "utf8").includes('<button type="button" className="pv-btn line" data-focus data-retry'));
   });
 });
 
 describe("互联设置各页：按钮看起来就是按钮", () => {
-  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "UnfinishedRow.tsx"];
+  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "Terminal.tsx"];
   const FRAMED = new Set(["line", "accent", "danger-solid"]);
-  /** 图标按钮、顶上的返回行、整行可点的展开头，和留给设计规则分支的那一个 notice-exit */
-  const ALLOWED = new Set(["cloud-dot", "cloud-row-toggle", "cloud-person-picture", "cloud-person-more", "cloud-status-head", "join-back", "join-check"]);
+  /** 图标按钮、整行可点的行头（一台一行的行头、成员 / 线路 / 详情） */
+  const ALLOWED = new Set(["cl-head", "cl-fact-head", "cloud-person-picture", "cloud-person-more"]);
 
   /** 从 from 起读一个 JSX 属性值或整个开标签：花括号里的 > 不算结束 */
   function readUntil(source: string, from: number, stop: (ch: string) => boolean): string {
@@ -468,6 +427,18 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
       }
     }
     deepStrictEqual(misuse, []);
+  });
+
+  it("一台一行的行头与成员 / 线路 / 详情的行头里只有字和格子：没有按钮、没有三角、没有图标上的点", () => {
+    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    for (const head of ["cl-head", "cl-fact-head"]) {
+      const at = source.indexOf(`className="${head}"`);
+      ok(at > 0, head);
+      const inside = source.slice(at, source.indexOf("</button>", at));
+      const tags = [...inside.matchAll(/<([A-Za-z][\w.]*)/g)].map((m) => m[1]);
+      deepStrictEqual([...new Set(tags)].filter((tag) => tag !== "span" && tag !== "i"), [], head);
+      strictEqual(source.split(`className="${head}"`).length - 1, 1, head);
+    }
   });
 
   it("用户点名的几个：第 4 步的取消、「我自己来」、「显示指纹」、展开键都带框", () => {

@@ -8,18 +8,18 @@ import {
   type CloudComputer,
   type CloudHostKeyRecorded,
   type CloudHostVerified,
+  type CloudInvitationLine,
   type CloudPendingAddition,
   type CloudPerson,
   type CloudProbe,
 } from "../../../../shared/remote-setup.ts";
+import type { JoinLineTry } from "../../../../shared/remote-line.ts";
 import type { Messages } from "../../messages-en.ts";
 import { defaultComputerName, uniqueComputerName } from "./setup-guide.ts";
 
 export type StepId = "find" | "verify" | "admit" | "name";
 
 export const STEPS: readonly StepId[] = ["find", "verify", "admit", "name"];
-
-type StepState = "done" | "current" | "later";
 
 export interface JoinTarget {
   ssh: string;
@@ -33,6 +33,10 @@ export interface JoinTarget {
   computerId: string | null;
   /** 贴进来的邀请带着邀请码、主进程收好了临时钥匙：第 3 步用它让互联电脑认识本机，不用人把公钥发过去 */
   invite?: { expiresAt: number };
+  /** 邀请写着走中转站：量线路时按中转站算。只在这一次添加里记着，从没加完的那一行接着走时没有 */
+  relay?: true;
+  /** 邀请里的每一条线路（不止一条时）；ssh 是其中正在用来加的那条。记进未完成的那条，接着走时还能换别的 */
+  invitationLines?: CloudInvitationLine[];
 }
 
 export interface JoinProgress {
@@ -63,6 +67,7 @@ export function resumeProgress(resume: JoinResume): JoinProgress {
         invited: addition.fingerprints.length > 0 || addition.invite !== undefined,
         computerId: null,
         ...(addition.invite === undefined ? {} : { invite: { expiresAt: addition.invite.expiresAt } }),
+        ...(addition.invitationLines === undefined ? {} : { invitationLines: addition.invitationLines.map((line) => ({ ...line })) }),
       },
       // 上次只是「以前确认过」（那时读不出本机记着的）：这次再比一遍
       verified: addition.verified === "known" && addition.fingerprints.length > 0 ? null : addition.verified,
@@ -135,38 +140,6 @@ export function currentStep(progress: JoinProgress): StepId {
   return "name";
 }
 
-export function stepState(progress: JoinProgress, step: StepId): StepState {
-  const current = STEPS.indexOf(currentStep(progress));
-  const at = STEPS.indexOf(step);
-  return at < current ? "done" : at === current ? "current" : "later";
-}
-
-type JoinMessages = Messages["cloud"]["join"];
-
-export function stepLine(progress: JoinProgress, step: StepId, m: JoinMessages): string | null {
-  const state = stepState(progress, step);
-  if (state === "later") {
-    return step === "verify" ? m.verifyLater : step === "admit" ? m.admitLater : step === "name" ? m.nameLater : null;
-  }
-  if (state === "current") return step === "find" ? m.findHint : null;
-  if (step === "find") return progress.target === null ? null : m.found(progress.target.ssh);
-  if (step === "verify") {
-    return progress.verified === "invitation" ? m.verifiedInvitation : progress.verified === "manual" ? m.verifiedManual : m.verifiedKnown;
-  }
-  if (step === "admit") return m.admitted;
-  return null;
-}
-
-/** 给读屏软件礼貌地念一遍 */
-export function newlyDone(before: JoinProgress, after: JoinProgress): StepId[] {
-  return STEPS.filter((step) => stepState(before, step) !== "done" && stepState(after, step) === "done");
-}
-
-export function headingOf(progress: JoinProgress, pastedName: string | null, m: JoinMessages, addTitle: string): string {
-  const name = progress.target?.name ?? pastedName;
-  return name === null ? addTitle : m.title(name);
-}
-
 /** 第 3 步的「正在等对方加上」：有了一把能发出去的公钥才有人可等；还在读、读不出、没有钥匙时都不画 */
 export function admitWaitingShown(local: { state: "loading" } | { state: "failed" } | { state: "ready"; key: unknown }): boolean {
   return local.state === "ready" && local.key !== null;
@@ -189,6 +162,7 @@ export function pendingRecordOf(progress: JoinProgress): CloudPendingAddition | 
     fingerprints: [...target.fingerprints],
     verified: progress.verified,
     ...(target.invite === undefined ? {} : { invite: { expiresAt: target.invite.expiresAt } }),
+    ...(target.invitationLines === undefined ? {} : { invitationLines: target.invitationLines.map((line) => ({ ...line })) }),
   };
 }
 
@@ -211,9 +185,12 @@ export function withoutInvite(progress: JoinProgress): JoinProgress {
   return { ...progress, target: rest };
 }
 
-/** 按码走的那一次：前三步收成一行，到了起名字那一步它就是做完了 */
-export function inviteLineState(progress: JoinProgress): "current" | "done" {
-  return currentStep(progress) === "name" ? "done" : "current";
+/**
+ * 量线路的 ssh 是 BatchMode，互联电脑认得本机之前登不进去，只会量出 no-key：
+ * 主机确认过、这一次也真登进去了，才自己量那一次
+ */
+export function lineCheckDue(progress: JoinProgress): boolean {
+  return progress.target !== null && currentStep(progress) === "name" && progress.mismatch === null && progress.outcome !== null && progress.outcome.reachable;
 }
 
 export function displayNameFor(invited: string | null, ssh: string, taken: readonly string[]): string {
@@ -236,12 +213,11 @@ export function unfinishedRows(computers: readonly CloudComputer[], pending: rea
   return [...unnamed, ...stillPending];
 }
 
-/** 起名那一步：已有的名字不用展开就摆着，点一个先在原地问一句；等确认时框旁的按钮退成次要的，一屏上不会同时有两个主操作 */
+/** 起名那一步：已有的名字不用展开就摆着，点一个先在原地问一句 */
 export interface NameFormView {
   /** 空 = 不出「在别的设备上用过这台？」那一行 */
   names: { id: string; name: string; picked: boolean }[];
   confirm: { personId: string; name: string } | null;
-  saveIsPrimary: boolean;
 }
 
 /** renaming：改名时不给认领，认领只在第一次起名时有意义 */
@@ -253,6 +229,29 @@ export function nameFormOf(input: { people: readonly CloudPerson[]; meId: string
   return {
     names,
     confirm: picked === undefined ? null : { personId: picked.id, name: picked.name },
-    saveIsPrimary: picked === undefined,
   };
+}
+
+/** 加入前试过、没用上的那几条：连不上的、出示的钥不在邀请里的 */
+export function failedTries(tries: readonly JoinLineTry[]): string[] {
+  return tries.filter((each) => each.outcome !== "offered").map((each) => each.ssh);
+}
+
+/** 加入之后量线路：加入走的那一条，加上没试过的几条；试过没用上的不再量 */
+export function linesToMeasure<L extends { ssh: string }>(lines: readonly L[], failed: readonly string[], joinedOver: string): L[] {
+  return lines.filter((line) => sameSshAddress(line.ssh, joinedOver) || !failed.some((ssh) => sameSshAddress(ssh, line.ssh)));
+}
+
+/** 邀请里不止一条、带着指纹：按邀请的先后找一条连得上、出示的钥在邀请里的（lineJoin） */
+export function joinableTarget(target: JoinTarget): boolean {
+  return (target.invitationLines?.length ?? 0) > 1 && target.fingerprints.length > 0;
+}
+
+/**
+ * 重新打开没加完的那台：还停在邀请的第一条，就像刚贴进来一样直接按邀请的先后试（不先单连第一条再试一遍）；
+ * 已经换到别的一条，先连那一条
+ */
+export function resumeStartOf(target: JoinTarget): "join" | "probe" {
+  const first = target.invitationLines?.[0];
+  return joinableTarget(target) && first !== undefined && sameSshAddress(first.ssh, target.ssh) ? "join" : "probe";
 }

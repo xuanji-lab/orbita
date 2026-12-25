@@ -57,13 +57,6 @@ export function routeOf(computer: Pick<CloudComputer, "roster">, probe: CloudPro
   return computer.roster?.route ?? null;
 }
 
-type RouteRow = { kind: "set"; route: CloudRouteKind; link: "team" | "mine" } | { kind: "unset"; pick: boolean };
-
-export function routeRowOf(route: CloudRoute | null, viewer: CloudViewer): RouteRow {
-  if (route !== null) return { kind: "set", route: route.kind, link: viewer === "manager" ? "team" : "mine" };
-  return { kind: "unset", pick: viewer === "manager" };
-}
-
 export function inviteAddressOf(ownSsh: string, route: CloudRoute | null): string {
   return route === null ? ownSsh : route.address;
 }

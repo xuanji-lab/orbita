@@ -26,7 +26,6 @@ import {
   relayTunnelCommand,
   relayTunnelFull,
   routeOf,
-  routeRowOf,
   sshdPortOf,
   tailscalePingCommand,
   tailscaleStepsText,
@@ -112,17 +111,6 @@ describe("线路此刻是什么、谁看到什么", () => {
     deepStrictEqual(routeOf(cached, { reachable: false, reason: "timeout", detail: "" }), RELAY);
     deepStrictEqual(routeOf(cached, undefined), RELAY);
     deepStrictEqual(routeOf({ roster: null }, undefined), null);
-  });
-
-  it("状态里「线路」一行：定了——管理员「同事怎么连」、成员「我这边要做什么」；没定——管理员能选、成员不能", () => {
-    deepStrictEqual(routeRowOf(TAILSCALE, "manager"), { kind: "set", route: "tailscale", link: "team" });
-    deepStrictEqual(routeRowOf(RELAY, "member"), { kind: "set", route: "relay", link: "mine" });
-    deepStrictEqual(routeRowOf(null, "manager"), { kind: "unset", pick: true });
-    deepStrictEqual(routeRowOf(null, "member"), { kind: "unset", pick: false });
-    strictEqual(zh.cloud.route.unsetMember, "管理员还没定");
-    strictEqual(`${zh.cloud.route.unset}　${zh.cloud.route.unsetPick}`, "还没定　选一条");
-    strictEqual(zh.cloud.route.linkTeam, "同事怎么连");
-    strictEqual(zh.cloud.route.linkMine, "我这边要做什么");
   });
 
   it("邀请里的地址：定了线路写同事用的，没定写我自己的", () => {
