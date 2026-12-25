@@ -2291,7 +2291,6 @@ export const zh: Messages = {
     loadingOlder: "正在加载更早的消息…",
     backToParent: (title) => `返回「${title}」`,
     renameTask: "重命名任务",
-    sessionMenu: "会话操作",
     scrollToBottom: "滚动到底部",
     subSessionCount: (count) => `${count} 个子会话`,
     subSessionWaiting: (waiting) => `${waiting} 个等你`,

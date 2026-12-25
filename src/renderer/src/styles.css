@@ -630,24 +630,9 @@
   margin-inline-start: var(--space-1);
 }
 
-/* 顶栏胶囊里的「转交给智能体」 */
-.cap-handoff {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: var(--control-height-xs);
-  margin-left: var(--space-2);
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.cap-handoff:disabled {
-  color: var(--color-text-tertiary);
-  cursor: default;
+/* 顶栏胶囊里的「转交给智能体」：小框按钮，离标题一档 */
+.notice-exit.cap-handoff {
+  margin-inline-start: var(--space-2);
 }
 
 /* 转交小表：与回退确认栏同位同配方（输入框正上方，不遮消息流） */

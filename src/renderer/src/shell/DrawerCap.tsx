@@ -1,9 +1,9 @@
 import { useContext } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
-import { CapTitle } from "./SessionCapsule";
+import { CapTitle, KindMark } from "./SessionCapsule";
 import type { RefDrag } from "./ref-drop.ts";
-import type { SessionKind, TitleMenuSpec } from "./session-menu-items.ts";
+import type { SessionKind } from "./session-kind.ts";
 import { PanelIconButton } from "./RightPanel";
 import { ToolbarPanelSlotContext } from "./Toolbar";
 import { useHScroll } from "./h-scroll.ts";
@@ -21,18 +21,15 @@ import "./h-scroll.css";
  * 当前激活的互换位置。窄到放不下时：左段标题先省略号，标签区封顶占一半宽，「+」永远可见。
  */
 export function DrawerCap(props: {
-  /** 当前激活标签的信息：标题、改名、拖标题带什么、标题后的下拉与类别；新任务占位不能改名、拖不动 */
+  /** 当前激活标签的信息：标题、改名、拖标题带什么、标题前的记号；新任务占位不能改名、拖不动 */
   active: {
     title: string;
     onRename?: ((title: string) => void) | undefined;
     /** 标题的悬停说明（右栏里读别人的会话：在哪、是谁的） */
     tip?: string | undefined;
-    /** 标题前的图标；缺席 = 会话图标 */
-    icon?: IconName | undefined;
+    /** 标题前：本机会话是类别图标；右栏里读别人的会话是它原有的图标 */
+    mark: { kind: SessionKind } | { icon: IconName };
     drag?: RefDrag | undefined;
-    /** 标题后的下拉（这条会话的菜单）；缺席 = 不挂（新任务占位） */
-    menu?: TitleMenuSpec | undefined;
-    kind?: SessionKind | null | undefined;
   };
   /** 右段的其它标签（已排除激活的），按停靠顺序 */
   others: { tab: DockedTab; label: string; icon?: IconName | undefined }[];
@@ -57,9 +54,13 @@ export function DrawerCap(props: {
           onRename={props.active.onRename}
           tip={props.active.tip}
           drag={props.active.drag}
-          menu={props.active.menu}
-          kind={props.active.kind}
-          leading={<Icon name={props.active.icon ?? "message-square"} size={16} strokeWidth={1.8} className="cap-dseg-icon" />}
+          leading={
+            "kind" in props.active.mark ? (
+              <KindMark kind={props.active.mark.kind} className="cap-dseg-icon" />
+            ) : (
+              <Icon name={props.active.mark.icon} size={16} strokeWidth={1.8} className="cap-dseg-icon" />
+            )
+          }
         />
         {/* 关掉当前这条：住在左段里，只吃左段（标题）的宽，不挤右边的标签区 / 「+」 */}
         <button

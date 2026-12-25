@@ -2446,7 +2446,6 @@ export const en = {
     loadingOlder: "Loading earlier messages…",
     backToParent: (title: string) => `Back to "${title}"`,
     renameTask: "Rename task",
-    sessionMenu: "Session actions",
     scrollToBottom: "Scroll to bottom",
     subSessionCount: (count: number) => plural(count, "sub-session"),
     subSessionWaiting: (waiting: number) => `${waiting} waiting`,

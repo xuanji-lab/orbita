@@ -9,7 +9,7 @@ import { sessionMenuItems, type SessionMenuScope, type SessionMenuStep } from ".
 import { useT } from "../locale.ts";
 
 /** 「已复制」的对勾停一会儿再退回「复制会话 id」 */
-export function useCopiedFlag(): [boolean, () => void] {
+function useCopiedFlag(): [boolean, () => void] {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -19,13 +19,13 @@ export function useCopiedFlag(): [boolean, () => void] {
   return [copied, () => setCopied(true)];
 }
 
-export function copyToClipboard(id: string): void {
+function copyToClipboard(id: string): void {
   void navigator.clipboard.writeText(id);
 }
 
 /**
  * 会话菜单的状态与副作用：第几步、复制反馈、删除确认要说的工作台文件数、「共享这条」要说的评论数。
- * 侧栏一行与顶栏标题各挂一份，菜单项由 sessionMenuItems 拼。
+ * 侧栏每一行挂一份，菜单项由 sessionMenuItems 拼。
  */
 export function useSessionMenu(props: {
   meta: SessionMeta;
@@ -33,7 +33,7 @@ export function useSessionMenu(props: {
   moveIds: readonly string[];
   onMove: (ids: readonly string[], target: string | null) => void;
   scope: SessionMenuScope;
-  onRename: (() => void) | null;
+  onRename: () => void;
 }): {
   items: MenuItem[];
   /** 点菜单键时先调它（open = 点之前菜单是否开着），再 toggle */
