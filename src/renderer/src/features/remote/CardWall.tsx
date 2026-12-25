@@ -17,7 +17,7 @@ function boxesOf(list: HTMLElement): Map<string, Box> {
   return boxes;
 }
 
-function scrollerOf(element: HTMLElement): HTMLElement | null {
+export function scrollerOf(element: HTMLElement): HTMLElement | null {
   for (let node = element.parentElement; node !== null; node = node.parentElement) {
     const overflow = getComputedStyle(node).overflowY;
     if (overflow === "auto" || overflow === "scroll") return node;
@@ -25,7 +25,7 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-function spanOf(element: Element): Span {
+export function spanOf(element: Element): Span {
   const rect = element.getBoundingClientRect();
   return { top: rect.top, bottom: rect.bottom };
 }

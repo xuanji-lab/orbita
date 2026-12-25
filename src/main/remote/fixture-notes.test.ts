@@ -32,7 +32,7 @@ test("满载场景的留言：给我的（关于 Sam Lee 的一条会话）、�
     notes.map((n) => n.at),
     [...notes.map((n) => n.at)].sort((a, b) => b - a),
   );
-  assert.deepEqual(ws.notes.people.map((p) => p.name).sort(), ["Alex Lin", "jordan", "Sam Lee", "Kai", "Lena", "Theo", "Rui", "阿宁", "一个名字特别长的合成测试同伴", "Ines", "Noor"].sort());
+  assert.deepEqual(ws.notes.people.map((p) => p.name).sort(), ["Alex Lin", "jordan", "Sam Lee", "Kai", "Lena", "Theo", "Rui", "阿宁", "一个名字特别长的合成测试队友", "Ines", "Noor"].sort());
   assert.ok(remoteFixture("full", Date.now()).workspaces.filter((w) => w.name !== "生成模型").every((w) => w.notes.items.length === 0));
 });
 

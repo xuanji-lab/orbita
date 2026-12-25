@@ -165,10 +165,6 @@
   align-items: center;
   gap: var(--space-2);
 }
-.cloud-confirm {
-  display: grid;
-  gap: var(--space-2);
-}
 .cloud-removed {
   display: grid;
   gap: var(--space-1);
@@ -244,16 +240,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.cloud-editor {
-  display: grid;
-  gap: var(--space-3);
-  max-width: 640px;
-  margin-top: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-panel);
-}
 .cloud-field {
   display: grid;
   gap: var(--space-1);
@@ -266,11 +252,6 @@
 .cloud-field > input,
 .cloud-field > .cloud-cmd-block {
   justify-self: stretch;
-}
-.cloud-editor-foot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
 }
 .cloud-me-input {
   width: 240px;
@@ -745,19 +726,38 @@ button.cl-card {
 .cl-switch {
   padding-top: var(--space-2);
 }
-
-/* 卡里不再套一张卡：邀请、命令、原话这些放在卡里时没有框也没有底色 */
-.cl-card .cloud-editor {
-  max-width: none;
-  margin-top: var(--space-2);
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-}
-.cl-card .cloud-editor > * {
+.cl-invite,
+.cl-invite-confirm {
+  display: grid;
+  gap: var(--space-2);
   min-width: 0;
 }
+.cl-invite {
+  padding-top: var(--space-2);
+}
+/* 两排按钮挨着时拉开到 12px：聚焦环外还剩 8px */
+.cl-invite > .cl-step-actions + .cl-step-actions {
+  margin-top: var(--space-1);
+}
+/* 窄了折行时「复制这段话」与「关闭」不拆开，先挪上去的是旧版那颗 */
+.cl-invite-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  min-width: 0;
+}
+/* 一把公钥折成几行就有几行高，框里不滚 */
+.cloud-page .cl-card .cl-invite > .cloud-key-paste {
+  height: auto;
+  min-height: calc(3lh + 2 * var(--space-1-5));
+  field-sizing: content;
+  resize: none;
+  overflow: hidden;
+}
+
+/* 卡里不再套一张卡：命令、原话这些放在卡里时没有框也没有底色 */
 .cl-card .cloud-cmd,
 .cl-card .cloud-detail {
   padding: 0;

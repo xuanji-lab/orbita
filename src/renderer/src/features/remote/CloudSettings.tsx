@@ -716,7 +716,7 @@ function SavedBody(props: {
         ))}
       </div>
       <div className="cl-body" role="tabpanel" id={`cl-panel-${computer.id}`} aria-labelledby={`cl-tab-${computer.id}-${tab}`} data-panel={tab}>
-        {tab === "members" && <MembersTab computer={computer} probe={probe} settings={props.settings} now={props.now} actions={actions} onRename={() => setTab("details")} />}
+        {tab === "members" && <MembersTab computer={computer} probe={probe} settings={props.settings} now={props.now} actions={actions} onRename={() => setTab("details")} onLines={() => setTab("lines")} />}
         {tab === "lines" && (
           <LinesPanel computer={computer} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
         )}
@@ -731,11 +731,18 @@ function KeyToSend() {
   return <LocalKeyPanel local={local} onGenerated={setKey} note="" primary={false} />;
 }
 
-function MembersTab(props: { computer: CloudComputer; probe: CloudProbe | undefined; settings: CloudSettings; now: number; actions: CardActions; onRename: () => void }) {
+function MembersTab(props: { computer: CloudComputer; probe: CloudProbe | undefined; settings: CloudSettings; now: number; actions: CardActions; onRename: () => void; onLines: () => void }) {
   const t = useT();
   const rows = t.cloud.rows;
   const { computer, probe, actions } = props;
   const [inviting, setInviting] = useState(false);
+  const inviteButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (inviting || !refocus.current) return;
+    refocus.current = false;
+    inviteButton.current?.focus();
+  }, [inviting]);
   const row = cloudRowOf(computer, probe);
   const members = membersOf(probe, computer);
   const me = shownMeOf(computer, probe);
@@ -798,7 +805,7 @@ function MembersTab(props: { computer: CloudComputer; probe: CloudProbe | undefi
         <div className="cl-row cl-row-last" data-row="invite">
           <span className="cl-row-text" />
           <span className="cl-row-end">
-            <button type="button" className="pv-btn line" data-invite onClick={() => setInviting(true)}>
+            <button type="button" className="pv-btn line" data-invite ref={inviteButton} onClick={() => setInviting(true)}>
               {t.cloud.invite.action}
             </button>
           </span>
@@ -811,9 +818,12 @@ function MembersTab(props: { computer: CloudComputer; probe: CloudProbe | undefi
           route={routeOf(computer, probe)}
           viewer={viewer}
           managerNames={managerNames}
-          onRoute={() => setInviting(false)}
+          onRoute={props.onLines}
           onInvites={(invites) => actions.invitesChanged(computer.id, invites)}
-          onClose={() => setInviting(false)}
+          onClose={() => {
+            refocus.current = true;
+            setInviting(false);
+          }}
         />
       )}
     </div>
