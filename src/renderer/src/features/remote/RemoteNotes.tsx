@@ -35,7 +35,7 @@ export function RemoteNotes(props: {
   /** 被移除或还没读到是 null */
   workspace: RemoteWorkspace | null;
   fixture: boolean;
-  /** 同伴页两个页签都挂着（切页签不丢草稿与滚动位置），只有显示着才记看过 */
+  /** 同伴面板换到别的页签时留言也挂着（不丢草稿与滚动位置），只有显示着才记看过 */
   shown: boolean;
   onFilter: (about: string | null) => void;
   onOpenChat: (target: RemoteChatTarget) => void;
@@ -363,7 +363,7 @@ function Compose(props: {
       <div className="notes-compose-row">
         <span className="notes-compose-visibility">
           <Icon name="eye" size={12} strokeWidth={1.8} />
-          {t.notes.composeVisibility(workspace.host)}
+          {t.notes.composeVisibility}
         </span>
         {problem === "too-long" && <span className="notes-compose-bad">{t.notes.tooLong(over)}</span>}
         {problem === "bad-char" && <span className="notes-compose-bad">{t.notes.badChar}</span>}

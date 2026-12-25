@@ -5988,7 +5988,7 @@ export const en = {
     taskDraft: (text: string, title: string) => `${text}\n\nRelated session: ${title}`,
     composeTo: "To",
     composePlaceholder: "Leave a note for a teammate",
-    composeVisibility: (host: string) => `Everyone who can sign in to ${host} can read every note, whoever it is for.`,
+    composeVisibility: "Everyone who can sign in to this linked computer can read every note, whoever it is for.",
     composeAbout: (title: string) => `About: ${title}`,
     composeAboutClear: "Not about this session",
     send: "Send",
@@ -6047,7 +6047,6 @@ export const en = {
     },
     quoteRefused: {
       overlay: "The main area isn't showing a conversation; go back to one to quote into it.",
-      teammates: "The main area shows the teammates page. Open a conversation of your own there to quote into it.",
       remote: (host: string) => `The main area shows a session on ${host}; its message box can't take quotes yet.`,
       readOnly: "The conversation in the main area is read-only.",
     },
@@ -6078,27 +6077,27 @@ export const en = {
     mineAll: (total: number) => `All ${total} of mine`,
     mineFewer: "Show fewer of mine",
     mineArchived: "Archived on your other computer · read-only copy",
-    byAgent: "by agent",
     byAgentTip: "An Orbita agent started this session in the signed person's name (a task sent to a linked computer)",
     chatTip: "Chat (the model had no tools)",
     tabs: "Teammates",
-    tabSessions: "Sessions",
-    tabNotes: "Notes",
-    stateCount: {
-      running: (n: number) => `${n} running`,
-      waiting: (n: number) => `${n} waiting`,
-      failed: (n: number) => `${n} failed`,
-      done: (n: number) => `${n} finished`,
-    },
+    tabArchived: "Archived",
+    tabRunning: "Has a session running",
+    groupTasks: "Agent tasks",
+    groupChats: "Chats",
+    switchWorkspace: "Switch shared workspace",
+    workspaceNewNotes: (count: number) => `${count} new note${count === 1 ? "" : "s"}`,
     unsignedTip: "Sessions started through Orca or the command line carry no name.",
     noOne: "No one else uses this shared workspace yet.",
-    noOneHint: (host: string) => `Anyone who signs in to ${host} and chooses a name can start sessions here; they show up on this page.`,
     noSessions: "Your teammates haven't started a session here yet.",
-    noSessionsHint: "Sessions they start here show up on this page, grouped by person.",
-    /** 连不上时页顶那一句（两个页签共用，只说一次）：同侧栏那句的原因与「多久前」（staleAge） */
-    offline: (host: string, reason: string, synced: string | null) =>
-      `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `These are the sessions and notes as last synced ${synced}.`}`,
+    allArchived: (name: string) => `All of ${name}'s sessions here are archived.`,
+    seeArchived: "See archived",
+    gone: "This shared workspace is gone.",
+    needName: "Choose a name first to see what your teammates are doing.",
+    /** 连不上时面板顶上那一句：同侧栏那句的原因与「多久前」（staleAge），不写是哪台 */
+    offline: (reason: string, synced: string | null) =>
+      `Can't reach the linked computer: ${reason}. ${synced === null ? "Never synced." : `These are the sessions and notes as last synced ${synced}.`}`,
   },
+
   /** 把本地工作区共享到互联电脑（主人侧上传，2026-12-19）：工作区组头的共享键与它的菜单 */
   share: {
     action: "Share to a linked computer",

@@ -15,6 +15,12 @@ function reachable(probe: CloudProbe): Extract<CloudProbe, { reachable: true }> 
   return probe;
 }
 
+/** gpubox 上「论文写作」那一群人（同伴面板的多页签）：这里只核原来三个人的标记 */
+const PAPER_TEAM = new Set(["Kai", "Lena", "Theo", "Rui", "阿宁", "一个名字特别长的合成测试同伴", "Ines", "Noor"]);
+function core<T extends { name: string }>(people: readonly T[]): T[] {
+  return people.filter((p) => !PAPER_TEAM.has(p.name));
+}
+
 function marks(people: CloudMember[]): string[] {
   return people.map((p) => `${p.name}${p.manager ? " 管理员" : ""}${p.mayInvite ? " 可以邀请" : ""}${p.hasKey ? " 有钥" : ""}`);
 }
@@ -23,7 +29,8 @@ test("几种互联电脑：管理员、成员（登录过期）、可以邀请�
   const fixture = new RemoteSetupFixture("full", "full");
   const gpubox = reachable(fixture.probe({ id: "gpubox" }));
   assert.equal(gpubox.me?.name, "Alex Lin");
-  assert.deepEqual(marks(gpubox.people), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 可以邀请 有钥"]);
+  assert.deepEqual(marks(core(gpubox.people)), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 可以邀请 有钥"]);
+  assert.deepEqual(gpubox.people.filter((p) => PAPER_TEAM.has(p.name)).length, PAPER_TEAM.size);
 
   const mac = reachable(fixture.probe({ id: "mac-mini" }));
   assert.equal(mac.me?.name, "Alex Lin");
@@ -64,15 +71,15 @@ test("设上 / 去掉标记；最后一位管理员取消不了；两个标记�
   const me = reachable(fixture.probe({ id: "gpubox" })).me?.id ?? "";
   const promoted = fixture.setMark({ computerId: "gpubox", personId: sam, mark: "manager", value: true });
   assert.ok(promoted.ok);
-  assert.deepEqual(marks(promoted.people), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 管理员 可以邀请 有钥"]);
+  assert.deepEqual(marks(core(promoted.people)), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 管理员 可以邀请 有钥"]);
   const demoted = fixture.setMark({ computerId: "gpubox", personId: sam, mark: "manager", value: false });
   assert.ok(demoted.ok);
-  assert.deepEqual(marks(demoted.people), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 可以邀请 有钥"]);
+  assert.deepEqual(marks(core(demoted.people)), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 可以邀请 有钥"]);
   const last = fixture.setMark({ computerId: "gpubox", personId: me, mark: "manager", value: false });
   assert.ok(!last.ok && last.failure === "last-manager");
   const revoked = fixture.setMark({ computerId: "gpubox", personId: sam, mark: "invite", value: false });
   assert.ok(revoked.ok);
-  assert.deepEqual(marks(revoked.people), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 有钥"]);
+  assert.deepEqual(marks(core(revoked.people)), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 有钥"]);
   assert.ok(fixture.setMark({ computerId: "gpubox", personId: sam, mark: "invite", value: true }).ok);
   const labboxPerson = reachable(fixture.probe({ id: "labbox" })).people[0]?.id ?? "";
   const unnamed = fixture.setMark({ computerId: "labbox", personId: labboxPerson, mark: "manager", value: true });
@@ -104,13 +111,13 @@ test("移除：Sam Lee 记着公钥 → 删了钥匙；jordan 没记 → 只去�
   const removedSam = fixture.removePerson({ computerId: "gpubox", personId: sam });
   assert.ok(removedSam.ok);
   assert.deepEqual(removedSam.keys, { state: "deleted", count: 1 });
-  assert.deepEqual(computer(fixture, "gpubox").roster?.people.map((p) => p.name), ["Alex Lin", "jordan"]);
+  assert.deepEqual(core(computer(fixture, "gpubox").roster?.people ?? []).map((p) => p.name), ["Alex Lin", "jordan"]);
   // 工作区那边的名单也跟着少了他（留言只能给名单上的人：他的会话只剩那一行）
   assert.ok(notePeople().every((names) => !names.includes("Sam Lee")), JSON.stringify(notePeople()));
   const removedJordan = fixture.removePerson({ computerId: "gpubox", personId: jordan });
   assert.ok(removedJordan.ok);
   assert.deepEqual(removedJordan.keys, { state: "none-recorded" });
-  assert.deepEqual(removedJordan.people.map((p) => p.name), ["Alex Lin"]);
+  assert.deepEqual(core(removedJordan.people).map((p) => p.name), ["Alex Lin"]);
   const again = fixture.removePerson({ computerId: "gpubox", personId: sam });
   assert.ok(!again.ok && again.failure === "not-found");
   const authors = remoteFixture("full", Date.now())

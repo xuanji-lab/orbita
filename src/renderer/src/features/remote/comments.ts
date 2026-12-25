@@ -183,13 +183,11 @@ export function commentBlockText(block: CommentBlock, host: string, t: Messages)
 type MainSlot =
   | { kind: "local"; readOnly: boolean }
   | { kind: "overlay" }
-  | { kind: "teammates" }
   | { kind: "remote"; host: string };
 
 export function mainQuoteRefusal(slot: MainSlot, t: Messages): string | null {
   if (slot.kind === "local") return slot.readOnly ? t.comments.quoteRefused.readOnly : null;
   if (slot.kind === "overlay") return t.comments.quoteRefused.overlay;
-  if (slot.kind === "teammates") return t.comments.quoteRefused.teammates;
   return t.comments.quoteRefused.remote(slot.host);
 }
 

@@ -47,7 +47,7 @@ export const SHARED_SECTION_FOLD_KEY = "shared-section";
 
 /**
  * 一组的默认折叠态：单个工作区组默认折叠；TASKS、「工作区」「共享工作区」两节默认展开。
- * 共享工作区组默认展开（2026-12-20 起组里不再按人分小组：别人的会话在同伴页）。手动开合过的照旧记在 overrides 里。
+ * 共享工作区组默认展开（2026-12-20 起组里不再按人分小组：别人的会话在同伴面板）。手动开合过的照旧记在 overrides 里。
  */
 export function defaultGroupFolded(key: string): boolean {
   if (key.startsWith("shared:")) return false;

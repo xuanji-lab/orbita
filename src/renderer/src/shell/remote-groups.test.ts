@@ -222,7 +222,7 @@ describe("连不上的互联电脑：旧名单的说明（2026-12-20）", () => 
     strictEqual(staleLine(ws("gpubox", "a1", { status: "online", syncedAt: Date.now() }), en), null);
   });
 
-  it("多久前：侧栏与同伴页同一个说法（都来自 connection.syncedAt，同伴页那句见 teammates.test.ts）；在线 / 没同步过回 null", () => {
+  it("多久前：侧栏与同伴面板同一个说法（都来自 connection.syncedAt，同伴面板那句见 teammates.test.ts）；在线 / 没同步过回 null", () => {
     const stale = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
     strictEqual(staleAge(stale, en), "2h ago");
     strictEqual(staleAge(ws("gpubox", "a1", offline(null)), en), null);
@@ -276,18 +276,18 @@ describe("sectionNavKey：去做别的了（新任务也算）", () => {
   it("什么都没换：留着", () => {
     strictEqual(stays(home, { ...home }), true);
   });
-  it("点新任务（哪怕本来就在首页、别的都没变）、从远程会话 / 同伴页点新任务：收起", () => {
+  it("点新任务（哪怕本来就在首页、别的都没变）、从远程会话 / 开着同伴面板时点新任务：收起", () => {
     strictEqual(stays(home, { ...home, newTask: 1 }), false);
     strictEqual(stays({ ...home, remoteChat: "s1" }, { ...home, newTask: 1 }), false);
     strictEqual(stays({ ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } }, { ...home, newTask: 1 }), false);
   });
-  it("连不上时点了「+」被拒、接着点侧栏「同伴」一行打开同伴页：那一句收起（同伴页在指纹里）", () => {
+  it("连不上时点了「+」被拒、接着点侧栏「同伴」一行打开同伴面板：那一句收起（同伴面板开着哪个工作区在指纹里）", () => {
     const page = { ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } };
     strictEqual(stays(home, page), false);
-    strictEqual(stays(page, { ...page }), true, "同伴页一直开着、别的没换：留着");
-    strictEqual(stays(page, { ...home, teammates: { host: "gpubox", workspaceId: "ws-other" } }), false, "换到另一个工作区的同伴页");
+    strictEqual(stays(page, { ...page }), true, "同伴面板一直开着、别的没换：留着");
+    strictEqual(stays(page, { ...home, teammates: { host: "gpubox", workspaceId: "ws-other" } }), false, "同伴面板换到另一个工作区");
   });
-  it("打开会话 / 同伴页（侧栏「同伴」一行）/ 设置 / 文件：收起", () => {
+  it("打开会话 / 同伴面板（侧栏「同伴」一行）/ 设置 / 文件：收起", () => {
     strictEqual(stays(home, { ...home, remoteChat: "s1" }), false);
     strictEqual(stays(home, { ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } }), false);
     strictEqual(stays(home, { ...home, overlay: "settings" }), false);
@@ -298,31 +298,23 @@ describe("sectionNavKey：去做别的了（新任务也算）", () => {
 
 describe("sidebarActive：侧栏只亮主区放着的那一行（2026-12-24）", () => {
   type View = Parameters<typeof sidebarActive>[0];
-  const page = { host: "gpubox", workspaceId: "ws-g" };
   const lit = (view: View): number => Object.values(sidebarActive(view)).filter((value) => value !== null).length;
 
-  it("开着同伴页（之前开着一条本地会话）：只亮「同伴」，本地那一行让位", () => {
-    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, teammates: page, local: "l1" }), { local: null, remote: null, teammates: page });
-  });
-  it("开着别人的只读会话：只亮「同伴」，那条会话与本地会话都不亮", () => {
-    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: "s-theirs", teammates: page, local: "l1" }), { local: null, remote: null, teammates: page });
-  });
   it("开着我的远程会话：只亮那一行", () => {
-    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: "s-mine", teammates: null, local: "l1" }), { local: null, remote: "s-mine", teammates: null });
+    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: "s-mine", local: "l1" }), { local: null, remote: "s-mine" });
   });
-  it("回到本地会话（远程会话、同伴页都收起了）：亮它，共享工作区节里一行都不亮", () => {
-    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, teammates: null, local: "l1" }), { local: "l1", remote: null, teammates: null });
-    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, teammates: null, local: null }), { local: null, remote: null, teammates: null });
+  it("回到本地会话：亮它，共享工作区节里一行都不亮（同伴面板开在右栏，不占主区，「同伴」一行不亮）", () => {
+    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, local: "l1" }), { local: "l1", remote: null });
+    deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, local: null }), { local: null, remote: null });
   });
   it("盖着设置 / 周看板：谁都不亮", () => {
     for (const overlay of ["settings", "board"]) {
-      deepStrictEqual(sidebarActive({ overlay, remoteChat: "s-mine", teammates: page, local: "l1" }), { local: null, remote: null, teammates: null });
+      deepStrictEqual(sidebarActive({ overlay, remoteChat: "s-mine", local: "l1" }), { local: null, remote: null });
     }
   });
   it("任何组合都至多亮一行", () => {
     for (const overlay of [null, "settings"])
       for (const remoteChat of [null, "s1"])
-        for (const teammates of [null, page])
-          for (const local of [null, "l1"]) strictEqual(lit({ overlay, remoteChat, teammates, local }) <= 1, true, JSON.stringify({ overlay, remoteChat, teammates, local }));
+        for (const local of [null, "l1"]) strictEqual(lit({ overlay, remoteChat, local }) <= 1, true, JSON.stringify({ overlay, remoteChat, local }));
   });
 });

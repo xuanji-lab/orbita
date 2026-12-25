@@ -49,13 +49,13 @@ import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf
 import { linkedDrag, taskDrag } from "./shell/ref-drop.ts";
 import { handoffStore, useHandoffs } from "./features/chat/handoff-store.ts";
 import type { HandoffView } from "@shared/handoff";
-import { TeammatesPage, type TeammatesMemory, type TeammatesTab, type TeammatesTarget } from "./features/remote/TeammatesPage.tsx";
-import { teammatesSelection } from "./features/remote/teammates.ts";
+import { TeammatesPanel, type TeammatesMemory, type TeammatesTarget } from "./features/remote/TeammatesPanel.tsx";
+import { matesNotesAboutEntry, matesOpenTarget, type MatesEntry } from "./features/remote/teammates.ts";
 import { openNotesAbout } from "./features/remote/remote-notes.ts";
 import { mainQuoteRefusal } from "./features/remote/comments.ts";
 import type { CommentsBinding } from "./features/remote/TranscriptComments.tsx";
 import type { TextQuote } from "@shared/quote";
-import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
+import type { RemoteSnapshot } from "@shared/remote-sessions";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
@@ -452,31 +452,22 @@ export function App() {
    * 主对话区开着的远程会话（共享工作区里互联电脑上的 Claude Code）；null = 主对话区是本地会话 / 首页。
    * 本地这边换了会话（侧栏点开、新任务、首页卡片…）就收起它——主对话区同一时刻只放一条。
    */
-  const [remoteChat, setRemoteChatState] = useState<RemoteChatTarget | null>(null);
+  const [remoteChat, setRemoteChat] = useState<RemoteChatTarget | null>(null);
   /**
-   * 主对话区开着的同伴页（2026-12-20，一个共享工作区一页：会话 / 留言两个页签）；与远程会话互斥
-   * （主对话区同一时刻只放一样），本地这边换了会话也收起它
+   * 右栏同伴面板看的是哪个共享工作区（面板关了也留着，下回从侧栏打开别的工作区才换）。
+   * tab = null：回到这个工作区上次停的页签
    */
-  const [teammatesPage, setTeammatesPage] = useState<TeammatesTarget | null>(null);
+  const [teammatesTarget, setTeammatesTarget] = useState<TeammatesTarget | null>(null);
   /**
-   * 每个共享工作区的同伴页上次停在哪个页签、滚到哪、展开过什么（键 host/工作区 id）：从页里打开别人的会话再点侧栏
-   * 「同伴」回来，还是离开时的样子。只活在这次运行里
+   * 每个共享工作区的同伴面板上次停在哪个页签、滚到哪、展开过什么（键 host/工作区 id）：从面板里打开别人的会话（右栏换成那条）
+   * 再点侧栏「同伴」回来，还是离开时的样子。只活在这次运行里
    */
-  const teammatesTabs = useRef(new Map<string, TeammatesTab>());
   const teammatesMemory = useRef(new Map<string, TeammatesMemory>());
-  const setRemoteChat = useCallback((next: RemoteChatTarget | null | ((current: RemoteChatTarget | null) => RemoteChatTarget | null)) => {
-    if (typeof next !== "function" && next !== null) setTeammatesPage(null);
-    setRemoteChatState(next);
-  }, []);
-  /** 打开同伴页：没说停哪个页签就回到上次停的（第一次是「会话」） */
-  const openTeammates = useCallback((next: Omit<TeammatesTarget, "nonce" | "tab"> & { tab?: TeammatesTab }) => {
-    setOverlay(null);
-    setRemoteChatState(null);
-    const key = `${next.host}/${next.workspaceId}`;
-    const tab = next.tab ?? teammatesTabs.current.get(key) ?? "sessions";
-    teammatesTabs.current.set(key, tab);
-    setTeammatesPage((current) => ({ ...next, tab, nonce: (current?.nonce ?? 0) + 1 }));
-  }, []);
+  const openTeammates = (entry: MatesEntry): void => {
+    const remembered = teammatesMemory.current.get(`${entry.host}/${entry.workspaceId}`)?.tab;
+    setTeammatesTarget((current) => matesOpenTarget(entry, remembered, current?.nonce ?? 0));
+    setRightPanel("teammates");
+  };
   /**
    * 共享工作区（服务器上的 Claude Code 会话）的摘要快照；null = 没开数据源（侧栏不出现它）；loading = 还没回。
    * 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；fixture 模式（ORBITA_REMOTE_FIXTURE）订阅即推一份。
@@ -510,7 +501,7 @@ export function App() {
     return {
       aboutCount: workspace === null || target.isNew ? 0 : openNotesAbout(workspace.notes, target.sessionId),
       onOpenAbout: () => {
-        if (workspace !== null) openTeammates({ host: workspace.host, workspaceId: workspace.id, tab: "notes", about: target.sessionId, compose: null });
+        if (workspace !== null) openTeammates(matesNotesAboutEntry(workspace, target.sessionId));
       },
     };
   };
@@ -559,15 +550,11 @@ export function App() {
           },
     );
   };
-  const remoteWorkspaceOf = (host: string, workspaceId: string): RemoteWorkspace | null =>
-    remoteSnapshot === null || remoteSnapshot === "loading"
-      ? null
-      : (remoteSnapshot.workspaces.find((w) => w.host === host && w.id === workspaceId) ?? null);
   // 提示只在看得到星系时出：首页在显示（与 ChatView 的 homeActive / galaxyHome 同一个条件——
   // 主槽的 ChatView 没传 homeBare，galaxyHome 即 homeActive）且没被设置页 / 看板盖住；
   // 主对话区开着远程会话时主槽放的是 RemoteChat，星系不在，本地会话却仍是「首页」，要单独排除
   const powerNoticeVisible =
-    session.sessionId === null && session.opened === null && overlay === null && remoteChat === null && teammatesPage === null;
+    session.sessionId === null && session.opened === null && overlay === null && remoteChat === null;
   useEffect(() => {
     batteryNotice.update({
       loaded: settingsLoaded,
@@ -683,10 +670,9 @@ export function App() {
   const startNewTaskFromTools = (): void => {
     setOverlay(null);
     setSidebarCollapsed(false);
-    // 主对话区开着远程会话 / 留言视图时也要回到新任务：本来就在首页（mainOpenId 为空）时 newTask 不改 mainOpenId，
+    // 主对话区开着远程会话时也要回到新任务：本来就在首页（mainOpenId 为空）时 newTask 不改 mainOpenId，
     // 收起远程视图的那个 effect 不跑，按钮看着像没反应（2026-12-20 验收反馈）
-    setRemoteChatState(null);
-    setTeammatesPage(null);
+    setRemoteChat(null);
     newTaskNonceRef.current += 1;
     setNewTaskSignal(newTaskNonceRef.current);
     // 编排：新任务落在眼下这座星系（看着哪个工作区的会话就是哪个）；没有就退回「不属于任何工作区」
@@ -881,8 +867,7 @@ export function App() {
    */
   const mainOpenId = session.sessionId ?? session.opened?.id ?? "";
   useEffect(() => {
-    setRemoteChatState(null);
-    setTeammatesPage(null);
+    setRemoteChat(null);
   }, [mainOpenId]);
   /** 快照里这条会话的标题变了（新开的第一句发出去后才有标题）：胶囊跟着换；不是正开着的那条不理 */
   const remoteTitleChanged = useCallback((sessionId: string, title: string) => {
@@ -1435,9 +1420,7 @@ export function App() {
         ? { kind: "overlay" }
         : remoteChat !== null
           ? { kind: "remote", host: remoteChat.host }
-          : teammatesPage !== null
-            ? { kind: "teammates" }
-            : { kind: "local", readOnly: session.readOnly },
+          : { kind: "local", readOnly: session.readOnly },
       t,
     );
     return {
@@ -2103,8 +2086,6 @@ export function App() {
         const linked = linkedRefOfTarget(remoteChat);
         return <SessionCapsule title={capsule.title} crumb={null} titleTip={capsule.tip} drag={linked === null ? undefined : linkedDrag(linked)} />;
       })()
-    ) : teammatesPage !== null ? (
-      <SessionCapsule title={t.teammates.title} crumb={null} />
     ) : mainOpenId === "" && session.opened === null ? null : (
       <SessionCapsule
         trailing={
@@ -2254,19 +2235,11 @@ export function App() {
           remoteChat={{
             activeId: remoteChat?.sessionId ?? null,
             onOpen: openRemoteSession,
-            // 点了本地会话行：远程会话与同伴页都收起——点的就是同伴页之前开着的那条时 mainOpenId 不变、
-            // 收起远程视图的 effect 不跑，只收远程会话的话同伴页还盖着，要点第二下
-            onClose: () => {
-              setRemoteChatState(null);
-              setTeammatesPage(null);
-            },
+            // 点了本地会话行：远程会话收起——点的就是远程会话之前开着的那条时 mainOpenId 不变、收起远程视图的 effect 不跑
+            onClose: () => setRemoteChat(null),
             onTitle: remoteTitleChanged,
-            teammatesActive: teammatesSelection(
-              teammatesPage,
-              remoteChat,
-              remoteSnapshot === null || remoteSnapshot === "loading" ? [] : remoteSnapshot.workspaces,
-            ),
-            onOpenTeammates: (host, workspaceId, tab) => openTeammates({ host, workspaceId, about: null, compose: null, ...(tab === undefined ? {} : { tab }) }),
+            teammatesShown: rightPanel === "teammates" && teammatesTarget !== null ? { host: teammatesTarget.host, workspaceId: teammatesTarget.workspaceId } : null,
+            onOpenTeammates: (host, workspaceId, tab) => openTeammates({ host, workspaceId, ...(tab === undefined ? {} : { tab }) }),
           }}
           remote={{ snapshot: remoteSnapshot, slow: remoteSlow, set: setRemoteSnapshot }}
           onOpenCloudSettings={() => {
@@ -2425,31 +2398,6 @@ export function App() {
                 }}
                 notes={remoteChatNotes(remoteChat)}
                 comments={commentsOf(remoteChat, "main")}
-              />
-            ) : teammatesPage !== null ? (
-              <TeammatesPage
-                key={`${teammatesPage.host}/${teammatesPage.workspaceId}`}
-                target={teammatesPage}
-                workspace={remoteWorkspaceOf(teammatesPage.host, teammatesPage.workspaceId)}
-                fixture={remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true}
-                memory={teammatesMemory.current.get(`${teammatesPage.host}/${teammatesPage.workspaceId}`)}
-                onMemory={(memory) => teammatesMemory.current.set(`${teammatesPage.host}/${teammatesPage.workspaceId}`, memory)}
-                onTab={(tab) => {
-                  teammatesTabs.current.set(`${teammatesPage.host}/${teammatesPage.workspaceId}`, tab);
-                  setTeammatesPage((current) => (current === null ? null : { ...current, tab }));
-                }}
-                onFilter={(about) => setTeammatesPage((current) => (current === null ? null : { ...current, about }))}
-                onOpenChat={openRemoteSession}
-                localSessions={session.sessions}
-                onOpenLocal={(id) => {
-                  // 已经绑着这条时 mainOpenId 不变、收起远程视图的 effect 不跑：这里先收
-                  setTeammatesPage(null);
-                  void session.openSession(id);
-                }}
-                onOpenCloudSettings={() => {
-                  setSettingsTab("cloud");
-                  setOverlay("settings");
-                }}
               />
             ) : (
               <ChatView
@@ -2730,6 +2678,34 @@ export function App() {
                   {...(livePath.panel === "intent" && livePath.sub !== undefined ? { sub: livePath.sub } : {})}
                   onSubChange={(sub) => reportRailPath({ panel: "intent", ...(sub === undefined ? {} : { sub }) })}
                 />
+              ) : shownPanel === "teammates" && teammatesTarget !== null ? (
+                (() => {
+                  const key = `${teammatesTarget.host}/${teammatesTarget.workspaceId}`;
+                  return (
+                    <TeammatesPanel
+                      key={key}
+                      target={teammatesTarget}
+                      workspaces={remoteSnapshot === null || remoteSnapshot === "loading" ? [] : remoteSnapshot.workspaces}
+                      fixture={remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true}
+                      memory={teammatesMemory.current.get(key)}
+                      onMemory={(memory) => teammatesMemory.current.set(key, memory)}
+                      onTab={(tab) => {
+                        const memory = teammatesMemory.current.get(key);
+                        teammatesMemory.current.set(key, { expanded: memory?.expanded ?? [], scroll: memory?.scroll ?? {}, tab });
+                        setTeammatesTarget((current) => (current === null ? null : { ...current, tab }));
+                      }}
+                      onFilter={(about) => setTeammatesTarget((current) => (current === null ? null : { ...current, about }))}
+                      onWorkspace={(workspace) => openTeammates({ host: workspace.host, workspaceId: workspace.id })}
+                      onOpenChat={openRemoteSession}
+                      localSessions={session.sessions}
+                      onOpenLocal={(id) => void session.openSession(id)}
+                      onOpenCloudSettings={() => {
+                        setSettingsTab("cloud");
+                        setOverlay("settings");
+                      }}
+                    />
+                  );
+                })()
               ) : shownPanel === "subsessions" && channelParentId !== null ? (
                 <SubSessionsPanel
                   parentId={channelParentId}

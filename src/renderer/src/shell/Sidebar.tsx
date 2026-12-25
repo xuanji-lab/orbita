@@ -124,16 +124,13 @@ function filterEmptyText(
 export interface RemoteChatNav {
   activeId: string | null;
   onOpen: (target: RemoteChatTarget) => void;
-  /** 回到本地会话（点了本地会话行）：主对话区收起远程会话与同伴页 */
+  /** 回到本地会话（点了本地会话行）：主对话区收起远程会话 */
   onClose: () => void;
   /** 快照里打开着的那条的标题变了（新开的会话发出第一句后有了标题）：主对话区的胶囊跟着换 */
   onTitle: (sessionId: string, title: string) => void;
-  /**
-   * 侧栏里选中的「同伴」一行：同伴页开着，或主对话区开着的是那个共享工作区里别人的会话（teammatesSelection）；
-   * null = 没有
-   */
-  teammatesActive: { host: string; workspaceId: string } | null;
-  /** 打开一个共享工作区的同伴页；tab 给了就停在那个页签（组头的留言角标给 notes），否则回到上次停的页签 */
+  /** 右栏的同伴面板开着哪个共享工作区；null = 没开 */
+  teammatesShown: { host: string; workspaceId: string } | null;
+  /** 在右栏打开一个共享工作区的同伴面板；tab 给了就停在那个页签（组头的留言角标给 notes），否则回到上次停的页签 */
   onOpenTeammates: (host: string, workspaceId: string, tab?: "notes") => void;
 }
 
@@ -284,13 +281,12 @@ export function Sidebar(props: {
 
   const width = props.width;
   /**
-   * 高亮哪一行（sidebarActive）：盖着别的面时谁也不亮；主对话区开着远程会话或同伴页时本地会话行都不亮
+   * 高亮哪一行（sidebarActive）：盖着别的面时谁也不亮；主对话区开着远程会话时本地会话行都不亮
    * （亮的是共享工作区节里那一行）；否则在看历史就是那条，不然是活着的那条
    */
   const active = sidebarActive({
     overlay: props.overlay,
     remoteChat: props.remoteChat.activeId,
-    teammates: props.remoteChat.teammatesActive,
     local: session.sessionId ?? session.opened?.id ?? null,
   });
   const openId = active.local;
@@ -902,7 +898,7 @@ export function Sidebar(props: {
                 nav={sectionNavKey({
                   overlay: props.overlay,
                   remoteChat: props.remoteChat.activeId,
-                  teammates: props.remoteChat.teammatesActive,
+                  teammates: props.remoteChat.teammatesShown,
                   local: openId,
                   files: props.filesView,
                   newTask: props.newTaskSignal,
@@ -1605,29 +1601,21 @@ function SharedSection(props: {
     setJustAdded(null);
   }, [justAdded, snapshot]);
   /**
-   * 主对话区打开了一条远程会话、或同伴页：它在侧栏里要看得见（同本地 openWorkspaceId 那条纪律）——节与所在共享工作区
-   * 各展开一次，再把那一行（我的会话行，或别人的会话 / 同伴页对应的「同伴」一行）滚进视野。只在打开的东西变的时候做一次：
-   * 之后用户再折上，尊重用户。
+   * 主对话区打开了一条远程会话：它在侧栏里要看得见（同本地 openWorkspaceId 那条纪律）——节与所在共享工作区
+   * 各展开一次，再把那一行滚进视野。只在打开的那条变的时候做一次：之后用户再折上，尊重用户。
    */
   const activeId = props.chat.activeId;
-  const teammates = props.chat.teammatesActive;
-  const teammatesKey = teammates === null ? null : `${teammates.host}/${teammates.workspaceId}`;
   const { onGroups } = props;
   useEffect(() => {
-    if (snapshot === "loading" || (activeId === null && teammates === null)) return undefined;
-    const workspace =
-      teammates !== null
-        ? snapshot.workspaces.find((w) => w.host === teammates.host && w.id === teammates.workspaceId)
-        : snapshot.workspaces.find((w) => w.sessions.some((s) => s.id === activeId));
+    if (snapshot === "loading" || activeId === null) return undefined;
+    const workspace = snapshot.workspaces.find((w) => w.sessions.some((s) => s.id === activeId));
     if (workspace === undefined) return undefined;
     const wsKey = foldKeyForShared(workspace.host, workspace.dir);
     onGroups((current) => unfoldGroup(unfoldGroup(current, SHARED_SECTION_FOLD_KEY), wsKey));
-    const selector =
-      teammatesKey !== null ? `[data-teammates-row="${CSS.escape(teammatesKey)}"]` : `[data-remote-id="${CSS.escape(activeId ?? "")}"]`;
-    const frame = requestAnimationFrame(() => document.querySelector(selector)?.scrollIntoView({ block: "nearest" }));
+    const frame = requestAnimationFrame(() => document.querySelector(`[data-remote-id="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" }));
     return () => cancelAnimationFrame(frame);
-    // 只认「打开的是哪条 / 哪一页」：快照每 5 秒推一次，不能每次都把用户折上的组再打开
-  }, [activeId, teammatesKey]);
+    // 只认「打开的是哪条」：快照每 5 秒推一次，不能每次都把用户折上的组再打开
+  }, [activeId]);
   // 打开着的那条在快照里的标题：变了就告诉主对话区（新开的会话第一句发出去后，快照里才有它和它的标题）
   const { onTitle } = props.chat;
   const activeTitle =
@@ -1725,7 +1713,7 @@ function SharedSection(props: {
  * 与连接状态（在线不出声，同步旧了写多久前，连不上转红）。
  *
  * 组里只回答「我接着做哪条」（2026-12-20 侧栏减负）：我最近的三条、「我的全部 N 条」、一行「同伴」（几人、几条在跑、
- * 给我的新留言数）。别人的会话、未署名的、归档的副本、留言都在同伴页（主对话区）。没起名的组只有组头一行和起名入口。
+ * 给我的新留言数）。别人的会话、未署名的、归档的副本、留言都在右栏的同伴面板。没起名的组只有组头一行和起名入口。
  * 整组收起时组头汇总我的会话的运行态（与本地工作区折叠时同一个 aggregateRunStates），有新留言时挂角标。
  * 没接上的动作（打开远程会话、在服务器上新开）只在组里写一句「原型未接上」，不假装成功。
  */
@@ -1773,7 +1761,7 @@ function SharedWorkspaceGroup(props: {
   const now = Date.now();
   const conn = workspace.connection;
   const offline = conn.status === "offline";
-  // 收起时组头的进度只数我的（同伴在做什么归「同伴」一行与同伴页；归档了的副本不算，同本地：归档的不在主列表里）
+  // 收起时组头的进度只数我的（同伴在做什么归「同伴」一行与同伴面板；归档了的副本不算，同本地：归档的不在主列表里）
   const agg =
     folded && me !== null
       ? aggregateRunStates(workspace.sessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me)))
@@ -1781,7 +1769,6 @@ function SharedWorkspaceGroup(props: {
   const mine = me === null ? null : myRows(workspace.sessions, me);
   const summary = me === null ? null : teammatesSummary(workspace, me);
   const teammatesText = summary === null ? null : teammatesRowText(summary, t);
-  const teammatesActive = props.active.teammates?.host === workspace.host && props.active.teammates.workspaceId === workspace.id;
   const openTeammates = (tab?: "notes"): void => props.chat.onOpenTeammates(workspace.host, workspace.id, tab);
   /** 「我的全部 N 条」展开着（不记住：每次都从收着开始，同本地侧栏的已归档） */
   const [allMine, setAllMine] = useState(false);
@@ -1877,7 +1864,7 @@ function SharedWorkspaceGroup(props: {
             {t.remote.needNameExit}
           </button>
         )}
-        {/* 收起时「同伴」那一行看不见：给我的新留言数挂在组头（点它打开同伴页的留言页签） */}
+        {/* 收起时「同伴」那一行看不见：给我的新留言数挂在组头（点它打开同伴面板的留言页签） */}
         {folded && summary !== null && summary.newNotes > 0 && (
           <button
             type="button"
@@ -2009,7 +1996,7 @@ function SharedWorkspaceGroup(props: {
                 />
               )}
               {/*
-                同伴（2026-12-20）：别人的会话、未署名的、归档的副本、留言都收进同伴页；侧栏只留这一行——几人、几条在跑，
+                同伴：别人的会话、未署名的、归档的副本、留言都在右栏的同伴面板里；侧栏只留这一行——几人、几条在跑，
                 以及侧栏共享区唯一的角标：给我的新留言数
               */}
               <div className="task-row" data-remote="true" data-teammates-row={`${workspace.host}/${workspace.id}`} style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -2018,7 +2005,7 @@ function SharedWorkspaceGroup(props: {
                   label={teammatesText.text}
                   // 窄侧栏里带着角标时整句可能被截：悬停说明里给全句（角标的数也说一遍）
                   hint={[teammatesText.text, ...(summary.newNotes > 0 ? [t.notes.entryTip(summary.newNotes)] : []), t.teammates.rowTip].join("\n")}
-                  active={teammatesActive}
+                  active={false}
                   tone={teammatesText.quiet ? "var(--color-text-tertiary)" : undefined}
                   onClick={() => openTeammates()}
                   style={{ flex: 1, minWidth: 0, ...(teammatesText.quiet ? { color: "var(--color-text-tertiary)" } : {}) }}
