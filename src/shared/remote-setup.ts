@@ -46,6 +46,8 @@ export interface CloudRoster {
   os: CloudOs;
   /** null = 那时还没定，不在 = 没读到过 */
   route?: CloudRoute | null;
+  /** 互联电脑上记着的每一条线路，第一条就是 route；不在 = 没读到过，或那边的助手只认一条 */
+  lines?: CloudRoute[];
 }
 
 /** 只用来显示，不拿它分支任何行为。助手在互联电脑上自己判断；判断不了就是 unknown，不猜 */
@@ -145,6 +147,8 @@ export type CloudProbe =
       retention?: CloudRetention;
       /** null = 还没定；不在 = 旧版助手不回这一项 */
       route?: CloudRoute | null;
+      /** 每一条线路（第一条就是 route，还没定是空）；不在 = 那边的助手只认一条 */
+      lines?: CloudRoute[];
       /** 还没用、没撤回、没过期的邀请，按到期先后。不在 = 这台上的助手做不了邀请码 */
       invites?: CloudInvite[];
     };
