@@ -10,7 +10,6 @@ import {
   askCardOf,
   askLineQueries,
   askQuoteOf,
-  askShownOn,
   NO_LINES,
   scrubDetail,
   seedAskDraft,
@@ -117,6 +116,19 @@ describe("问璇玑的卡：加电脑这一页", () => {
     strictEqual(card.text, `步骤：第 1 步（共 4 步） · ${zh.cloud.join.step.find}`);
   });
 
+  it("贴进来的码换了写法（小写、不带分隔、点号分隔）也认得出是那一串", () => {
+    const lower = CODE.replace(/-/g, "").toLowerCase();
+    const dotted = CODE.replace(/-/g, ".");
+    const card = askCardOf(addState({ ...atVerify, outcome: { reachable: false, reason: "refused", detail: `got ${lower}\nand ${dotted}` } }), zh);
+    neverContains(card.text, lower, dotted, CODE.slice(0, 5));
+  });
+
+  it("起名那一步的错也擦一遍：钥匙路径与公钥不进卡", () => {
+    const card = askCardOf({ ...addState(atVerify), nameProblem: `saving failed: ${PRIVATE_PATH}\n${PUBLIC_KEY}` }, zh);
+    neverContains(card.text, PRIVATE_PATH, "AAAAC3NzaC1lZDI1NTE5");
+    ok(card.text.includes("saving failed: [钥匙文件路径已略去]"));
+  });
+
   it("主机指纹对不上：原话里的指纹照样带上（指纹不算秘密）", () => {
     const mismatch = `host key read from the server: ${FINGERPRINT} (ED25519)`;
     const card = askCardOf(addState({ ...atVerify, outcome: null, mismatch }), zh);
@@ -146,6 +158,13 @@ describe("问璇玑的卡：电脑列表", () => {
     ok(card.text.startsWith("互联电脑（2 台）：\n- gpu-lab · 地址：dev@gpu-lab · 连不上：连接超时。\n  原话：\n"));
     ok(card.text.includes("- studio · 地址：dev@10.0.0.8 · 状态：一切正常"));
     ok(card.text.includes("还没加完：labbox"));
+  });
+
+  it("列表页不认识哪串是码：原话里分组写的邀请码照样换掉", () => {
+    const other = "ZYXWV-TSRQP-NMKJH-GFEDC-BA987-65432-10ZYX-WVTSR";
+    const card = askCardOf(list({ computers: [{ computer: computer(), probe: { reachable: false, reason: "refused", detail: `invite ${other} rejected` }, status: "x" }] }), zh);
+    neverContains(card.text, other);
+    ok(card.text.includes("invite [邀请码已略去] rejected"));
   });
 
   it("登录目录、家目录、我的名字、成员名册、邀请 id、Claude 的路径都不进卡", () => {
@@ -249,6 +268,20 @@ describe("问璇玑的卡：线路页", () => {
     ok(card.text.includes(`- 直接连（就是上面这个地址） · ${zh.cloud.reason.timeout("dev@gpu-lab")}`));
     neverContains(card.text, "（timeout）");
   });
+
+  it("体检中途停了：说停了，不编数字", () => {
+    const last: LineLast = { check: { ssh: "dev@gpu-lab", kind: "direct", measuredAt: 1, outcome: "cancelled" }, compare: null };
+    const card = askCardOf(relayState({ line: last, relay: null, open: null }), zh);
+    ok(card.text.includes(`- 直接连（就是上面这个地址） · ${zh.cloud.ask.line.cancelled}`));
+  });
+
+  it("成员看直连：没有线路地址那一行（页面上成员的直连只有一句话）；Tailscale 的地址页面上给成员看，卡里也带", () => {
+    const direct = askCardOf(relayState({ viewer: "member", route: { kind: "direct", address: "dev@10.0.0.8" }, open: null, relay: null }), zh);
+    ok(!direct.text.includes(zh.cloud.ask.label.routeAddress), direct.text);
+    neverContains(direct.text, "10.0.0.8");
+    const tailscale = askCardOf(relayState({ viewer: "member", route: { kind: "tailscale", address: "dev@100.64.0.10" }, open: null, relay: null }), zh);
+    ok(tailscale.text.includes(`${zh.cloud.ask.label.routeAddress}dev@100.64.0.10`));
+  });
 });
 
 describe("原话的清理", () => {
@@ -256,6 +289,10 @@ describe("原话的清理", () => {
   it("页面上那个地址的 IP 留着，别的换掉；IPv6 也一样；时间与指纹不当成地址", () => {
     const out = scrubDetail("from 192.168.1.20 via 10.1.2.3 and fe80::1 at 18:45:01 key SHA256:abc/def+ghi aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99", en.cloud.ask, keep);
     strictEqual(out, "from 192.168.1.20 via [other address left out] and [other address left out] at 18:45:01 key SHA256:abc/def+ghi aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99");
+  });
+  it("只有公钥本体、前面没有类型词，也换掉", () => {
+    const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFake";
+    strictEqual(scrubDetail(`offered key ${blob} was refused`, en.cloud.ask, keep), `offered key ${en.cloud.ask.hidden.publicKey} was refused`);
   });
   it("known_hosts 的路径留着（主机密钥变了时要改它），钥匙文件的路径换掉", () => {
     const out = scrubDetail("Offending ED25519 key in /home/dev/.ssh/known_hosts:3\nno such identity: /home/dev/.ssh/id_rsa\nC:\\Users\\dev\\keys\\work.pem\n~/.ssh/orbita_relay.pub", en.cloud.ask, keep);
@@ -296,13 +333,7 @@ describe("卡放进输入框", () => {
   });
 });
 
-describe("按钮在哪、能不能点", () => {
-  it("只在设置的「互联」页签挂（列表、加电脑、线路三页都在这个页签下）", () => {
-    strictEqual(askShownOn("settings", "cloud"), true);
-    strictEqual(askShownOn("settings", "providers"), false);
-    strictEqual(askShownOn("board", "cloud"), false);
-    strictEqual(askShownOn(null, "cloud"), false);
-  });
+describe("按钮能不能点", () => {
   it("没有能发消息的模型就不能点", () => {
     strictEqual(askAvailability(0).enabled, false);
     strictEqual(askAvailability(1).enabled, true);

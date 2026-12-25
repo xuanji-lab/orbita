@@ -59,3 +59,15 @@ export function tabLabel(tab: DockedTab, title: string | null, newTaskLabel: str
   return title ?? `${tab.slice(0, 6)}…`;
 }
 
+
+/** 「新」那一格的变化：被聚焦过来（问璇玑带 chat 标记），或被手动停靠 */
+export type NewTabChange = { kind: "focus"; tab: DockedTab; chat: boolean } | { kind: "dock"; tab: DockedTab };
+
+/**
+ * 「新」那一格是不是一段聊天（发出去开成聊天、标签叫「新聊天」）：带 chat 标记聚焦过来时是；
+ * 不带标记聚焦过来、或手动停靠一格新的，都回到新任务；动的是别的标签就不变
+ */
+export function newTabIsChat(current: boolean, change: NewTabChange): boolean {
+  if (change.tab !== NEW_TASK_TAB) return current;
+  return change.kind === "focus" ? change.chat : false;
+}

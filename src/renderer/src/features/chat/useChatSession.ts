@@ -61,6 +61,7 @@ import { openedOnSend, shareOfScope, type ShareScope } from "./share-scope.ts";
 import { collapseTaskTags, expandTaskTokens, insertLinkedToken, insertTaskToken, type LinkedSessionRef, type TaskRef } from "../../../../shared/task-ref.ts";
 import { linkedSessionStore } from "../remote/linked-sessions.ts";
 import { admitQuotes, composerQuotesSent, noteComposerQuote, pendingIdsOf, quoteBasket, removeComposerQuote } from "./quote-basket.ts";
+import { nextHomeComposer, type HomeComposer } from "./home-composer.ts";
 import {
   admitFileRefs,
   fileRefRejectionText,
@@ -427,7 +428,7 @@ export interface ChatSession {
    * 回到本槽的首页（不属于任何工作区），按 update 改写首页输入框里的字与引用：update 拿到首页此刻的那一份，
    * 回它要变成的样子。什么都不发
    */
-  startNewWith: (update: (current: { draft: string; quotes: readonly TextQuote[] }) => { draft: string; quotes: readonly TextQuote[] }) => void;
+  startNewWith: (update: (current: HomeComposer) => HomeComposer) => void;
   /** 本槽是否正看着一条已经存在的会话（活会话或盘上打开的）；新任务槽为 false */
   hasSession: boolean;
   /** 急停命中本会话的时刻（12 秒后自动清）；null = 没有提示 */
@@ -2830,16 +2831,15 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   );
 
   const startNewWith = useCallback(
-    (update: (current: { draft: string; quotes: readonly TextQuote[] }) => { draft: string; quotes: readonly TextQuote[] }) => {
+    (update: (current: HomeComposer) => HomeComposer) => {
       void flushAllDocxForLeave().then((outcome) => {
         if (!outcome.ok) return;
         reset();
         setCwd(null);
         setWorkspaceId(null);
-        const home = `home:${key}`;
-        const next = update({ draft: draftsRef.current.get(home)?.text ?? "", quotes: quoteMapRef.current.get(home) ?? [] });
-        writeDraft(home, next.draft);
-        writeQuotes(home, () => next.quotes);
+        const next = nextHomeComposer(key, draftsRef.current, quoteMapRef.current, update);
+        writeDraft(next.key, next.draft);
+        writeQuotes(next.key, () => next.quotes);
       });
     },
     [reset, writeDraft, writeQuotes, key],

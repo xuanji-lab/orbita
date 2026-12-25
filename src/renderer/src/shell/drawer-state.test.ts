@@ -7,6 +7,7 @@ import {
   dockTab,
   neighborTab,
   otherTabs,
+  newTabIsChat,
   replaceNewTab,
   tabLabel,
 } from "./drawer-state.ts";
@@ -69,5 +70,20 @@ describe("胶囊右段的其它标签", () => {
     deepStrictEqual(tabLabel(NEW_TASK_TAB, null, "新任务"), "新任务");
     deepStrictEqual(tabLabel("abcdef123456", "查看论文", "新任务"), "查看论文");
     deepStrictEqual(tabLabel("abcdef123456", null, "新任务"), "abcdef…");
+  });
+});
+
+describe("「新」那一格是聊天还是新任务", () => {
+  it("问璇玑带 chat 标记聚焦过来：是聊天；不带标记聚焦过来：回到新任务", () => {
+    deepStrictEqual(newTabIsChat(false, { kind: "focus", tab: NEW_TASK_TAB, chat: true }), true);
+    deepStrictEqual(newTabIsChat(true, { kind: "focus", tab: NEW_TASK_TAB, chat: false }), false);
+  });
+  it("手动停靠一格新的：回到新任务", () => {
+    deepStrictEqual(newTabIsChat(true, { kind: "dock", tab: NEW_TASK_TAB }), false);
+  });
+  it("动的是别的标签：不变", () => {
+    deepStrictEqual(newTabIsChat(true, { kind: "focus", tab: "t1", chat: false }), true);
+    deepStrictEqual(newTabIsChat(true, { kind: "dock", tab: "t1" }), true);
+    deepStrictEqual(newTabIsChat(false, { kind: "focus", tab: "t1", chat: true }), false);
   });
 });

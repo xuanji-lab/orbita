@@ -22,6 +22,7 @@ import {
   dockTab,
   neighborTab,
   otherTabs,
+  newTabIsChat,
   replaceNewTab,
   tabLabel,
   type DockedTab,
@@ -85,11 +86,12 @@ export function Drawer(props: {
   const [picking, setPicking] = useState(false);
   const [lastLeft, setLastLeft] = useState<DockedTab | null>(null);
   /** 「新」那一格开的是一段聊天（设置页「问璇玑」开的），不是新任务：发出去开成聊天，标签叫「新聊天」 */
-  const [newChat, setNewChat] = useState(props.focus?.tab === NEW_TASK_TAB && props.focus.chat === true);
+  const [newChat, setNewChat] = useState(props.focus === null ? false : newTabIsChat(false, { kind: "focus", tab: props.focus.tab, chat: props.focus.chat === true }));
 
   useEffect(() => {
     if (props.focus === null) return;
-    if (props.focus.tab === NEW_TASK_TAB) setNewChat(props.focus.chat === true);
+    const focus = props.focus;
+    setNewChat((current) => newTabIsChat(current, { kind: "focus", tab: focus.tab, chat: focus.chat === true }));
     setActiveTab(props.focus.tab);
     setPicking(false);
     props.onFocusConsumed();
@@ -140,7 +142,7 @@ export function Drawer(props: {
   };
 
   const dock = (tab: DockedTab): void => {
-    if (tab === NEW_TASK_TAB) setNewChat(false);
+    setNewChat((current) => newTabIsChat(current, { kind: "dock", tab }));
     props.onDockedChange(dockTab(props.docked, tab));
     activate(tab);
     setPicking(false);

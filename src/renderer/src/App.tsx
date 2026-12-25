@@ -59,9 +59,8 @@ import { MainQuoteDestinationContext } from "./features/chat/transcript-extras.t
 import type { QuoteDestination } from "./features/chat/quote-basket.ts";
 import type { CommentsBinding } from "./features/remote/comment-sources.ts";
 import { LocalComments } from "./features/remote/LocalComments.tsx";
-import { AskOrbitaButton } from "./features/remote/AskOrbitaButton.tsx";
-import { askAvailability, askCardOf, askLineQueries, askShownOn, seedAskDraft, withAskLines } from "./features/remote/ask-orbita.ts";
-import { AskOrbitaContext, createAskReporter } from "./features/remote/ask-orbita-report.ts";
+import { askAvailability, askCardOf, askLineQueries, seedAskDraft, withAskLines } from "./features/remote/ask-orbita.ts";
+import { AskOrbitaActionsContext, AskOrbitaContext, createAskReporter } from "./features/remote/ask-orbita-report.ts";
 import type { LineLast } from "@shared/remote-line";
 import { CommentStatusCard } from "./features/remote/CommentStatusCard.tsx";
 import type { TextQuote } from "@shared/quote";
@@ -2102,11 +2101,6 @@ export function App() {
             {overlay === "board" ? t.board.title : t.settings.tabs[settingsTab]}
           </strong>
         </div>
-        {askShownOn(overlay, settingsTab) && (
-          <div className="cap-sr">
-            <AskOrbitaButton enabled={askAvailability(session.usable.length).enabled} onAsk={askOrbita} onAddProvider={openProvidersTab} />
-          </div>
-        )}
       </div>
     ) : orchestrateStates !== null ? (
       // 编排：页头永远是「主智能体头像 + 工作区名 + 状态」；对话页在后面接次级的「› 会话标题」（可改名），不露会话 id。
@@ -2399,6 +2393,7 @@ export function App() {
               />
             ) : overlay === "settings" ? (
               <AskOrbitaContext.Provider value={askReporter}>
+              <AskOrbitaActionsContext.Provider value={{ enabled: askAvailability(session.usable.length).enabled, ask: askOrbita, addProvider: openProvidersTab }}>
               <SettingsView
                 tab={settingsTab}
                 settings={settings}
@@ -2441,6 +2436,7 @@ export function App() {
                   return { ok };
                 }}
               />
+              </AskOrbitaActionsContext.Provider>
               </AskOrbitaContext.Provider>
             ) : remoteChat !== null ? (
               <RemoteChat

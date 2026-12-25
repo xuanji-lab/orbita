@@ -44,6 +44,7 @@ import { joinRouteSentenceOf } from "./route-guide.ts";
 import { TailscaleSteps } from "./RouteGuide.tsx";
 import type { InviteEnd } from "./ask-orbita.ts";
 import { useAskReport } from "./ask-orbita-report.ts";
+import { AskOrbitaRow } from "./AskOrbitaRow.tsx";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -446,6 +447,7 @@ export function JoinCloudComputer(props: {
       <p className="join-live" aria-live="polite">
         {announce}
       </p>
+      <AskOrbitaRow />
     </section>
   );
 }

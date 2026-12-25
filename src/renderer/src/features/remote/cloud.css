@@ -551,3 +551,27 @@
   border-radius: var(--radius-xs);
   color: var(--color-text-secondary);
 }
+
+/*
+ * 三页最后一行「问璇玑」：按钮之间、按钮与那句话之间都是兄弟按钮的间距；放不下时那句话与「添加服务商」整体换行。
+ * 两组按框居中（带图标的键没有字的基线可对）；那句话对齐「添加服务商」的字基线，也就落在左边按钮的字基线上
+ */
+.ask-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ask-row-buttons,
+.ask-row-why {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+.ask-row-why {
+  align-items: baseline;
+}
+.join:not(.route) > .ask-row {
+  margin-left: var(--join-edge);
+}

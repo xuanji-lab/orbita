@@ -110,6 +110,13 @@ function isKeyPath(path: string): boolean {
   return /^(?:id_[A-Za-z0-9_-]+(?:\.pub)?|identity(?:\.pub)?|orbita_relay(?:\.pub)?|.+\.(?:pem|key|ppk))$/i.test(base);
 }
 
+/** 已知的秘密不论大小写、带不带分隔、用什么分隔都认得：只比字母数字，字与字之间容一个分隔符 */
+function secretPattern(secret: string): RegExp | null {
+  const compact = secret.replace(/[^0-9A-Za-z]/g, "");
+  if (compact.length < 8) return null;
+  return new RegExp([...compact].join("[^0-9A-Za-z\\r\\n]?"), "gi");
+}
+
 function hostOf(ssh: string): string | null {
   const parsed = parseSshAddress(ssh);
   return parsed.ok ? parsed.address.host : null;
@@ -122,7 +129,8 @@ function hostOf(ssh: string): string | null {
 export function scrubDetail(text: string, a: AskMessages, keep: { addresses: readonly string[]; secrets: readonly string[] }): string {
   let out = text;
   for (const secret of keep.secrets) {
-    if (secret.length >= 8) out = out.split(secret).join(a.hidden.code);
+    const pattern = secretPattern(secret);
+    if (pattern !== null) out = out.replace(pattern, a.hidden.code);
   }
   out = out.replace(PEM, a.hidden.privateKey);
   out = out.replace(PUBLIC_KEY, a.hidden.publicKey);
@@ -237,7 +245,7 @@ function addCard(t: Messages, state: Extract<AskPageState, { page: "add" }>): As
   const ok = read.kind === "ok" ? read : null;
   const address = target?.ssh ?? ok?.ssh ?? null;
   const name = target?.name ?? ok?.name ?? null;
-  const secrets = ok?.code === undefined ? [] : [ok.code, ok.code.replace(/-/g, "")];
+  const secrets = ok?.code === undefined ? [] : [ok.code];
   const keep = { addresses: address === null ? [] : [address], secrets };
   if (name !== null) b.lines.push(`${a.label.computer}${name}`);
   if (address !== null) b.lines.push(`${a.label.address}${address}`);
@@ -392,9 +400,4 @@ export function seedAskDraft(
 /** 没有能发消息的模型时按钮不能点，旁边说一句为什么 */
 export function askAvailability(usable: number): { enabled: boolean } {
   return { enabled: usable > 0 };
-}
-
-/** 顶栏胶囊里只有设置的「互联」页挂这颗按钮：电脑列表、加电脑、线路三页同在这一页签下，位置一样 */
-export function askShownOn(overlay: string | null, settingsTab: string): boolean {
-  return overlay === "settings" && settingsTab === "cloud";
 }

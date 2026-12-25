@@ -42,6 +42,7 @@ import {
 } from "./route-guide.ts";
 import type { AskRouteParts } from "./ask-orbita.ts";
 import { useAskReport } from "./ask-orbita-report.ts";
+import { AskOrbitaRow } from "./AskOrbitaRow.tsx";
 
 type RouteMessages = Messages["cloud"]["route"];
 
@@ -133,6 +134,7 @@ export function RouteGuide(props: {
       {mode === "manager" && probe !== undefined && probe.reachable && (
         <ManagerPage computer={computer} probe={probe} route={route} onSaved={props.onSaved} askRef={parts} />
       )}
+      <AskOrbitaRow />
     </section>
   );
 }

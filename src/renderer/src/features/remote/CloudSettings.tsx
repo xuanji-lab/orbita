@@ -71,6 +71,7 @@ import { AddressHint, Disclosure, Note, ProvideGuide, RetentionDetail } from "./
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { NO_LINES, type AskEditing } from "./ask-orbita.ts";
 import { useAskReport } from "./ask-orbita-report.ts";
+import { AskOrbitaRow } from "./AskOrbitaRow.tsx";
 
 /** resume = 从「还没加完」接着走 */
 type Editing =
@@ -161,6 +162,7 @@ export function CloudSettingsView(props: { now?: number }) {
   }
   const computers = finishedComputers(settings.computers);
   const unfinished = unfinishedRows(settings.computers, pending);
+  const listEmpty = computers.length === 0 && unfinished.length === 0 && editing === null;
   /**
    * 名册被清过的那台不等用户去找，起名是必需的。从没起过名的不在这里：它是一行「还没加完」。
    * 编辑 / 邀请开着时先不出，免得几块叠在一起
@@ -244,7 +246,7 @@ export function CloudSettingsView(props: { now?: number }) {
     <div className="set-page cloud-page">
       <SettingGroup label={t.cloud.title}>
         <p className="cloud-intro cloud-secondary">{t.cloud.intro}</p>
-        {computers.length === 0 && unfinished.length === 0 && editing === null ? (
+        {listEmpty ? (
           <PanelEmpty icon="server" exit={{ label: t.cloud.add, onClick: openAdd }}>
             {t.cloud.empty}
           </PanelEmpty>
@@ -320,10 +322,14 @@ export function CloudSettingsView(props: { now?: number }) {
               />
             ))}
             {editing?.kind !== "prepare" && (
-              <button type="button" className="pv-btn line cloud-add" onClick={openAdd}>
-                <Icon name="plus" size={14} strokeWidth={1.8} />
-                {t.cloud.add}
-              </button>
+              <AskOrbitaRow
+                lead={
+                  <button type="button" className="pv-btn line cloud-add" onClick={openAdd}>
+                    <Icon name="plus" size={14} strokeWidth={1.8} />
+                    {t.cloud.add}
+                  </button>
+                }
+              />
             )}
           </div>
         )}
@@ -378,6 +384,7 @@ export function CloudSettingsView(props: { now?: number }) {
             }}
           />
         )}
+        {(listEmpty || editing?.kind === "prepare") && <AskOrbitaRow />}
       </SettingGroup>
     </div>
   );
