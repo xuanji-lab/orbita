@@ -11,7 +11,17 @@
  *       <sid>.meta.json            MirrorSessionMeta —— 这条副本的提交点（原子替换写）
  *       <sid>.g<generation>.jsonl  第 generation 代的记录：只追加；超出 meta.bytes 的部分一律视为未提交
  *       <sid>.part                 换代上传中的暂存（未提交，读者忽略）
+ *     files/<sid>/                 这条副本的产出文件（加法：老助手、老读者不知道这个目录，照常工作）
+ *       index.json                 MirrorFilesIndex（原子替换写）—— 列表只信它
+ *       <sha256>                   一份产出的内容，文件名就是内容的 sha256（小写十六进制），只有 index 里带 sha256 的才有
+ *       <sha256>.part              上传到一半（读者忽略）
  * ```
+ *
+ * 产出文件的规矩：
+ * - index 里的每一项都是这条会话的产出（状态卡「产出」的同一个口径，见 main/remote/mirror-files.ts）；不带 sha256 的是超过
+ *   MIRROR_FILE_MAX_BYTES、只列名字与大小的。主人本机的路径不上传，只有文件名。
+ * - 删副本（mirror-remove）连这个目录一起删；关联整个删掉时它在关联目录里，一起没了。
+ * - 读者只按 index 里的 id 找文件、按校验过的 sha256 拼路径，不信 index 里的任何字符串当路径。
  *
  * 读者的规矩（换代与删除都不拿锁，写方不为读者留旧文件）：
  * - 只信 meta：前 `meta.bytes` 字节恒是完整的行（每行一个 JSON，`\n` 结尾），之后是写到一半的尾巴，不读。
@@ -41,6 +51,7 @@
  */
 
 import { rootSessions, type SessionMeta } from "./session.ts";
+import type { RemoteOutputKind } from "./remote-outputs.ts";
 
 /** 读者用；主人每 60 秒心跳一次，留 2.5 倍余量 */
 export const MIRROR_OWNER_ONLINE_MS = 150_000;
@@ -66,6 +77,199 @@ export function isMirroredSession(meta: SessionMeta, localWorkspaceId: string, l
   if (meta.parentId !== undefined || meta.backstage !== undefined) return false;
   if (meta.kind === "chat") return linkId !== null && meta.sharedTo?.workspaceId === localWorkspaceId && meta.sharedTo.linkId === linkId;
   return meta.workspaceId === localWorkspaceId && meta.keepLocal !== true && rootSessions([meta]).length === 1;
+}
+
+/** 一条共享关联在引用判定里要看的几样 */
+export interface ReferenceLink {
+  localWorkspaceId: string;
+  linkId: string;
+  pendingUnlink: boolean;
+}
+
+/** 同上，再加它通往哪台互联电脑 */
+export interface ReferenceLinkAt extends ReferenceLink {
+  computerId: string;
+}
+
+/** 能单独成一份副本的会话：根会话，或用户自己开的聊天（子会话、幕后会话都不算） */
+function standalone(meta: SessionMeta): boolean {
+  if (meta.kind === "chat") return meta.parentId === undefined && meta.backstage === undefined;
+  return rootSessions([meta]).length === 1;
+}
+
+/**
+ * 这条会话自己归哪条关联（不论此刻传不传）：智能体会话看所在的工作区；聊天只认放进去的那一次关联，
+ * 记着的关联已经不是现在那次（停止共享过）就当没放进去
+ */
+function ownLink<L extends ReferenceLink>(meta: SessionMeta, links: readonly L[]): L | undefined {
+  const workspaceId = mirrorWorkspaceOf(meta);
+  if (workspaceId === null) return undefined;
+  const link = links.find((candidate) => candidate.localWorkspaceId === workspaceId);
+  if (link === undefined || (meta.kind === "chat" && meta.sharedTo?.linkId !== link.linkId)) return undefined;
+  return link;
+}
+
+/**
+ * 被引用而开给同伴的会话（自己不归任何共享关联、也没留在本地）：上传侧与输入框、侧栏用同一条，两边说的对得上。
+ * - 引用它的会话本身在上传（isMirroredSession，关联不在停止共享中），且那条会话的 meta.openedRefs 里有它；
+ * - 它能单独成一份副本、没留在本地（聊天被用户收回过也记作留在本地）；
+ * - 它自己不归共享关联（归的话：同一台互联电脑上它本来就在，另一台的从不经引用打开）。
+ * 回 linkLocalWorkspaceId → 要随这条关联上传的被引用会话 id
+ */
+export function referredByLink(metas: readonly SessionMeta[], links: readonly ReferenceLink[]): Map<string, Set<string>> {
+  const byId = new Map(metas.map((meta) => [meta.id, meta]));
+  const out = new Map<string, Set<string>>();
+  for (const link of links) {
+    if (link.pendingUnlink) continue;
+    for (const referrer of metas) {
+      if (referrer.openedRefs === undefined || !isMirroredSession(referrer, link.localWorkspaceId, link.linkId)) continue;
+      for (const id of referrer.openedRefs) {
+        const target = byId.get(id);
+        if (target === undefined || !isReferableSession(target, links)) continue;
+        const set = out.get(link.localWorkspaceId) ?? new Set<string>();
+        set.add(id);
+        out.set(link.localWorkspaceId, set);
+      }
+    }
+  }
+  return out;
+}
+
+/** 被引用时能不能经引用上传（links = 全部共享关联，含停止共享中的） */
+export function isReferableSession(meta: SessionMeta, links: readonly ReferenceLink[]): boolean {
+  return meta.keepLocal !== true && standalone(meta) && ownLink(meta, links) === undefined;
+}
+
+/**
+ * 输入框里一颗引用胶囊（发送之前）的判定，从这条消息要去的那台互联电脑看：
+ * - opens：发出去就开给同伴（默认），可以改成只给名字；
+ * - already：同伴已经能打开（它自己共享到了同一台，或已被别的消息开过），没有可选的；
+ * - kept-local：它被明确留在本地（聊天：被用户收回过），默认只给名字，可以特意打开；
+ * - elsewhere：它自己共享到了另一台互联电脑，引用从不打开它；
+ * - unavailable：子会话之类本来就不单独上传的、或它所在的工作区正在停止共享，只给名字
+ */
+export type ReferenceVerdict = "opens" | "already" | "kept-local" | "elsewhere" | "unavailable";
+
+export function referenceVerdict(input: {
+  target: SessionMeta;
+  /** 这条消息所在会话的那条关联要去的互联电脑 */
+  computerId: string;
+  links: readonly ReferenceLinkAt[];
+  metas: readonly SessionMeta[];
+}): ReferenceVerdict {
+  const { target, computerId, links } = input;
+  if (!standalone(target)) return "unavailable";
+  const own = ownLink(target, links);
+  if (own !== undefined && own.computerId !== computerId) return "elsewhere";
+  if (target.keepLocal === true) return "kept-local";
+  if (own !== undefined) return own.pendingUnlink ? "unavailable" : "already";
+  const referred = referredByLink(input.metas, links);
+  const sameComputer = links.filter((link) => link.computerId === computerId);
+  return sameComputer.some((link) => referred.get(link.localWorkspaceId)?.has(target.id) === true) ? "already" : "opens";
+}
+
+/**
+ * 发送时用户在输入框上方留着「开给同伴」的那些会话，主进程据实再判一次（不信界面）：
+ * 写的会话此刻在上传（关联不在停止共享中）、目标在、不是写的会话本身，判定为 opens / already 的记下；
+ * kept-local 的是用户特意打开的，记下并改回不留在本地。别的（另一台、子会话、停止共享中、不认识的 id）丢掉。
+ */
+export function openableOnSend(input: {
+  writing: SessionMeta | null;
+  ids: readonly string[];
+  links: readonly ReferenceLinkAt[];
+  metas: readonly SessionMeta[];
+}): { open: string[]; unkeep: string[] } {
+  const none = { open: [], unkeep: [] };
+  const writing = input.writing;
+  if (writing === null) return none;
+  const link = input.links.find((candidate) => !candidate.pendingUnlink && isMirroredSession(writing, candidate.localWorkspaceId, candidate.linkId));
+  if (link === undefined) return none;
+  const byId = new Map(input.metas.map((meta) => [meta.id, meta]));
+  const open: string[] = [];
+  const unkeep: string[] = [];
+  for (const id of input.ids) {
+    if (id === writing.id || open.includes(id)) continue;
+    const target = byId.get(id);
+    if (target === undefined) continue;
+    const verdict = referenceVerdict({ target, computerId: link.computerId, links: input.links, metas: input.metas });
+    if (verdict === "opens" || verdict === "already") open.push(id);
+    else if (verdict === "kept-local") {
+      open.push(id);
+      unkeep.push(id);
+    }
+  }
+  return { open, unkeep };
+}
+
+/** 互联电脑上一份产出文件的上限：超过的只列名字与大小，不上传内容（读的一侧同一个上限） */
+export const MIRROR_FILE_MAX_BYTES = 20 * 1024 * 1024;
+/** 一条副本最多列这么多份产出 */
+export const MIRROR_FILES_MAX = 200;
+
+export interface MirrorFileEntry {
+  /** 16 位小写十六进制：主人本机路径的散列，同一份产出改了内容 id 不变 */
+  id: string;
+  /** 文件名（不含目录） */
+  name: string;
+  kind: RemoteOutputKind;
+  size: number;
+  /** 主人钟：文件的修改时刻（只作信息） */
+  mtime: number;
+  /** 内容的 sha256；null = 超过上限，只列不传 */
+  sha256: string | null;
+  /** 子会话做的：它的标题；这条会话自己的 = null */
+  by: string | null;
+}
+
+export interface MirrorFilesIndex {
+  v: 1;
+  files: MirrorFileEntry[];
+}
+
+const FILE_ID_RE = /^[0-9a-f]{16}$/;
+const OUTPUT_KINDS: readonly RemoteOutputKind[] = ["slides", "pptx", "doc", "word", "web", "pdf", "image", "audio", "video", "file"];
+const MAX_FILE_NAME = 255;
+const MAX_BY = 300;
+
+export function isMirrorFileId(value: unknown): value is string {
+  return typeof value === "string" && FILE_ID_RE.test(value);
+}
+
+/** 文件名当不可信：去掉目录分隔与控制字符，空的当坏 */
+function cleanFileName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  // eslint-disable-next-line no-control-regex
+  const name = value.replace(/[\u0000-\u001f\u007f/\\]/g, "").trim();
+  if (name === "" || name === "." || name === "..") return null;
+  return Array.from(name).slice(0, MAX_FILE_NAME).join("");
+}
+
+export function parseMirrorFileEntry(raw: unknown): MirrorFileEntry | null {
+  if (!isRecord(raw)) return null;
+  const { id, kind, size, mtime, sha256, by } = raw;
+  const name = cleanFileName(raw["name"]);
+  if (!isMirrorFileId(id) || name === null) return null;
+  if (typeof kind !== "string" || !(OUTPUT_KINDS as readonly string[]).includes(kind)) return null;
+  if (!isCount(size) || !isCount(mtime)) return null;
+  if (sha256 !== null && (typeof sha256 !== "string" || !SHA256_RE.test(sha256))) return null;
+  if (sha256 !== null && size > MIRROR_FILE_MAX_BYTES) return null;
+  if (by !== null && typeof by !== "string") return null;
+  return { id, name, kind: kind as RemoteOutputKind, size, mtime, sha256, by: by === null ? null : Array.from(by).slice(0, MAX_BY).join("") };
+}
+
+/** 坏的项丢掉，不整份作废；同一个 id 只留第一项 */
+export function parseMirrorFilesIndex(raw: unknown): MirrorFilesIndex | null {
+  if (!isRecord(raw) || raw["v"] !== 1 || !Array.isArray(raw["files"])) return null;
+  const seen = new Set<string>();
+  const files: MirrorFileEntry[] = [];
+  for (const item of raw["files"]) {
+    const entry = parseMirrorFileEntry(item);
+    if (entry === null || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    files.push(entry);
+    if (files.length >= MIRROR_FILES_MAX) break;
+  }
+  return { v: 1, files };
 }
 
 const LINK_ID_RE = /^lk-[0-9a-f]{16}$/;
@@ -125,6 +329,8 @@ interface MirrorSessionMeta {
   archived: boolean;
   /** meta.kind === "chat" */
   chat: boolean;
+  /** 主人那边它不在这条关联的工作区里：是被共享着的会话引用、开给同伴才传上来的 */
+  referred: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -157,7 +363,7 @@ export function parseMirrorLink(raw: unknown): MirrorLink | null {
 /** 读者与主人的客户端同一条 */
 export function parseMirrorSessionMeta(raw: unknown): MirrorSessionMeta | null {
   if (!isRecord(raw)) return null;
-  const { sessionId, format, title, createdAt, generation, bytes, source, changedAt, syncedAt, archived, kind } = raw;
+  const { sessionId, format, title, createdAt, generation, bytes, source, changedAt, syncedAt, archived, kind, referred } = raw;
   if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
   if (!isRecord(format) || typeof format["name"] !== "string" || !isCount(format["version"])) return null;
   if (typeof title !== "string" || !isCount(createdAt) || !isCount(changedAt) || !isCount(syncedAt)) return null;
@@ -175,5 +381,6 @@ export function parseMirrorSessionMeta(raw: unknown): MirrorSessionMeta | null {
     syncedAt,
     archived: archived === true,
     chat: kind === "chat",
+    referred: referred === true,
   };
 }
