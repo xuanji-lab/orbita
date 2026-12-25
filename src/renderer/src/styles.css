@@ -1716,6 +1716,13 @@ button.ws-fold {
   color: var(--color-text-tertiary);
   white-space: nowrap;
 }
+/* 「经引用」：一句来由，不是按键，所以不描边 */
+.row-referred {
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
 /* 聊天放进了哪个共享工作区：同「仅本机」的胶囊，前面一枚服务器图标，名字长了截断 */
 .task-row-shared-in {
   display: inline-flex;
@@ -7028,6 +7035,41 @@ html {
   border-radius: var(--radius-md);
   color: var(--color-text-tertiary);
   font-size: var(--font-size-sm);
+}
+/* 输入框上方「同伴能打开什么」（ShareScopeStrip）：一条引用一行，坐在聊天面上，比材料行再轻一档 */
+.share-scope {
+  display: grid;
+  gap: var(--space-1);
+  padding-inline: var(--space-1);
+}
+.share-scope-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+}
+.share-scope-icon {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+.share-scope-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notice-exit.share-scope-toggle {
+  flex: 0 0 auto;
+  margin-inline-start: 0;
+}
+/* 副本里一条打不开的引用，点了说为什么（MarkdownBlock 的 TaskRefChip） */
+.bubble-chip-why {
+  margin-inline-start: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
 }
 /* 用户气泡里的图片语法：一颗小签（见 MarkdownBlock 的 BubbleImageRef），与附件芯片同一副骨架 */
 .chat-md .chat-img-ref {

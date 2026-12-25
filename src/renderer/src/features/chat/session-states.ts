@@ -73,6 +73,8 @@ export type QueuedMessage =
       text: string;
       images?: readonly PromptImage[];
       files?: readonly ComposerFileRef[];
+      /** 排队时输入框上方留着「开给同伴」的会话，投递时随发送请求交给主进程（主进程再判） */
+      openRefs?: readonly string[];
     }
   | { id: string; kind: "compact"; instructions?: string }
   | {

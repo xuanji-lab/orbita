@@ -188,10 +188,12 @@ import { Chip } from "../../shell/Chip";
 import { Menu, menuFooterRowStyle, type MenuItem } from "../../shell/Menu";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { useCloudLinks } from "../../shell/use-cloud-links.ts";
+import { shareScope, type ShareChoice } from "./share-scope.ts";
+import { ShareScopeStrip } from "./ShareScopeStrip.tsx";
 import { InlineName } from "../../shell/InlineName";
 import { IconButton } from "../../shell/IconButton";
 import { Icon, type IconName } from "../../shell/Icon";
-import { ImageRefCountContext, LinkedChipsContext, MarkdownBlock, OpenLinkedSessionContext, TaskTitlesContext, linkedChipRefs } from "./MarkdownBlock";
+import { ImageRefCountContext, LinkedChipsContext, MarkdownBlock, OpenLinkedSessionContext, TaskRefsContext, TaskTitlesContext, linkedChipRefs } from "./MarkdownBlock";
 import { childRunSettled, sessionOutputs, type SessionOutputs } from "./child-outputs.ts";
 import { subSessionRowStatus } from "./sub-sessions-rows.ts";
 import { ChatFileScopeContext, loadChatImage, openChatFile, revealChatFile, useChatFileScope, useChatImage, useChatRoots, type ChatFileScope } from "./chat-file-scope.ts";
@@ -1168,6 +1170,41 @@ function ChatViewBody(props: {
   useEffect(() => {
     if (!keepLocalVisible && keepLocalNext) setKeepLocalNext(false);
   }, [keepLocalVisible, keepLocalNext, setKeepLocalNext]);
+  // 共享着的会话里写引用：输入框上方说每条引用发出去之后同伴能不能打开（share-scope.ts），选择按草稿槽记
+  const linkedForScope = useSyncExternalStore(linkedSessionStore.subscribe, linkedSessionStore.get);
+  const scopeSlot = session.sessionId ?? session.opened?.id ?? `new:${session.workspaceId ?? ""}`;
+  const [shareChoices, setShareChoices] = useState<ReadonlyMap<string, ReadonlyMap<string, ShareChoice>>>(() => new Map());
+  const writingMeta = useMemo(() => {
+    const id = session.sessionId ?? session.opened?.id ?? null;
+    return id === null ? null : (session.sessions.find((meta) => meta.id === id) ?? session.opened);
+  }, [session.sessionId, session.opened, session.sessions]);
+  const scope = useMemo(
+    () =>
+      props.remote !== undefined || props.orchestrate === true
+        ? null
+        : shareScope({
+            draft: session.draft,
+            metas: session.sessions,
+            linked: linkedForScope,
+            quotes: session.quotes,
+            writing: writingMeta,
+            workspaceId: session.workspaceId,
+            keepLocalNext,
+            links: cloudLinks,
+            choices: shareChoices.get(scopeSlot) ?? NO_SHARE_CHOICES,
+          }),
+    [props.remote, props.orchestrate, session.draft, session.sessions, linkedForScope, session.quotes, writingMeta, session.workspaceId, keepLocalNext, cloudLinks, shareChoices, scopeSlot],
+  );
+  session.shareScopeRef.current = scope;
+  const chooseShare = useCallback(
+    (key: string, choice: ShareChoice) =>
+      setShareChoices((current) => {
+        const next = new Map(current);
+        next.set(scopeSlot, new Map(current.get(scopeSlot) ?? NO_SHARE_CHOICES).set(key, choice));
+        return next;
+      }),
+    [scopeSlot],
+  );
   // read SKILL.md 徽标的识别索引（徽标与工具行共用同一份数据）
   const { skills } = useSkillIndex();
   const jumpToQuote = useContext(QuoteJumpContext);
@@ -2139,6 +2176,7 @@ function ChatViewBody(props: {
       onCollapsePaste={session.collapsePaste}
       imageUnsupported={!selectedModelAcceptsImage(session.usable, session.catalog, session.model)}
       onSlashSpace={props.onSlashSpace}
+      aboveCard={scope === null ? undefined : <ShareScopeStrip lines={scope.lines} onChoose={chooseShare} />}
       callSlot={
         callable ? (
           <IconButton
@@ -5001,6 +5039,7 @@ function UserBubble(props: {
   // 已发出的 <referenced_task … /> 折回 [任务 xxxxxxxx]，气泡里画成胶囊（标题取自标签，会话删了也还在）
   const taskRefs = collapseTaskTags(parsed.text);
   const taskTitles = new Map(taskRefs.tasks.map((task) => [taskIdKey(task.id), task.title]));
+  const taskRefsByKey = new Map(taskRefs.tasks.map((task) => [taskIdKey(task.id), task]));
   const linkedRefs = linkedChipRefs(taskRefs.linked);
   const copyText = parsed.text;
   const pastedBlocks = split.pasted.map((content) => ({ content, lines: pastedTextSize(content).lines }));
@@ -5097,9 +5136,11 @@ function UserBubble(props: {
           <div ref={clampRef} style={bubbleClampStyle(expanded)}>
             <ImageRefCountContext.Provider value={images.length}>
               <TaskTitlesContext.Provider value={taskTitles}>
-                <LinkedChipsContext.Provider value={linkedRefs}>
-                  <MarkdownBlock text={text} variant="bubble" />
-                </LinkedChipsContext.Provider>
+                <TaskRefsContext.Provider value={taskRefsByKey}>
+                  <LinkedChipsContext.Provider value={linkedRefs}>
+                    <MarkdownBlock text={text} variant="bubble" />
+                  </LinkedChipsContext.Provider>
+                </TaskRefsContext.Provider>
               </TaskTitlesContext.Provider>
             </ImageRefCountContext.Provider>
           </div>
@@ -5827,6 +5868,8 @@ const PeerTitleContext = createContext<(childId: string) => string>(() => "");
 
 const GoalChangeContext = createContext<ReadonlyMap<string, string>>(new Map());
 /** read_others 的卡「只读打开」：null = 这里不给打开（辅助对话、外来记录） */
+const NO_SHARE_CHOICES: ReadonlyMap<string, ShareChoice> = new Map();
+
 const OpenCloudSessionContext = createContext<((card: ReadOthersCard) => void) | null>(null);
 
 /** read_others 读了一条：对人说「谁的 · 标题」（我 / 未署名 / 署名人）；入参里的 cloud: 引用不给人看 */

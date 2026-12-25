@@ -202,7 +202,7 @@ export function Drawer(props: {
                         kind: "local",
                         meta: activeMeta,
                         session: props.view,
-                        scope: sessionMenuScope(activeMeta, cloudLinks, props.view.workspaces, props.onChatToTask),
+                        scope: sessionMenuScope(activeMeta, cloudLinks, props.view.workspaces, props.onChatToTask, props.view.sessions),
                         onMove: props.onMove,
                       },
                 kind: activeMeta === null ? null : sessionKindOf(activeMeta),

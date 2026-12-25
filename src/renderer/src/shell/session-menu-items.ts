@@ -2,6 +2,7 @@
  * 一条会话的菜单：侧栏那一行的「⋮」与顶栏标题后的下拉是同一份定义、两个入口。
  * 这里只拼菜单项（纯函数，可测）；状态与副作用在 use-session-menu.ts。
  */
+import { referredByLink } from "../../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "@shared/remote-setup";
 import type { SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
@@ -20,6 +21,8 @@ export type SessionMenuOps = Pick<ChatSession, "pinSession" | "exportSession" | 
 export interface SessionMenuScope {
   shared?: boolean | undefined;
   chatShare?: { targets: readonly ChatShareTarget[]; onToTask: (chatId: string, workspaceId: string) => void } | undefined;
+  /** 被共享着的会话引用、开给了同伴（自己不在共享着的工作区里）→ 也给「留在本地」 */
+  referred?: boolean | undefined;
 }
 
 export interface SessionMenuInput {
@@ -31,6 +34,8 @@ export interface SessionMenuInput {
   onCopyId: (id: string) => void;
   /** 只有根会话、且所在工作区共享着才有「共享与否」 */
   shareable: boolean;
+  /** 经引用开给同伴的：「留在本地」那一步说的是引用的事，不提评论（这类副本本来不带私人评论） */
+  referred: boolean;
   localComments: number;
   childCount: number;
   workbenchFiles: number | null;
@@ -46,15 +51,26 @@ export interface SessionMenuInput {
   exitDeleteStep: () => void;
 }
 
-/** 顶栏与侧栏同一个口径：聊天看共享着的工作区，任务看自己所在的工作区是否共享着 */
+/** 被共享着的会话引用、开给了同伴的会话 id（停止共享中的关联不算） */
+export function referredSessionIds(sessions: readonly SessionMeta[], links: readonly CloudLinkView[]): ReadonlySet<string> {
+  const byLink = referredByLink(
+    sessions,
+    links.map((link) => ({ localWorkspaceId: link.localWorkspaceId, linkId: link.linkId, pendingUnlink: link.state === "pending-unlink" })),
+  );
+  return new Set([...byLink.values()].flatMap((ids) => [...ids]));
+}
+
+/** 顶栏与侧栏同一个口径：聊天看共享着的工作区，任务看自己所在的工作区是否共享着；两者都看是否经引用开给了同伴 */
 export function sessionMenuScope(
   meta: SessionMeta,
   links: readonly CloudLinkView[],
   workspaces: readonly Workspace[],
   onToTask: (chatId: string, workspaceId: string) => void,
+  sessions: readonly SessionMeta[],
 ): SessionMenuScope {
-  if (meta.kind === "chat") return { chatShare: { targets: chatShareTargets(links, workspaces), onToTask } };
-  return { shared: links.some((link) => link.localWorkspaceId === meta.workspaceId) };
+  const referred = referredSessionIds(sessions, links).has(meta.id);
+  if (meta.kind === "chat") return { chatShare: { targets: chatShareTargets(links, workspaces), onToTask }, referred };
+  return { shared: links.some((link) => link.localWorkspaceId === meta.workspaceId), referred };
 }
 
 /**
@@ -134,8 +150,8 @@ export function sessionMenuItems(input: SessionMenuInput): MenuItem[] {
   if (step === "keep-local") {
     // 先把收不回来的那半句说在前面（事实行），不带 danger——本机什么都不丢
     return [
-      { id: "fact", label: t.sidebar.keepLocalFact, fact: true },
-      { id: "comments", label: t.sidebar.keepLocalComments, fact: true },
+      { id: "fact", label: input.referred ? t.sidebar.referredKeepLocalFact : t.sidebar.keepLocalFact, fact: true },
+      ...(input.referred ? [] : [{ id: "comments", label: t.sidebar.keepLocalComments, fact: true }]),
       { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: () => input.setStep("main") },
       {
         id: "confirm",
@@ -182,7 +198,9 @@ export function sessionMenuItems(input: SessionMenuInput): MenuItem[] {
     copySessionIdItem(meta.id, input.idCopied, t, input.onCopyId),
     ...chatShareMainItems(meta, input.chatTargets, t, input.chatActions),
     // 共享这条不确认（一步）：同取消归档，是一次恢复；留在本地两段式（说清已看到的收不回）
-    ...(!input.shareable
+    ...(input.referred
+      ? [{ id: "keep-local", label: t.sidebar.keepLocal, icon: "lock" as const, keepOpen: true, onSelect: () => input.setStep("keep-local") }]
+      : !input.shareable
       ? []
       : meta.keepLocal === true
         ? [{ id: "share-this", label: input.localComments > 0 ? t.sidebar.shareThisComments(input.localComments) : t.sidebar.shareThis, icon: "server" as const, onSelect: () => ops.setSessionKeepLocal(meta.id, false) }]

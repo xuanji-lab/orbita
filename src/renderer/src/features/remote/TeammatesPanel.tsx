@@ -22,7 +22,7 @@ import { pictureOf } from "./person-picture-urls.ts";
 import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
 import { unseenForMe, type LocalSessionRef } from "./remote-notes.ts";
 import { RemoteNotes, type RemoteNotesTarget } from "./RemoteNotes.tsx";
-import { archivedSections, isSharedChat, matesGroups, matesTabSessions, matesTabs, pageOf, resolveMatesTab, teammatesStaleLine, type MatesTab, type MatesTabKey } from "./teammates.ts";
+import { archivedSections, mateMarks, matesGroups, matesTabSessions, matesTabs, pageOf, resolveMatesTab, teammatesStaleLine, type MateMark, type MatesTab, type MatesTabKey } from "./teammates.ts";
 import { usePersonPictures } from "./usePersonPictures.ts";
 import "../../shell/h-scroll.css";
 import "./teammates.css";
@@ -382,26 +382,27 @@ function MateRow(props: {
   const pie = props.live ? remotePieState(session, props.me) : null;
   const state = remoteStateLabel(session, props.me, t);
   const mirror = mirrorRowText(session, props.me, state, props.now, t);
-  const chat = isSharedChat(session);
-  const tip = [
-    session.title,
-    mirror !== null ? mirror.tip : `${state} · ${t.time.lastActiveAt(session.lastActiveAt)}`,
-    ...(chat ? [t.teammates.chatTip] : []),
-    ...(session.byAgent === true ? [t.teammates.byAgentTip] : []),
-  ].join("\n");
+  const marks = mateMarks(session);
+  const markTip: Record<MateMark, string> = { referred: t.teammates.referredTip, chat: t.teammates.chatTip, byAgent: t.teammates.byAgentTip };
+  const tip = [session.title, mirror !== null ? mirror.tip : `${state} · ${t.time.lastActiveAt(session.lastActiveAt)}`, ...marks.map((mark) => markTip[mark])].join("\n");
   return (
     <button type="button" className="tm-row" data-remote-id={session.id} title={tip} onClick={props.onOpen} draggable onDragStart={props.onDragStart}>
       <span className="tm-row-pie">{pie !== null && <StatusPie state={pie} title={state} />}</span>
       <span className="tm-row-title">{session.title}</span>
-      {chat && (
-        <span className="tm-row-kind" title={t.teammates.chatTip} aria-label={t.teammates.chatTip} data-chat>
-          <Icon name={CHAT_ICON} size={12} strokeWidth={1.8} />
-        </span>
-      )}
-      {session.byAgent === true && (
-        <span className="shared-mirror" aria-hidden="true">
-          <Icon name="bot" size={12} strokeWidth={1.8} />
-        </span>
+      {marks.map((mark) =>
+        mark === "referred" ? (
+          <span key={mark} className="row-referred" data-referred>
+            {t.teammates.referred}
+          </span>
+        ) : mark === "chat" ? (
+          <span key={mark} className="tm-row-kind" title={t.teammates.chatTip} aria-label={t.teammates.chatTip} data-chat>
+            <Icon name={CHAT_ICON} size={12} strokeWidth={1.8} />
+          </span>
+        ) : (
+          <span key={mark} className="shared-mirror" aria-hidden="true">
+            <Icon name="bot" size={12} strokeWidth={1.8} />
+          </span>
+        ),
       )}
       <span className="tm-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, props.now, t)}</span>
     </button>

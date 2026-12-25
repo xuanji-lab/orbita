@@ -51,6 +51,7 @@ function mainIds(m: SessionMeta, scope: SessionMenuScope, opts: { renamable?: bo
     idCopied: false,
     onCopyId: (id) => calls.push(`copy ${id}`),
     shareable: scope.shared === true && m.parentId === undefined,
+    referred: scope.referred === true,
     localComments: 0,
     childCount: 0,
     workbenchFiles: null,
@@ -71,25 +72,39 @@ const toTask = (): void => undefined;
 describe("标题下拉与侧栏行菜单是同一份菜单", () => {
   it("我自己的智能体任务（工作区没共享）：改名、置顶、移到、导出、复制 id、归档、删除", () => {
     const m = meta({ workspaceId: "ws-b" });
-    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask)), ["rename", "pin", "move", "export", "copy-id", "archive", "delete"]);
+    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask, [m])), ["rename", "pin", "move", "export", "copy-id", "archive", "delete"]);
   });
 
   it("我自己的智能体任务（工作区共享着）：多一项「留在本地」，排在复制 id 之后、归档之前", () => {
     const m = meta({ workspaceId: "ws-a" });
-    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask)), ["rename", "pin", "move", "export", "copy-id", "keep-local", "archive", "delete"]);
+    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask, [m])), ["rename", "pin", "move", "export", "copy-id", "keep-local", "archive", "delete"]);
   });
 
   it("我自己的聊天：没有「移到」；有共享工作区时多「放进…并共享」「转成任务」", () => {
     const m = meta({ kind: "chat", workspaceId: null });
-    deepStrictEqual(mainIds(m, sessionMenuScope(m, [], WS, toTask)), ["rename", "pin", "export", "copy-id", "archive", "delete"]);
-    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask)), ["rename", "pin", "export", "copy-id", "chat-share", "chat-to-task", "archive", "delete"]);
+    deepStrictEqual(mainIds(m, sessionMenuScope(m, [], WS, toTask, [m])), ["rename", "pin", "export", "copy-id", "archive", "delete"]);
+    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask, [m])), ["rename", "pin", "export", "copy-id", "chat-share", "chat-to-task", "archive", "delete"]);
   });
 
   it("右栏的辅助对话（一条本机聊天）：与它在侧栏那一行的菜单一模一样", () => {
     const m = meta({ id: "side-1", kind: "chat", workspaceId: null, pinned: true });
     const sidebarScope: SessionMenuScope = { chatShare: { targets: [{ workspaceId: "ws-a", name: "生成模型", linkId: "link-1" }], onToTask: toTask } };
-    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask)), mainIds(m, sidebarScope));
+    deepStrictEqual(mainIds(m, sessionMenuScope(m, [LINK], WS, toTask, [m])), mainIds(m, sidebarScope));
     deepStrictEqual(mainIds(m, sidebarScope), ["rename", "pin", "export", "copy-id", "chat-share", "chat-to-task", "archive", "delete"]);
+  });
+
+  it("经引用开给同伴的会话：顶栏与侧栏都多「留在本地」；引用它的会话一停止共享就没有了", () => {
+    const referrer = meta({ id: "s-ref", workspaceId: "ws-a", openedRefs: ["s-2"] });
+    const target = meta({ id: "s-2", workspaceId: "ws-b" });
+    const sessions = [referrer, target];
+    const scope = sessionMenuScope(target, [LINK], WS, toTask, sessions);
+    equal(scope.referred, true);
+    const sidebarScope: SessionMenuScope = { shared: false, referred: true };
+    deepStrictEqual(mainIds(target, scope), ["rename", "pin", "move", "export", "copy-id", "keep-local", "archive", "delete"]);
+    deepStrictEqual(mainIds(target, scope), mainIds(target, sidebarScope));
+    equal(sessionMenuScope(target, [{ ...LINK, state: "pending-unlink" } as CloudLinkView], WS, toTask, sessions).referred, false);
+    equal(sessionMenuScope(target, [LINK], WS, toTask, [target]).referred, false);
+    equal(sessionMenuScope(referrer, [LINK], WS, toTask, sessions).referred, false);
   });
 
   it("队友的会话（只读）：只有复制 id；还没发第一句的没有 id，不挂下拉", () => {
@@ -109,7 +124,7 @@ describe("标题下拉与侧栏行菜单是同一份菜单", () => {
     const m = meta({ id: "7d1e0c4a-1111" });
     const items = sessionMenuItems({
       meta: m, t: en, step: "main", setStep: () => undefined, idCopied: false, onCopyId: (id) => calls.push(`copy ${id}`),
-      shareable: false, localComments: 0, childCount: 0, workbenchFiles: null, chatTargets: [],
+      shareable: false, referred: false, localComments: 0, childCount: 0, workbenchFiles: null, chatTargets: [],
       chatActions: { setStep: () => undefined, share: () => undefined, toTask: () => undefined },
       workspaces: WS, moveIds: [m.id], onMove: () => undefined, ops, onRename: () => calls.push("rename"),
       enterDeleteStep: () => undefined, exitDeleteStep: () => undefined,
