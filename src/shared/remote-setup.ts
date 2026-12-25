@@ -37,6 +37,40 @@ export interface CloudMember extends CloudPerson {
    * 移除他时据此决定能不能连同钥匙一起删；公钥本身不发给客户端
    */
   hasKey: boolean;
+  /** 不在 = 他的设备没报过（旧版、没量过） */
+  line?: CloudLineReport;
+}
+
+/** 一个人的设备走的线路：只有种类与数字，从不带地址、主机名、端口、中转站账号 */
+export interface CloudLineReport {
+  kind: CloudRouteKind;
+  /** 只有 Tailscale、量的时候读得出时才有 */
+  tailscale?: "direct" | "relayed";
+  medianMs: number | null;
+  /** 十次来回丢了几次 */
+  lost: number | null;
+  /** 量的那台设备的钟，写进互联电脑时不晚于那边的钟 */
+  at: number;
+}
+
+export const LINE_REPORT_MAX_MEDIAN_MS = 600_000;
+
+function isReportCount(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+export function parseCloudLineReport(raw: unknown): CloudLineReport | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const kind: unknown = Reflect.get(raw, "kind");
+  if (kind !== "direct" && kind !== "tailscale" && kind !== "relay") return null;
+  const medianMs: unknown = Reflect.get(raw, "medianMs");
+  const lost: unknown = Reflect.get(raw, "lost");
+  const at: unknown = Reflect.get(raw, "at");
+  if (medianMs !== null && !isReportCount(medianMs, LINE_REPORT_MAX_MEDIAN_MS)) return null;
+  if (lost !== null && !isReportCount(lost, 10)) return null;
+  if (!isReportCount(at, Number.MAX_SAFE_INTEGER)) return null;
+  const tailscale: unknown = Reflect.get(raw, "tailscale");
+  return { kind, ...(kind === "tailscale" && (tailscale === "direct" || tailscale === "relayed") ? { tailscale } : {}), medianMs, lost, at };
 }
 
 export interface CloudRoster {
