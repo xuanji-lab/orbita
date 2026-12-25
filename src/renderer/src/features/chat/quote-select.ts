@@ -105,7 +105,7 @@ export function locateQuote(
  */
 export function findQuoteSource(transcript: readonly TranscriptItem[], quote: TextQuote): string | null {
   if (quote.messageId !== "" && transcript.some((item) => item.id === quote.messageId)) return quote.messageId;
-  if (quote.filePath !== undefined) return null;
+  if (quote.filePath !== undefined || quote.task !== undefined || quote.session !== undefined) return null;
   const needle = quote.text.replace(/\s+/g, "");
   if (needle === "") return null;
   let turn = 0;

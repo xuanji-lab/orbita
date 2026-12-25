@@ -83,3 +83,27 @@ describe("composerMaterials —— 材料清单", () => {
     assert.notEqual(list[0]?.id, list[1]?.id);
   });
 });
+
+describe("从引用卡来的引用：那一行能改", () => {
+  it("带 pending 的才给 editNote，改的是那一条", () => {
+    const edits: string[] = [];
+    const list = composerMaterials({
+      attachments: [],
+      files: [],
+      quotes: [
+        { text: "平常的", messageId: "m-1", role: "user" },
+        { text: "卡来的", messageId: "", role: "assistant", pending: "pq_1", note: "为什么" },
+      ],
+      onRemoveAttachment: () => undefined,
+      onRemoveFile: () => undefined,
+      onRemoveQuote: () => undefined,
+      onEditQuoteNote: (index, note) => edits.push(`${index}:${note}`),
+      t,
+    });
+    const [plain, carded] = list.filter((item) => item.kind === "quote");
+    assert.equal(plain?.kind === "quote" ? plain.editNote : undefined, null);
+    if (carded?.kind !== "quote" || carded.editNote === null) throw new Error("卡来的那条要能改");
+    carded.editNote("改了");
+    assert.deepEqual(edits, ["1:改了"]);
+  });
+});

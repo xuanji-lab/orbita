@@ -4,6 +4,7 @@
  */
 import { createContext, useContext } from "react";
 import type { TextQuote } from "@shared/quote";
+import type { QuoteDestination } from "./quote-basket.ts";
 
 export const MessageAnnexContext = createContext<((entryKey: string) => React.ReactNode) | null>(null);
 
@@ -14,12 +15,22 @@ export function MessageAnnex(props: { entryKey: string }) {
 
 export interface SelectionAction {
   disabledWhy: string | null;
-  run: (quote: TextQuote) => void;
+  /** entryKey：划选落在转录里哪一格（卡挂在它下面） */
+  run: (quote: TextQuote, entryKey?: string) => void;
+}
+
+/** 互联电脑上那条会话是谁的、哪条：引用卡与摘抄记出处用 */
+export interface TranscriptOrigin {
+  ref: string;
+  title: string;
+  owner: string | null;
+  /** 我自己的会话（read_task 读得到它）；队友的是 false */
+  mine: boolean;
 }
 
 export interface SelectionActions {
   comment?: SelectionAction;
-  toConversation?: SelectionAction;
+  origin?: TranscriptOrigin;
 }
 
 export const SelectionActionsContext = createContext<SelectionActions | null>(null);
@@ -49,3 +60,6 @@ export function onRevealMessage(keys: () => Iterable<string>, reveal: (key: stri
   window.addEventListener(REVEAL_MESSAGE_EVENT, listener);
   return () => window.removeEventListener(REVEAL_MESSAGE_EVENT, listener);
 }
+
+/** 主区那条对话收不收引用卡（App 给）；右栏只读的视图把卡放进这里 */
+export const MainQuoteDestinationContext = createContext<QuoteDestination | null>(null);

@@ -1,0 +1,114 @@
+/* 引用色是 info（蓝），评论是 warning（琥珀）：两种卡一眼分得开 */
+::highlight(orbita-quote-pending) {
+  background-color: color-mix(in srgb, var(--color-info) 14%, transparent);
+}
+
+.quote-cards {
+  display: grid;
+  gap: var(--space-1);
+  align-self: stretch;
+  margin: var(--space-1) 0 var(--space-2);
+  padding-left: var(--content-hem);
+}
+.user-turn > .quote-cards {
+  align-self: flex-end;
+  width: min(100%, var(--bubble-max-width));
+  padding-left: 0;
+}
+.user-turn:has(.user-bubble-row) > .quote-cards {
+  width: min(100% - var(--space-8) - var(--space-2) - var(--content-hem), var(--bubble-max-width));
+  margin-right: calc(var(--space-8) + var(--space-2));
+}
+
+.quote-card {
+  display: grid;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid color-mix(in srgb, var(--color-info) 60%, transparent);
+  background: var(--color-bg-muted);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+.quote-card[data-placed] {
+  border-left-color: color-mix(in srgb, var(--color-info) 30%, transparent);
+}
+.quote-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-info);
+}
+.quote-card-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-tertiary);
+}
+.quote-card-remove {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+.quote-card-remove:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+.quote-card-passage {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.quote-card-ask {
+  width: 100%;
+  min-width: 0;
+}
+.quote-card-placed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+
+.quote-basket-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+.quote-basket-key .pv-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quote-basket-key[data-ready] .pv-btn {
+  color: var(--color-info);
+  border-color: color-mix(in srgb, var(--color-info) 35%, transparent);
+}
+.quote-basket-why {
+  min-width: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+.quote-basket-strip {
+  display: flex;
+  justify-content: flex-start;
+  min-width: 0;
+}

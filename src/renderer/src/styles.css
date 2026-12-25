@@ -4834,6 +4834,34 @@ textarea.text-field {
   }
 }
 
+/* 从引用卡来的引用：整行宽，下面一行是我就这段想问的话（可改） */
+.material-quote-asked {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.material-quote-ask {
+  min-width: 0;
+  height: var(--list-item-compact);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--glass-border);
+  border-left: 2px solid color-mix(in srgb, var(--color-info) 60%, transparent);
+  border-radius: var(--radius-md);
+  background: transparent;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+.material-quote-ask:focus {
+  outline: none;
+  border-color: var(--color-border-strong);
+  border-left-color: var(--color-info);
+}
+.material-quote-ask::placeholder {
+  color: var(--color-text-tertiary);
+}
+
 /* 「还有 N 条 / 收起」：跨两列占整行 */
 .material-quote-more {
   grid-column: 1 / -1;

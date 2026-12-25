@@ -262,7 +262,8 @@ function QuoteRow(props: {
   const preview = quoteRowPreview(props.item.quote);
   // 注脚分三段（轮次 / 谁说的 / 字数）：窄格里 CSS 先藏「谁说的」；title 仍挂引用全文
   const note = quoteNoteParts(props.item.quote, t);
-  return (
+  const { editNote } = props.item;
+  const row = (
     <div className="material-quote-row">
       <span className="material-quote-head">
         <Icon name="quote" size={12} />
@@ -296,6 +297,19 @@ function QuoteRow(props: {
           <Icon name="x" size={12} strokeWidth={2} />
         </button>
       </span>
+    </div>
+  );
+  if (editNote === null) return row;
+  return (
+    <div className="material-quote-asked">
+      {row}
+      <input
+        className="material-quote-ask"
+        value={props.item.quote.note ?? ""}
+        placeholder={t.quote.noteLabel}
+        aria-label={t.quote.noteLabel}
+        onChange={(event) => editNote(event.target.value)}
+      />
     </div>
   );
 }

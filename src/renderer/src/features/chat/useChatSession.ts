@@ -59,6 +59,7 @@ import { PROMPT_IMAGE_MIME_TYPES, PROMPT_IMAGE_MAX_COUNT, type PromptImage } fro
 import { insertImageRefs, removeImageRef } from "../../../../shared/prompt-image-refs.ts";
 import { collapseTaskTags, expandTaskTokens, insertLinkedToken, insertTaskToken, type LinkedSessionRef, type TaskRef } from "../../../../shared/task-ref.ts";
 import { linkedSessionStore } from "../remote/linked-sessions.ts";
+import { admitQuotes, composerQuotesSent, noteComposerQuote, pendingIdsOf, quoteBasket, removeComposerQuote } from "./quote-basket.ts";
 import {
   admitFileRefs,
   fileRefRejectionText,
@@ -259,7 +260,11 @@ export interface ChatSession {
   quotes: readonly TextQuote[];
   /** 加一条引用。同一条消息里的同一段重复加不重复记 */
   addQuote: (quote: TextQuote) => void;
+  /** 引用卡一次放进好几条：逐条准入（重复的、超总字数的不进），返回放进去的那几条的卡 id */
+  addQuotes: (quotes: readonly TextQuote[]) => string[];
   removeQuote: (index: number) => void;
+  /** 改输入框里某条引用上我写的那一行（空串 = 不写） */
+  setQuoteNote: (index: number, note: string) => void;
   /** 当前查看会话的思考档（意图；clamp 真值经事件自动纠） */
   thinkingLevel: ThinkingLevel;
   changeThinkingLevel: (next: ThinkingLevel) => void;
@@ -1809,8 +1814,24 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     },
     [draftKey, quoteMap, writeQuotes, engine],
   );
+  const addQuotes = useCallback(
+    (incoming: readonly TextQuote[]): string[] => {
+      const admitted = admitQuotes(quoteMap.get(draftKey) ?? [], incoming);
+      engine.setError(admitted.tooLong ? engine.messagesRef.current.quote.tooLongTotal(QUOTE_MAX_TOTAL_CHARS) : null);
+      if (admitted.added.length > 0) writeQuotes(draftKey, (current) => [...current, ...admitted.added]);
+      return pendingIdsOf(admitted.added);
+    },
+    [draftKey, quoteMap, writeQuotes, engine],
+  );
   const removeQuote = useCallback(
-    (index: number) => writeQuotes(draftKey, (current) => current.filter((_, i) => i !== index)),
+    (index: number) => {
+      const next = removeComposerQuote(quoteBasket, quoteMap.get(draftKey) ?? [], index);
+      writeQuotes(draftKey, () => next);
+    },
+    [draftKey, quoteMap, writeQuotes],
+  );
+  const setQuoteNote = useCallback(
+    (index: number, note: string) => writeQuotes(draftKey, (current) => noteComposerQuote(current, index, note)),
     [draftKey, writeQuotes],
   );
 
@@ -2425,6 +2446,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       writeFiles(draftKey, () => []);
       writeBlocks(draftKey, () => []);
       writeQuotes(draftKey, () => []);
+      composerQuotesSent(quoteBasket, quotes);
       return;
     }
     try {
@@ -2463,6 +2485,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       writeFiles(draftKey, () => []);
       writeBlocks(draftKey, () => []);
       writeQuotes(draftKey, () => []);
+      composerQuotesSent(quoteBasket, quotes);
       // 先落盘再开跑：这句话先写进发件箱（主进程原子写完才回），落账后删；进程中途没了，下次启动还找得回来
       const outboxId = crypto.randomUUID();
       const sentAt = Date.now();
@@ -3503,7 +3526,9 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     collapsePaste,
     quotes,
     addQuote,
+    addQuotes,
     removeQuote,
+    setQuoteNote,
     thinkingLevel,
     changeThinkingLevel,
     // 只给当前型号报回的支持集；别的型号报的（切过型号还没开轮）当没有，菜单回落目录

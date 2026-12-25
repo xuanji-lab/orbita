@@ -18,6 +18,8 @@ export const QUOTE_ROW_PREVIEW_MAX_CHARS = 300;
 
 /** 芯片里文件名的最长码点数；再长从中间省略（保头保尾：扩展名与结尾的版本号 / 日期比中段更能认出是哪份） */
 export const QUOTE_FILE_NAME_MAX = 20;
+/** 芯片里另一条对话的标题最长码点数 */
+const QUOTE_TASK_TITLE_MAX = 24;
 
 /** 中间省略：`花园城市新加坡介绍的最终修订版.slides.json` → `花园城市新加坡介…s.json`；不超限原样 */
 export function middleTruncate(name: string, max: number = QUOTE_FILE_NAME_MAX): string {
@@ -49,11 +51,21 @@ function fileSource(quote: TextQuote, t: Messages): string {
   return position === "" ? name : `${name} · ${position}`;
 }
 
+/** 出自我另一条对话：「标题」 · 第 N 轮 */
+function taskLead(quote: TextQuote, t: Messages): string {
+  const title = t.quote.fromTask(middleTruncate(quote.task?.title ?? "", QUOTE_TASK_TITLE_MAX));
+  return quote.turn === undefined ? title : `${title} · ${t.quote.turn(quote.turn)}`;
+}
+
 /** 来源：文件取文件名；历史消息是「第 N 轮 · 谁说的」（迁移来的旧块可能没有轮号） */
 export function quoteSource(quote: TextQuote, t: Messages): string {
   if (quote.filePath !== undefined) return fileSource(quote, t);
   if (quote.session !== undefined) {
     return `${t.comments.quoteLead(quote.session.owner, quote.turn)} · ${t.comments.quoteWho(quote.session.owner, quote.role)}`;
+  }
+  if (quote.task !== undefined) {
+    const lead = taskLead(quote, t);
+    return `${lead} · ${quote.role === "user" ? t.quote.userMessage : t.quote.agentReply}`;
   }
   const who = quote.role === "user" ? t.quote.userMessage : t.quote.agentReply;
   return quote.turn === undefined ? who : `${t.quote.turn(quote.turn)} · ${who}`;
@@ -79,6 +91,9 @@ export function quoteNoteParts(
   }
   if (quote.session !== undefined) {
     return { lead: t.comments.quoteLead(quote.session.owner, quote.turn), who: t.comments.quoteWho(quote.session.owner, quote.role), size, file: null };
+  }
+  if (quote.task !== undefined) {
+    return { lead: taskLead(quote, t), who: quote.role === "user" ? t.quote.userMessage : t.quote.agentReply, size, file: null };
   }
   const who = quote.role === "user" ? t.quote.userMessage : t.quote.agentReply;
   return { lead: quote.turn === undefined ? null : t.quote.turn(quote.turn), who, size, file: null };

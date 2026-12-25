@@ -104,3 +104,13 @@ describe("nthUserMessageId", () => {
     assert.equal(nthUserMessageId(transcript, 1.5), null);
   });
 });
+
+describe("findQuoteSource：不是这条对话里的引用不在这里找", () => {
+  test("出自我另一条对话、出自队友会话的，哪怕这里有一样的话也不跳", () => {
+    const transcript: TranscriptItem[] = [{ id: "u1", role: "user", content: [{ type: "text", text: "先跑小样本" }], timestamp: 1 }];
+    const base = { text: "先跑小样本", messageId: "", role: "user" as const, turn: 1 };
+    assert.equal(findQuoteSource(transcript, base), "u1");
+    assert.equal(findQuoteSource(transcript, { ...base, task: { id: "s-2", title: "t" } }), null);
+    assert.equal(findQuoteSource(transcript, { ...base, session: { ref: "cloud:h/w/s", owner: null, title: "t" } }), null);
+  });
+});

@@ -49,6 +49,8 @@ export type ComposerMaterial =
       name: string;
       meta: string;
       remove: () => void;
+      /** 从引用卡来的才有：改它上面我写的那一行 */
+      editNote: ((note: string) => void) | null;
       quote: TextQuote;
     };
 
@@ -64,6 +66,7 @@ export function composerMaterials(input: {
   onRemoveAttachment: (id: string) => void;
   onRemoveFile: (id: string) => void;
   onRemoveQuote: (index: number) => void;
+  onEditQuoteNote?: (index: number, note: string) => void;
   t: Messages;
 }): ComposerMaterial[] {
   const { t } = input;
@@ -92,6 +95,7 @@ export function composerMaterials(input: {
       name: quote.text,
       meta: quoteMeta(quote, t),
       remove: () => input.onRemoveQuote(index),
+      editNote: quote.pending === undefined || input.onEditQuoteNote === undefined ? null : (note) => input.onEditQuoteNote?.(index, note),
       quote,
     })),
   ];

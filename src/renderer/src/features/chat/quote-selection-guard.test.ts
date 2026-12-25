@@ -116,3 +116,53 @@ describe("createQuoteSelectionGuard（转录划选只在浮条挂着时有效）
     assert.equal(r.state.clears, 1);
   });
 });
+
+describe("引用卡与评论框：先交出选区，再开界面", () => {
+  /** 带一份事件记录的夹具：界面打开那一刻、之后每一下按下，页面上还有没有选区 */
+  function handRig() {
+    const r = rig(true);
+    const log: string[] = [];
+    const open = (what: string) => () => log.push(`${what} 打开时选区${r.state.selected ? "还在" : "已清"}`);
+    return { ...r, log, open };
+  }
+
+  test("划选还在、什么键都没按，左键按在别处：当刻清掉", () => {
+    const r = rig(true);
+    r.guard.captured();
+    assert.equal(r.guard.pressedElsewhere(LEFT), true);
+    assert.equal(r.state.selected, false);
+    assert.equal(r.state.clears, 1);
+  });
+
+  test("按了评论：选区先清、浮条先收，评论框才开；之后按右栏页签不再有选区可清", () => {
+    const r = handRig();
+    r.guard.captured();
+    r.guard.handOff(r.open("评论框"));
+    assert.deepEqual(r.log, ["评论框 打开时选区已清"]);
+    assert.equal(r.state.clears, 1);
+    // 评论框开着（焦点在它的输入框里），左键按在右栏页签上
+    assert.equal(r.guard.pressedElsewhere(LEFT), false);
+    assert.equal(r.state.selected, false);
+    assert.equal(r.state.clears, 1, "浮条已经收了，不会再清一次——也就不会误清评论框里的选区");
+    assert.equal(r.guard.dismiss(), false);
+  });
+
+  test("按了引用：选区先清、浮条先收，引用卡才开；之后按右栏页签不再有选区可清", () => {
+    const r = handRig();
+    r.guard.captured();
+    r.guard.handOff(r.open("引用卡"));
+    assert.deepEqual(r.log, ["引用卡 打开时选区已清"]);
+    assert.equal(r.guard.pressedElsewhere(LEFT), false);
+    assert.equal(r.state.selected, false);
+    assert.equal(r.state.clears, 1);
+  });
+
+  test("引用卡开着时又在正文里划了一段、没出浮条（比如跨了消息），再按右栏页签：照样清", () => {
+    const r = handRig();
+    r.guard.captured();
+    r.guard.handOff(r.open("引用卡"));
+    r.state.selected = true;
+    assert.equal(r.guard.pressedElsewhere(LEFT), true);
+    assert.equal(r.state.selected, false);
+  });
+});
