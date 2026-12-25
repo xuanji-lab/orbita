@@ -9,7 +9,8 @@ import { Menu, type MenuItem } from "../../shell/Menu";
 import type { CloudViewer } from "./cloud-view.ts";
 import { addButtonsOf, addKindOf, lastResultsOf, lineActionBlocked, lineEditText, lineNameOf, lineRowsOf, measureOnOpen, redrawOf, remeasureEnabled, switchedViewOf, switchLineOf } from "./lines-panel.ts";
 import { followRun } from "./progress-run.ts";
-import { RelayLineSteps } from "./RouteGuide.tsx";
+import { RelaySteps } from "./RelaySteps.tsx";
+import { removeAskOf } from "./relay-steps.ts";
 import { eventsOfResults, lineFactOf, lineFactText, lineKindWordOf, measureStep, NO_MEASURE, panelAdviceOf, type MeasureRun } from "./line-progress.ts";
 
 export function LinesPanel(props: {
@@ -172,7 +173,7 @@ export function LinesPanel(props: {
   const menuOf = (address: string): MenuItem[] =>
     asking === address
       ? [
-          { id: "ask", label: words.removeAsk(address), fact: true },
+          { id: "ask", label: removeAskOf(view?.lines.find((line) => sameLine(line.line.address, address))?.line ?? { kind: "direct", address }, computer.name, words), fact: true },
           { id: "cancel", label: words.removeKeep, icon: "x", keepOpen: true, onSelect: () => setAsking(null) },
           { id: "confirm", label: words.removeConfirm, icon: "trash-2", danger: true, disabled: busy !== null, onSelect: () => remove(address) },
         ]
@@ -267,8 +268,7 @@ export function LinesPanel(props: {
       {adding === "address" && listed?.add.address === true && <AddAddress computer={computer} onAdded={added} onCancel={() => setAdding(null)} />}
       {adding === "relay" && listed?.add.relay === true && props.probe !== undefined && props.probe.reachable && (
         <div className="cl-add-line" data-kind="relay">
-          <p className="cloud-secondary">{words.hint.relay}</p>
-          <RelayLineSteps computer={computer} probe={props.probe} onAdded={added} onCancel={() => setAdding(null)} />
+          <RelaySteps computer={computer} probe={props.probe} viewer={props.viewer} lines={view?.lines.map((line) => line.line) ?? []} onAdded={added} onCancel={() => setAdding(null)} />
         </div>
       )}
     </div>

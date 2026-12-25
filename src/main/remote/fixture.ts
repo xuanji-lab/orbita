@@ -58,7 +58,7 @@ import type {
   CloudInviteRedeemResult,
   CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
-import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
+import { copyCloudRelayDraft, parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import {
   sameRelayTarget,
@@ -419,8 +419,11 @@ function identityOf(host: string): FixtureIdentity {
                   : host === "nuc"
                     ? // 地址是 .lan，管理员还没定线路
                       fixtureIdentity(me, [SAM, ME], { managers: [SAM], invite: [ME] })
-                    : // render-box、nas、新加的：全新的互联电脑，名册是空的
-                      fixtureIdentity(null, [], { managers: [] });
+                    : host === RELAY_OLD_HOST
+                      ? // 我是管理员；它的助手认得几条线路，不认得中转站的钥匙与常驻转发
+                        fixtureIdentity(me, [ME, KAI], { managers: [ME] })
+                      : // render-box、nas、新加的：全新的互联电脑，名册是空的
+                        fixtureIdentity(null, [], { managers: [] });
     FIXTURE_IDENTITIES.set(host, found);
   }
   return found;
@@ -2060,6 +2063,10 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
       computer: { id: "nuc", name: "nuc", ssh: "dev@nuc.lan", claudeConfigDir: null, me: null, roster: null },
       probe: okProbe("nuc", [good("/home/dev/.claude", 30)]),
     },
+    {
+      computer: { id: RELAY_OLD_HOST, name: RELAY_OLD_HOST, ssh: `dev@${RELAY_OLD_HOST}`, claudeConfigDir: null, me: null, roster: null },
+      probe: okProbe(RELAY_OLD_HOST, [good("/home/dev/.claude", 30)]),
+    },
   ];
 }
 
@@ -2111,6 +2118,9 @@ const HOUR_MS = 3_600_000;
 
 /** 做不了邀请码的那一台 */
 const OLD_HELPER_HOST = "studio";
+
+/** 加中转站只能手动的那一台 */
+const RELAY_OLD_HOST = "edge-box";
 
 function fixtureInviteId(seed: string): string {
   return createHash("sha256").update(`orbita-fixture-invite:${seed}`).digest("hex").slice(0, 32);
@@ -2663,6 +2673,7 @@ export class RemoteSetupFixture {
     if (current.length >= LINES_MAX) return { ok: false, failure: "too-many", detail: `a linked computer keeps at most ${String(LINES_MAX)} lines` };
     if (!FIXTURE_ROUTES.has(gate.host)) FIXTURE_ROUTES.set(gate.host, line);
     else FIXTURE_EXTRA_LINES.set(gate.host, [...(FIXTURE_EXTRA_LINES.get(gate.host) ?? []), line]);
+    if (choice.kind === "relay") this.drafts.delete(computerId);
     return { ok: true, lines: fixtureLines(gate.host) };
   }
 
@@ -2780,7 +2791,7 @@ export class RemoteSetupFixture {
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
     const host = entry.computer.name;
-    if (host === OLD_HELPER_HOST) return { ok: false, failure: "unavailable", detail: "unknown cmd: relay-key" };
+    if (host === OLD_HELPER_HOST || host === RELAY_OLD_HOST) return { ok: false, failure: "unavailable", detail: "unknown cmd: relay-key" };
     const me = meOn(host);
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
     if (manager && !identityOf(host).managers.has(me)) return { ok: false, failure: "not-manager", detail: "you are no longer a manager on this linked computer" };
@@ -2853,7 +2864,7 @@ export class RemoteSetupFixture {
   }
 
   saveRelayDraft(computerId: string, draft: CloudRelayDraft): CloudRelayDrafts {
-    this.drafts.set(computerId, { host: draft.host, port: draft.port, account: draft.account, sshPort: draft.sshPort ?? "" });
+    this.drafts.set(computerId, copyCloudRelayDraft(draft));
     return this.relayDrafts();
   }
 

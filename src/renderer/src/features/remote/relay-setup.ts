@@ -9,7 +9,6 @@ import {
   relayFieldsOf,
   relayKeyCommand,
   relayKeyOptions,
-  relayOwnerMessage,
   relaySshdSnippet,
   relayTunnelCommand,
   relayTunnelFull,
@@ -64,8 +63,10 @@ export interface RelaySetupFacts {
   auth: { state: "checking" } | CloudAuthMethods;
   key: RelayKeyFact;
   draft: CloudRelayDraft;
-  /** 人复制过的：消息发出去了、手跑的命令跑了。只能靠这个知道，Orbita 看不见 */
-  copied: { message?: boolean; key?: boolean; tunnel?: boolean };
+  /** 人做过的：消息复制了、回话填好了、手跑的转发跑了。只能靠这个知道，Orbita 看不见 */
+  copied: { message?: boolean; reply?: boolean; tunnel?: boolean };
+  /** 旧助手生不了钥匙：人在终端里生成后贴回来的那一行 */
+  pastedKey?: string;
   tunnel: RelayTunnelFact;
   line: RelayLineFact;
   os: CloudOs;
@@ -86,6 +87,7 @@ export type RelayNeed =
   | { kind: "tunnel-failed"; failure: RelayTunnelFailure; detail: string }
   /** preview：整段太长时只摆出来看的那一行 */
   | { kind: "run-command"; command: string; preview: string | null }
+  | { kind: "paste-key"; command: string }
   | { kind: "test" }
   | { kind: "test-failed"; result: RelayTrial };
 
@@ -189,39 +191,55 @@ function autoTunnelStep(facts: RelaySetupFacts, target: RelayTunnelTarget | null
   return { ...waiting, need: { kind: "tunnel-down", detail: report.detail } };
 }
 
+export function relayPublicKeyOf(facts: RelaySetupFacts): string | null {
+  if (facts.key.state === "made") return facts.key.publicKey;
+  return facts.pastedKey === undefined ? null : parseRelayPublicKey(facts.pastedKey);
+}
+
+/** 回话要人说填好了才算：地址一个字母也合格，边敲边算就会在敲的时候收起来 */
+function repliedOf(facts: RelaySetupFacts, target: RelayTunnelTarget | null): boolean {
+  return target !== null && facts.copied.reply === true;
+}
+
+function messageStep(facts: RelaySetupFacts, m: Messages["cloud"], replied: boolean): Draft {
+  const fields = relayFieldsOf(facts.draft);
+  const key = relayPublicKeyOf(facts);
+  const text = key === null ? null : relayOwnerRequest(m.relaySetup, facts.draft, key);
+  const accountBad = !isRelayAccount(facts.draft.account.trim());
+  const portBad = fields.bad.port || facts.draft.port.trim() === "";
+  return {
+    id: "message",
+    by: "person",
+    done: facts.copied.message === true || replied,
+    need: text === null ? { kind: "choose", bad: { port: portBad, account: accountBad } } : { kind: "send-message", text },
+    blocked: null,
+  };
+}
+
 function autoSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): Draft[] {
   const fields = relayFieldsOf(facts.draft);
   const { key } = facts;
   const keyNeed: RelayNeed = key.state === "making" ? { kind: "wait" } : key.state === "failed" ? { kind: "key-failed", failure: key.failure, detail: key.detail } : { kind: "make-key" };
-  const text = key.state === "made" ? relayOwnerRequest(m.relaySetup, facts.draft, key.publicKey) : null;
-  const accountBad = !isRelayAccount(facts.draft.account.trim());
-  const portBad = fields.bad.port || facts.draft.port.trim() === "";
-  const replied = target !== null;
+  const replied = repliedOf(facts, target);
   return [
     passwordStep(facts),
     { id: "key", by: "orbita", done: key.state === "made", need: keyNeed, blocked: null },
-    {
-      id: "message",
-      by: "person",
-      done: facts.copied.message === true || replied,
-      need: text === null ? { kind: "choose", bad: { port: portBad, account: accountBad } } : { kind: "send-message", text },
-      blocked: null,
-    },
+    messageStep(facts, m, replied),
     { id: "reply", by: "person", done: replied, need: { kind: "fill-reply", bad: fields.bad }, blocked: null },
-    autoTunnelStep(facts, target),
+    autoTunnelStep(facts, replied ? target : null),
     lineStep(facts),
   ];
 }
 
 function manualSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): Draft[] {
   const fields = relayFieldsOf(facts.draft);
-  const replied = target !== null;
+  const replied = repliedOf(facts, target);
   const tunnelNeed = target === null ? null : byHandTunnel(target.relay, target, facts.os, true);
   return [
     passwordStep(facts),
-    { id: "message", by: "person", done: facts.copied.message === true || replied, need: { kind: "send-message", text: relayOwnerMessage(m.route, facts.draft) }, blocked: null },
+    { id: "key", by: "person", done: relayPublicKeyOf(facts) !== null, need: { kind: "paste-key", command: relayKeyCommand() }, blocked: null },
+    messageStep(facts, m, replied),
     { id: "reply", by: "person", done: replied, need: { kind: "fill-reply", bad: fields.bad }, blocked: null },
-    { id: "key", by: "person", done: facts.copied.key === true, need: { kind: "run-command", command: relayKeyCommand(), preview: null }, blocked: null },
     {
       id: "tunnel",
       by: "person",

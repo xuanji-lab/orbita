@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { sameLine } from "../../shared/remote-line.ts";
 import type { RelayTunnelInstallResult, RelayTunnelRemoveResult, RelayTunnelTarget } from "../../shared/remote-relay.ts";
 import {
+  copyCloudRelayDraft,
   isCloudRelayDraft,
   parseSshAddress,
   type CloudAuthMethods,
@@ -65,10 +66,6 @@ export interface RouteServiceDeps {
 }
 
 const AUTH_TIMEOUT_MS = 27_000;
-
-function copyDraft(draft: CloudRelayDraft): CloudRelayDraft {
-  return { host: draft.host, port: draft.port, account: draft.account, sshPort: draft.sshPort ?? "" };
-}
 
 export class RouteService {
   private readonly deps: RouteServiceDeps;
@@ -148,13 +145,13 @@ export class RouteService {
     const out: CloudRelayDrafts = {};
     if (typeof entries !== "object" || entries === null) return out;
     for (const [id, draft] of Object.entries(entries)) {
-      if (/^[A-Za-z0-9_-]{1,64}$/.test(id) && isCloudRelayDraft(draft)) out[id] = copyDraft(draft);
+      if (/^[A-Za-z0-9_-]{1,64}$/.test(id) && isCloudRelayDraft(draft)) out[id] = copyCloudRelayDraft(draft);
     }
     return out;
   }
 
   saveDraft(computerId: string, draft: CloudRelayDraft): Promise<CloudRelayDrafts> {
-    return this.mutate((drafts) => ({ ...drafts, [computerId]: copyDraft(draft) }));
+    return this.mutate((drafts) => ({ ...drafts, [computerId]: copyCloudRelayDraft(draft) }));
   }
 
   private async forgetDraft(computerId: string): Promise<void> {

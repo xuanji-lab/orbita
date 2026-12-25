@@ -326,7 +326,7 @@ describe("页面接线（读源码）", () => {
   it("删掉：只在 row.remove 的行有 ⋯；⋯ 里先说后果，确认之后才 lineRemove（同侧栏移除共享工作区的菜单二段式）", () => {
     match(panel, /\(row\.remove \? \(\s*<Menu\s*items=\{menuOf\(row\.address\)\}/);
     const menu = between("const menuOf = (address: string): MenuItem[] =>", "return (");
-    match(menu, /asking === address\s*\?\s*\[\s*\{ id: "ask", label: words\.removeAsk\(address\), fact: true \}/);
+    match(menu, /asking === address\s*\?\s*\[\s*\{ id: "ask", label: removeAskOf\([^\n]*, computer\.name, words\), fact: true \}/);
     match(menu, /\{ id: "cancel", label: words\.removeKeep, icon: "x", keepOpen: true, onSelect: \(\) => setAsking\(null\) \}/);
     match(menu, /\{ id: "confirm", label: words\.removeConfirm, icon: "trash-2", danger: true, disabled: busy !== null, onSelect: \(\) => remove\(address\) \}/);
     match(menu, /keepOpen: true, onSelect: \(\) => setAsking\(address\) \}\]/);

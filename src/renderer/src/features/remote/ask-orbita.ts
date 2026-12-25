@@ -46,6 +46,7 @@ export interface AskRelay {
   sshPort: string;
   bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean };
   trial: { state: "idle" } | { state: "busy" } | { state: "done"; result: CloudRelayTestResult };
+  problem?: { sentence: string; detail: string } | null;
 }
 
 export type AskPageState =
@@ -336,6 +337,7 @@ function routeCard(t: Messages, state: Extract<AskPageState, { page: "route" }>)
       b.hasError = true;
       for (const key of bad) b.lines.push(`${a.label.shown}${r.fieldBad[key]}`);
     }
+    if (relay.problem !== undefined && relay.problem !== null) errorBlock(b, t, relay.problem.sentence, relay.problem.detail, keep);
     if (relay.trial.state === "done") {
       const result = relay.trial.result;
       const sentence = trialSentence(t, result, computer.name, relayHost);

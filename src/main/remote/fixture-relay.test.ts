@@ -35,6 +35,16 @@ test("钥匙：第一次生成（规范的一行公钥），再要还是那一�
   assert.equal(nuc.ok ? "ok" : nuc.failure, "not-manager");
 });
 
+test("edge-box 是我管的旧助手：钥匙、转发都 unavailable，草稿照样能存能读", () => {
+  const fixture = new RemoteSetupFixture("full", "full");
+  passwordOff(fixture);
+  for (const result of [fixture.relayKey("edge-box"), fixture.relayTunnelInstall("edge-box", RELAY, 22), fixture.relayTunnelStatus("edge-box")]) {
+    assert.equal(result.ok ? "ok" : result.failure, "unavailable");
+  }
+  fixture.saveRelayDraft("edge-box", { host: "relay.example.net", port: "2222", account: "orbita", sshPort: "", marks: { sent: true } });
+  assert.deepEqual(fixture.relayDrafts()["edge-box"], { host: "relay.example.net", port: "2222", account: "orbita", sshPort: "", marks: { sent: true } });
+});
+
 test("转发：还收密码不装；问不出来不装；没钥匙 no-key；装上了在跑；同样再装不算改动", () => {
   const fixture = new RemoteSetupFixture("full", "full");
   mock.timers.enable({ apis: ["Date"], now: 6_000_000 });

@@ -1,8 +1,5 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import type { CloudProbe, CloudRelay, CloudRoute } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
@@ -15,11 +12,8 @@ import {
   joinRouteSentenceOf,
   looksTailscale,
   passwordOffCommands,
-  RELAY_FIELDS,
-  relayAskTitle,
   relayFieldsOf,
   relayKeyCommand,
-  relayOwnerMessage,
   relayTunnelCommand,
   relayTunnelFull,
   routeOf,
@@ -126,7 +120,7 @@ describe("线路此刻是什么、谁看到什么", () => {
     strictEqual(inviteRouteNoteOf(null, "dev@gpubox", "manager"), null);
     strictEqual(inviteRouteNoteOf(null, "dev@100.64.0.10", "manager"), null);
     strictEqual(zh.cloud.route.inviteTailscale("studio"), "它走 Tailscale，同事还要先做 4 步。");
-    strictEqual(zh.cloud.route.inviteRelay("mac-mini"), "它走中转站，同事什么都不用装。");
+    strictEqual(zh.cloud.route.inviteRelay("mac-mini"), "它走中转站，队友什么都不用装。");
     strictEqual(zh.cloud.route.invitePrivate("dev@192.168.1.20"), "邀请里的地址 dev@192.168.1.20 是内网地址，不在同一个网里的同事连不上。");
     strictEqual(zh.cloud.route.askManager("Sam Lee"), "请管理员 Sam Lee 先定线路。");
     strictEqual(zh.cloud.route.copySteps, "复制这 4 步");
@@ -298,89 +292,14 @@ describe("给人复制的命令（整串比对）", () => {
   });
 });
 
-describe("要问中转站主人的话", () => {
-  const SNIPPET = (account: string): string =>
-    [`Match User ${account}`, "    AllowTcpForwarding remote", "    GatewayPorts yes", "    PermitTTY no", "    X11Forwarding no", "    AllowAgentForwarding no", "    ForceCommand /bin/false"].join("\n");
-
-  it("三格填好了：照填（中文）", () => {
-    strictEqual(
-      relayOwnerMessage(zh.cloud.route, { host: "relay.example.net", port: "2222", account: "tunnel" }),
-      [
-        "你好！我想借你的服务器 relay.example.net 做个中转站，让同事不用装任何东西就能用 ssh 连到我的一台机器。能帮我配一下吗？",
-        "",
-        "1. 建一个只用来转发的账号，名字叫 tunnel：不能登录进去执行命令，也不要密码，只放我发给你的那把公钥。",
-        "2. 允许它为外面来的连接转发 2222 端口（GatewayPorts）。把下面这段加到 /etc/ssh/sshd_config 的最后，然后重新加载 ssh：",
-        "",
-        SNIPPET("tunnel"),
-        "",
-        "3. 把我的公钥按下面这一行放进 ~tunnel/.ssh/authorized_keys，这把钥匙就只能转发 2222 端口：",
-        "",
-        'restrict,port-forwarding,permitlisten="2222" <我发给你的公钥>',
-        "",
-        "4. 在服务器的防火墙和云厂商的安全组里都放行 2222 端口。",
-        "",
-        "弄好之后，请告诉我服务器的地址、端口（2222）和账号名（tunnel）；服务器自己的 ssh 如果不在 22 端口，也告诉我是哪个。谢谢！",
-      ].join("\n"),
-    );
-  });
-
-  it("没填 / 填坏了：用占位，不合格的值进不了这段话（英文）", () => {
-    const text = relayOwnerMessage(en.cloud.route, { host: "relay.example.net;reboot", port: "99999", account: "Tunnel$(id)" });
-    strictEqual(
-      text,
-      [
-        "Hi! I'd like to use your server as a relay, so colleagues can reach one of my machines over ssh without installing anything. Could you set this up?",
-        "",
-        "1. A forwarding-only account named <account>: no shell and no password, just the public key I'll send you.",
-        "2. Allow it to forward port <port> for connections from outside (GatewayPorts). Add this at the end of /etc/ssh/sshd_config, then reload ssh:",
-        "",
-        SNIPPET("<account>"),
-        "",
-        "3. Put my public key in ~<account>/.ssh/authorized_keys as this one line, so the key can only forward port <port>:",
-        "",
-        'restrict,port-forwarding,permitlisten="<port>" <public key I\'ll send you>',
-        "",
-        "4. Open TCP port <port> in the server's firewall and in your hosting provider's security group.",
-        "",
-        "Then please tell me the server's address, the port (<port>) and the account name (<account>). If your server's own ssh doesn't listen on port 22, tell me that port too. Thank you!",
-      ].join("\n"),
-    );
-    ok(!/reboot|99999|\$\(id\)/.test(text));
-  });
-});
-
 describe("试一次的几种结果（文案）", () => {
   it("中文原话", () => {
     const r = zh.cloud.route.result;
-    strictEqual(r.match("mac-mini", "alex@relay.example.net:2222"), "通了，对面就是它。之后的邀请会写 alex@relay.example.net:2222，同事那边 0 步。");
+    strictEqual(r.match("mac-mini", "alex@relay.example.net:2222"), "通了，对面就是它。之后的邀请会写 alex@relay.example.net:2222，队友那边 0 步。");
     strictEqual(r.mismatch("mac-mini"), "连上了，但对面不是它（主机指纹不一样）。");
     strictEqual(r.refused, "连接被拒绝。多半是转发没起来，或者中转站没允许外面连进来（GatewayPorts）。");
     strictEqual(r.timeout, "没有回应。多半是端口没放行（防火墙或云厂商的安全组），或者地址不对。");
     strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：它现在只收密钥。");
     strictEqual(zh.cloud.route.titleMember("studio"), "怎么连到 studio");
-  });
-});
-
-describe("中转站第二步：标题说的几样与下面的输入框对得上", () => {
-  it("下面是四个输入框，中英文标题都说四样", () => {
-    deepStrictEqual([...RELAY_FIELDS], ["host", "port", "account", "sshPort"]);
-    strictEqual(relayAskTitle(zh.cloud.route), "向中转站的主人要四样东西");
-    strictEqual(relayAskTitle(en.cloud.route), "Ask the relay's owner for four things");
-  });
-
-  it("每一样在两种语言里都有标签与占位字", () => {
-    for (const m of [zh.cloud.route, en.cloud.route]) {
-      for (const key of RELAY_FIELDS) {
-        ok(m.field[key].trim() !== "", `${key} 没有标签`);
-        ok(m.fieldPlaceholder[key].trim() !== "", `${key} 没有占位字`);
-      }
-    }
-  });
-
-  it("线路页的标题与输入框都从同一份 RELAY_FIELDS 来", () => {
-    const page = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "RouteGuide.tsx"), "utf8");
-    const step = page.slice(page.indexOf("<RelayStep n={2}"), page.indexOf("<RelayStep n={3}"));
-    ok(step.includes("title={relayAskTitle(r)}"), "第二步的标题不是按字段数说的");
-    ok(step.includes("{RELAY_FIELDS.map((key) => ("), "第二步的输入框不是从 RELAY_FIELDS 画的");
   });
 });

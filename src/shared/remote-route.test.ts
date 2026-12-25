@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  copyCloudRelayDraft,
   isCloudRelay,
   isCloudRelayDraftArgs,
   isCloudRelayTestArgs,
@@ -68,5 +69,18 @@ describe("线路的值：会拼进命令，一律白名单", () => {
     strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { host: "a", port: "1", account: "t", sshPort: "2200" } }), true);
     strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { host: "a", port: "1", account: "t", sshPort: 2200 } }), false);
     strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { host: "a", port: "1", account: "t", sshPort: "9".repeat(301) } }), false);
+  });
+
+  it("草稿里人做过的几步与贴回来的公钥：可以没有；有就得是布尔与规范的一行公钥；拷贝时不带别的", () => {
+    const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
+    const base = { host: "a", port: "1", account: "t", sshPort: "" };
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, marks: { sent: true, replied: false }, pastedKey: key } }), true);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, marks: { sent: "yes" } } }), false);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, marks: null } }), false);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, pastedKey: "-----BEGIN OPENSSH PRIVATE KEY-----" } }), false);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, pastedKey: `restrict ${key}` } }), false);
+    const extra = { ...base, marks: { sent: true, replied: false, ranTunnel: true, other: true }, pastedKey: key, secret: "x" };
+    deepStrictEqual(copyCloudRelayDraft(extra), { ...base, marks: { sent: true, ranTunnel: true }, pastedKey: key });
+    deepStrictEqual(copyCloudRelayDraft({ host: "a", port: "1", account: "t", marks: {} }), base);
   });
 });

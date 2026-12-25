@@ -43,6 +43,8 @@ const ALLOWED_LATIN = new Set([
   "keyboard-interactive",
   "GatewayPorts",
   "sudo",
+  // 中转站常驻转发：装不上时说对方机器缺的服务管理器名
+  "systemd",
   // 发给中转站主人的消息：读的人管服务器，「域名或 IP 地址」是他们的说法
   "IP",
   // 互联电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
@@ -350,7 +352,7 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "cloud.members.inviting": [[0], [1], [5]],
   // 线路：参数是线路的名字；要问中转站主人的话有没填好的（中转站地址为 null）与填好的
   "cloud.route.saved": [["Tailscale"]],
-  "cloud.route.ownerMessage": [[null, "2222", "3", "3", "3"], ["3", "2222", "3", "3", "3"]],
+  "cloud.relaySetup.ownerRequest": [[null, "2222", "3", "3", "3"], ["3", "2222", "3", "3", "3"]],
   "cloud.join.sendKey": [[true], [false]],
   "cloud.invite.block": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", [], "relay"]],
   // 给智能体的提示词：公钥与示例邀请都是参数，守卫只看外面那几句
