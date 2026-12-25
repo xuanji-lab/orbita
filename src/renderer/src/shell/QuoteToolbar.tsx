@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TextQuote } from "@shared/quote";
 import type { SelectionAction } from "../features/chat/transcript-extras.tsx";
 import { Icon, type IconName } from "./Icon";
 import { useT } from "../locale.ts";
 import { selectionKeys } from "./selection-keys.ts";
+import { toolbarMaxWidth, toolbarPlacement, type Size } from "./toolbar-placement.ts";
 
 /** 划选之后浮出工具栏要的全部信息：引用、选区原文、选区在视口里的位置 */
 export interface QuoteCandidate {
@@ -100,10 +101,26 @@ export function QuoteToolbar(props: {
     return () => window.clearTimeout(timer);
   }, [excerptPhase, onClearSelection, onDismiss]);
 
-  // 贴着窗口顶的选区往上弹会被裁掉，改弹到选区下方
-  const below = candidate.top < 56;
+  // 先量出浮条的实际大小（键的文字、灰键的理由会变宽变高），再夹进窗口；量到之前不显示
+  const barRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<Size | null>(null);
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    if (el === null) return;
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    if (size === null || size.width !== width || size.height !== height) setSize({ width, height });
+  });
+  const [viewport, setViewport] = useState<Size>(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  useEffect(() => {
+    const onResize = (): void => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const placed = toolbarPlacement(candidate, size ?? { width: 0, height: 0 }, viewport);
   return createPortal(
     <div
+      ref={barRef}
       role="toolbar"
       aria-label={t.quote.toolbar}
       data-quote-popover
@@ -111,13 +128,14 @@ export function QuoteToolbar(props: {
       onPointerDown={(event) => event.preventDefault()}
       style={{
         position: "fixed",
-        left: candidate.x,
-        top: below ? candidate.bottom + 8 : candidate.top - 8,
-        transform: below ? "translateX(-50%)" : "translate(-50%, -100%)",
+        left: placed.left,
+        top: placed.top,
+        visibility: size === null ? "hidden" : undefined,
         zIndex: "var(--z-popover)",
         display: "inline-flex",
         flexWrap: "wrap",
-        maxWidth: 360,
+        maxWidth: toolbarMaxWidth(viewport.width),
+        boxSizing: "border-box",
         alignItems: "center",
         gap: 2,
         padding: 2,
