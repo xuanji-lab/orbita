@@ -498,6 +498,10 @@ export interface AppSettings {
    * 只认布尔，同 gitAttribution 的纪律。改动下一轮对话即生效（主进程每轮现读）。
    */
   planFirst?: boolean;
+  /** 用户希望回答怎样呈现（全局一层）。每条用户消息的 `<user_context>` 里带给模型；缺席 = 不带 */
+  answerPreference?: string;
+  /** 工作区自己的那一层，键 = 工作区 id；与全局同时发，冲突时工作区的说了算。按键合并写入，值为空串 = 删掉这一项 */
+  workspaceAnswerPreferences?: Readonly<Record<string, string>>;
   /**
    * 家务活模型：给任务起名、迁移的「跳过随手一句」检查这类小活的专用模型。
    * **缺席 = 各自退回会话当时的模型**（起名）或置灰不可用（随手一句检查，
@@ -732,6 +736,32 @@ function parseKeyed<V>(value: unknown, valid: (item: unknown) => item is V): Rec
 
 function isSessionId(value: unknown): value is string {
   return typeof value === "string" && value !== "";
+}
+
+export const ANSWER_PREFERENCE_MAX_LENGTH = 500;
+
+/** 存的是原文（不 trim）：设置页逐字编辑，trim 会吃掉正在打的空格。只有全空白算没有 */
+export function isAnswerPreference(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" && value.length <= ANSWER_PREFERENCE_MAX_LENGTH;
+}
+
+export interface AnswerPreferences {
+  global?: string;
+  workspace?: string;
+}
+
+/** 一轮要带的偏好：全局一层 + 会话所属工作区那一层；两层都没有时为 undefined（开轮命令不带这个键） */
+export function answerPreferencesFor(
+  settings: Pick<AppSettings, "answerPreference" | "workspaceAnswerPreferences">,
+  workspaceId: string | null,
+): AnswerPreferences | undefined {
+  const global = settings.answerPreference;
+  const workspace = workspaceId === null ? undefined : settings.workspaceAnswerPreferences?.[workspaceId];
+  if (global === undefined && workspace === undefined) return undefined;
+  return {
+    ...(global === undefined ? {} : { global }),
+    ...(workspace === undefined ? {} : { workspace }),
+  };
 }
 
 /**
@@ -1007,6 +1037,8 @@ export function parseSettings(raw: unknown): AppSettings {
     docPaper?: unknown;
     gitAttribution?: unknown;
     planFirst?: unknown;
+    answerPreference?: unknown;
+    workspaceAnswerPreferences?: unknown;
     choreModel?: unknown;
     /** 旧键（只管起名的时代）：choreModel 缺席时读它，选过的用户不用重选 */
     titleModel?: unknown;
@@ -1050,6 +1082,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const compaction = parseCompaction(record.compaction);
   const orchestraMain = parseKeyed(record.orchestraMain, isSessionId);
   const orchestraEntry = parseKeyed(record.orchestraEntry, isOrchestraEntry);
+  const workspaceAnswerPreferences = parseKeyed(record.workspaceAnswerPreferences, isAnswerPreference);
   // 旧键 titleModel 只在读这一层兼容：解析产物永远是 choreModel，任何一次写入
   // （parseSettings 白名单重建整个对象）都会把旧键从盘上带走
   const choreModel = parseModelPair(record.choreModel) ?? parseModelPair(record.titleModel);
@@ -1132,6 +1165,8 @@ export function parseSettings(raw: unknown): AppSettings {
       : {}),
     // 同上：非布尔丢掉，缺席 = 关
     ...(typeof record.planFirst === "boolean" ? { planFirst: record.planFirst } : {}),
+    ...(isAnswerPreference(record.answerPreference) ? { answerPreference: record.answerPreference } : {}),
+    ...(workspaceAnswerPreferences === undefined ? {} : { workspaceAnswerPreferences }),
     // 同 gitAttribution 的纪律：非布尔丢掉，缺席 = 折叠（现状）
     ...(typeof record.collapsePastedText === "boolean"
       ? { collapsePastedText: record.collapsePastedText }
