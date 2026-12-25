@@ -1,15 +1,38 @@
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, match, strictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { cardTabOf, flipOf, openCellOf, revealScrollOf, rowSpanOf, resizedOf, wallColumnsOf, wallMotionMs, WALL_MOTION_MS } from "./card-wall.ts";
+import { cardTabOf, flipOf, openCellOf, revealScrollOf, rowSpanOf, resizedOf, WALL_MIN_COLUMN, wallColumnsFor, wallMotionMs, WALL_MOTION_MS } from "./card-wall.ts";
 
 describe("卡片墙：点开的那张就地变大", () => {
-  it("几列：按算出来的 grid-template-columns 数；读不出当一列", () => {
-    strictEqual(wallColumnsOf("299px 299px"), 2);
-    strictEqual(wallColumnsOf(" 240px  240px 240px "), 3);
-    strictEqual(wallColumnsOf("606px"), 1);
-    strictEqual(wallColumnsOf("none"), 1);
-    strictEqual(wallColumnsOf(""), 1);
+  it("几列只看墙多宽：1022 四列、662 两列、362 一列；量不出当一列", () => {
+    strictEqual(wallColumnsFor(1022, 8), 4);
+    strictEqual(wallColumnsFor(662, 8), 2);
+    strictEqual(wallColumnsFor(362, 8), 1);
+    strictEqual(wallColumnsFor(0, 8), 1);
+    strictEqual(wallColumnsFor(Number.NaN, 8), 1);
+    strictEqual(wallColumnsFor(100, 8), 1);
+  });
+
+  it("边界正好在 n×240 + (n−1)×间距：到了就多一列，差一点不多", () => {
+    for (const n of [1, 2, 3, 4, 5]) {
+      const edge = n * 240 + (n - 1) * 8;
+      strictEqual(wallColumnsFor(edge, 8), n);
+      strictEqual(wallColumnsFor(edge - 0.5, 8), Math.max(1, n - 1));
+    }
+    strictEqual(wallColumnsFor(3 * 240 + 2 * 12, 12), 3);
+    strictEqual(wallColumnsFor(3 * 240 + 2 * 12 - 1, 12), 2);
+  });
+
+  it("最窄列宽和 card-wall.css 里写的是同一个数", () => {
+    match(readFileSync(new URL("../settings/card-wall.css", import.meta.url), "utf8"), new RegExp(`\\.pv-cards\\.large \\{\\s*grid-template-columns: repeat\\(auto-fill, minmax\\(${String(WALL_MIN_COLUMN)}px, 1fr\\)\\);`));
+  });
+
+  it("点开的卡在四列的第 3 列，墙窄到两列：放回第 1 列、占两列，不撑出列来", () => {
+    const at = 6;
+    deepStrictEqual(openCellOf(at, wallColumnsFor(1022, 8)), { column: 3, columnSpan: 2, row: 2, rowSpan: 2 });
+    deepStrictEqual(openCellOf(at, wallColumnsFor(662, 8)), { column: 1, columnSpan: 2, row: 4, rowSpan: 2 });
+    deepStrictEqual(openCellOf(at, wallColumnsFor(362, 8)), { column: 1, columnSpan: 1, row: 7, rowSpan: 2 });
+    deepStrictEqual(openCellOf(at, wallColumnsFor(1022, 8)), { column: 3, columnSpan: 2, row: 2, rowSpan: 2 });
   });
 
   it("两列两行、四倍大；留在原来那一行；在最后一列的往左借一列", () => {

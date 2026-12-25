@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { flipOf, openCellOf, resizedOf, revealScrollOf, rowSpanOf, wallColumnsOf, wallMotionMs, type Box, type Span } from "./card-wall.ts";
+import { flipOf, openCellOf, resizedOf, revealScrollOf, rowSpanOf, wallColumnsFor, wallMotionMs, type Box, type Span } from "./card-wall.ts";
 
 export interface WallItem {
   key: string;
@@ -64,7 +64,10 @@ export function CardWall(props: { items: readonly WallItem[]; openKey: string | 
     let settle = 0;
     // 右栏开合会连着报好几次宽度：停下来以后再看，点开的卡跟着行数一起量好
     const measure = (): void => {
-      setColumns(wallColumnsOf(getComputedStyle(list).gridTemplateColumns));
+      const style = getComputedStyle(list);
+      const edges = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"] as const;
+      const inner = list.getBoundingClientRect().width - edges.reduce((sum, edge) => sum + parseFloat(style[edge]), 0);
+      setColumns(wallColumnsFor(inner, parseFloat(style.columnGap)));
       if (list.clientWidth === width) return;
       width = list.clientWidth;
       window.clearTimeout(settle);

@@ -1,7 +1,14 @@
-/** 读的是算出来的 grid-template-columns（「299px 299px」），不是写在 CSS 里的 repeat() */
-export function wallColumnsOf(template: string): number {
-  const parts = template.trim().split(/\s+/).filter((part) => part !== "" && part !== "none");
-  return Math.max(1, parts.length);
+/** 同 card-wall.css 里 .pv-cards.large 的 minmax(240px, 1fr) */
+export const WALL_MIN_COLUMN = 240;
+
+/**
+ * 和 repeat(auto-fill, minmax(240px, 1fr)) 同一笔账，只看墙有多宽。
+ * 不读算出来的 grid-template-columns：点开的卡放在第 3、4 列时，那两列是它自己撑出来的，数出来永远是 4。
+ */
+export function wallColumnsFor(width: number, gap: number, minColumn = WALL_MIN_COLUMN): number {
+  if (!(width > 0) || !(minColumn > 0)) return 1;
+  const g = Math.max(0, gap);
+  return Math.max(1, Math.floor((width + g) / (minColumn + g) + 1e-6));
 }
 
 export interface OpenCell {
