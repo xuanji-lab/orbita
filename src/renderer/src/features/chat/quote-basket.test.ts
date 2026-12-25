@@ -118,6 +118,42 @@ describe("待用的引用卡：攒、写一句、删", () => {
     assert.equal(createQuoteBasket(storage, counter()).get()[0]?.placedIn, null);
   });
 
+  test("存下的卡从不带「放进了哪里」：存储里的 placedIn 一律是 null", () => {
+    const storage = memoryStorage();
+    const basket = createQuoteBasket(storage, counter());
+    basket.add({ source: MINE, sourceTitle: "", entryKey: "k", quote: quote("a") });
+    basket.place(["pq_1"], { key: "view:s-mine", title: "我的" });
+    basket.setNote("pq_1", "改了一句，又存了一次");
+    const stored: unknown = JSON.parse([...storage.data.values()][0] ?? "null");
+    assert.ok(Array.isArray(stored));
+    assert.deepEqual(stored.map((item: unknown) => Reflect.get(item as object, "placedIn")), [null]);
+  });
+
+  test("读回时存储里带着 placedIn 的卡也是待用", () => {
+    const storage = memoryStorage();
+    createQuoteBasket(storage, counter()).add({ source: MINE, sourceTitle: "", entryKey: "k", quote: quote("a") });
+    const key = [...storage.data.keys()][0] as string;
+    const stored = JSON.parse(storage.data.get(key) ?? "[]") as Record<string, unknown>[];
+    storage.data.set(key, JSON.stringify(stored.map((item) => ({ ...item, placedIn: { key: "view:s-mine", title: "我的" } }))));
+    assert.equal(readBasket(storage)[0]?.placedIn, null);
+    assert.equal(waitingQuotes(createQuoteBasket(storage, counter()).get()).length, 1);
+  });
+
+  test("形状不对的卡（quote 不是引用、note 不是字符串、at 不是数字）丢掉，其余照常读回", () => {
+    const storage = memoryStorage();
+    createQuoteBasket(storage, counter()).add({ source: MINE, sourceTitle: "", entryKey: "k", quote: quote("a") });
+    const key = [...storage.data.keys()][0] as string;
+    const good = (JSON.parse(storage.data.get(key) ?? "[]") as Record<string, unknown>[])[0] as Record<string, unknown>;
+    const broken = [
+      { ...good, id: "bad-quote", quote: { text: "", messageId: "m", role: "assistant" } },
+      { ...good, id: "bad-role", quote: { text: "x", messageId: "m", role: "system" } },
+      { ...good, id: "bad-note", note: 3 },
+      { ...good, id: "bad-at", at: "昨天" },
+    ];
+    storage.data.set(key, JSON.stringify([...broken, good]));
+    assert.deepEqual(readBasket(storage).map((item) => item.id), ["pq_1"]);
+  });
+
   test("订阅者在每次变动时被叫到", () => {
     const basket = createQuoteBasket(memoryStorage(), counter());
     let calls = 0;
@@ -181,6 +217,16 @@ describe("按下那一键：所有待用的卡放到输入框上方，什么都�
     // 再按一次：没有待用的了，不重复放
     assert.equal(placeWaiting(basket, box.destination), 0);
     assert.equal(box.quotes.length, 3);
+  });
+
+  test("输入框没收下的卡（已经在里面的同一段）留在待用，不标成已放进", () => {
+    const basket = filled();
+    const box = composer("s-mine");
+    box.quotes = [composerQuoteOf(basket.get()[1] as PendingQuote, "s-mine")];
+    assert.equal(placeWaiting(basket, box.destination), 2);
+    assert.deepEqual(box.quotes.slice(1).map((item) => item.pending), ["pq_1", "pq_3"]);
+    assert.deepEqual(waitingQuotes(basket.get()).map((item) => item.id), ["pq_2"]);
+    assert.equal(basket.get()[1]?.placedIn, null);
   });
 
   test("放不进去的目的地：一张也不动", () => {
