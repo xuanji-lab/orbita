@@ -22,8 +22,9 @@ import { rehypePluginsFor, streamRenderPolicy } from "./stream-render.ts";
 import { splitMarkdownBlocks } from "./markdown-blocks.ts";
 import { CITATION_MARKER } from "../../../../shared/pdf-quote.ts";
 import { Icon } from "../../shell/Icon";
-import { linkedKey, parseLinkedTokens, parseTaskTokens, type LinkedSessionRef } from "@shared/task-ref";
+import { linkedKey, parseLinkedTokens, parseTaskTokens, type LinkedSessionRef, type TaskRef } from "@shared/task-ref";
 import { linkedChipName, linkedSessionStore } from "../remote/linked-sessions.ts";
+import { MirrorCopyContext, RemoteRefsContext, mirrorRefOutcome, type MirrorCopy } from "../remote/mirror-refs.ts";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { chipIconName, type ChipKind } from "../../shell/composer-chips.ts";
 import { pluginChipName } from "../plugins/plugin-names.ts";
@@ -478,18 +479,72 @@ function ImageRefChip(props: { token: string; classes: string[] }) {
 /** 这条用户消息里每个 [任务 xxxxxxxx] 指的会话标题（前缀 → 标题，取自消息里的 <referenced_task> 标签）。默认空 = 不画 */
 export const TaskTitlesContext = createContext<ReadonlyMap<string, string>>(new Map());
 
+/** 同 TaskTitlesContext，带标签里的整条引用（完整 id、share）：副本里的胶囊据此决定点开去哪 */
+export const TaskRefsContext = createContext<ReadonlyMap<string, TaskRef>>(new Map());
+
 /** 气泡里的任务胶囊：任务图标 + 会话标题（长标题省略），与技能 chip 同一个长相（中性色）；对不上标签的退回原文 */
 function TaskRefChip(props: { token: string; classes: string[] }) {
   const t = useT();
   const titles = useContext(TaskTitlesContext);
+  const copy = useContext(MirrorCopyContext);
   const prefix = parseTaskTokens(props.token)[0]?.prefix ?? "";
   const title = titles.get(prefix);
   if (title === undefined) return <>{props.token}</>;
+  if (copy !== null) return <MirrorTaskRefChip prefix={prefix} title={title} copy={copy} classes={props.classes} />;
   return (
     <span className={props.classes.join(" ")} title={title}>
       <Icon name={FEATURE_ICON.taskRef} size={12} strokeWidth={1.8} className="bubble-chip-icon" />
       <span className="bubble-chip-target">{title === "" ? t.common.newTask : title}</span>
     </span>
+  );
+}
+
+/** 副本里的任务胶囊：开给了同伴的点开它的只读副本；打不开的点了说为什么（share 属性） */
+function MirrorTaskRefChip(props: { prefix: string; title: string; copy: MirrorCopy; classes: string[] }) {
+  const t = useT();
+  const refs = useContext(TaskRefsContext);
+  const remote = useContext(RemoteRefsContext);
+  const [why, setWhy] = useState(false);
+  const task = refs.get(props.prefix);
+  const name = props.title === "" ? t.common.newTask : props.title;
+  const outcome = task === undefined || remote === null ? null : mirrorRefOutcome(remote.snapshot, props.copy, task);
+  const reason =
+    outcome === null || outcome.kind === "open"
+      ? null
+      : outcome.reason === "elsewhere"
+        ? t.remoteMirror.refElsewhere(name)
+        : outcome.reason === "gone"
+          ? t.remoteMirror.refGone(name)
+          : t.remoteMirror.refNameOnly(name);
+  const activate = (): void => {
+    if (outcome === null) return;
+    if (outcome.kind === "open") remote?.open(outcome.target);
+    else setWhy((current) => !current);
+  };
+  return (
+    <>
+      <span
+        className={props.classes.join(" ")}
+        title={outcome?.kind === "open" ? t.remoteMirror.refOpenTip(name) : (reason ?? name)}
+        role="button"
+        tabIndex={0}
+        data-ref-outcome={outcome === null ? undefined : outcome.kind === "open" ? "open" : outcome.reason}
+        onClick={activate}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          activate();
+        }}
+      >
+        <Icon name={outcome?.kind === "open" ? FEATURE_ICON.taskRef : "eye-off"} size={12} strokeWidth={1.8} className="bubble-chip-icon" />
+        <span className="bubble-chip-target">{name}</span>
+      </span>
+      {why && reason !== null && (
+        <span className="bubble-chip-why" role="status">
+          {reason}
+        </span>
+      )}
+    </>
   );
 }
 

@@ -17,6 +17,7 @@ import type { Messages } from "../../messages-en.ts";
 import { ChatView, Notice, type RemoteComposerSpec } from "../chat/ChatView";
 import { ForeignTranscriptContext } from "../chat/foreign-transcript.tsx";
 import { foreignWhere, type ForeignTranscript } from "../chat/foreign-where.ts";
+import { MirrorCopyContext, type MirrorCopy } from "./mirror-refs.ts";
 import { splitRecords, type SplitRecords } from "../chat/session-states.ts";
 import { UnansweredCallsContext } from "../chat/unanswered-calls.ts";
 import type { ChatSession } from "../chat/useChatSession";
@@ -273,15 +274,21 @@ export function RemoteChat(props: {
     ),
   };
 
+  const copy = useMemo<MirrorCopy | null>(
+    () => (mirrorLink === undefined ? null : { host: target.host, dir: target.dir, linkId: mirrorLink }),
+    [mirrorLink, target.host, target.dir],
+  );
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
   return (
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
-        <UnansweredCallsContext.Provider value={unanswered}>
-          {comments.wrap(<ChatView session={session} remote={spec} bareHeader scrollToEnd />)}
-          <CommentStatusCard status={comments.status} />
-        </UnansweredCallsContext.Provider>
+        <MirrorCopyContext.Provider value={copy}>
+          <UnansweredCallsContext.Provider value={unanswered}>
+            {comments.wrap(<ChatView session={session} remote={spec} bareHeader scrollToEnd />)}
+            <CommentStatusCard status={comments.status} />
+          </UnansweredCallsContext.Provider>
+        </MirrorCopyContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
   );
@@ -355,17 +362,23 @@ export function RemoteReader(props: {
       </>
     ),
   };
+  const copy = useMemo<MirrorCopy | null>(
+    () => (mirrorLink === undefined ? null : { host: target.host, dir: target.dir, linkId: mirrorLink }),
+    [mirrorLink, target.host, target.dir],
+  );
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : "others");
   return (
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
-        <UnansweredCallsContext.Provider value={unanswered}>
-          <div className="comment-reader-host">
-            {comments.wrap(<ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd excerptJump={passageJump} />)}
-            <CommentStatusCard status={comments.status} />
-          </div>
-        </UnansweredCallsContext.Provider>
+        <MirrorCopyContext.Provider value={copy}>
+          <UnansweredCallsContext.Provider value={unanswered}>
+            <div className="comment-reader-host">
+              {comments.wrap(<ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd excerptJump={passageJump} />)}
+              <CommentStatusCard status={comments.status} />
+            </div>
+          </UnansweredCallsContext.Provider>
+        </MirrorCopyContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
   );

@@ -264,6 +264,7 @@ interface MirrorRow extends Row {
   readable?: boolean;
   archived?: true;
   chat?: true;
+  referred?: true;
 }
 
 const MIRROR_SAM: readonly MirrorRow[] = [
@@ -272,8 +273,12 @@ const MIRROR_SAM: readonly MirrorRow[] = [
   { title: "Port evaluation to JAX", ago: 2 * HOUR, link: "sam-laptop", online: true, synced: 6_000, readable: false },
   { title: "数据集去重脚本", ago: 40 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
   { title: "Baseline FID numbers", ago: 52 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
+  // 不在共享着的工作区里：上面第一条发消息时开给了同伴，随它那条关联传的只读副本
+  { title: "DDIM 基线的评估脚本", ago: 3 * DAY, link: "sam-laptop", online: true, synced: 6_000, referred: true },
   { title: "这三张 loss 曲线截图，哪条在发散", ago: 50 * MIN, link: "sam-laptop", online: true, synced: 6_000 },
   { title: "DDPM 和 score matching 到底差在哪", ago: 55 * MIN, link: "sam-laptop", online: true, synced: 6_000, chat: true },
+  // 同上：被共享着的会话引用、开给了同伴的一条聊天，列在「聊天」组
+  { title: "噪声调度表该怎么选", ago: 4 * DAY, link: "sam-laptop", online: true, synced: 6_000, chat: true, referred: true },
 ];
 const MIRROR_ME: readonly MirrorRow[] = [
   { title: "第 3 节引理的 LaTeX 排版", ago: 3 * HOUR, link: "me-desktop", online: true, synced: 9_000 },
@@ -313,6 +318,7 @@ function mirrorRows(host: string, dir: string, author: RemoteAuthor, list: reado
         readable: row.readable ?? true,
         ...(row.archived === true ? { archived: true as const } : {}),
         ...(row.chat === true ? { chat: true as const } : {}),
+        ...(row.referred === true ? { referred: true as const } : {}),
       },
     }))
     .filter((summary) => !FIXTURE_UNSHARED.has(summary.id));
@@ -1286,6 +1292,16 @@ function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
   return base;
 }
 
+/**
+ * 副本里一条带三种引用的话（shared/task-ref.ts 的 share）：开给了同伴的（同一份关联里有它的副本，点开只读）、
+ * 只给名字的、在另一台互联电脑上的（后两种点了说为什么）
+ */
+const FIXTURE_REFS_MESSAGE = [
+  `评估设置照 <referenced_task id="${fixtureUuid("mirror-sam-06")}" title="DDIM 基线的评估脚本" share="open" /> 里的来，`,
+  `背景见 <referenced_task id="${fixtureUuid("sam-local-notes")}" title="读书笔记：扩散模型综述" share="name" />，`,
+  `FID 的统计量缓存在 <referenced_task id="${fixtureUuid("sam-local-cluster")}" title="集群上的 FID 统计量缓存" share="elsewhere" />。`,
+].join("");
+
 const NOT_SYNCED_IMAGE: ImageContent & { omitted: "not-synced" } = { type: "image", data: "", mimeType: "image/png", omitted: "not-synced" };
 const SAM_REPO = "/Users/sam/code/ddpm";
 
@@ -1391,6 +1407,7 @@ function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatStat
         ],
       },
       userItem(`${seed}-u2`, "再加一档 10 步，看看掉多少。", at + 30 * MIN),
+      userItem(`${seed}-u3`, FIXTURE_REFS_MESSAGE, at + 31 * MIN),
     );
     base.script = scriptFor(`${seed}-live`, now, 40);
     return base;

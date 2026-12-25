@@ -24,6 +24,24 @@ import { insertInlineTokens } from "./prompt-image-refs.ts";
 export interface TaskRef {
   id: string;
   title: string;
+  /** 只有从已发出的标签里解析回来的才有：发送时这条引用对同伴开到哪一步（RefShare） */
+  share?: RefShare;
+}
+
+/**
+ * 发在共享着的会话里的引用，发送时说的是对读副本的同伴开到哪一步。只是给读者的信息（打不开时据此说为什么）；
+ * 上传侧从不据它开任何会话，开哪些只认发送请求里的 openRefs（agent-ipc.ts），读者能不能点开只看副本在不在。
+ * - open：发送时开给了同伴；
+ * - name：只给名字 / 这一段，那条会话不开；
+ * - elsewhere：那条会话在另一台互联电脑上，这条引用从不打开它。
+ * 缺席 = 不是在共享着的会话里发的（或老版本发的）：同 name，什么都不开
+ */
+export type RefShare = "open" | "name" | "elsewhere";
+
+const REF_SHARES: readonly RefShare[] = ["open", "name", "elsewhere"];
+
+function parseShare(value: string | undefined): { share?: RefShare } {
+  return value !== undefined && (REF_SHARES as readonly string[]).includes(value) ? { share: value as RefShare } : {};
 }
 
 /** 侧栏会话行 → 输入框的拖拽数据类型（payload 是 JSON 的 TaskRef） */
@@ -38,6 +56,8 @@ export interface LinkedSessionRef {
   title: string;
   owner: string | null;
   mine: boolean;
+  /** 同 TaskRef.share：只有从已发出的标签里解析回来的才有 */
+  share?: RefShare;
 }
 
 /** 侧栏 / 同伴页的互联电脑会话行 → 输入框的拖拽数据类型（payload 是 JSON 的 LinkedSessionRef） */
@@ -192,24 +212,36 @@ function decodeAttribute(value: string): string {
   return value.replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
 }
 
-function taskRefTag(task: TaskRef): string {
-  return `<${TASK_REF_TAG} id="${encodeAttribute(task.id)}" title="${encodeAttribute(task.title)}" />`;
+function shareAttribute(share: RefShare | undefined): string {
+  return share === undefined ? "" : ` share="${share}"`;
 }
 
-function linkedTag(linked: LinkedSessionRef): string {
-  if (linked.mine) return `<${TASK_REF_TAG} id="${encodeAttribute(linked.ref)}" title="${encodeAttribute(linked.title)}" />`;
-  return `<${SESSION_REF_TAG} ref="${encodeAttribute(linked.ref)}" owner="${encodeAttribute(linked.owner ?? "")}" title="${encodeAttribute(linked.title)}" />`;
+function taskRefTag(task: TaskRef, share: RefShare | undefined): string {
+  return `<${TASK_REF_TAG} id="${encodeAttribute(task.id)}" title="${encodeAttribute(task.title)}"${shareAttribute(share)} />`;
 }
+
+function linkedTag(linked: LinkedSessionRef, share: RefShare | undefined): string {
+  if (linked.mine) return `<${TASK_REF_TAG} id="${encodeAttribute(linked.ref)}" title="${encodeAttribute(linked.title)}"${shareAttribute(share)} />`;
+  return `<${SESSION_REF_TAG} ref="${encodeAttribute(linked.ref)}" owner="${encodeAttribute(linked.owner ?? "")}" title="${encodeAttribute(linked.title)}"${shareAttribute(share)} />`;
+}
+
+/** 发送时每条引用开到哪一步；回 undefined = 不写 share（不在共享着的会话里） */
+export type RefShareOf = (target: { kind: "task"; id: string } | { kind: "linked"; ref: string }) => RefShare | undefined;
 
 /**
  * 发送时：把正文里查得到会话的 token 就地换成标签；其余原样。
  * 本机任务 → `<referenced_task id title />`；互联电脑上我的 → `<referenced_task id="cloud:…" title />`；
  * 队友的 → `<referenced_session ref owner title />`（owner 空 = 未署名）
  */
-export function expandTaskTokens(text: string, tasks: readonly TaskRef[], linked: readonly LinkedSessionRef[] = []): string {
+export function expandTaskTokens(
+  text: string,
+  tasks: readonly TaskRef[],
+  linked: readonly LinkedSessionRef[] = [],
+  shareOf: RefShareOf = () => undefined,
+): string {
   const hits = [
-    ...resolveTaskTokens(text, tasks).map((hit) => ({ start: hit.start, end: hit.end, tag: taskRefTag(hit.task) })),
-    ...resolveLinkedTokens(text, linked).map((hit) => ({ start: hit.start, end: hit.end, tag: linkedTag(hit.linked) })),
+    ...resolveTaskTokens(text, tasks).map((hit) => ({ start: hit.start, end: hit.end, tag: taskRefTag(hit.task, shareOf({ kind: "task", id: hit.task.id })) })),
+    ...resolveLinkedTokens(text, linked).map((hit) => ({ start: hit.start, end: hit.end, tag: linkedTag(hit.linked, shareOf({ kind: "linked", ref: hit.linked.ref })) })),
   ].sort((a, b) => a.start - b.start);
   if (hits.length === 0) return text;
   let out = "";
@@ -242,19 +274,20 @@ export function collapseTaskTags(message: string): { text: string; tasks: TaskRe
   const text = message
     .replace(TAG, (whole, attrs: string) => {
       const id = attribute(attrs, "id");
+      const share = parseShare(attribute(attrs, "share"));
       if (id !== undefined && id.startsWith(CLOUD_REF_PREFIX) && id.length > CLOUD_REF_PREFIX.length) {
-        linked.push({ ref: id, title: attribute(attrs, "title") ?? "", owner: null, mine: true });
+        linked.push({ ref: id, title: attribute(attrs, "title") ?? "", owner: null, mine: true, ...share });
         return linkedRefToken(id);
       }
       if (id === undefined || !isTaskId(id)) return whole;
-      tasks.push({ id, title: attribute(attrs, "title") ?? "" });
+      tasks.push({ id, title: attribute(attrs, "title") ?? "", ...share });
       return taskRefToken(id);
     })
     .replace(SESSION_TAG, (whole, attrs: string) => {
       const ref = attribute(attrs, "ref");
       if (ref === undefined || !ref.startsWith(CLOUD_REF_PREFIX) || ref.length === CLOUD_REF_PREFIX.length) return whole;
       const owner = attribute(attrs, "owner") ?? "";
-      linked.push({ ref, title: attribute(attrs, "title") ?? "", owner: owner === "" ? null : owner, mine: false });
+      linked.push({ ref, title: attribute(attrs, "title") ?? "", owner: owner === "" ? null : owner, mine: false, ...parseShare(attribute(attrs, "share")) });
       return linkedRefToken(ref);
     });
   return { text, tasks, linked };

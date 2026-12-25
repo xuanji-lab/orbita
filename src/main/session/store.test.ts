@@ -434,6 +434,24 @@ describe("SessionStore", () => {
     assert.equal((await new SessionStore(join(dir, "sessions")).readMeta(ID))?.keepLocal, true);
   });
 
+  test("addOpenedRefs：并进已有的、去重，写的会话自己不记进自己的清单", async () => {
+    await store.ensureSession(meta({ openedRefs: [OTHER] }));
+    await store.addOpenedRefs(ID, [ID, OTHER]);
+    assert.deepEqual((await new SessionStore(join(dir, "sessions")).readMeta(ID))?.openedRefs, [OTHER]);
+  });
+
+  test("setChatShare：收回的聊天记 keepLocal（引用时默认只给名字）；再共享出去就清掉", async () => {
+    await store.ensureSession(meta({ kind: "chat" }));
+    await store.setChatShare(ID, { workspaceId: "ws-1", linkId: "link-1" });
+    assert.equal((await store.readMeta(ID))?.keepLocal, undefined);
+    await store.setChatShare(ID, null);
+    const taken = await new SessionStore(join(dir, "sessions")).readMeta(ID);
+    assert.equal(taken?.sharedTo, undefined);
+    assert.equal(taken?.keepLocal, true);
+    await store.setChatShare(ID, { workspaceId: "ws-1", linkId: "link-1" });
+    assert.equal((await store.readMeta(ID))?.keepLocal, undefined);
+  });
+
   test("setStarred 对不存在的会话悄悄不做", async () => {
     await store.setStarred(ID, true);
     assert.deepEqual(await store.list(), []);

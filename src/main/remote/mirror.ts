@@ -22,12 +22,25 @@ import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { isMirroredSession, MIRROR_OWNER_ONLINE_MS, mirrorWorkspaceOf, parseMirrorLink, parseMirrorSessionMeta, type MirrorSource } from "../../shared/cloud-mirror.ts";
+import {
+  isMirroredSession,
+  isReferableSession,
+  mirrorWorkspaceOf,
+  MIRROR_OWNER_ONLINE_MS,
+  openableOnSend,
+  parseMirrorFilesIndex,
+  parseMirrorLink,
+  parseMirrorSessionMeta,
+  type MirrorFilesIndex,
+  type MirrorSource,
+  type ReferenceLinkAt,
+} from "../../shared/cloud-mirror.ts";
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
+import { syncSessionFiles, type FilesSyncCall, type LocalOutput } from "./mirror-files.ts";
 import { mirrorLine, readsOtherSession } from "./mirror-transform.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
@@ -38,6 +51,12 @@ interface MirrorSessionSource {
   recordPath(id: string): string;
   /** null = 不在或读不出来；内存索引里没有时用它确认，不拿「索引里没有」当证据 */
   readMeta(id: string): Promise<SessionMeta | null>;
+}
+
+/** openOnSend 写 meta 用 */
+interface MirrorSessionWriter {
+  setKeepLocal(id: string, keepLocal: boolean): Promise<void>;
+  addOpenedRefs(id: string, ids: readonly string[]): Promise<void>;
 }
 
 interface MirrorTimers {
@@ -62,6 +81,8 @@ interface MirrorTuning {
   slowRetryMs: number;
   /** 一条会话的推送被确定性地拒了之后隔离多久 */
   rejectRetryMs: number;
+  /** 一轮最多传这么多字节的产出文件，剩下的留到下一轮 */
+  filesBytesPerRun: number;
 }
 
 function defaultMirrorTuning(platform: NodeJS.Platform = process.platform): MirrorTuning {
@@ -77,6 +98,7 @@ function defaultMirrorTuning(platform: NodeJS.Platform = process.platform): Mirr
     maxPushesPerRun: 40,
     slowRetryMs: 10 * 60_000,
     rejectRetryMs: 60 * 60_000,
+    filesBytesPerRun: 64 * 1024 * 1024,
   };
 }
 
@@ -88,6 +110,12 @@ interface MirrorServiceDeps {
   exec?: SshExecutor;
   /** 随推送 / 心跳写进 link.json 的 running */
   running?: () => readonly string[];
+  /** 一条会话的产出文件（mirror-files.ts 的 localOutputs）；不给 = 不传产出 */
+  outputs?: ((meta: SessionMeta) => Promise<LocalOutput[]>) | null;
+  /** 不给 = openOnSend 什么都不记 */
+  writer?: MirrorSessionWriter | null;
+  /** openOnSend 把特意打开的会话改回不留在本地，前后各调一次，同 session:set-keep-local（评论跟着会话走）；它失败不拦改动 */
+  onKeepLocal?: (id: string, keepLocal: boolean, phase: "before" | "after") => Promise<void>;
   onChange?: (views: CloudLinkView[]) => void;
   now?: () => number;
   timers?: MirrorTimers;
@@ -101,6 +129,7 @@ interface CloudCopy {
   title: string;
   archived: boolean;
   chat: boolean;
+  referred: boolean;
 }
 
 interface Staging {
@@ -139,6 +168,10 @@ interface LinkRuntime {
   swept: boolean;
   /** → 到什么时候之前不再试 */
   rejected: Map<string, number>;
+  /** 互联电脑上每条副本的产出 index（mirror-state 带回来的）；null 同 cloud */
+  cloudFiles: Map<string, MirrorFilesIndex>;
+  /** 产出要再对一次账的会话 */
+  filesDirty: Set<string>;
   state: CloudLinkState;
   failure: CloudLinkFailure | null;
   syncedAt: number | null;
@@ -189,6 +222,8 @@ interface PushItem {
   archived?: true;
   /** 只有聊天才带 */
   kind?: "chat";
+  /** 只有经引用传的才带 */
+  referred?: true;
 }
 
 interface Step {
@@ -224,7 +259,7 @@ function anchorOf(head: Buffer, tail: Buffer): string {
 
 function copyOf(raw: unknown): CloudCopy | null {
   const meta = parseMirrorSessionMeta(raw);
-  return meta === null ? null : { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived, chat: meta.chat };
+  return meta === null ? null : { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived, chat: meta.chat, referred: meta.referred };
 }
 
 function parsePushResult(raw: unknown): PushResult | null {
@@ -287,9 +322,13 @@ function transformLines(raw: Buffer): Buffer {
   return Buffer.from(out.join(""), "utf8");
 }
 
-/** 缺席 = 没归档 / 不是聊天，与云端 meta 同一口径 */
-function marksOf(meta: SessionMeta): { archived?: true; kind?: "chat" } {
-  return { ...(meta.archived ? { archived: true as const } : {}), ...(meta.kind === "chat" ? { kind: "chat" as const } : {}) };
+/** 缺席 = 没归档 / 不是聊天 / 是工作区里的会话，与云端 meta 同一口径 */
+function marksOf(meta: SessionMeta, referred: boolean): { archived?: true; kind?: "chat"; referred?: true } {
+  return {
+    ...(meta.archived ? { archived: true as const } : {}),
+    ...(meta.kind === "chat" ? { kind: "chat" as const } : {}),
+    ...(referred ? { referred: true as const } : {}),
+  };
 }
 
 function lastBytes(previous: Buffer, more: Buffer, max: number): Buffer {
@@ -343,6 +382,9 @@ export class MirrorService {
       ...deps,
       exec: deps.exec ?? createSystemSshExecutor(),
       running: deps.running ?? (() => []),
+      outputs: deps.outputs ?? null,
+      writer: deps.writer ?? null,
+      onKeepLocal: deps.onKeepLocal ?? (() => Promise.resolve()),
       onChange: deps.onChange ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
       timers: deps.timers ?? { set: (run, ms) => setTimeout(run, ms).unref(), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
@@ -396,21 +438,30 @@ export class MirrorService {
 
   onPhase(id: string): void {
     if (this.runtimes.size === 0) return;
-    const rt = this.linkOf(this.deps.sessions.indexedMeta(id));
-    if (rt === null) return;
-    rt.alive = true;
-    this.schedule(rt);
+    for (const rt of this.targetsOf(this.deps.sessions.indexedMeta(id))) {
+      rt.alive = true;
+      this.schedule(rt);
+    }
   }
 
-  /** 它曾在别的关联的云端副本里（迁出 / 删了）→ 那个关联也标脏，运行时把副本删掉 */
+  /**
+   * 它曾在别的关联的云端副本里（迁出 / 删了）→ 那个关联也标脏，运行时把副本删掉。
+   * 它引用开给同伴的会话跟着变（新引用了一条、它自己换了关联 / 留在本地了）→ 那些会话也标脏
+   */
   private touch(id: string, replaced: boolean): void {
     if (this.runtimes.size === 0) return;
-    const target = this.linkOf(this.deps.sessions.indexedMeta(id));
+    const affected = this.noteRefs(id);
+    this.touchOne(id, replaced);
+    for (const ref of affected) this.touchOne(ref, false);
+  }
+
+  private touchOne(id: string, replaced: boolean): void {
+    const targets = this.targetsOf(this.deps.sessions.indexedMeta(id));
     for (const rt of this.runtimes.values()) {
       if (rt.link.pendingUnlink) continue;
-      if (rt === target || rt.cloud?.has(id) === true || rt.staging.has(id) || rt.uploading.has(id)) {
+      if (targets.has(rt) || rt.cloud?.has(id) === true || rt.staging.has(id) || rt.uploading.has(id)) {
         rt.dirty.add(id);
-        if (replaced && rt === target) {
+        if (replaced && targets.has(rt)) {
           rt.regenerate.add(id);
           rt.rejected.delete(id); // 整份换了：被拒的那份内容不在了，再试
         }
@@ -419,12 +470,89 @@ export class MirrorService {
     }
   }
 
+  /** 引用者 → 它记着的 openedRefs 与它当时所在的关联；被引用者 → 引用它的会话 */
+  private readonly refsOf = new Map<string, { refs: readonly string[]; link: LinkRuntime | null }>();
+  private readonly referrers = new Map<string, Set<string>>();
+
+  /** 记下这条会话现在的 openedRefs；回要重算去向的被引用会话（引用变了的，或引用者换了关联的全部） */
+  private noteRefs(id: string): Set<string> {
+    const meta = this.deps.sessions.indexedMeta(id);
+    const refs = meta?.openedRefs ?? [];
+    const link = this.linkOf(meta);
+    const before = this.refsOf.get(id);
+    const affected = new Set<string>();
+    if (before === undefined && refs.length === 0) return affected;
+    const previous = before?.refs ?? [];
+    for (const ref of previous) if (!refs.includes(ref)) this.referrers.get(ref)?.delete(id);
+    for (const ref of refs) {
+      const set = this.referrers.get(ref) ?? new Set<string>();
+      set.add(id);
+      this.referrers.set(ref, set);
+    }
+    const moved = before !== undefined && before.link !== link;
+    for (const ref of new Set([...previous, ...refs])) {
+      if (moved || !previous.includes(ref) || !refs.includes(ref)) affected.add(ref);
+    }
+    if (refs.length === 0) this.refsOf.delete(id);
+    else this.refsOf.set(id, { refs, link });
+    return affected;
+  }
+
+  /**
+   * 这条会话的副本该在哪几条关联里：它自己工作区的那条（isMirroredSession），加上引用开给同伴、本身又在上传的会话所在的那些
+   * （shared/cloud-mirror.ts 的 referredByLink，同一个判定）
+   */
+  private targetsOf(meta: SessionMeta | undefined): Set<LinkRuntime> {
+    const out = new Set<LinkRuntime>();
+    if (meta === undefined) return out;
+    const own = this.linkOf(meta);
+    if (own !== null) out.add(own);
+    const referrers = this.referrers.get(meta.id);
+    if (referrers === undefined || referrers.size === 0 || !isReferableSession(meta, this.referenceLinks())) return out;
+    for (const referrerId of referrers) {
+      const referrer = this.deps.sessions.indexedMeta(referrerId);
+      if (referrer?.openedRefs?.includes(meta.id) !== true) continue;
+      const rt = this.linkOf(referrer);
+      if (rt !== null) out.add(rt);
+    }
+    return out;
+  }
+
+  private referenceLinks(): ReferenceLinkAt[] {
+    return [...this.runtimes.values()].map((rt) => ({
+      localWorkspaceId: rt.link.localWorkspaceId,
+      linkId: rt.link.linkId,
+      computerId: rt.link.computerId,
+      pendingUnlink: rt.link.pendingUnlink,
+    }));
+  }
+
   private linkOf(meta: SessionMeta | undefined): LinkRuntime | null {
     const workspaceId = meta === undefined ? null : mirrorWorkspaceOf(meta);
     if (meta === undefined || workspaceId === null) return null;
     const rt = this.runtimes.get(workspaceId);
     if (rt === undefined || rt.link.pendingUnlink) return null;
     return isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId) ? rt : null;
+  }
+
+  /**
+   * 输入框发送时用户留着「开给同伴」的会话：按此刻的 meta 与关联再判一次（openableOnSend），过了的记进写的会话的 openedRefs，
+   * 其中原本留在本地的改回不留在本地。回真正记下的
+   */
+  async openOnSend(writingId: string, ids: readonly string[]): Promise<string[]> {
+    const writer = this.deps.writer;
+    if (ids.length === 0 || writer === null) return [];
+    const metas = await this.deps.sessions.list();
+    const links = this.referenceLinks();
+    const { open, unkeep } = openableOnSend({ writing: metas.find((meta) => meta.id === writingId) ?? null, ids, links, metas });
+    if (open.length === 0) return [];
+    await writer.addOpenedRefs(writingId, open);
+    for (const id of unkeep) {
+      await this.deps.onKeepLocal(id, false, "before").catch(() => undefined);
+      await writer.setKeepLocal(id, false);
+      await this.deps.onKeepLocal(id, false, "after").catch(() => undefined);
+    }
+    return open;
   }
 
   async links(): Promise<CloudLinkView[]> {
@@ -488,8 +616,10 @@ export class MirrorService {
     const rt = this.addRuntime(link, next);
     rt.cloud = new Map();
     rt.reconcileAt = this.deps.now();
-    for (const meta of await this.deps.sessions.list()) {
-      if (this.linkOf(meta) === rt) rt.dirty.add(meta.id);
+    const all = await this.deps.sessions.list();
+    for (const meta of all) this.noteRefs(meta.id);
+    for (const meta of all) {
+      if (this.targetsOf(meta).has(rt)) rt.dirty.add(meta.id);
     }
     this.emit();
     this.schedule(rt, 0);
@@ -551,6 +681,8 @@ export class MirrorService {
       sweep: null,
       swept: (link.transformRev ?? 0) >= MIRROR_TRANSFORM_REV,
       rejected: new Map(),
+      cloudFiles: new Map(),
+      filesDirty: new Set(),
       state: link.pendingUnlink ? "pending-unlink" : "syncing",
       failure: null,
       syncedAt: null,
@@ -636,7 +768,7 @@ export class MirrorService {
       this.setTimer(rt, "backoff", heartbeatMs);
       return;
     }
-    if (rt.again || rt.dirty.size > 0 || rt.staging.size > 0) {
+    if (rt.again || rt.dirty.size > 0 || rt.staging.size > 0 || rt.filesDirty.size > 0) {
       rt.again = false;
       this.schedule(rt);
       return;
@@ -678,6 +810,7 @@ export class MirrorService {
           this.emit();
         }
         await this.upload(rt, host);
+        await this.uploadFiles(rt, host);
         // 这一轮隔离了会话：心跳必推——它也失败（磁盘满、助手坏了）说明不是那几条的问题，隔离作废
         const isolated = [...rt.rejected.keys()].some((id) => !rejectedBefore.has(id));
         if (rt.alive || isolated) await this.push(rt, host, []);
@@ -731,9 +864,18 @@ export class MirrorService {
     const cloud = new Map<string, CloudCopy>();
     for (const raw of Array.isArray(rawSessions) ? rawSessions : []) {
       const meta = parseMirrorSessionMeta(raw);
-      if (meta !== null) cloud.set(meta.sessionId, { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived, chat: meta.chat });
+      if (meta !== null) cloud.set(meta.sessionId, { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived, chat: meta.chat, referred: meta.referred });
     }
     rt.cloud = cloud;
+    rt.cloudFiles = new Map();
+    const rawFiles = typeof data === "object" && data !== null ? Reflect.get(data, "files") : null;
+    if (typeof rawFiles === "object" && rawFiles !== null) {
+      for (const id of cloud.keys()) {
+        const index = parseMirrorFilesIndex(Reflect.get(rawFiles, id));
+        if (index !== null) rt.cloudFiles.set(id, index);
+      }
+    }
+    for (const id of cloud.keys()) rt.filesDirty.add(id);
     rt.reconcileAt = this.deps.now();
     if (typeof data === "object" && data !== null && Reflect.get(data, "targetMissing") === true) {
       rt.state = "target-missing";
@@ -742,8 +884,10 @@ export class MirrorService {
       return false;
     }
     for (const id of cloud.keys()) rt.dirty.add(id);
-    for (const meta of await this.deps.sessions.list()) {
-      if (this.linkOf(meta) === rt) rt.dirty.add(meta.id);
+    const all = await this.deps.sessions.list();
+    for (const meta of all) this.noteRefs(meta.id);
+    for (const meta of all) {
+      if (this.targetsOf(meta).has(rt)) rt.dirty.add(meta.id);
     }
     if (!rt.swept) {
       // 只读本机盘，按云端每条副本已覆盖的字节数看那一段（之后的新行本来就按新规则传）
@@ -806,9 +950,16 @@ export class MirrorService {
         for (const id of [...stale.slice(start), ...queue]) rt.dirty.add(id);
         throw error;
       }
-      for (const id of chunk) cloud.delete(id);
+      for (const id of chunk) {
+        cloud.delete(id);
+        rt.cloudFiles.delete(id);
+        rt.filesDirty.delete(id);
+      }
     }
-    for (const id of queue) rt.uploading.add(id);
+    for (const id of queue) {
+      rt.uploading.add(id);
+      rt.filesDirty.add(id);
+    }
     try {
       await this.uploadQueue(rt, host, cloud, queue);
     } finally {
@@ -885,6 +1036,47 @@ export class MirrorService {
     }
   }
 
+  /**
+   * 副本已在互联电脑上、还该在这条关联里的会话，对一次产出的账。连不上照抛（整个关联退避）；某一条被助手拒了
+   * （副本刚好不在、内容没传齐）只跳过那一条，下一轮再来。一轮的字节数有上限，剩下的留着
+   */
+  private async uploadFiles(rt: LinkRuntime, host: RemoteHostConfig): Promise<void> {
+    const outputs = this.deps.outputs;
+    if (outputs === null) {
+      rt.filesDirty.clear();
+      return;
+    }
+    if (rt.cloud === null || rt.filesDirty.size === 0) return;
+    let budget = this.deps.tuning.filesBytesPerRun;
+    for (const id of [...rt.filesDirty]) {
+      const meta = this.deps.sessions.indexedMeta(id);
+      if (meta === undefined || !rt.cloud.has(id) || !this.targetsOf(meta).has(rt)) {
+        rt.filesDirty.delete(id);
+        continue;
+      }
+      const local = await outputs(meta);
+      this.ensureLive(rt);
+      const call: FilesSyncCall = (cmd: string, args: Record<string, unknown>, body?: string) =>
+        this.call(rt, host, cmd, { linkId: rt.link.linkId, identityId: rt.link.ownerId, ...args }, body);
+      try {
+        const result = await syncSessionFiles({ sessionId: id, local, cloud: rt.cloudFiles.get(id), call, budget });
+        budget -= result.uploaded;
+        if (result.index === null) return;
+        rt.cloudFiles.set(id, result.index);
+        rt.filesDirty.delete(id);
+      } catch (error) {
+        // 不认识产出命令的助手（只有手动换过助手才会遇到：每个客户端带自己那一版）：这一轮不传产出，副本照常
+        if (error instanceof HelperCallError && error.code === "unknown-command") {
+          rt.filesDirty.clear();
+          return;
+        }
+        if (!isRejection(error)) throw error;
+        rt.filesDirty.delete(id);
+      }
+      if (budget <= 0) return;
+    }
+  }
+
   /** null = 这一步单推也被拒了（调用方隔离那条会话）。别的错照抛 */
   private async pushIsolating(rt: LinkRuntime, host: RemoteHostConfig, steps: readonly Step[]): Promise<(PushResult | null)[]> {
     try {
@@ -902,7 +1094,8 @@ export class MirrorService {
   private async plan(rt: LinkRuntime, id: string, copy: CloudCopy | undefined): Promise<Step | null> {
     const meta = this.deps.sessions.indexedMeta(id);
     // 判定之后到这里的几次 await 之间，会话可能刚被设成留在本地 / 迁出：那就一个字节都不传
-    if (meta === undefined || this.linkOf(meta) !== rt) return null;
+    if (meta === undefined || !this.targetsOf(meta).has(rt)) return null;
+    const referred = this.linkOf(meta) !== rt;
     const staging = rt.staging.get(id);
     if (staging !== undefined) return this.stageStep(rt, id, meta, staging);
     let handle: FileHandle;
@@ -926,8 +1119,8 @@ export class MirrorService {
       const from = copy?.source.bytes ?? 0;
       const raw = size > from ? await readLines(handle, from, size, this.deps.tuning.pushBytes / 2) : Buffer.alloc(0);
       if (raw.length === 0) {
-        // 标题、归档或聊天标记变了只换云端的 meta（日志一个字节不动）
-        if (copy === undefined || (copy.title === meta.title && copy.archived === meta.archived && copy.chat === (meta.kind === "chat"))) return null;
+        // 标题、归档、聊天或经引用标记变了只换云端的 meta（日志一个字节不动）
+        if (copy === undefined || (copy.title === meta.title && copy.archived === meta.archived && copy.chat === (meta.kind === "chat") && copy.referred === referred)) return null;
         const item: PushItem = {
           sessionId: id,
           op: "meta",
@@ -936,7 +1129,7 @@ export class MirrorService {
           sha256: sha256(Buffer.alloc(0)),
           title: meta.title,
           createdAt: meta.createdAt,
-          ...marksOf(meta),
+          ...marksOf(meta, referred),
         };
         return this.simpleStep(rt, item, Buffer.alloc(0));
       }
@@ -953,7 +1146,7 @@ export class MirrorService {
         source: { bytes: end, anchor: anchorOf(head, tail) },
         title: meta.title,
         createdAt: meta.createdAt,
-        ...marksOf(meta),
+        ...marksOf(meta, referred),
       };
       return this.simpleStep(rt, item, data);
     } finally {
@@ -1007,7 +1200,7 @@ export class MirrorService {
         source: { bytes: staging.offset, anchor: anchorOf(staging.head, staging.tail) },
         title: meta.title,
         createdAt: meta.createdAt,
-        ...marksOf(meta),
+        ...marksOf(meta, this.linkOf(meta) !== rt),
       };
       return {
         item,
@@ -1057,7 +1250,7 @@ export class MirrorService {
   }
 
   private async push(rt: LinkRuntime, host: RemoteHostConfig, steps: readonly Step[]): Promise<PushResult[]> {
-    const running = this.deps.running().filter((id) => this.linkOf(this.deps.sessions.indexedMeta(id)) === rt);
+    const running = this.deps.running().filter((id) => this.targetsOf(this.deps.sessions.indexedMeta(id)).has(rt));
     const data = await this.call(
       rt,
       host,
@@ -1086,7 +1279,7 @@ export class MirrorService {
     const meta = this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id)) ?? undefined;
     if (meta !== undefined) {
       if (rt.link.pendingUnlink) return "keep"; // 停止共享中：整个关联一起删，不逐条动
-      return isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId) ? "share" : "remove";
+      return this.targetsOf(meta).has(rt) ? "share" : "remove";
     }
     // meta 不在：只有日志也不在了才算删了（store.remove 删的就是这两样）
     try {
@@ -1123,14 +1316,14 @@ export class MirrorService {
       pendingSessions: rt.link.pendingUnlink
         ? 0
         : [...new Set([...rt.dirty, ...rt.staging.keys()])].filter((id) => !this.hiddenFrom(rt, this.deps.sessions.indexedMeta(id))).length,
-      rejectedSessions: rt.link.pendingUnlink ? 0 : [...rt.rejected.keys()].filter((id) => this.linkOf(this.deps.sessions.indexedMeta(id)) === rt).length,
+      rejectedSessions: rt.link.pendingUnlink ? 0 : [...rt.rejected.keys()].filter((id) => this.targetsOf(this.deps.sessions.indexedMeta(id)).has(rt)).length,
       failure: rt.link.pendingUnlink || rt.state !== "failing" ? null : rt.failure,
     }));
   }
 
   private hiddenFrom(rt: LinkRuntime, meta: SessionMeta | undefined): boolean {
     if (meta === undefined) return false;
-    if (meta.kind === "chat") return this.linkOf(meta) !== rt;
+    if (meta.kind === "chat") return !this.targetsOf(meta).has(rt);
     return meta.keepLocal === true;
   }
 

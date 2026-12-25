@@ -139,6 +139,17 @@ export function isSharedChat(session: RemoteSessionSummary): boolean {
   return session.origin?.chat === true;
 }
 
+/** 同伴页签里一行挂的安静标记，按显示顺序。referred：主人共享着的会话引用了它才开给同伴（不在这个工作区里） */
+export type MateMark = "referred" | "chat" | "byAgent";
+
+export function mateMarks(session: RemoteSessionSummary): MateMark[] {
+  return [
+    ...(session.origin?.referred === true ? (["referred"] as const) : []),
+    ...(isSharedChat(session) ? (["chat"] as const) : []),
+    ...(session.byAgent === true ? (["byAgent"] as const) : []),
+  ];
+}
+
 export interface MatesGroups {
   tasks: RemoteSessionSummary[];
   chats: RemoteSessionSummary[];

@@ -57,6 +57,7 @@ import { outboxLanded, type OutboxEntry } from "../../../../shared/outbox.ts";
 import { admitImages, promptImagesBytes, readAsPromptImage, rejectionText, type ComposerImage } from "../../shell/composer-images.ts";
 import { PROMPT_IMAGE_MIME_TYPES, PROMPT_IMAGE_MAX_COUNT, type PromptImage } from "../../../../shared/prompt-images.ts";
 import { insertImageRefs, removeImageRef } from "../../../../shared/prompt-image-refs.ts";
+import { openedOnSend, shareOfScope, type ShareScope } from "./share-scope.ts";
 import { collapseTaskTags, expandTaskTokens, insertLinkedToken, insertTaskToken, type LinkedSessionRef, type TaskRef } from "../../../../shared/task-ref.ts";
 import { linkedSessionStore } from "../remote/linked-sessions.ts";
 import { admitQuotes, composerQuotesSent, noteComposerQuote, pendingIdsOf, quoteBasket, removeComposerQuote } from "./quote-basket.ts";
@@ -464,6 +465,11 @@ export interface ChatSession {
    */
   keepLocalNext: boolean;
   setKeepLocalNext: (next: boolean) => void;
+  /**
+   * 输入框上方「同伴能不能打开」那几行（share-scope.ts）的当下结论，由视图每次渲染写进来：发送时据此给引用标签写 share（给读者看），
+   * 并把留着「开给同伴」的会话 id 放进发送请求的 openRefs（主进程只认这份、再判一次）。null = 正在写的会话不共享
+   */
+  shareScopeRef: { current: ShareScope | null };
   /** 乐观回显：发出即画的用户气泡（真回显事件一到即清）。ephemeral */
   pendingEcho: { blocks: readonly string[] } | null;
 }
@@ -1003,6 +1009,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
             text: head.text,
             ...imagesField(head.images),
             ...filesField(head.files),
+            ...openRefsField(head.openRefs),
             ...turn,
           }),
         );
@@ -1505,6 +1512,11 @@ function filesField(files: readonly ComposerFileRef[] | undefined): { files?: Pr
     : {};
 }
 
+/** 输入框上方留着「开给同伴」的会话：空就不带字段 */
+function openRefsField(ids: readonly string[] | undefined): { openRefs?: string[] } {
+  return ids !== undefined && ids.length > 0 ? { openRefs: [...ids] } : {};
+}
+
 export function useSessionView(engine: SessionEngine, key: string): ChatSession {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -1516,6 +1528,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   const [cwd, setCwd] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [keepLocalNext, setKeepLocalNext] = useState(false);
+  const shareScopeRef = useRef<ShareScope | null>(null);
   const [model, setModel] = useState<{ providerId: string; modelId: string } | null>(null);
   // alignThinking 判「真值是不是当前型号报的」用的镜像：注册只发生一次，闭包里的 model 会陈旧
   const modelRef = useRef<{ providerId: string; modelId: string } | null>(null);
@@ -2259,7 +2272,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       workspace: string | null,
       resume: { piSessionFile: string } | null,
       images?: readonly PromptImage[],
-      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; keepLocal?: true; kind?: "chat"; fromChat?: ChatHandoffSource },
+      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; keepLocal?: true; kind?: "chat"; fromChat?: ChatHandoffSource; openRefs?: readonly string[] },
     ): Promise<void> => {
       if (model === null) {
         engine.setError(engine.modelMissingText());
@@ -2284,6 +2297,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           text,
           ...imagesField(images),
           ...filesField(extras?.files),
+          ...openRefsField(extras?.openRefs),
           cwd: target,
           workspaceId: workspace,
           resume,
@@ -2343,10 +2357,11 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     // 句中的 [任务 xxxxxxxx] 就地展开成 <referenced_task id title />（shared/task-ref.ts）
     const raw = composeQuotedMessage(
       resolveQuotes(quotes),
-      expandTaskTokens(own, engine.sessions, linkedSessionStore.get()),
+      expandTaskTokens(own, engine.sessions, linkedSessionStore.get(), shareOfScope(shareScopeRef.current)),
       getOpenDocument() ?? undefined,
     );
     const text = assemblePasteDraft(raw, pasted);
+    const openRefs = openedOnSend(shareScopeRef.current);
     engine.setError(null);
     // 手动压缩指令在本地拦下，**不发给模型**——发出去模型会角色扮演一段
     // 「摘要」贴进对话，而什么都没压缩（真实发生过的事故）。
@@ -2439,6 +2454,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           // 队列存 renderer 原生形状（带 id），投递 / 撤回原样交出或退回输入框。
           // 粘贴块已内联进 text（token 换块），撤回时 draftFromSentText 拆回来
           ...(files.length > 0 ? { files } : {}),
+          ...(openRefs.length > 0 ? { openRefs } : {}),
         }),
       );
       setDraft("");
@@ -2501,6 +2517,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         ...(into?.autoCompact === false ? { autoCompact: false as const } : {}),
         ...(keepLocal ? { keepLocal: true as const } : {}),
         ...(newChat ? { kind: "chat" as const } : {}),
+        openRefs,
       });
     } catch (cause) {
       engine.setError(cause instanceof Error ? cause.message : String(cause));
@@ -3387,7 +3404,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
             })
           : item.text;
       const images = imagesField(item.kind === "text" ? item.images : undefined);
-      const extras = item.kind === "text" ? { ...filesField(item.files) } : {};
+      const extras = item.kind === "text" ? { ...filesField(item.files), ...openRefsField(item.openRefs) } : {};
       // 留回填快照（wafo 二轮：出队后失败即丢——9e2d7e5 的回填没覆盖这条路径）：
       // 已从队列删掉，失败时 nowhere 可归，只有快照能把内容放回输入框。排队时引用
       // 已展开进 text，这里解析回净文与 chip（撤回 restoreToDraft 同纪律），输入框
@@ -3554,6 +3571,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     setIntentEnabled,
     keepLocalNext,
     setKeepLocalNext,
+    shareScopeRef,
     workspaces: engine.workspaces,
     addWorkspace,
     inConversation: sessionId !== null || opened !== null,

@@ -441,6 +441,12 @@ export interface SessionMeta {
    * 子会话跟着根会话走（子会话本来就不传）。新会话在首轮建 meta 时落（输入框旁的开关），之后经 session:set-keep-local 改
    */
   keepLocal?: true;
+  /**
+   * 从这条会话发消息时，用户在输入框上方留着「开给同伴」、主进程再判过的本机会话 id（agent-ipc.ts 的 SubmitAgentInput.openRefs）。
+   * 从不从消息正文里解析。只增不减：撤回那条消息不收回，收回走被引用那条的「留在本地」。缺席 = 没有。
+   * 只有这条会话本身在上传时才生效（shared/cloud-mirror.ts 的 referredByLink）
+   */
+  openedRefs?: string[];
   /* 星标是**可选**字段：它落地前构造的 meta 字面量不写，落盘即缺席，读回 parse 补默认。 */
   /**
    * 星标：用户的价值标记，**与任务状态正交**——星一个会话说的是「值得回来翻」，
@@ -775,6 +781,30 @@ export function parseAgentStats(raw: unknown): AgentStats | null {
 function str(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
+
+/** 一条会话最多记这么多条开给同伴的引用；再多的不记（不开） */
+export const OPENED_REFS_MAX = 200;
+
+const OPENED_REF_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function parseOpenedRefs(raw: unknown): { openedRefs?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const ids = [...new Set(raw.filter((id): id is string => typeof id === "string" && OPENED_REF_RE.test(id)))].slice(0, OPENED_REFS_MAX);
+  return ids.length === 0 ? {} : { openedRefs: ids };
+}
+
+/** 已记的加上新的（去重、封顶）；没有新的回 null（调用方不写 meta） */
+export function mergeOpenedRefs(current: readonly string[] | undefined, added: readonly string[]): string[] | null {
+  const have = new Set(current ?? []);
+  const fresh = added.filter((id) => OPENED_REF_RE.test(id) && !have.has(id));
+  if (fresh.length === 0) return null;
+  const next = [...(current ?? [])];
+  for (const id of fresh) {
+    if (next.length >= OPENED_REFS_MAX) break;
+    if (!next.includes(id)) next.push(id);
+  }
+  return next.length === (current ?? []).length ? null : next;
+}
 /**
  * 解析磁盘上的一份 meta。**坏了返回 null，调用方跳过这条**，而不是补一个默认值——
  * 一条 id 是编出来的会话比少列一条更糟：它会指向一个不存在的 transcript，
@@ -854,6 +884,7 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
     ...(value["autoCompact"] === true || value["autoCompact"] === false ? { autoCompact: value["autoCompact"] } : {}),
     // 留在本地：缺席 / false = 照常共享；其余任何值（true 或坏值）都按留在本地——读不准就不上传
     ...(value["keepLocal"] === undefined || value["keepLocal"] === false ? {} : { keepLocal: true as const }),
+    ...parseOpenedRefs(value["openedRefs"]),
     // 电脑使用授权：坏值 / 缺席都当 unset——老会话不会因加字段就凭空获得桌面权限
     ...(computerUseConsent === "unset" ? {} : { computerUseConsent }),
     // 结局原因只随非 unset 的授权保留：unset 时它是上一局的残影，读出来只会误导

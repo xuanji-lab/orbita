@@ -48,6 +48,7 @@ import { useCloudLinks } from "./shell/use-cloud-links.ts";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
+import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
 import { linkedDrag, taskDrag } from "./shell/ref-drop.ts";
 import { handoffStore, useHandoffs } from "./features/chat/handoff-store.ts";
 import type { HandoffView } from "@shared/handoff";
@@ -928,7 +929,7 @@ export function App() {
   const titleMenuOf = (id: string, view: ChatSession): TitleMenuSpec | undefined => {
     const meta = view.sessions.find((item) => item.id === id);
     if (meta === undefined) return undefined;
-    return { kind: "local", meta, session: view, scope: sessionMenuScope(meta, cloudLinks, view.workspaces, chatToTask), onMove: moveFromTitle };
+    return { kind: "local", meta, session: view, scope: sessionMenuScope(meta, cloudLinks, view.workspaces, chatToTask, view.sessions), onMove: moveFromTitle };
   };
   useEffect(() => {
     if (pendingHandoff === null || mainOpenId !== pendingHandoff.chatId) return;
@@ -1409,6 +1410,9 @@ export function App() {
     setDrawerFocus({ tab: key, token: drawerFocusTokenRef.current });
     setRightPanel("drawer");
   };
+  const openRemoteRef = useRef(openRemoteSession);
+  openRemoteRef.current = openRemoteSession;
+  const remoteRefs = useMemo(() => ({ snapshot: remoteSnapshot, open: (target: RemoteChatTarget) => openRemoteRef.current(target) }), [remoteSnapshot]);
   const openLinkedSession = (ref: string): void => {
     const target = linkedTargetOf(remoteSnapshot, ref);
     if (target !== null) openRemoteSession(target);
@@ -2227,6 +2231,7 @@ export function App() {
   return (
     <LocaleContext.Provider value={locale}>
     <MainQuoteDestinationContext.Provider value={mainQuoteDestination}>
+    <RemoteRefsContext.Provider value={remoteRefs}>
     <DocPaperContext.Provider value={docPaper}>
     <ExperimentalFeaturesContext.Provider value={experimentalFeatures}>
     <ProcessViewContext.Provider value={settings.processView ?? "chapters"}>
@@ -2827,6 +2832,7 @@ export function App() {
     </ProcessViewContext.Provider>
     </ExperimentalFeaturesContext.Provider>
     </DocPaperContext.Provider>
+    </RemoteRefsContext.Provider>
     </MainQuoteDestinationContext.Provider>
     </LocaleContext.Provider>
   );

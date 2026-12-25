@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { PanelEmpty } from "./PanelEmpty";
@@ -37,7 +37,7 @@ import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
 import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
-import { moveTargetItems } from "./session-menu-items.ts";
+import { moveTargetItems, referredSessionIds } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
 import {
@@ -268,6 +268,8 @@ export function Sidebar(props: {
   /** 共享着的本地工作区（主人侧上传的状态，主进程推整份）；组头的共享键、行菜单的「留在本地」按它画 */
   const cloudLinks = useCloudLinks();
   const chatShare = { targets: chatShareTargets(cloudLinks, session.workspaces), onToTask: props.onChatToTask };
+  // 被共享着的会话引用、开给了同伴的（不在共享着的工作区里）：行尾画「经引用」，菜单给「留在本地」
+  const referredIds = useMemo(() => referredSessionIds(session.sessions, cloudLinks), [session.sessions, cloudLinks]);
   // 收起态页头点「新任务」（App 发的 nonce 信号）：展开后 TASKS 组跟着展开，
   // 新会话不落进收着的组里（与工具栏左胶囊「新任务」同一条纪律，信号从 App 来）
   useEffect(() => {
@@ -608,7 +610,7 @@ export function Sidebar(props: {
   }
 
   return (
-    <>
+    <ReferredContext.Provider value={referredIds}>
     <aside
       ref={asideRef}
       className="sidebar"
@@ -1125,9 +1127,12 @@ export function Sidebar(props: {
         zIndex: 5,
       }}
     />
-    </>
+    </ReferredContext.Provider>
   );
 }
+
+/** 被共享着的会话引用、开给了同伴的会话 id（referredByLink）；Sidebar 根上给，会话行读 */
+const ReferredContext = createContext<ReadonlySet<string>>(new Set());
 
 /**
  * 一个工作区，连同它自己的会话。
@@ -1805,6 +1810,7 @@ function SharedWorkspaceGroup(props: {
       ...(archived ? [t.teammates.mineArchived] : []),
       ...(session.byAgent === true ? [t.teammates.byAgentTip] : []),
       ...(session.origin?.chat === true ? [t.teammates.chatTip] : []),
+      ...(session.origin?.referred === true ? [t.teammates.referredTip] : []),
     ].join("\n");
     return (
       <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -1821,6 +1827,11 @@ function SharedWorkspaceGroup(props: {
         />
         <span className="task-row-tail">
           <span className="task-row-rest" aria-hidden="true">
+            {session.origin?.referred === true && (
+              <span className="row-referred" data-referred>
+                {t.teammates.referred}
+              </span>
+            )}
             {session.origin?.chat === true && (
               <span className="shared-mirror" data-chat>
                 <Icon name={CHAT_ICON} size={12} strokeWidth={1.8} />
@@ -2454,12 +2465,13 @@ function SessionRow(props: {
   const t = useT();
   const { meta, session } = props;
   const [editing, setEditing] = useState(false);
-  const { items, beforeToggle, localOnly, chatShared } = useSessionMenu({
+  const referredIds = useContext(ReferredContext);
+  const { items, beforeToggle, localOnly, chatShared, referred } = useSessionMenu({
     meta,
     session,
     moveIds: props.moveIds,
     onMove: props.onMove,
-    scope: { shared: props.shared, chatShare: props.chatShare },
+    scope: { shared: props.shared, chatShare: props.chatShare, referred: referredIds.has(meta.id) },
     onRename: () => setEditing(true),
   });
   // 行的运行态查它自己的槽：后台在跑的会话切走了也照样亮状态饼，与「当前看哪条」无关。
@@ -2518,6 +2530,8 @@ function SessionRow(props: {
               ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}`
               : chatShared !== null
                 ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.chatSharedTip(chatShared.name)}`
+              : referred
+                ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.referredTip}`
                 : t.time.lastActiveAt(meta.updatedAt)
           }
           tone={status?.tone}
@@ -2561,6 +2575,11 @@ function SessionRow(props: {
             <span className="task-row-local task-row-shared-in" data-chat-shared-in={chatShared.workspaceId}>
               <Icon name="server" size={11} strokeWidth={1.8} />
               <span>{chatShared.name}</span>
+            </span>
+          )}
+          {referred && (
+            <span className="row-referred" data-referred>
+              {t.sidebar.referred}
             </span>
           )}
           <span className="task-row-age">{ageLabel}</span>

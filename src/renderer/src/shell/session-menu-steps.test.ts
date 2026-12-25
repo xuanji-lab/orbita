@@ -19,7 +19,7 @@ const meta = (over: Partial<SessionMeta>): SessionMeta =>
   ({ id: "s-1", title: "整理结论", titleSource: "user", workspaceId: "ws-a", updatedAt: 0, ...over }) as SessionMeta;
 
 /** 一个人点菜单：记下要过的步、动过的操作；菜单项每次按当前这一步重新拼，和界面一样 */
-function harness(m: SessionMeta, opts: { shareable?: boolean; t?: Messages } = {}) {
+function harness(m: SessionMeta, opts: { shareable?: boolean; referred?: boolean; t?: Messages } = {}) {
   let step: SessionMenuStep = "main";
   const steps: SessionMenuStep[] = [];
   const ops: string[] = [];
@@ -43,6 +43,7 @@ function harness(m: SessionMeta, opts: { shareable?: boolean; t?: Messages } = {
       idCopied: false,
       onCopyId: (id) => ops.push(`copy ${id}`),
       shareable: opts.shareable ?? false,
+      referred: opts.referred ?? false,
       localComments: 0,
       childCount: 0,
       workbenchFiles: null,
@@ -67,7 +68,7 @@ function harness(m: SessionMeta, opts: { shareable?: boolean; t?: Messages } = {
     hit.onSelect?.();
     return hit.keepOpen === true;
   };
-  return { item, press, ops, steps, step: () => step };
+  return { item, press, ops, steps, step: () => step, ids: () => items().map((entry) => entry.id) };
 }
 
 const KINDS = [
@@ -179,5 +180,46 @@ describe("共享工作区里的任务：留在本地两步、共享这条一步"
     ok(!h.press("share-this"));
     deepStrictEqual(h.steps, []);
     deepStrictEqual(h.ops, ["keep-local t-9 false"]);
+  });
+});
+
+describe("经引用开给同伴的会话（不在共享着的工作区里）：也能留在本地，那一步说的是引用", () => {
+  const referred = meta({ id: "r-3", workspaceId: "ws-b" });
+
+  it("主列表里有「留在本地」，点它只换到那一步，没改", () => {
+    const h = harness(referred, { referred: true });
+    equal(h.item("keep-local").label, zh.sidebar.keepLocal);
+    ok(h.press("keep-local"));
+    equal(h.step(), "keep-local");
+    deepStrictEqual(h.steps, ["keep-local"]);
+    deepStrictEqual(h.ops, []);
+  });
+
+  it("那一步说同伴将打不开、看过的收不回，不提评论；确认把这一条设为留在本地", () => {
+    const h = harness(referred, { referred: true });
+    h.press("keep-local");
+    deepStrictEqual(h.ids(), ["fact", "cancel", "confirm"]);
+    equal(h.item("fact").label, zh.sidebar.referredKeepLocalFact);
+    equal(h.item("fact").fact, true);
+    ok(!h.press("confirm"));
+    deepStrictEqual(h.ops, ["keep-local r-3 true"]);
+  });
+
+  it("英文也是引用那一句", () => {
+    const h = harness(referred, { referred: true, t: en });
+    h.press("keep-local");
+    equal(h.item("fact").label, en.sidebar.referredKeepLocalFact);
+  });
+
+  it("共享工作区里的任务照旧：通常的事实行，加上评论那一行", () => {
+    const h = harness(meta({ id: "t-9" }), { shareable: true });
+    h.press("keep-local");
+    deepStrictEqual(h.ids(), ["fact", "comments", "cancel", "confirm"]);
+    equal(h.item("fact").label, zh.sidebar.keepLocalFact);
+    equal(h.item("comments").label, zh.sidebar.keepLocalComments);
+  });
+
+  it("没被引用、所在工作区也没共享：主列表里没有「留在本地」", () => {
+    ok(!harness(referred).ids().includes("keep-local"));
   });
 });

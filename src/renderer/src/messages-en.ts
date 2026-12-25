@@ -1465,6 +1465,10 @@ export const en = {
     chatToTaskFact: "Starts an agent task from this chat in the workspace you pick",
     chatKeepLocalFact: "Teammates lose this chat. What they already saw can't be taken back.",
     chatSharedTip: (workspace: string) => `Shared in ${workspace}: teammates can read it`,
+    /** 行尾的小标记：这条不在共享着的工作区里，但被一条共享着的会话引用、开给了同伴 */
+    referred: "Via reference",
+    referredTip: "A shared session refers to it, so teammates can open a read-only copy",
+    referredKeepLocalFact: "Teammates can no longer open it; the reference keeps only its name. What they already saw can't be taken back.",
     deleteTask: "Delete task…",
     deleteChat: "Delete chat…",
     unstar: "Unstar this task",
@@ -5431,6 +5435,25 @@ export const en = {
     otherSessionTip: "The session it read may not be shared, so what it read stays on the owner's computer.",
     localPanel: (where: string, what: string) => `This session runs ${where}; the ${what} here are this computer's and have nothing to do with it.`,
     localPanelHint: "Only the conversation is synced; files stay on that computer.",
+    /** 副本里一条引用打不开时，点它说为什么（share 属性，shared/task-ref.ts） */
+    refNameOnly: (title: string) => `Only the name of "${title}" was shared here; the session itself wasn't opened to you.`,
+    refElsewhere: (title: string) => `"${title}" lives on another linked computer; a reference never opens it here.`,
+    refGone: (title: string) => `"${title}" isn't available right now: it hasn't synced yet, or the owner took it back.`,
+    refOpenTip: (title: string) => `Open "${title}" (read-only)`,
+  },
+  /** 共享着的会话里写引用时，输入框上方「同伴能不能打开」的几行（share-scope.ts） */
+  shareScope: {
+    label: "What teammates can open",
+    opens: (title: string) => `Teammates will also be able to open "${title}" after you send`,
+    nameOnly: (title: string) => `Teammates will see only the name "${title}"`,
+    already: (title: string) => `Teammates can already open "${title}"`,
+    keptLocal: (title: string) => `"${title}" is kept local, so teammates see only its name`,
+    keptLocalOpens: (title: string) => `Teammates will be able to open "${title}"; it will no longer be kept local`,
+    elsewhere: (title: string) => `"${title}" is on another linked computer, so teammates see only its name`,
+    unavailable: (title: string) => `Teammates see only the name "${title}"`,
+    giveNameOnly: "Name only",
+    letOpen: "Let them open it",
+    openAnyway: "Open it to them",
   },
   /** 设置 › 互联；侧栏新建 / 移除共享工作区 */
   cloud: {
@@ -6156,6 +6179,8 @@ export const en = {
     mineArchived: "Archived on your other computer · read-only copy",
     byAgentTip: "An Orbita agent started this session in the signed person's name (a task sent to a linked computer)",
     chatTip: "Chat (the model had no tools)",
+    referred: "Via reference",
+    referredTip: "Not in this workspace: one of the owner's shared sessions refers to it, so it was opened to teammates",
     tabs: "Teammates",
     tabArchived: "Archived",
     tabRunning: "Has a session running",

@@ -4,7 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionMeta } from "../../shared/session.ts";
-import { setChatShare } from "./chat-share.ts";
+import type { LocalComment } from "../../shared/local-comments.ts";
+import { CommentCarry } from "../comments/carry.ts";
+import { LocalCommentStore } from "../comments/local-store.ts";
+import { changeChatShare, setChatShare } from "./chat-share.ts";
 import { SessionStore } from "./store.ts";
 
 const CHAT = "11111111-1111-4111-8111-111111111111";
@@ -67,5 +70,42 @@ describe("session:set-chat-share", () => {
       await assert.rejects(setChatShare(store, linkOf, id, workspaceId), /expects/);
     }
     assert.equal((await store.readMeta(CHAT))?.sharedTo, undefined);
+  });
+});
+
+describe("收回 / 再放进聊天时评论跟着走（changeChatShare + CommentCarry）", () => {
+  test("一次动作搬一次评论：放进去传一次；收回先抄回一次（此刻还在工作区里）、记下 keepLocal；再放进去清掉 keepLocal、传一次", async () => {
+    const comments = new LocalCommentStore(join(dir, "local-comments.json"));
+    const anchor = { turn: 1, role: "user" as const, text: "那段", before: "", after: "" };
+    const events: string[] = [];
+    const carry = new CommentCarry({
+      store: comments,
+      remote: {
+        commentsOf: async (workspace, sessionIds) => {
+          const sharedTo = (await store.readMeta(CHAT))?.sharedTo?.workspaceId ?? "none";
+          events.push(`takeBack:${workspace}:${[...(sessionIds ?? [])].join(",")}:while-in=${sharedTo}`);
+          return { me: "me", notes: [] };
+        },
+        upload: async (workspace, entries: readonly LocalComment[]) => {
+          events.push(`upload:${workspace}:${entries.map((entry) => entry.text).join(",")}`);
+          return true;
+        },
+        dropped: () => undefined,
+        linkId: linkOf,
+      },
+      sessions: () => store.list(),
+      meta: (id) => store.readMeta(id),
+    });
+    const hook = (id: string, workspaceId: string | null, phase: "before" | "after") => carry.chatShareChanging(id, workspaceId, phase);
+    await comments.post({ sessionId: CHAT, text: "第一条", anchor });
+    await changeChatShare(store, linkOf, hook, CHAT, WS);
+    await changeChatShare(store, linkOf, hook, CHAT, null);
+    const taken = await store.readMeta(CHAT);
+    assert.deepEqual([taken?.sharedTo, taken?.keepLocal], [undefined, true]);
+    await comments.post({ sessionId: CHAT, text: "收回之后写的", anchor });
+    await changeChatShare(store, linkOf, hook, CHAT, WS);
+    const again = await store.readMeta(CHAT);
+    assert.deepEqual([again?.sharedTo, again?.keepLocal], [{ workspaceId: WS, linkId: LINK }, undefined]);
+    assert.deepEqual(events, [`upload:${WS}:第一条`, `takeBack:${WS}:${CHAT}:while-in=${WS}`, `upload:${WS}:收回之后写的`]);
   });
 });

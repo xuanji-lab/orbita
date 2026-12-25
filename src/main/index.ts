@@ -168,7 +168,10 @@ import { PersonPictureStore } from "./remote/pictures.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { readLocalPublicKeys } from "./remote/local-keys.ts";
 import { MirrorService } from "./remote/mirror.ts";
+import { localOutputs } from "./remote/mirror-files.ts";
+import { childSessions } from "../shared/session.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
+import { RemoteOutputsService } from "./remote/outputs.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
 import { RemoteService } from "./remote/service.ts";
@@ -713,10 +716,22 @@ void app.whenReady().then(async () => {
     mirror = new MirrorService({
       configPath: join(configDir, "remote.json"),
       sessions,
+      writer: sessions,
+      onKeepLocal: (id, keepLocal, phase) => commentCarry?.keepLocalChanging(id, keepLocal, phase) ?? Promise.resolve(),
       hasLocalWorkspace: async (id) => (await workspaces.list()).some((workspace) => workspace.id === id),
       clientVersion: app.getVersion(),
       running: () => [...phases].filter(([, phase]) => phase !== "idle").map(([id]) => id),
       onChange: broadcastCloudLinks,
+      outputs: (meta) =>
+        localOutputs(
+          {
+            digests: (ids) => statusDigests.digests(ids),
+            children: async (id) => childSessions(await sessions.list(), id),
+            roots: async (owner) =>
+              (await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })).map((root) => root.path),
+          },
+          meta,
+        ),
     });
     app.on("before-quit", () => void mirror?.stop());
   }
@@ -740,6 +755,8 @@ void app.whenReady().then(async () => {
     remoteNotes,
     remoteScene === null ? personPictures : null,
     () => commentCarry,
+    // 产出文件（remote:outputs / output-download）：经 ssh 问助手，会话按侧栏快照找；fixture 下 ipc.ts 换成合成数据
+    new RemoteOutputsService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot }),
   );
   // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
   const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
@@ -2395,6 +2412,7 @@ void app.whenReady().then(async () => {
     (sessionId, origin) => computerUseTurnOrigins.set(sessionId, origin),
     // read_others 只在配了互联电脑（或开着 fixture）时注册
     () => cloudSessions.available(),
+    (writingId, ids) => mirror?.openOnSend(writingId, ids) ?? Promise.resolve(),
   );
   // 子会话：派出 / 发信 / 代父发言 / 终止的依赖注入（channel/requests.ts 的纯核 + 这里的胶水）。
   // submitTurn 拿 agentIpc 刚返回的那个函数——子首轮与父→子空闲投递不重新拼一遍

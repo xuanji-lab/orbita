@@ -82,6 +82,8 @@ interface HelperMirror {
   archived: boolean;
   /** 主人那边是一条聊天（老助手不回这个键 = 智能体会话） */
   chat: boolean;
+  /** 经引用开给同伴的（老助手不回这个键 = 工作区里的会话） */
+  referred: boolean;
 }
 
 const LOWER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -124,6 +126,7 @@ function parseHelperMirror(raw: unknown): HelperMirror | null {
     running: Reflect.get(raw, "running") === true,
     archived: Reflect.get(raw, "archived") === true,
     chat: Reflect.get(raw, "chat") === true,
+    referred: Reflect.get(raw, "referred") === true,
   };
 }
 
@@ -277,6 +280,7 @@ function mirrorSummary(
       readable: mirror.readable,
       ...(mirror.archived ? { archived: true as const } : {}),
       ...(mirror.chat ? { chat: true as const } : {}),
+      ...(mirror.referred ? { referred: true as const } : {}),
     },
   };
 }

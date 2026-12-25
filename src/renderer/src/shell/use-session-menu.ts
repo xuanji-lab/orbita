@@ -40,6 +40,8 @@ export function useSessionMenu(props: {
   beforeToggle: (open: boolean) => void;
   localOnly: boolean;
   chatShared: ChatShareTarget | null;
+  /** 经引用开给同伴：行尾的「经引用」与菜单里的「留在本地」都按它 */
+  referred: boolean;
 } {
   const t = useT();
   const { meta, session, scope } = props;
@@ -49,6 +51,7 @@ export function useSessionMenu(props: {
   const localOnly = shareable && meta.keepLocal === true;
   const chatTargets = scope.chatShare?.targets ?? [];
   const chatShared = chatSharedIn(meta, chatTargets);
+  const referred = !shareable && chatShared === null && scope.referred === true;
   const chatActions: ChatShareActions = {
     setStep,
     share: (workspaceId) => session.setChatShare(meta.id, workspaceId),
@@ -84,6 +87,7 @@ export function useSessionMenu(props: {
       markCopied();
     },
     shareable,
+    referred,
     localComments,
     childCount,
     workbenchFiles,
@@ -101,5 +105,5 @@ export function useSessionMenu(props: {
     exitDeleteStep();
     if (!open && localOnly) void api.localComments.count([meta.id]).then(setLocalComments).catch(() => setLocalComments(0));
   };
-  return { items, beforeToggle, localOnly, chatShared };
+  return { items, beforeToggle, localOnly, chatShared, referred };
 }

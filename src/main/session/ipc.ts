@@ -29,7 +29,7 @@ import type { ArtifactOpenResult } from "../../shared/browser.ts";
 import type { SessionRecord } from "../../shared/session.ts";
 import type { ProviderStore } from "../provider/store.ts";
 import { isSessionId, type SessionStore } from "./store.ts";
-import { setChatShare } from "./chat-share.ts";
+import { changeChatShare } from "./chat-share.ts";
 import type { StatusDigestStore } from "./status-digest.ts";
 import type { StatusDigestState } from "../../shared/status-digest.ts";
 import { broadcastAgentEvent } from "../agent/ipc.ts";
@@ -178,12 +178,9 @@ export function registerSessionIpc(
     await store.setKeepLocal(id, keepLocal);
     await onKeepLocal?.(id, keepLocal, "after").catch(() => undefined);
   });
-  ipcMain.handle(ipcChannels.sessionSetChatShare, async (_event, id: unknown, workspaceId: unknown): Promise<void> => {
-    const valid = typeof id === "string" && id !== "" && (workspaceId === null || (typeof workspaceId === "string" && workspaceId !== ""));
-    if (valid) await onChatShare?.(id, workspaceId, "before").catch(() => undefined);
-    await setChatShare(store, currentLinkId, id, workspaceId);
-    if (valid) await onChatShare?.(id, workspaceId, "after").catch(() => undefined);
-  });
+  ipcMain.handle(ipcChannels.sessionSetChatShare, (_event, id: unknown, workspaceId: unknown): Promise<void> =>
+    changeChatShare(store, currentLinkId, onChatShare, id, workspaceId),
+  );
   ipcMain.handle(
     ipcChannels.sessionMove,
     (_event, ids: unknown, workspaceId: unknown): Promise<SessionMoveResult> => {

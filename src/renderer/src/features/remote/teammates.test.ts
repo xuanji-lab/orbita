@@ -5,7 +5,7 @@ import type { RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { noteSections, notesToMarkSeen } from "./remote-notes.ts";
-import { archivedSections, isSharedChat, matesGroups, matesNotesAboutEntry, matesOpenTarget, matesTabs, matesTabSessions, myRows, pageOf, resolveMatesTab, teammatesRowText, teammatesStaleLine, teammatesSummary } from "./teammates.ts";
+import { archivedSections, isSharedChat, mateMarks, matesGroups, matesNotesAboutEntry, matesOpenTarget, matesTabs, matesTabSessions, myRows, pageOf, resolveMatesTab, teammatesRowText, teammatesStaleLine, teammatesSummary } from "./teammates.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -265,6 +265,19 @@ describe("matesGroups / isSharedChat（一个人的页签里：智能体任务�
     strictEqual(isSharedChat(session(SAM, "idle", 3)), false);
     deepStrictEqual(matesGroups([task, talk]), { tasks: [task], chats: [talk] });
     deepStrictEqual(matesGroups([task]).chats, []);
+  });
+  it("经引用开给同伴的副本照常列在主人页签里：聊天进「聊天」、智能体会话进「智能体任务」，行上先挂「经引用」", () => {
+    const origin = { kind: "mirror" as const, linkId: "lk-0000000000000001", syncedAt: 1, ownerOnline: true, readable: true, referred: true as const };
+    const referredTask = session(SAM, "idle", 1, { origin });
+    const referredChat = session(SAM, "idle", 2, { origin: { ...origin, chat: true } });
+    const plain = session(SAM, "idle", 3, { origin: { ...origin, referred: undefined } });
+    deepStrictEqual(matesGroups([referredTask, referredChat, plain]), { tasks: [plain, referredTask], chats: [referredChat] });
+    deepStrictEqual(mateMarks(referredTask), ["referred"]);
+    deepStrictEqual(mateMarks(referredChat), ["referred", "chat"]);
+    deepStrictEqual(mateMarks({ ...referredChat, byAgent: true }), ["referred", "chat", "byAgent"]);
+    deepStrictEqual(mateMarks(plain), []);
+    const ws = workspace([referredTask, referredChat, plain]);
+    deepStrictEqual(matesTabSessions(ws, ME, matesTabs(ws, ME).find((tab) => tab.key !== "notes" && tab.key !== "archived")?.key ?? "notes").map((s) => s.id).sort(), [referredTask.id, referredChat.id, plain.id].sort());
   });
 });
 
