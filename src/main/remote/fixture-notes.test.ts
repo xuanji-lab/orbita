@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import { RemoteChatFixture, RemoteNotesFixture, remoteFixture } from "./fixture.ts";
+import type { CloudLinkView } from "../../shared/remote-setup.ts";
+import { commentThreads } from "../../shared/remote-notes.ts";
+import { FIXTURE_LOCAL_SESSION, RemoteChatFixture, RemoteNotesFixture, RemoteSetupFixture, remoteFixture } from "./fixture.ts";
 
 // 单独一个文件（单独一个进程）：留言的 fixture 改的是模块里那一份
 
@@ -34,23 +36,34 @@ test("满载场景的留言：给我的（关于 Sam Lee 的一条会话）、�
   assert.ok(remoteFixture("full", Date.now()).workspaces.filter((w) => w.name !== "生成模型").every((w) => w.notes.items.length === 0));
 });
 
-test("满载场景的意见：我在 Sam Lee 会话上的一开一完成、一条原文已不在；Sam Lee 在我会话上的一条没看过；锚都写给会话主人", () => {
+test("满载场景的评论串：两个队友回复的一串、一串已完成、一串原文已不在、Sam Lee 在我会话上开的一串；第一条写给会话主人", () => {
   const ws = generative();
   const me = ws.me;
-  const comments = ws.notes.items.filter((n) => n.anchor !== undefined);
-  assert.equal(comments.length, 4);
-  for (const comment of comments) {
-    const about = ws.sessions.find((s) => s.id === comment.about);
-    assert.ok(about !== undefined && about.author !== null && comment.to !== "everyone" && comment.to.id === about.author.id);
-  }
-  const mine = comments.filter((n) => n.from.id === me);
-  assert.deepEqual(mine.map((n) => n.state).sort(), ["done", "open", "open"]);
-  const found = mine.filter((n) => n.anchor !== undefined && spoken(ws, n.about ?? "", n.anchor.turn, n.anchor.role).includes(n.anchor.text));
-  assert.equal(found.length, 2, "一开一完成找得到原文，另一条找不到");
-  const theirs = comments.find((n) => n.from.name === "Sam Lee");
-  assert.ok(theirs?.anchor !== undefined && theirs.to !== "everyone" && theirs.to.id === me && !theirs.seen && theirs.state === "open");
-  const passage = spoken(ws, theirs.about ?? "", theirs.anchor.turn, theirs.anchor.role);
+  const sam = ws.notes.people.find((p) => p.name === "Sam Lee")?.id;
+  const nearest = ws.sessions.find((s) => s.author?.id === sam && s.origin === undefined && commentThreads(ws.notes.items, s.id, undefined).length > 0);
+  assert.ok(nearest !== undefined);
+  const threads = commentThreads(ws.notes.items, nearest.id, undefined);
+  assert.equal(threads.length, 3);
+  const busy = threads.find((t) => t.entries.length === 4);
+  assert.ok(busy !== undefined && busy.root?.from.id === me && busy.root.to !== "everyone" && busy.root.to.id === sam);
+  assert.deepEqual(
+    busy.entries.map((n) => n.from.name),
+    ["Alex Lin", "Sam Lee", "jordan", "Alex Lin"],
+  );
+  assert.equal(busy.entries.at(-1)?.re, busy.entries[2]?.id, "我那条回复的是 jordan 那一条");
+  assert.ok(busy.entries.every((n, i) => i === 0 || n.thread === busy.id));
+  const done = threads.find((t) => t.state === "done");
+  assert.ok(done !== undefined && done.entries.length === 2 && done.entries.every((n) => n.state === "done"));
+  const placed = threads.filter((t) => spoken(ws, nearest.id, t.anchor.turn, t.anchor.role).includes(t.anchor.text));
+  assert.equal(placed.length, 2, "两串找得到原文，另一串找不到");
+  const mine = ws.sessions.find((s) => s.author?.id === me && s.origin === undefined && commentThreads(ws.notes.items, s.id, undefined).length > 0);
+  assert.ok(mine !== undefined);
+  const [theirs] = commentThreads(ws.notes.items, mine.id, undefined);
+  assert.ok(theirs?.root !== null && theirs?.root.from.name === "Sam Lee" && theirs.root.to !== "everyone" && theirs.root.to.id === me && !theirs.root.seen);
+  assert.equal(theirs.entries.length, 2);
+  const passage = spoken(ws, mine.id, theirs.anchor.turn, theirs.anchor.role);
   assert.ok(passage.includes(`${theirs.anchor.before}${theirs.anchor.text}${theirs.anchor.after}`));
+  assert.equal(ws.notes.items.some((n) => n.about === FIXTURE_LOCAL_SESSION.id), false, "我本机那条没共享：副本上的评论不出现");
 });
 
 test("fixture 里发、标、撤回都在内存里改，推一份新快照；拒绝同真实一支", () => {
@@ -115,31 +128,55 @@ function spoken(ws: ReturnType<typeof generative>, sessionId: string, turn: numb
   return parts.join("\n");
 }
 
-test("fixture 里写意见：只收写给主人的，自己的、未署名的、副本、收件人不对都回 unaddressable；写了能标完成、重开、撤回", () => {
+test("fixture 里写评论：开一串写给主人，回复跟在串里；未署名的、别人的副本回 unaddressable；完成的串回不了；整串一起标", () => {
   const fixture = new RemoteNotesFixture("full", () => undefined);
   const ws = generative();
   const me = ws.me ?? "";
   const sam = ws.notes.people.find((p) => p.name === "Sam Lee")?.id ?? "";
-  const jordan = ws.notes.people.find((p) => p.name === "jordan")?.id ?? "";
   const samSession = ws.sessions.find((s) => s.author?.id === sam && s.origin === undefined);
   const mySession = ws.sessions.find((s) => s.author?.id === me && s.origin === undefined);
   const unsigned = ws.sessions.find((s) => s.author === null);
-  const samCopy = ws.sessions.find((s) => s.author?.id === sam && s.origin !== undefined);
-  assert.ok(samSession !== undefined && mySession !== undefined && unsigned !== undefined && samCopy !== undefined);
+  assert.ok(samSession !== undefined && mySession !== undefined && unsigned !== undefined);
   const anchor = { turn: 1, role: "assistant" as const, text: "一段", before: "", after: "" };
-  const base = { host: ws.host, workspaceId: ws.id, to: sam, text: "意见", about: samSession.id, anchor };
+  const base = { host: ws.host, workspaceId: ws.id, text: "评论", about: samSession.id, anchor };
   const failure = (r: { ok: boolean; failure?: string }): string => (r.ok ? "ok" : (r.failure ?? ""));
-  assert.equal(failure(fixture.post({ ...base, to: jordan })), "unaddressable");
-  assert.equal(failure(fixture.post({ ...base, about: mySession.id, to: jordan })), "unaddressable");
-  assert.equal(failure(fixture.post({ ...base, about: unsigned.id })), "unaddressable");
-  // Sam 本机会话的副本：收件人正是 Sam，拒的理由只有「副本写不了意见」
-  assert.equal(failure(fixture.post({ ...base, about: samCopy.id })), "unaddressable");
-  assert.equal(failure(fixture.post(base)), "ok");
-  const posted = generative().notes.items.find((n) => n.text === "意见" && n.anchor !== undefined);
-  assert.deepEqual(posted?.anchor, anchor);
-  const update = (action: "done" | "reopen" | "retract"): string => failure(fixture.update({ host: ws.host, workspaceId: ws.id, noteId: posted?.id ?? "", action }));
-  assert.equal(update("done"), "ok");
-  assert.equal(update("reopen"), "ok");
-  assert.equal(update("retract"), "ok");
-  assert.equal(generative().notes.items.some((n) => n.id === posted?.id), false);
+  assert.equal(failure(fixture.postComment({ ...base, about: unsigned.id })), "unaddressable");
+  assert.equal(failure(fixture.postComment({ ...base, link: "lk-ffffffffffffffff" })), "unaddressable");
+  assert.equal(failure(fixture.postComment({ ...base, about: mySession.id })), "ok", "自己的会话也写得了");
+  assert.equal(failure(fixture.postComment(base)), "ok");
+  const posted = generative().notes.items.find((n) => n.text === "评论" && n.about === samSession.id);
+  assert.ok(posted !== undefined && posted.to !== "everyone" && posted.to.id === sam);
+  assert.equal(failure(fixture.postComment({ host: ws.host, workspaceId: ws.id, text: "回复", about: samSession.id, thread: posted.id, re: posted.id })), "ok");
+  const reply = generative().notes.items.find((n) => n.text === "回复");
+  assert.deepEqual([reply?.thread, reply?.re, reply?.anchor], [posted.id, posted.id, anchor]);
+  const mark = (state: "open" | "done"): string => failure(fixture.markThread({ host: ws.host, workspaceId: ws.id, thread: posted.id, state }));
+  assert.equal(mark("done"), "ok");
+  assert.deepEqual(
+    generative().notes.items.filter((n) => n.id === posted.id || n.thread === posted.id).map((n) => n.state),
+    ["done", "done"],
+  );
+  assert.equal(failure(fixture.postComment({ host: ws.host, workspaceId: ws.id, text: "再回", about: samSession.id, thread: posted.id })), "thread-done");
+  assert.equal(mark("open"), "ok");
+  assert.equal(failure(fixture.update({ host: ws.host, workspaceId: ws.id, noteId: posted.id, action: "retract" })), "ok");
+  assert.equal(generative().notes.items.some((n) => n.id === reply?.id), true, "第一条撤回了，回复还在");
+});
+
+test("共享我本机那条所在的工作区：队友写在副本上的评论出现；收回时抄得到、副本的评论跟着删", () => {
+  const notes = new RemoteNotesFixture("full", () => undefined);
+  const setup = new RemoteSetupFixture("full", "full");
+  const ws = generative();
+  const computer = setup.get().computers.find((c) => c.name === ws.host);
+  assert.ok(computer !== undefined);
+  const linked = setup.link({ localWorkspaceId: "local-ws-1", computerId: computer.id, cloudWorkspaceId: ws.id });
+  assert.equal(linked.ok, true);
+  const view = setup.links().find((v) => v.localWorkspaceId === "local-ws-1") as CloudLinkView;
+  const threads = commentThreads(generative().notes.items, FIXTURE_LOCAL_SESSION.id, view.linkId);
+  assert.equal(threads.length, 1);
+  assert.deepEqual(threads[0]?.entries.map((n) => n.from.name), ["Sam Lee", "jordan"]);
+  assert.equal(threads[0]?.root?.to !== "everyone" && threads[0]?.root?.to.id, ws.me);
+  const taken = notes.linkComments(view, new Set([FIXTURE_LOCAL_SESSION.id]));
+  assert.equal(taken?.notes.length, 2);
+  notes.dropLinkComments(view.linkId, null);
+  assert.equal(generative().notes.items.some((n) => n.about === FIXTURE_LOCAL_SESSION.id), false);
+  setup.unlink({ localWorkspaceId: "local-ws-1" });
 });

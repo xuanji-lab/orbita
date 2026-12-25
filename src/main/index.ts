@@ -161,6 +161,9 @@ import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
 import { broadcastCloudLinks, broadcastPersonPictures, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { CommentCarry } from "./comments/carry.ts";
+import { broadcastLocalComments, registerLocalCommentIpc } from "./comments/ipc.ts";
+import { LocalCommentStore } from "./comments/local-store.ts";
 import { PersonPictureStore } from "./remote/pictures.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { readLocalPublicKeys } from "./remote/local-keys.ts";
@@ -725,7 +728,8 @@ void app.whenReady().then(async () => {
   });
   // read_others（agent 读互联电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）。
   // 它只读会话，留言不在它能读的范围里（留言从不进模型）
-  const { reader: cloudSessions, handoffCloud, cloudLinks } = registerRemoteIpc(
+  let commentCarry: CommentCarry | null = null;
+  const { reader: cloudSessions, handoffCloud, cloudLinks, carryRemote } = registerRemoteIpc(
     remoteScene,
     remoteService,
     remoteChat,
@@ -735,7 +739,12 @@ void app.whenReady().then(async () => {
     remoteViewCache,
     remoteNotes,
     remoteScene === null ? personPictures : null,
+    () => commentCarry,
   );
+  // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
+  const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
+  commentCarry = new CommentCarry({ store: localComments, remote: carryRemote, sessions: () => sessions.list(), meta: (id) => sessions.readMeta(id).catch(() => null) });
+  registerLocalCommentIpc(localComments, commentCarry);
   const myCloudSessions = createMyCloudSessions(cloudSessions);
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，互联电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
@@ -2152,6 +2161,8 @@ void app.whenReady().then(async () => {
     },
     async (localWorkspaceId) =>
       (await cloudLinks()).find((link) => link.localWorkspaceId === localWorkspaceId && link.state !== "pending-unlink")?.linkId ?? null,
+    (id, keepLocal, phase) => commentCarry?.keepLocalChanging(id, keepLocal, phase) ?? Promise.resolve(),
+    (id, workspaceId, phase) => commentCarry?.chatShareChanging(id, workspaceId, phase) ?? Promise.resolve(),
   );
   // pi 的本子和我们的记录分开放，一眼看得出哪份归谁（guideline §四）
   /*

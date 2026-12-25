@@ -2440,6 +2440,7 @@ def cmd_mirror_remove(args):
             except OSError:
                 pass
             remove_session_files(directory, sid)
+    drop_link_comments(home, link_id, set(sids))
     return {"removed": sids, "linkMissing": False}
 
 
@@ -2461,6 +2462,8 @@ def cmd_mirror_unlink(args):
     with LinkLock(directory):
         os.replace(directory, doomed)
     shutil.rmtree(doomed, ignore_errors=True)
+    if link is not None:
+        drop_link_comments(home, link_id, None)
     return {"deleted": True, "existed": True}
 
 
@@ -3362,8 +3365,14 @@ def cmd_route_set(args):
 #   {"v":1,"kind":"state","note":<id>,"state":"open"|"done","by":<身份 id>,"at":<ms>}
 #   {"v":1,"kind":"retract","note":<id>,"by":<身份 id>,"at":<ms>}
 #   {"v":1,"kind":"compacted","at":<ms>}：压缩后文件的第一行，说明更早的已经丢了
-# note 可带 "anchor":{"turn","role","text","before","after"}（只在写给 about 那条会话的主人时收）；老助手不认得照旧当普通留言；
+# note 可带 "anchor":{"turn","role","text","before","after"}（评论：写给 about 那条会话的主人）；老助手不认得照旧当普通留言；
 #   锚不合格只丢锚、不丢留言。
+# 评论成串（comment-post）：回复也是 kind=note，多 "thread":<第一条的 id> 与可选的 "re":<回的是哪一条>，锚抄第一条的，
+#   写给会话主人（主人自己回复时写给第一条的作者）。老助手不认得 thread，把回复当成同一段话上的又一条评论。
+#   "link":<关联 id> = about 是 mirrors/<link>/ 下的镜像会话，主人是 link.json 的 ownerId。
+#   整串标完成 / 重新打开是 state 记录多 "thread":true：在这串里写过的人与第一条写给的人都能标，标了整串同一个状态；
+#   老助手按老规矩只认第一条的作者与收件人标的，只改第一条。
+# 删镜像副本（mirror-remove / mirror-unlink）时，写在那几条副本上的评论连同它们的状态 / 撤回记录在锁里从文件里删掉（改写整份）。
 # 读只读最后 NOTES_READ_BYTES，状态与撤回按同一条权限规矩再核一次（手写进文件的越权记录不生效）。
 # 追加之后超过 NOTES_COMPACT_BYTES 就在锁里改写成最后 NOTES_READ_BYTES（compacted 行打头）：读者看到的不变。
 # 记录里只有身份 id：客户端按名册现查（改名即变、被移除的人不署名）
@@ -3470,7 +3479,30 @@ def parse_note_record(obj):
     anchor = clean_note_anchor(obj.get("anchor")) if "anchor" in obj else None
     if anchor is not None and about is not None and to != "everyone":
         note["anchor"] = anchor
+    thread = obj.get("thread")
+    if thread is not None:
+        if not isinstance(thread, str) or NOTE_ID_RE.match(thread) is None or "anchor" not in note:
+            return None
+        note["thread"] = thread
+        reply_to = obj.get("re")
+        if isinstance(reply_to, str) and NOTE_ID_RE.match(reply_to) is not None:
+            note["re"] = reply_to
+    link = obj.get("link")
+    if link is not None:
+        if not isinstance(link, str) or LINK_ID_RE.match(link) is None or about is None:
+            return None
+        note["link"] = link
     return note
+
+
+def thread_members(notes, tid):
+    # 第一条（id 是它、不带 thread）与它的回复，时间从旧到新
+    members = [n for n in notes.values() if (n["id"] == tid and "thread" not in n) or n.get("thread") == tid]
+    return sorted(members, key=lambda n: (n["at"], 0 if "thread" not in n else 1))
+
+
+def thread_may(members, who):
+    return any(m["from"] == who or m["to"] == who for m in members)
 
 
 def fold_notes(home):
@@ -3507,10 +3539,22 @@ def fold_notes(home):
             if note is not None and note["id"] not in notes:
                 notes[note["id"]] = note
             continue
-        target = notes.get(obj.get("note")) if isinstance(obj.get("note"), str) else None
+        nid = obj.get("note") if isinstance(obj.get("note"), str) else None
         by = obj.get("by")
         at = obj.get("at")
-        if target is None or not is_person_id(by) or not is_count(at):
+        if nid is None or not is_person_id(by) or not is_count(at):
+            continue
+        if kind == "state" and obj.get("thread") is True:
+            members = thread_members(notes, nid)
+            if obj.get("state") in ("open", "done") and members and thread_may(members, by):
+                done = obj.get("state") == "done"
+                for member in members:
+                    member["state"] = obj.get("state")
+                    member["doneBy"] = by if done else None
+                    member["doneAt"] = at if done else None
+            continue
+        target = notes.get(nid)
+        if target is None:
             continue
         if kind == "retract" and note_may(target, by, "retract"):
             del notes[target["id"]]
@@ -3563,7 +3607,8 @@ def append_note_record(home, build):
         items, _ = fold_notes(home)
         record = build({item["id"]: item for item in items})
         if record is not None:
-            line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+            records = record if isinstance(record, list) else [record]
+            line = b"".join((json.dumps(one, ensure_ascii=False) + "\n").encode("utf-8") for one in records)
             fd = open_private(path, True)
             try:
                 size = os.fstat(fd).st_size
@@ -3612,23 +3657,11 @@ def cmd_note_post(args):
         raise HelperError("unknown-recipient", "no such person on this linked computer")
     if ws not in set(entry["id"] for entry in read_workspaces(home)):
         raise HelperError("unknown-workspace", "no workspace with this id")
-    anchor = None
     if args.get("anchor") is not None:
-        anchor = clean_note_anchor(args.get("anchor"))
-        if anchor is None:
-            raise HelperError("invalid", "anchor must be {turn, role, text, before, after} within the limits")
-        if about is None or to == "everyone":
-            raise HelperError("invalid", "a comment must be about a session and addressed to one person")
-        # 主人以 owners.json 为准（同 require_owner），不信客户端快照
-        owner = session_owners(home, people).get(about)
-        if owner is None or owner["id"] != to:
-            raise HelperError("unaddressable", "a comment must be addressed to the person who started the session")
+        raise HelperError("invalid", "comments go through comment-post")
 
     def build(_notes):
-        record = {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "to": to, "text": text, "about": about, "at": now_ms()}
-        if anchor is not None:
-            record["anchor"] = anchor
-        return record
+        return {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "to": to, "text": text, "about": about, "at": now_ms()}
 
     record = append_note_record(home, build)
     return {"id": record["id"], "at": record["at"]}
@@ -3660,6 +3693,217 @@ def cmd_note_mark(args):
 
 def cmd_note_retract(args):
     return change_note(args, "retract", lambda note, me: {"v": 1, "kind": "retract", "note": note["id"], "by": me, "at": now_ms()})
+
+
+MAX_IMPORTED_COMMENTS = 500
+
+
+def comment_owner(home, people, ws, about, link, me):
+    # 会话主人：互联电脑上的会话按 owners.json（同 require_owner），镜像按 link.json 的 ownerId。
+    # 别人写在镜像上时那条副本得在（看得见才写得了）；主人自己写的可以早于副本传上来
+    if link is None:
+        owner = session_owners(home, people).get(about)
+        return None if owner is None else owner["id"]
+    directory = link_dir(home, link)
+    data = read_json_object(os.path.join(directory, "link.json"))
+    if data is None or data.get("cloudWorkspaceId") != ws:
+        return None
+    owner = data.get("ownerId")
+    if not is_person_id(owner) or owner not in people:
+        return None
+    if owner != me and read_session_meta(directory, about) is None:
+        return None
+    return owner
+
+
+def optional_link(args):
+    link = args.get("link")
+    if link is None:
+        return None
+    if not isinstance(link, str) or LINK_ID_RE.match(link) is None:
+        raise HelperError("invalid", "link must be lk- followed by 16 lowercase hex characters")
+    return link
+
+
+def cmd_comment_post(args):
+    home = os.path.expanduser("~")
+    ws = args.get("workspaceId")
+    about = args.get("about")
+    text = clean_note_text(args.get("text"))
+    link = optional_link(args)
+    if not isinstance(ws, str) or WS_ID_RE.match(ws) is None:
+        raise HelperError("invalid", "workspaceId must be ws- followed by 12 lowercase hex characters")
+    if not is_uuid(about):
+        raise HelperError("invalid", "about must be a session id")
+    if text is None:
+        raise HelperError("invalid", "text must be 1-" + str(MAX_NOTE_TEXT) + " characters after trimming, with no control characters other than newline and tab")
+    thread = args.get("thread")
+    reply_to = args.get("re")
+    if (args.get("anchor") is None) == (thread is None):
+        raise HelperError("invalid", "a comment carries either an anchor (a new thread) or a thread id (a reply)")
+    if thread is not None and (not isinstance(thread, str) or NOTE_ID_RE.match(thread) is None):
+        raise HelperError("invalid", "thread must be 16 lowercase hex characters")
+    if reply_to is not None and (thread is None or not isinstance(reply_to, str) or NOTE_ID_RE.match(reply_to) is None):
+        raise HelperError("invalid", "re must be 16 lowercase hex characters and comes with thread")
+    me = require_identity(home, args)["id"]
+    people = read_people(home)
+    if ws not in set(entry["id"] for entry in read_workspaces(home)):
+        raise HelperError("unknown-workspace", "no workspace with this id")
+    owner = comment_owner(home, people, ws, about, link, me)
+    if owner is None:
+        raise HelperError("unaddressable", "no such session here, or the person who started it is no longer on this linked computer")
+    anchor = None
+    if thread is None:
+        anchor = clean_note_anchor(args.get("anchor"))
+        if anchor is None:
+            raise HelperError("invalid", "anchor must be {turn, role, text, before, after} within the limits")
+
+    def build(notes):
+        record = {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "text": text, "about": about, "at": now_ms()}
+        if link is not None:
+            record["link"] = link
+        if thread is None:
+            record["to"] = owner
+            record["anchor"] = anchor
+            return record
+        members = thread_members(notes, thread)
+        if not members:
+            raise HelperError("thread-gone", "this thread was retracted, or is older than what is kept")
+        head = notes.get(thread) if thread in notes and "thread" not in notes[thread] else members[0]
+        if head["ws"] != ws or head["about"] != about or head.get("link") != link:
+            raise HelperError("invalid", "this thread is about another session")
+        if head["state"] == "done":
+            raise HelperError("thread-done", "this thread is marked done; reopen it to reply")
+        if reply_to is not None and reply_to not in set(m["id"] for m in members):
+            raise HelperError("invalid", "re must be an entry of this thread")
+        record["to"] = owner if me != owner else head["from"]
+        record["anchor"] = head["anchor"]
+        record["thread"] = thread
+        if reply_to is not None:
+            record["re"] = reply_to
+        return record
+
+    record = append_note_record(home, build)
+    return {"id": record["id"], "at": record["at"]}
+
+
+def cmd_thread_mark(args):
+    home = os.path.expanduser("~")
+    thread = args.get("thread")
+    state = args.get("state")
+    if not isinstance(thread, str) or NOTE_ID_RE.match(thread) is None:
+        raise HelperError("invalid", "thread must be 16 lowercase hex characters")
+    if state not in ("open", "done"):
+        raise HelperError("invalid", "state must be open or done")
+    me = require_identity(home, args)["id"]
+
+    def build(notes):
+        members = thread_members(notes, thread)
+        if not members:
+            raise HelperError("not-found", "no such thread (retracted, or older than what is kept)")
+        if not thread_may(members, me):
+            raise HelperError("not-allowed", "only people who wrote in this thread, or the session's owner, can mark it")
+        if all(m["state"] == state for m in members):
+            return None
+        return {"v": 1, "kind": "state", "note": thread, "thread": True, "state": state, "by": me, "at": now_ms()}
+
+    append_note_record(home, build)
+    return {"thread": thread}
+
+
+def cmd_comment_import(args):
+    # 本机的私人评论随会话共享上来：只有关联的主人能传，全是他自己写的。key 是客户端的临时编号，回复按 key 指回同一批里的第一条
+    home = os.path.expanduser("~")
+    link_id = require_link_id(args)
+    me = require_identity(home, args)["id"]
+    _directory, link = owned_link(home, link_id, me)
+    ws = link.get("cloudWorkspaceId")
+    if not isinstance(ws, str) or WS_ID_RE.match(ws) is None or ws not in set(entry["id"] for entry in read_workspaces(home)):
+        raise HelperError("unknown-workspace", "this link's workspace is no longer on this linked computer")
+    entries = args.get("entries")
+    if not isinstance(entries, list) or len(entries) > MAX_IMPORTED_COMMENTS:
+        raise HelperError("invalid", "entries must be a list of at most " + str(MAX_IMPORTED_COMMENTS))
+    now = now_ms()
+    ids = {}
+    records = []
+    done = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise HelperError("invalid", "every entry must be an object")
+        key = entry.get("key")
+        about = entry.get("about")
+        text = clean_note_text(entry.get("text"))
+        anchor = clean_note_anchor(entry.get("anchor"))
+        at = entry.get("at")
+        parent = entry.get("thread")
+        reply_to = entry.get("re")
+        if not isinstance(key, str) or NOTE_ID_RE.match(key) is None or key in ids:
+            raise HelperError("invalid", "every entry needs a distinct 16-hex key")
+        if not is_uuid(about) or text is None or anchor is None or not is_count(at):
+            raise HelperError("invalid", "every entry needs about, text, anchor and at within the limits")
+        if parent is not None and parent not in ids:
+            raise HelperError("invalid", "a reply must come after the first entry of its thread")
+        ids[key] = uuid.uuid4().hex[:16]
+        record = {"v": 1, "kind": "note", "id": ids[key], "ws": ws, "from": me, "to": me, "text": text, "about": about, "at": min(at, now), "anchor": anchor, "link": link_id}
+        if parent is not None:
+            record["thread"] = ids[parent]
+            if isinstance(reply_to, str) and reply_to in ids:
+                record["re"] = ids[reply_to]
+        elif entry.get("state") == "done":
+            done.append(ids[key])
+        records.append(record)
+    records.extend({"v": 1, "kind": "state", "note": nid, "thread": True, "state": "done", "by": me, "at": now} for nid in done)
+    if records:
+        append_note_record(home, lambda _notes: records)
+    return {"ids": ids}
+
+
+def drop_link_comments(home, link_id, sids):
+    # 副本删了，写在它上面的评论也不留：在 notes.lock 里把整份改写成不含它们的样子（同 compact_notes 的原子替换）。
+    # sids 为 None = 这个关联下的全部
+    path = notes_path(home)
+    if not os.path.exists(path):
+        return 0
+    lockpath = os.path.join(shared_dir(home), "notes.lock")
+    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+            doomed = set()
+            parsed = []
+            for raw in data.split(b"\n"):
+                obj = None
+                if raw.strip():
+                    try:
+                        obj = json.loads(raw.decode("utf-8"))
+                    except ValueError:
+                        obj = None
+                parsed.append((raw, obj if isinstance(obj, dict) else None))
+                if isinstance(obj, dict) and obj.get("kind") == "note" and obj.get("link") == link_id and (sids is None or obj.get("about") in sids):
+                    if isinstance(obj.get("id"), str):
+                        doomed.add(obj["id"])
+            if not doomed:
+                return 0
+            kept = []
+            for raw, obj in parsed:
+                if obj is not None and obj.get("kind") == "note" and obj.get("id") in doomed:
+                    continue
+                if obj is not None and obj.get("kind") in ("state", "retract") and obj.get("note") in doomed:
+                    continue
+                if raw.strip():
+                    kept.append(raw)
+            temp = path + ".tmp-" + str(os.getpid())
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                write_all(fd, b"".join(line + b"\n" for line in kept))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(temp, path)
+            return len(doomed)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def main():
@@ -3712,6 +3956,9 @@ def main():
         "note-post": cmd_note_post,
         "note-mark": cmd_note_mark,
         "note-retract": cmd_note_retract,
+        "comment-post": cmd_comment_post,
+        "thread-mark": cmd_thread_mark,
+        "comment-import": cmd_comment_import,
         "authorize-key": cmd_authorize_key,
         "host-keys": cmd_host_keys,
         "route-set": cmd_route_set,

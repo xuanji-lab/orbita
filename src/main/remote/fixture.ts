@@ -55,8 +55,13 @@ import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/rem
 import {
   commentBlockOf,
   noteActionAllowed,
+  threadMayMark,
   type NoteAnchor,
+  type RemoteCommentPostArgs,
+  type RemoteCommentPostResult,
   type RemoteNote,
+  type RemoteThreadMarkArgs,
+  type RemoteThreadMarkResult,
   type RemoteNotePostArgs,
   type RemoteNotePostResult,
   type RemoteNoteUpdateArgs,
@@ -67,6 +72,7 @@ import {
 import { NO_NOTES } from "./notes.ts";
 import { encodePng, longSweepLines, pictureSessionLines, picturesMirrorRecords, type Rgb } from "./fixture-transcripts.ts";
 import { recordsFromClaudeCodeLines } from "./transcript.ts";
+import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
 import { mismatchDetail, notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
@@ -513,7 +519,27 @@ interface FixtureNote {
   doneBy: string | null;
   doneAt: number | null;
   anchor?: NoteAnchor;
+  thread?: string;
+  re?: string;
+  /** OWN_LINK = 我本机那个共享到这个工作区的关联（共享了才出现） */
+  link?: string;
 }
+
+const OWN_LINK = "own";
+
+/** 共享工作区 id → 我本机共享到它的那条关联：RemoteSetupFixture 共享 / 停止共享时改 */
+const FIXTURE_OWN_LINKS = new Map<string, string>();
+
+/**
+ * 「我本机的一条会话」：fixture 不碰本机会话，开发时另写一条这个 id 的本地会话（内容见 FIXTURE_LOCAL_SESSION），
+ * 把它所在的工作区共享到 gpubox 的 generative-models，就能在本机原会话的页边看到队友写在它副本上的评论
+ */
+export const FIXTURE_LOCAL_SESSION = {
+  id: fixtureUuid("local-mine-01"),
+  title: "整理第 4 节的消融表",
+  user: "把第 4 节的消融结果整理成一张表，列出每一组去掉的模块。",
+  assistant: "表放在 tables/ablation.md。去掉 time embedding 那组 FID 涨得最多，从 3.1 到 4.6；去掉自注意力只涨到 3.4。建议正文先讲 time embedding。",
+} as const;
 
 function fixtureNoteId(seed: string): string {
   return createHash("sha1").update(`orbita-remote-fixture-note:${seed}`).digest("hex").slice(0, 16);
@@ -545,6 +571,16 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
   });
   const nearest = fixtureUuid("generative-sam-06");
   const mineBound = fixtureUuid("generative-me-01");
+  const threshold: NoteAnchor = { turn: 3, role: "assistant", text: "建议用训练集内部最近邻距离的 1% 分位作阈值", before: "", after: "，这样不依赖生成样本。" };
+  const dinov2: NoteAnchor = { turn: 1, role: "assistant", text: "DINOv2 特征对语义近似更稳", before: "两种都可以算。", after: "，像素空间 L2 更容易解释。" };
+  const bound: NoteAnchor = { turn: 37, role: "assistant", text: "和实验里 mem_ratio 的走势一致", before: "下降，", after: "。\n\n改动如下：" };
+  const localAblation: NoteAnchor = { turn: 1, role: "assistant", text: "去掉 time embedding 那组 FID 涨得最多", before: "表放在 tables/ablation.md。", after: "，从 3.1 到 4.6" };
+  const reply = (seed: string, from: string, to: string, text: string, ago: number, about: string, root: string, anchor: NoteAnchor, re?: string): FixtureNote => ({
+    ...note(seed, from, to, text, ago, about),
+    anchor,
+    thread: fixtureNoteId(root),
+    ...(re === undefined ? {} : { re: fixtureNoteId(re) }),
+  });
   const notes: FixtureNote[] = [
     note(
       "sam-to-me",
@@ -566,13 +602,19 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
     { ...note("sam-lr-done", SAM.id, ME.id, "50k 那档的学习率扫完了，结果在 runs/lr-sweep，最好的是 2e-4。", 1 * DAY, null), state: "done" as const, doneBy: ME.id, doneAt: now - 20 * HOUR },
     note("removed-to-all", REMOVED, "everyone", "数据集镜像放在 /data/cifar10-mirror，别再从网上下了。", 3 * DAY, null),
     note("sam-to-jordan", SAM.id, JORDAN.id, "jordan，4090 那张卡晚上空出来的话借我跑一晚 eval。", 5 * HOUR, null),
-    {
-      ...note("me-comment-threshold", ME.id, SAM.id, "1% 分位这个阈值在 n=1k 时偏松，能不能顺便报一下 0.5% 分位的结果？", 40 * MIN, nearest),
-      anchor: { turn: 3, role: "assistant", text: "建议用训练集内部最近邻距离的 1% 分位作阈值", before: "", after: "，这样不依赖生成样本。" },
-    },
+    { ...note("me-comment-threshold", ME.id, SAM.id, "1% 分位这个阈值在 n=1k 时偏松，能不能顺便报一下 0.5% 分位的结果？", 40 * MIN, nearest), anchor: threshold },
+    reply("sam-reply-threshold", SAM.id, ME.id, "可以，0.5% 分位我今晚一起跑，结果补在同一张表里。", 32 * MIN, nearest, "me-comment-threshold", threshold, "me-comment-threshold"),
+    reply("jordan-reply-threshold", JORDAN.id, SAM.id, "n=5k 那档我这边也有现成的特征，可以顺手算一遍对照。", 20 * MIN, nearest, "me-comment-threshold", threshold),
+    reply("me-reply-threshold", ME.id, SAM.id, "好，那表里多一列 n=5k。", 12 * MIN, nearest, "me-comment-threshold", threshold, "jordan-reply-threshold"),
     {
       ...note("me-comment-dinov2", ME.id, SAM.id, "这句可以直接放进正文的方法一节。", 3 * HOUR, nearest),
-      anchor: { turn: 1, role: "assistant", text: "DINOv2 特征对语义近似更稳", before: "两种都可以算。", after: "，像素空间 L2 更容易解释。" },
+      anchor: dinov2,
+      state: "done" as const,
+      doneBy: SAM.id,
+      doneAt: now - 2 * HOUR,
+    },
+    {
+      ...reply("sam-reply-dinov2", SAM.id, ME.id, "已经挪进方法一节了。", 150 * MIN, nearest, "me-comment-dinov2", dinov2, "me-comment-dinov2"),
       state: "done" as const,
       doneBy: SAM.id,
       doneAt: now - 2 * HOUR,
@@ -581,9 +623,12 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
       ...note("me-comment-gone", ME.id, SAM.id, "像素空间那组的 FID 对照放附录 C 还是 D？", 4 * HOUR, nearest),
       anchor: { turn: 2, role: "assistant", text: "像素空间的 FID 对照放在附录 C 的第二张表里", before: "", after: "" },
     },
+    { ...note("sam-comment-bound", SAM.id, ME.id, "这里说「一致」有点强：n=5k 那档实测比例比界还低一半，正文里最好写成「不矛盾」。", 15 * MIN, mineBound), anchor: bound },
+    reply("jordan-reply-bound", JORDAN.id, ME.id, "同意 Sam，审稿人多半会抓这个字眼。", 6 * MIN, mineBound, "sam-comment-bound", bound, "sam-comment-bound"),
+    { ...note("sam-comment-local", SAM.id, ME.id, "这组的种子数是多少？3 个种子的话方差可能盖过 0.3 的差。", 45 * MIN, FIXTURE_LOCAL_SESSION.id), anchor: localAblation, link: OWN_LINK },
     {
-      ...note("sam-comment-bound", SAM.id, ME.id, "这里说「一致」有点强：n=5k 那档实测比例比界还低一半，正文里最好写成「不矛盾」。", 15 * MIN, mineBound),
-      anchor: { turn: 37, role: "assistant", text: "和实验里 mem_ratio 的走势一致", before: "下降，", after: "。\n\n改动如下：" },
+      ...reply("jordan-reply-local", JORDAN.id, ME.id, "我记得是 3 个，可以再补两个。", 30 * MIN, FIXTURE_LOCAL_SESSION.id, "sam-comment-local", localAblation, "sam-comment-local"),
+      link: OWN_LINK,
     },
   ];
   FIXTURE_NOTES_SEEN.add(fixtureNoteId("sam-lr-done"));
@@ -595,8 +640,9 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
 function notesOf(scene: RemoteFixtureScene, host: string, dir: string, now: number): RemoteWorkspaceNotes {
   const identity = identityOf(host);
   const person = (id: string): { id: string; name: string | null } => ({ id, name: identity.people.get(id) ?? identity.former.get(id) ?? null });
+  const own = FIXTURE_OWN_LINKS.get(fixtureWorkspaceId(host, dir));
   const items: RemoteNote[] = fixtureNotes(scene, now)
-    .filter((note) => note.host === host && note.dir === dir)
+    .filter((note) => note.host === host && note.dir === dir && (note.link !== OWN_LINK || own !== undefined))
     .sort((a, b) => b.at - a.at)
     .map((note) => ({
       id: note.id,
@@ -610,8 +656,19 @@ function notesOf(scene: RemoteFixtureScene, host: string, dir: string, now: numb
       doneAt: note.doneAt,
       seen: FIXTURE_NOTES_SEEN.has(note.id),
       ...(note.anchor === undefined ? {} : { anchor: note.anchor }),
+      ...(note.thread === undefined ? {} : { thread: note.thread }),
+      ...(note.re === undefined ? {} : { re: note.re }),
+      ...(note.link === undefined ? {} : { link: note.link === OWN_LINK ? (own ?? "") : note.link }),
     }));
   return { items, truncated: false, people: peopleOf(host) };
+}
+
+function resolvedLink(note: FixtureNote): string | undefined {
+  return note.link === OWN_LINK ? FIXTURE_OWN_LINKS.get(fixtureWorkspaceId(note.host, note.dir)) : note.link;
+}
+
+function threadMembers(notes: readonly FixtureNote[], thread: string): FixtureNote[] {
+  return notes.filter((note) => (note.id === thread && note.thread === undefined) || note.thread === thread).sort((a, b) => a.at - b.at);
 }
 
 /** 拒绝同真实一支的主进程（RemoteNotesService） */
@@ -646,12 +703,6 @@ export class RemoteNotesFixture {
     if (about === undefined && args.about !== null) {
       return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };
     }
-    if (args.anchor !== undefined) {
-      const blocked = about === undefined ? "unsigned" : commentBlockOf(workspace, about);
-      if (blocked !== null || about?.author?.id !== args.to) {
-        return { ok: false, failure: "unaddressable", detail: `cannot comment on this session (${blocked ?? "not the owner"})` };
-      }
-    }
     fixtureNotes(this.scene, Date.now()).push({
       id: randomBytes(8).toString("hex"),
       host: workspace.host,
@@ -664,7 +715,6 @@ export class RemoteNotesFixture {
       state: "open",
       doneBy: null,
       doneAt: null,
-      ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
     });
     this.push();
     return { ok: true };
@@ -688,6 +738,105 @@ export class RemoteNotesFixture {
     }
     this.push();
     return { ok: true };
+  }
+
+  postComment(args: RemoteCommentPostArgs): RemoteCommentPostResult {
+    const workspace = this.workspace(args.host, args.workspaceId);
+    if (workspace === undefined) return { ok: false, failure: "unknown-workspace", detail: `${args.workspaceId} (fixture)` };
+    if (workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
+    const me = workspace.me;
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
+    const mine = args.link !== undefined && FIXTURE_OWN_LINKS.get(workspace.id) === args.link;
+    const summary = workspace.sessions.find((s) => s.id === args.about && s.origin?.linkId === args.link);
+    if (!mine) {
+      const blocked = summary === undefined ? "unsigned" : commentBlockOf(workspace, summary);
+      if (blocked !== null) return { ok: false, failure: "unaddressable", detail: `cannot comment on this session (${blocked})` };
+    }
+    const owner = mine ? me : (summary?.author?.id ?? me);
+    const notes = fixtureNotes(this.scene, Date.now());
+    const base = { id: randomBytes(8).toString("hex"), host: workspace.host, dir: workspace.dir, from: me, text: args.text.trim(), at: Date.now(), about: args.about, state: "open" as const, doneBy: null, doneAt: null };
+    const link = args.link === undefined ? {} : { link: args.link };
+    if (args.anchor !== undefined) {
+      notes.push({ ...base, to: owner, anchor: args.anchor, ...link });
+    } else {
+      const thread = args.thread ?? "";
+      const members = threadMembers(notes, thread);
+      const head = members.find((n) => n.id === thread) ?? members[0];
+      if (head?.anchor === undefined) return { ok: false, failure: "thread-gone", detail: "this thread was retracted (fixture)" };
+      if (head.state === "done") return { ok: false, failure: "thread-done", detail: "this thread is marked done; reopen it to reply" };
+      if (args.re !== undefined && !members.some((n) => n.id === args.re)) return { ok: false, failure: "invalid", detail: "re must be an entry of this thread" };
+      notes.push({ ...base, to: me !== owner ? owner : head.from, anchor: head.anchor, thread, ...(args.re === undefined ? {} : { re: args.re }), ...link });
+    }
+    this.push();
+    return { ok: true };
+  }
+
+  markThread(args: RemoteThreadMarkArgs): RemoteThreadMarkResult {
+    const workspace = this.workspace(args.host, args.workspaceId);
+    if (workspace === undefined) return { ok: false, failure: "not-found", detail: `${args.workspaceId} (fixture)` };
+    if (workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
+    const me = workspace.me;
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
+    const entries = workspace.notes.items.filter((n) => n.anchor !== undefined && (n.thread ?? n.id) === args.thread);
+    if (entries.length === 0) return { ok: false, failure: "not-found", detail: "no such thread (fixture)" };
+    if (!threadMayMark({ entries }, me)) return { ok: false, failure: "not-allowed", detail: "only people in this thread can mark it" };
+    const members = new Set(threadMembers(fixtureNotes(this.scene, Date.now()), args.thread));
+    const done = args.state === "done";
+    for (const note of members) {
+      note.state = args.state;
+      note.doneBy = done ? me : null;
+      note.doneAt = done ? Date.now() : null;
+    }
+    this.push();
+    return { ok: true };
+  }
+
+  /** 收回本机用 */
+  linkComments(view: CloudLinkView, sessionIds: ReadonlySet<string> | null): { me: string; notes: RemoteNote[] } | null {
+    const workspace = this.workspace(view.computerName, view.cloudWorkspaceId);
+    const me = meOn(view.computerName);
+    if (workspace === undefined || me === null) return null;
+    return { me, notes: workspace.notes.items.filter((n) => n.link === view.linkId && n.about !== null && (sessionIds === null || sessionIds.has(n.about))) };
+  }
+
+  /** 共享出去用：同真实一支的 comment-import，全是我写的、写给我自己 */
+  importComments(view: CloudLinkView, entries: readonly LocalComment[]): boolean {
+    const workspace = this.workspace(view.computerName, view.cloudWorkspaceId);
+    const me = meOn(view.computerName);
+    if (workspace === undefined || me === null || workspace.connection.status === "offline") return false;
+    const notes = fixtureNotes(this.scene, Date.now());
+    const ids = new Map(entries.map((entry) => [entry.id, randomBytes(8).toString("hex")]));
+    for (const entry of [...entries].sort((a, b) => a.at - b.at)) {
+      const thread = entry.thread === undefined ? undefined : ids.get(entry.thread);
+      notes.push({
+        id: ids.get(entry.id) ?? entry.id,
+        host: workspace.host,
+        dir: workspace.dir,
+        from: me,
+        to: me,
+        text: entry.text,
+        at: entry.at,
+        about: entry.sessionId,
+        state: entry.state,
+        doneBy: entry.state === "done" ? me : null,
+        doneAt: entry.doneAt,
+        anchor: entry.anchor,
+        link: view.linkId,
+        ...(thread === undefined ? {} : { thread }),
+        ...(entry.re === undefined || !ids.has(entry.re) ? {} : { re: ids.get(entry.re) ?? "" }),
+      });
+    }
+    this.push();
+    return true;
+  }
+
+  /** 副本删了，评论跟着删（真实一支是助手删副本时一起删） */
+  dropLinkComments(linkId: string, sessionIds: ReadonlySet<string> | null): void {
+    const notes = fixtureNotes(this.scene, Date.now());
+    const kept = notes.filter((n) => resolvedLink(n) !== linkId || (sessionIds !== null && (n.about === null || !sessionIds.has(n.about))));
+    if (kept.length === notes.length) return;
+    notes.splice(0, notes.length, ...kept);
+    this.push();
   }
 
   markSeen(args: RemoteNotesSeenArgs): void {
@@ -1805,9 +1954,11 @@ export class RemoteSetupFixture {
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
     const target = remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === args.cloudWorkspaceId);
     if (target === undefined) return { ok: false, failure: "unknown-workspace", detail: args.cloudWorkspaceId };
+    const linkId = `lk-${createHash("sha1").update(`orbita-fixture-local-link:${args.localWorkspaceId}:${String(++this.linkSeq)}`).digest("hex").slice(0, 16)}`;
+    FIXTURE_OWN_LINKS.set(target.id, linkId);
     this.linkViews.set(args.localWorkspaceId, {
       localWorkspaceId: args.localWorkspaceId,
-      linkId: `lk-${createHash("sha1").update(`orbita-fixture-local-link:${args.localWorkspaceId}:${String(++this.linkSeq)}`).digest("hex").slice(0, 16)}`,
+      linkId,
       computerId: entry.computer.id,
       computerName: host,
       cloudWorkspaceId: target.id,
@@ -1831,6 +1982,7 @@ export class RemoteSetupFixture {
       return { ok: true, deleted: false };
     }
     this.linkViews.delete(args.localWorkspaceId);
+    if (FIXTURE_OWN_LINKS.get(view.cloudWorkspaceId) === view.linkId) FIXTURE_OWN_LINKS.delete(view.cloudWorkspaceId);
     this.emitLinks();
     return { ok: true, deleted: true };
   }

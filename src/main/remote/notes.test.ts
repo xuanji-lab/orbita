@@ -281,56 +281,132 @@ describe("助手：读的界与卫生", () => {
   });
 });
 
-describe("助手：意见（带锚的留言）", () => {
+describe("助手：评论串（comment-post / thread-mark）", () => {
   const ANCHOR: NoteAnchor = { turn: 3, role: "assistant", text: "建议用 1% 分位作阈值", before: "建议用训练集内部最近邻距离的", after: "，这样不依赖生成样本。" };
+  const LINK = "lk-0123456789abcdef";
 
   async function samOwnsSession(rig: TestRig): Promise<void> {
     await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }] }));
   }
 
-  test("写给会话主人的意见：list 原样带回锚；改 / 撤回与留言同一套", async () => {
+  async function comment(rig: TestRig, from: string, ws: string, extra: Record<string, unknown>): Promise<string> {
+    const data = await helper<{ id: string }>(rig, "comment-post", { identityId: from, workspaceId: ws, about: SESSION, text: "评论", ...extra });
+    return data.id;
+  }
+
+  async function items(rig: TestRig): Promise<(ListedNote & { thread?: string; re?: string; link?: string; doneAt?: number | null })[]> {
+    return (await listNotes(rig)).notes.items ?? [];
+  }
+
+  test("新开一串写给会话主人（不由客户端传收件人）；回复带 thread / re，抄第一条的锚，写给主人", async () => {
     await withRig(async (rig, ws) => {
       await samOwnsSession(rig);
-      const { id } = await helper<{ id: string }>(rig, "note-post", { identityId: ME, workspaceId: ws, to: SAM, text: "阈值偏松", about: SESSION, anchor: ANCHOR });
-      let listed = (await listNotes(rig)).notes.items?.find((n) => n.id === id);
-      assert.deepEqual(listed?.anchor, ANCHOR);
-      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: SAM, noteId: id, state: "done" })), "ok");
-      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: JORDAN, noteId: id, state: "open" })), "not-allowed");
-      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: ME, noteId: id, state: "open" })), "ok");
-      listed = (await listNotes(rig)).notes.items?.find((n) => n.id === id);
-      assert.equal(listed?.state, "open");
-      assert.deepEqual(listed?.anchor, ANCHOR);
-      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: SAM, noteId: id })), "not-allowed");
-      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: id })), "ok");
+      const root = await comment(rig, ME, ws, { anchor: ANCHOR, to: JORDAN });
+      const reply = await comment(rig, JORDAN, ws, { thread: root, re: root, text: "同意" });
+      const listed = await items(rig);
+      const head = listed.find((n) => n.id === root);
+      const second = listed.find((n) => n.id === reply);
+      assert.equal(head?.to, SAM);
+      assert.deepEqual(head?.anchor, ANCHOR);
+      assert.equal(head?.thread, undefined);
+      assert.equal(second?.thread, root);
+      assert.equal(second?.re, root);
+      assert.deepEqual(second?.anchor, ANCHOR);
+      assert.equal(second?.to, SAM);
     });
   });
 
-  test("拒绝：锚的形状与长度、没有 about、写给所有人、未署名的会话、收件人不是主人；一条都没写进去", async () => {
+  test("主人回复：写给开这一串的人；主人也能在自己的会话上开一串", async () => {
     await withRig(async (rig, ws) => {
-      const base = { identityId: ME, workspaceId: ws, to: SAM, text: "x", about: SESSION, anchor: ANCHOR };
-      assert.equal(await codeOf(helper(rig, "note-post", base)), "unaddressable");
       await samOwnsSession(rig);
-      const bad = (anchor: unknown): Promise<string> => codeOf(helper(rig, "note-post", { ...base, anchor }));
+      const root = await comment(rig, ME, ws, { anchor: ANCHOR });
+      const answer = await comment(rig, SAM, ws, { thread: root });
+      assert.equal((await items(rig)).find((n) => n.id === answer)?.to, ME);
+      const own = await comment(rig, SAM, ws, { anchor: ANCHOR });
+      const mine = (await items(rig)).find((n) => n.id === own);
+      assert.equal(mine?.from, SAM);
+      assert.equal(mine?.to, SAM);
+    });
+  });
+
+  test("拒绝：锚与 thread 恰有其一、re 得是这一串里的、串不在 / 已完成 / 是别的会话的、找不到主人；一条都没写进去", async () => {
+    await withRig(async (rig, ws) => {
+      const base = { identityId: ME, workspaceId: ws, about: SESSION, text: "x" };
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, anchor: ANCHOR })), "unaddressable");
+      await samOwnsSession(rig);
+      const bad = (anchor: unknown): Promise<string> => codeOf(helper(rig, "comment-post", { ...base, anchor }));
       assert.equal(await bad("第 3 轮"), "invalid");
       assert.equal(await bad({ ...ANCHOR, turn: 0 }), "invalid");
-      assert.equal(await bad({ ...ANCHOR, turn: 2.5 }), "invalid");
-      assert.equal(await bad({ ...ANCHOR, turn: true }), "invalid");
       assert.equal(await bad({ ...ANCHOR, role: "tool" }), "invalid");
-      assert.equal(await bad({ ...ANCHOR, text: " \n " }), "invalid");
       assert.equal(await bad({ ...ANCHOR, text: "字".repeat(NOTE_ANCHOR_TEXT_MAX + 1) }), "invalid");
       assert.equal(await bad({ ...ANCHOR, before: "字".repeat(NOTE_ANCHOR_CONTEXT_MAX + 1) }), "invalid");
-      assert.equal(await bad({ ...ANCHOR, after: "a\u202eb" }), "invalid");
-      assert.equal(await bad({ ...ANCHOR, text: "a\u0000b" }), "invalid");
-      assert.equal(await codeOf(helper(rig, "note-post", { ...base, about: null })), "invalid");
-      assert.equal(await codeOf(helper(rig, "note-post", { ...base, to: "everyone" })), "invalid");
-      assert.equal(await codeOf(helper(rig, "note-post", { ...base, to: JORDAN })), "unaddressable");
-      assert.equal(await codeOf(helper(rig, "note-post", { ...base, identityId: SAM, to: JORDAN })), "unaddressable");
-      assert.deepEqual((await listNotes(rig)).notes.items, []);
-      assert.equal(await codeOf(helper(rig, "note-post", { ...base, anchor: { ...ANCHOR, text: "字".repeat(NOTE_ANCHOR_TEXT_MAX) } })), "ok");
+      assert.equal(await bad({ ...ANCHOR, after: "a‮b" }), "invalid");
+      assert.equal(await codeOf(helper(rig, "comment-post", base)), "invalid");
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, about: null, anchor: ANCHOR })), "invalid");
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, anchor: ANCHOR, thread: "0123456789abcdef" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, anchor: ANCHOR, link: "mirror" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, thread: "0123456789abcdef" })), "thread-gone");
+      assert.deepEqual(await items(rig), []);
+      const root = await comment(rig, ME, ws, { anchor: ANCHOR });
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, thread: root, re: "ffffffffffffffff" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, thread: root, about: "11111111-1111-4111-8111-111111111111" })), "unaddressable");
+      await writeFile(
+        join(rig.home, ".orbita-shared", "owners.json"),
+        JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }, { sessionId: "11111111-1111-4111-8111-111111111111", id: SAM, at: 1 }] }),
+      );
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, thread: root, about: "11111111-1111-4111-8111-111111111111" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "thread-mark", { identityId: SAM, thread: root, state: "done" })), "ok");
+      assert.equal(await codeOf(helper(rig, "comment-post", { ...base, thread: root })), "thread-done");
+      assert.equal((await items(rig)).length, 1);
     });
   });
 
-  test("文件里坏了的锚只丢锚，留言照样在；没有 about 或写给所有人的锚不认", async () => {
+  test("整串标完成 / 重新打开：在串里写过的、主人都行，旁人不行；所有条一起变", async () => {
+    await withRig(async (rig, ws) => {
+      await samOwnsSession(rig);
+      await nameOnRig(rig, NOBODY, "Nobody");
+      const root = await comment(rig, ME, ws, { anchor: ANCHOR });
+      const reply = await comment(rig, JORDAN, ws, { thread: root });
+      assert.equal(await codeOf(helper(rig, "thread-mark", { identityId: NOBODY, thread: root, state: "done" })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "thread-mark", { identityId: ME, thread: "ffffffffffffffff", state: "done" })), "not-found");
+      assert.equal(await codeOf(helper(rig, "thread-mark", { identityId: ME, thread: root, state: "gone" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "thread-mark", { identityId: JORDAN, thread: root, state: "done" })), "ok");
+      let listed = await items(rig);
+      assert.deepEqual(
+        [root, reply].map((id) => [listed.find((n) => n.id === id)?.state, listed.find((n) => n.id === id)?.doneBy]),
+        [
+          ["done", JORDAN],
+          ["done", JORDAN],
+        ],
+      );
+      assert.equal(await codeOf(helper(rig, "thread-mark", { identityId: SAM, thread: root, state: "open" })), "ok");
+      listed = await items(rig);
+      assert.deepEqual([root, reply].map((id) => listed.find((n) => n.id === id)?.state), ["open", "open"]);
+    });
+  });
+
+  test("撤回：每人只撤自己那条；第一条撤回了，回复还在", async () => {
+    await withRig(async (rig, ws) => {
+      await samOwnsSession(rig);
+      const root = await comment(rig, ME, ws, { anchor: ANCHOR });
+      const reply = await comment(rig, JORDAN, ws, { thread: root });
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: reply })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: root })), "ok");
+      assert.deepEqual((await items(rig)).map((n) => n.id), [reply]);
+      const answer = await comment(rig, SAM, ws, { thread: root });
+      assert.equal((await items(rig)).find((n) => n.id === answer)?.thread, root);
+    });
+  });
+
+  test("老的写法 note-post 带锚：拒，说去 comment-post", async () => {
+    await withRig(async (rig, ws) => {
+      await samOwnsSession(rig);
+      const result = await codeOf(helper(rig, "note-post", { identityId: ME, workspaceId: ws, to: SAM, text: "x", about: SESSION, anchor: ANCHOR }));
+      assert.equal(result, "invalid");
+    });
+  });
+
+  test("文件里坏了的锚只丢锚；回复没锚、thread 形状不对、link 没 about：整条不认；老助手写的普通留言照旧", async () => {
     await withRig(async (rig, ws) => {
       const line = (id: string, over: Record<string, unknown>): string =>
         `${JSON.stringify({ v: 1, kind: "note", id, ws, from: SAM, to: ME, text: "t", about: SESSION, at: 1000, anchor: ANCHOR, ...over })}\n`;
@@ -339,19 +415,110 @@ describe("助手：意见（带锚的留言）", () => {
         line("0000000000000001", { anchor: { ...ANCHOR, role: "tool" } }) +
           line("0000000000000002", { about: null }) +
           line("0000000000000003", { to: "everyone" }) +
-          line("0000000000000004", {}),
+          line("0000000000000004", {}) +
+          line("0000000000000005", { thread: "0000000000000004", anchor: undefined }) +
+          line("0000000000000006", { thread: "x" }) +
+          line("0000000000000007", { link: LINK, about: null, anchor: undefined }) +
+          line("0000000000000008", { thread: "0000000000000004", re: "0000000000000004" }),
         { mode: 0o600 },
       );
-      const items = (await listNotes(rig)).notes.items ?? [];
+      const listed = await items(rig);
       assert.deepEqual(
-        items.map((n) => [n.id, n.anchor === undefined ? "plain" : "comment"]).sort(),
+        listed.map((n) => [n.id, n.anchor === undefined ? "plain" : n.thread === undefined ? "comment" : "reply"]).sort(),
         [
           ["0000000000000001", "plain"],
           ["0000000000000002", "plain"],
           ["0000000000000003", "plain"],
           ["0000000000000004", "comment"],
+          ["0000000000000008", "reply"],
         ],
       );
+    });
+  });
+
+  test("老客户端标第一条（不带 thread 的 state）：只改第一条，新客户端按第一条读整串的状态", async () => {
+    await withRig(async (rig, ws) => {
+      await samOwnsSession(rig);
+      const root = await comment(rig, ME, ws, { anchor: ANCHOR });
+      const reply = await comment(rig, JORDAN, ws, { thread: root });
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: SAM, noteId: root, state: "done" })), "ok");
+      const listed = await items(rig);
+      assert.equal(listed.find((n) => n.id === root)?.state, "done");
+      assert.equal(listed.find((n) => n.id === reply)?.state, "open");
+    });
+  });
+
+  describe("镜像上的评论", () => {
+    const SID = "22222222-2222-4222-8222-222222222222";
+
+    async function linkMine(rig: TestRig, ws: string): Promise<void> {
+      await helper(rig, "mirror-link", { linkId: LINK, cloudWorkspaceId: ws, identityId: ME, client: { name: "orbita", version: "0.0.0-test" } });
+    }
+
+    async function copyOf(rig: TestRig, sid: string): Promise<void> {
+      const dir = join(rig.home, ".orbita-shared", "mirrors", LINK, "sessions");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, `${sid}.meta.json`), JSON.stringify({ sessionId: sid, generation: 1, bytes: 0 }));
+    }
+
+    test("写给关联的主人，带 link；副本不在时别人写不了，主人自己写得了", async () => {
+      await withRig(async (rig, ws) => {
+        await linkMine(rig, ws);
+        const base = { workspaceId: ws, about: SID, link: LINK, text: "x", anchor: ANCHOR };
+        assert.equal(await codeOf(helper(rig, "comment-post", { ...base, identityId: SAM })), "unaddressable");
+        assert.equal(await codeOf(helper(rig, "comment-post", { ...base, identityId: ME })), "ok");
+        await copyOf(rig, SID);
+        const id = (await helper<{ id: string }>(rig, "comment-post", { ...base, identityId: SAM })).id;
+        const listed = (await items(rig)).find((n) => n.id === id);
+        assert.equal(listed?.to, ME);
+        assert.equal(listed?.link, LINK);
+        assert.equal(await codeOf(helper(rig, "comment-post", { ...base, identityId: SAM, link: "lk-ffffffffffffffff" })), "unaddressable");
+      });
+    });
+
+    test("删副本（mirror-remove）连同它上面的评论与它们的标记一起删；别的会话、不带 link 的不动", async () => {
+      await withRig(async (rig, ws) => {
+        await samOwnsSession(rig);
+        await linkMine(rig, ws);
+        await copyOf(rig, SID);
+        const other = "33333333-3333-4333-8333-333333333333";
+        await copyOf(rig, other);
+        const doomed = await comment(rig, SAM, ws, { about: SID, link: LINK, anchor: ANCHOR });
+        await comment(rig, ME, ws, { about: SID, link: LINK, thread: doomed });
+        await helper(rig, "thread-mark", { identityId: ME, thread: doomed, state: "done" });
+        const kept = await comment(rig, SAM, ws, { about: other, link: LINK, anchor: ANCHOR });
+        const cloud = await comment(rig, ME, ws, { anchor: ANCHOR });
+        await helper(rig, "mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SID] });
+        assert.deepEqual((await items(rig)).map((n) => n.id).sort(), [kept, cloud].sort());
+        assert.equal((await readFile(notesFile(rig), "utf8")).includes(doomed), false);
+        assert.equal((await stat(notesFile(rig))).mode & 0o777, 0o600);
+        await helper(rig, "mirror-unlink", { linkId: LINK, identityId: ME });
+        assert.deepEqual((await items(rig)).map((n) => n.id), [cloud]);
+      });
+    });
+
+    test("comment-import：只有关联的主人；全写成我写给我的、带 link，回复按 key 指回第一条，完成的整串标完成", async () => {
+      await withRig(async (rig, ws) => {
+        await linkMine(rig, ws);
+        const entries = [
+          { key: "000000000000000a", about: SID, text: "第一条", anchor: ANCHOR, at: 10, state: "done" },
+          { key: "000000000000000b", about: SID, text: "回复", anchor: ANCHOR, at: 20, thread: "000000000000000a", re: "000000000000000a" },
+        ];
+        assert.equal(await codeOf(helper(rig, "comment-import", { identityId: SAM, linkId: LINK, entries })), "refused");
+        assert.equal(await codeOf(helper(rig, "comment-import", { identityId: ME, linkId: LINK, entries: [entries[1]] })), "invalid");
+        const { ids } = await helper<{ ids: Record<string, string> }>(rig, "comment-import", { identityId: ME, linkId: LINK, entries });
+        const root = ids["000000000000000a"];
+        const listed = await items(rig);
+        const head = listed.find((n) => n.id === root);
+        const reply = listed.find((n) => n.id === ids["000000000000000b"]);
+        assert.equal(head?.from, ME);
+        assert.equal(head?.to, ME);
+        assert.equal(head?.link, LINK);
+        assert.equal(head?.state, "done");
+        assert.equal(reply?.thread, root);
+        assert.equal(reply?.re, root);
+        assert.equal(reply?.state, "done");
+      });
     });
   });
 });
@@ -454,50 +621,104 @@ describe("主进程：发 / 改之前先按快照拒，拒了不调助手", () =
     });
   });
 
-  test("意见：先按快照拒（没起名、副本、未署名、自己的、主人不在名册、收件人不是主人），都不调助手；过了带着锚交给助手", async () => {
+  test("评论：先按快照拒（没起名、未署名、主人不在名册、快照里没有这条），都不调助手；自己的会话写得了；过了带着锚交给助手", async () => {
     await withRig(async (rig, ws) => {
       await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }] }));
       const anchor: NoteAnchor = { turn: 1, role: "user", text: "一段话", before: "", after: "" };
       const session = workspaceWith(ws).sessions[0]!;
       let snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws)] };
       const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => CONFIG, getSnapshot: () => snapshot, sync: async () => undefined });
-      const comment = { host: "本地", workspaceId: ws, to: SAM, text: "意见", about: SESSION, anchor };
+      const comment = { host: "本地", workspaceId: ws, text: "评论", about: SESSION, anchor };
       const calls = rig.calls();
-      const refused = async (ws2: RemoteWorkspace, args = comment): Promise<string> => {
+      const refused = async (ws2: RemoteWorkspace, args: Parameters<RemoteNotesService["postComment"]>[0] = comment): Promise<string> => {
         snapshot = { workspaces: [ws2] };
-        const result = await service.post(args);
+        const result = await service.postComment(args);
         return result.ok ? "ok" : `${result.failure}: ${result.detail}`;
       };
-      const mirror = { ...session, origin: { kind: "mirror" as const, linkId: "l".repeat(16), syncedAt: 1, ownerOnline: true, readable: true } };
+      const mirror = { ...session, origin: { kind: "mirror" as const, linkId: "lk-0123456789abcdef", syncedAt: 1, ownerOnline: true, readable: true } };
       const results = [
         await refused(workspaceWith(ws, { me: null })),
         await refused(workspaceWith(ws, { sessions: [mirror] })),
         await refused(workspaceWith(ws, { sessions: [{ ...session, author: null }] })),
-        await refused(workspaceWith(ws, { sessions: [{ ...session, author: { id: ME, name: "Alex" } }] }), { ...comment, to: JORDAN }),
-        await refused(workspaceWith(ws, { notes: { ...workspaceWith(ws).notes, people: [{ id: ME, name: "Alex" }, { id: JORDAN, name: "Jordan" }] } }), { ...comment, to: JORDAN }),
-        await refused(workspaceWith(ws), { ...comment, to: JORDAN }),
+        await refused(workspaceWith(ws, { notes: { ...workspaceWith(ws).notes, people: [{ id: ME, name: "Alex" }, { id: JORDAN, name: "Jordan" }] } })),
       ];
       assert.deepEqual(results, [
         "no-name: no name chosen on 本地 yet",
-        "unaddressable: cannot comment on this session (mirror)",
+        "unaddressable: no such session in this shared workspace",
         "unaddressable: cannot comment on this session (unsigned)",
-        "unaddressable: cannot comment on this session (own)",
         "unaddressable: cannot comment on this session (owner-gone)",
-        "unaddressable: a comment must be addressed to the session's owner",
       ]);
       assert.equal(rig.calls(), calls, "拒绝不该调助手");
       assert.deepEqual(await refused(workspaceWith(ws)), "ok");
       assert.deepEqual((await listNotes(rig)).notes.items?.[0]?.anchor, anchor);
+      assert.equal((await listNotes(rig)).notes.items?.[0]?.to, SAM);
     });
   });
 
-  test("意见：快照说是主人、助手那边记着的不是：按助手的 unaddressable 回", async () => {
+  test("评论：回复已完成的串先在本机拒；串被整串撤回了按助手的 thread-gone 回；助手不认 comment-post 是 old-helper", async () => {
     await withRig(async (rig, ws) => {
-      await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: JORDAN, at: 1 }] }));
-      const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => CONFIG, getSnapshot: () => ({ workspaces: [workspaceWith(ws)] }), sync: async () => undefined });
+      await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }] }));
       const anchor: NoteAnchor = { turn: 1, role: "user", text: "一段话", before: "", after: "" };
-      const result = await service.post({ host: "本地", workspaceId: ws, to: SAM, text: "意见", about: SESSION, anchor });
-      assert.equal(result.ok ? "ok" : result.failure, "unaddressable");
+      const { id: root } = await helper<{ id: string }>(rig, "comment-post", { identityId: ME, workspaceId: ws, about: SESSION, text: "第一条", anchor });
+      await helper(rig, "thread-mark", { identityId: ME, thread: root, state: "done" });
+      const raw = parseHelperNotes((await listNotes(rig)).notes, undefined);
+      const snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws, { notes: workspaceNotes(raw, ws, workspaceWith(ws).notes.people, 0) })] };
+      let syncs = 0;
+      const service = new RemoteNotesService({
+        exec: rig.exec,
+        loadConfig: async () => CONFIG,
+        getSnapshot: () => snapshot,
+        sync: async () => {
+          syncs += 1;
+        },
+      });
+      const calls = rig.calls();
+      const done = await service.postComment({ host: "本地", workspaceId: ws, about: SESSION, text: "回复", thread: root });
+      assert.equal(done.ok ? "ok" : done.failure, "thread-done");
+      assert.equal(rig.calls(), calls);
+      const gone = await service.postComment({ host: "本地", workspaceId: ws, about: SESSION, text: "回复", thread: "ffffffffffffffff" });
+      assert.equal(gone.ok ? "ok" : gone.failure, "thread-gone");
+      assert.equal(syncs, 1, "串没了：同步一次让页面跟上");
+      const old: SshExecutor = async (request) => {
+        const result = await rig.exec(request);
+        return request.stdin?.includes('"comment-post"') === true
+          ? { ...result, stdout: `${JSON.stringify({ ok: false, error: { code: "unknown-command", message: "unknown cmd: comment-post" } })}\n` }
+          : result;
+      };
+      const older = new RemoteNotesService({ exec: old, loadConfig: async () => CONFIG, getSnapshot: () => snapshot, sync: async () => undefined });
+      const refused = await older.postComment({ host: "本地", workspaceId: ws, about: SESSION, text: "x", anchor });
+      assert.equal(refused.ok ? "ok" : refused.failure, "old-helper");
+    });
+  });
+
+  test("标整串：不在快照里、旁人都不调助手；已经是那个状态什么都不做；过了整串一起变", async () => {
+    await withRig(async (rig, ws) => {
+      await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }] }));
+      const anchor: NoteAnchor = { turn: 1, role: "user", text: "一段话", before: "", after: "" };
+      const { id: root } = await helper<{ id: string }>(rig, "comment-post", { identityId: SAM, workspaceId: ws, about: SESSION, text: "第一条", anchor });
+      const { id: reply } = await helper<{ id: string }>(rig, "comment-post", { identityId: ME, workspaceId: ws, about: SESSION, text: "回复", thread: root });
+      const raw = parseHelperNotes((await listNotes(rig)).notes, undefined);
+      const notes = workspaceNotes(raw, ws, workspaceWith(ws).notes.people, 0);
+      const snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws, { notes })] };
+      const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => CONFIG, getSnapshot: () => snapshot, sync: async () => undefined });
+      const mark = (thread: string, state: "open" | "done"): Promise<string> =>
+        service.markThread({ host: "本地", workspaceId: ws, thread, state }).then((r) => (r.ok ? "ok" : r.failure));
+      const calls = rig.calls();
+      assert.equal(await mark("ffffffffffffffff", "done"), "not-found");
+      assert.equal(await mark(root, "open"), "ok");
+      assert.equal(rig.calls(), calls);
+      const stranger = new RemoteNotesService({
+        exec: rig.exec,
+        loadConfig: async () => ({ ...CONFIG, hosts: [{ ...CONFIG.hosts[0]!, me: { id: JORDAN, name: "Jordan" } }] }),
+        getSnapshot: () => ({ workspaces: [workspaceWith(ws, { me: JORDAN, notes })] }),
+        sync: async () => undefined,
+      });
+      const refused = await stranger.markThread({ host: "本地", workspaceId: ws, thread: root, state: "done" });
+      assert.equal(refused.ok ? "ok" : refused.failure, "not-allowed");
+      assert.equal(rig.calls(), calls);
+      assert.equal(await mark(root, "done"), "ok");
+      const listed = (await listNotes(rig)).notes.items ?? [];
+      assert.deepEqual([root, reply].map((id) => listed.find((n) => n.id === id)?.state), ["done", "done"]);
     });
   });
 

@@ -58,6 +58,10 @@ export function registerSessionIpc(
   onReverted?: (sessionId: string, reverted: { turnIds: readonly string[]; fromTurn: number }) => Promise<void>,
   /** 本机工作区此刻的共享关联 id；没在共享（或正在停止共享）= null。聊天放进共享工作区时记下它 */
   currentLinkId: (localWorkspaceId: string) => Promise<string | null> = async () => null,
+  /** 改「留在本地」前后各调一次（评论跟着会话走：main/comments/carry.ts）；它失败不拦改动 */
+  onKeepLocal?: (id: string, keepLocal: boolean, phase: "before" | "after") => Promise<void>,
+  /** 聊天放进 / 拿出共享工作区前后各调一次，同 onKeepLocal */
+  onChatShare?: (id: string, workspaceId: string | null, phase: "before" | "after") => Promise<void>,
 ): void {
   ipcMain.handle(ipcChannels.sessionList, () => store.list());
   // 单条 meta（列表增量刷新）：只读这一条的 `.meta.json`，不读 transcript。
@@ -165,16 +169,21 @@ export function registerSessionIpc(
   ipcMain.handle(ipcChannels.sessionArchive, (_event, id: string, archived: boolean) =>
     store.setArchived(id, archived),
   );
-  ipcMain.handle(ipcChannels.sessionSetKeepLocal, (_event, id: unknown, keepLocal: unknown): Promise<void> => {
+  ipcMain.handle(ipcChannels.sessionSetKeepLocal, async (_event, id: unknown, keepLocal: unknown): Promise<void> => {
     // 入口就洗：只认布尔——坏载荷不动 meta（既不悄悄共享出去，也不替用户改成不共享）
     if (typeof id !== "string" || id === "" || typeof keepLocal !== "boolean") {
-      return Promise.reject(new Error("session:set-keep-local expects (id: string, keepLocal: boolean)"));
+      throw new Error("session:set-keep-local expects (id: string, keepLocal: boolean)");
     }
-    return store.setKeepLocal(id, keepLocal);
+    await onKeepLocal?.(id, keepLocal, "before").catch(() => undefined);
+    await store.setKeepLocal(id, keepLocal);
+    await onKeepLocal?.(id, keepLocal, "after").catch(() => undefined);
   });
-  ipcMain.handle(ipcChannels.sessionSetChatShare, (_event, id: unknown, workspaceId: unknown): Promise<void> =>
-    setChatShare(store, currentLinkId, id, workspaceId),
-  );
+  ipcMain.handle(ipcChannels.sessionSetChatShare, async (_event, id: unknown, workspaceId: unknown): Promise<void> => {
+    const valid = typeof id === "string" && id !== "" && (workspaceId === null || (typeof workspaceId === "string" && workspaceId !== ""));
+    if (valid) await onChatShare?.(id, workspaceId, "before").catch(() => undefined);
+    await setChatShare(store, currentLinkId, id, workspaceId);
+    if (valid) await onChatShare?.(id, workspaceId, "after").catch(() => undefined);
+  });
   ipcMain.handle(
     ipcChannels.sessionMove,
     (_event, ids: unknown, workspaceId: unknown): Promise<SessionMoveResult> => {
