@@ -6,6 +6,9 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
   applyProbe,
+  inviteLineState,
+  redeemDue,
+  withoutInvite,
   currentStep,
   displayNameFor,
   finishedComputers,
@@ -298,3 +301,50 @@ describe("第 4 步（起个名字）：已有的名字摆着、点了先问一�
   });
 });
 
+
+describe("带邀请码的那一次", () => {
+  const coded: JoinTarget = { ...candidate, invite: { expiresAt: Date.UTC(2026, 11, 26) } };
+
+  it("连不上（线路断着）也先记下这一条，码的到期时刻跟着存；不带码的照旧不记", () => {
+    const down = applyProbe(startProgress(), off("timeout"), { candidate: coded });
+    deepStrictEqual(down.target, coded);
+    deepStrictEqual(pendingRecordOf(down)?.invite, { expiresAt: Date.UTC(2026, 11, 26) });
+    strictEqual(applyProbe(startProgress(), off("timeout"), { candidate }).target, null);
+    strictEqual(applyProbe(startProgress(), off("timeout"), { candidate: coded, quiet: true }).target, null);
+  });
+
+  it("从未完成的那一行接着走：码还在", () => {
+    const resumed = resumeProgress({ kind: "pending", addition: { ssh: coded.ssh, name: coded.name, fingerprints: [FP], verified: null, invite: { expiresAt: 5 } } });
+    deepStrictEqual(resumed.target?.invite, { expiresAt: 5 });
+    strictEqual(resumed.target?.invited, true);
+    strictEqual(resumeProgress({ kind: "pending", addition: { ssh: coded.ssh, name: coded.name, fingerprints: [], verified: "known" } }).target?.invite, undefined);
+  });
+
+  it("该去登记：第 3 步、对方说不认得本机、手里有码；别的时候都不", () => {
+    const admit = applyProbe(startProgress(), off("no-key"), { candidate: coded, recorded: { kind: "match" } });
+    strictEqual(currentStep(admit), "admit");
+    strictEqual(redeemDue(admit), true);
+    strictEqual(redeemDue(withoutInvite(admit)), false);
+    strictEqual(redeemDue(applyProbe(startProgress(), off("host-key"), { candidate: coded })), false);
+    strictEqual(redeemDue(applyProbe(startProgress(), up, { candidate: coded })), false);
+    strictEqual(redeemDue({ ...admit, outcome: off("timeout") }), false);
+  });
+
+  it("码用掉（或作废）之后记录里不再带码", () => {
+    const admit = applyProbe(startProgress(), off("no-key"), { candidate: coded, recorded: { kind: "match" } });
+    strictEqual(pendingRecordOf(withoutInvite(admit))?.invite, undefined);
+    strictEqual(withoutInvite(admit).target?.ssh, coded.ssh);
+  });
+
+  it("收起来的那一行：到起名字之前都是「现在」，到了就是做完了", () => {
+    strictEqual(inviteLineState(startProgress()), "current");
+    strictEqual(inviteLineState(applyProbe(startProgress(), off("no-key"), { candidate: coded, recorded: { kind: "match" } })), "current");
+    strictEqual(inviteLineState(applyProbe(startProgress(), up, { candidate: coded, recorded: { kind: "match" } })), "done");
+  });
+
+  it("指纹对不上：照旧挡在第 2 步，不去登记", () => {
+    const bad = applyProbe(startProgress(), off("no-key"), { candidate: coded, recorded: { kind: "mismatch", detail: "x" } });
+    strictEqual(currentStep(bad), "verify");
+    strictEqual(redeemDue(bad), false);
+  });
+});

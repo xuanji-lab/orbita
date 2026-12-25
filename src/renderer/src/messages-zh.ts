@@ -26,12 +26,13 @@ const lead = (name: string): string => `${name}${latinGap(name, "after")}`;
 const ROUTE_ZH: Record<CloudRouteKind, string> = { direct: "直接连", tailscale: "Tailscale", relay: "中转站" };
 
 /** 邀请里 Orbita 读的那几行：邀请消息与给智能体的提示词共用，两处不会走样 */
-const inviteBlockZh = (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null): string =>
+const inviteBlockZh = (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null, code?: string | null): string =>
   [
     `名称：${computer}`,
     `地址：${ssh}`,
     ...(route === undefined || route === null ? [] : [`线路：${ROUTE_ZH[route]}`]),
     ...fingerprints.map((fingerprint) => `主机指纹：${fingerprint}`),
+    ...(code === undefined || code === null ? [] : [`邀请码：${code}`]),
   ].join("\n");
 
 /**
@@ -5360,6 +5361,16 @@ export const zh: Messages = {
       drop: "不加了",
       dropAsk: () => "不加这台了？",
       ticked: (step, line) => `${step}：${line}`,
+      inviteSteps: "正在按邀请找到它、确认是这台、让它认识你…",
+      inviteStepsLabel: "按邀请找到它、确认是这台、让它认识你",
+      inviteStepsDone: "已按邀请找到它、确认是这台、让它认识了你。",
+      inviteGone: {
+        used: "这个邀请已经用过了，请对方再发一次",
+        expired: "这个邀请过期了，请对方再发一次",
+        withdrawn: "这个邀请已经撤回了，请对方再发一次",
+      },
+      inviteFailed: "邀请码这次没能用上。",
+      badCode: "邀请码不完整，读不出来，照没有邀请码的办法继续。",
     },
     agent: {
       action: "让智能体帮我配",
@@ -5448,6 +5459,9 @@ export const zh: Messages = {
       },
       removeConfirm: "移除",
       removeKeep: "先不移除",
+      inviting: (hours) => (hours < 1 ? "邀请中 · 不到 1 小时" : `邀请中 · 还剩 ${hours} 小时`),
+      withdraw: "撤回",
+      withdrawFailed: "没能撤回，再试一次。",
       removed: {
         deleted: (name, n) => `已移除${latinGap(name, "before")}${name}，删掉了他的 ${n} 把钥匙，他的电脑连不上这台互联电脑了。`,
         "none-recorded": (name) =>
@@ -5489,11 +5503,18 @@ export const zh: Messages = {
       action: "邀请同事",
       title: (computer) => `邀请同事用 ${computer}`,
       messageLabel: "把这段话发给同事：",
-      message: (computer, ssh, fingerprints, route) =>
-        [`邀请你和${spaced(computer)}互联。在 Orbita 里打开 设置 › 互联 › 添加互联电脑，把这一整段话贴进去。`, "", inviteBlockZh(computer, ssh, fingerprints, route)].join("\n"),
+      message: (computer, ssh, fingerprints, route, code) =>
+        [`邀请你和${spaced(computer)}互联。在 Orbita 里打开 设置 › 互联 › 添加互联电脑，把这一整段话贴进去。`, "", inviteBlockZh(computer, ssh, fingerprints, route, code)].join("\n"),
       block: (computer, ssh, fingerprints, route) => inviteBlockZh(computer, ssh, fingerprints, route),
       fingerprintReading: () => "正在读主机指纹…",
       fingerprintMissing: "没读到主机指纹，消息里就不写了。",
+      making: "正在生成邀请…",
+      oldOrbita: "对方的 Orbita 是旧版、发回了公钥",
+      codeKey: "这段话 24 小时内就是一把钥匙：谁拿到它都能进入这台互联电脑。只发给你要邀请的那个人。",
+      noCode: {
+        unsupported: "这台互联电脑还不会生成一次性邀请，所以这段话里没有邀请码。同事会把公钥发回来，你贴在下面。",
+        failed: "没能生成邀请码，所以这段话里没有。同事会把公钥发回来，你贴在下面。",
+      },
       pasteLabel: "同事发来公钥后，贴在这里：",
       add: "加上这把公钥",
       confirmWho: (_computer, home) => `拿着这把公钥的人将能登录它，看到 ${home} 这个账号下的一切。`,

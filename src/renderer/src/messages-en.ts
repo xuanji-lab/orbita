@@ -24,12 +24,13 @@ import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 const ROUTE_EN: Record<CloudRouteKind, string> = { direct: "Direct", tailscale: "Tailscale", relay: "Relay" };
 
 /** 邀请里 Orbita 读的那几行：邀请消息与给智能体的提示词共用，两处不会走样 */
-const inviteBlockEn = (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null): string =>
+const inviteBlockEn = (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null, code?: string | null): string =>
   [
     `Name: ${computer}`,
     `Address: ${ssh}`,
     ...(route === undefined || route === null ? [] : [`Route: ${ROUTE_EN[route]}`]),
     ...fingerprints.map((fingerprint) => `Host fingerprint: ${fingerprint}`),
+    ...(code === undefined || code === null ? [] : [`Invite code: ${code}`]),
   ].join("\n");
 
 /** 目录卡说明的英文版（shared/known-providers.ts 的 note 是中文，按 id 对照） */
@@ -5686,6 +5687,16 @@ export const en = {
       drop: "Don't add",
       dropAsk: (_computer: string) => "Stop adding this one?",
       ticked: (step: string, line: string) => `${step}: ${line}`,
+      inviteSteps: "Finding it, making sure it's the right one, letting it know you…",
+      inviteStepsLabel: "Find it, make sure it's the right one, let it know you",
+      inviteStepsDone: "Found it, confirmed it's the right one, and it knows you now, all from the invitation.",
+      inviteGone: {
+        used: "This invitation has already been used. Ask them to send it again.",
+        expired: "This invitation has expired. Ask them to send it again.",
+        withdrawn: "This invitation was withdrawn. Ask them to send it again.",
+      },
+      inviteFailed: "The invite code didn't work this time.",
+      badCode: "The invite code is incomplete, so this continues without it.",
     },
     // 「让智能体帮我配」：提示词只上剪贴板，不发到任何地方
     agent: {
@@ -5779,6 +5790,9 @@ export const en = {
       },
       removeConfirm: "Remove",
       removeKeep: "Keep",
+      inviting: (hours: number) => (hours < 1 ? "Invited · under 1 hour left" : `Invited · ${hours === 1 ? "1 hour" : `${hours} hours`} left`),
+      withdraw: "Withdraw",
+      withdrawFailed: "Couldn't withdraw it. Try again.",
       removed: {
         deleted: (name: string, n: number, _computer: string) =>
           `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. Their computer can no longer connect here.`,
@@ -5820,15 +5834,22 @@ export const en = {
       action: "Invite a colleague",
       title: (computer: string) => `Invite a colleague to ${computer}`,
       messageLabel: "Send this to your colleague:",
-      message: (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null) =>
+      message: (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null, code?: string | null) =>
         [
           `You're invited to link with ${computer}. In Orbita, open Settings › Interconnect › Add linked computer and paste this whole message.`,
           "",
-          inviteBlockEn(computer, ssh, fingerprints, route),
+          inviteBlockEn(computer, ssh, fingerprints, route, code),
         ].join("\n"),
       block: (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null) => inviteBlockEn(computer, ssh, fingerprints, route),
       fingerprintReading: (_computer: string) => "Reading the host fingerprint…",
       fingerprintMissing: "Couldn't read the host fingerprint, so the message leaves it out.",
+      making: "Making the invitation…",
+      oldOrbita: "Their Orbita is an older version and sent back a public key",
+      codeKey: "For 24 hours this message is a key: whoever has it can get into this linked computer. Send it only to the person you're inviting.",
+      noCode: {
+        unsupported: "This linked computer can't make one-time invitations yet, so the message has no invite code. Your colleague will send you their public key; paste it below.",
+        failed: "Couldn't make an invite code, so the message has none. Your colleague will send you their public key; paste it below.",
+      },
       pasteLabel: "When your colleague sends their public key, paste it here:",
       add: "Add this key",
       confirmWho: (_computer: string, home: string) => `Whoever holds this key will be able to log in to it and see everything under the account ${home}.`,

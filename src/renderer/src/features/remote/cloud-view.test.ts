@@ -5,6 +5,9 @@ import type { CloudComputer, CloudMember, CloudProbe } from "@shared/remote-setu
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
+  invitesAfterUnsentWithdraw,
+  invitesShownOf,
+  unsentInviteOf,
   cloudRowOf,
   loginStateOf,
   mayInviteOf,
@@ -476,3 +479,36 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   });
 });
 
+
+describe("成员卡里的邀请中", () => {
+  const NOW = Date.UTC(2026, 11, 25, 12);
+  const at = (hours: number): number => NOW + hours * 3_600_000;
+  it("按到期先后列，剩几小时往下取整；不到 1 小时是 0（说「不到 1 小时」）；到了期的不列", () => {
+    deepStrictEqual(
+      invitesShownOf([{ id: "b", expiresAt: at(23.4) }, { id: "a", expiresAt: at(0.5) }, { id: "c", expiresAt: at(0) }, { id: "d", expiresAt: at(-1) }], true, NOW),
+      [{ id: "a", hoursLeft: 0 }, { id: "b", hoursLeft: 23 }],
+    );
+    deepStrictEqual(invitesShownOf([{ id: "e", expiresAt: at(24) }], true, NOW), [{ id: "e", hoursLeft: 24 }]);
+  });
+  it("不能邀请的人、那边的助手不报邀请（旧版）：一行都没有", () => {
+    deepStrictEqual(invitesShownOf([{ id: "b", expiresAt: at(3) }], false, NOW), []);
+    deepStrictEqual(invitesShownOf(undefined, true, NOW), []);
+  });
+});
+
+describe("关上邀请窗时撤掉没人收到的那份", () => {
+  const invite = { id: "a".repeat(32) };
+  it("复制过（按钮或在框里选中复制）：留着", () => {
+    strictEqual(unsentInviteOf({ invite, copied: true }), null);
+  });
+  it("一次都没复制：撤这一份", () => {
+    strictEqual(unsentInviteOf({ invite, copied: false }), invite.id);
+  });
+  it("没开出码（旧助手、没开成）：没什么可撤", () => {
+    strictEqual(unsentInviteOf({ invite: null, copied: false }), null);
+  });
+  it("撤成了：列表换成那边回的；撤不成：那一行不动（照样会到期，也能手动撤）", () => {
+    deepStrictEqual(invitesAfterUnsentWithdraw({ ok: true, invites: [{ id: "b".repeat(32), expiresAt: 5 }] }), [{ id: "b".repeat(32), expiresAt: 5 }]);
+    strictEqual(invitesAfterUnsentWithdraw({ ok: false, failure: "offline", detail: "timeout" }), null);
+  });
+});
