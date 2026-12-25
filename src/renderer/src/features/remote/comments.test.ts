@@ -26,6 +26,7 @@ import {
   mainQuoteRefusal,
   marginFits,
   marginOn,
+  openCardFor,
   passagePreview,
   placeOf,
   placeThreads,
@@ -419,5 +420,30 @@ describe("评论的来源：本机与副本", () => {
     it("正在停止共享：当私人的", () => {
       strictEqual(mirrorTargetOf(meta(), [link({ state: "pending-unlink" })], snapshot), null);
     });
+  });
+});
+
+describe("新开一张卡落在哪", () => {
+  it("页边关着：打开；放得下进页边，放不下浮着", () => {
+    deepStrictEqual(openCardFor({ on: false, fits: true }), { turnOn: true, floating: false });
+    deepStrictEqual(openCardFor({ on: false, fits: false }), { turnOn: true, floating: true });
+    deepStrictEqual(openCardFor({ on: true, fits: true }), { turnOn: false, floating: false });
+    deepStrictEqual(openCardFor({ on: true, fits: false }), { turnOn: false, floating: true });
+  });
+
+  it("引用卡与评论卡一起排：谁也不压谁", () => {
+    const tops = layoutCards(
+      [
+        { id: "0000000000000001", want: 100, height: 120 },
+        { id: "q:pq_1", want: 110, height: 90 },
+        { id: "q:pq_2", want: 400, height: 90 },
+      ],
+      8,
+    );
+    deepStrictEqual([...tops.entries()], [
+      ["0000000000000001", 100],
+      ["q:pq_1", 228],
+      ["q:pq_2", 400],
+    ]);
   });
 });

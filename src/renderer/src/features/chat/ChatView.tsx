@@ -289,7 +289,6 @@ import { FileRefChip, PastedTextChip } from "../../shell/attachment-chips";
 import { findQuoteSource, locateQuote, nthUserMessageId, quoteFromSelection } from "./quote-select.ts";
 import {
   MainQuoteDestinationContext,
-  MessageAnnex,
   SelectionActionsContext,
   TranscriptMarginContext,
   TranscriptMarginRow,
@@ -297,7 +296,7 @@ import {
   revealMessage,
   type SelectionAction,
 } from "./transcript-extras.tsx";
-import { BasketStrip, QuoteCardsMount, usePendingMarks, useQuoteBasket } from "./QuoteBasket.tsx";
+import { BasketStrip, usePendingMarks, useQuoteBasket } from "./QuoteBasket.tsx";
 import { BASKET_MAX, destinationFor, localSource, originFields, ownDestination, quoteBasket, type QuoteDestination } from "./quote-basket.ts";
 import { NOTE_ANCHOR_CONTEXT_MAX } from "@shared/remote-notes";
 import type { PromptImage } from "@shared/prompt-images";
@@ -597,6 +596,12 @@ export function ChatView(props: ChatViewProps) {
     [selectionActions, t],
   );
   usePendingMarks(paneRef, quoteSourceKey);
+  const reportQuotes = useContext(TranscriptMarginContext)?.onQuotes;
+  useEffect(() => {
+    if (reportQuotes === undefined) return undefined;
+    reportQuotes(quoteSourceKey === null ? null : { source: quoteSourceKey, destination, fresh: freshCard });
+    return () => reportQuotes(null);
+  }, [reportQuotes, quoteSourceKey, destination, freshCard]);
   return (
     <div
       ref={paneRef}
@@ -642,9 +647,7 @@ export function ChatView(props: ChatViewProps) {
               <OpenCloudSessionContext.Provider value={foreign === null ? openCloudSession : null}>
                 <OpenLinkedSessionContext.Provider value={foreign === null ? (props.onOpenLinkedSession ?? null) : null}>
                   <ChatHandoffMarksContext.Provider value={props.handoffMarks ?? null}>
-                    <QuoteCardsMount source={quoteSourceKey} destination={destination} fresh={freshCard}>
-                      <ChatViewBody {...props} dropActive={dropActive} quoteDestination={destination} />
-                    </QuoteCardsMount>
+                    <ChatViewBody {...props} dropActive={dropActive} quoteDestination={destination} />
                   </ChatHandoffMarksContext.Provider>
                 </OpenLinkedSessionContext.Provider>
               </OpenCloudSessionContext.Provider>
@@ -4726,12 +4729,9 @@ function EntryView(props: {
     // streaming：正在流式的那条渲染成便宜的帧（不排公式、不高亮代码，见 stream-render.ts），
     // 落定后自动补渲
     return (
-      <>
-        <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant" data-annex-key={entry.key}>
-          <MarkdownBlock text={entry.text} streaming={props.streamingIds.has(entry.messageId)} />
-        </div>
-        <MessageAnnex entryKey={entry.key} />
-      </>
+      <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant" data-annex-key={entry.key}>
+        <MarkdownBlock text={entry.text} streaming={props.streamingIds.has(entry.messageId)} />
+      </div>
     );
   }
   if (entry.kind === "thinking") {

@@ -3,23 +3,6 @@
   background-color: color-mix(in srgb, var(--color-info) 14%, transparent);
 }
 
-.quote-cards {
-  display: grid;
-  gap: var(--space-1);
-  align-self: stretch;
-  margin: var(--space-1) 0 var(--space-2);
-  padding-left: var(--content-hem);
-}
-.user-turn > .quote-cards {
-  align-self: flex-end;
-  width: min(100%, var(--bubble-max-width));
-  padding-left: 0;
-}
-.user-turn:has(.user-bubble-row) > .quote-cards {
-  width: min(100% - var(--space-8) - var(--space-2) - var(--content-hem), var(--bubble-max-width));
-  margin-right: calc(var(--space-8) + var(--space-2));
-}
-
 .quote-card {
   display: grid;
   gap: var(--space-1-5);

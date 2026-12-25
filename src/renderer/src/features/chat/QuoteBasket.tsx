@@ -1,17 +1,15 @@
 /**
  * 引用卡的界面：卡本身、「放进输入框」那一键、待用引用在原文上的淡色标记。
- * 卡不关心自己挂在哪——今天经 MessageAnnexContext 挂在消息下面（QuoteCardsMount），
- * 换到转录右边的页边时只换这一个挂载口。
+ * 卡摆在哪由 TranscriptComments 管：与评论卡同一个页边，放不下或页边关着时浮在那段话下面。
  */
-import { useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { TextQuote } from "@shared/quote";
 import { Icon } from "../../shell/Icon";
 import { quoteSource } from "../../shell/quote-label.ts";
 import { isSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale.ts";
 import { findPassage, passagePreview } from "../remote/comments.ts";
-import { MessageAnnexContext } from "./transcript-extras.tsx";
-import { cardsAt, enterOnCard, placeWaiting, quoteBasket, waitingQuotes, type PendingQuote, type QuoteBasket, type QuoteDestination } from "./quote-basket.ts";
+import { enterOnCard, placeWaiting, quoteBasket, waitingQuotes, type PendingQuote, type QuoteBasket, type QuoteDestination } from "./quote-basket.ts";
 import "./quote-basket.css";
 
 export function useQuoteBasket(basket: QuoteBasket = quoteBasket): readonly PendingQuote[] {
@@ -106,43 +104,6 @@ export function QuoteCard(props: {
   );
 }
 
-/**
- * 卡的挂载口：把这段转录（source）里的卡接到消息下面那一格，原先挂在那里的东西（评论卡）照旧在前。
- * 换到页边时换掉的就是它。
- */
-export function QuoteCardsMount(props: {
-  source: string | null;
-  destination: QuoteDestination;
-  /** 刚按「引用」新开的那张：输入框拿到焦点 */
-  fresh: string | null;
-  children: React.ReactNode;
-}) {
-  const outer = useContext(MessageAnnexContext);
-  const items = useQuoteBasket();
-  const waiting = waitingQuotes(items).length;
-  const { source, destination, fresh } = props;
-  const annex = useMemo(
-    () =>
-      (entryKey: string): React.ReactNode => {
-        const cards = cardsAt(items, source, entryKey);
-        const before = outer?.(entryKey) ?? null;
-        if (cards.length === 0) return before;
-        return (
-          <>
-            {before}
-            <div className="quote-cards" data-entry={entryKey}>
-              {cards.map((item) => (
-                <QuoteCard key={item.id} item={item} destination={destination} waiting={waiting} autoFocus={item.id === fresh} />
-              ))}
-            </div>
-          </>
-        );
-      },
-    [items, source, destination, waiting, outer, fresh],
-  );
-  return <MessageAnnexContext.Provider value={annex}>{props.children}</MessageAnnexContext.Provider>;
-}
-
 /** 输入框上方那一条：攒着引用时，在能写的地方随时一键放进来 */
 export function BasketStrip(props: { destination: QuoteDestination }) {
   const items = useQuoteBasket();
@@ -165,7 +126,8 @@ function repaint(): void {
   else CSS.highlights.set("orbita-quote-pending", new Highlight(...ranges));
 }
 
-function rangeOf(host: HTMLElement, quote: TextQuote): Range | null {
+/** 那段原文在页面上的范围；没挂载（虚拟化收起了）或找不到是 null */
+export function quoteRange(host: HTMLElement, quote: TextQuote): Range | null {
   let best: { range: Range; score: number } | null = null;
   for (const block of host.querySelectorAll<HTMLElement>(`[data-quote-id="${CSS.escape(quote.messageId)}"]`)) {
     const nodes: Text[] = [];
@@ -200,7 +162,7 @@ export function usePendingMarks(hostRef: React.RefObject<HTMLElement | null>, so
       painted.set(
         key,
         mine.flatMap((item) => {
-          const range = rangeOf(host, item.quote);
+          const range = quoteRange(host, item.quote);
           return range === null ? [] : [range];
         }),
       );

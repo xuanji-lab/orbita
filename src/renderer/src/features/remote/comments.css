@@ -393,3 +393,20 @@ button.comment-re:hover {
 .quote-toolbar button:disabled:hover {
   background: transparent;
 }
+
+/* 引用卡借页边与浮卡的位置：卡本身的样子在 quote-basket.css */
+.quote-slot[data-place="margin"] {
+  position: absolute;
+  right: 0;
+  left: 0;
+  transition: top 120ms var(--ease-out-quint);
+}
+.quote-slot > .quote-card {
+  box-shadow: var(--shadow-card);
+}
+.quote-slot[data-place="floating"] > .quote-card {
+  box-shadow: var(--shadow-popover);
+}
+.quote-slot[data-flash] > .quote-card {
+  animation: comment-flash 1.2s var(--ease-out-quint);
+}

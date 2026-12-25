@@ -63,6 +63,7 @@ import { planTimeline } from "../context/plan-timeline.ts";
 import { toolWord } from "./builtin-commands.ts";
 import { rollupToolKey, toolCallSummary } from "./tool-results.ts";
 import { useT } from "../../locale.ts";
+import { QuoteMarginHost } from "../remote/TranscriptComments.tsx";
 
 
 const STATUS_COLOR: Record<SubSessionRowStatus, string> = {
@@ -180,13 +181,15 @@ export function SubSessionsPanel(props: {
         <div style={{ flex: 1, minHeight: 0 }}>
           {/* 只读查看：不给输入框（hideComposer）。「UI 只做一层」：面板里
               查看的子会话不再嵌一层它自己的子会话入口 */}
-          <ChatView
-            session={props.view}
-            providersError={props.providersError}
-            hideComposer
-            scrollToEnd
-            onOpenLinkedSession={props.onOpenLinkedSession}
-          />
+          <QuoteMarginHost transcript={props.view.transcript}>
+            <ChatView
+              session={props.view}
+              providersError={props.providersError}
+              hideComposer
+              scrollToEnd
+              onOpenLinkedSession={props.onOpenLinkedSession}
+            />
+          </QuoteMarginHost>
         </div>
         {child === undefined && (
           // 极少见：子会话在面板开着时被删了。ChatView 会走它自己的「这条会话不存在」

@@ -6,6 +6,7 @@ import { relativeTime } from "./relative-time.ts";
 import { PanelFilter, PanelHelp, PanelIconButton, PanelTitle, RightPanelFrame } from "./RightPanel";
 import { ChatView } from "../features/chat/ChatView";
 import { RemoteReader } from "../features/remote/RemoteChat";
+import { QuoteMarginHost } from "../features/remote/TranscriptComments.tsx";
 import type { CommentsBinding } from "../features/remote/comment-sources.ts";
 import { remoteCapsuleOf, remoteKindIcon, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
@@ -226,18 +227,20 @@ export function Drawer(props: {
         ) : (
           // 辅助对话 = 主会话同一个 ChatView：标题头、消息列、输入卡全部同构（Q5/v9）。
           // 还没发过首条消息的新任务用极简首页——欢迎界面是主会话的仪式（wafo 2026-09-12）
-          <ChatView
-            session={props.view}
-            providersError={props.providersError}
-            starredModels={props.starredModels}
-            onToggleStarModel={props.onToggleStarModel}
-            onOpenProviders={props.onOpenProviders}
-            homeBare={activeTab === NEW_TASK_TAB && props.view.sessionId === null}
-            onOpenLinkedSession={props.onOpenLinkedSession}
-            // 会话信息住顶部胶囊（DrawerCap），卡内不再有标题行；对话从面板顶上开始
-            bareHeader
-            scrollToEnd
-          />
+          <QuoteMarginHost transcript={props.view.transcript}>
+            <ChatView
+              session={props.view}
+              providersError={props.providersError}
+              starredModels={props.starredModels}
+              onToggleStarModel={props.onToggleStarModel}
+              onOpenProviders={props.onOpenProviders}
+              homeBare={activeTab === NEW_TASK_TAB && props.view.sessionId === null}
+              onOpenLinkedSession={props.onOpenLinkedSession}
+              // 会话信息住顶部胶囊（DrawerCap），卡内不再有标题行；对话从面板顶上开始
+              bareHeader
+              scrollToEnd
+            />
+          </QuoteMarginHost>
         )}
       </div>
     </div>

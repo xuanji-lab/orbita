@@ -6,11 +6,11 @@ import { createContext, useContext, useLayoutEffect, useRef, type CSSProperties 
 import type { TextQuote } from "@shared/quote";
 import type { QuoteDestination } from "./quote-basket.ts";
 
-export const MessageAnnexContext = createContext<((entryKey: string) => React.ReactNode) | null>(null);
-
-export function MessageAnnex(props: { entryKey: string }) {
-  const annex = useContext(MessageAnnexContext);
-  return annex === null ? null : <>{annex(props.entryKey)}</>;
+/** 这段转录里的引用卡：出自哪（basket 的 source）、放进哪个输入框、刚新开的那张 */
+export interface MarginQuotes {
+  source: string;
+  destination: QuoteDestination;
+  fresh: string | null;
 }
 
 /**
@@ -28,6 +28,8 @@ export interface TranscriptMargin {
   notices: React.ReactNode;
   onRow: (row: HTMLDivElement | null, column: HTMLDivElement | null) => void;
   onWidth: (width: number) => void;
+  /** ChatView 报上这段转录的引用卡，卡与评论卡排在同一处 */
+  onQuotes: (quotes: MarginQuotes | null) => void;
 }
 
 export const TranscriptMarginContext = createContext<TranscriptMargin | null>(null);

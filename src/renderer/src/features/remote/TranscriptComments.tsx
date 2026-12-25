@@ -1,6 +1,6 @@
 /**
- * 评论：卡在消息列右边的页边里，与那段话齐平，挤了就往下让；正文里只留一层淡淡的标记（CSS 自定义高亮，不改 DOM）。
- * 转录区太窄放不下页边（右栏读会话那一格）、或页边关着时，那段话上点一下浮出同一张卡；窄的地方段尾多一个带数的小标。
+ * 评论卡与引用卡：卡在消息列右边的页边里，与那段话齐平，挤了就往下让；正文里只留一层淡淡的标记（CSS 自定义高亮，不改 DOM）。
+ * 转录区太窄放不下页边（右栏读会话那一格）、或页边关着时，那段话上点一下浮出同一张卡；窄的地方评论在段尾多一个带数的小标。
  * 评论是给人看的纯文本，也不进模型：「交给智能体」只往输入框里放一段草稿，不发。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -12,7 +12,17 @@ import { isSubmitKey } from "../../shell/composer-keys.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import { useT } from "../../locale.ts";
 import { Notice } from "../chat/ChatView";
-import { SelectionActionsContext, TranscriptMarginContext, revealMessage, type SelectionActions, type TranscriptMargin, type TranscriptOrigin } from "../chat/transcript-extras.tsx";
+import {
+  SelectionActionsContext,
+  TranscriptMarginContext,
+  revealMessage,
+  type MarginQuotes,
+  type SelectionActions,
+  type TranscriptMargin,
+  type TranscriptOrigin,
+} from "../chat/transcript-extras.tsx";
+import { QuoteCard, quoteRange, useQuoteBasket } from "../chat/QuoteBasket.tsx";
+import { waitingQuotes, type PendingQuote, type QuoteDestination } from "../chat/quote-basket.ts";
 import {
   anchorOf,
   findPassage as passageIn,
@@ -21,6 +31,7 @@ import {
   marginFits,
   marginOn,
   MARGIN_WIDTH,
+  openCardFor,
   passagePreview,
   placeOf,
   placeThreads,
@@ -92,6 +103,14 @@ interface Geo {
 const CARD_GAP = 8;
 const FLOAT_WIDTH = 300;
 const EDITING = "__editing";
+/** 引用卡在卡位、浮卡、高度表里的键；评论串的 id 是 16 位十六进制，撞不上 */
+const quoteKey = (id: string): string => `q:${id}`;
+
+function marginQuotesSig(quotes: MarginQuotes): string {
+  const { destination } = quotes;
+  const where = destination.kind === "ready" ? ["ready", destination.key, destination.sessionId ?? "", destination.title] : ["refused", destination.why];
+  return JSON.stringify([quotes.source, quotes.fresh, ...where]);
+}
 
 /** 每个视图一份：主区与右栏可能同时各有一份，合起来交给 CSS.highlights */
 const painted = new Map<symbol, { open: Range[]; done: Range[] }>();
@@ -193,18 +212,36 @@ export function useTranscriptComments(args: {
   const threads = useMemo(() => source?.threads ?? [], [source]);
   const openThreads = threads.filter((thread) => thread.state === "open");
   const sourceKey = source?.key ?? "";
+  // ChatView 每一拍都报一次（目的地里的 add 每拍都是新的）：只在看得见的东西变了时才重排，卡用的是最新那份
+  const quotesRef = useRef<MarginQuotes | null>(null);
+  const [quotesSig, setQuotesSig] = useState<string | null>(null);
+  const setQuotes = useCallback((next: MarginQuotes | null) => {
+    quotesRef.current = next;
+    setQuotesSig(next === null ? null : marginQuotesSig(next));
+  }, []);
+  const quotes = quotesSig === null ? null : quotesRef.current;
+  const basket = useQuoteBasket();
+  const quoteSource = quotes?.source ?? null;
+  const quoteCards = useMemo(() => (quoteSource === null ? [] : basket.filter((item) => item.source === quoteSource)), [basket, quoteSource]);
+  const quoteCardsRef = useRef(quoteCards);
+  quoteCardsRef.current = quoteCards;
+  const waiting = waitingQuotes(basket).length;
+  // 本机会话的评论键与引用卡的出处同是 local:<id>，互联电脑上的同是那条会话的 cloud 引用：一个开关管两种卡
+  const marginKey = source?.key ?? quotes?.source ?? "";
+  const ready = source === null ? quotes !== null : source.ready;
   const [onState, setOnState] = useState<{ key: string; on: boolean } | null>(null);
-  if (source !== null && source.ready && onState?.key !== sourceKey) setOnState({ key: sourceKey, on: marginOn(sourceKey, openThreads.length > 0) });
-  const on = onState !== null && onState.key === sourceKey && onState.on;
+  if (ready && marginKey !== "" && onState?.key !== marginKey) setOnState({ key: marginKey, on: marginOn(marginKey, openThreads.length > 0) });
+  const on = onState !== null && onState.key === marginKey && onState.on;
   const setOn = useCallback(
     (next: boolean) => {
-      rememberMargin(sourceKey, next);
-      setOnState({ key: sourceKey, on: next });
+      rememberMargin(marginKey, next);
+      setOnState({ key: marginKey, on: next });
     },
-    [sourceKey],
+    [marginKey],
   );
   const fits = marginFits(rowWidth);
-  const marginShown = source !== null && on && fits;
+  const hasCards = source !== null || quoteCards.length > 0;
+  const marginShown = hasCards && on && fits;
   const [editing, setEditing] = useState<Editing | null>(null);
   const [floating, setFloating] = useState<string | null>(null);
   const [active, setActive] = useState<string | null>(null);
@@ -239,7 +276,7 @@ export function useTranscriptComments(args: {
   useEffect(() => {
     const row = rowRef.current;
     const column = columnRef.current;
-    if (row === null || column === null || source === null) return undefined;
+    if (row === null || column === null || !hasCards) return undefined;
     const key = Symbol("comments");
     let frame = 0;
     const compute = (): void => {
@@ -257,6 +294,12 @@ export function useTranscriptComments(args: {
         ranges.set(thread.id, range);
         next.set(thread.id, geoOf(range, rowRect));
         (thread.state === "open" ? open : done).push(range);
+      }
+      for (const item of quoteCardsRef.current) {
+        const range = quoteRange(column, item.quote);
+        if (range === null) continue;
+        ranges.set(quoteKey(item.id), range);
+        next.set(quoteKey(item.id), geoOf(range, rowRect));
       }
       const edit = editingRef.current;
       if (edit !== null) {
@@ -286,7 +329,7 @@ export function useTranscriptComments(args: {
       painted.delete(key);
       repaint();
     };
-  }, [placed, threads, source, editing, rowEpoch, marginShown]);
+  }, [placed, threads, hasCards, quoteCards, editing, rowEpoch, marginShown]);
 
   const jump = useCallback((thread: CommentThread, behavior: ScrollBehavior = "smooth"): boolean => {
     const column = columnRef.current;
@@ -311,13 +354,30 @@ export function useTranscriptComments(args: {
   useEffect(() => {
     const row = rowRef.current;
     const column = columnRef.current;
-    if (row === null || column === null || source === null) return undefined;
+    if (row === null || column === null || !hasCards) return undefined;
     const onClick = (event: MouseEvent): void => {
       if (event.button !== 0 || !(event.target instanceof Node) || !column.contains(event.target)) return;
       const selection = window.getSelection();
       if (selection !== null && !selection.isCollapsed) return;
       const caret = caretAt(event.clientX, event.clientY);
       if (caret === null) return;
+      const hit = (range: Range | undefined): boolean => {
+        if (range === undefined) return false;
+        try {
+          return range.isPointInRange(caret.node, caret.offset);
+        } catch {
+          return false;
+        }
+      };
+      for (const item of quoteCardsRef.current) {
+        const id = quoteKey(item.id);
+        if (!hit(rangesRef.current.get(id))) continue;
+        if (marginShown) {
+          setActive(id);
+          pulseCard(id);
+        } else setFloating(id);
+        return;
+      }
       for (const thread of threadsRef.current) {
         const range = rangesRef.current.get(thread.id);
         if (range === undefined) continue;
@@ -337,7 +397,21 @@ export function useTranscriptComments(args: {
     };
     row.addEventListener("click", onClick);
     return () => row.removeEventListener("click", onClick);
-  }, [source, marginShown, showDone, pulseCard, rowEpoch]);
+  }, [hasCards, marginShown, showDone, pulseCard, rowEpoch]);
+
+  // 刚按「引用」新开的卡：页边关着就打开（与状态卡的开关同一个记法），放不下就浮在那段话下面
+  const freshSeen = useRef<string | null>(null);
+  /** 新开的那张只在头一回出现时拿焦点：页边开合、挪位时不再抢输入框 */
+  const freshFocused = useRef<string | null>(null);
+  const fresh = quotes?.fresh ?? null;
+  useEffect(() => {
+    if (fresh === null || fresh === freshSeen.current || !ready) return;
+    freshSeen.current = fresh;
+    const open = openCardFor({ on, fits });
+    if (open.turnOn) setOn(true);
+    setActive(quoteKey(fresh));
+    if (open.floating) setFloating(quoteKey(fresh));
+  }, [fresh, ready, on, setOn, fits]);
 
   // 浮卡：按 Esc 或在卡外按下就收
   useEffect(() => {
@@ -411,10 +485,11 @@ export function useTranscriptComments(args: {
           setFloating(null);
           setActive(EDITING);
           setEditing({ anchor, messageId });
+          if (openCardFor({ on, fits: true }).turnOn) setOn(true);
         },
       },
     };
-  }, [source, transcript]);
+  }, [source, transcript, on, setOn]);
 
   const nameOf = useCallback((thread: SourcedThread, note: RemoteNote) => notePersonName(note.from, thread.me, t), [t]);
   const hand = args.onHandToAgent;
@@ -442,15 +517,20 @@ export function useTranscriptComments(args: {
     () => (marginShown ? threads.filter((thread) => geo.has(thread.id) && (thread.state === "open" || showDone)) : []),
     [marginShown, threads, geo, showDone],
   );
+  const quotesInMargin = useMemo(() => (marginShown ? quoteCards.filter((item) => geo.has(quoteKey(item.id))) : []), [marginShown, quoteCards, geo]);
   const editingGeo = editing === null ? undefined : geo.get(EDITING);
   const [headHeight, setHeadHeight] = useState(0);
   const headRef = useHeight(marginShown ? setHeadHeight : null);
   const floor = headHeight > 0 ? headHeight + CARD_GAP : 0;
   const tops = useMemo(() => {
     const boxes: CardBox[] = shownInMargin.map((thread) => ({ id: thread.id, want: geo.get(thread.id)?.top ?? 0, height: heights.get(thread.id) ?? 80 }));
+    for (const item of quotesInMargin) {
+      const id = quoteKey(item.id);
+      boxes.push({ id, want: geo.get(id)?.top ?? 0, height: heights.get(id) ?? 120 });
+    }
     if (marginShown && editing !== null && editingGeo !== undefined) boxes.push({ id: EDITING, want: editingGeo.top, height: heights.get(EDITING) ?? 120 });
     return layoutCards(boxes, CARD_GAP, active, floor);
-  }, [shownInMargin, geo, heights, marginShown, editing, editingGeo, active, floor]);
+  }, [shownInMargin, quotesInMargin, geo, heights, marginShown, editing, editingGeo, active, floor]);
 
   const doneCount = threads.filter((thread) => thread.state === "done").length;
   const lost = placed.lost;
@@ -507,9 +587,30 @@ export function useTranscriptComments(args: {
       />
     );
 
+  const quoteFor = (item: PendingQuote, destination: QuoteDestination, place: "margin" | "floating"): React.ReactNode => {
+    const id = quoteKey(item.id);
+    return (
+      <QuoteSlot
+        key={id}
+        item={item}
+        destination={destination}
+        waiting={waiting}
+        fresh={item.id === fresh && freshFocused.current !== fresh}
+        place={place}
+        flash={flashCard !== null && flashCard.id === id ? flashCard.token : 0}
+        onFocus={() => {
+          freshFocused.current = item.id;
+          setActive(id);
+        }}
+        onMeasure={place === "margin" ? (height) => measure(id, height) : null}
+        style={place === "margin" ? { top: tops.get(id) ?? 0 } : undefined}
+      />
+    );
+  };
+
   const floatingThread = floating === null ? undefined : threads.find((thread) => thread.id === floating);
-  const aside =
-    source === null ? null : (
+  const floatingQuote = floating === null || quotes === null ? undefined : quoteCards.find((item) => quoteKey(item.id) === floating);
+  const aside = !hasCards ? null : (
       <>
         <div
           className="comment-margin-head"
@@ -529,10 +630,11 @@ export function useTranscriptComments(args: {
               {showDone ? t.comments.doneHide : t.comments.doneShow(doneCount)}
             </button>
           )}
-          {threads.length === 0 && editing === null && <p className="comment-margin-empty">{t.comments.marginEmpty}</p>}
+          {source !== null && threads.length === 0 && quoteCards.length === 0 && editing === null && <p className="comment-margin-empty">{t.comments.marginEmpty}</p>}
         </div>
         <div className="comment-margin-cards">
           {shownInMargin.map((thread) => cardFor(thread, "margin"))}
+          {quotes !== null && quotesInMargin.map((item) => quoteFor(item, quotes.destination, "margin"))}
           {marginShown && editingGeo !== undefined && editor}
         </div>
         {/* 卡是绝对定位的：撑出它们占的高，找不回原文的那几串才排在最低一张卡下面 */}
@@ -568,10 +670,14 @@ export function useTranscriptComments(args: {
           ];
         });
 
-  const layer =
-    source === null ? null : (
+  const layer = !hasCards ? null : (
       <>
         {markers}
+        {quotes !== null && floatingQuote !== undefined && (
+          <div className="comment-floating" data-comment-floating style={floatStyle(geo.get(quoteKey(floatingQuote.id)), rowWidth)}>
+            {quoteFor(floatingQuote, quotes.destination, "floating")}
+          </div>
+        )}
         {floatingThread !== undefined && (
           <div className="comment-floating" data-comment-floating style={floatStyle(geo.get(floatingThread.id), rowWidth)}>
             {cardFor(floatingThread, "floating")}
@@ -611,21 +717,60 @@ export function useTranscriptComments(args: {
     columnRef.current = column;
     setRowEpoch((n) => n + 1);
   }, []);
-  const margin = useMemo<TranscriptMargin | null>(
-    () => (source === null ? null : { open: marginShown, width: MARGIN_WIDTH, label: t.comments.marginLabel, aside, layer, notices, onRow, onWidth: setRowWidth }),
-    [source, marginShown, aside, layer, notices, onRow, t],
+  const margin = useMemo<TranscriptMargin>(
+    () => ({ open: marginShown, width: MARGIN_WIDTH, label: t.comments.marginLabel, aside, layer, notices, onRow, onWidth: setRowWidth, onQuotes: setQuotes }),
+    [marginShown, aside, layer, notices, onRow, t],
   );
 
-  const wrap = (node: React.ReactNode): React.ReactNode =>
-    source === null ? (
-      node
-    ) : (
-      <SelectionActionsContext.Provider value={actions}>
-        <TranscriptMarginContext.Provider value={margin}>{node}</TranscriptMarginContext.Provider>
-      </SelectionActionsContext.Provider>
-    );
+  const wrap = (node: React.ReactNode): React.ReactNode => {
+    const inner = <TranscriptMarginContext.Provider value={margin}>{node}</TranscriptMarginContext.Provider>;
+    return source === null ? inner : <SelectionActionsContext.Provider value={actions}>{inner}</SelectionActionsContext.Provider>;
+  };
   const status = source === null ? null : { open: openThreads.length, on, setOn, flash };
   return { wrap, status };
+}
+
+/** 引用卡在页边（绝对定位、量高、闪一下）或浮卡里的那一格；卡本身照旧是 QuoteCard */
+function QuoteSlot(props: {
+  item: PendingQuote;
+  destination: QuoteDestination;
+  waiting: number;
+  fresh: boolean;
+  place: "margin" | "floating";
+  flash: number;
+  onFocus: () => void;
+  onMeasure: ((height: number) => void) | null;
+  style: React.CSSProperties | undefined;
+}) {
+  const ref = useHeight(props.onMeasure);
+  const [flashing, setFlashing] = useState(false);
+  useEffect(() => {
+    if (props.flash === 0) return undefined;
+    setFlashing(true);
+    ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const timer = window.setTimeout(() => setFlashing(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [props.flash, ref]);
+  return (
+    <div
+      ref={(element) => {
+        ref.current = element;
+      }}
+      className="quote-slot"
+      data-place={props.place}
+      data-flash={flashing || undefined}
+      style={props.style}
+      onFocusCapture={props.onFocus}
+    >
+      <QuoteCard item={props.item} destination={props.destination} waiting={props.waiting} autoFocus={props.fresh} />
+    </div>
+  );
+}
+
+/** 没有评论的转录（右栏里的辅助对话、子会话）：只给引用卡一个页边 */
+export function QuoteMarginHost(props: { transcript: readonly TranscriptItem[]; children: React.ReactNode }) {
+  const { wrap } = useTranscriptComments({ source: null, transcript: props.transcript, onHandToAgent: null });
+  return <>{wrap(props.children)}</>;
 }
 
 /** 浮卡落在那段话的段尾下面；放不下就贴右缘 */

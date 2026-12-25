@@ -196,6 +196,11 @@ export function marginFits(transcriptWidth: number): boolean {
   return transcriptWidth >= MARGIN_MIN_TRANSCRIPT;
 }
 
+/** 按「引用」或「评论」新开一张卡：页边关着就打开（卡不能落在看不见的地方），放不下页边就浮着 */
+export function openCardFor(margin: { on: boolean; fits: boolean }): { turnOn: boolean; floating: boolean } {
+  return { turnOn: !margin.on, floating: !margin.fits };
+}
+
 function clip(text: string, max: number, from: "start" | "end"): string {
   const chars = Array.from(text);
   if (chars.length <= max) return text;

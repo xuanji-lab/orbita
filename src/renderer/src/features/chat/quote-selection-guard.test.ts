@@ -45,6 +45,32 @@ describe("isTranscriptSelection（这段选区归不归转录划选管）", () =
   });
 });
 
+describe("页边里的卡（评论卡、引用卡、页边里的评论框）", () => {
+  const pane = (inPane: boolean, editable = false) => ({ inPane, editable });
+
+  test("页边与浮卡都在对话面板里：在卡上划的字归转录划选管，左键在别处按下就清", () => {
+    assert.equal(isTranscriptSelection([pane(true), pane(true)]), true);
+    const r = rig(true);
+    assert.equal(r.guard.pressedElsewhere(LEFT), true);
+    assert.equal(r.state.selected, false);
+  });
+
+  test("页边里的评论框、引用卡上那一行是输入框：里面的选区不管，焦点在那里时正文的划选也不算", () => {
+    assert.equal(isTranscriptSelection([pane(true, true), pane(true, true)]), false);
+    assert.equal(isTranscriptSelection([pane(true), pane(true)], true), false);
+  });
+
+  test("按「评论」「引用」开页边里的卡：开之前选区已经清了", () => {
+    const r = rig(true);
+    r.guard.captured();
+    let selectedWhenOpened: boolean | null = null;
+    r.guard.handOff(() => {
+      selectedWhenOpened = r.state.selected;
+    });
+    assert.equal(selectedWhenOpened, false);
+  });
+});
+
 describe("createQuoteSelectionGuard（转录划选只在浮条挂着时有效）", () => {
   test("浮条开着，左键在别处按下：当刻收起并清（划选后直接去点右栏页签的那条路）", () => {
     const r = rig(true);
