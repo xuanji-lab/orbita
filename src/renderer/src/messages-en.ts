@@ -1522,7 +1522,7 @@ export const en = {
       preferences: "Preferences",
     },
     preferences: {
-      lead: "Sent to the agent with every message, so it knows how you want answers presented. You can change it at any time.",
+      lead: "Sent to the agent with every message to say how you want answers presented. Change it any time.",
       global: "Global",
       globalAria: "Preferences for every session",
       workspaces: "Workspaces",

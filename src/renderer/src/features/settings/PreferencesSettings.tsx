@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ANSWER_PREFERENCE_MAX_LENGTH, type AppSettings, type SettingsPatch } from "@shared/settings";
 import type { Workspace } from "@shared/workspace";
 import { Icon } from "../../shell/Icon";
 import { Menu } from "../../shell/Menu";
-import { PanelButton } from "../../shell/RightPanel";
 import { useT } from "../../locale.ts";
+import { draftToCommit } from "./preference-draft.ts";
 import { SettingGroup } from "./SettingRow";
 
 export function PreferencesSettings(props: {
@@ -38,14 +38,16 @@ export function PreferencesSettings(props: {
           <div key={workspace.id} className="pref-block pref-entry">
             <div className="pref-entry-head">
               <span className="set-row-name">{workspace.name}</span>
-              <PanelButton
+              <button
+                type="button"
+                className="quiet-control pref-btn"
                 onClick={() => {
                   setAdded((ids) => ids.filter((id) => id !== workspace.id));
-                  if (stored[workspace.id] !== undefined) setWorkspace(workspace.id, "");
+                  setWorkspace(workspace.id, "");
                 }}
               >
                 {copy.remove}
-              </PanelButton>
+              </button>
             </div>
             <PreferenceText
               label={copy.workspaceAria(workspace.name)}
@@ -63,10 +65,10 @@ export function PreferencesSettings(props: {
               onSelect: () => setAdded((ids) => [...ids, workspace.id]),
             }))}
             trigger={({ toggle }) => (
-              <PanelButton onClick={toggle} disabled={addable.length === 0}>
+              <button type="button" className="quiet-control pref-btn" onClick={toggle} disabled={addable.length === 0}>
                 <Icon name="plus" size={14} />
                 {copy.add}
-              </PanelButton>
+              </button>
             )}
           />
         </div>
@@ -75,7 +77,10 @@ export function PreferencesSettings(props: {
   );
 }
 
-/** 一层偏好的文本框：本地草稿，失焦时写设置；设置从别处变了（agent 的 update_preferences）就换成新值 */
+/**
+ * 一层偏好的文本框：本地草稿，失焦、离开这一页、关窗时写设置；
+ * 设置从别处变了（agent 的 update_preferences）就换成新值
+ */
 function PreferenceText(props: {
   label: string;
   value: string;
@@ -84,7 +89,27 @@ function PreferenceText(props: {
 }) {
   const t = useT();
   const [draft, setDraft] = useState(props.value);
-  useEffect(() => setDraft(props.value), [props.value]);
+  const lastCommitted = useRef<string | null>(null);
+  const latest = useRef({ draft, value: props.value, onCommit: props.onCommit });
+  latest.current = { draft, value: props.value, onCommit: props.onCommit };
+  const commit = (): void => {
+    const { draft: text, value, onCommit } = latest.current;
+    const next = draftToCommit(text, value, lastCommitted.current);
+    if (next === null) return;
+    lastCommitted.current = next;
+    onCommit(next);
+  };
+  useEffect(() => {
+    lastCommitted.current = null;
+    setDraft(props.value);
+  }, [props.value]);
+  useEffect(() => {
+    window.addEventListener("pagehide", commit);
+    return () => {
+      window.removeEventListener("pagehide", commit);
+      commit();
+    };
+  }, []);
   return (
     <>
       <textarea
@@ -95,9 +120,7 @@ function PreferenceText(props: {
         autoFocus={props.autoFocus}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => {
-          if (draft !== props.value) props.onCommit(draft);
-        }}
+        onBlur={commit}
       />
       <span className="set-row-desc">{t.settings.preferences.count(draft.length, ANSWER_PREFERENCE_MAX_LENGTH)}</span>
     </>

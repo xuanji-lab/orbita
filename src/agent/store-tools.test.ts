@@ -72,7 +72,7 @@ describe("create_skill / add_mcp_server（4-3）", () => {
   });
 
   test("prompt 注入：两个工具名、SKILL.md 格式与 scope 语义都讲了", () => {
-    const text = storeToolsGuideline({ name: "orbita" }, "/repos/orbita");
+    const text = storeToolsGuideline({ name: "orbita" }, "/repos/orbita", "root");
     assert.match(text, /create_skill/);
     assert.match(text, /add_mcp_server/);
     assert.match(text, /SKILL\.md/);
@@ -87,7 +87,7 @@ describe("create_skill / add_mcp_server（4-3）", () => {
   });
 
   test("文案说实话（2026-10 根因修复）：skill 是按需加载的手册，不是每轮生效的规则", () => {
-    const text = storeToolsGuideline({ name: "orbita" }, "/repos/orbita");
+    const text = storeToolsGuideline({ name: "orbita" }, "/repos/orbita", "root");
     // 旧文案 "applies to every task" 把 skill 说成一直生效——用户说「把规则加进
     // 工作区」时它就成了唯一的持久化出口（实测触发 create_skill）
     assert.doesNotMatch(text, /applies to every task/);
@@ -102,7 +102,7 @@ describe("create_skill / add_mcp_server（4-3）", () => {
   });
 
   test("常驻规则指路：路径写进提示词、可新建、不提供全局规则去处", () => {
-    const text = storeToolsGuideline({ name: "orbita" }, "/repos/orbita");
+    const text = storeToolsGuideline({ name: "orbita" }, "/repos/orbita", "root");
     // 具体路径必须写死进提示词——多数用户工作区根本没有 AGENTS.md，
     // 不写路径模型连「有这个去处」都不知道
     assert.match(text, /\/repos\/orbita\/AGENTS\.md/);
@@ -126,7 +126,7 @@ describe("create_skill / add_mcp_server（4-3）", () => {
   });
 
   test("归属三态：无工作区明说必拒；有工作区报名字；翻不出名字说未知不猜", () => {
-    const none = storeToolsGuideline(null, "/repos/home");
+    const none = storeToolsGuideline(null, "/repos/home", "root");
     assert.match(none, /does NOT belong to any workspace/);
     assert.match(none, /will be rejected/);
     assert.match(none, /use "global"/);
@@ -135,14 +135,14 @@ describe("create_skill / add_mcp_server（4-3）", () => {
     assert.match(none, /ask the user where to keep such a rule/);
     assert.doesNotMatch(none, /\/AGENTS\.md/);
 
-    const named = storeToolsGuideline({ name: "论文 3" }, "/papers/3");
+    const named = storeToolsGuideline({ name: "论文 3" }, "/papers/3", "root");
     assert.match(named, /workspace "论文 3"/);
     // scope 的 workspace 一侧也换成「只在该工作区的任务里列出」的实话
     assert.match(named, /are listed only in that workspace's sessions/);
     assert.match(named, /\/papers\/3\/AGENTS\.md/);
     assert.doesNotMatch(named, /unknown/);
 
-    const unknown = storeToolsGuideline({}, "/old/fixture");
+    const unknown = storeToolsGuideline({}, "/old/fixture", "root");
     assert.match(unknown, /name is not available here/);
     assert.match(unknown, /scope "workspace" is allowed/);
     assert.doesNotMatch(unknown, /belongs to workspace "/);
@@ -220,12 +220,12 @@ describe("update_preferences", () => {
   });
 
   test("指引：偏好的去处、<user_context>、问一次存不存与存哪层；无工作区时只说 global", () => {
-    const named = storeToolsGuideline({ name: "orbita" }, "/repos/orbita");
+    const named = storeToolsGuideline({ name: "orbita" }, "/repos/orbita", "root");
     assert.match(named, /How the user wants answers presented \(figures, documents, length, tone\) → update_preferences/);
     assert.match(named, /arrives in <user_context> with every message/);
     assert.match(named, /overrides your default choice of presentation form/);
     assert.match(named, /ask once whether to save it \(and whether for every session or only this workspace\)/);
-    const none = storeToolsGuideline(null, "/repos/home");
+    const none = storeToolsGuideline(null, "/repos/home", "root");
     assert.match(none, /ask once whether to save it \(this session has no workspace, so only scope "global" is possible\)/);
   });
 });

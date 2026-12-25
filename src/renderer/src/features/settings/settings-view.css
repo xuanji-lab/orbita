@@ -1013,7 +1013,27 @@ a.exp-pr:hover {
 }
 
 .pref-lead {
+  max-width: none;
   margin: 0;
+}
+
+/* 安静控件 + 常驻发丝框：按钮靠框认出来；字用主墨色、常规字重，与文本框里的正文同一档 */
+.pref-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
+  font: inherit;
+  font-size: var(--font-size-base);
+  white-space: nowrap;
+}
+
+.pref-btn.quiet-control:not(:disabled) {
+  color: var(--color-text-primary);
 }
 
 .pref-entry {
