@@ -11,7 +11,7 @@ import { startRefDrag, type RefDrag } from "./ref-drop.ts";
  * 标题可以当胶囊拖进输入框（与侧栏那一行拖出去的同一份）。胶囊本身的左缘由工具栏几何
  * 给（window-tools.ts 的 sessionCapsule）：侧栏展开时在对话列左缘，侧栏收起时紧跟左胶囊的专注键。
  * 子会话数量不在这里（右栏「状态」面板里看），完成键已随会话「完成」一起删除。
- * 一行的顺序：类别图标 · 标题 · 其余动作；窄了只有标题省略。重命名时标题就地变输入框，外框不动。
+ * 一行只有类别图标与标题；窄了标题省略。重命名时标题就地变输入框，外框不动。
  */
 export function SessionCapsule(props: {
   title: string;
@@ -23,8 +23,6 @@ export function SessionCapsule(props: {
   /** 标题拖出去带什么（ref-drop.ts）；缺席 = 拖不动（新开的、还没落盘的） */
   drag?: RefDrag | undefined;
   kind: SessionKind;
-  /** 标题右边的动作（聊天的「转交给智能体」）；缺席 = 不占位 */
-  trailing?: React.ReactNode;
 }) {
   const t = useT();
 
@@ -49,7 +47,6 @@ export function SessionCapsule(props: {
       <div className="cap-sc">
         <CapTitle title={props.title} onRename={props.onRename} tip={props.titleTip} drag={props.drag} leading={<KindMark kind={props.kind} />} />
       </div>
-      {props.trailing !== undefined && <div className="cap-sr">{props.trailing}</div>}
     </div>
   );
 }

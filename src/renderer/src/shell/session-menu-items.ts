@@ -44,6 +44,8 @@ export interface SessionMenuInput {
   onMove: (ids: readonly string[], target: string | null) => void;
   ops: SessionMenuOps;
   onRename: () => void;
+  /** 聊天行才有：转交给智能体；blocked = 此刻点不了的原因（灰掉、写在行右） */
+  handoff: { blocked: string | null; onSelect: () => void } | null;
   enterDeleteStep: () => void;
   exitDeleteStep: () => void;
 }
@@ -152,7 +154,20 @@ export function sessionMenuItems(input: SessionMenuInput): MenuItem[] {
     // 批量时不打勾：一批里可能来自不同工作区
     return moveTargetItems(t, input.workspaces, input.moveIds, input.moveIds.length > 1 ? undefined : meta.workspaceId, input.onMove);
   }
+  const handoff = meta.kind === "chat" ? input.handoff : null;
   return [
+    ...(handoff === null
+      ? []
+      : [
+          {
+            id: "handoff",
+            label: t.chat.handoff,
+            icon: "corner-up-right" as const,
+            disabled: handoff.blocked !== null,
+            ...(handoff.blocked === null ? {} : { hint: handoff.blocked }),
+            onSelect: handoff.onSelect,
+          },
+        ]),
     { id: "rename", label: t.common.rename, icon: "pencil-line", onSelect: input.onRename },
     {
       id: "pin",

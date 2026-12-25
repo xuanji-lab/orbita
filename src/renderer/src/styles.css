@@ -630,11 +630,6 @@
   margin-inline-start: var(--space-1);
 }
 
-/* 顶栏胶囊里的「转交给智能体」：小框按钮，离标题一档 */
-.notice-exit.cap-handoff {
-  margin-inline-start: var(--space-2);
-}
-
 /* 转交小表：与回退确认栏同位同配方（输入框正上方，不遮消息流） */
 .chat-handoff-sheet {
   display: grid;
@@ -2659,9 +2654,8 @@ button.ssp-group-toggle:hover {
   cursor: not-allowed;
 }
 
-/* 落在灰底（顶栏、侧栏）上的那几颗：subtle 发丝在灰底上只差十几级，读着像字；换 default，
+/* 落在侧栏灰底上的「起名字」：subtle 发丝在灰底上只差十几级，读着像字；换 default，
  * 框与底的差不小于同一颗按钮在白面板上的差 */
-.notice-exit.cap-handoff,
 .notice-exit.shared-name-link {
   box-shadow: inset 0 0 0 1px var(--color-border-default);
 }

@@ -9,7 +9,8 @@ import type { Workspace } from "@shared/workspace";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
 import type { Messages } from "../messages-en.ts";
-import { referredSessionIds, sessionMenuItems, type SessionMenuOps, type SessionMenuScope } from "./session-menu-items.ts";
+import type { MenuItem } from "./Menu";
+import { referredSessionIds, sessionMenuItems, type SessionMenuInput, type SessionMenuOps, type SessionMenuScope } from "./session-menu-items.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const read = (name: string): string => readFileSync(join(HERE, name), "utf8");
@@ -33,7 +34,7 @@ const ops: SessionMenuOps = {
 };
 
 /** 与 useSessionMenu 同一个口径拼主列表 */
-function mainIds(m: SessionMeta, scope: SessionMenuScope, opts: { t?: Messages } = {}): string[] {
+function mainItems(m: SessionMeta, scope: SessionMenuScope, opts: { t?: Messages; handoff?: SessionMenuInput["handoff"] } = {}): MenuItem[] {
   return sessionMenuItems({
     meta: m,
     t: opts.t ?? zh,
@@ -53,10 +54,13 @@ function mainIds(m: SessionMeta, scope: SessionMenuScope, opts: { t?: Messages }
     onMove: () => undefined,
     ops,
     onRename: () => calls.push("rename"),
+    handoff: opts.handoff ?? null,
     enterDeleteStep: () => undefined,
     exitDeleteStep: () => undefined,
-  }).map((item) => item.id);
+  });
 }
+
+const mainIds = (m: SessionMeta, scope: SessionMenuScope, opts: { t?: Messages; handoff?: SessionMenuInput["handoff"] } = {}): string[] => mainItems(m, scope, opts).map((item) => item.id);
 
 const toTask = (): void => undefined;
 const CHAT_TARGETS = [{ workspaceId: "ws-a", name: "生成模型", linkId: "link-1" }];
@@ -94,7 +98,7 @@ describe("侧栏那一行的会话菜单", () => {
       meta: m, t: en, step: "main", setStep: () => undefined, idCopied: false, onCopyId: (id) => calls.push(`copy ${id}`),
       shareable: false, referred: false, localComments: 0, childCount: 0, workbenchFiles: null, chatTargets: [],
       chatActions: { setStep: () => undefined, share: () => undefined, toTask: () => undefined },
-      workspaces: WS, moveIds: [m.id], onMove: () => undefined, ops, onRename: () => calls.push("rename"),
+      workspaces: WS, moveIds: [m.id], onMove: () => undefined, ops, onRename: () => calls.push("rename"), handoff: null,
       enterDeleteStep: () => undefined, exitDeleteStep: () => undefined,
     });
     for (const id of ["rename", "copy-id", "pin", "export"]) items.find((item) => item.id === id)?.onSelect?.();
@@ -110,5 +114,52 @@ describe("侧栏那一行的会话菜单", () => {
     for (const file of ["SessionCapsule.tsx", "DrawerCap.tsx", "WorkspaceCapsule.tsx", "Drawer.tsx", "../App.tsx"]) {
       doesNotMatch(read(file), /useSessionMenu|sessionMenuItems|TitleMenu|TitleAfter/, `${file} 又在标题上挂了会话菜单`);
     }
+  });
+});
+
+describe("聊天行菜单的「转交给智能体」", () => {
+  const chat = meta({ id: "c-1", kind: "chat", workspaceId: null });
+  const started: string[] = [];
+  const handoff = (blocked: string | null): SessionMenuInput["handoff"] => ({ blocked, onSelect: () => started.push("c-1") });
+
+  it("聊天行：第一项，在重命名之上，图标与原来顶栏那颗键相同", () => {
+    const items = mainItems(chat, {}, { handoff: handoff(null) });
+    deepStrictEqual(items.map((item) => item.id).slice(0, 2), ["handoff", "rename"]);
+    equal(items[0]?.label, zh.chat.handoff);
+    equal(items[0]?.icon, "corner-up-right");
+    equal(items[0]?.disabled, false);
+    equal(items[0]?.hint, undefined);
+    equal(mainItems(chat, {}, { handoff: handoff(null), t: en })[0]?.label, "Hand to agent");
+  });
+
+  it("选了就交给调用方开那条聊天与转交小表", () => {
+    started.length = 0;
+    mainItems(chat, {}, { handoff: handoff(null) })[0]?.onSelect?.();
+    deepStrictEqual(started, ["c-1"]);
+  });
+
+  it("点不了的时候灰掉，原因写在行右（菜单里其它灰掉的项也是这样说原因）", () => {
+    const item = mainItems(chat, {}, { handoff: handoff(zh.chat.handoffWaitReply) })[0];
+    equal(item?.id, "handoff");
+    equal(item?.disabled, true);
+    equal(item?.hint, zh.chat.handoffWaitReply);
+  });
+
+  it("智能体任务行没有，即使调用方给了；调用方不给（队友、互联电脑上的行）也没有", () => {
+    doesNotMatch(mainIds(meta({ workspaceId: "ws-b" }), {}, { handoff: handoff(null) }).join(" "), /handoff/);
+    doesNotMatch(mainIds(chat, {}).join(" "), /handoff/);
+  });
+
+  it("侧栏只给聊天行接上它；App 把选中接到「打开这条聊天、开转交小表」", () => {
+    const sidebar = read("Sidebar.tsx");
+    const rows = [...sidebar.matchAll(/<SessionRow\b[\s\S]*?\/>/g)].map((m) => m[0]);
+    const withHandoff = rows.filter((row) => /handoff=\{props\.chatHandoff\}/.test(row));
+    equal(withHandoff.length, 2, "存档聊天与聊天列表两处都该有");
+    for (const row of withHandoff) match(row, /chatShare=\{chatShare\}/, "转交只挂在聊天行上");
+    match(sidebar, /handoff: props\.handoff,/);
+    const app = read("../App.tsx");
+    match(app, /chatHandoff=\{\{ blockedOf: chatHandoffBlockedOf, start: startChatHandoff \}\}/);
+    match(app, /const startChatHandoff = \(chatId: string\): void => \{\s*if \(mainOpenId === chatId\) \{\s*if \(!handoffOpen\) openHandoffSheet\(\);\s*return;\s*\}\s*setPendingHandoff\(\{ chatId, workspaceId: null \}\);\s*void session\.openSession\(chatId\);/);
+    match(app, /if \(pendingHandoff\.workspaceId === null\) \{\s*openHandoffSheet\(\);\s*return;\s*\}/, "打开那条聊天之后没开转交小表");
   });
 });

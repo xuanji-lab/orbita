@@ -2270,7 +2270,6 @@ export const zh: Messages = {
     placeholderReply: "回一句，或调整方向",
     chatPlaceholderNew: "在想什么？",
     handoff: "转交给智能体",
-    handoffTip: "在一个工作区里开一条新任务，接着这段聊天去做",
     handoffWaitReply: "等这条回答写完再转交",
     handoffNeedsReply: "聊过一轮才能转交",
     handoffWhere: "工作区",

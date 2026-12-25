@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { SessionMeta } from "@shared/session";
 import { collapseTaskTags } from "../../../../shared/task-ref.ts";
-import { handoffAnchorOf, handoffMarksOf, handoffPrompt } from "./chat-handoff.ts";
+import { zh } from "../../messages-zh.ts";
+import { chatHandoffBlock, handoffAnchorOf, handoffMarksOf, handoffPrompt } from "./chat-handoff.ts";
 
 const CHAT = "aaaaaaaa-1111-4111-8111-111111111111";
 
@@ -68,5 +69,18 @@ describe("聊天转交", () => {
     assert.deepEqual([...marks.keys()].sort(), ["a1", "a2"]);
     assert.deepEqual(marks.get("a1")?.map((m) => m.id), ["t1", "t2"]);
     assert.deepEqual(marks.get("a2")?.map((m) => m.id), ["t3"]);
+  });
+});
+
+describe("侧栏菜单里转交点不点得了", () => {
+  test("开着的那条：找得到回答就能点；还在回答 / 一条回答都没有就说原因", () => {
+    assert.equal(chatHandoffBlock({ open: true, anchor: "a1", replying: false }, zh), null);
+    assert.equal(chatHandoffBlock({ open: true, anchor: null, replying: true }, zh), zh.chat.handoffWaitReply);
+    assert.equal(chatHandoffBlock({ open: true, anchor: null, replying: false }, zh), zh.chat.handoffNeedsReply);
+  });
+
+  test("没开着的：正在回答就灰；有没有回答看不到，放行（打开后小表自己在找到回答前不让确认）", () => {
+    assert.equal(chatHandoffBlock({ open: false, anchor: null, replying: true }, zh), zh.chat.handoffWaitReply);
+    assert.equal(chatHandoffBlock({ open: false, anchor: null, replying: false }, zh), null);
   });
 });

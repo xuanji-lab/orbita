@@ -1,5 +1,6 @@
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { SessionMeta } from "@shared/session";
+import type { Messages } from "../../messages-en.ts";
 import { expandTaskTokens, taskRefToken } from "../../../../shared/task-ref.ts";
 import { branchAnchorIds } from "./tool-results.ts";
 
@@ -10,6 +11,17 @@ import { branchAnchorIds } from "./tool-results.ts";
  */
 export function handoffAnchorOf(transcript: readonly TranscriptItem[], turnActive: boolean): string | null {
   return [...branchAnchorIds(transcript, new Map(), turnActive)].at(-1) ?? null;
+}
+
+/**
+ * 侧栏聊天行菜单里「转交给智能体」为什么点不了；null = 能点。
+ * 开着的那条看得到记录，按锚点说；没开着的只知道它是不是正在回答——有没有回答要打开才知道，
+ * 那种情况放行，打开后小表的确认键在找到回答之前自己是灰的。
+ */
+export function chatHandoffBlock(chat: { open: boolean; anchor: string | null; replying: boolean }, t: Messages): string | null {
+  if (chat.replying) return t.chat.handoffWaitReply;
+  if (chat.open && chat.anchor === null) return t.chat.handoffNeedsReply;
+  return null;
 }
 
 /** 转交出来的那条任务的第一句：聊天的引用，加上用户补的一句；没补就用 fallback */

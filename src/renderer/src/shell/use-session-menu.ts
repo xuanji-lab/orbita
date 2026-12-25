@@ -34,6 +34,7 @@ export function useSessionMenu(props: {
   onMove: (ids: readonly string[], target: string | null) => void;
   scope: SessionMenuScope;
   onRename: () => void;
+  handoff?: { blockedOf: (chatId: string) => string | null; start: (chatId: string) => void } | undefined;
 }): {
   items: MenuItem[];
   /** 点菜单键时先调它（open = 点之前菜单是否开着），再 toggle */
@@ -98,6 +99,10 @@ export function useSessionMenu(props: {
     onMove: props.onMove,
     ops: session,
     onRename: props.onRename,
+    handoff:
+      props.handoff === undefined
+        ? null
+        : { blocked: props.handoff.blockedOf(meta.id), onSelect: () => props.handoff?.start(meta.id) },
     enterDeleteStep,
     exitDeleteStep,
   });

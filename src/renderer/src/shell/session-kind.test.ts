@@ -128,32 +128,25 @@ describe("类别图标是记号，不是控件", () => {
   });
 });
 
-describe("「转交给智能体」是小框按钮", () => {
-  it("用设计系统的 .notice-exit（正文字重、发丝框），不再是灰字的 quiet-control", () => {
+describe("顶栏只有图标与标题：「转交给智能体」搬进侧栏聊天行的菜单", () => {
+  it("会话胶囊不再收标题右边的动作，App 也不再往顶栏放转交键", () => {
+    const capsule = read("shell/SessionCapsule.tsx");
+    doesNotMatch(capsule, /trailing|cap-sr/, "会话胶囊又能在标题后挂动作了");
     const app = read("App.tsx");
-    match(app, /className="notice-exit cap-handoff"/);
-    doesNotMatch(app, /quiet-control cap-handoff/);
-  });
-
-  it("没有哪条规则改掉它的字样：只调离标题的间距与框的深浅", () => {
+    doesNotMatch(app, /cap-handoff|trailing=\{/, "顶栏又挂回了转交键");
     for (const file of sources(RENDERER_SRC, [".css"])) {
-      for (const rule of readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*)\{([^}]*)\}/g)) {
-        if (!/\.cap-handoff\b/.test(rule[1] ?? "")) continue;
-        doesNotMatch(rule[2] ?? "", /(?:^|;)\s*(?:font[\w-]*|color|border[\w-]*|background[\w-]*|height)\s*:/, `${relative(RENDERER_SRC, file)}: ${(rule[1] ?? "").trim()} 改了小框按钮的样子`);
-      }
+      doesNotMatch(readFileSync(file, "utf8"), /\.cap-handoff\b/, `${relative(RENDERER_SRC, file)} 还留着顶栏转交键的样式`);
     }
+    equal("handoffTip" in en.chat, false);
   });
 
-  it("落在灰底上的小框按钮（顶栏的转交、侧栏组头的起名字）框用 default 发丝，不是面板上的 subtle", () => {
+  it("侧栏组头的「起名字」落在灰底上，框用 default 发丝；面板上的 .notice-exit 仍是 subtle", () => {
     const css = read("styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
-    const frameOf = (cls: string): string[] =>
-      [...css.matchAll(/([^{}]*)\{([^}]*)\}/g)]
-        .filter((rule) => (rule[1] ?? "").split(",").some((selector) => selector.trim() === `.notice-exit.${cls}`))
-        .map((rule) => (rule[2] ?? "").match(/box-shadow:\s*([^;]+);/)?.[1] ?? "")
-        .filter((value) => value !== "");
-    for (const cls of ["cap-handoff", "shared-name-link"]) {
-      deepStrictEqual(frameOf(cls), ["inset 0 0 0 1px var(--color-border-default)"], `.notice-exit.${cls} 的框又回到了灰底上看不见的那一档`);
-    }
+    const frames = [...css.matchAll(/([^{}]*)\{([^}]*)\}/g)]
+      .filter((rule) => (rule[1] ?? "").split(",").some((selector) => selector.trim() === ".notice-exit.shared-name-link"))
+      .map((rule) => (rule[2] ?? "").match(/box-shadow:\s*([^;]+);/)?.[1] ?? "")
+      .filter((value) => value !== "");
+    deepStrictEqual(frames, ["inset 0 0 0 1px var(--color-border-default)"], "「起名字」的框又回到了灰底上看不见的那一档");
     match(css, /\n\.notice-exit \{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--color-border-subtle\)/, "面板上的 .notice-exit 本身不该跟着变");
   });
 });

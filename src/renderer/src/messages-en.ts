@@ -2422,7 +2422,6 @@ export const en = {
     placeholderReply: "Reply, or steer the agent",
     chatPlaceholderNew: "What are you thinking about?",
     handoff: "Hand to agent",
-    handoffTip: "Start a new agent task in a workspace that picks up from this chat",
     handoffWaitReply: "Wait for the reply to finish",
     handoffNeedsReply: "Hand off after the first reply",
     handoffWhere: "Workspace",
