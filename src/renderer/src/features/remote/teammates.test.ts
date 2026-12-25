@@ -185,6 +185,14 @@ describe("matesTabs（同伴面板的页签：留言、每人一个、未署名�
     deepStrictEqual(matesTabs(workspace([session(ME, "idle", 1)]), ME).map((tab) => tab.key), ["notes"]);
   });
 
+  it("我自己的会话与归档副本都不算进来：没有我的页签；只有我归档过时没有归档页签；归档数只数别人的", () => {
+    deepStrictEqual(matesTabs(workspace([session(ME, "idle", 9), archivedCopy(ME, 8), session(SAM, "idle", 1)]), ME).map((tab) => tab.key), ["notes", `person:${SAM}`]);
+    const tabs = matesTabs(workspace([archivedCopy(ME, 8), archivedCopy(ME, 7), archivedCopy(SAM, 1)]), ME);
+    deepStrictEqual(tabs.map((tab) => tab.key), ["notes", `person:${SAM}`, "archived"]);
+    const archived = tabs.find((tab) => tab.kind === "archived");
+    strictEqual(archived?.kind === "archived" ? archived.count : 0, 1);
+  });
+
   it("页签上的「在跑」：这个人有还在用的会话在跑才亮；归档副本里的不算；连不上时一律不亮", () => {
     const running = (ws: RemoteWorkspace): Record<string, boolean> =>
       Object.fromEntries(matesTabs(ws, ME).flatMap((tab) => (tab.kind === "person" || tab.kind === "unsigned" ? [[tab.key, tab.running]] : [])));
@@ -280,6 +288,16 @@ describe("matesTabSessions / archivedSections（页签里列哪些会话）", ()
         [null, [anonArchived.id]],
       ],
     );
+  });
+  it("我归档的副本不进归档页签；没有归档副本的人不占一节（连节头都没有）", () => {
+    const mineArchived = archivedCopy(ME, 30);
+    const kaiLive = session(KAI, "running", 40);
+    const withMine = workspace([mineArchived, session(ME, "idle", 31), kaiLive, samArchived]);
+    deepStrictEqual(
+      archivedSections(withMine, ME).map((section) => [section.key, section.sessions.map((s) => s.id)]),
+      [[`person:${SAM}`, [samArchived.id]]],
+    );
+    deepStrictEqual(archivedSections(workspace([mineArchived, kaiLive, session(null, "idle", 2)]), ME), []);
   });
 });
 
