@@ -8,7 +8,7 @@ import { RemoteChatFixture, remoteFixture } from "./fixture.ts";
 test("fixture 的镜像会话：Sam Lee / 我另一台 / jordan（离线）各有，离线的不说在跑；读带同步状态；格式认不得 → unsupported-format", () => {
   const sessions = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.sessions);
   const mirrors = sessions.filter((s) => s.origin !== undefined);
-  assert.deepEqual([...new Set(mirrors.map((s) => s.author?.name))].sort(), ["Alex Lin", "Sam Lee", "jordan"]);
+  assert.deepEqual([...new Set(mirrors.map((s) => s.author?.name))].sort(), ["Alex Lin", "Ines", "Sam Lee", "jordan"]);
   for (const s of mirrors) {
     assert.match(s.origin?.linkId ?? "", /^lk-[0-9a-f]{16}$/);
     if (s.origin?.ownerOnline === false) assert.equal(s.state, "idle");
@@ -65,10 +65,10 @@ test("fixture 的镜像会话打开着时主人停止共享：打开的那份收
   }
 });
 
-test("fixture 的归档副本：Sam Lee 两条、jordan（离线）一条，带 archived；照样能读", () => {
+test("fixture 的归档副本：Sam Lee 两条、jordan（离线）一条、Ines（离线，只剩归档副本）两条，带 archived；照样能读", () => {
   const sessions = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.sessions);
   const archived = sessions.filter((s) => s.origin?.archived === true);
-  assert.deepEqual(archived.map((s) => s.author?.name).sort(), ["Sam Lee", "Sam Lee", "jordan"]);
+  assert.deepEqual(archived.map((s) => s.author?.name).sort(), ["Ines", "Ines", "Sam Lee", "Sam Lee", "jordan"]);
   const chat = new RemoteChatFixture("full");
   for (const s of archived) {
     const read = chat.read({ host: s.host, dir: s.dir, sessionId: s.id }, undefined);

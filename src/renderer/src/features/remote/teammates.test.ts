@@ -4,9 +4,8 @@ import type { RemoteNote } from "@shared/remote-notes";
 import type { RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import type { RemoteChatTarget } from "./remote-chat.ts";
 import { noteSections, notesToMarkSeen } from "./remote-notes.ts";
-import { myRows, teammateGroups, teammatesRowText, teammatesSelection, teammatesStaleLine, teammatesSummary, teammateStateText } from "./teammates.ts";
+import { archivedSections, isSharedChat, matesGroups, matesNotesAboutEntry, matesOpenTarget, matesTabs, matesTabSessions, myRows, pageOf, resolveMatesTab, teammatesRowText, teammatesStaleLine, teammatesSummary } from "./teammates.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -111,10 +110,10 @@ describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", ()
     );
     const summary = teammatesSummary(ws, ME);
     strictEqual(summary.people, 2, "Sam Lee + jordan（只有归档副本也算）；只在名册里的不算");
-    deepStrictEqual(
-      teammateGroups(ws.sessions, ME).filter((group) => group.who.kind === "person").length,
+    strictEqual(
+      matesTabs(ws, ME).filter((tab) => tab.kind === "person").length,
       summary.people,
-      "与同伴页列出的人数一致",
+      "与同伴面板里的人页签一样多",
     );
     strictEqual(summary.running, 3);
     strictEqual(summary.sessions, 5);
@@ -161,77 +160,144 @@ describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", ()
   });
 });
 
-describe("teammateGroups / teammateStateText（同伴页「会话」页签）", () => {
-  it("去掉我的那组；别人按最近动静排，未署名垫底；归档副本收在每人的 archived 里", () => {
-    const samOld = session(SAM, "idle", 10);
-    const jordanNew = session(JORDAN, "idle", 90);
-    const unsigned = session(null, "running", 100);
-    const samArchived = archivedCopy(SAM, 5);
-    const groups = teammateGroups([session(ME, "running", 200), samOld, jordanNew, unsigned, samArchived], ME);
-    deepStrictEqual(groups.map((g) => g.key), [`person:${JORDAN}`, `person:${SAM}`, "unsigned"]);
-    deepStrictEqual(groups[1]?.archived.map((s) => s.id), [samArchived.id]);
-  });
+const KAI = "e".repeat(32);
+NAMES.set(KAI, "Kai");
+const chat = (author: string | null, at: number): RemoteSessionSummary => ({ ...session(author, "idle", at), kind: "chat" }) as RemoteSessionSummary;
 
-  it("节头摘要：出错 · 在跑（别人停下了的不算）；全空闲是空串", () => {
-    const [sam] = teammateGroups(
-      [session(SAM, "running", 1), session(SAM, "running", 2), session(SAM, "failed", 3), session(SAM, "waiting", 4), session(SAM, "idle", 5)],
-      ME,
+describe("matesTabs（同伴面板的页签：留言、每人一个、未署名、归档）", () => {
+  it("留言最前；人按最近动静排（归档副本也算）；我不在里面；只在名册里的人没有页签；未署名、归档排在人后面", () => {
+    const ws = workspace(
+      [session(ME, "running", 500), session(SAM, "idle", 10), session(JORDAN, "idle", 90), session(null, "idle", 300), archivedCopy(KAI, 200), archivedCopy(SAM, 5)],
+      { notes: { items: [], truncated: false, people: [{ id: ME, name: "我" }, { id: ROSTER_ONLY, name: "只在名册" }] } },
     );
-    strictEqual(sam === undefined ? "" : teammateStateText(sam, ME, true, en), "1 failed · 2 running");
-    strictEqual(sam === undefined ? "" : teammateStateText(sam, ME, true, zh), "1 条出错 · 2 条在跑");
-    const [idle] = teammateGroups([session(SAM, "idle", 1)], ME);
-    strictEqual(idle === undefined ? "x" : teammateStateText(idle, ME, true, en), "");
+    deepStrictEqual(
+      matesTabs(ws, ME).map((tab) => tab.key),
+      ["notes", `person:${KAI}`, `person:${JORDAN}`, `person:${SAM}`, "unsigned", "archived"],
+    );
+    const archived = matesTabs(ws, ME).find((tab) => tab.kind === "archived");
+    strictEqual(archived?.kind === "archived" ? archived.count : 0, 2);
   });
 
-  it("连不上（live = false）：节头不说状态（空串，调用方写最近一条多久前）——哪怕快照里写着在跑、出错", () => {
-    const [sam] = teammateGroups([session(SAM, "running", 1), session(SAM, "failed", 2)], ME);
-    strictEqual(sam === undefined ? "x" : teammateStateText(sam, ME, false, en), "");
-    strictEqual(sam === undefined ? "x" : teammateStateText(sam, ME, false, zh), "");
+  it("未署名的只剩归档副本：没有未署名页签（它们在归档里）；没人归档：没有归档页签", () => {
+    const onlyArchived = workspace([session(SAM, "idle", 1), { ...archivedCopy(SAM, 2), author: null }]);
+    deepStrictEqual(matesTabs(onlyArchived, ME).map((tab) => tab.key), ["notes", `person:${SAM}`, "archived"]);
+    deepStrictEqual(matesTabs(workspace([session(SAM, "idle", 1)]), ME).map((tab) => tab.key), ["notes", `person:${SAM}`]);
+    deepStrictEqual(matesTabs(workspace([session(ME, "idle", 1)]), ME).map((tab) => tab.key), ["notes"]);
+  });
+
+  it("页签上的「在跑」：这个人有还在用的会话在跑才亮；归档副本里的不算；连不上时一律不亮", () => {
+    const running = (ws: RemoteWorkspace): Record<string, boolean> =>
+      Object.fromEntries(matesTabs(ws, ME).flatMap((tab) => (tab.kind === "person" || tab.kind === "unsigned" ? [[tab.key, tab.running]] : [])));
+    const sessions = [session(SAM, "running", 1), session(JORDAN, "idle", 2), archivedCopy(JORDAN, 3, "running"), session(null, "running", 4)];
+    deepStrictEqual(running(workspace(sessions)), { [`person:${SAM}`]: true, [`person:${JORDAN}`]: false, unsigned: true });
+    deepStrictEqual(
+      running(workspace(sessions, { connection: { status: "offline", triedAt: 2, reason: "timeout", syncedAt: 1 } })),
+      { [`person:${SAM}`]: false, [`person:${JORDAN}`]: false, unsigned: false },
+    );
+  });
+
+  it("留言页签带给我的新留言数", () => {
+    const ws = workspace([], { notes: { items: [note(SAM, ME), note(SAM, ME, { seen: true }), note(SAM, JORDAN)], truncated: false, people: [] } });
+    const first = matesTabs(ws, ME)[0];
+    strictEqual(first?.kind === "notes" ? first.newNotes : -1, 1);
   });
 });
 
-describe("teammatesSelection（侧栏哪一行「同伴」是选中的）", () => {
-  const gen = workspace([]);
-  const game = workspace([], { id: "ws-000000000002", dir: "/srv/game", name: "游戏开发" });
-  const target = (over: Partial<RemoteChatTarget>): RemoteChatTarget => ({
-    host: "gpubox",
-    dir: "/srv/game",
-    sessionId: "x",
-    isNew: false,
-    title: "t",
-    workspaceName: "游戏开发",
-    me: ME,
-    fixture: true,
-    ...over,
+describe("resolveMatesTab（打开时停在哪个页签）", () => {
+  const ws = workspace([session(SAM, "idle", 2), session(JORDAN, "idle", 1), session(null, "idle", 0), archivedCopy(SAM, 0)]);
+  const tabs = matesTabs(ws, ME);
+  it("要的那个在：就是它（留言、某个人、归档）", () => {
+    strictEqual(resolveMatesTab(tabs, `person:${JORDAN}`), `person:${JORDAN}`);
+    strictEqual(resolveMatesTab(tabs, "notes"), "notes");
+    strictEqual(resolveMatesTab(tabs, "archived"), "archived");
   });
-  it("同伴页开着：就是那一页的工作区（不管主对话区之前开过什么）", () => {
-    deepStrictEqual(teammatesSelection({ host: "gpubox", workspaceId: gen.id }, null, [gen, game]), { host: "gpubox", workspaceId: gen.id });
+  it("没说要哪个，或要的人不在了：最近有动静的那个人", () => {
+    strictEqual(resolveMatesTab(tabs, null), `person:${SAM}`);
+    strictEqual(resolveMatesTab(tabs, `person:${KAI}`), `person:${SAM}`);
   });
-  it("开着的是别人的、未署名的、别人的副本（含归档了的）：选中它所在工作区的「同伴」", () => {
-    const expected = { host: "gpubox", workspaceId: game.id };
-    deepStrictEqual(teammatesSelection(null, target({ notMine: { kind: "person", name: "jordan" } }), [gen, game]), expected);
-    deepStrictEqual(teammatesSelection(null, target({ notMine: { kind: "unsigned" } }), [gen, game]), expected);
-    const mirror = { linkId: "lk-1", owner: "jordan", mine: false, readable: true, ownerOnline: false, syncedAt: 1 };
-    deepStrictEqual(teammatesSelection(null, target({ mirror }), [gen, game]), expected);
-  });
-  it("我的会话、我另一台电脑的副本、新开的、都没开：没有选中的「同伴」", () => {
-    strictEqual(teammatesSelection(null, target({}), [gen, game]), null);
-    const mine = { linkId: "lk-1", owner: "我", mine: true, readable: true, ownerOnline: true, syncedAt: 1 };
-    strictEqual(teammatesSelection(null, target({ mirror: mine }), [gen, game]), null);
-    strictEqual(teammatesSelection(null, target({ isNew: true }), [gen, game]), null);
-    strictEqual(teammatesSelection(null, null, [gen, game]), null);
-  });
-  it("别人的会话所在的工作区快照里没有（被移除了）：不选", () => {
-    strictEqual(teammatesSelection(null, target({ dir: "/gone", notMine: { kind: "unsigned" } }), [gen, game]), null);
+  it("一个人都没有：未署名，再没有就归档，最后才是留言", () => {
+    strictEqual(resolveMatesTab(matesTabs(workspace([session(null, "idle", 1), archivedCopy(SAM, 0)]), ME), null), `person:${SAM}`);
+    strictEqual(resolveMatesTab(matesTabs(workspace([session(null, "idle", 1)]), ME), null), "unsigned");
+    strictEqual(resolveMatesTab(matesTabs(workspace([{ ...archivedCopy(SAM, 0), author: null }]), ME), null), "archived");
+    strictEqual(resolveMatesTab(matesTabs(workspace([]), ME), null), "notes");
   });
 });
 
-describe("notesToMarkSeen（同伴页：留言只在留言页签显示着时才记看过）", () => {
+describe("matesOpenTarget / matesNotesAboutEntry（各个入口打开同伴面板）", () => {
+  const row = { host: "gpubox", workspaceId: "ws-000000000001" };
+  it("侧栏那一行（不点名页签）：回到这个工作区上次停的页签；从没开过交给面板挑；不带过滤", () => {
+    deepStrictEqual(matesOpenTarget(row, `person:${JORDAN}`, 3), { ...row, tab: `person:${JORDAN}`, about: null, compose: null, nonce: 4 });
+    strictEqual(matesOpenTarget(row, undefined, 0).tab, null);
+  });
+  it("入口点名了页签（收起时的留言角标）：停在点名的那个，不管上次停在哪", () => {
+    strictEqual(matesOpenTarget({ ...row, tab: "notes" }, `person:${SAM}`, 0).tab, "notes");
+  });
+  it("会话里「关于这条的留言」：这个工作区的留言页签，只看关于这条会话的", () => {
+    const entry = matesNotesAboutEntry({ host: "gpubox", id: "ws-000000000001" }, "s-about");
+    deepStrictEqual(matesOpenTarget(entry, `person:${SAM}`, 0), { ...row, tab: "notes", about: "s-about", compose: null, nonce: 1 });
+  });
+  it("每次打开都换一个 nonce：同一个面板里再点一次入口也会重新落到入口要的地方", () => {
+    strictEqual(matesOpenTarget(row, null, 7).nonce, 8);
+  });
+});
+
+describe("matesGroups / isSharedChat（一个人的页签里：智能体任务、聊天）", () => {
+  it("新的在前，不按状态排（在跑的也照最后活动排）", () => {
+    const old = session(SAM, "running", 10);
+    const fresh = session(SAM, "idle", 30);
+    const mid = session(SAM, "failed", 20);
+    deepStrictEqual(matesGroups([old, fresh, mid]).tasks.map((s) => s.id), [fresh.id, mid.id, old.id]);
+  });
+  it("标成聊天的（kind: chat）进「聊天」，其余进「智能体任务」；没有标成聊天的，聊天组是空的", () => {
+    const task = session(SAM, "idle", 1);
+    const talk = chat(SAM, 2);
+    strictEqual(isSharedChat(talk), true);
+    strictEqual(isSharedChat(task), false);
+    strictEqual(isSharedChat({ ...task, kind: "task" } as RemoteSessionSummary), false);
+    deepStrictEqual(matesGroups([task, talk]), { tasks: [task], chats: [talk] });
+    deepStrictEqual(matesGroups([task]).chats, []);
+  });
+});
+
+describe("matesTabSessions / archivedSections（页签里列哪些会话）", () => {
+  const samLive = session(SAM, "idle", 5);
+  const samArchived = archivedCopy(SAM, 4);
+  const jordanArchived = archivedCopy(JORDAN, 9);
+  const anonArchived = { ...archivedCopy(SAM, 20), author: null };
+  const ws = workspace([session(ME, "idle", 50), samLive, samArchived, jordanArchived, anonArchived, session(null, "idle", 1)]);
+  it("人的页签只列他还在用的会话；归档副本不在里面", () => {
+    deepStrictEqual(matesTabSessions(ws, ME, `person:${SAM}`).map((s) => s.id), [samLive.id]);
+    deepStrictEqual(matesTabSessions(ws, ME, `person:${JORDAN}`), []);
+    strictEqual(matesTabSessions(ws, ME, "unsigned").length, 1);
+    deepStrictEqual(matesTabSessions(ws, ME, "archived"), []);
+  });
+  it("归档页签按人分节，节序同页签的人序，未署名垫底；我的不在里面", () => {
+    deepStrictEqual(
+      archivedSections(ws, ME).map((section) => [section.person?.name ?? null, section.sessions.map((s) => s.id)]),
+      [
+        ["jordan", [jordanArchived.id]],
+        ["Sam Lee", [samArchived.id]],
+        [null, [anonArchived.id]],
+      ],
+    );
+  });
+});
+
+describe("pageOf（「再显示 N 条」）", () => {
+  const list = [1, 2, 3, 4, 5, 6, 7];
+  it("收着：前 5 条，还有 2 条；展开：全部；5 条以内不给这一行", () => {
+    deepStrictEqual(pageOf(list, false), { shown: [1, 2, 3, 4, 5], hidden: 2, toggle: true });
+    deepStrictEqual(pageOf(list, true), { shown: list, hidden: 0, toggle: true });
+    deepStrictEqual(pageOf(list.slice(0, 5), false), { shown: [1, 2, 3, 4, 5], hidden: 0, toggle: false });
+  });
+});
+
+describe("notesToMarkSeen（同伴面板：留言只在留言页签显示着时才记看过）", () => {
   const unseenToMe = note(SAM, ME);
   const seen = note(JORDAN, "everyone", { seen: true });
   const doneUnseen = note(SAM, ME, { state: "done", doneBy: { id: ME, name: "我" }, doneAt: 2 });
   const sections = noteSections([unseenToMe, seen, doneUnseen], ME, null);
-  it("停在「会话」页签：一条都不记", () => {
+  it("停在某个人的页签：一条都不记", () => {
     deepStrictEqual(notesToMarkSeen(false, sections, true), []);
   });
   it("留言页签显示着：记看得见的、没看过的；已完成那节收着时不算它里面的", () => {
@@ -240,7 +306,7 @@ describe("notesToMarkSeen（同伴页：留言只在留言页签显示着时才�
   });
 });
 
-describe("连不上的互联电脑（2026-12-20：同伴一行、同伴页带上旧名单的规矩）", () => {
+describe("连不上的互联电脑（2026-12-20：同伴一行、同伴面板带上旧名单的规矩）", () => {
   const HOUR = 3_600_000;
   const offline = (syncedAt: number | null): RemoteWorkspace["connection"] => ({ status: "offline", triedAt: Date.now(), reason: "timeout", syncedAt });
   const roster = { items: [note(SAM, ME)], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] };
@@ -264,11 +330,11 @@ describe("连不上的互联电脑（2026-12-20：同伴一行、同伴页带上
     strictEqual(teammatesRowText(unsigned, zh).text, "同伴 · 1 条未署名的会话");
   });
 
-  it("同伴页页顶那一句：连不上哪台、为什么、会话与留言是多久前同步到的（与侧栏同一个「多久前」）；从没同步过另说；在线回 null", () => {
+  it("同伴面板顶上那一句：为什么连不上、会话与留言是多久前同步到的（与侧栏同一个「多久前」），不写是哪台；从没同步过另说；在线回 null", () => {
     const stale = workspace([], { connection: offline(Date.now() - 2 * HOUR) });
-    strictEqual(teammatesStaleLine(stale, en), "Can't reach gpubox: connection timed out. These are the sessions and notes as last synced 2h ago.");
-    strictEqual(teammatesStaleLine(stale, zh), "连不上 gpubox：连接超时。这里是上次同步到的会话与留言，同步于 2 小时前。");
-    strictEqual(teammatesStaleLine(workspace([], { connection: offline(null) }), en), "Can't reach gpubox: connection timed out. Never synced.");
+    strictEqual(teammatesStaleLine(stale, en), "Can't reach the linked computer: connection timed out. These are the sessions and notes as last synced 2h ago.");
+    strictEqual(teammatesStaleLine(stale, zh), "连不上互联电脑：连接超时。这里是上次同步到的会话与留言，同步于 2 小时前。");
+    strictEqual(teammatesStaleLine(workspace([], { connection: offline(null) }), en), "Can't reach the linked computer: connection timed out. Never synced.");
     strictEqual(teammatesStaleLine(workspace([]), en), null);
   });
 });

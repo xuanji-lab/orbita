@@ -143,28 +143,20 @@ export function staleLine(workspace: RemoteWorkspace, t: Messages): string | nul
   return t.remote.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
 }
 
-/** 至多一样不为 null */
+/** 至多一样不为 null。同伴面板在右栏，不占主区，所以「同伴」一行不在这里亮 */
 export interface SidebarActive {
   local: string | null;
   remote: string | null;
-  /** 同伴页开着，或主区开着的是那个工作区里别人的会话 */
-  teammates: { host: string; workspaceId: string } | null;
 }
 
 /** 主区放的是什么，就只亮它对应的那一行；盖着设置 / 周看板时都不亮 */
-export function sidebarActive(view: {
-  overlay: string | null;
-  remoteChat: string | null;
-  teammates: { host: string; workspaceId: string } | null;
-  local: string | null;
-}): SidebarActive {
-  if (view.overlay !== null) return { local: null, remote: null, teammates: null };
-  if (view.teammates !== null) return { local: null, remote: null, teammates: view.teammates };
-  if (view.remoteChat !== null) return { local: null, remote: view.remoteChat, teammates: null };
-  return { local: view.local, remote: null, teammates: null };
+export function sidebarActive(view: { overlay: string | null; remoteChat: string | null; local: string | null }): SidebarActive {
+  if (view.overlay !== null) return { local: null, remote: null };
+  if (view.remoteChat !== null) return { local: null, remote: view.remoteChat };
+  return { local: view.local, remote: null };
 }
 
-/** 带上「新任务」的次数：本来就在首页时点新任务，别的都不变，也算去做别的了 */
+/** 带上「新任务」的次数：本来就在首页时点新任务，别的都不变，也算去做别的了；teammates = 同伴面板开着哪个工作区 */
 export function sectionNavKey(view: {
   overlay: string | null;
   remoteChat: string | null;

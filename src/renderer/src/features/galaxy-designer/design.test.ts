@@ -607,6 +607,8 @@ describe("面板开合与切工作区", () => {
     assert.equal(keepDesignerAcrossSessions("galaxy", "files"), "files");
     assert.equal(keepDesignerAcrossSessions("orchestra", null), "orchestra", "编排面板也是工作区级：点开树上的会话不收掉它");
     assert.equal(keepDesignerAcrossSessions("orchestra", "review"), "review");
+    assert.equal(keepDesignerAcrossSessions("teammates", null), "teammates", "同伴面板是工作区级：从留言里打开一条本机会话不收掉它");
+    assert.equal(keepDesignerAcrossSessions("teammates", "files"), "files");
     assert.equal(keepDesignerAcrossSessions("files", null), null);
     assert.equal(keepDesignerAcrossSessions("files", null), null);
     assert.equal(keepDesignerAcrossSessions(null, "review"), "review");

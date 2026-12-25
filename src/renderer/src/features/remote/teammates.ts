@@ -1,12 +1,11 @@
 /**
- * 「同伴」一行的人数要和它点开的同伴页对得上：只数在这里开过会话的人，不看互联电脑的名册（名册只给留言选收件人）。
+ * 「同伴」一行的人数要和它打开的同伴面板对得上：只数在这里开过会话的人，不看互联电脑的名册（名册只给留言选收件人）；
+ * 面板里一人一个页签，也只给这些人。
  * 在等我的不能藏在「我的全部」后面，所以我的会话按等我 > 出错 > 在跑 > 最后活动排，取前三。
  */
-import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
-import { aggregateRunStates } from "../notify/completion-notice.ts";
+import type { RemoteAuthor, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import type { Messages } from "../../messages-en.ts";
-import { groupByPerson, isArchivedMirror, remotePieState, staleAge, type PersonGroup } from "../../shell/remote-groups.ts";
-import type { RemoteChatTarget } from "./remote-chat.ts";
+import { groupByPerson, isArchivedMirror, staleAge } from "../../shell/remote-groups.ts";
 import { unseenForMe } from "./remote-notes.ts";
 
 const MINE_SHOWN = 3;
@@ -60,37 +59,134 @@ export function teammatesRowText(summary: TeammatesSummary, t: Messages): { text
   return { text: t.teammates.row(summary.people, summary.running), quiet: false };
 }
 
-export function teammateGroups(sessions: readonly RemoteSessionSummary[], me: string): PersonGroup[] {
-  return groupByPerson(sessions, me).filter((group) => group.who.kind !== "me");
+export type MatesTabKey = "notes" | "unsigned" | "archived" | `person:${string}`;
+
+export type MatesTab =
+  | { key: "notes"; kind: "notes"; newNotes: number }
+  | { key: `person:${string}`; kind: "person"; person: RemoteAuthor; running: boolean }
+  | { key: "unsigned"; kind: "unsigned"; running: boolean }
+  | { key: "archived"; kind: "archived"; count: number };
+
+/** 连不上时 running 恒为 false：列的是上次同步到的那份，不替它说现在谁在跑 */
+function anyRunning(sessions: readonly RemoteSessionSummary[], live: boolean): boolean {
+  return live && sessions.some((session) => session.state === "running");
 }
 
-/** 连不上（live = false）时是空串：列的是上次同步到的那份，不替它说现在谁在跑、谁出错 */
-export function teammateStateText(group: PersonGroup, me: string, live: boolean, t: Messages): string {
-  if (!live) return "";
-  return aggregateRunStates(group.sessions.map((session) => remotePieState(session, me)))
-    .map((entry) => t.teammates.stateCount[entry.state](entry.count))
-    .join(" · ");
+/**
+ * 留言在最前；人按最近动静排（归档副本也算动静：只剩归档副本的人照样有页签，与「同伴」一行的人数一致）；
+ * 未署名的只有还在用的会话才有页签；所有人归档了的副本合成最后一个页签
+ */
+export function matesTabs(workspace: RemoteWorkspace, me: string): MatesTab[] {
+  const live = workspace.connection.status !== "offline";
+  const groups = groupByPerson(workspace.sessions, me).filter((group) => group.who.kind !== "me");
+  const tabs: MatesTab[] = [{ key: "notes", kind: "notes", newNotes: unseenForMe(workspace.notes, me) }];
+  for (const group of groups) {
+    if (group.who.kind === "person") {
+      tabs.push({ key: `person:${group.who.id}`, kind: "person", person: { id: group.who.id, name: group.who.name }, running: anyRunning(group.sessions, live) });
+    }
+  }
+  const unsigned = groups.find((group) => group.who.kind === "unsigned");
+  if (unsigned !== undefined && unsigned.sessions.length > 0) tabs.push({ key: "unsigned", kind: "unsigned", running: anyRunning(unsigned.sessions, live) });
+  const archived = groups.reduce((n, group) => n + group.archived.length, 0);
+  if (archived > 0) tabs.push({ key: "archived", kind: "archived", count: archived });
+  return tabs;
 }
 
-/** 原因与「多久前」与侧栏那一句同源（connection.reason、staleAge）；在线回 null */
+/** 要的页签不在了（人被移出、副本没了）或没说要哪个：第一个人；一个人都没有时依次退到未署名、归档、留言 */
+export function resolveMatesTab(tabs: readonly MatesTab[], wanted: MatesTabKey | null): MatesTabKey {
+  if (wanted !== null && tabs.some((tab) => tab.key === wanted)) return wanted;
+  return (tabs.find((tab) => tab.kind !== "notes") ?? tabs[0])?.key ?? "notes";
+}
+
+export interface MatesEntry {
+  host: string;
+  workspaceId: string;
+  tab?: MatesTabKey;
+  about?: string | null;
+}
+
+export interface MatesOpenTarget {
+  host: string;
+  workspaceId: string;
+  tab: MatesTabKey | null;
+  about: string | null;
+  compose: null;
+  nonce: number;
+}
+
+/** 会话里「关于这条的留言」：同伴面板的留言页签，只看关于这条的 */
+export function matesNotesAboutEntry(workspace: { host: string; id: string }, sessionId: string): MatesEntry {
+  return { host: workspace.host, workspaceId: workspace.id, tab: "notes", about: sessionId };
+}
+
+/**
+ * 所有入口打开同伴面板都走这里：入口点名了页签就停在那；没点名（侧栏那一行、面板里换工作区）回到这个工作区上次停的页签，
+ * 从没开过就交给面板挑（resolveMatesTab）
+ */
+export function matesOpenTarget(entry: MatesEntry, rememberedTab: MatesTabKey | null | undefined, previousNonce: number): MatesOpenTarget {
+  return {
+    host: entry.host,
+    workspaceId: entry.workspaceId,
+    tab: entry.tab ?? rememberedTab ?? null,
+    about: entry.about ?? null,
+    compose: null,
+    nonce: previousNonce + 1,
+  };
+}
+
+/**
+ * 分享出来的聊天带 kind: "chat"（聊天模式加进会话元数据、再随快照带给同伴）。读法不靠类型：
+ * 快照的类型里还没有这一项，旧的助手也不会给，没有就是智能体任务
+ */
+export function isSharedChat(session: RemoteSessionSummary): boolean {
+  return Reflect.get(session, "kind") === "chat";
+}
+
+export interface MatesGroups {
+  tasks: RemoteSessionSummary[];
+  chats: RemoteSessionSummary[];
+}
+
+/** 新的在前 */
+export function matesGroups(sessions: readonly RemoteSessionSummary[]): MatesGroups {
+  const sorted = [...sessions].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+  return { tasks: sorted.filter((session) => !isSharedChat(session)), chats: sorted.filter(isSharedChat) };
+}
+
+/** 人或未署名那一页列的会话：不含归档副本（它们在「归档」页签） */
+export function matesTabSessions(workspace: RemoteWorkspace, me: string, key: MatesTabKey): RemoteSessionSummary[] {
+  if (key === "notes" || key === "archived") return [];
+  const group = groupByPerson(workspace.sessions, me).find((g) => g.key === key);
+  return group === undefined ? [] : group.sessions;
+}
+
+export interface ArchivedSection {
+  key: string;
+  /** null = 未署名 */
+  person: RemoteAuthor | null;
+  sessions: RemoteSessionSummary[];
+}
+
+/** 按人分节，节序同页签的人序，未署名的垫底；节内新的在前 */
+export function archivedSections(workspace: RemoteWorkspace, me: string): ArchivedSection[] {
+  return groupByPerson(workspace.sessions, me)
+    .filter((group) => group.who.kind !== "me" && group.archived.length > 0)
+    .map((group) => ({
+      key: group.key,
+      person: group.who.kind === "person" ? { id: group.who.id, name: group.who.name } : null,
+      sessions: group.archived,
+    }));
+}
+
+/** 放得下就全列，不给「再显示」 */
+export function pageOf<T>(list: readonly T[], expanded: boolean, size: number = TEAMMATE_PAGE_SIZE): { shown: readonly T[]; hidden: number; toggle: boolean } {
+  const shown = expanded ? list : list.slice(0, size);
+  return { shown, hidden: list.length - shown.length, toggle: list.length > size };
+}
+
+/** 原因与「多久前」与侧栏那一句同源（connection.reason、staleAge）；不写是哪台互联电脑。在线回 null */
 export function teammatesStaleLine(workspace: RemoteWorkspace, t: Messages): string | null {
   const connection = workspace.connection;
   if (connection.status !== "offline") return null;
-  return t.teammates.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
-}
-
-function isTeammateChat(target: RemoteChatTarget): boolean {
-  return target.notMine !== undefined || (target.mirror !== undefined && !target.mirror.mine);
-}
-
-/** 同伴页没开时，主对话区开着别人的会话（不管从哪里打开的）也算它所在共享工作区的「同伴」一行 */
-export function teammatesSelection(
-  page: { host: string; workspaceId: string } | null,
-  chat: RemoteChatTarget | null,
-  workspaces: readonly RemoteWorkspace[],
-): { host: string; workspaceId: string } | null {
-  if (page !== null) return { host: page.host, workspaceId: page.workspaceId };
-  if (chat === null || !isTeammateChat(chat)) return null;
-  const workspace = workspaces.find((w) => w.host === chat.host && w.dir === chat.dir);
-  return workspace === undefined ? null : { host: workspace.host, workspaceId: workspace.id };
+  return t.teammates.offline(t.remote.reason[connection.reason], staleAge(workspace, t));
 }

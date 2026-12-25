@@ -144,11 +144,10 @@ describe("anchorOf：划选 → 锚，每段字都有上限", () => {
 });
 
 describe("主区收不收「引用到对话」", () => {
-  it("本地对话收；只读的、设置、同伴页、互联电脑的会话各说一句为什么", () => {
+  it("本地对话收；只读的、设置、互联电脑的会话各说一句为什么", () => {
     strictEqual(mainQuoteRefusal({ kind: "local", readOnly: false }, zh), null);
     strictEqual(mainQuoteRefusal({ kind: "local", readOnly: true }, zh), zh.comments.quoteRefused.readOnly);
     strictEqual(mainQuoteRefusal({ kind: "overlay" }, en), en.comments.quoteRefused.overlay);
-    strictEqual(mainQuoteRefusal({ kind: "teammates" }, zh), "主区开着同伴页，先在主区打开一条自己的对话再引用。");
     strictEqual(mainQuoteRefusal({ kind: "remote", host: "gpubox" }, zh), "主区开着 gpubox 上的会话，那里的输入框还收不了引用。");
   });
 });

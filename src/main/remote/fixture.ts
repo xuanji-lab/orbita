@@ -115,6 +115,15 @@ const ME: RemoteAuthor = { id: fixturePersonId("me"), name: "Alex Lin" };
 const SAM: RemoteAuthor = { id: fixturePersonId("sam"), name: "Sam Lee" };
 const ZHOU: RemoteAuthor = { id: fixturePersonId("zhou"), name: "周航" };
 const JORDAN: RemoteAuthor = { id: fixturePersonId("jordan"), name: "jordan" };
+// 论文写作那个工作区里的一大群人：页签多到要横滚；INES 只剩归档副本，NOOR 只在名册里、一条会话都没有
+const KAI: RemoteAuthor = { id: fixturePersonId("kai"), name: "Kai" };
+const LENA: RemoteAuthor = { id: fixturePersonId("lena"), name: "Lena" };
+const THEO: RemoteAuthor = { id: fixturePersonId("theo"), name: "Theo" };
+const RUI: RemoteAuthor = { id: fixturePersonId("rui"), name: "Rui" };
+const ANING: RemoteAuthor = { id: fixturePersonId("aning"), name: "阿宁" };
+const LONG_NAME: RemoteAuthor = { id: fixturePersonId("long-name"), name: "一个名字特别长的合成测试同伴" };
+const INES: RemoteAuthor = { id: fixturePersonId("ines"), name: "Ines" };
+const NOOR: RemoteAuthor = { id: fixturePersonId("noor"), name: "Noor" };
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -218,6 +227,28 @@ const GAME_JORDAN: readonly Row[] = [
   { title: "Set up asset pipeline", ago: 5 * DAY },
 ];
 const GAME_UNSIGNED: readonly Row[] = [{ title: "看一下 GPU 温度", ago: 2 * DAY }];
+const PAPER = "/home/shared/paper";
+const PAPER_ME: readonly Row[] = [{ title: "定稿前把第 2 节的符号统一", ago: 30 * MIN }];
+const PAPER_PEOPLE: readonly { who: RemoteAuthor; rows: readonly Row[] }[] = [
+  {
+    who: KAI,
+    rows: [
+      { title: "把图 3 换成对数坐标", state: "running", ago: 2 * MIN },
+      { title: "Check the bibliography for duplicate keys", ago: 1 * HOUR },
+      { title: "附录 A 的证明重排", ago: 6 * HOUR },
+      { title: "Rebuild the PDF with the camera-ready template", ago: 1 * DAY },
+      { title: "表 2 的数字对一遍", ago: 2 * DAY },
+      { title: "Shorten the abstract to 150 words", ago: 3 * DAY },
+      { title: "引言第二段改写", ago: 4 * DAY },
+      { title: "Fix overfull hboxes in section 4", ago: 6 * DAY },
+    ],
+  },
+  { who: LENA, rows: [{ title: "Write the rebuttal draft", state: "running", ago: 4 * MIN }, { title: "整理审稿意见成表", ago: 5 * HOUR }] },
+  { who: THEO, rows: [{ title: "Run the ablation table again with seed 3", state: "failed", ago: 25 * MIN }, { title: "Plot the learning curves", ago: 2 * DAY }] },
+  { who: RUI, rows: [{ title: "核对参考文献的年份", ago: 3 * HOUR }] },
+  { who: ANING, rows: [{ title: "把实验配置写进附录", ago: 9 * HOUR }, { title: "Clean up the figure scripts", ago: 4 * DAY, byAgent: true }] },
+  { who: LONG_NAME, rows: [{ title: "一条标题也很长很长的会话：把第三节里所有的定理编号和引用都对一遍，顺便检查交叉引用", ago: 1 * DAY }] },
+];
 
 /** readable = false 演「更新的版本写的，这个版本看不了」 */
 interface MirrorRow extends Row {
@@ -241,6 +272,10 @@ const MIRROR_SAM: readonly MirrorRow[] = [
 const MIRROR_ME: readonly MirrorRow[] = [
   { title: "第 3 节引理的 LaTeX 排版", ago: 3 * HOUR, link: "me-desktop", online: true, synced: 9_000 },
   { title: "答辩幻灯片怎么排", ago: 5 * HOUR, link: "me-desktop", online: true, synced: 9_000, chat: true },
+];
+const MIRROR_INES: readonly MirrorRow[] = [
+  { title: "投稿前的格式检查", ago: 20 * DAY, link: "ines-laptop", online: false, synced: 2 * DAY, archived: true },
+  { title: "Cover letter", ago: 21 * DAY, link: "ines-laptop", online: false, synced: 2 * DAY, archived: true },
 ];
 const MIRROR_JORDAN: readonly MirrorRow[] = [
   { title: "关卡编辑器的撤销栈", state: "running", ago: 3 * HOUR, link: "jordan-pc", online: false, synced: 3 * HOUR },
@@ -332,7 +367,7 @@ function identityOf(host: string): FixtureIdentity {
     found =
       host === HOST
         ? // jordan 没记过公钥：移除两人时的确认话不一样
-          fixtureIdentity(me, [ME, SAM, JORDAN], { managers: [ME], invite: [SAM], keyed: [ME, SAM] })
+          fixtureIdentity(me, [ME, SAM, JORDAN, KAI, LENA, THEO, RUI, ANING, LONG_NAME, INES, NOOR], { managers: [ME], invite: [SAM], keyed: [ME, SAM] })
         : host === HOST_ORBITA
           ? // 本机还没在这台上起名；名册里的 Alex Lin 是我从另一台设备起的
             fixtureIdentity(null, [ZHOU, ME], { managers: [ZHOU] })
@@ -703,6 +738,18 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
             ...rows(HOST, GAME, JORDAN, GAME_JORDAN, now, "game-jordan"),
             ...rows(HOST, GAME, null, GAME_UNSIGNED, now, "game-anon"),
             ...mirrorRows(HOST, GAME, JORDAN, MIRROR_JORDAN, now, "mirror-jordan"),
+          ],
+          now,
+        ),
+        workspace(
+          "论文写作",
+          PAPER,
+          [
+            ...rows(HOST, PAPER, ME, PAPER_ME, now, "paper-me"),
+            ...rows(HOST, PAPER, SAM, [{ title: "Related work 补两篇 2025 的", ago: 50 * MIN }], now, "paper-sam"),
+            ...rows(HOST, PAPER, JORDAN, [{ title: "封面图的配色", ago: 2 * DAY }], now, "paper-jordan"),
+            ...PAPER_PEOPLE.flatMap((person) => rows(HOST, PAPER, person.who, person.rows, now, `paper-${person.who.id.slice(0, 6)}`)),
+            ...mirrorRows(HOST, PAPER, INES, MIRROR_INES, now, "mirror-ines"),
           ],
           now,
         ),
