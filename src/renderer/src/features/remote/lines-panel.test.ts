@@ -382,6 +382,17 @@ describe("「线路」里那一句建议：留着还是换", () => {
     strictEqual(panelAdviceOf([down("dev@gpu-lab"), result(relay, "relay", 166), result(ts, "tailscale", 40)], "dev@gpu-lab", rows, m), "正在用的直连连不上；走 Tailscale：40 毫秒，10 次都通。");
   });
 
+  it("档位比的是好 / 能用 / 慢 / 不稳的先后：不稳的比慢的差", () => {
+    strictEqual(panelAdviceOf([result(direct, "direct", 300), result(relay, "relay", 260, 2)], direct, rows, m), "正在用的直连就行：300 毫秒，10 次都通。 这条路慢，改走中转站可能会快一些。");
+    strictEqual(panelAdviceOf([result(direct, "direct", 60, 2), result(relay, "relay", 260)], direct, rows, m), "中转站更好：260 毫秒，10 次都通；正在用的直连 60 毫秒。");
+  });
+
+  it("正在用的慢或不稳、又没有更好的：就行，后面接上办法", () => {
+    strictEqual(panelAdviceOf([result(direct, "direct", 300)], direct, rows, m), "正在用的直连就行：300 毫秒，10 次都通。 这条路慢，改走中转站可能会快一些。");
+    strictEqual(panelAdviceOf([result(direct, "direct", 60, 3)], direct, rows, m), "正在用的直连就行：60 毫秒，丢 3 次。 这条路很不稳，改走中转站可能会稳一些。");
+    strictEqual(panelAdviceOf([result(direct, "direct", 60, 3), result(ts, "tailscale", 70, 4)], direct, rows, m), "正在用的直连就行：60 毫秒，丢 3 次。 这条路很不稳，改走中转站可能会稳一些。");
+  });
+
   it("一条都不能用：没量成；没结果：不说", () => {
     strictEqual(panelAdviceOf([down(direct), down(ts, "tailscale")], direct, rows, m), "一条都没量成。");
     strictEqual(panelAdviceOf([], direct, rows, m), null);
@@ -411,6 +422,7 @@ describe("「线路」里那一句建议：留着还是换", () => {
 
 describe("中文句子里的空格", () => {
   const badSpace = /\s[：，。；？！、）」]|[（：，。；？！、「]\s|[\u4e00-\u9fff]\s[\u4e00-\u9fff]/;
+  const missingSpace = /[A-Za-z0-9][\u4e00-\u9fff]|[\u4e00-\u9fff][A-Za-z0-9]/;
   const rows = zh.cloud.rows;
   const m = zh.cloud.line;
   const kinds: LineKind[] = ["direct", "tailscale", "relay"];
@@ -439,10 +451,15 @@ describe("中文句子里的空格", () => {
     for (const sentence of sentences) {
       ok(sentence !== "", "每一种都说了话");
       ok(!badSpace.test(sentence), sentence);
+      ok(!missingSpace.test(sentence), sentence);
     }
     ok(sentences.includes("走 Tailscale：51 毫秒，10 次都通。") || sentences.some((one) => one.startsWith("走 Tailscale：")));
     ok(sentences.some((one) => one.includes("换到了中转站 dev@relay.example.net。")));
     ok(sentences.some((one) => one.startsWith("直连 dev@direct.example.net 连不上，")));
+    ok(sentences.some((one) => one.startsWith("正在用的 Tailscale 就行：")));
+    ok(sentences.some((one) => one.startsWith("Tailscale 更好：")));
+    ok(sentences.some((one) => one.startsWith("正在用的 Tailscale 连不上；")));
+    ok(sentences.some((one) => one.includes("从 Tailscale dev@tailscale.example.net 换到了")));
   });
 });
 
@@ -505,5 +522,16 @@ describe("终端与列表同一个先后；删了一条之后终端怎么画", (
     match(panel, /setAdvice\(panelAdviceOf\(results, next\.inUse, t\.cloud\.rows, m\)\);/);
     match(panel, /setAdvice\(panelAdviceOf\(order, next\?\.inUse \?\? null, t\.cloud\.rows, m\)\);/);
     match(panel, /const last = lastResultsOf\(next, computer\.ssh\);/);
+  });
+
+  it("走这条、换回去成了：终端照上次的结果重画，那一句跟着新的正在用的那条（读源码）", () => {
+    const panel = readFileSync(new URL("./LinesPanel.tsx", import.meta.url), "utf8");
+    const start = panel.indexOf("const chosen = (result: LineChooseResult): void => {");
+    const end = panel.indexOf("const choose = (address: string): void => {");
+    ok(start >= 0 && end > start);
+    const chosen = panel.slice(start, end);
+    match(chosen, /if \(result\.ok\) \{\s*setView\(result\.view\);\s*setNote\(null\);\s*const redraw = redrawOf\(result\.view, computer\.ssh\);\s*if \(!redraw\.measure\) show\(redraw\.results, result\.view\);/);
+    match(panel, /\.lineChoose\(\{ computerId: computer\.id, address \}\)\s*\.then\(chosen\)/);
+    match(panel, /\.lineBack\(\{ computerId: computer\.id \}\)\s*\.then\(chosen\)/);
   });
 });
