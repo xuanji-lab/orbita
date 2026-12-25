@@ -1415,7 +1415,7 @@ const OAUTH_HOSTS: Record<string, string> = {
 const REPO_URL = "https://github.com/xuanji-lab/orbita";
 
 /**
- * 详情页顶部的「未实测」说明（只给 `untested` 条目）：整句话 + 指向仓库的链接。
+ * 详情页顶部的「未实测」说明（只给 `untested` 条目）：整句话 + 句尾出口按钮（指向仓库的链接）。
  * 链接走 window.open → 主进程 setWindowOpenHandler，网页进内置浏览器。
  */
 function UntestedNotice() {
@@ -1425,10 +1425,9 @@ function UntestedNotice() {
       <Icon name="circle-help" size={14} strokeWidth={1.8} />
       <span>
         {t.providers.untestedNotice}
-        <a href={REPO_URL} target="_blank" rel="noreferrer">
+        <a className="notice-exit" href={REPO_URL} target="_blank" rel="noreferrer">
           {t.providers.untestedNoticeLink}
         </a>
-        {t.providers.untestedNoticeEnd}
       </span>
     </div>
   );

@@ -466,7 +466,7 @@ const OFF_SCALE_SPACING_BUDGET = new Map<string, number>([
   ["src/renderer/src/features/settings/card-wall.css", 2], // 从 providers-view.css 搬出的卡片墙（#416），原值照搬
   ["src/renderer/src/features/review/excerpts-tab.css", 3],
   ["src/renderer/src/features/settings/info-tip.css", 1],
-  ["src/renderer/src/features/settings/migration-view.css", 10],
+  ["src/renderer/src/features/settings/migration-view.css", 9],
   ["src/renderer/src/features/settings/price-chart.css", 7],
   ["src/renderer/src/features/settings/providers-view.css", 6],
   ["src/renderer/src/features/settings/settings-view.css", 5],
@@ -548,5 +548,165 @@ describe("design-tokens —— 等宽字体栈带中文回退", () => {
     const firstCjk = Math.min(...["PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei"].map((each) => families.indexOf(each)));
     assert.ok(families.indexOf("Consolas") < firstCjk && families.indexOf("Menlo") < firstCjk, "CJK 回退必须在拉丁等宽之后");
     assert.equal(families.at(-1), "monospace");
+  });
+});
+
+/**
+ * 下划线只给内容里的超链接（设计系统 *Hover means clickable*）：动作画成控件，不画成带下划线的字。
+ * 渲染层 css 里声明下划线的规则，选择器必须逐条登记在下表，登记即说明它画的是内容（Markdown 正文、
+ * 文档、表格、PDF 里的东西）而不是界面上的动作；表里的条目在 css 里找不到了也报错，免得表烂掉。
+ */
+const UNDERLINE_ALLOWED: readonly { file: string; selector: string; reason: string }[] = [
+  { file: "src/renderer/src/styles.css", selector: ".chat-md a:hover", reason: "对话 Markdown 正文里的超链接" },
+  { file: "src/renderer/src/features/doc-panel/doc-panel.css", selector: ".dp-editor .cm-link", reason: "文档编辑器：正文里的 Markdown 链接" },
+  { file: "src/renderer/src/features/doc-panel/doc-panel.css", selector: ".chat-md a.ofm-wikilink", reason: "对话 Markdown 正文里的双链" },
+  { file: "src/renderer/src/features/doc-panel/doc-panel.css", selector: ".dp-editor .cm-wikilink", reason: "文档编辑器：正文里的双链" },
+  { file: "src/renderer/src/features/doc-panel/slide.css", selector: ".dp-slide-link", reason: "幻灯片预览：页面正文里的 Markdown 链接" },
+  { file: "src/renderer/src/styles.css", selector: ".docx-review-new", reason: "Word 审阅：文档里插入的字，按修订记录的画法" },
+  { file: "src/renderer/src/styles.css", selector: '.xlsx-table td[data-formula="true"] .xlsx-cell-text', reason: "表格：格子里的值来自公式（虚线底），画在表格内容上" },
+  { file: "src/renderer/src/styles.css", selector: '.pdf-find-mark[data-tone="green"]', reason: "PDF 对比：新版里加上的字（删掉的字是删除线）" },
+];
+
+const UNDERLINE_DECL_RE = /(?<![-\w])text-decoration(?:-line)?\s*:\s*[^;{}]*\bunderline\b/;
+
+function underlineRules(): { file: string; selector: string; line: number }[] {
+  const out: { file: string; selector: string; line: number }[] = [];
+  for (const file of rendererCssFiles) {
+    const text = readClean(file, false);
+    for (const rule of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!UNDERLINE_DECL_RE.test(rule[2] ?? "")) continue;
+      const head = rule[1] ?? "";
+      const line = text.slice(0, (rule.index ?? 0) + head.length - head.trimStart().length).split("\n").length;
+      for (const selector of head.split(",").map((each) => each.replace(/\s+/g, " ").trim())) {
+        if (selector !== "") out.push({ file: relPath(file), selector, line });
+      }
+    }
+  }
+  return out;
+}
+
+describe("css —— 下划线只给内容里的超链接", () => {
+  const found = underlineRules();
+  const allowed = (file: string, selector: string): boolean =>
+    UNDERLINE_ALLOWED.some((entry) => entry.file === file && entry.selector === selector);
+
+  test("渲染层 css 的下划线都画在登记过的内容上（动作是按钮，不是带下划线的字）", () => {
+    const bad = found.filter((rule) => !allowed(rule.file, rule.selector)).map((rule) => `  ${rule.file}:${rule.line}: ${rule.selector}`);
+    assert.deepEqual(bad, [], `以下规则给界面元素画了下划线——动作改成按钮（.quiet-control / .notice-exit / .btn-accent），内容里的链接才登记进 UNDERLINE_ALLOWED：\n${bad.join("\n")}`);
+  });
+
+  for (const entry of UNDERLINE_ALLOWED) {
+    test(`登记的下划线仍在：${entry.reason}（${entry.selector}）`, () => {
+      assert.ok(
+        found.some((rule) => rule.file === entry.file && rule.selector === entry.selector),
+        `${entry.file} 里已经没有给 ${entry.selector} 画下划线的规则，把它从 UNDERLINE_ALLOWED 里删掉`,
+      );
+    });
+  }
+});
+
+const TS_UNDERLINE_RE = /\btextDecoration(?:Line)?\s*:\s*["'`]([^"'`]*\bunderline\b[^"'`]*)["'`]/g;
+
+const TS_UNDERLINE_ALLOWED: readonly { file: string; value: string; reason: string }[] = [
+  { file: "src/renderer/src/features/files/latex-editor.ts", value: "underline wavy var(--color-danger)", reason: "LaTeX 编辑器：正文里编译错误的波浪线" },
+  { file: "src/renderer/src/features/files/latex-editor.ts", value: "underline wavy var(--color-warning)", reason: "LaTeX 编辑器：正文里编译警告的波浪线" },
+];
+
+describe("tsx —— 组件的内联样式也不画下划线", () => {
+  const found = rendererTsFiles
+    .filter((file) => !file.includes(".test."))
+    .flatMap((file) => [...readClean(file, true).matchAll(TS_UNDERLINE_RE)].map((m) => ({ file: relPath(file), value: m[1] ?? "" })));
+
+  test("渲染层组件的内联下划线都画在登记过的内容上（动作是按钮）", () => {
+    const bad = found
+      .filter((hit) => !TS_UNDERLINE_ALLOWED.some((entry) => entry.file === hit.file && entry.value === hit.value))
+      .map((hit) => `  ${hit.file}: ${hit.value}`);
+    assert.deepEqual(bad, [], `以下组件给界面元素画了下划线：\n${bad.join("\n")}`);
+  });
+
+  for (const entry of TS_UNDERLINE_ALLOWED) {
+    test(`登记的内联下划线仍在：${entry.reason}`, () => {
+      assert.ok(found.some((hit) => hit.file === entry.file && hit.value === entry.value), `${entry.file} 里已经没有 ${entry.value}，把它从 TS_UNDERLINE_ALLOWED 里删掉`);
+    });
+  }
+});
+
+type CssRule = { file: string; selectors: string[]; decls: Map<string, string> };
+
+function cssRules(): CssRule[] {
+  const out: CssRule[] = [];
+  for (const file of rendererCssFiles) {
+    const text = readClean(file, false);
+    for (const rule of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const head = (rule[1] ?? "").trim();
+      if (head.startsWith("@")) continue;
+      const decls = new Map<string, string>();
+      for (const part of (rule[2] ?? "").split(";")) {
+        const colon = part.indexOf(":");
+        if (colon <= 0) continue;
+        decls.set(part.slice(0, colon).trim(), part.slice(colon + 1).replace(/\s+/g, " ").trim());
+      }
+      const selectors = head.split(",").map((each) => each.replace(/\s+/g, " ").trim()).filter((each) => each !== "");
+      out.push({ file: relPath(file), selectors, decls });
+    }
+  }
+  return out;
+}
+
+/** 选择器拆成复合选择器（按后代 / 子 / 兄弟组合符切，括号里的不切） */
+function compounds(selector: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of selector) {
+    if (ch === "(") depth += 1;
+    if (ch === ")") depth -= 1;
+    if (depth === 0 && (ch === " " || ch === ">" || ch === "+" || ch === "~")) {
+      if (current !== "") out.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current !== "") out.push(current);
+  return out;
+}
+
+function hasClass(compound: string, cls: string): boolean {
+  return new RegExp(`\\.${cls}(?![\\w-])`).test(compound.replace(/:(?:not|has|is|where)\([^)]*\)/g, ""));
+}
+
+describe("css —— 出口按钮（.notice-exit）是真按钮", () => {
+  const rules = cssRules();
+  const only = (selector: string): Map<string, string> => {
+    const hit = rules.filter((rule) => rule.file === "src/renderer/src/styles.css" && rule.selectors.length === 1 && rule.selectors[0] === selector);
+    assert.equal(hit.length, 1, `styles.css 里应当恰好有一条 ${selector}`);
+    return hit[0]?.decls ?? new Map();
+  };
+
+  test("最小一档控件高、sm 主墨、分段控件那圈发丝，不下划线、不靠半粗", () => {
+    const decls = only(".notice-exit");
+    assert.equal(decls.get("height"), "var(--control-height-xs)");
+    assert.equal(decls.get("font-size"), "var(--font-size-sm)");
+    assert.equal(decls.get("color"), "var(--color-text-primary)");
+    assert.equal(decls.get("box-shadow"), "inset 0 0 0 1px var(--color-border-subtle)");
+    assert.notEqual(decls.get("font-weight"), "var(--weight-semibold)");
+    assert.ok(!/underline/.test(decls.get("text-decoration") ?? ""), "出口不画下划线");
+  });
+
+  test("上下负外边距把 24 高收进 sm 的行盒：有没有出口，提示行一样高", () => {
+    assert.equal(only(".notice-exit").get("margin-block"), "calc((var(--font-size-sm) * var(--line-height-ui) - var(--control-height-xs)) / 2)");
+  });
+
+  test("悬停铺常规 hover 底", () => {
+    assert.equal(only(".notice-exit:hover").get("background"), "var(--option-hover-bg)");
+  });
+
+  test("没有哪处把出口改回半粗字", () => {
+    const bad = rules
+      .filter((rule) => rule.selectors.some((selector) => hasClass(compounds(selector).at(-1) ?? "", "notice-exit")))
+      .filter((rule) => rule.decls.get("font-weight") === "var(--weight-semibold)")
+      .map((rule) => `${rule.file}: ${rule.selectors.join(", ")}`);
+    assert.deepEqual(bad, []);
   });
 });

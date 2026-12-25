@@ -142,8 +142,3 @@
   white-space: nowrap;
 }
 
-.cu-status .notice-exit {
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-medium);
-  color: var(--color-text-secondary);
-}

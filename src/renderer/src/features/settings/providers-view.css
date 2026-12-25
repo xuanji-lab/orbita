@@ -694,7 +694,7 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
 }
-/* 未实测条目详情页顶部的说明：图标 + 整句话 + 链接，安静但明确 */
+/* 未实测条目详情页顶部的说明：图标 + 整句话 + 句尾出口按钮，安静但明确 */
 .pv-untested-bar {
   display: flex;
   align-items: flex-start;
@@ -712,13 +712,6 @@
   flex: none;
   margin-top: var(--space-0-5);
   color: var(--color-info);
-}
-.pv-untested-bar a {
-  color: var(--color-info);
-  text-decoration: none;
-}
-.pv-untested-bar a:hover {
-  text-decoration: underline;
 }
 /* 服务商关着时详情页顶部的说明：和「未实测」同一个条，图标用警示色（暂停），文字照旧 */
 .pv-closed-bar {

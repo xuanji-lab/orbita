@@ -312,14 +312,14 @@ export function ModelPickerMenu(props: {
 
 /**
  * 菜单底部一行灰字：关着的服务商不进菜单，这行说「它们还在，是你关了」，并给回去打开的出口。
- * 灰字是说明、不是选项：整行不可点，只有右端的文字按钮可点（有去向才画）。
+ * 灰字是说明、不是选项：整行不可点，只有右端的出口按钮可点（有去向才画）。
  */
 function ClosedServicesNote(props: { t: Messages; models: number; onOpen?: () => void }): React.ReactNode {
   return (
     <div className="model-closed-note">
       <span className="model-closed-note-text">{props.t.modelMenu.closedServices(props.models)}</span>
       {props.onOpen !== undefined && (
-        <button type="button" className="model-closed-note-link" onClick={props.onOpen}>
+        <button type="button" className="notice-exit" onClick={props.onOpen}>
           {props.t.modelMenu.openClosedServices}
         </button>
       )}

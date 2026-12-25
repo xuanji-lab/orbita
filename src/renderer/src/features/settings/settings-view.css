@@ -714,8 +714,8 @@
   color: var(--color-text-tertiary);
 }
 
-/* PR 号：机器事实，mono；无 PR 的旧条目是灰色的 —。静止时与底行同灰，
-   悬停才显链接色——它是可点的元数据，不是卡片的主角 */
+/* PR 号：机器事实，mono；无 PR 的旧条目是灰色的 —。静止时与底行同灰；
+   能点的那个是安静控件（悬停铺 hover 底、字提到主墨），不画链接色与下划线——它是可点的元数据，不是卡片的主角 */
 .exp-pr {
   flex: none;
   min-width: 34px;
@@ -724,11 +724,15 @@
   color: var(--color-text-tertiary);
 }
 a.exp-pr {
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-sm);
   text-decoration: none;
+  transition: var(--transition-hover);
 }
 a.exp-pr:hover {
-  color: var(--color-chat-link);
-  text-decoration: underline;
+  background: var(--option-hover-bg);
+  color: var(--color-text-primary);
 }
 
 /* 展开钮 / 收起钮：安静文字钮（原型 exp-B 的 .toggle），箭头展开时转 180° */

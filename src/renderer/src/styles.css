@@ -626,16 +626,8 @@
   color: var(--color-text-tertiary);
   font-size: var(--font-size-sm);
 }
-.chat-handoff-open {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-accent);
-  font: inherit;
-  cursor: pointer;
-}
-.chat-handoff-open:hover {
-  text-decoration: underline;
+.chat-handoff-mark > .notice-exit {
+  margin-inline-start: var(--space-1);
 }
 
 /* 顶栏胶囊里的「转交给智能体」 */
@@ -1059,21 +1051,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.model-closed-note-link {
+.model-closed-note > .notice-exit {
   margin-left: auto;
   flex: none;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-text-secondary);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-.model-closed-note-link:hover,
-.model-closed-note-link:focus-visible {
-  color: var(--color-text-primary);
 }
 
 /* 左栏格子的悬停提示：与 IconButton 的单行 caption 同一套（z-index 同档 70，高于 Menu 的 40） */
@@ -1936,20 +1916,9 @@ button.shared-badge {
   border: 0;
   cursor: pointer;
 }
-/* 没起名的共享工作区：组头一行里的「起名字」 */
-.shared-name-link {
-  padding: 0 var(--space-1);
-  border: 0;
-  background: transparent;
-  color: var(--color-accent);
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.shared-name-link:hover {
-  text-decoration: underline;
+/* 没起名的共享工作区：组头一行里的「起名字」，出口按钮配方 */
+.notice-exit.shared-name-link {
+  margin-inline-start: 0;
 }
 
 /* ===== 聊天面板：行级 hover / 悬停浮现 ===== */
@@ -2652,26 +2621,56 @@ button.ssp-group-toggle:hover {
  * （--shiki-dark），见下方 pre.shiki 规则。
  */
 
-/* 提示行的出口（ChatView 的 Notice exit）：句尾一个文字按钮——主墨、半粗、发丝下划线，
-   与句子同字级；不做成按钮块，提示仍是安静的一行 */
+/* 提示行与空态的出口（Notice / PanelEmpty 的 exit）：一个真按钮，不是打扮成按钮的字——
+   最小一档控件高（24）、sm 主墨、分段控件那圈发丝、常规 hover 底。
+   上下负外边距把 24 高收进 sm 的行盒（12 × 1.5 = 18）、顶对齐行盒：有没有这个键，提示行都一样高 */
 .notice-exit {
-  margin-left: var(--space-1-5);
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-height-xs);
+  margin-block: calc((var(--font-size-sm) * var(--line-height-ui) - var(--control-height-xs)) / 2);
+  margin-inline: var(--space-1-5) 0;
+  padding: 0 var(--space-2);
   border: 0;
+  border-radius: var(--radius-md);
   background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
   font: inherit;
-  font-weight: var(--weight-semibold);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1;
   color: var(--color-text-primary);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.2em;
-  text-decoration-color: var(--color-border-strong);
+  white-space: nowrap;
+  vertical-align: top;
+  text-decoration: none;
   cursor: pointer;
   transition: var(--transition-hover);
 }
 
 .notice-exit:hover {
-  text-decoration-color: currentColor;
+  background: var(--option-hover-bg);
+}
+
+.notice-exit[aria-expanded="true"],
+.notice-exit[aria-pressed="true"] {
+  background: var(--option-active-bg);
+}
+
+.notice-exit:disabled {
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: not-allowed;
+}
+
+/* 同一尺寸的主操作（一张卡至多一个）：accent 实底，不要发丝框 */
+.notice-exit.btn-accent {
+  background: var(--color-accent);
+  box-shadow: none;
+  color: var(--color-accent-fg);
+}
+.notice-exit.btn-accent:hover {
+  background: var(--color-accent-strong);
 }
 
 /* 正文落在血线上：agent 回复的段落与卡内文字、输入框里的字同一个左起点（--content-hem）。
@@ -2840,8 +2839,9 @@ button.ssp-group-toggle:hover {
   line-height: var(--line-height-ui);
   color: var(--color-text-secondary);
 }
-.memrow-list .mem-link {
+.memrow-list > .notice-exit {
   justify-self: end;
+  margin: 0;
 }
 
 .chat-md li::marker {
@@ -3484,30 +3484,9 @@ button.ssp-group-toggle:hover {
   padding-left: calc(var(--space-2-5) + var(--space-2));
 }
 
-.completion-card-link {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-}
-
-.completion-card-link:hover {
-  color: var(--color-text-primary);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-/* 主操作「打开」用 accent（设计系统：accent 只给主操作） */
-.completion-card-link[data-primary] {
-  color: var(--color-accent);
-}
-
-.completion-card-dot {
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
+.completion-card-actions > .notice-exit,
+.bell-card-actions > .notice-exit {
+  margin: 0;
 }
 
 /*
@@ -5127,9 +5106,11 @@ button.panel-group-toggle:hover {
 .panel-empty-hint {
   color: var(--color-text-tertiary);
 }
-/* 出口与句子隔一个普通空格（PanelEmpty 里写的），不用提示行那段 margin：折到第二行时 margin 会变成一截缩进 */
-.panel-empty .notice-exit {
-  margin-left: 0;
+/* 出口另起一行站在句子下面，左缘对齐句子那一列；独占一行，不必收进行盒 */
+.panel-empty > .notice-exit {
+  grid-column: 2;
+  justify-self: start;
+  margin: var(--space-1-5) 0 0;
 }
 /* 侧栏：图标落在会话行的行首槽那一列（行内边距 --space-1），上下与节点头留一口气 */
 .panel-empty.sidebar-empty {
@@ -5366,25 +5347,9 @@ button.panel-group-toggle:hover {
   white-space: nowrap;
   font-size: var(--font-size-sm);
 }
-.intent-graph-link {
+.notice-exit.intent-graph-link {
   flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
-  text-decoration: underline;
-  text-decoration-color: var(--color-border-strong);
-  text-underline-offset: 3px;
-  white-space: nowrap;
-}
-.intent-graph-link:hover {
-  color: var(--color-text-primary);
+  margin-inline-start: 0;
 }
 .intent-final-chev {
   width: 22px;
@@ -5591,7 +5556,7 @@ button.panel-group-toggle:hover {
   font-size: var(--font-size-sm);
   color: var(--color-text-tertiary);
 }
-/* 「… 前面 / 后面还有 N 字」：区首区尾的小字；来源在本机时是链接（点了在辅助对话打开） */
+/* 「… 前面 / 后面还有 N 字」：区首区尾的小字；来源在本机时是出口按钮（点了在辅助对话打开） */
 .intent-conv-cut {
   display: block;
   padding: 0;
@@ -5602,15 +5567,10 @@ button.panel-group-toggle:hover {
   color: var(--color-text-tertiary);
   text-align: left;
 }
-button.intent-conv-cut.openable {
-  color: var(--color-text-secondary);
-  text-decoration: underline;
-  text-decoration-color: var(--color-border-strong);
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-button.intent-conv-cut.openable:hover {
-  color: var(--color-text-primary);
+.notice-exit.intent-conv-open {
+  display: flex;
+  width: fit-content;
+  margin: var(--space-1) 0;
 }
 .intent-conv-md .chat-md {
   font-size: var(--font-size-sm);
@@ -8174,11 +8134,13 @@ html {
   }
 }
 button.turn-output-from.link {
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: var(--transition-hover);
 }
 button.turn-output-from.link:hover {
-  color: var(--color-text-secondary);
-  text-decoration: underline;
+  background: var(--option-hover-bg);
+  color: var(--color-text-primary);
 }
 /* 同一类三份以上收成的一张（OutputGroupCard）：头同产物卡，点开在卡里逐个列（缩进到图标右边） */
 .turn-output-group {
@@ -8364,7 +8326,10 @@ button.turn-output-from.link:hover {
   opacity: 1;
 }
 .galaxy-callout[data-link]:hover .galaxy-callout-text {
-  text-decoration: underline;
+  fill: var(--color-text-primary);
+}
+.galaxy-callout[data-link]:hover .galaxy-callout-line {
+  stroke: var(--color-text-primary);
 }
 
 /* 编排侧栏的列表：下面还有内容没滚到时，底部 24px 渐隐（最后一行不被切一半还像完整的一行）；到底即消 */
@@ -8554,16 +8519,9 @@ button.galaxy-spill-row:hover {
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
 }
-.power-notice-link {
+.power-notice > .notice-exit {
   flex: none;
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: var(--color-text-primary);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
+  margin: 0;
 }
 
 /*
@@ -8945,11 +8903,6 @@ button.galaxy-spill-row:hover {
   font: inherit;
   text-align: left;
   cursor: pointer;
-}
-.latex-problem-main:hover .latex-problem-loc,
-.latex-problem-main:hover .latex-problem-msg > span:first-child {
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 .latex-problem[data-level="layout"] {
   color: var(--color-text-secondary);

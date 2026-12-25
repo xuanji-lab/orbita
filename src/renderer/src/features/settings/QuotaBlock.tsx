@@ -98,7 +98,7 @@ export function QuotaBlock(props: {
           : "triangle-alert"} size={14} />
         <span>{quotaProblemText(failure, t, props.hasKey, props.oauth)}</span>
         {failure === "auth" || failure === "unsupported" || failure === "no-plan" || failure === "console-only" ? null : (
-          <button type="button" className="q-retry" disabled={busy} onClick={() => void load(true)}>
+          <button type="button" className="notice-exit" disabled={busy} onClick={() => void load(true)}>
             {t.quota.checkNow}
           </button>
         )}
@@ -118,7 +118,7 @@ export function QuotaBlock(props: {
     ) : (
       <div className="q-line">
         <span>{t.quota.notCheckedYet}</span>
-        <button type="button" className="q-retry" onClick={() => void load(true)}>
+        <button type="button" className="notice-exit" onClick={() => void load(true)}>
           {t.quota.checkNow}
         </button>
       </div>
@@ -155,7 +155,7 @@ export function QuotaBlock(props: {
                 : failedLabel(failure, snapshot.fetchedAt, now, t)}
           </span>
           {failure !== null && !busy ? (
-            <button type="button" className="q-retry" onClick={() => void load(true)}>
+            <button type="button" className="notice-exit" onClick={() => void load(true)}>
               {t.common.retry}
             </button>
           ) : null}

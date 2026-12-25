@@ -1487,7 +1487,7 @@ function GreetingStep(props: {
         strokeWidth={1.8}
       />
       {props.onJump !== undefined ? (
-        <button type="button" className="mg-prereq-link" onClick={props.onJump}>
+        <button type="button" className="notice-exit" onClick={props.onJump}>
           {props.label}
           <Icon name="arrow-right" size={10} strokeWidth={1.8} />
         </button>
@@ -1534,17 +1534,17 @@ function SessionFacts(props: {
             <b>{fact.count}</b>
             {fact.label}
             {fact.kind === "cannot" && unconvertible.length > 0 && (
-              <button type="button" className="mg-link" aria-expanded={details === "cannot"} onClick={() => toggle("cannot")}>
+              <button type="button" className="notice-exit" aria-expanded={details === "cannot"} onClick={() => toggle("cannot")}>
                 {details === "cannot" ? t.migration.hide : t.migration.details}
               </button>
             )}
             {fact.kind === "greeting" && props.leftOut.length > 0 && (
-              <button type="button" className="mg-link" aria-expanded={details === "greeting"} onClick={() => toggle("greeting")}>
+              <button type="button" className="notice-exit" aria-expanded={details === "greeting"} onClick={() => toggle("greeting")}>
                 {details === "greeting" ? t.migration.hide : t.migration.review}
               </button>
             )}
             {fact.kind === "duplicate" && (
-              <button type="button" className="mg-link" aria-expanded={details === "duplicate"} onClick={() => toggle("duplicate")}>
+              <button type="button" className="notice-exit" aria-expanded={details === "duplicate"} onClick={() => toggle("duplicate")}>
                 {details === "duplicate" ? t.migration.hide : t.migration.review}
               </button>
             )}

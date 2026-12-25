@@ -200,8 +200,12 @@
   color: var(--color-text-primary);
 }
 
-.mg-fact .mg-link {
-  margin-left: var(--space-0-5);
+/* 事实药丸里的出口：同一个按钮配方，收成药丸里的一颗小药丸（高 20，右缘离药丸边 5） */
+.mg-fact > .notice-exit {
+  height: calc(var(--control-height-xs) - var(--space-1));
+  margin-block: 0;
+  margin-inline: var(--space-0-5) calc(-1 * var(--space-1));
+  border-radius: var(--radius-pill);
 }
 
 /* 一行带图标的说明：占位、隐私声明、错误 */
@@ -266,21 +270,6 @@
   cursor: not-allowed;
 }
 
-.mg-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: var(--color-text-primary);
-  text-decoration: underline;
-  text-decoration-color: var(--color-border-strong);
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.mg-link:hover {
-  text-decoration-color: currentColor;
-}
 
 /* 悬停里竖排的路径（「N paths」） */
 .mg-tip-paths {
@@ -1045,23 +1034,8 @@
   color: var(--color-text-tertiary);
 }
 
-.mg-prereq-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: var(--color-text-primary);
-  text-decoration: underline;
-  text-decoration-color: var(--color-border-strong);
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.mg-prereq-link:hover {
-  text-decoration-color: currentColor;
+.mg-prereq-item > .notice-exit {
+  margin-inline-start: 0;
 }
 
 .mg-prereq-label {

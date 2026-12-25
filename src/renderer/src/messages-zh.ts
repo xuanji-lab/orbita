@@ -1932,7 +1932,6 @@ export const zh: Messages = {
     untestedTip: "我们还没用真实账号验证过这家",
     untestedNotice: "未实测：我们还没用真实账号验证过这家服务商，地址与登录流程可能与其文档不符。遇到问题欢迎",
     untestedNoticeLink: "提 PR",
-    untestedNoticeEnd: "。",
     // shared 的 note 与 label 本来就是中文
     knownNote: (_id, fallback) => fallback,
     knownLabel: (_id, fallback) => fallback,
