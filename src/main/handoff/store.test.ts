@@ -64,4 +64,20 @@ describe("HandoffStore", () => {
     const list = await new HandoffStore(join(dir, "handoffs.json")).list();
     assert.deepEqual(list.map((entry) => entry.state), ["done", "failed"]);
   });
+
+  it("用的哪家服务只认 id、型号、思考档与显示名：多带的键（哪怕叫 apiKey）读回来没有、写回去也没有；形状不对整个当 Claude Code", async () => {
+    const path = join(dir, "handoffs.json");
+    const choice = { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "medium", apiKey: "sk-should-not-survive" };
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, handoffs: [{ ...record("h1"), agent: { choice, providerName: "DeepSeek", extra: 1 } }, { ...record("h2"), agent: { choice: { providerId: "x" }, providerName: "X" } }] }),
+    );
+    const store = new HandoffStore(path);
+    const [own, broken] = await store.list();
+    assert.deepEqual(own?.agent, { choice: { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "medium" }, providerName: "DeepSeek" });
+    assert.equal(broken?.agent, undefined);
+    await store.update((list) => list);
+    const raw = await readFile(path, "utf8");
+    assert.ok(!raw.includes("apiKey") && !raw.includes("sk-should-not-survive"), raw);
+  });
 });

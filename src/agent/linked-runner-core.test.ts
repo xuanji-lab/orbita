@@ -109,6 +109,26 @@ describe("落盘", () => {
     }
   });
 
+  test("几条回答：结局行取最后一条有字的；最后一条是空的（只调了工具）不把前面的答复冲掉", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-linked-sink-"));
+    try {
+      const sink = createLinkedSink({ sessionId: SID, logPath: join(dir, "log.jsonl"), eventsPath: join(dir, "ev.ndjson") });
+      const say = (id: string, text: string): void => {
+        const item = { ...assistant, id, content: [{ type: "text" as const, text }] };
+        sink.onEvent(progress({ type: "item_started", item }));
+        sink.onEvent(progress({ type: "item_finished", item }));
+      };
+      say("a1", "先看一眼数据");
+      say("a2", "三组都跑完了");
+      say("a3", "  ");
+      assert.equal(sink.finish(), null);
+      const events = (await readFile(join(dir, "ev.ndjson"), "utf8")).trim().split("\n");
+      assert.deepEqual(JSON.parse(events.at(-1) ?? ""), { type: "result", is_error: false, result: "三组都跑完了" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("引擎没报错就崩了：用补上的原因收尾", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-linked-sink-"));
     try {

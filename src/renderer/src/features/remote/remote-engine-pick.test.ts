@@ -88,8 +88,11 @@ describe("报给主进程的那份（交接挑服务用）", () => {
     storeEnginePick("gpubox", "/srv/paper", { kind: "orbita", choice }, storage);
     storeEnginePick("labbox", "/data/sim", { kind: "claude-code" }, storage);
     assert.deepEqual(storedAgentPicks(storage), [{ host: "gpubox", dir: "/srv/paper", choice }]);
-    storage.setItem("orbita.remote-engine.v1", JSON.stringify({ "not json": choice, [JSON.stringify(["", "/x"])]: choice }));
-    assert.deepEqual(storedAgentPicks(storage), []);
+    storage.setItem(
+      "orbita.remote-engine.v1",
+      JSON.stringify({ "not json": choice, [JSON.stringify(["", "/x"])]: choice, [JSON.stringify(["h", ""])]: choice, [JSON.stringify(["h"])]: choice, [JSON.stringify(["h", "/ok"])]: choice }),
+    );
+    assert.deepEqual(storedAgentPicks(storage), [{ host: "h", dir: "/ok", choice }]);
     assert.deepEqual(storedAgentPicks(null), []);
   });
 });

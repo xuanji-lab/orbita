@@ -13,6 +13,8 @@ import type { ChannelEvent } from "../../shared/agent-ipc.ts";
 import { channelStatus, type ChannelMessage } from "../../shared/channel.ts";
 import {
   HANDOFF_MAX_OPEN,
+  HANDOFF_PICKS_MAX,
+  isHandoffEnginePicks,
   type HandoffAction,
   type HandoffEnginePick,
   type HandoffCard,
@@ -224,6 +226,12 @@ export function pickOwnModel(input: {
 type EngineDecision = { ok: true; agent: OwnModelPick | null } | { ok: false; error: string };
 
 const pickKey = (host: string, dir: string): string => JSON.stringify([host, dir]);
+
+/** 坏的那几条单独丢掉：整份拒掉的话，localStorage 里一条坏键就让所有记着的选择都失效 */
+export function validEnginePicks(raw: unknown): HandoffEnginePick[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, HANDOFF_PICKS_MAX).filter((entry: unknown): entry is HandoffEnginePick => isHandoffEnginePicks([entry]));
+}
 
 export class HandoffService {
   private readonly deps: HandoffDeps;
