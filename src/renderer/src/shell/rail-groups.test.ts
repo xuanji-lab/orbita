@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { panelSwitchedOff } from "../feature-switches.ts";
 import type { FeatureId } from "../../../shared/settings.ts";
-import { CHAT_PANELS, CHAT_RAIL_IDS, RAIL_GROUP_IDS, chatRailItems, layoutRail, withGroupRules, type RailGroupId, type RailPlacement } from "./rail-groups.ts";
+import { CHAT_PANELS, CHAT_RAIL_IDS, chatPanelFor, RAIL_GROUP_IDS, chatRailItems, layoutRail, withGroupRules, type RailGroupId, type RailPlacement } from "./rail-groups.ts";
 
 interface Item extends RailPlacement {
   id: string;
@@ -187,11 +187,29 @@ describe("聊天探索的右栏（C7）", () => {
     assert.deepEqual([...CHAT_PANELS].sort(), ["docs", "files", "slides"]);
   });
 
+  it("右栏还能开着哪块：聊天里只留名单内的；设置开着时终端也留着；单智能体什么都留", () => {
+    for (const panel of ["files", "docs", "slides"]) {
+      assert.equal(chatPanelFor(panel, true, false), panel);
+      assert.equal(chatPanelFor(panel, true, true), panel);
+    }
+    assert.equal(chatPanelFor("terminal", true, false), null);
+    assert.equal(chatPanelFor("terminal", true, true), "terminal");
+    for (const panel of ["review", "automation", "orchestra"]) {
+      assert.equal(chatPanelFor(panel, true, true), null, panel);
+      assert.equal(chatPanelFor(panel, true, false), null, panel);
+    }
+    for (const panel of ["terminal", "review", "files"]) {
+      assert.equal(chatPanelFor(panel, false, false), panel);
+      assert.equal(chatPanelFor(panel, false, true), panel);
+    }
+    assert.equal(chatPanelFor(null, true, true), null);
+  });
+
   it("RightRail 在聊天里按白名单过滤，App 传的是 chat，切进聊天时收起名单外的面板", () => {
     assert.match(read("RightRail.tsx"), /props\.chat === true \? chatRailItems\(all\) : all/);
     const app = read("../App.tsx");
     assert.match(app, /chat=\{chatMode\}/);
-    assert.match(app, /!CHAT_PANELS\.has\(rightPanel\)/);
+    assert.match(app, /chatPanelFor\(rightPanel, chatMode, overlay === "settings"\)/);
   });
 
   it("功能开关在聊天里同样藏入口：浏览器关掉没有内置浏览器，文档与演示关掉没有文档、演示；别的卡不动聊天的右栏", () => {
