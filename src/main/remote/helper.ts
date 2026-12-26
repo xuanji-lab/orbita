@@ -6400,12 +6400,16 @@ def team_self_facts(home):
     return {"account": account if LOGIN_NAME_RE.match(account or "") is not None else None, "addresses": addresses[:MAX_TEAM_ADDRESSES], "fingerprints": fingerprints[:MAX_TEAM_FINGERPRINTS]}
 
 
-def team_refresh_self(home, record):
-    # 这台自己报：账号、记着的线路地址、主机指纹。线路一条都没定时地址留着加它时写下的那条
+def team_refresh_self(home, record, address=None):
+    # 这台自己报：账号、记着的线路地址（在前）、主机指纹。客户端连它用的地址（address）没记过就补在后面
     mine = next((item for item in record["computers"] if item["id"] == record["self"]), None)
     if mine is None:
         return
     facts = team_self_facts(home)
+    known = list((mine.get("addresses") or {}).get("v") or [])
+    if isinstance(address, str) and is_ssh_address(address) and address not in known:
+        known.append(address)
+    facts["addresses"] = (facts["addresses"] + [item for item in known if item not in facts["addresses"]])[:MAX_TEAM_ADDRESSES]
     if not facts["addresses"]:
         facts.pop("addresses")
     for field, value in facts.items():
@@ -6629,7 +6633,7 @@ def cmd_team_get(args):
                 return None, None, {"holding": team_holding(None, entries), "team": None}
         else:
             team_absorb(home, record, entries)
-        team_refresh_self(home, record)
+        team_refresh_self(home, record, args.get("address"))
         spared = team_record_keys(home, record, identity_id, args)
         new_entries = team_finish(home, record, entries, spared)
         out = team_out(record, identity_id)
@@ -6685,7 +6689,7 @@ def cmd_team_put(args):
                 raise HelperError("dropped", "this computer was removed from the team")
             record = team_merge(record, incoming)
             team_require_member(record, identity_id)
-        team_refresh_self(home, record)
+        team_refresh_self(home, record, args.get("address"))
         spared = team_record_keys(home, record, identity_id, args)
         new_entries = team_finish(home, record, entries, spared)
         return record, new_entries, team_out(record, identity_id)
