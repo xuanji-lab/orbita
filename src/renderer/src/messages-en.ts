@@ -5817,15 +5817,13 @@ export const en = {
       invalid: (_computer: string) => "It couldn't save this name.",
       "not-found": (_computer: string) => "That entry is no longer there.",
     },
-    adoptIntro: "Used it from another device? Pick yourself:",
+    adoptIntro: "Used it from another device? Pick yourself, and sessions from this device count under that name.",
     needsName: "choose your name first",
     identityNameProblem: {
       "too-long": (max: number) => `A name can be at most ${max} characters.`,
       "bad-char": "This name contains a control or text-direction character. Remove it.",
       invisible: "This name has nothing visible in it. Use letters, digits or other visible characters.",
     },
-    adoptAsk: (name: string) => `Sessions from this device will count as ${name}'s.`,
-    adoptConfirm: (name: string) => `I'm ${name}`,
     // 侧栏：新建 / 移除共享工作区
     pickComputer: "On which linked computer?",
     pickFolder: "Pick an existing folder",

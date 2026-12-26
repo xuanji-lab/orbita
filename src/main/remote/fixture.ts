@@ -422,8 +422,11 @@ function identityOf(host: string): FixtureIdentity {
                     : host === RELAY_OLD_HOST
                       ? // 我是管理员；它的助手认得几条线路，不认得中转站的钥匙与常驻转发
                         fixtureIdentity(me, [ME, KAI], { managers: [ME] })
-                      : // render-box、nas、新加的：全新的互联电脑，名册是空的
-                        fixtureIdentity(null, [], { managers: [] });
+                      : host === "render-box"
+                        ? // 本机还没在这台上起名，上面已经有十个人：选自己时名字要折好几行
+                          fixtureIdentity(null, [KAI, LENA, THEO, RUI, ANING, LONG_NAME, INES, NOOR, SAM, JORDAN], { managers: [KAI] })
+                        : // nas、新加的：全新的互联电脑，名册是空的
+                          fixtureIdentity(null, [], { managers: [] });
     FIXTURE_IDENTITIES.set(host, found);
   }
   return found;

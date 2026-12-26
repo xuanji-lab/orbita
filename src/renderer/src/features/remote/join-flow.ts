@@ -215,21 +215,26 @@ export function unfinishedRows(computers: readonly CloudComputer[], pending: rea
 
 /** 起名那一步：已有的名字不用展开就摆着，点一个先在原地问一句 */
 export interface NameFormView {
-  /** 空 = 不出「在别的设备上用过这台？」那一行 */
-  names: { id: string; name: string; picked: boolean }[];
-  confirm: { personId: string; name: string } | null;
+  /** 空 = 不出「在别的设备上用过这台？」那一块 */
+  names: { id: string; name: string; picked: boolean; disabled: boolean }[];
+  /** 选中的那个；没选 = null */
+  choice: { personId: string; name: string } | null;
+  /** 「确认」一开始就在，选了名字、不在忙时才能按；spinning = 正在认领 */
+  confirm: { enabled: boolean; spinning: boolean };
 }
 
-/** renaming：改名时不给认领，认领只在第一次起名时有意义 */
-export function nameFormOf(input: { people: readonly CloudPerson[]; meId: string | null; pickedId: string | null; renaming: boolean }): NameFormView {
-  const names = input.renaming
-    ? []
-    : input.people.filter((person) => person.id !== input.meId).map((person) => ({ id: person.id, name: person.name, picked: person.id === input.pickedId }));
+/** renaming：改名时不给认领，认领只在第一次起名时有意义。busy：存名字或认领正在路上 */
+export function nameFormOf(input: { people: readonly CloudPerson[]; meId: string | null; pickedId: string | null; renaming: boolean; busy: boolean }): NameFormView {
+  const listed = input.renaming ? [] : input.people.filter((person) => person.id !== input.meId);
+  const names = listed.map((person) => ({ id: person.id, name: person.name, picked: person.id === input.pickedId, disabled: input.busy }));
   const picked = names.find((entry) => entry.picked);
-  return {
-    names,
-    confirm: picked === undefined ? null : { personId: picked.id, name: picked.name },
-  };
+  const choice = picked === undefined ? null : { personId: picked.id, name: picked.name };
+  return { names, choice, confirm: { enabled: choice !== null && !input.busy, spinning: choice !== null && input.busy } };
+}
+
+/** 点一个名字：点别的就换过去，再点选中的那个就不选了 */
+export function pickAfter(pickedId: string | null, clicked: string): string | null {
+  return pickedId === clicked ? null : clicked;
 }
 
 /** 加入前试过、没用上的那几条：连不上的、出示的钥不在邀请里的 */

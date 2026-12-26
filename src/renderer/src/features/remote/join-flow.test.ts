@@ -17,6 +17,7 @@ import {
   resumeStartOf,
   linesToMeasure,
   nameFormOf,
+  pickAfter,
   pendingRecordOf,
   recheckDelayMs,
   recordedCheckFor,
@@ -238,57 +239,114 @@ describe("还没加完的那一条", () => {
   });
 });
 
-describe("第 4 步（起个名字）：已有的名字摆着、点了先问一句、一屏只有一个主按钮", () => {
+describe("第 4 步（起个名字）：一句话问，名字从左排，选了按右边的「确认」", () => {
   const people = [
     { id: "me", name: "Kai" },
     { id: "a", name: "Alex Lin" },
     { id: "b", name: "Sam Lee" },
   ];
+  const form = (pickedId: string | null, busy = false, renaming = false) => nameFormOf({ people, meId: "me", pickedId, renaming, busy });
 
-  it("没人起过名：不出「在别的设备上用过这台？」那一行", () => {
-    deepStrictEqual(nameFormOf({ people: [], meId: null, pickedId: null, renaming: false }), { names: [], confirm: null });
+  it("没人起过名：不出这一块", () => {
+    deepStrictEqual(nameFormOf({ people: [], meId: null, pickedId: null, renaming: false, busy: false }), { names: [], choice: null, confirm: { enabled: false, spinning: false } });
   });
 
-  it("已有名字不用展开就摆着，我自己不在里面", () => {
-    const view = nameFormOf({ people, meId: "me", pickedId: null, renaming: false });
-    deepStrictEqual(view.names.map((entry) => entry.name), ["Alex Lin", "Sam Lee"]);
-    strictEqual(view.confirm, null);
-    deepStrictEqual(nameFormOf({ people, meId: null, pickedId: null, renaming: false }).names.length, 3);
+  it("已有名字不用展开就摆着，我自己不在里面；「确认」一开始就在、按不了", () => {
+    const view = form(null);
+    deepStrictEqual(view.names, [
+      { id: "a", name: "Alex Lin", picked: false, disabled: false },
+      { id: "b", name: "Sam Lee", picked: false, disabled: false },
+    ]);
+    strictEqual(view.choice, null);
+    deepStrictEqual(view.confirm, { enabled: false, spinning: false });
+    strictEqual(nameFormOf({ people, meId: null, pickedId: null, renaming: false, busy: false }).names.length, 3);
   });
 
-  it("点了一个：原地问一句「我是 X」", () => {
-    const view = nameFormOf({ people, meId: "me", pickedId: "b", renaming: false });
-    deepStrictEqual(view.confirm, { personId: "b", name: "Sam Lee" });
+  it("选了一个：只它按下，「确认」能按", () => {
+    const view = form("b");
     deepStrictEqual(view.names.map((entry) => entry.picked), [false, true]);
+    deepStrictEqual(view.choice, { personId: "b", name: "Sam Lee" });
+    deepStrictEqual(view.confirm, { enabled: true, spinning: false });
   });
 
-  it("点的是名单里没有的（或是我自己）：当没点", () => {
-    for (const pickedId of ["me", "gone"]) deepStrictEqual(nameFormOf({ people, meId: "me", pickedId, renaming: false }).confirm, null);
+  it("点别的就换过去，再点选中的那个就不选了", () => {
+    strictEqual(pickAfter(null, "a"), "a");
+    strictEqual(pickAfter("a", "b"), "b");
+    strictEqual(pickAfter("b", "b"), null);
+    deepStrictEqual(form(pickAfter("b", "b")).confirm, { enabled: false, spinning: false });
+  });
+
+  it("点的是名单里没有的（或是我自己）：当没选", () => {
+    for (const pickedId of ["me", "gone"]) {
+      strictEqual(form(pickedId).choice, null);
+      strictEqual(form(pickedId).confirm.enabled, false);
+    }
+  });
+
+  it("认领在路上：「确认」转圈、按不了，名字都按不了；存名字在路上（没选名字）：名字按不了、「确认」不转圈", () => {
+    const claiming = form("a", true);
+    deepStrictEqual(claiming.confirm, { enabled: false, spinning: true });
+    ok(claiming.names.every((entry) => entry.disabled));
+    const saving = form(null, true);
+    deepStrictEqual(saving.confirm, { enabled: false, spinning: false });
+    ok(saving.names.every((entry) => entry.disabled));
   });
 
   it("改名时不给认领", () => {
-    deepStrictEqual(nameFormOf({ people, meId: "me", pickedId: "a", renaming: true }), { names: [], confirm: null });
+    deepStrictEqual(form("a", false, true).names, []);
+    strictEqual(form("a", false, true).choice, null);
   });
 
-  it("界面照它摆：加一台那一行与起名里没有实心的主按钮（一页最多四种字样，终端算一种）；确认那一块是「我是 X」与取消", () => {
+  it("界面照它摆：没有实心主按钮；名字与「确认」在同一排里，「确认」在最后；没有「我是 X」与取消，选了也不多出一句", () => {
     const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
     const settings = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
     strictEqual(join.match(/pv-btn accent/g), null);
     ok(settings.includes('className="pv-btn line" data-role="save"'));
-    const picker = join.slice(join.indexOf("export function NamePicker("), join.indexOf("function NameStep("));
-    ok(picker.includes("t.cloud.adoptConfirm(view.confirm.name)") && picker.includes("{t.cloud.cancel}"));
+    const picker = join.slice(join.indexOf("export function NamePicker("), join.indexOf("/** 新加的起好名字才写进本机配置"));
+    strictEqual(picker.match(/<StepSay>/g)?.length, 1);
+    doesNotMatch(picker, /adoptAsk|adoptConfirm|t\.cloud\.cancel|cloud-adopt-confirm|role="alert"/);
+    const row = picker.indexOf('<div className="cl-name-pick">');
+    const name = picker.indexOf('className="pv-btn line cl-name-pick-name"');
+    const confirm = picker.indexOf('className="pv-btn line cl-name-pick-confirm"');
+    ok(row > 0 && name > row && confirm > name);
+    match(picker, /aria-pressed=\{person\.picked\}/);
+    match(picker, /disabled=\{person\.disabled\}/);
+    match(picker, /onClick=\{\(\) => props\.onPick\(pickAfter\(current, person\.id\)\)\}/);
+    match(picker, /disabled=\{!view\.confirm\.enabled\}/);
+    match(picker, /\{view\.confirm\.spinning && <Icon name="loader-circle" size=\{14\} spin \/>\}\s*\{t\.cloud\.cards\.action\.confirm\}/);
+    for (const source of [join, settings]) {
+      match(source, /<NamePicker[\s\S]{0,40}view=\{view\}[\s\S]{0,20}onPick=\{setPickedId\}/);
+      doesNotMatch(source, /onCancel=\{\(\) => setPickedId\(null\)\}/);
+    }
+    match(join, /nameFormOf\(\{ people: probe\.people, meId: probe\.me\?\.id \?\? null, pickedId, renaming: false, busy: saving \}\)/);
+    match(settings, /nameFormOf\(\{ people: probe\.people, meId: probe\.me\?\.id \?\? null, pickedId, renaming: false, busy \}\)/);
   });
 
-  it("文案：一句说谁看得到；问的那一句说后果；「选错了？移除再加」不再出现", () => {
+  it("排版：名字从左排、隔 8、按需折行，长名字在键里截断；「确认」推到右端；旧的确认块样式没了", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const block = (selector: string): string => {
+      const at = css.indexOf(`${selector} {`);
+      ok(at >= 0, selector);
+      return css.slice(at, css.indexOf("}", at));
+    };
+    match(block(".cl-name-pick"), /flex-wrap: wrap;[\s\S]*gap: var\(--space-2\);/);
+    doesNotMatch(block(".cl-name-pick"), /justify-content/);
+    match(block(".cl-name-pick-name"), /min-width: 0;\s*max-width: 100%;/);
+    match(block(".cl-name-pick-text"), /text-overflow: ellipsis;\s*white-space: nowrap;/);
+    match(block(".cl-name-pick-confirm"), /flex: none;\s*margin-left: auto;/);
+    match(block('.cl-name-pick-name[aria-pressed="true"]'), /background: var\(--option-active-bg\);/);
+    doesNotMatch(css, /cloud-adopt-confirm/);
+  });
+
+  it("文案：一句话既问又说后果；「我是 X」「会算作 X 的」不在了", () => {
     strictEqual(zh.cloud.identityIntro, "队友会在你的会话和消息上看到这个名字。");
     strictEqual(en.cloud.identityIntro, "Others see this name on your sessions and messages.");
-    strictEqual(zh.cloud.adoptIntro, "在别的设备上用过这台？选你自己：");
-    strictEqual(zh.cloud.adoptAsk("Sam Lee"), "这台设备上的会话会算作 Sam Lee 的。");
-    strictEqual(zh.cloud.adoptAsk("周航"), "这台设备上的会话会算作周航的。");
-    strictEqual(en.cloud.adoptAsk("Sam Lee"), "Sessions from this device will count as Sam Lee's.");
-    strictEqual(zh.cloud.adoptConfirm("Sam Lee"), "我是 Sam Lee");
+    strictEqual(zh.cloud.adoptIntro, "在别的设备上用过这台？选你自己，这台设备上的会话就算在这个名字下。");
+    strictEqual(en.cloud.adoptIntro, "Used it from another device? Pick yourself, and sessions from this device count under that name.");
+    strictEqual(zh.cloud.cards.action.confirm, "确认");
+    strictEqual(en.cloud.cards.action.confirm, "Confirm");
     for (const table of [zh, en]) {
-      ok(!("adoptUndo" in table.cloud));
+      for (const gone of ["adoptAsk", "adoptConfirm", "adoptUndo"]) ok(!(gone in table.cloud), gone);
       doesNotMatch(JSON.stringify(table.cloud.join), /选错了|wrong one/);
     }
     match(zh.cloud.identityTaken("Sam Lee", "gpubox"), /^「Sam Lee」已经有人用了/);
