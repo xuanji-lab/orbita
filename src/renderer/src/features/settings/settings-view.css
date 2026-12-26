@@ -929,7 +929,8 @@ a.exp-pr:hover {
  * 「分组标题文字太小了」——比它统领的行名还小；base 与行名同档，层级靠字重与颜色，不再靠缩小
  * （设计系统：层级先靠字重与颜色，字号最后）。
  *
- * 窄于 620px（窄窗 / 右栏占位）退成一栏：节名回到节的上方、左对齐，行占满。
+ * 窄于 642px（窄窗 / 右栏占位）退成一栏：节名回到节的上方、左对齐，行占满。642 是两栏时主题行
+ * 还放得下行名（en「Theme」45.23px）+ 间距 16 + 四张卡 436 的最小整数页宽：120 + 24 + 45.23 + 16 + 436 = 641.23。
  */
 .set-page {
   container: setpage / inline-size;
@@ -968,7 +969,7 @@ a.exp-pr:hover {
     border-bottom: 0;
   }
 }
-@container setpage (max-width: 620px) {
+@container setpage (width < 642px) {
   :root {
     .set-page > .set-group {
       grid-template-columns: minmax(0, 1fr);

@@ -199,9 +199,59 @@ describe("主题行：四张卡放得下就一行", () => {
     assert.doesNotMatch(pair, /flex-wrap:\s*wrap/);
   });
 
-  it("没有任何 @container 断点去改主题卡的排法（页宽 620 的一栏 / 两栏切换只管节名）", () => {
+  it("没有任何 @container 断点去改主题卡的排法（页宽的一栏 / 两栏切换只管节名）", () => {
     for (const block of settingsCss.matchAll(/@container[^{]*\{([\s\S]*?)\n\}/g)) {
       assert.doesNotMatch(block[1] ?? "", /theme-/);
     }
+  });
+});
+
+/**
+ * 设置页一栏 / 两栏的切换点 = 两栏时主题行还放得下「行名 + 间距 + 四张卡」的最小整数页宽。
+ * 行名取更宽的 en「Theme」：Manrope 500 14px 实测 45.23px（字体随应用打包，Mac 上同宽）。
+ * 节名栏、间距、卡宽从 CSS 与 token 里读，任何一项改了而断点没跟着改，这里就报。
+ */
+const spacingCss = readFileSync(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url), "utf8");
+const EN_THEME_NAME_PX = 45.23;
+
+function px(value: string): number {
+  const token = /^var\((--[\w-]+)\)$/.exec(value.trim());
+  if (token !== null) {
+    const decl = new RegExp(`${token[1]}:\\s*([\\d.]+)px;`).exec(spacingCss);
+    assert.ok(decl, `找不到 token ${token[1]}`);
+    return Number(decl[1]);
+  }
+  const plain = /^([\d.]+)px$/.exec(value.trim());
+  assert.ok(plain, `不是 px 值：${value}`);
+  return Number(plain[1]);
+}
+
+function declOf(body: string, prop: string): string {
+  const match = new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+);`).exec(body);
+  assert.ok(match, `找不到 ${prop}`);
+  return match[1] ?? "";
+}
+
+describe("设置页一栏 / 两栏的切换点", () => {
+  it("只有一条 setpage 断点，值是两栏主题行放得下四张卡的最小整数页宽", () => {
+    const queries = [...settingsCss.matchAll(/@container setpage \(width < (\d+)px\)/g)];
+    assert.equal(queries.length, 1);
+    assert.equal([...settingsCss.matchAll(/@container setpage/g)].length, 1);
+    const rules = rulesOf(settingsCss);
+    const group = rules.find((r) => r.selector === ".set-page > .set-group" && r.body.includes("120px"));
+    assert.ok(group, "找不到两栏版式的节规则");
+    const labelColumn = px(/^([\d.]+px)/.exec(declOf(group.body, "grid-template-columns"))?.[1] ?? "");
+    const labelGap = px(declOf(group.body, "column-gap"));
+    const rowGap = px(declOf(ruleBody(settingsCss, ".set-row"), "gap"));
+    const cardWidth = px(declOf(ruleBody(settingsCss, ".theme-card"), "width"));
+    const cardGap = px(declOf(ruleBody(settingsCss, ".theme-grid"), "gap"));
+    assert.equal(px(declOf(ruleBody(settingsCss, ".theme-pair"), "gap")), cardGap);
+    const needed = labelColumn + labelGap + EN_THEME_NAME_PX + rowGap + 4 * cardWidth + 3 * cardGap;
+    assert.equal(Number(queries[0]?.[1]), Math.ceil(needed));
+  });
+
+  it("设置页的样式与组件里不再有写死 620px 的地方", () => {
+    assert.doesNotMatch(settingsCss, /620px/);
+    assert.doesNotMatch(settingsView, /620px/);
   });
 });
