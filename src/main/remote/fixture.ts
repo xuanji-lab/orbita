@@ -2054,9 +2054,9 @@ export class RemoteChatFixture {
    * 用自己的服务发话：没放过 Orbita 的那台先演一遍上传（进度经 onInstall 推出去，约 20 秒），句子里有「放不上」就演上传断了。
    * 之后同 Claude Code 那一支，只是回答记成选的那个模型
    */
-  async sendAgent(args: RemoteSendArgs, onInstall: (state: RunnerInstallState) => void): Promise<RemoteSendResult> {
+  async sendAgent(args: RemoteSendArgs, onInstall: (state: RunnerInstallState) => void, options: { byAgent?: boolean } = {}): Promise<RemoteSendResult> {
     const agent = args.agent;
-    if (agent === undefined) return this.send(args);
+    if (agent === undefined) return this.send(args, options);
     if (FIXTURE_NO_RUNNER.has(args.host) && !this.installed.has(args.host)) {
       onInstall({ phase: "preparing" });
       await new Promise((resolve) => setTimeout(resolve, 1_200));
@@ -2075,7 +2075,7 @@ export class RemoteChatFixture {
       this.installed.add(args.host);
       onInstall({ phase: "ready" });
     }
-    const result = this.send(args);
+    const result = this.send(args, options);
     if (result.started) this.chat(args).agentModel = { provider: agent.providerId, id: agent.modelId };
     return result;
   }
@@ -2463,6 +2463,12 @@ export class RemoteSetupFixture {
 
   links(): CloudLinkView[] {
     return [...this.linkViews.values()];
+  }
+
+  /** 交接挑引擎用：按名字（RemoteWorkspace.host） */
+  probeByName(name: string): CloudProbe | null {
+    const entry = this.computers.find((each) => each.computer.name === name);
+    return entry === undefined ? null : this.probeOf(entry);
   }
 
   private probeOf(entry: FixtureComputer): CloudProbe {

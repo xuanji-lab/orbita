@@ -389,9 +389,11 @@ export function registerRemoteIpc(
   registerRemoteOutputsIpc(scene === null ? outputs : new RemoteOutputsFixture(scene), scene !== null);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
-    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks, carryRemote, lines, me };
+    const probe = (host: string): Promise<CloudProbe | null> => (setup === null ? Promise.resolve(null) : setup.probeByName(host));
+    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat, probe }), cloudLinks, carryRemote, lines, me };
   }
-  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks, carryRemote, lines, me };
+  const handoffCloud = fixtureHandoffCloud(scene, chatFixture, (host) => setupFixture?.probeByName(host) ?? null);
+  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud, cloudLinks, carryRemote, lines, me };
 }
 
 const OUTPUTS_OFF = "shared workspace outputs not available";

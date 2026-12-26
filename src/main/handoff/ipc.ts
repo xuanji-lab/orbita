@@ -1,5 +1,5 @@
 import { ipcMain } from "electron";
-import { handoffChannels, isHandoffStopArgs, type HandoffEvent, type HandoffPendingReport, type HandoffView } from "../../shared/handoff.ts";
+import { handoffChannels, isHandoffEnginePicks, isHandoffStopArgs, type HandoffEvent, type HandoffPendingReport, type HandoffView } from "../../shared/handoff.ts";
 import { mainWindows } from "../window/main-windows.ts";
 import type { HandoffService } from "./service.ts";
 
@@ -13,6 +13,10 @@ export function registerHandoffIpc(service: HandoffService): void {
     return service.stopByUser(raw.parentId, raw.handoffId);
   });
   ipcMain.handle(handoffChannels.pending, (): Promise<HandoffPendingReport[]> => service.pending());
+  ipcMain.handle(handoffChannels.picks, (_event, raw: unknown): void => {
+    if (!isHandoffEnginePicks(raw)) throw new Error("invalid hand-off engine picks");
+    service.notePicks(raw);
+  });
 }
 
 export function broadcastHandoffEvent(event: HandoffEvent): void {

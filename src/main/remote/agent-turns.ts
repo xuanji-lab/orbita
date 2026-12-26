@@ -23,6 +23,8 @@ export interface StartAgentTurnArgs {
   label: { name: string; kind?: string };
   modelId: string;
   thinkingLevel: ThinkingLevel;
+  /** 本机 Orbita 智能体交来的（交接）：助手登记主人时另记一笔。老助手不认这个键，照常起，只是不标 */
+  via?: "agent";
 }
 
 export function runnerProviderOf(secrets: ProviderSecrets): RunnerProvider {
@@ -51,6 +53,7 @@ export async function startAgentTurn(exec: SshExecutor, target: string, args: St
       modelId: args.modelId,
       thinkingLevel: args.thinkingLevel,
       identityId: args.identityId,
+      ...(args.via === "agent" ? { via: "agent" } : {}),
     },
   };
   const helperPath = await ensureHelper(exec, target);

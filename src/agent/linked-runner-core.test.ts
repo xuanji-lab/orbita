@@ -95,6 +95,20 @@ describe("落盘", () => {
     }
   });
 
+  test("正常结束：结局行的 result 是最后一条回答的正文（同 Claude Code，交接从这里取 worker 的答复）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-linked-sink-"));
+    try {
+      const sink = createLinkedSink({ sessionId: SID, logPath: join(dir, "log.jsonl"), eventsPath: join(dir, "ev.ndjson") });
+      sink.onEvent(progress({ type: "item_started", item: assistant }));
+      sink.onEvent(progress({ type: "item_finished", item: assistant }));
+      assert.equal(sink.finish(), null);
+      const events = (await readFile(join(dir, "ev.ndjson"), "utf8")).trim().split("\n");
+      assert.deepEqual(JSON.parse(events.at(-1) ?? ""), { type: "result", is_error: false, result: "说完了" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("引擎没报错就崩了：用补上的原因收尾", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-linked-sink-"));
     try {

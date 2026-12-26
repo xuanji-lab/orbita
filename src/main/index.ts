@@ -890,6 +890,7 @@ void app.whenReady().then(async () => {
     sessions,
     broadcastChannel: broadcastChannelEvent,
     broadcast: broadcastHandoffEvent,
+    providers: () => providers.list(),
     onRunning: () => handoffWatcher.ensure(),
   });
   const handoffWatcher = new HandoffWatcher(handoffs);

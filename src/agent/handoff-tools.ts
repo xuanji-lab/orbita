@@ -1,6 +1,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { RequestBroker } from "./request-broker.ts";
 import type { HandoffAction, HandoffCard, HandoffOutcome } from "../shared/handoff.ts";
+import { LINKED_AGENT_TOOLS } from "../shared/remote-agent.ts";
 
 /**
  * 续同一条互联电脑会话不另立工具：交回的消息以子会话信封的形状到达，reply_subsession 带交接 id 即可。
@@ -37,8 +38,11 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
       name: "handoff_to_cloud",
       label: "handoff_to_cloud",
       description:
-        "Hand a self-contained task to a linked computer: a new Claude Code session starts in one of the team's shared workspaces there with your brief, " +
-        "signed as the user and marked as started by their agent (teammates can read it). It runs unattended on the linked computer and keeps going when this app quits " +
+        "Hand a self-contained task to a linked computer: a new session starts in one of the team's shared workspaces there with your brief, " +
+        "signed as the user and marked as started by their agent (teammates can read it). It runs on Claude Code when this user's account there can use it; " +
+        "otherwise on the user's own model service (the one this session uses when it can run there), and that worker has only " +
+        `${LINKED_AGENT_TOOLS.join(", ")} — no web search or fetch, browser, MCP servers, memory, sub-sessions or hand-offs. The result says which one ran it. ` +
+        "It runs unattended on the linked computer and keeps going when this app quits " +
         "or the user's computer sleeps — use it for long jobs (training runs, big test suites, data processing) that should not depend on this computer staying awake, " +
         "or that need the linked computer's files, GPUs or environment. Do not use it for small things you can do here. " +
         "The worker cannot see this conversation and cannot ask questions mid-run, so the brief must be self-contained: what the user actually wants and why " +
@@ -66,12 +70,13 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
           },
           model: {
             type: "string",
-            description: "Optional Claude Code model for the worker (an alias like opus / sonnet, or a full model id). Omit to use the linked computer's default.",
+            description:
+              "Optional Claude Code model for the worker (an alias like opus / sonnet, or a full model id). Omit to use the linked computer's default. Ignored when it runs on the user's own model service.",
           },
           effort: {
             type: "string",
             enum: ["low", "medium", "high", "xhigh", "max"],
-            description: "Optional thinking effort for the worker. Omit to use the linked computer's default.",
+            description: "Optional Claude Code thinking effort for the worker. Omit to use the linked computer's default. Ignored when it runs on the user's own model service.",
           },
         },
         required: ["workspace", "title", "brief"],
