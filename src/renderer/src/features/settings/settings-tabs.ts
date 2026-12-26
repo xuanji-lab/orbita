@@ -8,6 +8,8 @@ import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 export type SettingsTab =
   | "general"
   | "guide"
+  | "preferences"
+  | "features"
   | "providers"
   /** 互联电脑：共享工作区连的那些机器（SSH 目标、登录目录、测试连接）与「我的名字」 */
   | "cloud"
@@ -31,6 +33,8 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "general", icon: "sliders" },
   // 新手引导：全屏引导的唯一常驻入口（2026-11-07 用户：「应该在设置里有个独立的 tab」）
   { id: "guide", icon: FEATURE_ICON.guide },
+  { id: "preferences", icon: "user" },
+  { id: "features", icon: "layout-grid" },
   { id: "providers", icon: "cpu" },
   // 互联电脑（2026-12-05）：共享工作区要用；不用这个功能的人这一页是空态，不影响别的
   { id: "cloud", icon: "server" },
@@ -46,3 +50,10 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "latex", icon: FEATURE_ICON.files },
   { id: "experimental", icon: "flask-conical" },
 ];
+
+export function settingsTabShown(id: SettingsTab, on: { computerUse: boolean; paper: boolean; browser: boolean }): boolean {
+  if (id === "computer-use") return on.computerUse;
+  if (id === "latex") return on.paper;
+  if (id === "browser") return on.browser;
+  return true;
+}

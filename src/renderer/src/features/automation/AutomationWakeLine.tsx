@@ -6,6 +6,7 @@ import { parseAutomationHeader } from "../../../../shared/automation.ts";
 import { ExitCard } from "../chat/ExitCard";
 import { useForeignTranscript } from "../chat/foreign-transcript.tsx";
 import { useAutomationUi } from "./automation-context.ts";
+import { useFeature } from "../../feature-switches.ts";
 import { firstLineOfWake, wakeAutomationId } from "./automation-view.ts";
 import "./automation.css";
 
@@ -32,6 +33,7 @@ export function AutomationWakeLine(props: {
   const [open, setOpen] = useState(false);
   // 别人的记录（镜像 / 云端）：本机的自动化面板里没有那边的任务，「看自动化」只会打开一个不相干的面板
   const foreign = useForeignTranscript();
+  const automationOn = useFeature("automation");
   const automationId = wakeAutomationId(ui.automations, {
     sessionId: props.sessionId,
     title: props.title,
@@ -61,7 +63,7 @@ export function AutomationWakeLine(props: {
                 <Icon name={open ? "chevron-down" : "chevron-right"} size={12} strokeWidth={1.8} />
               </button>
             )}
-            {foreign === null && (
+            {foreign === null && automationOn && (
               <button type="button" className="card-btn" onClick={() => ui.openPanel(automationId)}>
                 {a.wakeOpen}
               </button>

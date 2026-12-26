@@ -26,6 +26,7 @@ import { ExcerptsTab, type ExcerptJump } from "./ExcerptsTab";
 import { reviewSubOf, type ReviewSub } from "../../shell/right-panel-memory.ts";
 import { useReportSub } from "../../shell/use-report-sub.ts";
 import { MemoryTab } from "../memory/MemoryTab";
+import { useFeature } from "../../feature-switches.ts";
 
 /**
  * 悬停动作键的几何（与文件面板树行同一套 --list-item-compact 行配方：22px 方块、
@@ -78,9 +79,13 @@ export function ReviewPanel(props: {
 }) {
   const t = useT();
   const [tab, setTab] = useState<"changes" | "excerpts" | "memory">(() => props.sub?.tab ?? "changes");
+  const memoryOn = useFeature("memory");
   useEffect(() => {
-    if (props.memoryFocus !== null) setTab("memory");
-  }, [props.memoryFocus]);
+    if (props.memoryFocus !== null && memoryOn) setTab("memory");
+  }, [props.memoryFocus, memoryOn]);
+  useEffect(() => {
+    if (!memoryOn) setTab((current) => (current === "memory" ? "changes" : current));
+  }, [memoryOn]);
   const [source, setSource] = useState<ReviewSource>(() => props.sub?.source ?? "task");
   useReportSub(reviewSubOf(tab, source), props.onSubChange);
   const [list, setList] = useState<ReviewList | null>(null);
@@ -334,10 +339,12 @@ export function ReviewPanel(props: {
               <Icon name="quote" size={12} strokeWidth={1.8} />
               {t.review.tabExcerpts}
             </button>
-            <button type="button" role="tab" className="cap-tab no-drag" aria-selected={tab === "memory"} onClick={() => setTab("memory")}>
-              <Icon name={FEATURE_ICON.memory} size={12} strokeWidth={1.8} />
-              {t.review.tabMemory}
-            </button>
+            {memoryOn && (
+              <button type="button" role="tab" className="cap-tab no-drag" aria-selected={tab === "memory"} onClick={() => setTab("memory")}>
+                <Icon name={FEATURE_ICON.memory} size={12} strokeWidth={1.8} />
+                {t.review.tabMemory}
+              </button>
+            )}
           </div>
           <div className="cap-slot-right">
             {/* 审查来源（本任务 / 工作区 / 分支）：收成图标键（点开同一个菜单，tooltip
@@ -384,7 +391,7 @@ export function ReviewPanel(props: {
       />
       {tab === "excerpts" ? (
         <ExcerptsTab sessionId={props.sessionId} revision={props.excerptRevision} onJump={props.onJumpExcerpt} />
-      ) : tab === "memory" ? (
+      ) : tab === "memory" && memoryOn ? (
         <MemoryTab sessionId={props.sessionId} />
       ) : props.sessionId === null ? (
         <PanelEmpty icon={FEATURE_ICON.review}>{t.review.noTask}</PanelEmpty>

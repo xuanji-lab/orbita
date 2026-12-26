@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { FileTypeIcon } from "../../shell/FileTypeIcon";
 import { Icon, type IconName } from "../../shell/Icon";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
+import { useFeature } from "../../feature-switches.ts";
 import { SplitHandle } from "../../shell/SplitHandle";
 import {
   PAPER_PDF_MIN_WIDTH,
@@ -856,7 +857,10 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
    * 底部）——挂在 docx / xlsx / pptx 上时，读者只能理解成「这是在说这张表」
    * （2026-11-15 验收 P1-1）。
    */
+  const paperOn = useFeature("paper");
+  const docsSlidesOn = useFeature("docs-slides");
   const latexBarVisible =
+    paperOn &&
     latex.project !== null &&
     shownTab !== null &&
     (isEditableLatexFile(shownTab.path) ||
@@ -2182,18 +2186,20 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
           >
             <Icon name={tree.refreshing ? "loader-circle" : "folder-sync"} size={16} strokeWidth={1.8} spin={tree.refreshing} />
           </PanelIconButton>
-          <Menu
-            items={[
-              { id: "doc", label: t.doc.newDoc, icon: FEATURE_ICON.doc, onSelect: () => createDocument("doc") },
-              { id: "deck", label: t.doc.newDeck, icon: FEATURE_ICON.slides, onSelect: () => createDocument("slides") },
-            ]}
-            align="end"
-            trigger={({ toggle }) => (
-              <PanelIconButton title={t.doc.newTitle} onClick={toggle}>
-                <Icon name="file-plus" size={16} strokeWidth={1.8} />
-              </PanelIconButton>
-            )}
-          />
+          {docsSlidesOn && (
+            <Menu
+              items={[
+                { id: "doc", label: t.doc.newDoc, icon: FEATURE_ICON.doc, onSelect: () => createDocument("doc") },
+                { id: "deck", label: t.doc.newDeck, icon: FEATURE_ICON.slides, onSelect: () => createDocument("slides") },
+              ]}
+              align="end"
+              trigger={({ toggle }) => (
+                <PanelIconButton title={t.doc.newTitle} onClick={toggle}>
+                  <Icon name="file-plus" size={16} strokeWidth={1.8} />
+                </PanelIconButton>
+              )}
+            />
+          )}
           <PanelIconButton title={t.files.attach} onClick={attach}>
             <Icon name="plus" size={16} strokeWidth={2} />
           </PanelIconButton>
@@ -2583,7 +2589,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
             {...(citeLibrary === null ? {} : { verify: { ...verifyState, onRun: runVerify } })}
             {...(citeUnused === null ? {} : { unused: citeUnused })}
             resolved={resolvedPackages}
-            onInstall={installPackage}
+            {...(props.onRunInTerminal === undefined ? {} : { onInstall: installPackage })}
           />
         )}
         {latex.error !== null && <p className="latex-error">{latex.error}</p>}

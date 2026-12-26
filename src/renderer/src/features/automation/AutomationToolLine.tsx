@@ -6,6 +6,7 @@ import { Icon } from "../../shell/Icon";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { parseAutomationCard, type AutomationCardView } from "../../../../shared/automation.ts";
 import { useAutomationUi } from "./automation-context.ts";
+import { useFeature } from "../../feature-switches.ts";
 import { describeSchedule, formatWhen, rowStateOf } from "./automation-view.ts";
 import "./automation.css";
 
@@ -29,6 +30,7 @@ export function AutomationToolLine(props: { result: ToolTranscriptItem | undefin
   const unanswered = useUnansweredWording();
   const a = t.automation;
   const ui = useAutomationUi();
+  const automationOn = useFeature("automation");
   const card = automationCardOf(props.result);
   if (card === null) {
     return (
@@ -83,9 +85,11 @@ export function AutomationToolLine(props: { result: ToolTranscriptItem | undefin
               {live.status === "active" ? a.card.pause : a.card.resume}
             </button>
           )}
-          <button type="button" className="card-btn" onClick={() => ui.openPanel(card.id)}>
-            {a.card.openPanel}
-          </button>
+          {automationOn && (
+            <button type="button" className="card-btn" onClick={() => ui.openPanel(card.id)}>
+              {a.card.openPanel}
+            </button>
+          )}
         </>
       }
     />

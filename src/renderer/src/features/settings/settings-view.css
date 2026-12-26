@@ -926,6 +926,22 @@ a.exp-pr:hover {
   color: var(--color-text-tertiary);
 }
 
+/* ===== 「偏好」页签（PreferencesSettings.tsx）=====
+ * 行尾是字数与「移除」，文本框接在行下、占满整行 */
+.text-field.pref-text {
+  grid-column: 1 / -1;
+  width: 100%;
+  line-height: var(--line-height-reading);
+  resize: vertical;
+}
+
+.pref-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
 /*
  * ===== 方向 N（2026-11-07）· 两栏设置：节名落进索引边栏 =====
  * 版式「两栏设置」（登记）：节名在左栏（右对齐，与本节第一行的行名同一条基线），行在右栏，

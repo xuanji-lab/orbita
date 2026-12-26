@@ -1,9 +1,11 @@
-import { Fragment, useRef, useState, type ComponentProps } from "react";
+import { Fragment, useContext, useRef, useState, type ComponentProps } from "react";
 import { Icon, type IconName } from "./Icon";
 import { Menu, type MenuItem } from "./Menu";
 import { useT } from "../locale.ts";
 import { layoutRail, withGroupRules, type RailPlacement } from "./rail-groups.ts";
 import { FEATURE_ICON } from "./feature-icons.ts";
+import { FeaturesContext, panelSwitchedOff } from "../feature-switches.ts";
+import { featuresOff } from "@shared/settings";
 import { CompletionCard } from "../features/notify/CompletionCard";
 import { BellCard, useBellDismiss, type NoticeRow } from "../features/notify/BellCard";
 
@@ -134,6 +136,7 @@ export function RightRail(props: {
     if (!bellOpen) props.bell.onOpened();
     setBellOpen(!bellOpen);
   };
+  const features = useContext(FeaturesContext);
   const toggle = (kind: RightPanelKind) => () => props.onPanel(props.panel === kind ? null : kind);
   const entry = (id: RailEntry["id"]): RailEntry | undefined => props.railEntries.find((each) => each.id === id);
   /** App 传入的入口 → 右栏条目（没传 = 对应功能没开，不出现） */
@@ -234,7 +237,8 @@ export function RightRail(props: {
     ...fromApp("settings", { group: "app" }),
     { id: "bell", group: "shelf", inMore: true, icon: FEATURE_ICON.bell, label: t.rail.bell(props.bell.count), lit: bellOpen, onSelect: openBell, badge: props.bell.count },
   ];
-  const layout = layoutRail(items);
+  const off = featuresOff({ features });
+  const layout = layoutRail(items.filter((item) => !panelSwitchedOff(item.id, off)));
   const renderItem = (item: RailItem) => {
     const button = (
       <RailEntryButton

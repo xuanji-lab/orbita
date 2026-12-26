@@ -1,0 +1,111 @@
+import { describe, it } from "node:test";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { FEATURE_IDS } from "../../shared/settings.ts";
+import { FEATURE_SWITCHES, matchingPreset, presetPatch, panelSwitchedOff } from "./feature-switches.ts";
+
+const BUILT = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office", "terminal", "browser"];
+
+describe("功能表（设置 › 功能）", () => {
+  it("一行一个 FEATURE_IDS，顺序相同；做好的是八项，标题与一句话中英都有", () => {
+    deepStrictEqual(
+      FEATURE_SWITCHES.map((feature) => feature.id),
+      [...FEATURE_IDS],
+    );
+    deepStrictEqual(
+      FEATURE_SWITCHES.filter((feature) => feature.built).map((feature) => feature.id),
+      BUILT,
+    );
+    for (const feature of FEATURE_SWITCHES) {
+      for (const text of [feature.title.zh, feature.title.en, feature.line.zh, feature.line.en]) {
+        ok(text !== "" && !text.includes("\n"), `${feature.id} 的文案`);
+      }
+    }
+  });
+
+  it("卡片上的句子与拍板的原话一致", () => {
+    const line = (id: string): string | undefined => FEATURE_SWITCHES.find((feature) => feature.id === id)?.line.zh;
+    strictEqual(line("memory"), "记住你讲过的偏好和决定，下次不用重讲。");
+    strictEqual(line("automation"), "到点自己回来接着干，长任务不用守着。");
+    strictEqual(line("sub-sessions"), "把能并行的活分出去，各用各的上下文。");
+    strictEqual(line("paper"), "编译 LaTeX、整理参考文献、导出 Word。");
+    strictEqual(line("docs-slides"), "在右侧面板里写文档、做幻灯片。");
+    strictEqual(line("office"), "读写 Word、Excel、PPT 文件。");
+    strictEqual(line("terminal"), "智能体跑的命令开在你看得见的终端里。");
+    strictEqual(line("browser"), "让智能体用内置浏览器查网页、点页面。");
+  });
+});
+
+describe("presetPatch：预设只写做好了的八项，成员开、其余关", () => {
+  it("写代码：记忆、自动化、子会话、可见终端、浏览器", () => {
+    deepStrictEqual(presetPatch("code"), {
+      memory: true,
+      automation: true,
+      "sub-sessions": true,
+      paper: false,
+      "docs-slides": false,
+      office: false,
+      terminal: true,
+      browser: true,
+    });
+  });
+  it("写论文：记忆、自动化、论文工具、文档与演示、浏览器", () => {
+    deepStrictEqual(presetPatch("paper"), {
+      memory: true,
+      automation: true,
+      "sub-sessions": false,
+      paper: true,
+      "docs-slides": true,
+      office: false,
+      terminal: false,
+      browser: true,
+    });
+  });
+  it("办公文档：记忆、文档与演示、Office 文件、浏览器", () => {
+    deepStrictEqual(presetPatch("office"), {
+      memory: true,
+      automation: false,
+      "sub-sessions": false,
+      paper: false,
+      "docs-slides": true,
+      office: true,
+      terminal: false,
+      browser: true,
+    });
+  });
+  it("全部打开：八项都开；没做好的键一个不碰", () => {
+    const all = presetPatch("all");
+    deepStrictEqual(Object.keys(all), BUILT);
+    ok(Object.values(all).every((value) => value === true));
+    for (const preset of ["code", "paper", "office"] as const) {
+      deepStrictEqual(Object.keys(presetPatch(preset)), BUILT);
+    }
+  });
+});
+
+describe("panelSwitchedOff：右栏面板跟着所属功能", () => {
+  it("自动化 / 子会话 / 文档与演示 / 可见终端各自的面板，浏览器的右栏条目；别的不受影响", () => {
+    ok(panelSwitchedOff("automation", ["automation"]));
+    ok(panelSwitchedOff("subsessions", ["sub-sessions"]));
+    ok(panelSwitchedOff("docs", ["docs-slides"]));
+    ok(panelSwitchedOff("slides", ["docs-slides"]));
+    ok(panelSwitchedOff("terminal", ["terminal"]));
+    ok(panelSwitchedOff("browser", ["browser"]));
+    ok(!panelSwitchedOff("terminal", ["browser"]));
+    ok(!panelSwitchedOff("browser", ["terminal"]));
+    ok(!panelSwitchedOff("automation", ["memory", "paper", "office"]));
+    ok(!panelSwitchedOff("files", ["paper", "office", "docs-slides"]));
+    ok(!panelSwitchedOff("settings", [...FEATURE_IDS]));
+  });
+});
+
+describe("matchingPreset：预设键亮哪一个", () => {
+  it("缺席（旧设置文件）= 全部打开；写过某个预设就亮那一个；手拨一项后谁也不亮", () => {
+    strictEqual(matchingPreset({}), "all");
+    for (const preset of ["code", "paper", "office", "all"] as const) strictEqual(matchingPreset({ features: presetPatch(preset) }), preset);
+    strictEqual(matchingPreset({ features: { ...presetPatch("code"), browser: false } }), null);
+  });
+
+  it("没做好的键不影响判定", () => {
+    strictEqual(matchingPreset({ features: { ...presetPatch("paper"), interconnect: false, "skills-plugins": false } }), "paper");
+  });
+});

@@ -2,9 +2,10 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useTheme } from "./useTheme";
 import { LocaleContext, messagesOf } from "./locale.ts";
 import { ExperimentalFeaturesContext } from "./experimental.ts";
+import { FeaturesContext } from "./feature-switches.ts";
 import { api } from "./api";
 import type { ProviderDto } from "@shared/provider";
-import { DEFAULT_SETTINGS, effectiveLanguage, type AppSettings, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
+import { DEFAULT_SETTINGS, effectiveAppMode, effectiveLanguage, featureOn, featuresOff, type AppSettings, type FeatureId, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
 import { chatSessions, childSessions, rootSessions } from "@shared/session";
 import type { ChimeReason } from "@shared/notify";
 import { useChatSession, useSessionView } from "./features/chat/useChatSession";
@@ -146,7 +147,7 @@ import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
 import { liveFileOpen, onOpenPanelRequest, onOpenPluginBoardRequest, onOpenProgressRequest, requestOpenPanel } from "./shell/open-panel.ts";
 import type { ExcerptJump } from "./features/review/ExcerptsTab";
 import type { ExcerptJumpRequest } from "./features/chat/ChatView";
-import { APP_MODE_DEFAULT, ORCHESTRA_ENTRY_DEFAULT, ORCHESTRA_VIEW_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type AppMode, type OrchestraEntry } from "@shared/settings";
+import { ORCHESTRA_ENTRY_DEFAULT, ORCHESTRA_VIEW_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type AppMode, type OrchestraEntry } from "@shared/settings";
 import { mainSessionOf } from "./features/chat/orchestra-data.ts";
 import { Drawer, type DockedTab, type RemoteReading } from "./shell/Drawer";
 import { NEW_TASK_TAB, dockTab } from "./shell/drawer-state";
@@ -167,6 +168,9 @@ import { MemoryLibraryView } from "./features/memory/MemoryLibraryView";
 import { PluginsView } from "./features/plugins/PluginsView.tsx";
 import type { MemoryEntryView } from "@shared/memory";
 import type { PanelUsageKey } from "@shared/panel-usage";
+
+/** settings.features 缺席时的同一个空表：Context 值不因重渲染换引用 */
+const NO_FEATURES_SET: Readonly<Partial<Record<FeatureId, boolean>>> = {};
 
 /**
  * App shell —— 设计系统的构图，不只是它的 token。
@@ -248,7 +252,9 @@ export function App() {
   const locale = effectiveLanguage(settings.language);
   const t = messagesOf(locale);
   /** 侧栏停在哪一形态（settings.appMode；缺席 = 单智能体）：运行时仍是同一套内核，这里只决定侧栏与新任务页长什么样 */
-  const appMode = settings.appMode ?? APP_MODE_DEFAULT;
+  const appMode = effectiveAppMode(settings);
+  const switchedOff = useMemo(() => featuresOff({ features: settings.features }), [settings.features]);
+  const paperOn = featureOn(settings, "paper");
   const orchestrate = appMode === "orchestrate";
   const chatMode = appMode === "chat";
   /**
@@ -280,6 +286,14 @@ export function App() {
       })
       .catch(() => setSettings(DEFAULT_SETTINGS));
   }, [refresh]);
+
+  useEffect(
+    () =>
+      api.agent.onEvent((event) => {
+        if (event.type === "settingsChanged") setSettings(event.settings);
+      }),
+    [],
+  );
 
   /** 先落盘再回填：写失败时 UI 不该显示一个其实没存下来的选择 */
   const changeSettings = useCallback((patch: SettingsPatch) => {
@@ -629,17 +643,18 @@ export function App() {
   // 请求总线见 shell/open-panel.ts；slides 面板收到路径直接打开，文档走文件面板
   const [docOpenRequest, setDocOpenRequest] = useState<{ path: string; nonce: number } | null>(null);
   const openFileInFocus = focus.openFile;
+  const docsSlidesOn = featureOn(settings, "docs-slides");
   useEffect(
     () =>
       onOpenPanelRequest((hint) => {
-        if (hint.kind === "slides") {
+        if (hint.kind === "slides" && docsSlidesOn) {
           setRightPanel("slides");
           setDocOpenRequest({ path: hint.path, nonce: Date.now() });
         } else {
           openFileInFocus(hint.path);
         }
       }),
-    [openFileInFocus],
+    [openFileInFocus, docsSlidesOn],
   );
   // 面板关了就忘掉请求：下回从右栏图标打开，走「上次打开的那份」而不是重放旧请求
   useEffect(() => {
@@ -674,9 +689,9 @@ export function App() {
   }, [chatMode, rightPanel]);
   // 切回单智能体时「编排」面板没有内容可画（它只属于编排形态）：收起右栏，不留一块空白框
   useEffect(() => {
-    const allowed = panelForMode(rightPanel, orchestrate);
+    const allowed = panelForMode(rightPanel, orchestrate, switchedOff);
     if (allowed !== rightPanel) setRightPanel(allowed);
-  }, [rightPanel, orchestrate]);
+  }, [rightPanel, orchestrate, switchedOff]);
   const startNewTaskFromTools = (): void => {
     setOverlay(null);
     setSidebarCollapsed(false);
@@ -725,7 +740,7 @@ export function App() {
   const paperSessionKeyRef = useRef<string | null>(null);
 
   const workbenchOpen = rightPanel === "files";
-  const paperColumn = effectivePaperLayout({ wanted: paperLayout, windowWidth, workbenchOpen });
+  const paperColumn = effectivePaperLayout({ wanted: paperOn ? paperLayout : "chat", windowWidth, workbenchOpen });
   const paperMode = paperColumn === "paper";
   /**
    * 布局 B 的对话栏宽（settings.paperChatWidth，默认沿用 paper-layout.ts 的 340）。
@@ -841,9 +856,9 @@ export function App() {
    * 布局 B 的主位就是稿件工作台，所以只有文件面板开着（或已经在 B 里）才动作。
    */
   const togglePaperLayout = useCallback((): void => {
-    if (!paperMode && rightPanel !== "files") return;
+    if (!paperOn || (!paperMode && rightPanel !== "files")) return;
     setPaperLayout((current) => nextPaperLayout(current));
-  }, [paperMode, rightPanel]);
+  }, [paperOn, paperMode, rightPanel]);
 
   // Ctrl+\\ / ⌘+\\：两种布局的快捷键（原型）。终端与输入框里放过——那里有自己的
   // 语义；源码编辑器里接（CodeMirror 没有 Ctrl+\\ 的默认绑定）。
@@ -1188,15 +1203,6 @@ export function App() {
   }, [subSessionsNav]);
 
   /** 派出卡点击（主槽 ChatView）与列表行点击（面板本体）共用同一个稳定回调 */
-  const openSubSessionInPanel = useCallback((childId: string) => {
-    setSubSessionsNav(openSubSession(childId));
-    setRightPanel("subsessions");
-  }, []);
-  /** 头部「N sub-sessions」与交回提示的「在面板里看」：强制回列表层（待讨论组在最上面） */
-  const openSubSessionsList = useCallback(() => {
-    setSubSessionsNav(SUB_SESSIONS_LIST);
-    setRightPanel("subsessions");
-  }, []);
   /** Open as main：主槽换看这条子会话（2.1 裁决「面板关闭」在按会话记忆后泛化为
    * 「恢复这条会话自己记的面板」——没记过就是关着，首轮行为与裁决原文一致；
    * 这里不再显式关面板，否则会把离开的那条会话错记成「关着」） */
@@ -1206,6 +1212,21 @@ export function App() {
     },
     [session],
   );
+  const subSessionsOn = featureOn(settings, "sub-sessions");
+  // 子会话关着没有面板，已有的子会话改在主槽里读
+  const openSubSessionInPanel = useCallback((childId: string) => {
+    if (!subSessionsOn) {
+      openAsMain(childId);
+      return;
+    }
+    setSubSessionsNav(openSubSession(childId));
+    setRightPanel("subsessions");
+  }, [subSessionsOn, openAsMain]);
+  /** 头部「N sub-sessions」与交回提示的「在面板里看」：强制回列表层（待讨论组在最上面） */
+  const openSubSessionsList = useCallback(() => {
+    setSubSessionsNav(SUB_SESSIONS_LIST);
+    setRightPanel("subsessions");
+  }, []);
   // 意图面板（实验功能）：仍在转录里的 user item id 集（被回退的问不进轮次）与
   // 「打开会话」出口（与子会话的 openAsMain 同一条路）
   const intentLiveTurnIds = useMemo(
@@ -1248,6 +1269,7 @@ export function App() {
     setLatexInstallNotice(false);
   }, [latexNoticeScope]);
 
+  const terminalOn = featureOn(settings, "terminal");
   const runInTerminal = useCallback((text: string): void => {
     terminalInputTokenRef.current += 1;
     setPendingTerminalInput({ text, token: terminalInputTokenRef.current });
@@ -1788,6 +1810,7 @@ export function App() {
   // 子会话不参与归档（子会话 PR4c 2.3：session.ts 的契约），角标按根会话数；聊天形态里数的是归档的聊天（侧栏那页列的就是它们）
   const archivedCount = (chatMode ? chatSessions(session.sessions) : rootSessions(session.sessions)).filter((m) => m.archived).length;
   const experimentalFeatures = settings.experimentalFeatures ?? {};
+  const features = settings.features ?? NO_FEATURES_SET;
   // 「正在做」的插件草稿：agent 的 preview_plugin 扫过一个还没安装的文件夹时，按会话记下它的路径；
   // 正看着该会话就同时把右栏切到插件页（右栏版见 PluginDraftView）。这份只记在 renderer 内存里、只管「agent 预览时自动切右栏」；
   // 草稿本身是磁盘上的文件夹，用户中途离开 / 重开应用后回来的入口是插件页列表最上面的「正在做」组（主进程 plugin:drafts 扫出来）
@@ -1919,10 +1942,12 @@ export function App() {
   // 自动化：数据钩子 App 持有一份，右栏面板与对话里的卡片共用
   const automations = useAutomations();
   const [automationFocus, setAutomationFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const automationOn = featureOn(settings, "automation");
   const openAutomationPanel = useCallback((automationId?: string): void => {
+    if (!automationOn) return;
     setRightPanel("automation");
     if (automationId !== undefined) setAutomationFocus((current) => ({ id: automationId, nonce: (current?.nonce ?? 0) + 1 }));
-  }, []);
+  }, [automationOn]);
 
   // ── 右栏路径：恢复 / 写穿 / 落盘（right-panel-memory.ts；说明见上方 panelMemoryRef）──────────
   const sessionsRef = useRef(session.sessions);
@@ -2254,6 +2279,7 @@ export function App() {
     <RemoteRefsContext.Provider value={remoteRefs}>
     <DocPaperContext.Provider value={docPaper}>
     <ExperimentalFeaturesContext.Provider value={experimentalFeatures}>
+    <FeaturesContext.Provider value={features}>
     <ProcessViewContext.Provider value={settings.processView ?? "chapters"}>
     <ChatImageSizeContext.Provider value={chatImageSize}>
     <AutomationContext.Provider value={automationUi}>
@@ -2400,7 +2426,7 @@ export function App() {
             ) : overlay === "settings" ? (
               <AskOrbitaContext.Provider value={askReporter}>
               <AskOrbitaActionsContext.Provider value={{ enabled: askAvailability(session.usable.length).enabled, ask: askOrbita, addProvider: openProvidersTab }}>
-              <RunInTerminalContext.Provider value={runCommandInTerminal}>
+              <RunInTerminalContext.Provider value={terminalOn ? runCommandInTerminal : null}>
               <SettingsView
                 tab={settingsTab}
                 settings={settings}
@@ -2494,7 +2520,7 @@ export function App() {
                         excerptJump={excerptJump}
                         onExcerptSaved={bumpExcerpts}
                         onOpenSubSession={openSubSessionInPanel}
-                        onOpenSubSessionsList={openSubSessionsList}
+                        {...(subSessionsOn ? { onOpenSubSessionsList: openSubSessionsList } : {})}
                         litSubSessionId={litSubSessionId}
                         starredModels={settings.starredModels ?? []}
                         onToggleStarModel={toggleStarModel}
@@ -2581,7 +2607,7 @@ export function App() {
                 focusWorkspaceId={focusFilesView?.workspaceId ?? null}
                 focusDone={focus.status.kind === "done"}
                 fileOpen={fileOpenRequest}
-                onRunInTerminal={runInTerminal}
+                {...(terminalOn ? { onRunInTerminal: runInTerminal } : {})}
                 onPackageInstalled={() => setLatexInstallNotice(true)}
                 onCompileRun={() => setLatexInstallNotice(false)}
                 installNotice={latexInstallNotice}
@@ -2590,7 +2616,7 @@ export function App() {
                 onSettingsChange={changeSettings}
                 onPaperSplit={setPaperSplit}
                 autoSplit={autoSplit}
-                onTogglePaperLayout={togglePaperLayout}
+                {...(paperOn ? { onTogglePaperLayout: togglePaperLayout } : {})}
                 onPaperReady={setPaperReady}
                 onDocShown={setFilesShowsDoc}
               />
@@ -2855,6 +2881,7 @@ export function App() {
     </AutomationContext.Provider>
     </ChatImageSizeContext.Provider>
     </ProcessViewContext.Provider>
+    </FeaturesContext.Provider>
     </ExperimentalFeaturesContext.Provider>
     </DocPaperContext.Provider>
     </RemoteRefsContext.Provider>
