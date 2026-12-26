@@ -1672,7 +1672,9 @@ function SharedSection(props: {
   }, [activeId, activeTitle, onTitle]);
   const teams = useTeams();
   const grouped =
-    teams === null || teams.teams.length === 0 || flow.computers === null || snapshot === "loading" ? null : workspacesByTeam(teams, flow.computers, snapshot.workspaces);
+    teams === null || teams.teams.length === 0 || flow.computers === null || snapshot === "loading" || snapshot.workspaces.length === 0
+      ? null
+      : workspacesByTeam(teams, flow.computers, snapshot.workspaces).filter((group) => group.workspaces.length > 0);
   const sharedGroup = (shared: RemoteWorkspace): React.ReactNode => {
     const key = foldKeyForShared(shared.host, shared.dir);
     return (
@@ -1705,9 +1707,7 @@ function SharedSection(props: {
         label={t.remote.section}
         addLabel={t.remote.newShared}
         addIcon="folder-plus"
-        {...(grouped !== null
-          ? {}
-          : flow.computers !== null && flow.computers.length === 0
+        {...(flow.computers !== null && flow.computers.length === 0
           ? { onAdd: props.onOpenCloudSettings }
           : {
               addMenu: flow.items,

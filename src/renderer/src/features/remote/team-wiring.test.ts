@@ -44,6 +44,20 @@ describe("团队块（读源码）", () => {
     ok(block.includes("{w.pending(line.name, line.computers.join(w.listSeparator))}"));
   });
 
+  it("升级后还没连上过的团队不单独成块，电脑并在一处；本机没有的那台只有名字和一句话", () => {
+    ok(page.includes('teams.teams.filter((team) => team.provisional !== true).map((team) =>'));
+    ok(page.includes('data-team="provisional"'));
+    ok(page.includes("t.team.contact[teamComputerStatus(computer)]"));
+  });
+
+  it("团队的邀请：消息说加入哪个团队，没送到的电脑说一句", () => {
+    ok(block.includes("team={{ name: team.name, missed }}"));
+    ok(block.includes("setMissed(missedNamesOf(team, result.missed));"));
+    const sheet = read("./InviteSheet.tsx");
+    ok(sheet.includes("t.team.inviteMessage(props.team.name"));
+    ok(sheet.includes("{missed !== null && <StepSay>{missed}</StepSay>}"));
+  });
+
   it("页面：每个团队一块；没有团队时一句话加「新建团队」「粘贴邀请码」", () => {
     ok(page.includes("<TeamBlock"));
     ok(page.includes('none={teamsPageOf(teams) === "none"}'));
@@ -55,7 +69,7 @@ describe("团队块（读源码）", () => {
 
 describe("侧栏：互联 › 团队 › 工作区（读源码）", () => {
   it("有团队就按 workspacesByTeam 分组，每个团队一行，收起时下面的工作区不画", () => {
-    ok(sidebar.includes("workspacesByTeam(teams, flow.computers, snapshot.workspaces)"));
+    ok(sidebar.includes("workspacesByTeam(teams, flow.computers, snapshot.workspaces).filter((group) => group.workspaces.length > 0)"), "没有工作区的团队不出行");
     ok(sidebar.includes("<TeamGroup"));
     const group = between(sidebar, "function TeamGroup(", "\n}\n");
     ok(group.includes("const key = foldKeyForTeam(team.id);"));
