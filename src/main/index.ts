@@ -181,6 +181,9 @@ import { localOutputs } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
 import { RemoteOutputsService } from "./remote/outputs.ts";
+import { RemoteReviewService } from "./remote/review.ts";
+import { RemoteReviewFixture } from "./remote/fixture-review.ts";
+import { registerRemoteReviewIpc } from "./remote/review-ipc.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
 import { RemoteService } from "./remote/service.ts";
@@ -815,6 +818,12 @@ void app.whenReady().then(async () => {
   );
   remoteLines = remoteLinesService;
   meNames = remoteMe;
+  // 「审查改动」读互联电脑上共享工作区的 git 状态（remote:review-*）：只读；fixture 下换成合成数据
+  registerRemoteReviewIpc(
+    remoteScene === null
+      ? new RemoteReviewService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot, exec: routedExec })
+      : new RemoteReviewFixture(remoteScene),
+  );
   // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
   const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
   commentCarry = new CommentCarry({ store: localComments, remote: carryRemote, sessions: () => sessions.list(), meta: (id) => sessions.readMeta(id).catch(() => null) });

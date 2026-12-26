@@ -1,0 +1,137 @@
+/* 互联电脑上的「审查改动」：行与本机审查面板同一套 .review-row；这里只补本机面板写在行内样式里的那几样，
+   外加行尾的状态字母与分节的文件夹名 */
+.remote-review-section + .remote-review-section {
+  margin-top: var(--space-3);
+}
+
+.remote-review-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.remote-review-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-review-chevron {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--color-text-tertiary);
+  transition: transform var(--duration-fast) var(--ease-out-quint);
+}
+
+.remote-review-chevron[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+.remote-review-name {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.remote-review-file {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-weight: var(--weight-semibold);
+  font-size: var(--font-size-base);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remote-review-dir,
+.remote-review-mark {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.remote-review-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remote-review-mark {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.remote-review-stats {
+  flex: 0 0 auto;
+  font-size: var(--font-size-sm);
+}
+
+.remote-review-hint {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-success);
+}
+
+.remote-review-hint[data-tone="bad"] {
+  color: var(--color-danger);
+}
+
+/* 状态字母：与统计同一档字号字重（不添第五种字样），颜色只是第二信号，完整说法在悬停与读屏里 */
+.remote-review-kind {
+  flex: 0 0 auto;
+  width: 12px;
+  text-align: center;
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+}
+
+.remote-review-kind[data-k="added"],
+.remote-review-kind[data-k="untracked"] {
+  color: var(--color-success);
+}
+
+.remote-review-kind[data-k="modified"],
+.remote-review-kind[data-k="renamed"] {
+  color: var(--color-warning);
+}
+
+.remote-review-kind[data-k="deleted"] {
+  color: var(--color-danger);
+}
+
+.remote-review-body {
+  display: grid;
+  padding: 0 0 var(--space-2);
+}
+
+.remote-review-notice {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.remote-review-notice[data-tone="danger"] {
+  color: var(--color-danger);
+}
+
+.remote-review-notice-icon {
+  display: inline-flex;
+  align-items: center;
+  height: 1lh;
+  flex: 0 0 auto;
+}
