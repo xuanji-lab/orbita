@@ -684,7 +684,7 @@ function EngineChoosers(props: { host: string; engine: EngineChooser }) {
       ]
     : [];
   const notes = [
-    plan.withheld === null ? null : plan.withheld === "local" ? t.remoteAgent.withheld.local(props.host) : t.remoteAgent.withheld[plan.withheld],
+    plan.withheld === null ? null : plan.withheld === "local" || plan.withheld === "no-runner" ? t.remoteAgent.withheld[plan.withheld](props.host) : t.remoteAgent.withheld[plan.withheld],
     plan.lockedTo === null ? null : t.remoteAgent.locked[plan.lockedTo],
   ].filter((note): note is string => note !== null);
   const parts = agent === null ? null : modelChipParts(listed, catalog, { providerId: agent.providerId, modelId: agent.modelId });

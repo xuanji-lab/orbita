@@ -20,11 +20,12 @@ import {
   runnerFileName,
   runnersToRemove,
   runnerTargetOfUname,
+  runnerCoversOs,
   AGENT_LOG_HEADER,
   type PickerProvider,
 } from "./remote-agent.ts";
 import type { ProviderDto } from "./provider.ts";
-import { isRemoteSendArgs } from "./remote-sessions.ts";
+import { currentCloudRef, currentHostName, isRemoteSendArgs } from "./remote-sessions.ts";
 
 const SHA = "a".repeat(64);
 const SID = "11111111-2222-4333-8444-555555555555";
@@ -146,6 +147,16 @@ describe("remotePickerPlan：链接会话的模型菜单列什么", () => {
     deepStrictEqual(remotePickerPlan({ providers, claudeCodeUsable: true, engine: "orbita" }), { claudeCode: false, providerIds: ["keyed", "from-env"], withheld: "both", lockedTo: "orbita" });
     strictEqual(remotePickerPlan({ providers, claudeCodeUsable: false, engine: "orbita" }).lockedTo, null);
   });
+  it("确知没有执行器：我的服务一家都不列，说是没有执行器；本来就一家都列不了时不说", () => {
+    deepStrictEqual(remotePickerPlan({ providers, claudeCodeUsable: true, engine: null, runner: false }), {
+      claudeCode: true,
+      providerIds: [],
+      withheld: "no-runner",
+      lockedTo: null,
+    });
+    strictEqual(remotePickerPlan({ providers: [p("s", "oauth")], claudeCodeUsable: true, engine: null, runner: false }).withheld, "subscription");
+    deepStrictEqual(remotePickerPlan({ providers, claudeCodeUsable: true, engine: null, runner: true }).providerIds, ["keyed", "from-env"]);
+  });
   it("ownModelRunsLinked：与菜单同一个口径，订阅、回环、关着、没配好的都不算", () => {
     strictEqual(ownModelRunsLinked(providers), true);
     strictEqual(ownModelRunsLinked([p("sub", "oauth"), p("local", "none", "http://127.0.0.1:11434/v1"), p("off", "api_key", undefined, { enabled: false }), p("nokey", "api_key", undefined, { usable: false })]), false);
@@ -190,6 +201,41 @@ describe("放执行器的进度", () => {
     ok(isRunnerInstallUpdate({ host: "lab", state: { phase: "ready" } }));
     ok(!isRunnerInstallUpdate({ host: "", state: { phase: "ready" } }));
     ok(!isRunnerInstallUpdate({ host: "lab", state: { phase: "done" } }));
+    ok(isRunnerInstallUpdate({ host: "lab", state: { phase: "local" } }));
+  });
+});
+
+describe("runnerCoversOs：这个应用能不能给那种系统放执行器", () => {
+  it("打包的只认随包带的；macOS 没带就是不能；系统不知道时说不准，一份都没带时不能", () => {
+    const bundled = { kind: "bundled" as const, targets: ["linux-x64", "linux-arm64"] };
+    strictEqual(runnerCoversOs(bundled, "linux"), true);
+    strictEqual(runnerCoversOs(bundled, "macos"), false);
+    strictEqual(runnerCoversOs(bundled, "windows"), false);
+    strictEqual(runnerCoversOs(bundled, "unknown"), null);
+    strictEqual(runnerCoversOs({ kind: "bundled", targets: [] }, "linux"), false);
+    strictEqual(runnerCoversOs({ kind: "bundled", targets: [] }, "unknown"), false);
+  });
+  it("从源码跑的现做：Linux 与 macOS 能，Windows 不能", () => {
+    strictEqual(runnerCoversOs({ kind: "builds" }, "linux"), true);
+    strictEqual(runnerCoversOs({ kind: "builds" }, "macos"), true);
+    strictEqual(runnerCoversOs({ kind: "builds" }, "windows"), false);
+    strictEqual(runnerCoversOs({ kind: "builds" }, "unknown"), null);
+  });
+});
+
+describe("改名之后：旧名字跟到新名字", () => {
+  const renamed = { "old-box": "lab", "a/b": "slash" };
+  it("电脑名", () => {
+    strictEqual(currentHostName(renamed, "old-box"), "lab");
+    strictEqual(currentHostName(renamed, "lab"), "lab");
+    strictEqual(currentHostName(undefined, "x"), "x");
+    strictEqual(currentHostName(renamed, "toString"), "toString");
+  });
+  it("cloud: 引用只换电脑那一段；名字里有 / 的按整段旧名比", () => {
+    strictEqual(currentCloudRef(renamed, "cloud:old-box/ws-1/s-1"), "cloud:lab/ws-1/s-1");
+    strictEqual(currentCloudRef(renamed, "cloud:a/b/ws-1/s-1"), "cloud:slash/ws-1/s-1");
+    strictEqual(currentCloudRef(renamed, "cloud:lab/ws-1/s-1"), "cloud:lab/ws-1/s-1");
+    strictEqual(currentCloudRef(undefined, "cloud:old-box/ws/s"), "cloud:old-box/ws/s");
   });
 });
 

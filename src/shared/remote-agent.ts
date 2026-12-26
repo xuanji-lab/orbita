@@ -197,7 +197,8 @@ export interface PickerProvider {
 export interface RemotePickerPlan {
   claudeCode: boolean;
   providerIds: string[];
-  withheld: "subscription" | "local" | "both" | null;
+  /** no-runner = 这个应用没带那台电脑的系统能用的执行器：我的服务一家都不列 */
+  withheld: "subscription" | "local" | "both" | "no-runner" | null;
   lockedTo: RemoteEngineKind | null;
 }
 
@@ -262,9 +263,14 @@ export function remotePickerPlan(input: {
   claudeCodeUsable: boolean;
   /** null = 新开的，两种都能选 */
   engine: RemoteEngineKind | null;
+  /** false = 确知这个应用没有那台电脑能跑的执行器；缺席 = 有，或还不知道 */
+  runner?: boolean;
 }): RemotePickerPlan {
-  const { runnable, subscription, local } = splitPickerProviders(input.providers);
-  const withheld = subscription && local ? "both" : subscription ? "subscription" : local ? "local" : null;
+  const split = splitPickerProviders(input.providers);
+  const { subscription, local } = split;
+  const noRunner = input.runner === false && split.runnable.length > 0;
+  const runnable = noRunner ? [] : split.runnable;
+  const withheld = noRunner ? "no-runner" : subscription && local ? "both" : subscription ? "subscription" : local ? "local" : null;
   if (input.engine === "claude-code") {
     return { claudeCode: true, providerIds: [], withheld: null, lockedTo: runnable.length > 0 ? "claude-code" : null };
   }
@@ -280,6 +286,8 @@ export type RunnerInstallFailure =
   | "unsupported-platform"
   /** 本机这边没有这台互联电脑要的那一份，开发时现做也没做成 */
   | "build"
+  /** 开发时现做执行器超过了时限 */
+  | "build-timeout"
   | "offline"
   | "upload"
   /** 传完核对 sha256 对不上：坏的那份已删，下次从头传 */
@@ -289,6 +297,8 @@ export type RunnerInstallFailure =
 
 export type RunnerInstallState =
   | { phase: "preparing" }
+  /** 本机这边在备执行器：开发时现做（第一次要几分钟），打包后读随包带的那份 */
+  | { phase: "local" }
   | { phase: "uploading"; sent: number; total: number }
   | { phase: "verifying" }
   | { phase: "ready" }
@@ -313,13 +323,30 @@ export function isRunnerInstallUpdate(value: unknown): value is RunnerInstallUpd
   const state: unknown = Reflect.get(value, "state");
   if (typeof host !== "string" || host === "" || typeof state !== "object" || state === null) return false;
   const phase: unknown = Reflect.get(state, "phase");
-  return phase === "preparing" || phase === "uploading" || phase === "verifying" || phase === "ready" || phase === "failed";
+  return phase === "preparing" || phase === "local" || phase === "uploading" || phase === "verifying" || phase === "ready" || phase === "failed";
 }
 
 /** 主进程 → 所有主窗口：哪台互联电脑的执行器正放到哪一步 */
 export const remoteRunnerChannels = {
   install: "remote:runner-install",
+  /** 请求 / 响应：这个应用的执行器从哪来（RunnerSupply） */
+  supply: "remote:runner-supply",
 } as const;
+
+/**
+ * builds = 从源码跑的实例，要哪一份现做哪一份（或用仓库里 bun run build:runner 做好的）；
+ * bundled = 打包的应用，只有随包带的这几份（runnerTargetKey）
+ */
+export type RunnerSupply = { kind: "builds" } | { kind: "bundled"; targets: string[] };
+
+/** 这个应用能不能给这种系统的电脑放执行器；null = 说不准（系统不知道，或处理器要连上才知道） */
+export function runnerCoversOs(supply: RunnerSupply, os: "linux" | "macos" | "windows" | "harmony" | "unknown"): boolean | null {
+  if (supply.kind === "builds") return os === "windows" || os === "harmony" ? false : os === "unknown" ? null : true;
+  if (os === "unknown") return supply.targets.length === 0 ? false : null;
+  const prefix = os === "linux" ? "linux-" : os === "macos" ? "darwin-" : null;
+  if (prefix === null) return false;
+  return supply.targets.some((key) => key.startsWith(prefix));
+}
 
 /**
  * 助手交给执行器的一轮（经管道进它的 stdin，读完即关）。密钥在 provider.apiKey 里，只在这一处出现。

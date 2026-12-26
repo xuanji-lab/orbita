@@ -5207,6 +5207,7 @@ export const zh: Messages = {
       subscription: "用订阅登录的服务不列：登录只留在这台电脑上。",
       local: (host) => `跑在这台电脑上的服务不列：在${spaced(host)}上，那个地址指的是它自己。`,
       both: "订阅登录的服务和跑在这台电脑上的服务不列：它们只在这里能用。",
+      "no-runner": (host) => `我的服务不列：这个 Orbita 没带能在${spaced(host)}的系统上跑的执行器。`,
     },
     locked: {
       "claude-code": "这条会话由 Claude Code 跑，换不成我的服务。新开一条就能选。",
@@ -5215,16 +5216,22 @@ export const zh: Messages = {
     toolsNote: (host) => `在${spaced(host)}上只能读写文件、用命令行和搜索。浏览器、插件这些本机的工具不带过去。`,
     installing: {
       preparing: (host) => `正在为${spaced(host)}准备 Orbita…`,
+      local: "正在这台电脑上准备 Orbita 执行器，第一次可能要几分钟…",
       uploading: (host, percent) => `正在把 Orbita 放到${spaced(host)}上 · ${percent}%`,
       verifying: (host) => `正在核对${spaced(host)}上的 Orbita…`,
     },
     installFailed: {
       "unsupported-platform": (host) => `${lead(host)}的系统跑不了 Orbita。`,
       build: (host) => `这台电脑没能为${spaced(host)}准备好 Orbita。`,
+      "build-timeout": (host) => `这台电脑为${spaced(host)}准备 Orbita 执行器超时了。`,
       offline: (host) => `连不上${spaced(host)}，Orbita 没放上去。`,
       upload: (host) => `Orbita 没传完到${spaced(host)}上。`,
       checksum: (host) => `传到${spaced(host)}上的 Orbita 核对不过，已经删掉了。`,
       "old-helper": (host) => `${lead(host)}上的助手太老，放不了 Orbita。`,
+    },
+    installFailedDev: {
+      build: (command) => `这台电脑没能准备好 Orbita 执行器：在仓库目录的终端里运行 ${command}，做完再点「重试」。`,
+      "build-timeout": (command) => `这台电脑准备 Orbita 执行器超时了：在仓库目录的终端里运行 ${command}，做完再点「重试」。`,
     },
     sendEngine: "没发出去：这条会话用的是另一种引擎。",
     sendProvider: "没发出去：选的这个服务现在用不了。",

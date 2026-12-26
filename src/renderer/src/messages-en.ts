@@ -5516,6 +5516,7 @@ export const en = {
       subscription: "Services you sign in to with a subscription aren't listed: the sign-in stays on this computer.",
       local: (host: string) => `Services running on this computer aren't listed: on ${host} that address would mean ${host} itself.`,
       both: "Subscription services and services running on this computer aren't listed: they only work here.",
+      "no-runner": (host: string) => `Your own services aren't listed: this Orbita carries no runner for the system of ${host}.`,
     },
     locked: {
       "claude-code": "This session runs on Claude Code and stays that way. Start a new session to use your own service.",
@@ -5524,16 +5525,22 @@ export const en = {
     toolsNote: (host: string) => `On ${host} it can use files, the shell and search only. The browser, plugins and other tools of this computer don't come along.`,
     installing: {
       preparing: (host: string) => `Getting Orbita ready for ${host}…`,
+      local: "Preparing the Orbita runner on this computer. The first time can take a few minutes…",
       uploading: (host: string, percent: number) => `Putting Orbita on ${host} · ${percent}%`,
       verifying: (host: string) => `Checking Orbita on ${host}…`,
     },
     installFailed: {
       "unsupported-platform": (host: string) => `Orbita can't run on the system of ${host}.`,
       build: (host: string) => `This computer couldn't prepare Orbita for ${host}.`,
+      "build-timeout": (host: string) => `Preparing the Orbita runner for ${host} on this computer timed out.`,
       offline: (host: string) => `Can't reach ${host}, so Orbita wasn't put there.`,
       upload: (host: string) => `Putting Orbita on ${host} didn't finish.`,
       checksum: (host: string) => `The copy of Orbita on ${host} didn't check out and was removed.`,
       "old-helper": (host: string) => `The helper on ${host} is too old to take Orbita.`,
+    },
+    installFailedDev: {
+      build: (command: string) => `This computer couldn't prepare the Orbita runner: run ${command} in a terminal in the repository, then press Retry.`,
+      "build-timeout": (command: string) => `Preparing the Orbita runner on this computer timed out: run ${command} in a terminal in the repository, then press Retry.`,
     },
     sendEngine: "Not sent: this session runs on a different engine.",
     sendProvider: "Not sent: the chosen service can't be used right now.",

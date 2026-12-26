@@ -129,6 +129,11 @@ export interface RemoteAttachedDir {
 
 export interface RemoteSnapshot {
   workspaces: RemoteWorkspace[];
+  /**
+   * 设置里改过名的互联电脑：改名前的名字 → 现在的名字。快照、会话引用、草稿都按名字认电脑，
+   * 改名前开着的、记下的据此跟过来。没有改过名的时候不带
+   */
+  renamed?: Record<string, string>;
   /** 开发用合成数据（ORBITA_REMOTE_FIXTURE）；真实数据源不给这个字段 */
   fixture?: true;
 }
@@ -158,6 +163,22 @@ export const remotePushChannels = {
 export function cloudRefOf(workspace: Pick<RemoteWorkspace, "host" | "id">, session: Pick<RemoteSessionSummary, "id" | "origin">): string {
   const link = session.origin === undefined ? "" : `${session.origin.linkId}/`;
   return `cloud:${workspace.host}/${workspace.id}/${link}${session.id}`;
+}
+
+/** 改名前的名字换成现在的名字；没改过名的原样 */
+export function currentHostName(renamed: Readonly<Record<string, string>> | undefined, host: string): string {
+  return renamed !== undefined && Object.hasOwn(renamed, host) ? (renamed[host] ?? host) : host;
+}
+
+/** 改名前记下的 cloud: 引用换成现在的名字。名字里可能有 /，按最长的旧名先比 */
+export function currentCloudRef(renamed: Readonly<Record<string, string>> | undefined, ref: string): string {
+  if (renamed === undefined) return ref;
+  const former = Object.keys(renamed).sort((a, b) => b.length - a.length);
+  for (const name of former) {
+    const prefix = `cloud:${name}/`;
+    if (ref.startsWith(prefix)) return `cloud:${currentHostName(renamed, name)}/${ref.slice(prefix.length)}`;
+  }
+  return ref;
 }
 
 /** 没起名（me 为 null 或空）时谁的都不是我的 */
