@@ -60,7 +60,7 @@ export interface RemoteMirrorOrigin {
   readable: boolean;
   /** meta.archived；缺席 = 没归档 */
   archived?: true;
-  /** 主人那边是一条聊天探索（没给模型任何工具）；缺席 = 智能体会话 */
+  /** 主人那边是一条聊天探索（模型只读给它的文件、上网、写进聊天自己的文件夹）；缺席 = 智能体会话 */
   chat?: true;
   /** 不在共享着的工作区里，是被共享着的会话引用、开给同伴的；缺席 = 工作区里的会话 */
   referred?: true;

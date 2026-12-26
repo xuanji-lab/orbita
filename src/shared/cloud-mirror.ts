@@ -42,10 +42,13 @@
  *   读别的会话的工具（read_task / read_others）的结果行只剩 id / role / toolCallId / toolName / timestamp / status / isError，
  *   content 为 []、input 为 {}、没有 details，顶层带 `omitted: "other-session"`；发起它的助手记录里这些 toolCall 块的
  *   input 为 {}、带同一个标记。老读者看到的是一条空的工具结果，所以 format.version 不升。
+ *   聊天（kind "chat"）里读用户附上的文件的工具（read / read_pdf / cite_pdf / read_docx / read_office / grep / find / ls，
+ *   入参路径落在聊天自己的文件夹之外）的结果行同样只剩这几个标量，content 为 []、没有 details，入参照传，
+ *   顶层带 `omitted: "attached-file"`；老读者同样看到一条空的工具结果。
  * - format：name 用「生产方命名空间.格式名」。不认识的 format.name、或更高的 format.version：照常列出（标题来自 meta），不解析内容。
  * - archived：只有 true 才写；缺席 = 没归档。它是 meta 上的加法，不是格式变化：format 只管日志的行，
  *   升 version 会让老读者把归档的副本当成「这个版本看不了」。
- * - kind："chat" = 这条是聊天探索（主人那边没给模型任何工具），只有聊天才写；缺席 = 智能体会话。同 archived，
+ * - kind："chat" = 这条是聊天探索（主人那边的模型只读给它的文件、上网、写进聊天自己的文件夹；读附上的文件的结果不随副本上传），只有聊天才写；缺席 = 智能体会话。同 archived，
  *   是 meta 上的加法：不认识它的老读者照常把它当一条普通会话列出、照常读。
  * - 时间：createdAt 是主人钟（只作信息）；changedAt / syncedAt / aliveAt 由助手按互联电脑的钟盖，排序与时效只用它们。
  */

@@ -937,6 +937,12 @@ export interface TurnDirectories {
    * 下载的论文、导出文件落在这里；agent 可读写，帮用户按对话整理。只告知不硬拦（同 attached）。
    */
   browserDownloads?: string;
+  /**
+   * 聊天探索的一轮才有：用户在这条聊天里附上、按原位置引用的文件与文件夹（没复制进附件目录的那些：文件夹、
+   * 超过复制上限的文件），绝对路径。聊天的读工具只认它、附件目录与工作台（agent/chat-tools.ts 的路径闸）。
+   * 缺席 = 没有按原位置附上的东西。
+   */
+  granted?: string[];
 }
 
 /** `channel:speak` 的载荷：用户在通道 composer 里代父发的那句话 */
@@ -1177,8 +1183,8 @@ export type AgentCommand =
        */
       subAgent?: SubAgentTurnIdentity;
       /**
-       * 聊天探索的一轮（主进程按 meta.kind 判）：runtime 不给模型任何工具（pi 内建、MCP、自定义一个不留），
-       * 系统提示词整份换成聊天那份。缺席 = 智能体的一轮
+       * 聊天探索的一轮（主进程按 meta.kind 判）：工具面换成聊天的显式白名单（读用户给的文件、写进工作台、内置浏览器，
+       * 见 agent/chat-tools.ts；featuresOff 里关着的组同样拿掉），cwd 是这条聊天的工作台，系统提示词整份换成聊天那份。缺席 = 智能体的一轮
        */
       chat?: true;
     }
@@ -1365,7 +1371,7 @@ export type AgentCommand =
       pluginTools?: boolean;
       /** read_others 的注册开关，语义同 submit */
       cloudSessions?: boolean;
-      /** 聊天探索的压缩，语义同 submit（压缩本身不用工具；带上它是为了不替聊天去连 MCP） */
+      /** 聊天探索的压缩，语义同 submit（压缩本身不用工具；带上它是为了按聊天那份装配、不替聊天去连 MCP） */
       chat?: true;
       featuresOff?: FeatureId[];
     }

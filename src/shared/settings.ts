@@ -721,7 +721,7 @@ export type BoardDays = (typeof BOARD_DAYS_CHOICES)[number];
 export const BOARD_DAYS_DEFAULT: BoardDays = 5;
 
 /**
- * 应用形态：聊天探索（不用工具的对话，不属于工作区）/ 智能体任务（工作区 → 会话树）/
+ * 应用形态：聊天探索（不属于工作区的对话：只读用户给的文件、用内置浏览器、写进这条聊天自己的文件夹）/ 智能体任务（工作区 → 会话树）/
  * 编排（工作区 = 一座星系，只和它的主智能体沟通）。顺序即侧栏顶部从左到右的顺序。缺席 = 智能体任务
  */
 export const APP_MODES = ["chat", "agent", "orchestrate"] as const;
