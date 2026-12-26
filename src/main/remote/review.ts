@@ -10,7 +10,7 @@ import {
 } from "../../shared/remote-review.ts";
 import { reviewDiffError, reviewDiffOverflow, reviewDiffTooLarge, type ReviewDiff } from "../../shared/review.ts";
 import type { RemoteSnapshot, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
-import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
+import { answersTo, findRemoteHost, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
@@ -163,11 +163,11 @@ export class RemoteReviewService implements RemoteReviewSource {
 
   private async resolve(ref: RemoteWorkspaceRef): Promise<Resolved> {
     const config = await this.deps.loadConfig();
-    const host = config?.hosts.find((candidate) => candidate.name === ref.host || candidate.id === ref.host);
+    const host = findRemoteHost(config, ref.host);
     if (config === null || host === undefined) return { failure: "offline", detail: `no host named "${ref.host}" in remote.json` };
     const snapshot = this.deps.getSnapshot();
     if (snapshot === null) return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
-    const workspace = snapshot.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    const workspace = snapshot.workspaces.find((candidate) => answersTo(host, candidate.host) && candidate.dir === ref.dir);
     if (workspace === undefined) return { failure: "missing", detail: `${ref.dir} is not a registered workspace on ${ref.host}` };
     return { host, dir: workspace.dir, folders: [workspace.dir, ...(workspace.attached ?? []).map((item) => item.dir)] };
   }

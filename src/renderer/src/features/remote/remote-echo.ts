@@ -105,6 +105,17 @@ export function echoOf(ref: RemoteSessionRef): RemoteEcho | null {
   return echoes.get(keyOf(ref)) ?? null;
 }
 
+/** 发出去还没在记录里出现的那句，跟着电脑的新名字 */
+export function renameEchoHosts(renamed: Readonly<Record<string, string>>): void {
+  for (const [key, echo] of [...echoes]) {
+    const parts: unknown = JSON.parse(key);
+    if (!Array.isArray(parts) || typeof parts[0] !== "string" || !Object.hasOwn(renamed, parts[0])) continue;
+    echoes.delete(key);
+    const moved = JSON.stringify([renamed[parts[0]], ...parts.slice(1)]);
+    if (!echoes.has(moved)) echoes.set(moved, echo);
+  }
+}
+
 export function setEchoOf(ref: RemoteSessionRef, echo: RemoteEcho | null): void {
   if (echo === null) echoes.delete(keyOf(ref));
   else echoes.set(keyOf(ref), echo);

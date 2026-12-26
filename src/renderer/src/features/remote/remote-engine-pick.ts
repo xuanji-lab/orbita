@@ -8,6 +8,7 @@ import type { HandoffEnginePick } from "../../../../shared/handoff.ts";
 import { isRemoteAgentChoice, pickerProviderOf, type PickerProvider, type RemoteAgentChoice, type RemoteAgentInfo, type RemotePickerPlan } from "../../../../shared/remote-agent.ts";
 import type { ThinkingLevel } from "../../../../shared/thinking.ts";
 import type { ChoiceStorage } from "./remote-choice.ts";
+import { renamedEntries } from "./renamed-keys.ts";
 
 export type RemoteEnginePick = { kind: "claude-code" } | { kind: "orbita"; choice: RemoteAgentChoice };
 
@@ -52,6 +53,18 @@ export function storeEnginePick(host: string, dir: string, pick: RemoteEnginePic
   for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES))) delete all[stale];
   try {
     storage.setItem(KEY, JSON.stringify(all));
+  } catch {
+    // 记不住就记不住
+  }
+}
+
+/** 改名前的电脑名下记着的引擎换到现在的名字下 */
+export function renameEngineHosts(renamed: Readonly<Record<string, string>>, storage: ChoiceStorage | null = browserStorage()): void {
+  if (storage === null) return;
+  const next = renamedEntries(readAll(storage), renamed);
+  if (next === null) return;
+  try {
+    storage.setItem(KEY, JSON.stringify(next));
   } catch {
     // 记不住就记不住
   }

@@ -66,6 +66,7 @@ class FakeCloud implements HandoffCloud {
   nextSend: RemoteSendResult | null = null;
   nextStop: RemoteStopResult = { stopped: true };
   hostDown = new Set<string>();
+  renamed: Record<string, string> = {};
   private turn = 0;
 
   workspaces(): Promise<readonly RemoteWorkspace[] | null> {
@@ -74,6 +75,9 @@ class FakeCloud implements HandoffCloud {
   claudeCode(host: string): Promise<LinkedClaudeCode | null> {
     this.claudeAsked.push(host);
     return Promise.resolve(this.claude);
+  }
+  currentHost(host: string): Promise<string> {
+    return Promise.resolve(this.renamed[host] ?? host);
   }
   send(ref: RemoteSessionRef, args: { isNew: boolean; text: string; model?: string; effort?: string; agent?: RemoteAgentChoice }): Promise<RemoteSendResult> {
     this.sent.push({ ref, ...args });
@@ -717,6 +721,22 @@ describe("Claude Code 用不了时用这个人自己的服务", () => {
     svc.notePicks([{ host: "gpubox", dir: "/srv/shared/other", choice: { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" } }]);
     await startOne(svc);
     assert.deepEqual(cloud.sent[0]?.agent, { providerId: "kimi", modelId: "kimi-chat", thinkingLevel: "medium" });
+  });
+
+  it("设置里改过名的电脑：智能体给的旧名、输入框按旧名记着的那家，都认到现在的名字上", async () => {
+    cloud.claude = "missing";
+    cloud.renamed = { gpubox: "gpu-2" };
+    cloud.list = [workspace("gpu-2", "/srv/shared/paper", "论文"), workspace("labbox", "/data/paper", "论文")];
+    providerList = [provider("kimi"), provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "gone", modelId: "x" }));
+    const svc = service();
+    svc.notePicks([{ host: "gpubox", dir: "/srv/shared/paper", choice: { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" } }]);
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", host: "gpubox", title: "t", brief: "b" });
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+    assert.equal(cloud.sent[0]?.ref.host, "gpu-2");
+    assert.deepEqual(cloud.sent[0]?.agent, { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" });
+    const records = await new HandoffStore(join(dir, "handoffs.json")).list();
+    assert.equal(records[0]?.host, "gpu-2");
   });
 
   it("跑在我的服务上时，不是 Claude Code 型号名的 model、不认识的 effort 都不拒，只说一句没用上", async () => {

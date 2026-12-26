@@ -11,7 +11,7 @@ import type { SessionMeta } from "@shared/session";
 import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, commentNotifies, commentThreads, isNoteAnchor, threadMayMark } from "../../../../shared/remote-notes.ts";
 import { isMirroredSession, referredByLink } from "../../../../shared/cloud-mirror.ts";
 import type { KeptComment } from "@shared/kept-comments";
-import { cloudRefOf } from "../../../../shared/remote-sessions.ts";
+import { cloudRefOf, currentCloudRef } from "../../../../shared/remote-sessions.ts";
 import {
   QUOTE_SESSION_OWNER_MAX,
   QUOTE_SESSION_TITLE_MAX,
@@ -349,6 +349,25 @@ function readMarginMap(storage: MarginStorage | null): [string, boolean][] {
 export function marginOn(key: string, hasOpen: boolean, storage: MarginStorage | null = browserStorage()): boolean {
   const found = readMarginMap(storage).find(([entry]) => entry === key);
   return found === undefined ? hasOpen : found[1];
+}
+
+/** 按 cloud: 引用记的开合，跟着电脑的新名字 */
+export function renameMarginRefs(renamed: Readonly<Record<string, string>>, storage: MarginStorage | null = browserStorage()): void {
+  const entries = readMarginMap(storage);
+  let changed = false;
+  const moved = entries.map(([key, on]): [string, boolean] => {
+    const next = currentCloudRef(renamed, key);
+    if (next !== key) changed = true;
+    return [next, on];
+  });
+  if (!changed) return;
+  const seen = new Set<string>();
+  const kept = moved.reverse().filter(([key]) => (seen.has(key) ? false : (seen.add(key), true))).reverse();
+  try {
+    storage?.setItem(MARGIN_KEY, JSON.stringify(kept));
+  } catch {
+    // 存不下就留着旧的
+  }
 }
 
 export function rememberMargin(key: string, on: boolean, storage: MarginStorage | null = browserStorage()): void {

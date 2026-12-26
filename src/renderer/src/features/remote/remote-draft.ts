@@ -3,6 +3,7 @@
  * 还没发第一句的新会话不记：它不在任何列表里，离开之后回不去，记下来只会留一条永远读不到的。
  */
 import type { RemoteChatTarget } from "./remote-chat.ts";
+import { renamedEntries } from "./renamed-keys.ts";
 
 export interface DraftStorage {
   getItem(key: string): string | null;
@@ -64,5 +65,17 @@ export function setRemoteDraft(target: DraftTarget, text: string, storage: Draft
     storage.setItem(KEY, JSON.stringify(all));
   } catch {
     // 满了 / 被禁：记不住就记不住
+  }
+}
+
+/** 改名前的电脑名下记着的草稿换到现在的名字下 */
+export function renameDraftHosts(renamed: Readonly<Record<string, string>>, storage: DraftStorage | null = browserStorage()): void {
+  if (storage === null) return;
+  const next = renamedEntries(readAll(storage), renamed);
+  if (next === null) return;
+  try {
+    storage.setItem(KEY, JSON.stringify(next));
+  } catch {
+    // 写不进去：旧名字下的草稿留在原处
   }
 }

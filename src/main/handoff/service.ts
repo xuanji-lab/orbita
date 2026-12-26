@@ -57,6 +57,8 @@ export interface HandoffCloud {
   workspaces(): Promise<readonly RemoteWorkspace[] | null>;
   /** host 是 RemoteWorkspace.host；null = 不知道（连不上、没配），照旧走 Claude Code，发话时那边会说清楚 */
   claudeCode(host: string): Promise<LinkedClaudeCode | null>;
+  /** 设置里改过名的电脑：旧名换成现在的名字（智能体与记着的选择可能还用旧名）；不认识的原样回 */
+  currentHost(host: string): Promise<string>;
   send(
     ref: RemoteSessionRef,
     args: { isNew: boolean; text: string; model?: string; effort?: RemoteEffort; agent?: RemoteAgentChoice },
@@ -225,8 +227,6 @@ export function pickOwnModel(input: {
 
 type EngineDecision = { ok: true; agent: OwnModelPick | null } | { ok: false; error: string };
 
-const pickKey = (host: string, dir: string): string => JSON.stringify([host, dir]);
-
 /** 坏的那几条单独丢掉：整份拒掉的话，localStorage 里一条坏键就让所有记着的选择都失效 */
 export function validEnginePicks(raw: unknown): HandoffEnginePick[] {
   if (!Array.isArray(raw)) return [];
@@ -241,7 +241,7 @@ export class HandoffService {
   /** 一次只做一件事（看守的一轮、工具、面板）：两件并发会把同一轮的交回造两遍 */
   private chain: Promise<unknown> = Promise.resolve();
   private readonly hostBackoff = new Map<string, { failures: number; nextAt: number }>();
-  private picks = new Map<string, RemoteAgentChoice>();
+  private picks: readonly HandoffEnginePick[] = [];
 
   constructor(deps: HandoffDeps) {
     this.deps = deps;
@@ -269,7 +269,16 @@ export class HandoffService {
 
   /** renderer 报来的整份，换掉上一份 */
   notePicks(picks: readonly HandoffEnginePick[]): void {
-    this.picks = new Map(picks.map((pick) => [pickKey(pick.host, pick.dir), pick.choice]));
+    this.picks = [...picks];
+  }
+
+  private async rememberedPick(workspace: RemoteWorkspace): Promise<RemoteAgentChoice | null> {
+    const exact = this.picks.find((pick) => pick.host === workspace.host && pick.dir === workspace.dir);
+    if (exact !== undefined) return exact.choice;
+    for (const pick of this.picks) {
+      if (pick.dir === workspace.dir && (await this.deps.cloud.currentHost(pick.host)) === workspace.host) return pick.choice;
+    }
+    return null;
   }
 
   /** Claude Code 能用（或不知道）就是它；不能用时换我自己的服务；都不行就说缺什么 */
@@ -281,7 +290,7 @@ export class HandoffService {
     if (claudeCode === "no-python3") {
       return { ok: false, error: `Nothing was started: the linked computer ${quoted(workspace.host)} has no python3, so neither Claude Code nor the user's own model service can run there — tell the user.` };
     }
-    const agent = pickOwnModel({ providers: await listProviders(), parent, remembered: this.picks.get(pickKey(workspace.host, workspace.dir)) ?? null });
+    const agent = pickOwnModel({ providers: await listProviders(), parent, remembered: await this.rememberedPick(workspace) });
     if (agent === null) {
       return {
         ok: false,
@@ -339,7 +348,8 @@ export class HandoffService {
     }
     const workspaces = await this.deps.cloud.workspaces();
     if (workspaces === null) return { ok: false, error: "No linked computer is set up in this app, so there is nowhere to hand work to." };
-    const picked = pickWorkspace(workspaces, action.workspace, action.host);
+    const host = action.host === undefined || action.host.trim() === "" ? undefined : await this.deps.cloud.currentHost(action.host.trim());
+    const picked = pickWorkspace(workspaces, action.workspace, host);
     if (!picked.ok) return picked;
     const workspace = picked.workspace;
     const prompt = composeHandoffPrompt(parent.title, brief);

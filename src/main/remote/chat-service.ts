@@ -20,7 +20,7 @@ import type {
   RemoteTurn,
   RemoteUserAuthor,
 } from "../../shared/remote-sessions.ts";
-import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
+import { answersTo, findRemoteHost, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { FollowStream, type FollowEvent, type FollowState } from "./follow.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import {
@@ -261,7 +261,8 @@ export class RemoteChatService {
   /** null = 是我的，或快照里还没有它（新开）。「我」用快照的 me，与侧栏分组同一个口径 */
   private readOnlyReason(ref: RemoteSessionRef): "mirror" | "not-mine" | null {
     if (ref.mirror !== undefined) return "mirror";
-    const workspace = this.deps.getSnapshot()?.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    const snapshot = this.deps.getSnapshot();
+    const workspace = snapshot?.workspaces.find((candidate) => sameHostIn(snapshot, candidate.host, ref.host) && candidate.dir === ref.dir);
     const session = workspace?.sessions.find((candidate) => candidate.id === ref.sessionId);
     if (workspace === undefined || session === undefined) return null;
     if (session.origin !== undefined) return "mirror";
@@ -271,7 +272,7 @@ export class RemoteChatService {
   /** 快照还没有 = 没法校验 = 当连不上处理 */
   private async resolve(ref: RemoteSessionRef): Promise<Resolved> {
     const config = await this.deps.loadConfig();
-    const host = config?.hosts.find((candidate) => candidate.name === ref.host || candidate.id === ref.host);
+    const host = findRemoteHost(config, ref.host);
     if (config === null || host === undefined) {
       return { failure: "offline", detail: `no host named "${ref.host}" in remote.json` };
     }
@@ -279,7 +280,7 @@ export class RemoteChatService {
     if (snapshot === null) {
       return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
     }
-    const workspace = snapshot.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    const workspace = snapshot.workspaces.find((candidate) => answersTo(host, candidate.host) && candidate.dir === ref.dir);
     if (workspace === undefined) {
       return { failure: "unknown-workspace", detail: `${ref.dir} is not a registered workspace on ${ref.host}` };
     }
@@ -532,7 +533,7 @@ export class RemoteChatService {
     const cache = this.deps.cache ?? null;
     if (cache !== null) {
       const config = await this.deps.loadConfig();
-      const host = config?.hosts.find((candidate) => candidate.name === ref.host || candidate.id === ref.host);
+      const host = findRemoteHost(config, ref.host);
       if (this.watchers.get(key) !== watcher) return;
       if (host !== undefined) {
         watcher.cacheKey = { hostId: host.id, dir: ref.dir, sessionId: ref.sessionId, linkId: ref.mirror?.linkId ?? null };
@@ -700,7 +701,7 @@ export class RemoteChatService {
     if (snapshot === null || snapshot === mirror.checkedSnapshot) return false;
     return snapshot.workspaces.some(
       (workspace) =>
-        workspace.host === view.ref.host &&
+        sameHostIn(snapshot, workspace.host, view.ref.host) &&
         workspace.dir === view.ref.dir &&
         workspace.sessions.some((session) => session.id === view.ref.sessionId && session.origin?.linkId === mirror.linkId),
     );
@@ -1124,7 +1125,8 @@ export class RemoteChatService {
   }
 
   private summaryOf(ref: RemoteSessionRef): RemoteSnapshot["workspaces"][number]["sessions"][number] | undefined {
-    const workspace = this.deps.getSnapshot()?.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    const snapshot = this.deps.getSnapshot();
+    const workspace = snapshot?.workspaces.find((candidate) => sameHostIn(snapshot, candidate.host, ref.host) && candidate.dir === ref.dir);
     return workspace?.sessions.find((candidate) => candidate.id === ref.sessionId);
   }
 

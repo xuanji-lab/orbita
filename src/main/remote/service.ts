@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, loadRemoteConfig, renamedOf, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
@@ -173,10 +173,10 @@ export class RemoteService {
   /** 只写本机，不连互联电脑。 */
   async markNotesSeen(args: RemoteNotesSeenArgs): Promise<void> {
     const snapshot = this.currentSnapshot;
-    const workspace = snapshot?.workspaces.find((candidate) => candidate.host === args.host && candidate.id === args.workspaceId);
+    const workspace = snapshot?.workspaces.find((candidate) => sameHostIn(snapshot, candidate.host, args.host) && candidate.id === args.workspaceId);
     if (snapshot === null || workspace === undefined || workspace.me === null) return;
     const config = await this.deps.loadConfig();
-    const host = config?.hosts.find((candidate) => candidate.name === args.host);
+    const host = findRemoteHost(config, workspace.host);
     if (config === null || host === undefined) return;
     const known = new Set(workspace.notes.items.map((note) => note.id));
     if (!(await this.seen.mark(seenKey(host.id, workspace.me), args.noteIds.filter((id) => known.has(id))))) return;
@@ -278,6 +278,8 @@ export class RemoteService {
       for (const { host } of listed) this.deps.onHostReached(host);
       await this.seen.load();
       next = withSeen(next, config, this.seen);
+      const renamed = renamedOf(config);
+      if (renamed !== undefined) next = { ...next, renamed };
     } catch (error) {
       // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug；别让定时器每 5 秒抛一次未处理的 rejection
       console.warn(`[remote] 同步出错了：${error instanceof Error ? error.message : String(error)}`);
@@ -307,6 +309,7 @@ function cacheKeysOf(hostId: string, workspace: RemoteWorkspace): ViewCacheKey[]
 /** 连接时刻（syncedAt / triedAt）每次同步都变，不参与「变没变」的判断 */
 function contentKey(snapshot: RemoteSnapshot): string {
   return JSON.stringify({
+    renamed: snapshot.renamed ?? null,
     workspaces: snapshot.workspaces.map((workspace) => ({
       host: workspace.host,
       dir: workspace.dir,

@@ -5185,6 +5185,7 @@ export const zh: Messages = {
     sendBusy: (name) => `没发出去：${name} 刚开始让它干活。`,
     sendBusyAnon: "没发出去：有人刚经命令行让它干活。",
     sendOffline: (host) => `没发出去：连不上${latinGap(host, "before")}${host}。`,
+    hostGone: (host) => `设置 › 互联里已经没有叫${spaced(host)}的电脑（改了名或移除了）：从侧栏重新打开这条会话。`,
     sendSpawn: "这一轮没起来。",
     sendUnknown: (host) => `没发出去：这个目录已经不是${spaced(host)}上的工作区了。`,
     sendNoName: (host) => `没发出去：你还没在${spaced(host)}上起名字。到互联设置里起一个，然后再发一次。`,

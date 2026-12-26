@@ -3,7 +3,7 @@
  * 发送在 useChatSession 里，拿不到 App 手里的快照。
  */
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
-import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
+import { cloudRefOf, currentCloudRef, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
 import type { LinkedSessionRef } from "@shared/task-ref";
 import type { Messages } from "../../messages-en.ts";
 import { remoteChatTarget, remoteOpenPlace, type RemoteChatTarget } from "./remote-chat.ts";
@@ -14,16 +14,29 @@ export function linkedRefOf(workspace: RemoteWorkspace, session: RemoteSessionSu
   return { ref: cloudRefOf(workspace, session), title: session.title, owner: mine ? null : (session.author?.name ?? null), mine };
 }
 
+/**
+ * 改名前发出去的消息、写好的草稿里的胶囊还带着旧名字：旧名字的引用也列上（排在后面），
+ * 照样画成能点的胶囊、发送时照样展开；点开与读取都按现在的名字找
+ */
 export function linkedSessionsOf(snapshot: RemoteSnapshot | "loading" | null): LinkedSessionRef[] {
   if (snapshot === null || snapshot === "loading") return [];
-  return snapshot.workspaces.flatMap((workspace) => workspace.sessions.map((session) => linkedRefOf(workspace, session)));
+  const current = snapshot.workspaces.flatMap((workspace) => workspace.sessions.map((session) => linkedRefOf(workspace, session)));
+  const renamed = snapshot.renamed;
+  if (renamed === undefined) return current;
+  const former = Object.entries(renamed).flatMap(([old, now]) =>
+    snapshot.workspaces
+      .filter((workspace) => workspace.host === now)
+      .flatMap((workspace) => workspace.sessions.map((session) => linkedRefOf({ ...workspace, host: old }, session))),
+  );
+  return [...current, ...former];
 }
 
-/** 快照里已经没有了是 null */
+/** 快照里已经没有了是 null。改名前记下的引用按现在的名字找 */
 export function linkedTargetOf(snapshot: RemoteSnapshot | "loading" | null, ref: string): RemoteChatTarget | null {
   if (snapshot === null || snapshot === "loading") return null;
+  const wanted = currentCloudRef(snapshot.renamed, ref);
   for (const workspace of snapshot.workspaces) {
-    const session = workspace.sessions.find((candidate) => cloudRefOf(workspace, candidate) === ref);
+    const session = workspace.sessions.find((candidate) => cloudRefOf(workspace, candidate) === wanted);
     if (session !== undefined) return remoteChatTarget(workspace, snapshot.fixture === true, session);
   }
   return null;

@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
+import { currentHostName, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
 import type { MeRename } from "./me-names.ts";
 
@@ -26,7 +27,15 @@ export interface RemoteHostConfig {
   me: CloudPerson | null;
   /** 跟着「我」的名字要改、还没改成（me-names.ts）。旧版读到不认识的键照常用这台，只是不再接着改 */
   meRename?: MeRename;
+  /**
+   * 在设置里改名之前用过的名字，最近的在最后。改名前开着的会话、记下的草稿与交接都按名字认电脑，据此跟到现在的名字。
+   * 旧版读到不认识的键照常用这台；它写回去时会丢掉这一项，之后旧名字就跟不过来了
+   */
+  formerNames?: string[];
 }
+
+/** 记这么多个就够：再早的名字早就没有开着的东西指着了 */
+export const FORMER_NAMES_KEEP = 8;
 
 export interface RemoteLinkConfig {
   /** `lk-` + 16 位十六进制：互联电脑上 mirrors/<linkId>/ */
@@ -87,7 +96,15 @@ function parseHost(raw: unknown, seen: Set<string>): RemoteHostConfig | null {
   if (raw["claudePath"] !== undefined && claudePath === null) return null;
   const me = parseMe(raw["me"]);
   const meRename = me === null ? null : parseMeRename(raw["meRename"]);
-  return { id, name, ssh, claudeConfigDir, claudePath, me, ...(meRename === null ? {} : { meRename }) };
+  const formerNames = parseFormerNames(raw["formerNames"], name);
+  return { id, name, ssh, claudeConfigDir, claudePath, me, ...(meRename === null ? {} : { meRename }), ...(formerNames.length === 0 ? {} : { formerNames }) };
+}
+
+/** 坏了就当没有：改名跟随是锦上添花，不该让整台电脑消失 */
+function parseFormerNames(raw: unknown, name: string): string[] {
+  if (!Array.isArray(raw)) return [];
+  const names = raw.map(nonEmptyString).filter((each): each is string => each !== null && each !== name && each.length <= 200);
+  return [...new Set(names)].slice(-FORMER_NAMES_KEEP);
 }
 
 function parseMeRename(raw: unknown): MeRename | null {
@@ -130,6 +147,51 @@ function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>
       ? { transformRev: raw["transformRev"] }
       : {}),
   };
+}
+
+/** 按 id、现在的名字、改名前的名字认电脑（按这个先后：别的电脑后来起了同一个名字时，现在叫这个名字的那台赢） */
+export function findRemoteHost(config: RemoteConfig | null, nameOrId: string): RemoteHostConfig | undefined {
+  if (config === null) return undefined;
+  return (
+    config.hosts.find((host) => host.id === nameOrId) ??
+    config.hosts.find((host) => host.name === nameOrId) ??
+    config.hosts.find((host) => host.formerNames?.includes(nameOrId) === true)
+  );
+}
+
+/** 快照里带的那份：改名前的名字 → 现在的名字；没有改过名的电脑时是 undefined */
+export function renamedOf(config: RemoteConfig): Record<string, string> | undefined {
+  const current = new Set(config.hosts.map((host) => host.name));
+  const renamed: Record<string, string> = {};
+  for (const host of config.hosts) {
+    for (const former of host.formerNames ?? []) if (!current.has(former) && !Object.hasOwn(renamed, former)) renamed[former] = host.name;
+  }
+  return Object.keys(renamed).length === 0 ? undefined : renamed;
+}
+
+/** 改名：旧名字记进这台的足迹；新名字从所有电脑的足迹里拿掉（它现在明确指这台） */
+export function withRename(config: RemoteConfig, id: string, name: string): RemoteConfig {
+  return {
+    ...config,
+    hosts: config.hosts.map((host) => {
+      const others = (host.formerNames ?? []).filter((former) => former !== name);
+      const trail = host.id === id && host.name !== name ? [...others.filter((former) => former !== host.name), host.name].slice(-FORMER_NAMES_KEEP) : others;
+      const next: RemoteHostConfig = { ...host, ...(host.id === id ? { name } : {}) };
+      if (trail.length === 0) delete next.formerNames;
+      else next.formerNames = trail;
+      return next;
+    }),
+  };
+}
+
+/** 这个名字是不是指这台：现在的名字或改名前的 */
+export function answersTo(host: RemoteHostConfig, name: string): boolean {
+  return host.name === name || host.formerNames?.includes(name) === true;
+}
+
+/** 快照里的两个名字指不指同一台（改名前后的名字算同一台） */
+export function sameHostIn(snapshot: Pick<RemoteSnapshot, "renamed"> | null | undefined, a: string, b: string): boolean {
+  return a === b || currentHostName(snapshot?.renamed, a) === currentHostName(snapshot?.renamed, b);
 }
 
 export function parseRemoteConfig(raw: unknown, warn: (message: string) => void = console.warn): RemoteConfig {
@@ -191,6 +253,7 @@ export function serializeRemoteConfig(config: RemoteConfig): string {
     ...(host.claudePath === null ? {} : { claudePath: host.claudePath }),
     ...(host.me === null ? {} : { me: { id: host.me.id, name: host.me.name } }),
     ...(host.me === null || host.meRename === undefined ? {} : { meRename: { name: host.meRename.name, state: host.meRename.state } }),
+    ...(host.formerNames === undefined || host.formerNames.length === 0 ? {} : { formerNames: host.formerNames }),
   }));
   const links = config.links.map((link) => ({
     linkId: link.linkId,

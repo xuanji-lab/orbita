@@ -695,6 +695,7 @@ void app.whenReady().then(async () => {
   // 否则走 RemoteService 经 SSH 读服务器，<configDir>/remote.json 不在时 list 回 null、侧栏不出现它。
   // 订阅按 webContents 记（ipc.ts 把 sender 生命周期翻成退订），有订阅者时每 5 秒同步、变了逐个推
   const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
+  const handoffStore = new HandoffStore(join(configDir, remoteScene === null ? "handoffs.json" : "handoffs-fixture.json"));
   // 远程会话的本机缓存（view-cache.ts）：打开看过的会话先画上次看到的，再去互联电脑核对。fixture 用另一个目录，
   // 合成数据与真的缓存互不相混
   const remoteViewCache = new ViewCache({ dir: join(configDir, remoteScene === null ? "remote-view-cache" : "remote-view-cache-fixture") });
@@ -749,6 +750,15 @@ void app.whenReady().then(async () => {
       void remoteLastSync.removeHost(id);
       void personPictures.dropHost(id);
       void remoteLines?.drop(id);
+    },
+    // 改名：记着旧名字的交接改过来，面板那几行跟着刷新
+    onComputerRenamed: (_id, from, to) => {
+      void handoffStore
+        .renameHost(from, to)
+        .then(async (parents) => {
+          for (const parentId of parents) broadcastHandoffEvent({ type: "changed", parentId, handoffs: await handoffs.views(parentId) });
+        })
+        .catch((error: unknown) => console.warn(`[handoff] 改名后改交接记录失败：${error instanceof Error ? error.message : String(error)}`));
     },
     onWorkspaceRemoved: (id, dir) => {
       void remoteViewCache.removeWorkspace(id, dir);
@@ -911,7 +921,7 @@ void app.whenReady().then(async () => {
   // 交给互联电脑（main/handoff/）：账在 <userData>/handoffs.json（fixture 用另一份，合成数据与真的不相混）；
   // 看守有在跑的交接时每分钟问一次，启动（建完主窗口后）与唤醒时立刻问
   const handoffs = new HandoffService({
-    store: new HandoffStore(join(configDir, remoteScene === null ? "handoffs.json" : "handoffs-fixture.json")),
+    store: handoffStore,
     cloud: handoffCloud,
     channels,
     sessions,

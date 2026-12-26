@@ -227,6 +227,11 @@ export interface HostListing {
 const HELPER_LIST_CAP = 500;
 
 /** 会话不说「在跑 / 在等」（那是此刻的事，此刻看不到）、副本不说主人在线；出错的照旧（已经发生过的事）。 */
+function withHostName(workspace: RemoteWorkspace, name: string): RemoteWorkspace {
+  if (workspace.host === name) return workspace;
+  return { ...workspace, host: name, sessions: workspace.sessions.map((session) => ({ ...session, host: name })) };
+}
+
 export function offlineWorkspace(old: RemoteWorkspace, triedAt: number, reason: RemoteOfflineReason): RemoteWorkspace {
   return {
     ...old,
@@ -381,8 +386,9 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
     console.warn(
       `[remote] ${host.name}（${host.ssh}）同步失败：${synced.failure instanceof Error ? synced.failure.message : String(synced.failure)}`,
     );
-    for (const old of previous?.workspaces.filter((workspace) => workspace.host === host.name) ?? []) {
-      workspaces.push(offlineWorkspace(old, now, reason));
+    // 刚改过名、还没连上：上一份快照里还是旧名字，照样留着，换成现在的名字
+    for (const old of previous?.workspaces.filter((workspace) => workspace.host === host.name || host.formerNames?.includes(workspace.host) === true) ?? []) {
+      workspaces.push(offlineWorkspace(withHostName(old, host.name), now, reason));
     }
   }
   return { workspaces };

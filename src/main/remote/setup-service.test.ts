@@ -70,7 +70,8 @@ describe("互联电脑配置的增删改（原子写 remote.json）", () => {
       await writeFile(configPath, JSON.stringify(raw), "utf8");
       await setup.update({ id, name: "云电脑", ssh: "100.64.0.10", claudeConfigDir: "/home/dev/.claude" });
       const config = await loadRemoteConfig(configPath);
-      assert.deepEqual(config?.hosts[0], { id, name: "云电脑", ssh: "100.64.0.10", claudeConfigDir: "/home/dev/.claude", claudePath: "/opt/claude", me: null });
+      // 改了名：旧名字记进足迹（改名前开着的会话据此跟过来）
+      assert.deepEqual(config?.hosts[0], { id, name: "云电脑", ssh: "100.64.0.10", claudeConfigDir: "/home/dev/.claude", claudePath: "/opt/claude", me: null, formerNames: ["gpubox"] });
       await assert.rejects(setup.add({ name: "云电脑", ssh: "x", claudeConfigDir: null }), /already exists/);
       // 这台上有一条共享关联：移除互联电脑只丢本机的关联记录（并通知上传侧停手），互联电脑上的副本不动
       const withLink = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;

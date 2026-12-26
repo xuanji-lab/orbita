@@ -4,6 +4,7 @@
  * 思考档是 --effort 收的档位（ultracode 不是档位，不列）。读回来的值按契约再验一遍，手改过的坏值当没选。
  */
 import { isRemoteEffort, isRemoteModel, type RemoteEffort, type RemoteSessionRef } from "../../../../shared/remote-sessions.ts";
+import { renamedEntries } from "./renamed-keys.ts";
 
 export interface RemoteChoice {
   /** null = 互联电脑的默认 */
@@ -63,6 +64,18 @@ export function setRemoteChoice(host: string, dir: string, choice: RemoteChoice,
   for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES))) delete all[stale];
   try {
     storage.setItem(KEY, JSON.stringify(all));
+  } catch {
+    // 满了 / 被禁：记不住就记不住
+  }
+}
+
+/** 改名前的电脑名下记着的模型与思考档换到现在的名字下 */
+export function renameChoiceHosts(renamed: Readonly<Record<string, string>>, storage: ChoiceStorage | null = browserStorage()): void {
+  if (storage === null) return;
+  const next = renamedEntries(readAll(storage), renamed);
+  if (next === null) return;
+  try {
+    storage.setItem(KEY, JSON.stringify(next));
   } catch {
     // 满了 / 被禁：记不住就记不住
   }

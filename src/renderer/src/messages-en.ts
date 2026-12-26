@@ -5489,6 +5489,7 @@ export const en = {
     sendBusy: (name: string) => `Not sent: ${name} just started a turn.`,
     sendBusyAnon: "Not sent: someone just started a turn from the command line.",
     sendOffline: (host: string) => `Not sent: can't reach ${host}.`,
+    hostGone: (host: string) => `Settings › Interconnect no longer has a computer called ${host} (it was renamed or removed): open this session again from the sidebar.`,
     sendSpawn: "The turn didn't start.",
     sendUnknown: (host: string) => `Not sent: this folder is no longer a workspace on ${host}.`,
     sendNoName: (host: string) => `Not sent: you haven't chosen a name on ${host} yet. Choose one in the Interconnect settings, then send again.`,

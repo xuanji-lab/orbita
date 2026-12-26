@@ -19,7 +19,7 @@ import {
   type RemoteOutputsResult,
 } from "../../shared/remote-outputs.ts";
 import type { RemoteSessionRef, RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
+import { answersTo, findRemoteHost, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudSkew } from "./mirror-read.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -107,11 +107,11 @@ export class RemoteOutputsService implements RemoteOutputsSource {
 
   private async resolve(ref: RemoteSessionRef): Promise<Resolved> {
     const config = await this.deps.loadConfig();
-    const host = config?.hosts.find((candidate) => candidate.name === ref.host || candidate.id === ref.host);
+    const host = findRemoteHost(config, ref.host);
     if (config === null || host === undefined) return { failure: "offline", detail: `no host named "${ref.host}" in remote.json` };
     const snapshot = this.deps.getSnapshot();
     if (snapshot === null) return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
-    const workspace = snapshot.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    const workspace = snapshot.workspaces.find((candidate) => answersTo(host, candidate.host) && candidate.dir === ref.dir);
     if (workspace === undefined) return { failure: "missing", detail: `${ref.dir} is not a registered workspace on ${ref.host}` };
     const session = workspace.sessions.find((candidate) => candidate.id === ref.sessionId && candidate.origin?.linkId === ref.mirror?.linkId);
     if (session === undefined) return { failure: "missing", detail: "this session is not in the latest listing" };

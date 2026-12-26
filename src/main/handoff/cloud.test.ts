@@ -90,6 +90,19 @@ describe("realHandoffCloud", () => {
     assert.deepEqual(asked, ["ok", "unknown-login", "none", "expired", "bare", "down", "gone"]);
     assert.equal(linkedClaudeCodeOf(null), null);
   });
+  it("改过名的电脑：旧名字按快照里的 renamed 换成现在的名字，别的原样", async () => {
+    const cloud = realHandoffCloud({
+      listing: () => Promise.resolve({ workspaces: [], renamed: { "old-box": "lab" } }),
+      chat: {
+        send: () => Promise.resolve({ started: true, turnId: "0123456789ab" }),
+        stop: () => Promise.resolve({ stopped: true }),
+        turnOutcome: () => Promise.resolve({ state: "running" }),
+      },
+      probe: () => Promise.resolve(null),
+    });
+    assert.equal(await cloud.currentHost("old-box"), "lab");
+    assert.equal(await cloud.currentHost("gpubox"), "gpubox");
+  });
 });
 
 const CHOICE = { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "medium" as const };
