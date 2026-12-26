@@ -1,7 +1,13 @@
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { describe, it } from "node:test";
-import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf,
+import { GALAXY_TILT, galaxyBatterySaverOf,
+  ANSWER_PREFERENCE_MAX_LENGTH,
+  answerPreferencesFor, galaxyZoomOf, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf,
   APP_MODE_DEFAULT,
+  effectiveAppMode,
+  FEATURE_IDS,
+  featureOn,
+  featuresOff,
   ORCHESTRA_VIEW_DEFAULT,
   ORCHESTRA_ENTRY_DEFAULT,
   sessionCompaction,
@@ -683,6 +689,33 @@ describe("parseSettings 的常驻对话指针与入口选择（按工作区记�
   });
 });
 
+describe("回答偏好（全局一层 + 按工作区一层）", () => {
+  it("原文留下（不 trim，设置页逐字编辑）；全空白、超长、非字符串都不落键", () => {
+    deepStrictEqual(parseSettings({ answerPreference: "  能画图就画图\n" }).answerPreference, "  能画图就画图\n");
+    const limit = "x".repeat(ANSWER_PREFERENCE_MAX_LENGTH);
+    deepStrictEqual(parseSettings({ answerPreference: limit }).answerPreference, limit);
+    for (const bad of ["", "  \n ", `${limit}x`, 3, null, ["a"]]) deepStrictEqual("answerPreference" in parseSettings({ answerPreference: bad }), false);
+  });
+
+  it("工作区一层按 id 记，坏项逐个丢；一项不剩就不落键", () => {
+    deepStrictEqual(
+      parseSettings({ workspaceAnswerPreferences: { ws1: "只要文字", ws2: "", ws3: " ", "": "x", ws4: 1, ws5: "y".repeat(501) } }).workspaceAnswerPreferences,
+      { ws1: "只要文字" },
+    );
+    for (const bad of [null, "a", ["a"], {}, { ws1: "" }]) deepStrictEqual("workspaceAnswerPreferences" in parseSettings({ workspaceAnswerPreferences: bad }), false);
+  });
+
+  it("answerPreferencesFor：两层都有就都带；别的工作区 / 不属于工作区只带全局；都没有 = undefined", () => {
+    const settings = { answerPreference: "G", workspaceAnswerPreferences: { ws1: "W" } };
+    deepStrictEqual(answerPreferencesFor(settings, "ws1"), { global: "G", workspace: "W" });
+    deepStrictEqual(answerPreferencesFor(settings, "ws2"), { global: "G" });
+    deepStrictEqual(answerPreferencesFor(settings, null), { global: "G" });
+    deepStrictEqual(answerPreferencesFor({ workspaceAnswerPreferences: { ws1: "W" } }, "ws1"), { workspace: "W" });
+    deepStrictEqual(answerPreferencesFor({}, "ws1"), undefined);
+    deepStrictEqual(answerPreferencesFor({ workspaceAnswerPreferences: { ws1: "W" } }, null), undefined);
+  });
+});
+
 describe("sessionCompaction（会话级自动压缩开关 × 全局偏好）", () => {
   it("会话关了自动压缩：只关 enabled，阈值照全局；没关 / 缺席：原样是全局", () => {
     const global = { reservePercent: 30, enabled: true };
@@ -712,6 +745,51 @@ describe("parseSettings 的 sidebarAgeDays（左栏时间范围）", () => {
     const current = parseSettings({ sidebarAgeDays: 3 });
     deepStrictEqual(current.sidebarAgeDays, 3);
     deepStrictEqual("sidebarAgeDays" in parseSettings({ ...current, sidebarAgeDays: null }), false);
+  });
+});
+
+describe("parseSettings 的 features（设置 › 功能）", () => {
+  it("缺席与空表都不落键，每一项都算开着", () => {
+    deepStrictEqual("features" in parseSettings({}), false);
+    deepStrictEqual("features" in parseSettings({ features: {} }), false);
+    for (const id of FEATURE_IDS) deepStrictEqual(featureOn(parseSettings({}), id), true);
+    deepStrictEqual(featuresOff(parseSettings({})), []);
+  });
+
+  it("只认表里的 id 与布尔值", () => {
+    deepStrictEqual(
+      parseSettings({ features: { memory: false, office: true, "made-up": false, paper: "no" } }).features,
+      { memory: false, office: true },
+    );
+    deepStrictEqual(parseSettings({ features: [false] }).features, undefined);
+  });
+
+  it("featuresOff 按表序列出关着的项，写 true 与缺席同义", () => {
+    const settings = parseSettings({ features: { office: false, memory: false, paper: true } });
+    deepStrictEqual(featuresOff(settings), ["memory", "office"]);
+    deepStrictEqual(featureOn(settings, "paper"), true);
+    deepStrictEqual(featureOn(settings, "automation"), true);
+  });
+
+  it("子会话关着时编排形态按单智能体走，盘上的 appMode 原样留着", () => {
+    const settings = parseSettings({ appMode: "orchestrate", features: { "sub-sessions": false } });
+    deepStrictEqual(settings.appMode, "orchestrate");
+    deepStrictEqual(effectiveAppMode(settings), "agent");
+    deepStrictEqual(effectiveAppMode(parseSettings({ appMode: "orchestrate" })), "orchestrate");
+    deepStrictEqual(effectiveAppMode(parseSettings({})), APP_MODE_DEFAULT);
+  });
+
+  it("子会话关着：聊天仍是聊天、智能体仍是智能体，只有编排退成智能体，盘上的值不动", () => {
+    const off = { "sub-sessions": false } as const;
+    const chat = parseSettings({ appMode: "chat", features: off });
+    deepStrictEqual(effectiveAppMode(chat), "chat");
+    deepStrictEqual(chat.appMode, "chat");
+    deepStrictEqual(effectiveAppMode(parseSettings({ appMode: "agent", features: off })), "agent");
+    const orchestrate = parseSettings({ appMode: "orchestrate", features: off });
+    deepStrictEqual(effectiveAppMode(orchestrate), "agent");
+    deepStrictEqual(orchestrate.appMode, "orchestrate");
+    deepStrictEqual(effectiveAppMode(parseSettings({ features: off })), APP_MODE_DEFAULT);
+    deepStrictEqual(effectiveAppMode(parseSettings({ appMode: "chat" })), "chat");
   });
 });
 

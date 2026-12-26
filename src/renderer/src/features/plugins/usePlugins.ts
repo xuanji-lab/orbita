@@ -4,10 +4,12 @@
  * 不做乐观更新——旧技能的 global / 工作区互斥由主进程执行，乐观更新会把被删的那条留在屏幕上
  * （同 useSkills 的纪律）。读失败不清空手里那份。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import type { PluginScope, PluginView } from "@shared/plugin";
 import { api } from "../../api";
 import { publishPluginNames } from "./usePluginNames.ts";
+import { FeaturesContext } from "../../feature-switches.ts";
+import { featuresOff } from "@shared/settings";
 import { LOADING, READY, failed, type LoadState } from "../chat/load-state";
 
 export interface PluginsState {
@@ -24,6 +26,7 @@ export function usePlugins(active: boolean): PluginsState {
   const [plugins, setPlugins] = useState<PluginView[]>([]);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [load, setLoad] = useState<LoadState>(LOADING);
+  const offKey = featuresOff({ features: useContext(FeaturesContext) }).join(",");
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -45,10 +48,11 @@ export function usePlugins(active: boolean): PluginsState {
     });
   }, [active, refresh]);
 
-  // 每次打开都重读：用户很可能刚在文件管理器里动过插件目录，或在旧面板里拨过技能
+  // 每次打开都重读：用户很可能刚在文件管理器里动过插件目录，或在旧面板里拨过技能；
+  // 设置 › 功能拨了开关也重读（关着的功能，它的内置插件不列）
   useEffect(() => {
     if (active) void refresh();
-  }, [active, refresh]);
+  }, [active, refresh, offKey]);
 
   const setScope = useCallback(
     async (id: string, scope: PluginScope): Promise<void> => {

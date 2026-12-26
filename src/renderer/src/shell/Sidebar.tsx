@@ -25,6 +25,7 @@ import {
 } from "./sidebar-selection.ts";
 import { api } from "../api";
 import { useExperimentalFeature } from "../experimental.ts";
+import { useFeature } from "../feature-switches.ts";
 import type { ChatSession } from "../features/chat/useChatSession";
 import { chatSessions, childSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
@@ -49,7 +50,7 @@ import {
   type SidebarAgeDays,
   type UsagePetPref,
 } from "@shared/settings";
-import { SETTINGS_TABS, type SettingsTab } from "../features/settings/settings-tabs.ts";
+import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "../features/settings/settings-tabs.ts";
 import { describeList } from "../features/chat/load-state.ts";
 import { rowStatusIcon } from "./row-status.ts";
 import { aggregateRunStates, runStateLabel, runStateOf } from "../features/notify/completion-notice.ts";
@@ -220,6 +221,9 @@ export function Sidebar(props: {
   const { session } = props;
   // 电脑使用开关：关着时设置导航不列这一页（内容侧的门在 SettingsView 里，两处同源）
   const computerUse = useExperimentalFeature("computer-use");
+  const paperOn = useFeature("paper");
+  const browserOn = useFeature("browser");
+  const subSessionsOn = useFeature("sub-sessions");
   // 每分钟重渲染一次：行尾「刚刚 / N 分钟」与时间范围都在渲染时按 Date.now() 现算（理由见 use-minute-tick.ts）
   useMinuteTick();
   // 编排列表：滚动条不占行宽（内容右缘不随滚动条左移）、没滚到底时底部渐隐；单智能体的列表原样
@@ -642,15 +646,17 @@ export function Sidebar(props: {
         <ModeChip active={props.appMode === "agent"} title={t.sidebar.agentModeTip} onClick={() => switchMode("agent")}>
           {t.sidebar.agentMode}
         </ModeChip>
-        <ModeChip
-          active={props.appMode === "orchestrate"}
-          title={t.sidebar.orchestrateTip}
-          onClick={() => switchMode("orchestrate")}
-        >
-          {t.sidebar.orchestrate}
-          {/* 阶段标签：编排仍在打磨。产品阶段名，中英文界面都写 Beta，不进 i18n */}
-          <span className="mode-tab-stage">Beta</span>
-        </ModeChip>
+        {subSessionsOn && (
+          <ModeChip
+            active={props.appMode === "orchestrate"}
+            title={t.sidebar.orchestrateTip}
+            onClick={() => switchMode("orchestrate")}
+          >
+            {t.sidebar.orchestrate}
+            {/* 阶段标签：编排仍在打磨。产品阶段名，中英文界面都写 Beta，不进 i18n */}
+            <span className="mode-tab-stage">Beta</span>
+          </ModeChip>
+        )}
       </div>
 
       {listView && (selecting || moveNote !== null) && (
@@ -783,7 +789,7 @@ export function Sidebar(props: {
         ) : settingsOpen ? (
           <>
             <NodeLabel>{t.common.settings}</NodeLabel>
-            {SETTINGS_TABS.filter((tab) => tab.id !== "computer-use" || computerUse).map((tab) => (
+            {SETTINGS_TABS.filter((tab) => settingsTabShown(tab.id, { computerUse, paper: paperOn, browser: browserOn })).map((tab) => (
               <NavRow
                 key={tab.id}
                 icon={tab.icon}

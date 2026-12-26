@@ -123,6 +123,29 @@ export type AvatarModelChoice = ModelPair | "sub_session";
 export const EXPERIMENTAL_FEATURE_IDS = ["intent-system", "computer-use"] as const;
 export type ExperimentalFeatureId = (typeof EXPERIMENTAL_FEATURE_IDS)[number];
 
+export const FEATURE_IDS = [
+  "memory",
+  "automation",
+  "sub-sessions",
+  "paper",
+  "docs-slides",
+  "office",
+  "terminal",
+  "browser",
+  "skills-plugins",
+  "interconnect",
+  "external-sessions",
+] as const;
+export type FeatureId = (typeof FEATURE_IDS)[number];
+
+export function featureOn(settings: Pick<AppSettings, "features"> | undefined, id: FeatureId): boolean {
+  return settings?.features?.[id] !== false;
+}
+
+export function featuresOff(settings: Pick<AppSettings, "features"> | undefined): FeatureId[] {
+  return FEATURE_IDS.filter((id) => !featureOn(settings, id));
+}
+
 /**
  * 意图系统（实验）的设置面。**只在实验开关 `intent-system` 打开时生效**——关着时
  * 整条链路不碰：不连服务、不拦消息、不出任何 UI（B0 纪律）。字段全部可选，
@@ -498,6 +521,10 @@ export interface AppSettings {
    * 只认布尔，同 gitAttribution 的纪律。改动下一轮对话即生效（主进程每轮现读）。
    */
   planFirst?: boolean;
+  /** 用户希望回答怎样呈现（全局一层）。每条用户消息的 `<user_context>` 里带给模型；缺席 = 不带 */
+  answerPreference?: string;
+  /** 工作区自己的那一层，键 = 工作区 id；与全局同时发，冲突时工作区的说了算。按键合并写入，值为空串 = 删掉这一项 */
+  workspaceAnswerPreferences?: Readonly<Record<string, string>>;
   /**
    * 家务活模型：给任务起名、迁移的「跳过随手一句」检查这类小活的专用模型。
    * **缺席 = 各自退回会话当时的模型**（起名）或置灰不可用（随手一句检查，
@@ -660,6 +687,7 @@ export interface AppSettings {
    * `pdf-citations` 不在表里，解析时丢掉，开着关着都不再有任何效果。
    */
   experimentalFeatures?: Partial<Record<ExperimentalFeatureId, boolean>>;
+  features?: Partial<Record<FeatureId, boolean>>;
 }
 
 /** 卡片墙的尺寸：模型服务页与插件页共用（同一套大 / 小卡） */
@@ -693,6 +721,12 @@ export const BOARD_DAYS_DEFAULT: BoardDays = 5;
 export const APP_MODES = ["chat", "agent", "orchestrate"] as const;
 export type AppMode = (typeof APP_MODES)[number];
 export const APP_MODE_DEFAULT: AppMode = "agent";
+
+/** 只有编排靠子会话：子会话关着时编排退成智能体，聊天不受影响；盘上的 appMode 不改，子会话再打开，编排形态原样回来 */
+export function effectiveAppMode(settings: Pick<AppSettings, "appMode" | "features">): AppMode {
+  const mode = settings.appMode ?? APP_MODE_DEFAULT;
+  return mode === "orchestrate" && !featureOn(settings, "sub-sessions") ? "agent" : mode;
+}
 
 export function isAppMode(value: unknown): value is AppMode {
   return (APP_MODES as readonly unknown[]).includes(value);
@@ -735,6 +769,32 @@ function parseKeyed<V>(value: unknown, valid: (item: unknown) => item is V): Rec
 
 function isSessionId(value: unknown): value is string {
   return typeof value === "string" && value !== "";
+}
+
+export const ANSWER_PREFERENCE_MAX_LENGTH = 500;
+
+/** 存的是原文（不 trim）：设置页逐字编辑，trim 会吃掉正在打的空格。只有全空白算没有 */
+export function isAnswerPreference(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" && value.length <= ANSWER_PREFERENCE_MAX_LENGTH;
+}
+
+export interface AnswerPreferences {
+  global?: string;
+  workspace?: string;
+}
+
+/** 一轮要带的偏好：全局一层 + 会话所属工作区那一层；两层都没有时为 undefined（开轮命令不带这个键） */
+export function answerPreferencesFor(
+  settings: Pick<AppSettings, "answerPreference" | "workspaceAnswerPreferences">,
+  workspaceId: string | null,
+): AnswerPreferences | undefined {
+  const global = settings.answerPreference;
+  const workspace = workspaceId === null ? undefined : settings.workspaceAnswerPreferences?.[workspaceId];
+  if (global === undefined && workspace === undefined) return undefined;
+  return {
+    ...(global === undefined ? {} : { global }),
+    ...(workspace === undefined ? {} : { workspace }),
+  };
 }
 
 /**
@@ -1010,6 +1070,8 @@ export function parseSettings(raw: unknown): AppSettings {
     docPaper?: unknown;
     gitAttribution?: unknown;
     planFirst?: unknown;
+    answerPreference?: unknown;
+    workspaceAnswerPreferences?: unknown;
     choreModel?: unknown;
     /** 旧键（只管起名的时代）：choreModel 缺席时读它，选过的用户不用重选 */
     titleModel?: unknown;
@@ -1036,6 +1098,7 @@ export function parseSettings(raw: unknown): AppSettings {
     /** 旧键（2026-10-25 之前）：providersPage.cardSize 缺席时读它，任何一次写入都把它从盘上带走 */
     providerCardSize?: unknown;
     experimentalFeatures?: unknown;
+    features?: unknown;
     /** 电脑使用（沙箱）的设置子对象 */
     computerUse?: unknown;
     /** 意图系统（实验）的设置子对象 */
@@ -1053,6 +1116,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const compaction = parseCompaction(record.compaction);
   const orchestraMain = parseKeyed(record.orchestraMain, isSessionId);
   const orchestraEntry = parseKeyed(record.orchestraEntry, isOrchestraEntry);
+  const workspaceAnswerPreferences = parseKeyed(record.workspaceAnswerPreferences, isAnswerPreference);
   // 旧键 titleModel 只在读这一层兼容：解析产物永远是 choreModel，任何一次写入
   // （parseSettings 白名单重建整个对象）都会把旧键从盘上带走
   const choreModel = parseModelPair(record.choreModel) ?? parseModelPair(record.titleModel);
@@ -1068,6 +1132,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const usagePet = parseUsagePet(record.usagePet);
   // 实验功能逐项开关（含旧键迁移，见 parseExperimentalFeatures）
   const experimentalFeatures = parseExperimentalFeatures(record.experimentalFeatures);
+  const features = parseFeatures(record.features);
   const computerUse = parseComputerUse(record.computerUse);
   const intent = parseIntentSettings(record.intent);
   const vector = parseVectorSettings(record.vector);
@@ -1135,6 +1200,8 @@ export function parseSettings(raw: unknown): AppSettings {
       : {}),
     // 同上：非布尔丢掉，缺席 = 关
     ...(typeof record.planFirst === "boolean" ? { planFirst: record.planFirst } : {}),
+    ...(isAnswerPreference(record.answerPreference) ? { answerPreference: record.answerPreference } : {}),
+    ...(workspaceAnswerPreferences === undefined ? {} : { workspaceAnswerPreferences }),
     // 同 gitAttribution 的纪律：非布尔丢掉，缺席 = 折叠（现状）
     ...(typeof record.collapsePastedText === "boolean"
       ? { collapsePastedText: record.collapsePastedText }
@@ -1203,6 +1270,7 @@ export function parseSettings(raw: unknown): AppSettings {
     // 只认布尔（同 gitAttribution 的纪律）："yes" 这类手改值该被丢掉，而不是当成真；
     // 逐项开关下「全关」不落键（空表 undefined，同 starredModels 的纪律）
     ...(experimentalFeatures === undefined ? {} : { experimentalFeatures }),
+    ...(features === undefined ? {} : { features }),
     ...(computerUse === undefined ? {} : { computerUse }),
     ...(intent === undefined ? {} : { intent }),
     ...(vector === undefined ? {} : { vector }),
@@ -1239,6 +1307,16 @@ function parseExperimentalFeatures(raw: unknown): Partial<Record<ExperimentalFea
       const value = (raw as Record<string, unknown>)[id];
       if (typeof value === "boolean") out[id] = value;
     }
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+function parseFeatures(raw: unknown): Partial<Record<FeatureId, boolean>> | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const out: Partial<Record<FeatureId, boolean>> = {};
+  for (const id of FEATURE_IDS) {
+    const value = (raw as Record<string, unknown>)[id];
+    if (typeof value === "boolean") out[id] = value;
   }
   return Object.keys(out).length === 0 ? undefined : out;
 }

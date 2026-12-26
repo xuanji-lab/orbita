@@ -8,6 +8,7 @@ import type { Messages } from "../../messages-en.ts";
 import { Icon } from "../../shell/Icon";
 import { StatusPie } from "../../shell/StatusPie";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
+import { useFeature } from "../../feature-switches.ts";
 import { requestOpenPanel, requestOpenPluginBoard, requestRevealBoard } from "../../shell/open-panel.ts";
 import type { SessionEntry } from "../chat/session-states.ts";
 import type { ChatSession, SessionEngine } from "../chat/useChatSession";
@@ -150,8 +151,10 @@ export function ChatStatus(props: {
   const channels = useParentChannels(sessionId, kidIds);
   const childDigests = useChildDigests(kids);
   const assign = useMemo(() => delegationSteps(folded.slim, timeline), [folded, timeline]);
-  const terminals = useLiveTerminals(useMemo(() => digestTerminals(folded), [folded]));
-  const automations = useSessionAutomations(sessionId);
+  const liveTerminals = useLiveTerminals(useMemo(() => digestTerminals(folded), [folded]));
+  const terminals = useFeature("terminal") ? liveTerminals : [];
+  const sessionAutomations = useSessionAutomations(sessionId);
+  const automations = useFeature("automation") ? sessionAutomations : [];
 
   // ── 走表：只有在跑项才走；窗口不在前台停；不到一分钟按秒、否则按分钟跳（chat-status.ts 的 nextTickIn）──
   const [now, setNow] = useState(() => Date.now());
@@ -199,6 +202,7 @@ export function ChatStatus(props: {
 
   // ── 记忆（第二版「这次用到的」只留这一行：用户 20:58「技能、网页、上传的文件可以不要掉」）──
   const memory = useMemorySession(sessionId);
+  const memoryOn = useFeature("memory");
   const remembered = memory.data?.turns.flatMap((turn) => turn.remembered) ?? [];
   const usedMemory = dedupeBy(memory.data?.turns.flatMap((turn) => turn.used) ?? [], (hit) => hit.id);
 
@@ -316,7 +320,7 @@ export function ChatStatus(props: {
 
           {outputs.length > 0 && <OutputsSection memo={memo} outputs={outputs} scope={scope} onOpened={keepOpen} />}
 
-          {usedMemory.length + remembered.length > 0 && (
+          {memoryOn && usedMemory.length + remembered.length > 0 && (
             <MemoryRow
               read={usedMemory.length}
               remembered={remembered.length}

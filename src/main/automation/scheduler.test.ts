@@ -313,6 +313,7 @@ interface Launched {
 
 function harness(options: { launchError?: Error; deliverError?: Error } = {}) {
   const clock = { now: T0 };
+  const feature = { on: true };
   const store = new AutomationStore(dir);
   const launches: Launched[] = [];
   const delivers: { number: number; at: number; automation: Automation }[] = [];
@@ -343,6 +344,7 @@ function harness(options: { launchError?: Error; deliverError?: Error } = {}) {
     },
     onActiveChange: (count) => activeChanges.push(count),
     newId: () => `id${(counter += 1)}`,
+    enabled: async () => feature.on,
   });
   /**
    * 等串行队列里排着的事都跑完（事件收尾是异步入队的，store 写盘是真文件 I/O，光让出事件循环不够）。
@@ -355,7 +357,7 @@ function harness(options: { launchError?: Error; deliverError?: Error } = {}) {
     }
     for (let i = 0; i < 200 && !until(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
   };
-  return { clock, store, scheduler, launches, delivers, aborts, activeChanges, state, busy, existing, settled };
+  return { clock, store, scheduler, launches, delivers, aborts, activeChanges, state, busy, existing, settled, feature };
 }
 
 const answerEvent = (sessionId: string, text: string): AgentEvent => ({
@@ -429,6 +431,21 @@ describe("AutomationScheduler：new_session", () => {
     h.clock.now = T0 + MIN + LATE_MS - 1;
     await h.scheduler.tick();
     assert.equal(h.launches[0]?.trigger, "schedule");
+  });
+
+  test("功能关着：到点不开会话、立即运行被拒、排期与记录原样；打开后照常触发", async () => {
+    const h = harness();
+    await h.store.insert(makeAutomation({ id: "a", nextRunAt: T0 }));
+    const before = await h.store.get("a");
+    h.feature.on = false;
+    await h.scheduler.tick();
+    assert.equal(h.launches.length, 0);
+    assert.equal((await h.scheduler.runNow("a")).ok, false);
+    assert.equal(h.launches.length, 0);
+    assert.deepEqual(await h.store.get("a"), before);
+    h.feature.on = true;
+    await h.scheduler.tick();
+    assert.equal(h.launches.length, 1);
   });
 
   test("错过（睡眠 / 没开应用 8 小时）：只补一次 caughtUp，然后从现在重排；再 tick 不会补第二次", async () => {

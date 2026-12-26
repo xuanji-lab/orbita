@@ -13,7 +13,7 @@ import { MemoryLibraryView } from "../memory/MemoryLibraryView";
 import type { MemoryEntryView } from "@shared/memory";
 import type { OfficeStatus } from "@shared/office";
 import { PluginsView } from "../plugins/PluginsView.tsx";
-import { SETTINGS_TABS, type SettingsTab } from "./settings-tabs.ts";
+import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "./settings-tabs.ts";
 import type { ProviderDto } from "@shared/provider";
 import type {
   BrowserImportedSite,
@@ -56,6 +56,8 @@ import { allShownTicked, importedFirst, setShown } from "./login-sites.ts";
 import { formatDay } from "./migration-groups.ts";
 import { MigrationView } from "./MigrationView";
 import { GuideSettings } from "./GuideSettings";
+import { PreferencesSettings } from "./PreferencesSettings";
+import { FeaturesSettings, MemoryOffNotice } from "./FeaturesSettings";
 import { LatexSettings } from "./LatexSettings";
 import { SettingGroup, SettingRow } from "./SettingRow";
 import { WordExportSettings } from "./WordExportSettings";
@@ -72,6 +74,7 @@ import {
   COMPACTION_DEFAULT,
   DEFAULT_INTENT_BASE_URL,
   effectiveIntentSettings,
+  featureOn,
   type AppSettings,
   type CompactionSetting,
   type ExperimentalFeatureId,
@@ -151,10 +154,12 @@ export function SettingsView(props: {
    *  正常操作进不到这个门：App 的 settingsTab 只由侧栏导航行改写，导航行已过滤。
    *  这里再拦一道是兼容盘上手改 settings.json 的情形——页头与内容各自退回通用页。 */
   const computerUse = props.settings.experimentalFeatures?.["computer-use"] === true;
+  const paperOn = featureOn(props.settings, "paper");
+  const browserOn = featureOn(props.settings, "browser");
   /** 这一页画控件还是警示卡：平台判定读 shared 的同一个谓词（与主进程 / agent 工具注册同源） */
   const cuPage = computerUsePage(api.platform);
   const active =
-    SETTINGS_TABS.find((tab) => tab.id === props.tab && (tab.id !== "computer-use" || computerUse)) ??
+    SETTINGS_TABS.find((tab) => tab.id === props.tab && settingsTabShown(tab.id, { computerUse, paper: paperOn, browser: browserOn })) ??
     SETTINGS_TABS[0];
   /**
    * Migration 的状态（扫描结果、勾选、去向）**跨 tab 保留**：用户为了三步清单要跳去
@@ -203,7 +208,7 @@ export function SettingsView(props: {
           />
         </div>
       ) : null}
-      {props.tab === "browser" ? (
+      {props.tab === "browser" && browserOn ? (
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
           <BrowserSettings />
         </div>
@@ -234,6 +239,12 @@ export function SettingsView(props: {
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
           <GuideSettings seen={props.settings.onboardingSeen === true} onOpen={props.onOpenOnboarding} />
         </div>
+      ) : props.tab === "preferences" ? (
+        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
+          <PreferencesSettings settings={props.settings} workspaces={props.workspaces} onChange={props.onSettingsChange} />
+        </div>
+      ) : props.tab === "features" ? (
+        <FeaturesSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "plugins" ? (
         // 插件页的全屏版：自己带滚动区；窄了（右栏同时开着）由它自己的容器查询收成单列
         <PluginsView
@@ -252,8 +263,13 @@ export function SettingsView(props: {
             setHighlightChore(true);
             props.onTab("general");
           }}
+          notice={
+            featureOn(props.settings, "memory") ? undefined : (
+              <MemoryOffNotice onTurnOn={() => props.onSettingsChange({ features: { memory: true } })} />
+            )
+          }
         />
-      ) : props.tab === "latex" ? (
+      ) : props.tab === "latex" && paperOn ? (
         <LatexSettings onRepair={props.onRepairLatex} />
       ) : props.tab === "experimental" ? (
         <ExperimentalSettings settings={props.settings} onChange={props.onSettingsChange} />
@@ -562,65 +578,67 @@ function General(props: {
             )}
           />
         </SettingRow>
-        <SettingRow
-          name={t.settings.subSessionModel}
-          info={t.settings.subSessionModelInfo}
-          note={
-            isPairOnClosedProvider(usable, subSessionModel) ? (
-              <ClosedProviderNote title={t.providers.closedModelSet} body={t.providers.closedModelSub} />
-            ) : undefined
-          }
-        >
-          {/* 模型与思考档一行：思考档是模型的属性（档位集与默认档都随型号变），所以先有
-              模型芯片、选了具体模型才长出思考档芯片。Same as parent 时思考档跟父走，
-              不放一个置灰的芯片占位——没有可选的东西就不画控件 */}
-          <span className="set-chips">
-            <ModelPickerMenu
-              t={t}
-              providers={usable}
-              catalog={catalog}
-              selected={subSessionModel ?? null}
-              starred={props.starredModels}
-              onToggleStar={props.onToggleStarModel}
-              onSelect={(providerId, modelId) =>
-                props.onChange({ subSessionModel: { providerId, modelId }, subSessionThinking: null })}
-              leading={[subSessionFallback]}
-              onOpenProviders={props.onOpenProviders}
-              trigger={({ open, toggle }) => (
-                <SelectButton
-                  open={open}
-                  title={
-                    subSessionModel === undefined
-                      ? t.settings.subSessionModelTip
-                      : `${subSessionModel.providerId} · ${subSessionModel.modelId}`
-                  }
-                  onClick={toggle}
-                >
-                  {subSessionModel?.modelId ?? t.settings.sameAsParent}
-                </SelectButton>
-              )}
-            />
-            {subSessionThinkingModel !== null && (
-              <Menu
-                items={subSessionThinkingItems}
-                panelMinWidth={112}
+        {featureOn(props.settings, "sub-sessions") && (
+          <SettingRow
+            name={t.settings.subSessionModel}
+            info={t.settings.subSessionModelInfo}
+            note={
+              isPairOnClosedProvider(usable, subSessionModel) ? (
+                <ClosedProviderNote title={t.providers.closedModelSet} body={t.providers.closedModelSub} />
+              ) : undefined
+            }
+          >
+            {/* 模型与思考档一行：思考档是模型的属性（档位集与默认档都随型号变），所以先有
+                模型芯片、选了具体模型才长出思考档芯片。Same as parent 时思考档跟父走，
+                不放一个置灰的芯片占位——没有可选的东西就不画控件 */}
+            <span className="set-chips">
+              <ModelPickerMenu
+                t={t}
+                providers={usable}
+                catalog={catalog}
+                selected={subSessionModel ?? null}
+                starred={props.starredModels}
+                onToggleStar={props.onToggleStarModel}
+                onSelect={(providerId, modelId) =>
+                  props.onChange({ subSessionModel: { providerId, modelId }, subSessionThinking: null })}
+                leading={[subSessionFallback]}
+                onOpenProviders={props.onOpenProviders}
                 trigger={({ open, toggle }) => (
                   <SelectButton
                     open={open}
-                    title={t.settings.thinkingLevelFor(subSessionThinkingModel.modelId)}
+                    title={
+                      subSessionModel === undefined
+                        ? t.settings.subSessionModelTip
+                        : `${subSessionModel.providerId} · ${subSessionModel.modelId}`
+                    }
                     onClick={toggle}
                   >
-                    {subSessionThinking === undefined
-                      ? t.settings.defaultThinking(
-                          t.thinkingLevel(subSessionThinkingModel.fallback, subSessionThinkingModel.modelId),
-                        )
-                      : t.thinkingLevel(subSessionThinking, subSessionThinkingModel.modelId)}
+                    {subSessionModel?.modelId ?? t.settings.sameAsParent}
                   </SelectButton>
                 )}
               />
-            )}
-          </span>
-        </SettingRow>
+              {subSessionThinkingModel !== null && (
+                <Menu
+                  items={subSessionThinkingItems}
+                  panelMinWidth={112}
+                  trigger={({ open, toggle }) => (
+                    <SelectButton
+                      open={open}
+                      title={t.settings.thinkingLevelFor(subSessionThinkingModel.modelId)}
+                      onClick={toggle}
+                    >
+                      {subSessionThinking === undefined
+                        ? t.settings.defaultThinking(
+                            t.thinkingLevel(subSessionThinkingModel.fallback, subSessionThinkingModel.modelId),
+                          )
+                        : t.thinkingLevel(subSessionThinking, subSessionThinkingModel.modelId)}
+                    </SelectButton>
+                  )}
+                />
+              )}
+            </span>
+          </SettingRow>
+        )}
         <SettingRow
           name={t.settings.attribution}
           info={t.settings.attributionInfo}
@@ -675,11 +693,11 @@ function General(props: {
       </SettingGroup>
       {/* Word 导出：pandoc 版本与学校模板（机器级，换项目不重选）。放在「智能体」之后、
           「数据」之前——它调的是"agent 怎么写文件"，与上面的 agent 组同一层意思 */}
-      <WordExportSettings settings={props.settings} onChange={props.onChange} />
+      {featureOn(props.settings, "paper") && <WordExportSettings settings={props.settings} onChange={props.onChange} />}
       <SettingGroup label={t.settings.data}>
         <DataDirectoryRow />
       </SettingGroup>
-      <OfficeCliSection settings={props.settings} onChange={props.onChange} />
+      {featureOn(props.settings, "office") && <OfficeCliSection settings={props.settings} onChange={props.onChange} />}
       {/* 「软件更新」殿后（2026-10-18 原型定稿）：关于这份安装的事实性信息，看完其余设置才关心它 */}
       <UpdateCard />
     </div>

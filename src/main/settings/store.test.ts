@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SettingsStore } from "./store.ts";
-import { DEFAULT_SETTINGS } from "../../shared/settings.ts";
+import { DEFAULT_SETTINGS, FEATURE_IDS, effectiveAppMode, featureOn, featuresOff } from "../../shared/settings.ts";
 
 let dir = "";
 let store: SettingsStore;
@@ -31,6 +31,28 @@ describe("SettingsStore", () => {
       theme: "graphite",
       drawer: DEFAULT_SETTINGS.drawer,
     });
+  });
+
+  test("没有开关和偏好两项的旧设置文件：每张卡都开着，偏好为空，旧字段照旧", async () => {
+    await writeFile(
+      join(dir, "settings.json"),
+      JSON.stringify({ theme: "dark", language: "zh", appMode: "orchestrate", onboardingSeen: true, experimentalFeatures: {} }),
+    );
+    const settings = await new SettingsStore(dir).read();
+    assert.deepEqual(featuresOff(settings), []);
+    for (const id of FEATURE_IDS) assert.equal(featureOn(settings, id), true, id);
+    assert.equal(effectiveAppMode(settings), "orchestrate");
+    assert.equal(settings.answerPreference, undefined);
+    assert.equal(settings.workspaceAnswerPreferences, undefined);
+    assert.equal(settings.language, "zh");
+    assert.equal(settings.onboardingSeen, true);
+  });
+
+  test("功能开关按项合并：关一张卡不抹掉别的卡，换实例读回同一份", async () => {
+    await store.write({ features: { memory: false } });
+    await store.write({ features: { office: false } });
+    assert.deepEqual((await store.write({ features: { memory: true } })).features, { memory: true, office: false });
+    assert.deepEqual((await new SettingsStore(dir).read()).features, { memory: true, office: false });
   });
 
   test("坏文件退回默认，不抛——设置随时能再选，不值得为此让应用起不来", async () => {
@@ -92,6 +114,19 @@ describe("SettingsStore", () => {
     const reopened = await new SettingsStore(dir).read();
     assert.deepEqual(reopened.orchestraMain, { ws1: "s3", ws2: "s2" });
     assert.deepEqual(reopened.orchestraEntry, { ws1: "main", ws2: "new" });
+  });
+
+  test("回答偏好：全局与工作区两层重开 store 还在；工作区按键合并，空串删掉那一项", async () => {
+    await store.write({ answerPreference: "能画图就画图", workspaceAnswerPreferences: { ws1: "只要文字" } });
+    await store.write({ workspaceAnswerPreferences: { ws2: "写成文档" } });
+    await store.write({ theme: "light" });
+    let reopened = await new SettingsStore(dir).read();
+    assert.equal(reopened.answerPreference, "能画图就画图");
+    assert.deepEqual(reopened.workspaceAnswerPreferences, { ws1: "只要文字", ws2: "写成文档" });
+    await store.write({ answerPreference: "", workspaceAnswerPreferences: { ws1: "" } });
+    reopened = await new SettingsStore(dir).read();
+    assert.equal("answerPreference" in reopened, false);
+    assert.deepEqual(reopened.workspaceAnswerPreferences, { ws2: "写成文档" });
   });
 
   test("向量设置按键合并：只切模式不抹掉模型、卸载时间与电池偏好", async () => {

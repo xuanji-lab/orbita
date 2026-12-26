@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyMcpWrite, applySkillWrite } from "./write-requests.ts";
+import { applyMcpWrite, applyPreferenceWrite, applySkillWrite } from "./write-requests.ts";
+import { SettingsStore } from "../settings/store.ts";
 import { SkillStore } from "../skill/store.ts";
 import { McpStore } from "../mcp/store.ts";
 import { SessionStore } from "../session/store.ts";
@@ -221,5 +222,37 @@ describe("applyMcpWrite（真 store）", () => {
     if (result.ok) return;
     assert.match(result.error, /非法 server 名/);
     assert.deepEqual(await mcp.read(), {});
+  });
+});
+
+describe("applyPreferenceWrite（真 SettingsStore）", () => {
+  test("global 与 workspace 两层写进设置，回执带回写后的完整设置；空串清掉那一层", async () => {
+    const settings = new SettingsStore(dir);
+    const write = (patch: Parameters<SettingsStore["write"]>[0]) => settings.write(patch);
+    const global = await applyPreferenceWrite(write, { type: "preferenceWriteRequest", requestId: "p1", scope: "global", text: "能画图就画图" });
+    assert.deepEqual(global.outcome, { ok: true });
+    assert.equal(global.settings?.answerPreference, "能画图就画图");
+    await applyPreferenceWrite(write, { type: "preferenceWriteRequest", requestId: "p2", scope: "workspace", workspaceId: "ws-1", text: "只要文字" });
+    await applyPreferenceWrite(write, { type: "preferenceWriteRequest", requestId: "p3", scope: "workspace", workspaceId: "ws-2", text: "写成文档" });
+    const cleared = await applyPreferenceWrite(write, { type: "preferenceWriteRequest", requestId: "p4", scope: "workspace", workspaceId: "ws-2", text: "" });
+    assert.deepEqual(cleared.settings?.workspaceAnswerPreferences, { "ws-1": "只要文字" });
+    const reopened = await new SettingsStore(dir).read();
+    assert.equal(reopened.answerPreference, "能画图就画图");
+    assert.deepEqual(reopened.workspaceAnswerPreferences, { "ws-1": "只要文字" });
+  });
+
+  test("超过 500 字：拒绝并说明上限，不写盘", async () => {
+    const settings = new SettingsStore(dir);
+    const result = await applyPreferenceWrite((patch) => settings.write(patch), {
+      type: "preferenceWriteRequest",
+      requestId: "p5",
+      scope: "global",
+      text: "x".repeat(501),
+    });
+    assert.equal(result.outcome.ok, false);
+    if (result.outcome.ok) return;
+    assert.match(result.outcome.error, /501 characters; the limit is 500/);
+    assert.equal(result.settings, undefined);
+    assert.equal("answerPreference" in (await new SettingsStore(dir).read()), false);
   });
 });

@@ -1,4 +1,5 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { PreferenceWriteOutcome } from "../shared/agent-ipc.ts";
 import { RequestBroker } from "./request-broker.ts";
 
 /**
@@ -39,7 +40,11 @@ export type WriteResult =
  * 项目规则文件可指——让模型问用户放哪，不许自己挑地方（Home 也不是全局规则的
  * 定案去处，~/.pi/agent 是 pi CLI 自己的全局配置，写它会外溢，都不提）。
  */
-export function storeToolsGuideline(workspace: { name?: string } | null, cwd: string): string {
+export function storeToolsGuideline(
+  workspace: { name?: string } | null,
+  cwd: string,
+  role: "root" | "child",
+): string {
   const membership =
     workspace === null
       ? 'This session does NOT belong to any workspace (it was not opened inside one): create_skill with scope "workspace" will be rejected — use "global".'
@@ -56,8 +61,19 @@ export function storeToolsGuideline(workspace: { name?: string } | null, cwd: st
       : `- A standing rule ("run tests before committing", "reply in Chinese in this project") → this workspace's
   rules file at ${cwd}/AGENTS.md, read into context as project instructions every turn. The file may not
   exist yet — create it; a few lines are enough.`;
+  const preferenceScope =
+    workspace === null
+      ? 'this session has no workspace, so only scope "global" is possible'
+      : "and whether for every session or only this workspace";
+  const preferencesDestination =
+    role === "child"
+      ? ""
+      : `
+- How the user wants answers presented (figures, documents, length, tone) → update_preferences. The saved
+  text arrives in <user_context> with every message and overrides your default choice of presentation form.
+  If the user states such a preference without asking to save it, ask once whether to save it (${preferenceScope}).`;
   return `<orbita-store-tools>
-You can configure this agent itself with two tools:
+You can configure this agent itself with tools:
 - create_skill writes a skill the agent will use in later sessions. The skill is a folder with a SKILL.md:
   a frontmatter block (name, description) followed by markdown instructions. Each task lists the skill's
   name and description only; the body is read when the task matches that description — a skill is a
@@ -73,7 +89,7 @@ ${rulesDestination}
 - A reusable procedure for specific situations ("how to release", "how to migrate") → create_skill.
 - Never store a standing rule as a skill: the body is read only when the description matches the task,
   so the rule would silently not apply in most turns.
-- If the user states a rule without asking to persist it, ask once whether to write it into the rules file.
+- If the user states a rule without asking to persist it, ask once whether to write it into the rules file.${preferencesDestination}
 
 Writing a skill body (this matters — a skill is instructions for a future agent, not a reply to this user):
 - Write for the reader that will load it cold: start with WHEN to use it (trigger conditions), then the
@@ -165,4 +181,55 @@ export function createStoreTools(broker: RequestBroker, sessionId: string): Tool
   };
 
   return [createSkill, addMcpServer];
+}
+
+export function createPreferenceTool(
+  broker: RequestBroker,
+  workspaceId: string | null,
+  onWritten: (scope: "global" | "workspace", text: string) => void,
+): ToolDefinition {
+  return {
+    name: "update_preferences",
+    label: "update_preferences",
+    description:
+      "Replace one layer of the user's answer preferences: how they want answers presented (figures, documents, " +
+      'length, tone). scope "global" applies to every session; "workspace" applies to this workspace\'s sessions and ' +
+      "wins where it conflicts with the global text. text is the full new text of that layer (at most 500 characters, " +
+      "not a diff); an empty string clears it. The current texts arrive in <user_context> with each user message.",
+    parameters: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["global", "workspace"] },
+        text: { type: "string", description: "The full new text for this layer; empty string clears it." },
+      },
+      required: ["scope", "text"],
+    } as never,
+    async execute(_toolCallId, params) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const scope = args["scope"];
+      const text = args["text"];
+      if (scope !== "global" && scope !== "workspace") throw new Error('scope must be "global" or "workspace".');
+      if (typeof text !== "string") throw new Error("text must be a string; an empty string clears the layer.");
+      if (scope === "workspace" && workspaceId === null) {
+        throw new Error(
+          'This session does not belong to any workspace, so there is no workspace layer to write. Use scope "global" if the user wants it for every session.',
+        );
+      }
+      const result = await broker.request<PreferenceWriteOutcome>(
+        scope === "global"
+          ? { type: "preferenceWriteRequest", scope, text }
+          : { type: "preferenceWriteRequest", scope, workspaceId, text },
+      );
+      if (!result.ok) throw new Error(result.error);
+      onWritten(scope, text);
+      const done =
+        text.trim() === ""
+          ? `Cleared the ${scope} answer preferences.`
+          : `Saved the ${scope} answer preferences; they arrive in <user_context> from the next request on.`;
+      return {
+        content: [{ type: "text", text: `${done} The user can also edit them in Settings > Preferences.` }],
+        details: undefined,
+      };
+    },
+  };
 }

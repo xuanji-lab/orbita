@@ -25,6 +25,7 @@ import { HistoryImport } from "./HistoryImport";
 import { historyActive } from "./history-view.ts";
 import { WallButton, WallFilter, WallGroupHead, WallSearch, WallToolbar } from "../settings/WallToolbar";
 import { memoryScopeOptions, type WallFilterOption } from "../settings/wall-toolbar.ts";
+import { useFeature } from "../../feature-switches.ts";
 import "./memory.css";
 
 /**
@@ -38,6 +39,8 @@ export function MemoryLibraryView(props: {
   /** 家务活模型的显示名；null = 没设置（向量模型页底部那一行） */
   choreLabel: string | null;
   onOpenGeneral: () => void;
+  /** 记忆在设置 › 功能里关着时，墙顶的一行说明 */
+  notice?: React.ReactNode;
 }) {
   const t = useT();
   const [vector, setVector] = useState(false);
@@ -46,6 +49,7 @@ export function MemoryLibraryView(props: {
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const memoryOn = useFeature("memory");
   const scopes = useMemoryScopes(true);
   // 看着向量模型时再去搜、筛、添加，要的是条目
   const backToEntries = (): void => setVector(false);
@@ -61,6 +65,7 @@ export function MemoryLibraryView(props: {
   return (
     <div className="wall-page mem-lib">
       <div className="wall">
+        {props.notice}
         <WallToolbar label={t.memory.title}>
           <WallSearch
             value={query}
@@ -88,15 +93,17 @@ export function MemoryLibraryView(props: {
               if (vector) backToEntries();
             }}
           />
-          <WallButton
-            icon="history"
-            label={t.memory.historyOpen}
-            pressed={historyOpen}
-            onClick={() => {
-              setHistoryOpen((value) => !value);
-              if (vector) backToEntries();
-            }}
-          />
+          {memoryOn && (
+            <WallButton
+              icon="history"
+              label={t.memory.historyOpen}
+              pressed={historyOpen}
+              onClick={() => {
+                setHistoryOpen((value) => !value);
+                if (vector) backToEntries();
+              }}
+            />
+          )}
           <WallButton
             icon="plus"
             label={t.memory.add}
@@ -151,6 +158,7 @@ function ScopeEntries(props: {
   const source: MemorySourceFilter = "all";
   const [showInactive, setShowInactive] = useState(false);
   const history = useMemoryHistory(true);
+  const memoryOn = useFeature("memory");
   const all = props.token === "all";
   const items = entries.data?.items ?? null;
   const { type, query } = props;
@@ -165,7 +173,7 @@ function ScopeEntries(props: {
 
   return (
     <>
-      {(props.historyOpen || historyActive(history)) && (
+      {memoryOn && (props.historyOpen || historyActive(history)) && (
         <HistoryImport token={props.token} status={history} onClose={props.onHistoryClose} />
       )}
 
