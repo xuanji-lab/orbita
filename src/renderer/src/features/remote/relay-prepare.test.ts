@@ -94,9 +94,11 @@ exec "$@"
 `,
   systemctl: `#!/bin/sh
 echo "systemctl $*" >> "$STATE/calls"
+[ ! -f "$STATE/reload-fails" ]
 `,
   service: `#!/bin/sh
 echo "service $*" >> "$STATE/calls"
+[ ! -f "$STATE/reload-fails" ]
 `,
   nologin: `#!/bin/sh
 exit 1
@@ -400,6 +402,25 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
     strictEqual(done.last, W.done, done.out);
     ok(!b.calls().some((call) => call.startsWith("useradd")));
     strictEqual(readFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), "utf8"), `${KEYLINE}\n`);
+  });
+
+  it("重载失败：ssh 配置换回原样，下一次重新写、重载一次、才说配好", () => {
+    for (const include of [true, false]) {
+      const b = bench({ include });
+      const conf = readFileSync(join(b.etc, "sshd_config"), "utf8");
+      const drop = join(b.etc, "sshd_config.d", "orbita-relay-orbita.conf");
+      writeFileSync(join(b.state, "reload-fails"), "");
+      const first = b.run(script());
+      strictEqual(first.last, W.failed.reload);
+      strictEqual(readFileSync(join(b.etc, "sshd_config"), "utf8"), conf);
+      strictEqual(existsSync(drop), false);
+      rmSync(join(b.state, "reload-fails"));
+      writeFileSync(join(b.state, "calls"), "");
+      const second = b.run(script());
+      strictEqual(second.last, W.done, second.out);
+      ok(include ? readFileSync(drop, "utf8") === `${relaySshdSnippet("orbita")}\n` : readFileSync(join(b.etc, "sshd_config"), "utf8").includes("Match User orbita"));
+      deepStrictEqual(b.calls().filter((call) => call.startsWith("systemctl") || call.startsWith("service")), ["systemctl reload ssh"]);
+    }
   });
 
   it("钥匙那步失败停下后再跑一次：认得是自己建的账号，这次配好", () => {

@@ -107,7 +107,7 @@ export function relayPrepareScript(input: RelayPrepareInput, words: PrepareWords
     "else",
     `  chmod 600 "$NEXT" && chown "$ACCOUNT:" "$NEXT" && mv "$NEXT" "$AK" || { rm -f "$NEXT"; undo; ${fail(words.failed.key)}; }`,
     "fi",
-    `[ -z "$CHANGED" ] || ${RELOAD} || ${fail(words.failed.reload)}`,
+    `[ -z "$CHANGED" ] || ${RELOAD} || ${undoFail(words.failed.reload)}`,
     "",
     "if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then",
     `  ufw status | grep -Eq "^$PORT/tcp[[:space:]]+ALLOW" || ufw allow "$PORT/tcp" >/dev/null || ${fail(words.failed.firewall)}`,
