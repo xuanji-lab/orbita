@@ -399,6 +399,15 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
     strictEqual(askCardOf({ page: "list", computers: [{ computer: team, probe: noClaude, status: "", facts: askFactsOf({ computer: team, probe: noClaude, links: computerLinks({ kind: "saved", computer: team, probe: noClaude }), teamName: null, ownModel: false }, zh) }], unfinished: [], loadError: null, editing: null, lines: NO_LINES }, zh).hasError, true);
   });
 
+  it("这次没连上：不知道有没有 Claude Code，报告里不说缺、不给装的做法", () => {
+    const offline: CloudProbe = { reachable: false, reason: "timeout", detail: "" };
+    const links = computerLinks({ kind: "saved", computer: team, probe: offline }, { ownModel: false });
+    strictEqual(askFactsOf({ computer: team, probe: offline, links, teamName: "北塔", ownModel: false }, zh).claudeMissing, false);
+    strictEqual(askFactsOf({ computer: team, probe: undefined, links, teamName: "北塔", ownModel: false }, zh).claudeMissing, false);
+    const text = cardOf(offline, false);
+    ok(!text.includes(zh.cloud.ask.offer.installClaude("orbita-1a2b3c4d")), text);
+  });
+
   it("有自己的服务：那一环成立，不算出错，仍说卡上有两种做法、服务已经有了", () => {
     const text = cardOf(noClaude, true);
     ok(!text.includes("没成立的一环"), text);

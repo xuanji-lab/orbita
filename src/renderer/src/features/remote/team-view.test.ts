@@ -103,6 +103,13 @@ describe("改团队名", () => {
     strictEqual(teamBlockOf(team({ computers: [] })).rename, true);
   });
 
+  it("升级后还没同步过的团队：我是管理员也没有改名键", () => {
+    strictEqual(team({ provisional: true }).members.find((each) => each.id === ME)?.role, "manager");
+    strictEqual(teamBlockOf(team({ provisional: true })).rename, false);
+    const source = readFileSync(new URL("./team-view.ts", import.meta.url), "utf8");
+    ok(source.includes("rename: powers.mayManage && team.provisional !== true,"), "改名自己也挡住还没同步的团队，不只靠 teamPowers");
+  });
+
   it("空的、全是空白的、和原来一样的不存", () => {
     strictEqual(teamRenameReady("", "Lab"), false);
     strictEqual(teamRenameReady("   ", "Lab"), false);

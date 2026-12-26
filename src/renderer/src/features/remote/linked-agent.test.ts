@@ -50,6 +50,16 @@ describe("选模型菜单：Claude Code 只在那个账号用得了时列出", (
     }
   });
 
+  test("连不上的那次不改记着的：记着能用的仍是能用，从没连上过的仍是不知道", () => {
+    const offline: CloudProbe = { reachable: false, reason: "timeout", detail: "" };
+    noteClaudeCode("cedarbox", reachable("/home/orbita-1a2b3c4d/.local/bin/claude"));
+    noteClaudeCode("cedarbox", offline);
+    assert.equal(claudeCodeKnownOf("cedarbox"), true);
+    assert.equal(linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: claudeCodeKnownOf("cedarbox"), engine: null }).claudeCode, true);
+    noteClaudeCode("elmbox", offline);
+    assert.equal(claudeCodeKnownOf("elmbox"), null);
+  });
+
   test("按电脑的名字记最近一次连上的结果；连不上不改记着的", () => {
     assert.equal(claudeCodeKnownOf("pinebox"), null);
     noteClaudeCode("pinebox", reachable(null));
@@ -98,6 +108,15 @@ describe("在终端里装 Claude Code", () => {
     assert.equal(claudeInstallEnded("orbita-claude-install-do"), false);
     assert.equal(claudeInstallEnded(`Login successful\r\n${CLAUDE_INSTALL_DONE}\r\n`), true);
     assert.equal(claudeInstallEnded(`\x1b[0m${CLAUDE_INSTALL_DONE}\x1b[K\r\n`), true);
+  });
+
+  test("一行里只是夹着标记（提示符、折行的回显）不算结束；带颜色、整行就是标记的才算", () => {
+    assert.equal(claudeInstallEnded(`orbita-1a2b3c4d@labbox:~$ echo ${CLAUDE_INSTALL_DONE}\r\n`), false);
+    assert.equal(claudeInstallEnded(`> ${CLAUDE_INSTALL_DONE}\r\n`), false);
+    assert.equal(claudeInstallEnded(`${CLAUDE_INSTALL_DONE}'\r\n`), false);
+    assert.equal(claudeInstallEnded(`xx${CLAUDE_INSTALL_DONE}\n`), false);
+    assert.equal(claudeInstallEnded(`\x1b[1;32m${CLAUDE_INSTALL_DONE}\x1b[0m\r\n`), true);
+    assert.equal(claudeInstallEnded(`  ${CLAUDE_INSTALL_DONE}  \n`), true);
   });
 
   test("真用 sh 跑那一段（curl 换成桩）：装到 ~/.local/bin/claude 的链接，接着打开它，最后才有标记", () => {

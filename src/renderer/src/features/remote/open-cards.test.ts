@@ -39,6 +39,12 @@ describe("每个团队记着自己点开的那张卡", () => {
     strictEqual(openOf(inB, "team-a"), null);
   });
 
+  it("忘掉一张卡只清记着它的那一组，别的组开着的照旧", () => {
+    deepStrictEqual(forgetCard({ "team-a": "new", "team-b": "b1", start: "s1" }, "new"), { "team-b": "b1", start: "s1" });
+    const state: OpenCards = { "team-a": "a1", "team-b": "b1" };
+    strictEqual(forgetCard(state, "zz"), state);
+  });
+
   it("贴邀请码那张在页面那一组里，不算在哪个团队里", () => {
     const state = openIn({ "team-a": "a1" }, START_GROUP, "new");
     strictEqual(openOf(state, START_GROUP), "new");
