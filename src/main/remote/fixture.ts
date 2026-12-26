@@ -512,8 +512,12 @@ const FIXTURE_OS: Readonly<Record<string, CloudOs>> = {
   "render-box": "unknown",
 };
 
+/** 演打包好的应用（只带 Linux 的执行器）时 gpubox 报 macOS：选模型菜单里「我的服务」不列、说为什么 */
+const FIXTURE_MAC_HOST = process.env["ORBITA_REMOTE_FIXTURE_RUNNER"] === "bundled" ? HOST : null;
+
 function osOf(name: string): CloudOs {
   const host = fixtureOriginalName(name);
+  if (host === FIXTURE_MAC_HOST) return "macos";
   return FIXTURE_OS[host] ?? "linux";
 }
 
