@@ -888,7 +888,7 @@ export class CloudSetupService {
   }
 }
 
-/** 助手的拒绝码原样成界面的失败码；unknown-command = 这一端的助手不认识附加文件夹 */
+/** unknown-command = 这一端的助手不认识附加文件夹 */
 export function attachFailure(error: unknown): Extract<CloudAttachDirResult, { ok: false }> {
   if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
   if (error instanceof HelperCallError) {

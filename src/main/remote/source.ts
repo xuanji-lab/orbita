@@ -147,7 +147,7 @@ function attachedProblemOf(raw: unknown): RemoteAttachedProblem | null {
   return raw === "missing" || raw === "not-directory" || raw === "unreadable" ? raw : null;
 }
 
-/** 同一个文件夹只留第一条；坏条目丢掉。时间是互联电脑的钟，换算由调用方做 */
+/** 时间是互联电脑的钟，换算由调用方做 */
 export function parseHelperAttached(raw: unknown): RemoteAttachedDir[] | null {
   if (!Array.isArray(raw)) return null;
   const out: RemoteAttachedDir[] = [];

@@ -836,9 +836,8 @@ def read_workspaces(home):
     return workspaces
 
 
-# 附加文件夹记在 workspaces.json 那一条自己的 "attached" 里：[{"dir", "addedBy": {"id"}, "addedAt"}]。
-# 老助手的 workspace-add / workspace-remove 读写的是原样条目（read_entries_raw），不认识的键原样留着，所以老客户端登记、
-# 移除别的工作区不会抹掉它；老助手开回合不看它，只是不给 --add-dir。
+# 老助手的 workspace-add / workspace-remove 读写原样条目（read_entries_raw），不认识的 "attached" 原样留着，
+# 所以老客户端登记、移除别的工作区不会抹掉它；老助手开回合不看它，只是不给 --add-dir。
 def attached_of(entry):
     raw = entry.get("attached") if isinstance(entry, dict) else None
     out = []
@@ -880,8 +879,7 @@ def attached_problem(path):
 
 
 def attach_refusal(main_real, candidate_real, attached_reals):
-    # 三个参数都已 realpath。工作区自己的文件夹（或在它里面）本来就给了，再附加一遍只是重复；
-    # 别的工作区的主文件夹、包含本工作区的上级文件夹可以附加
+    # 别的工作区的主文件夹、包含本工作区的上级文件夹故意不拒
     if inside(candidate_real, main_real):
         return "main-folder"
     if candidate_real in attached_reals:
@@ -892,7 +890,7 @@ def attach_refusal(main_real, candidate_real, attached_reals):
 
 
 def dirs_for_run(main_real, cwd_real, attached):
-    # 这一轮给 claude 的 --add-dir：开回合那一刻的名单，坏的跳过（不挡回合）。cwd 是主文件夹下的子目录时把主文件夹也给上
+    # 坏的跳过而不报错：一个文件夹不在了不该挡住整个回合
     out = []
     if cwd_real != main_real and attached_problem(main_real) is None:
         out.append(main_real)
@@ -1396,7 +1394,7 @@ def cmd_workspace_attach(args):
 
 
 def cmd_workspace_detach(args):
-    # 只动名单，绝不碰文件夹本身；已经不在名单里回 removed: false（两个人同时拿掉同一个都算成）
+    # 已经不在名单里不报错：两个人同时拿掉同一个都算成
     ws_id, directory = require_attach_args(args)
     real = os.path.realpath(directory)
 
@@ -3461,7 +3459,7 @@ def produced_files(home, sid, workspace_dir):
         raise HelperError("not-found", "no transcript file for this session")
     if workspace_of(cwd, registered) != workspace_dir:
         raise HelperError("not-found", "session is not in this workspace")
-    # 附加文件夹按现在的名单算：拿掉之后它里面写过的就不再列、不再给读
+    # 按现在的名单算：拿掉之后那里写过的文件也不再给读
     owning = next(entry for entry in workspaces if entry["dir"] == workspace_dir)
     roots = [(workspace_dir, os.path.realpath(workspace_dir))]
     for item in owning["attached"]:

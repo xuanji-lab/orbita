@@ -93,11 +93,7 @@ export async function listRemoteDirs(
   };
 }
 
-/**
- * 给共享工作区附加一个文件夹（全队一份）。助手在互联电脑上 realpath 之后再比、再存；被拒吃 HelperCallError：
- * main-folder / duplicate / missing / not-directory / unreadable / invalid（满了）/ not-found（工作区不在名单里）/
- * no-identity（还没起名）/ unknown-command（助手太旧）
- */
+/** 被拒吃 HelperCallError，码见 attachFailure；unknown-command = 助手太旧 */
 export async function attachRemoteDir(
   exec: SshExecutor,
   target: string,
@@ -111,7 +107,7 @@ export async function attachRemoteDir(
   });
 }
 
-/** 只动名单；已经不在名单里回 false（不报错）。工作区不在名单里吃 HelperCallError("not-found") */
+/** 已经不在名单里回 false，不报错 */
 export async function detachRemoteDir(exec: SshExecutor, target: string, args: { workspaceId: string; dir: string }): Promise<boolean> {
   const dir = requirePosixDir(args.dir, "dir");
   const helperPath = await ensureHelper(exec, target);

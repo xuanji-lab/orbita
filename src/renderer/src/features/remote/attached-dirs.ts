@@ -1,7 +1,4 @@
-/**
- * 共享工作区的附加文件夹在文件面板里怎么说：浏览时哪一层不能选、每一行写什么、添加 / 拿掉失败了说什么。
- * 能不能附加最终由互联电脑上的助手按 realpath 定（软链绕过来的这里看不出），这里只让明摆着不行的那一项先灰掉。
- */
+/** 能不能附加最终由互联电脑上的助手按 realpath 定（软链绕过来的这里看不出），这里只让明摆着不行的那一项先灰掉。 */
 import type { RemoteAttachedDir, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import type { CloudAttachDirFailure } from "@shared/remote-setup";
 import type { Messages } from "../../messages-en.ts";
@@ -37,7 +34,6 @@ export interface AttachedRowView {
   name: string;
   path: string;
   who: string;
-  /** 有毛病时那一句；null = 好的 */
   problem: string | null;
 }
 
@@ -62,12 +58,11 @@ export function attachFailureText(failure: CloudAttachDirFailure, computer: stri
 
 export type ShownWorkspace = RemoteWorkspace & { attached: RemoteAttachedDir[] };
 
-/** 附加文件夹的名单只给这一端的助手认识它的工作区看（attached 缺席 = 老助手）；镜像会话跑在主人自己的电脑上，不给 */
+/** attached 缺席 = 老助手；镜像会话跑在主人自己的电脑上，附加文件夹与它无关 */
 export function showsAttached(workspace: RemoteWorkspace | null, mirror: boolean): workspace is ShownWorkspace {
   return workspace !== null && !mirror && workspace.attached !== undefined;
 }
 
-/** 主对话区开着的那条远程会话所在的共享工作区（按 host + dir 找），要给它列附加文件夹时才回 */
 export function shownWorkspaceOf(
   snapshot: RemoteSnapshot | null | "loading",
   target: { host: string; dir: string; mirror?: unknown } | null,

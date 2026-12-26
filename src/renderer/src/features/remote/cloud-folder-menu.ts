@@ -1,7 +1,4 @@
-/**
- * 互联电脑上的文件夹浏览：菜单里一层层进、回上一级，「就用这个文件夹」选当前这一层。
- * 新建共享工作区（侧栏）与给共享工作区附加文件夹（文件面板）用的是同一份。
- */
+/** 新建共享工作区（侧栏）与附加文件夹（文件面板）共用这一份浏览，两处才像同一个东西。 */
 import type { CloudComputer, CloudListDirsResult } from "@shared/remote-setup";
 import type { MenuItem } from "../../shell/Menu";
 import type { Messages } from "../../messages-en.ts";
@@ -27,12 +24,8 @@ export interface CloudFolderMenuOptions {
   choose: (here: string) => void;
   /** 当前这一层能不能选：null = 能；字符串 = 不能，写在那一项的右边 */
   chooseBlock?: (here: string) => string | null;
-  /**
-   * 已经登记成共享工作区的文件夹：新建时灰掉、不能进（不能登记第二遍）；
-   * 附加时照样能进、能选（另一个工作区的主文件夹可以附加），只在右边注一句
-   */
+  /** 新建不能登记第二遍所以 blocked；另一个工作区的主文件夹可以附加所以 noted */
   registered: "blocked" | "noted";
-  /** 菜单顶上「回去选互联电脑」那一项（不止一台时） */
   back?: MenuItem;
 }
 
@@ -63,7 +56,6 @@ export function cloudFolderItems(view: CloudFolderView, t: Messages, options: Cl
     ...listing.dirs.map((dir): MenuItem => {
       const path = childDir(here, dir.name);
       if (dir.registered && options.registered === "blocked") return { id: `dir:${dir.name}`, label: dir.name, icon: "folder", disabled: true, hint: t.cloud.registered };
-      // 子文件夹本身选不了的（附加时：工作区自己的、已经附加的）先在右边说，进去之前就知道
       const note = options.chooseBlock?.(path) ?? (dir.registered ? t.cloud.registered : null);
       return { id: `dir:${dir.name}`, label: dir.name, icon: "folder", keepOpen: true, ...(note === null ? {} : { hint: note }), onSelect: () => options.open(path) };
     }),
