@@ -356,6 +356,8 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "voice.testOk": [["doubao"], ["stepfun"]],
   // 邀请消息：第三个参数是指纹列表（没有 / 一个 / 两个）；第 3 步那句按有没有邀请换说法
   "cloud.invite.message": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", ["1", "3"]], ["1", "3", [], "direct"], ["1", "3", [], "tailscale"], ["1", "3", [], "relay"], ["1", "3", [], null, "3"]],
+  // 团队的邀请消息：第一个参数是团队名，其余同上
+  "team.inviteMessage": [["1", "1", "3", []], ["1", "1", "3", ["3"]], ["1", "1", "3", [], "relay"], ["1", "1", "3", [], null, "3"]],
   "cloud.members.inviting": [[0], [1], [5]],
   // 线路：参数是线路的名字；要问中转站主人的话有没填好的（中转站地址为 null）与填好的
   "cloud.route.saved": [["Tailscale"]],

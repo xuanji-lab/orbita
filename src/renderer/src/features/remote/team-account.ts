@@ -14,6 +14,7 @@ import {
 } from "../../../../shared/remote-setup.ts";
 import { decodeInviteCode } from "../../../../shared/invite-code.ts";
 import type { TeamAccountCheckResult, TeamAddComputerResult, TeamFailure, TeamJoinResult } from "../../../../shared/remote-team.ts";
+import type { ComputerLinks, Link } from "../../../../shared/remote-links.ts";
 import type { Messages } from "../../messages-en.ts";
 import { quoteArg, sshSessionCommand, type ShellKind } from "./terminal-command.ts";
 import { relayPrepareRemote } from "./relay-prepare.ts";
@@ -142,6 +143,7 @@ export function teamAccountScript(input: TeamAccountInput, words: ScriptWords): 
   const blob = key.line.split(" ").slice(0, 2).join(" ");
   const fail = (code: TeamAccountFailure, text: string): string => `fail ${code} ${sh(text)}`;
   return [
+    `[ "\${1:-}" = again ] || printf '\\033[H\\033[2J\\033[3J%s\\n' ${sh(words.start(account))}`,
     "set -u",
     "export LC_ALL=C",
     `ACCOUNT=${account}`,
@@ -231,6 +233,20 @@ export function addPathOf(team: { id: string } | null | undefined, code: string 
   if (team !== null && team !== undefined) return "team-add";
   if (code === undefined) return "single";
   return decodeInviteCode(code)?.team !== undefined ? "team-join" : "single";
+}
+
+/** 接着加一份团队邀请时码已经不在手里：记着它是团队邀请，就照团队邀请的路走 */
+export function resumedPathOf(path: AddPath, teamJoin: boolean): AddPath {
+  return path === "single" && teamJoin ? "team-join" : path;
+}
+
+/** 账号给了别的团队：第一环停在这里，后面四环都回到还没开始 */
+export function refusedLinksOf(links: ComputerLinks): ComputerLinks {
+  return {
+    links: links.links.map((link, at): Link => (at === 0 ? { id: link.id, state: "broken", reason: "refused" } : { id: link.id, state: "todo", reason: null })),
+    firstNotOk: 0,
+    okCount: 0,
+  };
 }
 
 export type TeamAddStage =

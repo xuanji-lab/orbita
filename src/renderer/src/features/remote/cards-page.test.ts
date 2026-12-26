@@ -65,7 +65,6 @@ describe("卡片墙：一次只开一张，关上焦点回到那张卡", () => {
 
 describe("菜单里的二段式确认", () => {
   it("一排「⋯」菜单里别的那几个关着也会报 open=false：只清自己那一行的确认", () => {
-    match(read("./CloudSettings.tsx"), /setAsked\(\(was\) => \(was\?\.personId === person\.id \? null : was\)\)/);
     match(read("./LinesPanel.tsx"), /setAsking\(\(was\) => \(was === row\.address \? null : was\)\)/);
     doesNotMatch(read("./CloudSettings.tsx"), /if \(!open\) setAsked\(null\)/);
     doesNotMatch(read("./LinesPanel.tsx"), /if \(!open\) setAsking\(null\)/);

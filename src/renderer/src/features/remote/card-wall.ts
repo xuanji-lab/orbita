@@ -114,9 +114,9 @@ export function wallMotionMs(reducedMotion: boolean): number {
   return reducedMotion ? 0 : WALL_MOTION_MS;
 }
 
-/** 刚加完的那台接着量线路，所以开在「线路」 */
-export type CardTab = "members" | "lines" | "details";
+/** 刚加完的那台接着量线路，所以开在「线路」；其余时候先给详情（地址、登录、去掉它） */
+export type CardTab = "lines" | "details";
 
 export function cardTabOf(opened: "line" | null): CardTab {
-  return opened === "line" ? "lines" : "members";
+  return opened === "line" ? "lines" : "details";
 }

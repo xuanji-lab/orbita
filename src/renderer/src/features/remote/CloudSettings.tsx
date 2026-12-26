@@ -2,8 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import "../settings/providers-view.css";
 import "../settings/card-wall.css";
 import "./cloud.css";
-import type { CloudComputer, CloudInvite, CloudLoginDir, CloudMark, CloudMember, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
+import type { CloudComputer, CloudLoginDir, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem, sameSshAddress } from "@shared/remote-setup";
+import { TEAM_NAME_MAX, teamComputerStatus, teamOfLocalComputer, type CloudTeam } from "@shared/remote-team";
 import type { LineCheckDone } from "@shared/remote-line";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -19,20 +20,12 @@ import type { Messages } from "../../messages-en.ts";
 import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
-import { InviteSheet } from "./InviteSheet.tsx";
-import { routeOf } from "./route-guide.ts";
 import {
-  cloudRowOf,
-  invitesShownOf,
   loginStateOf,
   managersOf,
-  memberCaptionOf,
-  memberMenuOf,
-  memberOrderOf,
   membersOf,
   needsName,
   osOf,
-  pendingMemberOf,
   retentionRowOf,
   roleOf,
   rosterStateOf,
@@ -41,18 +34,12 @@ import {
   statusFactOf,
   statusLineOf,
   viewerOf,
-  type CloudRole,
   type CloudViewer,
   type LoginState,
-  type PendingMember,
 } from "./cloud-view.ts";
-import { PersonAvatar } from "./PersonAvatar.tsx";
-import { PictureChooser } from "./PictureChooser.tsx";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
-import { pictureOf } from "./person-picture-urls.ts";
-import { usePersonPictures } from "./usePersonPictures.ts";
-import { AddressHint, Disclosure, Note, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
+import { AddressHint, Disclosure, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { NO_LINES, type AskPageState } from "./ask-orbita.ts";
 import { addressKey, addressSaveOf, bySeen, keyAfterMove, linksLabelOf, loginChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
@@ -61,13 +48,16 @@ import { OsMark } from "./OsMark.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
 import { ErrorActions } from "./ErrorActions.tsx";
 import { useLineCheck } from "./LineMeasure.tsx";
-import { memberLineRow, memberLineText } from "./member-line.ts";
 import { LinesPanel } from "./LinesPanel.tsx";
 import { lineKindWordOf } from "./line-progress.ts";
 import { CardWall, type WallItem } from "./CardWall.tsx";
 import { StepList, StepActions, StepSay } from "./StepList.tsx";
 import { agentTeachOf, closedLineOf, closedLineText, stepRightOf, stepRowsOf, type ClosedLine } from "./step-rows.ts";
 import { cardTabOf, type CardTab } from "./card-wall.ts";
+import { TeamBlock } from "./TeamBlock.tsx";
+import { teamSource, useTeams } from "./team-source.ts";
+import { forgetPendingTeam, pendingTeamOf, resumeTeamOf } from "./pending-team.ts";
+import { createTeamReady, inviteComputerOf, provisionalReachedOf, teamBlockOf, teamComputerWaiting, teamsPageOf } from "./team-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -97,10 +87,19 @@ function viewOfComputer(computer: CloudComputer, probe: CloudProbe | undefined, 
 
 interface CardActions {
   apply: (next: CloudSettings, reprobe?: readonly string[]) => void;
-  rosterChanged: (id: string, next: CloudSettings, people: CloudMember[]) => void;
-  invitesChanged: (id: string, invites: CloudInvite[]) => void;
   setPending: (list: CloudPendingAddition[]) => void;
 }
+
+/** teamId null = 从「粘贴邀请码」进来的加入 */
+interface Adding {
+  serial: number;
+  teamId: string | null;
+}
+
+/** 电脑展开后去掉它的那一行：团队的（管理员）、只从本机（升级后还没连上过的）、没有 */
+type TeamDone = { teamId: string; computerId: string | null; localId: string | null };
+
+type CardRemoval = { kind: "team"; teamId: string; computerId: string } | { kind: "local" } | null;
 
 export function CloudSettingsView(props: { now?: number }) {
   const t = useT();
@@ -118,9 +117,20 @@ export function CloudSettingsView(props: { now?: number }) {
   const keyOf = (subject: CardSubject): string => keyAfterMove(moved, cardKey(subject));
   const onMoved = useCallback((from: string, to: string) => setMoved((current) => withMove(current, from, to)), []);
   const seen = useRef<readonly string[]>([]);
-  const [adding, setAdding] = useState<{ serial: number } | null>(null);
+  const [adding, setAdding] = useState<Adding | null>(null);
   const [addingSsh, setAddingSsh] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const teams = useTeams();
   const now = props.now ?? Date.now();
+  const synced = useRef(new Set<string>());
+  useEffect(() => {
+    if (teams === null) return;
+    for (const teamId of provisionalReachedOf(teams, (localId) => probes.get(localId)?.reachable === true)) {
+      if (synced.current.has(teamId)) continue;
+      synced.current.add(teamId);
+      void teamSource.sync({ teamId }).catch(() => undefined);
+    }
+  }, [teams, probes]);
 
   /** automatic：打开页面时自己测的那一遍（短等待、不重试）；其余都跟在人点了什么之后 */
   const probeAll = (computers: readonly CloudComputer[], automatic = false): void => {
@@ -173,33 +183,33 @@ export function CloudSettingsView(props: { now?: number }) {
     const back = focusBack.current;
     if (open !== null || back === null) return;
     focusBack.current = null;
+    const target = Array.from(pageRef.current?.querySelectorAll<HTMLElement>("[data-focus-key]") ?? []).find((each) => each.dataset.focusKey === back);
+    if (target !== undefined) {
+      target.focus({ preventScroll: true });
+      return;
+    }
     const cell = Array.from(pageRef.current?.querySelectorAll<HTMLElement>(".cl-cell") ?? []).find((each) => each.dataset.key === back);
     cell?.querySelector<HTMLElement>(".cl-card")?.focus({ preventScroll: true });
   }, [open]);
 
   const onAddingTarget = useCallback((target: { ssh: string; name: string } | null) => setAddingSsh(target === null ? null : target.ssh), []);
 
-  if (settings === null) {
+  if (settings === null || teams === null) {
     return (
       <div className="wall-page cloud-page">
         {error === null ? <PanelEmpty busy>{t.cloud.checking}</PanelEmpty> : <PanelEmpty tone="danger">{error}</PanelEmpty>}
       </div>
     );
   }
+  const teamDone = (done: TeamDone): void => {
+    focusBack.current = `${ADD_KEY}:${done.teamId}`;
+    setAdding(null);
+    setAddingSsh(null);
+    setOpen(null);
+    requestAnimationFrame(() => pageRef.current?.querySelector(`[data-team="${done.teamId}"]`)?.scrollIntoView({ block: "start" }));
+  };
   const actions: CardActions = {
     apply,
-    rosterChanged: (id, next, people) => {
-      setSettings(next);
-      setProbes((current) => {
-        const probe = current.get(id);
-        return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, people });
-      });
-    },
-    invitesChanged: (id, invites) =>
-      setProbes((current) => {
-        const probe = current.get(id);
-        return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, invites });
-      }),
     setPending,
   };
   const held = (ssh: string): boolean => adding !== null && addingSsh !== null && sameSshAddress(ssh, addingSsh);
@@ -215,24 +225,33 @@ export function CloudSettingsView(props: { now?: number }) {
     const { computer } = subject;
     return computerLinks({ kind: "saved", computer, probe: probes.get(computer.id) ?? null, lastReachable: lastReachable.get(computer.id) ?? null });
   };
-  const openAdd = (): void => {
-    setAdding((current) => ({ serial: (current?.serial ?? 0) + 1 }));
+  const openAdd = (teamId: string | null): void => {
+    setCreating(false);
+    setAdding((current) => ({ serial: (current?.serial ?? 0) + 1, teamId }));
     setAddingSsh(null);
     setOpen(NEW_KEY);
   };
   const close = (key: string): void => {
     if (key === NEW_KEY) {
+      focusBack.current = adding?.teamId === null ? PASTE_KEY : `${ADD_KEY}:${adding?.teamId ?? ""}`;
       setAdding(null);
       setAddingSsh(null);
-      focusBack.current = ADD_KEY;
     } else focusBack.current = key;
     setOpen((current) => (current === key ? null : current));
   };
+  const removalOf = (computer: CloudComputer): CardRemoval => {
+    const found = teamOfLocalComputer(teams, computer.id);
+    if (found === null) return { kind: "local" };
+    const kind = teamBlockOf(found.team).removeComputer;
+    return kind === "team" ? { kind, teamId: found.team.id, computerId: found.computer.id } : kind === null ? null : { kind };
+  };
   const heldComputer = addingSsh === null ? undefined : settings.computers.find((c) => sameSshAddress(c.ssh, addingSsh));
-  const items: WallItem[] = subjects.map((subject) => {
+  const teamIds = teams.teams.filter((team) => team.provisional !== true).map((team) => team.id);
+  const cards = subjects.map((subject) => {
     const key = keyOf(subject);
     const computer = subject.kind === "saved" || subject.kind === "unnamed" ? subject.computer : null;
-    return {
+    const resume = resumeTeamOf(subject.kind === "pending" ? pendingTeamOf(subject.addition.ssh) : null, teamIds);
+    const item: WallItem = {
       key,
       node: (
         <ComputerCard
@@ -247,55 +266,244 @@ export function CloudSettingsView(props: { now?: number }) {
           settings={settings}
           now={now}
           actions={actions}
+          removal={computer === null ? { kind: "local" } : removalOf(computer)}
           onMoved={onMoved}
+          team={resume.team}
+          teamJoin={resume.teamJoin}
+          onTeamDone={teamDone}
         />
       ),
     };
+    return { item, localId: computer?.id ?? null, teamId: resume.team?.id ?? null };
   });
-  if (adding !== null) {
-    items.push({
-      key: NEW_KEY,
-      node: (
-        <ComputerCard
-          key={`new-${String(adding.serial)}`}
-          cardId={NEW_KEY}
-          subject={{ kind: "new" }}
-          probe={heldComputer === undefined ? undefined : probes.get(heldComputer.id)}
-          held={heldComputer}
-          heldLinks={heldComputer === undefined || heldComputer.me === null ? null : linksOf({ kind: "saved", computer: heldComputer })}
-          checking={heldComputer !== undefined && checking.has(heldComputer.id)}
-          links={linksOf({ kind: "new" })}
-          open={open === NEW_KEY}
-          onOpen={() => setOpen(NEW_KEY)}
-          onClose={() => close(NEW_KEY)}
-          onTarget={onAddingTarget}
-          settings={settings}
-          now={now}
-          actions={actions}
-        />
-      ),
+  const newCard: WallItem | null =
+    adding === null
+      ? null
+      : {
+          key: NEW_KEY,
+          node: (
+            <ComputerCard
+              key={`new-${String(adding.serial)}`}
+              cardId={NEW_KEY}
+              subject={{ kind: "new" }}
+              probe={heldComputer === undefined ? undefined : probes.get(heldComputer.id)}
+              held={heldComputer}
+              heldLinks={heldComputer === undefined || heldComputer.me === null ? null : linksOf({ kind: "saved", computer: heldComputer })}
+              checking={heldComputer !== undefined && checking.has(heldComputer.id)}
+              links={linksOf({ kind: "new" })}
+              open={open === NEW_KEY}
+              onOpen={() => setOpen(NEW_KEY)}
+              onClose={() => close(NEW_KEY)}
+              onTarget={onAddingTarget}
+              team={adding.teamId === null ? null : { id: adding.teamId }}
+              onTeamDone={teamDone}
+              settings={settings}
+              now={now}
+              actions={actions}
+              removal={{ kind: "local" }}
+            />
+          ),
+        };
+  const placed = new Set<string>();
+  const itemsOf = (team: CloudTeam): WallItem[] =>
+    team.computers.map((computer): WallItem => {
+      const card = teamComputerWaiting(computer) ? undefined : cards.find((each) => each.localId === computer.localId);
+      if (card === undefined) return { key: `team:${computer.id}`, node: <WaitingCard name={computer.name} say={t.team.contact[teamComputerStatus(computer)]} /> };
+      placed.add(card.item.key);
+      return card.item;
     });
-  }
-  if (adding === null || addingSsh !== null) {
-    items.push({
-      key: ADD_KEY,
-      node: (
-        <button type="button" className="pv-vcard blank cl-card cl-add-card" data-add onClick={openAdd}>
-          <Icon name="plus" size={16} strokeWidth={1.8} />
-          <span>{t.cloud.add}</span>
-        </button>
-      ),
-    });
-  }
+  const provisional = teams.teams.filter((team) => team.provisional === true);
+  const provisionalItems = provisional.flatMap(itemsOf);
+  const blocks = teams.teams.filter((team) => team.provisional !== true).map((team) => {
+    const items = itemsOf(team);
+    for (const card of cards) {
+      if (card.teamId !== team.id || placed.has(card.item.key)) continue;
+      placed.add(card.item.key);
+      items.push(card.item);
+    }
+    const here = newCard !== null && adding?.teamId === team.id;
+    if (here) items.push(newCard);
+    const invite = inviteComputerOf(team);
+    const inviteLocal = invite === null ? undefined : settings.computers.find((computer) => computer.id === invite.localId);
+    const inviteProbe = inviteLocal === undefined ? undefined : probes.get(inviteLocal.id);
+    const pictureHost = settings.computers.find((computer) => team.computers.some((each) => each.localId === computer.id))?.name ?? null;
+    const firstKey = items[0]?.key ?? null;
+    return (
+      <TeamBlock
+        key={team.id}
+        team={team}
+        wall={items.length === 0 ? null : <CardWall items={items} openKey={open} label={team.name} />}
+        adding={here}
+        inviteTarget={inviteLocal !== undefined && inviteProbe !== undefined && inviteProbe.reachable ? { computer: inviteLocal, probe: inviteProbe } : null}
+        pictureHost={pictureHost}
+        now={now}
+        onAddComputer={() => openAdd(team.id)}
+        onRoute={() => {
+          if (firstKey !== null) setOpen(firstKey);
+        }}
+      />
+    );
+  });
+  const loose = cards.filter((each) => !placed.has(each.item.key)).map((each) => each.item);
   return (
     <div className="wall-page cloud-page" ref={pageRef}>
       <div className="wall">
         <section className="pv-wall-group">
           <WallGroupHead title={t.cloud.title} />
           <p className="cl-lead">{t.cloud.intro}</p>
-          <CardWall items={items} openKey={open} label={t.cloud.title} />
         </section>
+        {blocks}
+        {provisionalItems.length > 0 && (
+          <section className="cl-team" data-team="provisional" aria-label={t.team.provisional}>
+            <h4 className="cl-team-name cloud-title">{t.team.provisional}</h4>
+            <CardWall items={provisionalItems} openKey={open} label={t.team.provisional} />
+          </section>
+        )}
+        {loose.length > 0 && (
+          <section className="cl-team" data-team="unfinished" aria-label={t.team.unfinished}>
+            <h4 className="cl-team-name cloud-title">{t.team.unfinished}</h4>
+            <CardWall items={loose} openKey={open} label={t.team.unfinished} />
+          </section>
+        )}
+        <TeamStart
+          none={teamsPageOf(teams) === "none"}
+          creating={creating}
+          joining={newCard !== null && adding?.teamId === null ? <CardWall items={[newCard]} openKey={open} label={t.team.paste} /> : null}
+          onCreate={() => {
+            if (adding !== null) close(NEW_KEY);
+            setCreating(true);
+          }}
+          onCancelCreate={() => {
+            focusBack.current = CREATE_KEY;
+            setCreating(false);
+          }}
+          onCreated={(teamId) => openAdd(teamId)}
+          onPaste={() => openAdd(null)}
+        />
       </div>
+    </div>
+  );
+}
+
+const CREATE_KEY = "team-create";
+const PASTE_KEY = "team-paste";
+
+/** 没有团队时一句话与两个按钮；有团队时两个按钮在最后一块之后 */
+function TeamStart(props: {
+  none: boolean;
+  creating: boolean;
+  joining: React.ReactNode;
+  onCreate: () => void;
+  onCancelCreate: () => void;
+  onCreated: (teamId: string) => void;
+  onPaste: () => void;
+}) {
+  const t = useT();
+  const w = t.team;
+  const busy = props.creating || props.joining !== null;
+  return (
+    <section className="cl-team cl-team-start" data-team="start">
+      {props.none && <p className="cl-team-say">{w.none}</p>}
+      {!busy && (
+        <div className="cl-team-end">
+          <button type="button" className="pv-btn line" data-focus-key={CREATE_KEY} onClick={props.onCreate}>
+            {w.create}
+          </button>
+          <button type="button" className="pv-btn line" data-focus-key={PASTE_KEY} onClick={props.onPaste}>
+            {w.paste}
+          </button>
+        </div>
+      )}
+      {props.creating && <CreateTeam onCancel={props.onCancelCreate} onCreated={props.onCreated} />}
+      {props.joining}
+    </section>
+  );
+}
+
+/** 只问团队叫什么；「我」还没有名字时多问一句我在团队里叫什么 */
+function CreateTeam(props: { onCancel: () => void; onCreated: (teamId: string) => void }) {
+  const t = useT();
+  const w = t.team;
+  const me = useMeProfile();
+  const [name, setName] = useState("");
+  const [myName, setMyName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const profileName = me.name ?? "";
+  const askMine = personNameProblem(profileName) !== null;
+  const shownMine = askMine ? myName : profileName;
+  const ready = createTeamReady(name, shownMine) && !busy;
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    inputRef.current?.focus({ preventScroll: true });
+  }, []);
+  const save = (): void => {
+    if (!ready) return;
+    setBusy(true);
+    setProblem(null);
+    void teamSource
+      .create({ name: name.trim(), myName: shownMine.trim() })
+      .then((result) => (result.ok ? props.onCreated(result.teamId) : setProblem(w.failed.invalid)))
+      .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  };
+  const keys = (event: React.KeyboardEvent): void => {
+    if (isFieldSubmitKey(event, "enter")) save();
+    else if (isUnclaimedEscape(event.nativeEvent)) {
+      event.preventDefault();
+      props.onCancel();
+    }
+  };
+  return (
+    <div className="cl-team-create" data-step="create">
+      <StepSay>{w.createAsk}</StepSay>
+      {problem !== null && (
+        <span className="cloud-field-hint" data-bad role="alert">
+          {problem}
+        </span>
+      )}
+      <StepActions>
+        <input
+          ref={inputRef}
+          className="pv-input"
+          value={name}
+          maxLength={TEAM_NAME_MAX}
+          aria-label={w.createLabel}
+          placeholder={w.createLabel}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={keys}
+        />
+        {askMine && (
+          <input
+            className="pv-input"
+            value={myName}
+            maxLength={PERSON_NAME_MAX}
+            aria-label={w.myNameLabel}
+            placeholder={w.myNameLabel}
+            onChange={(event) => setMyName(event.target.value)}
+            onKeyDown={keys}
+          />
+        )}
+        <button type="button" className="pv-btn line" data-role="save" disabled={!ready} onClick={save}>
+          {busy && <Icon name="loader-circle" size={14} spin />}
+          {w.createConfirm}
+        </button>
+      </StepActions>
+    </div>
+  );
+}
+
+/** 团队里有、这台设备上还没有的那台：只有名字和一句话，不能点 */
+function WaitingCard(props: { name: string; say: string }) {
+  return (
+    <div className="pv-vcard cl-card cl-card-waiting" data-row="waiting">
+      <span className="pv-vcard-top">
+        <span className="pv-logo-tile cl-mark" data-pending aria-hidden="true" />
+      </span>
+      <span className="pv-vcard-text cl-card-text">
+        <span className="pv-vcard-name">{props.name}</span>
+        <span className="pv-vcard-note cl-card-state">{props.say}</span>
+      </span>
     </div>
   );
 }
@@ -322,7 +530,7 @@ function Squares(props: { links: ComputerLinks }) {
   );
 }
 
-function SavedState(props: { computer: CloudComputer; links: ComputerLinks; checking: boolean; people: number | null; measured: LineCheckDone | null; comparing: boolean }) {
+function SavedState(props: { computer: CloudComputer; links: ComputerLinks; checking: boolean; measured: LineCheckDone | null; comparing: boolean }) {
   const t = useT();
   const check = useLineCheck({ computerId: props.computer.id });
   const result = props.measured ?? check.done;
@@ -332,7 +540,7 @@ function SavedState(props: { computer: CloudComputer; links: ComputerLinks; chec
       : result !== null && result.outcome === "measured" && result.medianMs !== null
         ? { kind: lineKindWordOf(result.kind, result, t.cloud.line), ms: Math.round(result.medianMs) }
         : null;
-  return <CardStateText line={closedLineOf({ links: props.links, saved: true, checking: props.checking, people: props.people, line })} />;
+  return <CardStateText line={closedLineOf({ links: props.links, saved: true, checking: props.checking, people: null, line })} />;
 }
 
 function CardStateText(props: { line: ClosedLine }) {
@@ -357,10 +565,15 @@ function ComputerCard(props: {
   settings: CloudSettings;
   now: number;
   actions: CardActions;
+  removal: CardRemoval;
   held?: CloudComputer;
   heldLinks?: ComputerLinks | null;
   onTarget?: (target: { ssh: string; name: string } | null) => void;
   onMoved?: (from: string, to: string) => void;
+  /** 在这个团队里加电脑（「加电脑」与新建团队之后那一串）；贴邀请码进来的是 null */
+  team?: { id: string } | null;
+  teamJoin?: boolean;
+  onTeamDone?: (done: TeamDone) => void;
 }) {
   const t = useT();
   const w = t.cloud.cards;
@@ -370,6 +583,7 @@ function ComputerCard(props: {
   const [finished, setFinished] = useState(false);
   const finish = useCallback(() => setFinished(true), []);
   const [liveLinks, setLiveLinks] = useState<ComputerLinks | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [joinedTarget, setJoinedTarget] = useState<{ ssh: string; name: string } | null>(null);
   const [measured, setMeasured] = useState<LineCheckDone | null>(null);
   const [comparing, setComparing] = useState(false);
@@ -384,7 +598,6 @@ function ComputerCard(props: {
   const headLinks = (joining || subject.kind !== "saved") && liveLinks !== null ? liveLinks : (props.heldLinks ?? props.links);
   const name = subject.kind === "pending" ? subject.addition.name : subject.kind === "new" ? (computer?.name ?? joinedTarget?.name ?? null) : subject.computer.name;
   const shownName = rowNameOf(name, rows);
-  const count = computer === null ? null : cloudRowOf(computer, props.probe).count;
   const resume: JoinResume | null =
     subject.kind === "pending" ? { kind: "pending", addition: subject.addition } : subject.kind === "unnamed" ? { kind: "computer", computer: subject.computer } : null;
   const { onTarget } = props;
@@ -408,18 +621,30 @@ function ComputerCard(props: {
   const stepsShown = body.kind === "join" || savedComputer === null;
   const stateLine =
     !stepsShown && savedComputer !== null ? (
-      <SavedState computer={savedComputer} links={props.heldLinks ?? props.links} checking={props.checking} people={count} measured={measured} comparing={comparing} />
+      <SavedState computer={savedComputer} links={props.heldLinks ?? props.links} checking={props.checking} measured={measured} comparing={comparing} />
+    ) : note !== null ? (
+      <span className="pv-vcard-note cl-card-state" data-state="unfinished">
+        {note}
+      </span>
     ) : (
       <CardStateText line={closedLineOf({ links: headLinks, saved: false, checking: false, people: null, line: null })} />
     );
+  const { removal } = props;
   const remove = (): Promise<void> => {
-    if (subject.kind === "pending") return api.remoteSetup.pendingForget({ ssh: subject.addition.ssh }).then(actions.setPending);
+    if (subject.kind === "pending") {
+      forgetPendingTeam(subject.addition.ssh);
+      return api.remoteSetup.pendingForget({ ssh: subject.addition.ssh }).then(actions.setPending);
+    }
+    if (removal !== null && removal.kind === "team")
+      return teamSource.removeComputer({ teamId: removal.teamId, computerId: removal.computerId }).then(async () => actions.apply(await api.remoteSetup.get()));
     if (computer !== null) return api.remoteSetup.remove(computer.id).then((next) => actions.apply(next));
-    if (joinedTarget !== null)
+    if (joinedTarget !== null) {
+      forgetPendingTeam(joinedTarget.ssh);
       return api.remoteSetup.pendingForget({ ssh: joinedTarget.ssh }).then((list) => {
         actions.setPending(list);
         props.onClose();
       });
+    }
     return Promise.resolve();
   };
 
@@ -488,11 +713,16 @@ function ComputerCard(props: {
             onPending={actions.setPending}
             onMoved={props.onMoved}
             onFinished={finish}
+            team={props.team ?? null}
+            teamJoin={props.teamJoin === true}
+            onNote={setNote}
+            {...(props.onTeamDone === undefined ? {} : { onTeamDone: props.onTeamDone })}
             onDone={(next) => {
               const known = new Set(props.settings.computers.filter((c) => c.me !== null).map((c) => c.id));
+              const fresh = next.computers.filter((c) => c.me !== null && !known.has(c.id));
               actions.apply(
                 next,
-                next.computers.filter((c) => c.me !== null && !known.has(c.id)).map((c) => c.id),
+                fresh.map((c) => c.id),
               );
               api.remoteSetup.pendingList().then(actions.setPending).catch(() => undefined);
             }}
@@ -511,6 +741,7 @@ function ComputerCard(props: {
           opened={body.opened}
           onInUse={setMeasured}
           onMeasuring={setComparing}
+          removal={removal}
           onRemove={remove}
         />
       )}
@@ -519,7 +750,7 @@ function ComputerCard(props: {
 }
 
 /** 二段式照模型服务里删服务商：就地换成后果、标红的确认与取消 */
-function RemoveRow(props: { label: string; description: string | null; name: string | null; pending: boolean; onRemove: () => Promise<void> }) {
+function RemoveRow(props: { label: string; description: string | null; ask?: string; name: string | null; pending: boolean; onRemove: () => Promise<void> }) {
   const t = useT();
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -527,7 +758,7 @@ function RemoveRow(props: { label: string; description: string | null; name: str
   useEffect(() => {
     if (armed) confirmRef.current?.focus({ preventScroll: true });
   }, [armed]);
-  const ask = props.pending ? t.cloud.rows.removePending : t.cloud.removeAsk(props.name ?? "");
+  const ask = props.ask ?? (props.pending ? t.cloud.rows.removePending : t.cloud.removeAsk(props.name ?? ""));
   return (
     <div className="cl-row cl-remove" data-row="remove" data-armed={armed || undefined}>
       <span className="cl-row-text">
@@ -583,6 +814,7 @@ function SavedBody(props: {
   opened: "line" | null;
   onInUse: (result: LineCheckDone) => void;
   onMeasuring: (measuring: boolean) => void;
+  removal: CardRemoval;
   onRemove: () => Promise<void>;
 }) {
   const t = useT();
@@ -630,12 +862,12 @@ function SavedBody(props: {
   const unreachable = probe !== undefined && !probe.reachable ? probe : null;
   const teach = agentTeachOf(reason);
   const seenAt = membersOf(probe, computer)?.staleSince ?? null;
-  const tabNames: Record<CardTab, string> = { members: rows.members, lines: rows.line, details: rows.details };
+  const tabNames: Record<CardTab, string> = { lines: rows.line, details: rows.details };
   const pick = (next: CardTab): void => {
     setTab(next);
     requestAnimationFrame(() => tabsRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus({ preventScroll: true }));
   };
-  const order: CardTab[] = ["members", "lines", "details"];
+  const order: CardTab[] = ["details", "lines"];
   return (
     <>
       {reason !== null && reason !== "login-unknown" && (
@@ -719,11 +951,10 @@ function SavedBody(props: {
         ))}
       </div>
       <div className="cl-body" role="tabpanel" id={`cl-panel-${computer.id}`} aria-labelledby={`cl-tab-${computer.id}-${tab}`} data-panel={tab}>
-        {tab === "members" && <MembersTab computer={computer} probe={probe} settings={props.settings} now={props.now} actions={actions} onRename={() => setTab("details")} onLines={() => setTab("lines")} />}
         {tab === "lines" && (
           <LinesPanel computer={computer} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
         )}
-        {tab === "details" && <DetailsPanel computer={computer} probe={probe} viewer={view.viewer} now={props.now} settings={props.settings} actions={actions} onRemove={props.onRemove} />}
+        {tab === "details" && <DetailsPanel computer={computer} probe={probe} viewer={view.viewer} now={props.now} settings={props.settings} actions={actions} removal={props.removal} onRemove={props.onRemove} />}
       </div>
     </>
   );
@@ -732,105 +963,6 @@ function SavedBody(props: {
 function KeyToSend() {
   const [local, , setKey] = useLocalKey();
   return <LocalKeyPanel local={local} onGenerated={setKey} note="" primary={false} />;
-}
-
-function MembersTab(props: { computer: CloudComputer; probe: CloudProbe | undefined; settings: CloudSettings; now: number; actions: CardActions; onRename: () => void; onLines: () => void }) {
-  const t = useT();
-  const rows = t.cloud.rows;
-  const { computer, probe, actions } = props;
-  const [inviting, setInviting] = useState(false);
-  const inviteButton = useRef<HTMLButtonElement>(null);
-  const refocus = useRef(false);
-  useEffect(() => {
-    if (inviting || !refocus.current) return;
-    refocus.current = false;
-    inviteButton.current?.focus();
-  }, [inviting]);
-  const row = cloudRowOf(computer, probe);
-  const members = membersOf(probe, computer);
-  const me = shownMeOf(computer, probe);
-  const role = roleOf(me, members?.people ?? null);
-  const { viewer, managerNames } = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
-  const live = probe !== undefined && probe.reachable && probe.python3;
-  return (
-    <div className="cl-members">
-      {members === null || members.people.length === 0 ? (
-        <p className="cl-step-say">{rows.noMembers}</p>
-      ) : (
-        <MembersSection
-          computer={computer}
-          people={members.people}
-          meId={me?.id ?? null}
-          role={role}
-          staleSince={members.staleSince}
-          live={live && members.staleSince === null}
-          onRename={props.onRename}
-          onSetMark={(personId, mark, value) =>
-            api.remoteSetup.setMark({ computerId: computer.id, personId, mark, value }).then((result) => {
-              if (!result.ok) {
-                if (result.failure === "not-manager") actions.apply(props.settings, [computer.id]);
-                return t.cloud.members.failed[result.failure](computer.name);
-              }
-              actions.rosterChanged(computer.id, result.settings, result.people);
-              return null;
-            })
-          }
-          onRemovePerson={(person) =>
-            api.remoteSetup.removePerson({ computerId: computer.id, personId: person.id }).then((result) => {
-              if (!result.ok) {
-                if (result.failure === "not-manager") actions.apply(props.settings, [computer.id]);
-                return { text: t.cloud.members.failed[result.failure](computer.name), bad: true, detail: "" };
-              }
-              actions.rosterChanged(computer.id, result.settings, result.people);
-              const removed = t.cloud.members.removed;
-              const keys = result.keys;
-              if (keys.state === "deleted") return { text: removed.deleted(person.name, keys.count, computer.name), bad: false, detail: "" };
-              if (keys.state === "failed") return { text: removed.failed(person.name), bad: true, detail: keys.detail };
-              if (keys.state === "shared") return { text: removed.shared(person.name, keys.count), bad: true, detail: "" };
-              return { text: removed[keys.state](person.name, computer.name), bad: true, detail: "" };
-            })
-          }
-          invites={invitesShownOf(probe?.reachable === true ? probe.invites : undefined, row.invite && live && members.staleSince === null, props.now)}
-          now={props.now}
-          onWithdraw={(inviteId) =>
-            api.remoteSetup.inviteWithdraw({ computerId: computer.id, inviteId }).then((result) => {
-              if (!result.ok) {
-                if (result.failure === "not-allowed") actions.apply(props.settings, [computer.id]);
-                return t.cloud.members.withdrawFailed;
-              }
-              actions.invitesChanged(computer.id, result.invites);
-              return null;
-            })
-          }
-        />
-      )}
-      {row.invite && !inviting && (
-        <div className="cl-row cl-row-last" data-row="invite">
-          <span className="cl-row-text" />
-          <span className="cl-row-end">
-            <button type="button" className="pv-btn line" data-invite ref={inviteButton} onClick={() => setInviting(true)}>
-              {t.cloud.invite.action}
-            </button>
-          </span>
-        </div>
-      )}
-      {inviting && probe !== undefined && probe.reachable && (
-        <InviteSheet
-          computer={computer}
-          probe={probe}
-          route={routeOf(computer, probe)}
-          viewer={viewer}
-          managerNames={managerNames}
-          onRoute={props.onLines}
-          onInvites={(invites) => actions.invitesChanged(computer.id, invites)}
-          onClose={() => {
-            refocus.current = true;
-            setInviting(false);
-          }}
-        />
-      )}
-    </div>
-  );
 }
 
 function DetailRow(props: { label: string; row: string; value: React.ReactNode; under?: React.ReactNode; title?: string }) {
@@ -852,6 +984,7 @@ function DetailsPanel(props: {
   now: number;
   settings: CloudSettings;
   actions: CardActions;
+  removal: CardRemoval;
   onRemove: () => Promise<void>;
 }) {
   const t = useT();
@@ -861,7 +994,6 @@ function DetailsPanel(props: {
   const os = osOf(computer, probe);
   const reachable = probe !== undefined && probe.reachable ? probe : null;
   const retention = reachable !== null && reachable.python3 ? retentionRowOf(reachable.retention, props.viewer) : null;
-  const me = shownMeOf(computer, probe);
   const login = reachable !== null && reachable.python3 && reachable.claudePath !== null ? loginStateOf(reachable) : null;
   const choices = reachable !== null && reachable.python3 ? loginChoicesOf(reachable.loginDirs) : null;
   const saved = (next: CloudSettings, reprobe: boolean): void => actions.apply(next, reprobe ? [computer.id] : []);
@@ -915,8 +1047,12 @@ function DetailsPanel(props: {
           }
         />
       )}
-      {me !== null && <MeField computer={computer} probe={reachable} name={me.name} onDone={(next) => saved(next, true)} />}
-      <RemoveRow label={w.removeComputer} description={w.removeComputerDesc} name={computer.name} pending={false} onRemove={props.onRemove} />
+      {props.removal !== null &&
+        (props.removal.kind === "team" ? (
+          <RemoveRow label={t.team.removeComputer} description={t.team.removeComputerDesc} ask={t.team.removeComputerAsk(computer.name)} name={computer.name} pending={false} onRemove={props.onRemove} />
+        ) : (
+          <RemoveRow label={w.removeComputer} description={w.removeComputerDesc} name={computer.name} pending={false} onRemove={props.onRemove} />
+        ))}
     </div>
   );
 }
@@ -1081,66 +1217,6 @@ function AddressField(props: { computer: CloudComputer; onSaved: (next: CloudSet
   );
 }
 
-/** 改名字要那边的助手来写，连不上、没有 python3 时只读 */
-function MeField(props: { computer: CloudComputer; probe: Reachable | null; name: string; onDone: (next: CloudSettings) => void }) {
-  const t = useT();
-  const { computer } = props;
-  const [draft, setDraft] = useState(props.name);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  useLayoutEffect(() => setDraft(props.name), [props.name]);
-  const nameProblem = personNameProblem(draft);
-  const editable = props.probe !== null && props.probe.python3;
-  const hint =
-    problem ??
-    (nameProblem === "too-long"
-      ? t.cloud.identityNameProblem["too-long"](PERSON_NAME_MAX)
-      : nameProblem === "bad-char" || nameProblem === "invisible"
-        ? t.cloud.identityNameProblem[nameProblem]
-        : null);
-  const canSave = editable && nameProblem === null && draft.trim() !== props.name;
-  const save = (): void => {
-    if (!canSave || busy) return;
-    const trimmed = draft.trim();
-    setBusy(true);
-    setProblem(null);
-    void api.remoteSetup
-      .setName({ computerId: computer.id, name: trimmed })
-      .then((outcome) => {
-        if (outcome.ok) props.onDone(outcome.settings);
-        else if (outcome.failure === "taken") setProblem(t.cloud.identityTaken(trimmed, computer.name));
-        else setProblem(t.cloud.identityFailed[outcome.failure](computer.name));
-      })
-      .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => setBusy(false));
-  };
-  return (
-    <InlineField
-      label={t.cloud.rows.meName}
-      row="me"
-      value={props.name}
-      draft={draft}
-      onDraft={(next) => {
-        setDraft(next);
-        setProblem(null);
-      }}
-      canSave={canSave}
-      busy={busy}
-      onSave={save}
-      invalid={hint !== null && draft !== props.name}
-      disabled={!editable}
-      placeholder={t.cloud.identityPlaceholder}
-      under={
-        hint !== null && draft !== props.name ? (
-          <span className="cloud-field-hint" data-bad role="alert">
-            {hint}
-          </span>
-        ) : null
-      }
-    />
-  );
-}
-
 function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; suggestion: string; onDone: (settings: CloudSettings) => void }) {
   const t = useT();
   const { computer, probe } = props;
@@ -1222,205 +1298,6 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
         onPick={setPickedId}
         onConfirm={(choice) => finish(api.remoteSetup.adopt({ computerId: computer.id, personId: choice.personId }), choice.name)}
       />
-    </div>
-  );
-}
-
-/** tone bad = 他还连得上（钥匙没删成）；detail = 写 authorized_keys 时的原话 */
-interface RemovalNotice {
-  text: string;
-  bad: boolean;
-  detail: string;
-}
-
-/** 名字后面他走的线：只是信息，不能点；没报过的什么都不画 */
-function MemberLine(props: { line: CloudMember["line"]; now: number }) {
-  const t = useT();
-  const row = memberLineRow(props.line, props.now, t.cloud.memberLine);
-  if (row === null) return null;
-  return (
-    <span className="cloud-person-line cloud-secondary" data-faded={row.faded || undefined}>
-      {memberLineText(row, t.cloud.memberLine, t.cloud.line.ms)}
-    </span>
-  );
-}
-
-/** 连不上时是本机记着的那份，只读 */
-function MembersSection(props: {
-  computer: CloudComputer;
-  people: readonly CloudMember[];
-  meId: string | null;
-  role: CloudRole;
-  staleSince: number | null;
-  live: boolean;
-  onRename: () => void;
-  onSetMark: (personId: string, mark: CloudMark, value: boolean) => Promise<string | null>;
-  onRemovePerson: (person: CloudMember) => Promise<RemovalNotice>;
-  invites: readonly { id: string; hoursLeft: number }[];
-  onWithdraw: (inviteId: string) => Promise<string | null>;
-  now: number;
-}) {
-  const t = useT();
-  const words = t.cloud.members;
-  const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [notice, setNotice] = useState<RemovalNotice | null>(null);
-  const [asked, setAsked] = useState<PendingMember | null>(null);
-  const [choosing, setChoosing] = useState(false);
-  const pictures = usePersonPictures();
-  const pending = pendingMemberOf(asked, props.people, props.meId, props.role, props.live);
-  // 确认不作数了就清掉，免得之后条件又满足时冒出一条旧的
-  useEffect(() => {
-    if (asked !== null && pending === null) setAsked(null);
-  }, [asked, pending]);
-  const run = (personId: string, work: () => Promise<void>): void => {
-    setAsked(null);
-    setBusy(personId);
-    setProblem(null);
-    setNotice(null);
-    void work()
-      .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => setBusy(null));
-  };
-  const mark = (person: CloudMember, which: CloudMark, value: boolean): void =>
-    run(person.id, () => props.onSetMark(person.id, which, value).then(setProblem));
-  const remove = (person: CloudMember): void => run(person.id, () => props.onRemovePerson(person).then(setNotice));
-  const menuOf = (person: CloudMember): MenuItem[] =>
-    memberMenuOf(person, props.people, props.meId, props.role, props.live).flatMap((item): MenuItem[] => {
-      switch (item.kind) {
-        case "make-manager":
-          return [{ id: item.kind, label: words.makeManager, onSelect: () => mark(person, "manager", true) }];
-        case "unset-manager":
-          return [{ id: item.kind, label: words.unsetManager, onSelect: () => mark(person, "manager", false) }];
-        case "grant-invite":
-          return [{ id: item.kind, label: words.grantInvite, onSelect: () => mark(person, "invite", true) }];
-        case "revoke-invite":
-          return [{ id: item.kind, label: words.revokeInvite, onSelect: () => mark(person, "invite", false) }];
-        case "remove":
-          return [
-            { id: "rule", label: "", rule: true },
-            { id: item.kind, label: words.remove, icon: "trash-2", danger: true, keepOpen: true, onSelect: () => setAsked({ kind: "remove", personId: person.id }) },
-          ];
-        case "rename-me":
-          return [{ id: item.kind, label: t.cloud.renameMe, onSelect: props.onRename }];
-        case "picture-me":
-          return [{ id: item.kind, label: words.changePicture, onSelect: () => setChoosing(true) }];
-        case "step-down":
-          return [{ id: item.kind, label: words.stepDownMe, keepOpen: true, onSelect: () => setAsked({ kind: "step-down", personId: person.id }) }];
-        case "step-down-blocked":
-          return [{ id: item.kind, label: words.stepDownMe, subLabel: words.lastManager, disabled: true }];
-      }
-    });
-  /** 二段式照侧栏移除共享工作区：菜单里第二屏是后果、取消与标红的确认 */
-  const confirmOf = (person: CloudMember): MenuItem[] | null => {
-    if (pending === null || pending.personId !== person.id) return null;
-    const stepDown = pending.kind === "step-down";
-    const ask = stepDown ? words.stepDownAsk : person.hasKey ? words.removeAsk.key(person.name, props.computer.name) : words.removeAsk.noKey(person.name, props.computer.name);
-    return [
-      { id: "ask", label: ask, fact: true },
-      { id: "cancel", label: stepDown ? words.stepDownKeep : words.removeKeep, icon: "x", keepOpen: true, onSelect: () => setAsked(null) },
-      {
-        id: "confirm",
-        label: stepDown ? words.stepDownConfirm : words.removeConfirm,
-        icon: stepDown ? undefined : "trash-2",
-        danger: true,
-        disabled: busy !== null,
-        onSelect: () => (stepDown ? mark(person, "manager", false) : remove(person)),
-      },
-    ];
-  };
-  const meName = props.people.find((person) => person.id === props.meId)?.name ?? null;
-  return (
-    <div className="cloud-members" data-stale={props.staleSince !== null || undefined}>
-      {props.staleSince !== null && <p className="cl-step-say">{words.stale(relativeTime(props.staleSince, t))}</p>}
-      <ul className="cl-rows cl-people">
-        {memberOrderOf(props.people, props.meId).map((person) => {
-          const items = confirmOf(person) ?? menuOf(person);
-          const caption = memberCaptionOf(person, props.meId)
-            .map((part) => words[part])
-            .join(words.captionSeparator);
-          return (
-            <li key={person.id} className="cl-row cloud-person" data-busy={busy === person.id || undefined}>
-              {person.id === props.meId ? (
-                <button type="button" className="cloud-person-picture" aria-label={words.changePicture} title={words.changePicture} onClick={() => setChoosing(true)}>
-                  <PersonAvatar name={person.name} size={24} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
-                </button>
-              ) : (
-                <PersonAvatar name={person.name} size={24} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
-              )}
-              <span className="cl-row-name cloud-person-name">{person.name}</span>
-              <span className="cl-row-fact">
-                {caption !== "" && <span className="cloud-person-caption cloud-secondary">{caption}</span>}
-                <MemberLine line={person.line} now={props.now} />
-              </span>
-              <span className="cl-row-end">
-                {busy === person.id && <Icon name="loader-circle" size={14} spin />}
-                {items.length > 0 && busy !== person.id && (
-                  <Menu
-                    items={items}
-                    align="end"
-                    panelMinWidth={200}
-                    panelMaxWidth={280}
-                    onOpenChange={(open) => {
-                      if (!open) setAsked((was) => (was?.personId === person.id ? null : was));
-                    }}
-                    trigger={({ open, toggle }) => (
-                      <button
-                        type="button"
-                        className="quiet-control cl-more"
-                        data-open={open || undefined}
-                        aria-label={words.more(person.name)}
-                        title={words.more(person.name)}
-                        disabled={busy !== null}
-                        onClick={toggle}
-                      >
-                        <Icon name="ellipsis-vertical" size={14} strokeWidth={1.8} />
-                      </button>
-                    )}
-                  />
-                )}
-              </span>
-            </li>
-          );
-        })}
-        {props.invites.map((invite) => (
-          <li key={invite.id} className="cl-row cloud-person-invite" data-invite={invite.id} data-busy={busy === invite.id || undefined}>
-            <span className="cloud-invite-mark" aria-hidden="true">
-              <Icon name="user" size={14} strokeWidth={1.8} />
-            </span>
-            <span className="cl-row-fact cloud-secondary">{words.inviting(invite.hoursLeft)}</span>
-            <span className="cl-row-end">
-              <button type="button" className="pv-btn line" disabled={busy !== null} onClick={() => run(invite.id, () => props.onWithdraw(invite.id).then(setProblem))}>
-                {busy === invite.id && <Icon name="loader-circle" size={14} spin />}
-                {words.withdraw}
-              </button>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {choosing && meName !== null && <PictureChooser name={meName} onClose={() => setChoosing(false)} />}
-      {notice !== null && <RemovalLine notice={notice} />}
-      {problem !== null && (
-        <span className="cloud-field-hint" data-bad role="alert">
-          {problem}
-        </span>
-      )}
-    </div>
-  );
-}
-
-function RemovalLine(props: { notice: RemovalNotice }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="cloud-removed" role="status" data-bad={props.notice.bad || undefined}>
-      <Note tone={props.notice.bad ? "warn" : "ok"}>{props.notice.text}</Note>
-      {props.notice.detail !== "" && (
-        <Disclosure open={open} onToggle={() => setOpen((v) => !v)}>
-          {open ? t.cloud.hideDetail : t.cloud.showDetail}
-        </Disclosure>
-      )}
-      {open && <pre className="cloud-detail cloud-mono">{props.notice.detail}</pre>}
     </div>
   );
 }

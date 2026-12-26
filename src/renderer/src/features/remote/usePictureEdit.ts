@@ -1,4 +1,4 @@
-/** 换 / 去掉我的图：成员页的 PictureChooser 与设置 › 通用 › 「我」同一份做法，存的是同一张 */
+/** 换 / 去掉我的图：设置 › 通用 › 「我」用它，存的是同一张 */
 import { useState } from "react";
 import { api } from "../../api";
 import { useT } from "../../locale";

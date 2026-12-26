@@ -54,7 +54,8 @@ import { RunInTerminalContext } from "../terminal/terminal-input.ts";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
-import { addPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
+import { forgetPendingTeam, setPendingTeam } from "./pending-team.ts";
+import { addPathOf, refusedLinksOf, resumedPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
 import type { TeamAccountCheckResult, TeamAddComputerResult } from "@shared/remote-team";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
@@ -98,6 +99,10 @@ export function JoinRow(props: {
   team?: { id: string } | null;
   /** 团队那边加好了（team 给了的加电脑，或贴的是团队邀请的加入）；computerId / localId 不知道是 null */
   onTeamDone?: (done: { teamId: string; computerId: string | null; localId: string | null }) => void;
+  /** 接着加一份贴进来的团队邀请：码不在手里了，照团队邀请的路走 */
+  teamJoin?: boolean;
+  /** 卡上第二行该说的话（账号给了别的团队时）；平常是 null */
+  onNote?: (note: string | null) => void;
 }) {
   const t = useT();
   const m = t.cloud.join;
@@ -133,9 +138,10 @@ export function JoinRow(props: {
   /** 这一次加的是这台设备刚为团队建好的账号 */
   const [teamFor, setTeamFor] = useState<{ teamId: string; account: string } | null>(null);
   const [pastedCode, setPastedCode] = useState<string | undefined>(undefined);
-  const path = addPathOf(props.team, pastedCode);
+  const path = resumedPathOf(addPathOf(props.team, pastedCode), props.teamJoin === true);
   const [teamCheck, setTeamCheck] = useState<TeamAccountCheckResult | "pending" | null>(null);
   const [teamAdd, setTeamAdd] = useState<TeamAddComputerResult | "pending" | null>(null);
+  const refused = path === "team-add" && teamAddStageOf({ admitted: true, check: teamCheck, add: teamAdd }).kind === "other-team";
   /** 团队那边成了之后留着的那一句（加进团队了 / 加入之后每台怎样） */
   const [teamNote, setTeamNote] = useState<string | null>(null);
   const setCode = (on: boolean): void => {
@@ -356,6 +362,7 @@ export function JoinRow(props: {
   };
   const repaste = (): void => {
     const abandoned = progressRef.current.target;
+    if (abandoned !== null) forgetPendingTeam(abandoned.ssh);
     if (abandoned !== null && abandoned.computerId === null) {
       api.remoteSetup.pendingForget({ ssh: abandoned.ssh }).then(onPending).catch(() => undefined);
     }
@@ -422,7 +429,7 @@ export function JoinRow(props: {
   }, [waitingTarget, busy, tick]);
 
   // 第 3 环成立（这一次真登进去了）就量线路：邀请里有几条量几条，一条接一条；只量一次
-  const lineDue = lineCheckDue(progress);
+  const lineDue = lineCheckDue(progress) && !refused;
   const lineSsh = progress.target?.ssh ?? null;
   useEffect(() => {
     const next = autoLineStart(lineStarted.current, lineSsh, lineDue);
@@ -489,17 +496,37 @@ export function JoinRow(props: {
   const targetSsh = target?.ssh ?? null;
   const targetName = target?.name ?? null;
   useEffect(() => onTarget(targetSsh === null || targetName === null ? null : { ssh: targetSsh, name: targetName }), [onTarget, targetSsh, targetName]);
-  const linksKey = links === null ? "" : links.links.map((link) => link.state).join(",");
+  const shownLinks = refused && links !== null ? refusedLinksOf(links) : links;
+  const linksKey = shownLinks === null ? "" : shownLinks.links.map((link) => link.state).join(",");
   useEffect(() => {
-    onLinks(links);
+    onLinks(shownLinks);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linksKey]);
+  const { onNote } = props;
+  const refusedNote = refused ? t.cloud.teamAccount.taken : null;
+  useEffect(() => onNote?.(refusedNote), [onNote, refusedNote]);
+  const refusedSsh = refused ? (progress.target?.ssh ?? null) : null;
+  useEffect(() => {
+    if (refusedSsh === null) return;
+    forgetPendingTeam(refusedSsh);
+    api.remoteSetup.pendingForget({ ssh: refusedSsh }).then(onPending).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refusedSsh]);
+  const markSsh = progress.target?.ssh ?? null;
+  const markTeam = path === "team-add" ? (props.team?.id ?? null) : null;
+  useEffect(() => {
+    if (markSsh === null || refused) return;
+    if (path === "team-add" && markTeam !== null) setPendingTeam(markSsh, { kind: "add", teamId: markTeam });
+    else if (path === "team-join") setPendingTeam(markSsh, { kind: "join" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markSsh, path, markTeam]);
 
   const teamId = props.team?.id ?? null;
   const admitted = props.joined === null && outcome !== null && outcome.reachable && links?.links[2]?.state === "ok";
   const teamStage = path === "team-add" ? teamAddStageOf({ admitted, check: teamCheck, add: teamAdd }) : null;
   const teamDraft = target === null ? null : { name: target.name, ssh: target.ssh, claudeConfigDir: null };
   const finishTeam = (done: { teamId: string; computerId: string | null; localId: string | null }, ssh: string): void => {
+    forgetPendingTeam(ssh);
     api.remoteSetup.pendingForget({ ssh }).then(onPending).catch(() => undefined);
     api.remoteSetup.get().then(props.onDone).catch(() => undefined);
     props.onTeamDone?.(done);
@@ -566,7 +593,7 @@ export function JoinRow(props: {
   const teach = agentRow !== undefined && agentRow.state === "current" && agentRow.reason !== null ? agentTeachOf(agentRow.reason) : null;
   const agentProbe = props.joined !== null ? props.joined.probe : outcome;
   const teachProbe = agentProbe !== null && agentProbe !== undefined && agentProbe.reachable ? agentProbe : null;
-  const teachShown = teach !== null && teachProbe !== null && (action === "none" || action === "retry" || action === "name") && !busy && !measuring && !choosing;
+  const teachShown = teach !== null && teachProbe !== null && !refused && (action === "none" || action === "retry" || action === "name") && !busy && !measuring && !choosing;
   const agentSince = useRef<number | null>(null);
   const [agentTick, setAgentTick] = useState(0);
   const recheckAgent = props.joined?.recheck ?? null;
@@ -657,7 +684,7 @@ export function JoinRow(props: {
     name: props.joined?.name ?? null,
     loginUnknown: links?.links[4]?.reason === "login-unknown",
   };
-  const items: StepItem[] = stepRowsOf(links).map((row) => ({
+  const items: StepItem[] = stepRowsOf(refused ? shownLinks : links).map((row) => ({
     id: row.id,
     name: rows.linkName[row.id],
     state: row.state,
@@ -666,7 +693,9 @@ export function JoinRow(props: {
   }));
   const ta = t.cloud.teamAccount;
   const otherTeam = teamStage?.kind === "other-team";
-  const reachableItem = items[0];
+  const reachableItem = stepRowsOf(links)
+    .slice(0, 1)
+    .map((row): StepItem => ({ id: row.id, name: rows.linkName[row.id], state: row.state, broken: true, right: stepRightOf(row, facts, null, w, rows) }))[0];
   if (otherTeam && reachableItem !== undefined) {
     items[0] = {
       ...reachableItem,
@@ -720,6 +749,7 @@ export function JoinRow(props: {
     if (action === "connect" || action === "connect-again") {
       const find = (
         <FindField
+          teamLogin={props.team !== null && props.team !== undefined && fresh && teamFor === null}
           text={text}
           read={read}
           existing={existing?.name ?? null}
@@ -873,6 +903,8 @@ function FindField(props: {
   onText: (text: string) => void;
   onConnect: () => void;
   ask: (() => AskPageState) | null;
+  /** 团队里加电脑、用已经建好的账号：没有邀请可贴，只要那个账号的登录 */
+  teamLogin?: boolean;
 }) {
   const t = useT();
   const m = t.cloud.join;
@@ -905,7 +937,7 @@ function FindField(props: {
   );
   return (
     <div className="cl-find">
-      <StepSay bad={props.failure !== null}>{props.failure === null ? t.cloud.cards.say.address : failureSentenceOf(props.failure.outcome, props.failure.ssh, t)}</StepSay>
+      <StepSay bad={props.failure !== null}>{props.failure === null ? (props.teamLogin === true ? t.cloud.teamAccount.existingLogin : t.cloud.cards.say.address) : failureSentenceOf(props.failure.outcome, props.failure.ssh, t)}</StepSay>
       {(ok?.badCode === true || read.kind === "address-problem" || read.kind === "no-address" || read.kind === "two-addresses" || props.existing !== null) && (
         <div className="cl-find-hints" role="status">
           {ok?.badCode === true && <span className="cloud-field-hint">{m.badCode}</span>}

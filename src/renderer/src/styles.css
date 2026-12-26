@@ -1985,6 +1985,13 @@ button.shared-badge {
   padding-left: calc(var(--tree-name-x) - var(--row-glyph-x));
 }
 
+/* 团队里新建工作区问放哪台：选项在上、「下一步」在右端 */
+.team-pick-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-1);
+}
+
 /* ===== 子会话面板列表层（2026-11-22 重做；2026-10-12 起是收件箱） =====
  * 四组：等你 → 在跑 → 已交回 → 已停止；后两组默认收成一行（.ssp-fold）。组名是安静的组标签（sm、半粗、次级墨，
  * 不加底线）；一组的行装在一张白卡里——与对话流里子会话交回 / 问询卡（.child-report）同一种语言：panel 底、

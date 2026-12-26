@@ -1,6 +1,6 @@
 /** 指纹由主进程经已有的连接从互联电脑上读（不做未认证的扫描），每一个都写上：队友的 ssh 先拿到哪一种都对得上。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CloudComputer, CloudInvite, CloudProbe, CloudRoute } from "@shared/remote-setup";
+import type { CloudComputer, CloudInvite, CloudInviteCreateResult, CloudInviteWithdrawResult, CloudProbe, CloudRoute } from "@shared/remote-setup";
 import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -20,6 +20,10 @@ export function InviteSheet(props: {
   route: CloudRoute | null;
   viewer: CloudViewer;
   managerNames: string;
+  /** 团队的邀请：一份码给团队，不是给这一台 */
+  source?: { create: () => Promise<CloudInviteCreateResult>; withdraw: (inviteId: string) => Promise<CloudInviteWithdrawResult> };
+  /** 团队的邀请：消息说加入哪个团队；missed 是这份码没送到的那几台 */
+  team?: { name: string; missed: readonly string[] };
   onRoute: () => void;
   onInvites: (invites: CloudInvite[]) => void;
   onClose: () => void;
@@ -43,8 +47,8 @@ export function InviteSheet(props: {
   const sayRef = useRef<HTMLParagraphElement>(null);
   const computerId = computer.id;
   const deps = useRef({
-    create: () => api.remoteSetup.inviteCreate({ computerId }),
-    withdraw: (inviteId: string) => api.remoteSetup.inviteWithdraw({ computerId, inviteId }),
+    create: props.source?.create ?? (() => api.remoteSetup.inviteCreate({ computerId })),
+    withdraw: props.source?.withdraw ?? ((inviteId: string) => api.remoteSetup.inviteWithdraw({ computerId, inviteId })),
     onInvites: props.onInvites,
     onCode: setCode,
   });
@@ -122,9 +126,16 @@ export function InviteSheet(props: {
   const summary = valid === null ? null : keySummary(valid);
   const otherLines = inviteOtherLinesOf(props.probe.lines, address);
   const say =
-    view.say === "reading" ? v.fingerprintReading(computer.name) : view.say === "making" ? v.making : view.say === "key" ? v.codeKey(computer.name) : v.noCode[view.say];
+    view.say === "reading" ? v.fingerprintReading(computer.name) : view.say === "making" ? v.making : view.say === "key" ? (props.team === undefined ? v.codeKey(computer.name) : t.team.inviteKey(props.team.name)) : v.noCode[view.say];
   const markCopied = (): void => opening.current?.copied();
-  const message = fingerprints === undefined ? "" : v.message(computer.name, address, fingerprints, props.route?.kind ?? null, code.s === "ok" ? code.code : null, otherLines);
+  const shownCode = code.s === "ok" ? code.code : null;
+  const message =
+    fingerprints === undefined
+      ? ""
+      : props.team === undefined
+        ? v.message(computer.name, address, fingerprints, props.route?.kind ?? null, shownCode, otherLines)
+        : t.team.inviteMessage(props.team.name, computer.name, address, fingerprints, props.route?.kind ?? null, shownCode, otherLines);
+  const missed = props.team !== undefined && code.s === "ok" && props.team.missed.length > 0 ? t.team.inviteMissed(props.team.missed.join(t.team.listSeparator)) : null;
 
   return (
     <div className="cl-invite" data-computer={computer.id} ref={blockRef}>
@@ -142,6 +153,7 @@ export function InviteSheet(props: {
             {message}
           </p>
           {fingerprints.length === 0 && <StepSay>{v.fingerprintMissing}</StepSay>}
+          {missed !== null && <StepSay>{missed}</StepSay>}
           {note !== null && (
             <InviteRouteLine
               note={note}

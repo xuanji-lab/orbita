@@ -11,6 +11,8 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
   addPathOf,
+  refusedLinksOf,
+  resumedPathOf,
   knownOsOf,
   teamAccountChoicesOf,
   teamAccountCommand,
@@ -213,6 +215,23 @@ describe("加进团队：走哪条路、到了哪一步、没成说什么", () =
   });
 });
 
+describe("账号给了别的团队", () => {
+  it("第一环停下，后面四环回到还没开始：方块只有第一格是坏的，没有一格是好的", () => {
+    const all = { links: (["reachable", "host", "admitted", "named", "agent"] as const).map((id, at) => ({ id, state: at === 4 ? ("broken" as const) : ("ok" as const), reason: at === 4 ? ("no-claude" as const) : null })), firstNotOk: 4, okCount: 4 };
+    const shown = refusedLinksOf(all);
+    deepStrictEqual(shown.links.map((link) => link.state), ["broken", "todo", "todo", "todo", "todo"]);
+    deepStrictEqual(shown.links.slice(1).map((link) => link.reason), [null, null, null, null]);
+    strictEqual(shown.okCount, 0);
+    strictEqual(shown.firstNotOk, 0);
+  });
+
+  it("接着加一份团队邀请：码不在了也照团队邀请走；在团队里加、一台一台加照旧", () => {
+    strictEqual(resumedPathOf("single", true), "team-join");
+    strictEqual(resumedPathOf("single", false), "single");
+    strictEqual(resumedPathOf("team-add", true), "team-add");
+  });
+});
+
 describe("建账号的那一段：拼出来的样子", () => {
   it("bash 读得通；中英两份；不合格的团队 id、公钥一律不出；公钥只用校验后重拼的那一行", () => {
     for (const words of [en.cloud.teamAccount.script, zh.cloud.teamAccount.script]) strictEqual(spawnSync("bash", ["-n", "-c", script(TEAM, words)]).status, 0);
@@ -225,6 +244,14 @@ describe("建账号的那一段：拼出来的样子", () => {
     const hostile = teamAccountScript({ teamId: TEAM, publicKey: `${BLOB} x' ; reboot` }, W);
     ok(hostile !== null && !hostile.includes("reboot") && hostile.includes(`KEY='${BLOB}'`));
     for (const forbidden of ["usermod", "gpasswd", "sudoers", "visudo", "sshd_config", "ufw", "iptables", "passwd -", "userdel", "rm -rf"]) ok(!text.includes(forbidden), forbidden);
+  });
+
+  it("第一件事是清屏（连同回滚）并说一句在给哪个账号做什么，再轮到 sudo 问密码", () => {
+    const first = script().split("\n")[0] ?? "";
+    strictEqual(first, `[ "\${1:-}" = again ] || printf '\\033[H\\033[2J\\033[3J%s\\n' '${W.start(ACCOUNT)}'`);
+    const out = spawnSync("bash", ["-c", `${first}`], { encoding: "utf8" }).stdout;
+    strictEqual(out, `\u001b[H\u001b[2J\u001b[3J${W.start(ACCOUNT)}\n`);
+    ok(zh.cloud.teamAccount.script.start(ACCOUNT).includes(ACCOUNT));
   });
 
   it("终端里那一行：用人自己的登录（端口照带）；整段一行；解出来就是那段", () => {
