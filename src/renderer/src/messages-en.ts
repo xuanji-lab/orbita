@@ -209,7 +209,6 @@ export const en = {
     openInFilesPanel: "Open in the Files panel",
   },
 
-  /** 互联电脑上共享工作区的「审查改动」：只读的 git 状态与单个文件的改动 */
   remoteReview: {
     readOnly: (workspace: string, host: string) => `Changes in “${workspace}” on ${host}. Read-only.`,
     kind: (kind: RemoteReviewKind): string =>
@@ -224,7 +223,8 @@ export const en = {
     unsafe: (host: string) => `Git on ${host} won't read this repository because it belongs to another account.`,
     oldGit: (host: string) => `Git on ${host} is too old to read changes.`,
     failed: "Changes couldn't be read.",
-    oldHelper: (host: string) => `The helper on ${host} can't read changes yet. Everything else keeps working.`,
+    oldHelper: (host: string) => `The Orbita helper on ${host} is too old to read changes; everything else keeps working. It updates the next time Orbita connects.`,
+    showLocal: "Show this computer's changes",
     offline: (host: string) => `Can't reach ${host}.`,
     offlineStale: (host: string) => `Can't reach ${host}; showing what was last seen.`,
     unreadable: (host: string) => `${host} sent back something this version can't read.`,

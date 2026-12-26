@@ -34,15 +34,10 @@ const memory = new RemoteReviewMemory();
 
 type DiffState = { kind: "diff"; diff: ReviewDiff } | { kind: "notice"; notice: Extract<ReviewDiffNotice, { kind: "notice" }>; detail?: string };
 
-/**
- * 互联电脑上共享工作区的「审查改动」：git 状态按文件夹分节，点一行原地展开它的改动（与本机审查面板同一套行与 DiffBody）。
- * 只读：控件只有 REMOTE_REVIEW_CONTROLS 里那几样，自己的会话与队友的一样。
- * 什么时候问互联电脑：挂上时、手动刷新、这条会话的一个回合跑完；窗口藏着时欠着，露出来再问。面板关着组件不在，不问。
- */
 export function RemoteReviewPanel(props: {
   target: RemoteReviewTarget;
-  /** 这条会话在侧栏快照里的状态（跑着 → 停下 = 回合结束） */
   sessionState: RemoteSessionState | null;
+  onShowLocal?: () => void;
 }) {
   const t = useT();
   const { host, dir, workspaceName, sessionId } = props.target;
@@ -198,7 +193,14 @@ export function RemoteReviewPanel(props: {
         </PanelEmpty>
       ) : (
         <div className="panel-list remote-review" style={{ paddingTop: "var(--space-2)" }}>
-          <p className="review-note">{t.remoteReview.readOnly(workspaceName, host)}</p>
+          <div className="remote-review-intro">
+            <p className="review-note">{t.remoteReview.readOnly(workspaceName, host)}</p>
+            {props.onShowLocal !== undefined && (
+              <button type="button" className="notice-exit" onClick={props.onShowLocal}>
+                {t.remoteReview.showLocal}
+              </button>
+            )}
+          </div>
           {view.stale !== null && <p className="review-note">{view.stale}</p>}
           {view.sections.map((section) => (
             <Section

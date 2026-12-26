@@ -77,7 +77,6 @@ export function Drawer(props: {
   onOpenLinkedSession: (ref: string) => void;
   /** 右栏里读的那条会话上的意见与「引用到对话」 */
   commentsOf: (target: RemoteChatTarget) => CommentsBinding | null;
-  /** 前面那一格换了：是别人在互联电脑上的会话时给它，否则 null（审查面板据此看那个工作区） */
   onReadingShown?: (target: RemoteChatTarget | null) => void;
 }) {
   const t = useT();

@@ -146,7 +146,7 @@ import { TerminalPanel } from "./features/terminal/TerminalPanel";
 import { RunInTerminalContext, type TerminalInput } from "./features/terminal/terminal-input.ts";
 import { ReviewPanel } from "./features/review/ReviewPanel";
 import { RemoteReviewPanel } from "./features/review/RemoteReviewPanel";
-import { reviewPanelTargetOf } from "./features/review/remote-review-panel.ts";
+import { NO_REVIEW_CLAIM, nextReviewClaim, releaseReviewClaim, reviewPanelTargetOf, showsBackToLocal } from "./features/review/remote-review-panel.ts";
 import { DocsPanel } from "./features/doc-panel/DocsPanel";
 import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
 import { liveFileOpen, onOpenPanelRequest, onOpenPluginBoardRequest, onOpenProgressRequest, requestOpenPanel } from "./shell/open-panel.ts";
@@ -1458,7 +1458,6 @@ export function App() {
   };
   /** 右栏里开着读的别人的会话（辅助对话的标签，排在停靠的后面）：只活在这次运行里 */
   const [readings, setReadings] = useState<RemoteReading[]>([]);
-  /** 右栏里最近一次在前面的那条别人的会话（不在前面了是 null）；主对话区换了会话就清掉 */
   const [drawerReading, setDrawerReading] = useState<RemoteChatTarget | null>(null);
   /**
    * 打开一条互联电脑上的会话（侧栏、同伴页、read_others 的卡、气泡里的胶囊、交接都走这里）：
@@ -1785,7 +1784,12 @@ export function App() {
   /** 抽屉选择器要排除的：主槽正看着的那条（它已经在中间了） */
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
   useEffect(() => setDrawerReading(null), [mainSessionId, remoteChat?.host, remoteChat?.dir, remoteChat?.sessionId]);
-  const reviewTarget = reviewPanelTargetOf(remoteChat, drawerReading);
+  const [reviewClaim, setReviewClaim] = useState(NO_REVIEW_CLAIM);
+  const mainKey = `${mainSessionId ?? ""}\n${remoteChat?.host ?? ""}\n${remoteChat?.dir ?? ""}\n${remoteChat?.sessionId ?? ""}`;
+  const claimNow = nextReviewClaim(reviewClaim, shownPanel, mainKey, drawerReading);
+  if (claimNow !== reviewClaim) setReviewClaim(claimNow);
+  const reviewTarget = reviewPanelTargetOf(remoteChat, claimNow.claim);
+  const backToLocal = showsBackToLocal(remoteChat, mainSessionId, claimNow.claim);
   const reviewSessionState =
     reviewTarget.kind !== "remote" || remoteSnapshot === null || remoteSnapshot === "loading"
       ? null
@@ -2620,6 +2624,7 @@ export function App() {
                   key={`${reviewTarget.target.host}:${reviewTarget.target.dir}`}
                   target={reviewTarget.target}
                   sessionState={reviewSessionState}
+                  {...(backToLocal ? { onShowLocal: () => setReviewClaim(releaseReviewClaim) } : {})}
                 />
               ) : shownPanel === "files" && remoteFolderWorkspace !== null ? (
                 // 本地工作区的附加文件夹住在文件面板里：互联电脑上的共享工作区也放在这个位置
