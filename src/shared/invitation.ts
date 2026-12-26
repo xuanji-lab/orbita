@@ -8,7 +8,7 @@
  * 「另一条线路：」同样先读走。它排在指纹之后、邀请码之前；旧版的标签只认行首的「线路：」，
  * 这一行在旧版眼里是一句别的话，断开的是已经读完的那一块，旧版照第一条地址加入。
  */
-import { decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode, TEAM_INVITE_CODE_CHARS } from "../../../../shared/invite-code.ts";
+import { decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode, TEAM_INVITE_CODE_CHARS } from "./invite-code.ts";
 import {
   isHostFingerprint,
   parseSshAddress,
@@ -16,8 +16,8 @@ import {
   sameSshAddress,
   type CloudRouteKind,
   type SshAddressProblem,
-} from "../../../../shared/remote-setup.ts";
-import { LINES_MAX, type InvitationLine } from "../../../../shared/remote-line.ts";
+} from "./remote-setup.ts";
+import { LINES_MAX, type InvitationLine } from "./remote-line.ts";
 
 export type InvitationRead =
   | { kind: "empty" }

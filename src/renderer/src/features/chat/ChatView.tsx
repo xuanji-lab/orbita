@@ -190,6 +190,8 @@ import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { useCloudLinks } from "../../shell/use-cloud-links.ts";
 import { shareScope, type ShareChoice } from "./share-scope.ts";
 import { ShareScopeStrip } from "./ShareScopeStrip.tsx";
+import { InviteComposerLine } from "../remote/InviteComposerLine.tsx";
+import { draftWithoutInvitation, handOffInvitation, invitationInDraft } from "../remote/invite-handoff.ts";
 import { InlineName } from "../../shell/InlineName";
 import { IconButton } from "../../shell/IconButton";
 import { Icon, type IconName } from "../../shell/Icon";
@@ -1207,6 +1209,17 @@ function ChatViewBody(props: {
       }),
     [scopeSlot],
   );
+  const draftInvitation = useMemo(
+    () => (props.remote !== undefined ? null : invitationInDraft(session.draft, session.pasted)),
+    [props.remote, session.draft, session.pasted],
+  );
+  const handOffDraftInvitation = (): void => {
+    if (draftInvitation === null) return;
+    const after = draftWithoutInvitation(draftInvitation, session.draft, session.pasted, t.composer.pasteToken);
+    if (after.block !== null) session.collapsePaste(after.block.seq, after.block.text, after.block.lines);
+    session.setDraft(after.draft);
+    handOffInvitation(draftInvitation.text);
+  };
   // read SKILL.md 徽标的识别索引（徽标与工具行共用同一份数据）
   const { skills } = useSkillIndex();
   const jumpToQuote = useContext(QuoteJumpContext);
@@ -2179,7 +2192,14 @@ function ChatViewBody(props: {
       onCollapsePaste={session.collapsePaste}
       imageUnsupported={!selectedModelAcceptsImage(session.usable, session.catalog, session.model)}
       onSlashSpace={props.onSlashSpace}
-      aboveCard={scope === null ? undefined : <ShareScopeStrip lines={scope.lines} onChoose={chooseShare} />}
+      aboveCard={
+        scope === null && draftInvitation === null ? undefined : (
+          <>
+            {draftInvitation !== null && <InviteComposerLine onGo={handOffDraftInvitation} />}
+            {scope !== null && <ShareScopeStrip lines={scope.lines} onChoose={chooseShare} />}
+          </>
+        )
+      }
       callSlot={
         callable ? (
           <IconButton

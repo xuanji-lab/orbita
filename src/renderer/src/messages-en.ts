@@ -5667,6 +5667,10 @@ export const en = {
     refOpenTip: (title: string) => `Open "${title}" (read-only)`,
   },
   /** 共享着的会话里写引用时，输入框上方「同伴能不能打开」的几行（share-scope.ts） */
+  inviteInComposer: {
+    line: "This is an Interconnect invitation. It goes in Settings › Interconnect › Paste invite code.",
+    go: "Paste it in Settings",
+  },
   shareScope: {
     label: "What teammates can open",
     opens: (title: string) => `Teammates will also be able to open "${title}" after you send`,

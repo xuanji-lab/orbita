@@ -57,6 +57,7 @@ import { cardTabOf, type CardTab } from "./card-wall.ts";
 import { TeamBlock } from "./TeamBlock.tsx";
 import { teamSource, useTeams } from "./team-source.ts";
 import { forgetPendingTeam, pendingTeamOf, resumeTeamOf } from "./pending-team.ts";
+import { onInvitationHandoff, takeHandedInvitation } from "./invite-handoff.ts";
 import { createTeamReady, inviteComputerOf, provisionalReachedOf, teamBlockOf, teamComputerWaiting, teamsPageOf } from "./team-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
@@ -94,6 +95,7 @@ interface CardActions {
 interface Adding {
   serial: number;
   teamId: string | null;
+  initialText?: string;
 }
 
 /** 电脑展开后去掉它的那一行：团队的（管理员）、只从本机（升级后还没连上过的）、没有 */
@@ -191,6 +193,19 @@ export function CloudSettingsView(props: { now?: number }) {
     const cell = Array.from(pageRef.current?.querySelectorAll<HTMLElement>(".cl-cell") ?? []).find((each) => each.dataset.key === back);
     cell?.querySelector<HTMLElement>(".cl-card")?.focus({ preventScroll: true });
   }, [open]);
+
+  useEffect(() => {
+    const take = (): void => {
+      const text = takeHandedInvitation();
+      if (text === null) return;
+      setCreating(false);
+      setAdding((current) => ({ serial: (current?.serial ?? 0) + 1, teamId: null, initialText: text }));
+      setAddingSsh(null);
+      setOpen(NEW_KEY);
+    };
+    take();
+    return onInvitationHandoff(take);
+  }, []);
 
   const onAddingTarget = useCallback((target: { ssh: string; name: string } | null) => setAddingSsh(target === null ? null : target.ssh), []);
 
@@ -296,6 +311,7 @@ export function CloudSettingsView(props: { now?: number }) {
               onClose={() => close(NEW_KEY)}
               onTarget={onAddingTarget}
               team={adding.teamId === null ? null : { id: adding.teamId }}
+              initialText={adding.initialText}
               onTeamDone={teamDone}
               settings={settings}
               now={now}
@@ -580,6 +596,7 @@ function ComputerCard(props: {
   team?: { id: string } | null;
   teamJoin?: boolean;
   onTeamDone?: (done: TeamDone) => void;
+  initialText?: string | undefined;
 }) {
   const t = useT();
   const w = t.cloud.cards;
@@ -711,7 +728,7 @@ function ComputerCard(props: {
         <div className="cl-body">
           <JoinRow
             settings={props.settings}
-            initialText=""
+            initialText={props.initialText ?? ""}
             resume={resume}
             joined={joined}
             onTarget={reportTarget}

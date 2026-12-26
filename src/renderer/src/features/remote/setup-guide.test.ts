@@ -29,7 +29,7 @@ import {
   hostKeyActionsOf,
   hostKeyPlanOf,
 } from "./setup-guide.ts";
-import { readInvitation } from "./invitation.ts";
+import { readInvitation } from "../../../../shared/invitation.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 

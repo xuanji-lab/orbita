@@ -7,7 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { encodeInviteCode } from "../../../../shared/invite-code.ts";
-import { readInvitation } from "./invitation.ts";
+import { readInvitation } from "../../../../shared/invitation.ts";
 import { inviteOtherLinesOf } from "./route-guide.ts";
 
 const FP_A = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";

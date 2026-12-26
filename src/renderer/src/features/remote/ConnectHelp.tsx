@@ -6,7 +6,7 @@ import type { CloudHostKey, CloudPublicKey, CloudUnreachable } from "@shared/rem
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
-import { fingerprintMatches } from "./invitation.ts";
+import { fingerprintMatches } from "../../../../shared/invitation.ts";
 import { CopyBox, Disclosure, Note, useLocalKey, type LocalKey } from "./SetupGuide.tsx";
 import {
   createGate,

@@ -48,6 +48,7 @@ import { remoteSessionKindOf, remoteStaysOnMode } from "./shell/session-kind.ts"
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
 import { RemoteFilesPanel, type RemoteOpenRequest } from "./features/remote/RemoteFilesPanel.tsx";
 import { cloudWorkspaceOf } from "./features/remote/attached-dirs.ts";
+import { onInvitationHandoff } from "./features/remote/invite-handoff.ts";
 import { RemoteFileOpenContext, type RemoteFileOpener } from "./features/remote/remote-file-open.ts";
 import { rootOfPath } from "./features/remote/remote-tree-view.ts";
 import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackToLocal, startPanelClaim, type ClaimablePanel, type ClaimStart } from "./features/remote/panel-claim.ts";
@@ -417,6 +418,16 @@ export function App() {
     setSettingsTab("voice");
     setOverlay("settings");
   }, []);
+
+  /** 输入框里那行「去设置里贴」：邀请交给 设置 › 互联 的粘贴邀请码卡 */
+  useEffect(
+    () =>
+      onInvitationHandoff(() => {
+        setSettingsTab("cloud");
+        setOverlay("settings");
+      }),
+    [],
+  );
 
   /** 模型卡片底部「配置模型」的去处：设置面的服务商页（不是通用页） */
   const openProvidersTab = useCallback(() => {
