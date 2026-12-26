@@ -89,6 +89,11 @@ export function inviteComputerOf(team: CloudTeam): TeamComputer | null {
   return team.computers.find((computer) => computer.localId !== null && teamComputerStatus(computer) === "online") ?? null;
 }
 
+/** 升级后还没连上过的团队，这台设备这会儿却连上了它的电脑：该同步一次，让它成为真的团队 */
+export function provisionalReachedOf(teams: CloudTeams, reachable: (localId: string) => boolean): string[] {
+  return teams.teams.filter((team) => team.provisional === true && team.computers.some((computer) => computer.localId !== null && reachable(computer.localId))).map((team) => team.id);
+}
+
 /** 邀请码没装到的那几台：按团队里的名字说 */
 export function missedNamesOf(team: CloudTeam, missed: readonly string[]): string[] {
   return team.computers.filter((computer) => missed.includes(computer.id)).map((computer) => computer.name);

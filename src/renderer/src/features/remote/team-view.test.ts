@@ -11,6 +11,7 @@ import {
   memberStripOf,
   missedNamesOf,
   newWorkspaceStepOf,
+  provisionalReachedOf,
   rolePickerOf,
   teamBlockOf,
   teamComputerWaiting,
@@ -134,6 +135,13 @@ describe("电脑那一行", () => {
     strictEqual(inviteComputerOf(lab)?.id, night.id);
     deepStrictEqual(missedNamesOf(lab, [LAB, GPU]), ["labbox", "gpubox"]);
     deepStrictEqual(missedNamesOf(team(), []), []);
+  });
+
+  it("升级后还没连上过、这会儿却连上了：只挑这样的团队去同步", () => {
+    const old = team({ id: "tm-old", provisional: true, computers: [computer(GPU, "gpubox", "gpubox", { state: "unknown", lastOnlineAt: null })] });
+    const far = team({ id: "tm-far", provisional: true, computers: [computer(LAB, "labbox", "labbox", { state: "unknown", lastOnlineAt: null })] });
+    const real = team({ id: "tm-real" });
+    deepStrictEqual(provisionalReachedOf({ teams: [old, far, real] }, (localId) => localId === "gpubox" || localId === "cloud-1"), ["tm-old"]);
   });
 
   it("这台设备上还没有它：只有一句话", () => {

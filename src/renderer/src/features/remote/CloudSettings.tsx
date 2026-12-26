@@ -56,7 +56,7 @@ import { agentTeachOf, closedLineOf, closedLineText, stepRightOf, stepRowsOf, ty
 import { cardTabOf, type CardTab } from "./card-wall.ts";
 import { TeamBlock } from "./TeamBlock.tsx";
 import { teamSource, useTeams } from "./team-source.ts";
-import { createTeamReady, inviteComputerOf, teamBlockOf, teamComputerWaiting, teamsPageOf } from "./team-view.ts";
+import { createTeamReady, inviteComputerOf, provisionalReachedOf, teamBlockOf, teamComputerWaiting, teamsPageOf } from "./team-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -87,8 +87,6 @@ function viewOfComputer(computer: CloudComputer, probe: CloudProbe | undefined, 
 interface CardActions {
   apply: (next: CloudSettings, reprobe?: readonly string[]) => void;
   setPending: (list: CloudPendingAddition[]) => void;
-  /** 加电脑那一串在本机存下了新的几台 */
-  added: (computers: CloudComputer[]) => void;
 }
 
 /** teamId null = 从「粘贴邀请码」进来的加入 */
@@ -98,6 +96,8 @@ interface Adding {
 }
 
 /** 电脑展开后去掉它的那一行：团队的（管理员）、只从本机（升级后还没连上过的）、没有 */
+type TeamDone = { teamId: string; computerId: string | null; localId: string | null };
+
 type CardRemoval = { kind: "team"; teamId: string; computerId: string } | { kind: "local" } | null;
 
 export function CloudSettingsView(props: { now?: number }) {
@@ -121,6 +121,15 @@ export function CloudSettingsView(props: { now?: number }) {
   const [creating, setCreating] = useState(false);
   const teams = useTeams();
   const now = props.now ?? Date.now();
+  const synced = useRef(new Set<string>());
+  useEffect(() => {
+    if (teams === null) return;
+    for (const teamId of provisionalReachedOf(teams, (localId) => probes.get(localId)?.reachable === true)) {
+      if (synced.current.has(teamId)) continue;
+      synced.current.add(teamId);
+      void teamSource.sync({ teamId }).catch(() => undefined);
+    }
+  }, [teams, probes]);
 
   /** automatic：打开页面时自己测的那一遍（短等待、不重试）；其余都跟在人点了什么之后 */
   const probeAll = (computers: readonly CloudComputer[], automatic = false): void => {
@@ -145,7 +154,6 @@ export function CloudSettingsView(props: { now?: number }) {
   };
   const apply = (next: CloudSettings, reprobe: readonly string[] = []): void => {
     setSettings(next);
-    void teamSource.list().catch(() => undefined);
     if (reprobe.length > 0) probeAll(next.computers.filter((c) => reprobe.includes(c.id)));
   };
   useEffect(() => {
@@ -192,28 +200,16 @@ export function CloudSettingsView(props: { now?: number }) {
       </div>
     );
   }
-  const addingTeam = adding?.teamId ?? null;
+  const teamDone = (done: TeamDone): void => {
+    focusBack.current = `${ADD_KEY}:${done.teamId}`;
+    setAdding(null);
+    setAddingSsh(null);
+    setOpen(null);
+    requestAnimationFrame(() => pageRef.current?.querySelector(`[data-team="${done.teamId}"]`)?.scrollIntoView({ block: "start" }));
+  };
   const actions: CardActions = {
     apply,
     setPending,
-    added: (computers) => {
-      const first = computers[0];
-      if (first === undefined) return;
-      const draft = { name: first.name, ssh: first.ssh, claudeConfigDir: first.claudeConfigDir };
-      if (addingTeam !== null) void teamSource.addComputer({ teamId: addingTeam, draft }).catch(() => undefined);
-      else if (first.me !== null)
-        void teamSource
-          .join({ draft, name: first.me.name })
-          .then((result) => {
-            if (!result.ok) return;
-            focusBack.current = keyOf({ kind: "saved", computer: first });
-            setAdding(null);
-            setAddingSsh(null);
-            setOpen(null);
-            requestAnimationFrame(() => pageRef.current?.querySelector(`[data-team="${result.teamId}"]`)?.scrollIntoView({ block: "start" }));
-          })
-          .catch(() => undefined);
-    },
   };
   const held = (ssh: string): boolean => adding !== null && addingSsh !== null && sameSshAddress(ssh, addingSsh);
   const listed: CardSubject[] = [
@@ -293,6 +289,8 @@ export function CloudSettingsView(props: { now?: number }) {
               onOpen={() => setOpen(NEW_KEY)}
               onClose={() => close(NEW_KEY)}
               onTarget={onAddingTarget}
+              team={adding.teamId === null ? null : { id: adding.teamId }}
+              onTeamDone={teamDone}
               settings={settings}
               now={now}
               actions={actions}
@@ -561,6 +559,9 @@ function ComputerCard(props: {
   heldLinks?: ComputerLinks | null;
   onTarget?: (target: { ssh: string; name: string } | null) => void;
   onMoved?: (from: string, to: string) => void;
+  /** 在这个团队里加电脑（「加电脑」与新建团队之后那一串）；贴邀请码进来的是 null */
+  team?: { id: string } | null;
+  onTeamDone?: (done: TeamDone) => void;
 }) {
   const t = useT();
   const w = t.cloud.cards;
@@ -690,6 +691,8 @@ function ComputerCard(props: {
             onPending={actions.setPending}
             onMoved={props.onMoved}
             onFinished={finish}
+            team={props.team ?? null}
+            {...(props.onTeamDone === undefined ? {} : { onTeamDone: props.onTeamDone })}
             onDone={(next) => {
               const known = new Set(props.settings.computers.filter((c) => c.me !== null).map((c) => c.id));
               const fresh = next.computers.filter((c) => c.me !== null && !known.has(c.id));
@@ -697,7 +700,6 @@ function ComputerCard(props: {
                 next,
                 fresh.map((c) => c.id),
               );
-              actions.added(fresh);
               api.remoteSetup.pendingList().then(actions.setPending).catch(() => undefined);
             }}
           />

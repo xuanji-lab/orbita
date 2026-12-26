@@ -50,6 +50,20 @@ describe("团队块（读源码）", () => {
     ok(page.includes("t.team.contact[teamComputerStatus(computer)]"));
   });
 
+  it("加电脑交给 JoinRow：在团队里加时带上团队，贴邀请码进来的不带；加好之后收起那张卡、停在那个团队", () => {
+    ok(page.includes("team={adding.teamId === null ? null : { id: adding.teamId }}"));
+    ok(page.includes("onTeamDone={teamDone}"));
+    ok(page.includes("team={props.team ?? null}"));
+    ok(!page.includes("teamSource.addComputer") && !page.includes("teamSource.join"), "页面不再自己加电脑、加入");
+    const done = between(page, "const teamDone = ", "};");
+    ok(done.includes("setAdding(null);") && done.includes("scrollIntoView"));
+  });
+
+  it("升级后还没连上过、这台设备却连上了的团队：同步一次", () => {
+    ok(page.includes("provisionalReachedOf(teams, (localId) => probes.get(localId)?.reachable === true)"));
+    ok(page.includes("teamSource.sync({ teamId })"));
+  });
+
   it("团队的邀请：消息说加入哪个团队，没送到的电脑说一句", () => {
     ok(block.includes("team={{ name: team.name, missed }}"));
     ok(block.includes("setMissed(missedNamesOf(team, result.missed));"));
