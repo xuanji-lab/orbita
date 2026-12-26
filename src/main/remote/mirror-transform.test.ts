@@ -290,6 +290,18 @@ describe("聊天的脱敏与路径闸同一套读法", () => {
     assert.equal(redacted(tool("slides_insert_image", { path: "deck.slides.json", image_path: "attached:1" })), false, "对照：attached:N 不是盘上的路径");
   });
 
+  test("读面缺了路径（记录残缺、入参被截断）：判不了读的是哪个文件，就当读了外面的，不传", () => {
+    for (const [name, input] of [
+      ["read", {}],
+      ["read_pdf", { pages: "1-3" }],
+      ["show_image", {}],
+      ["export_docx", { out: "out.docx" }],
+      ["doc_export", {}],
+    ] as const) {
+      assert.equal(redacted(tool(name, input)), true, name);
+    }
+  });
+
   test("浏览器：当前页是聊天文件夹外的本地网页时，提取、观察、截图、控制台、网络的结果都不传；网页与自己文件夹里的页照传", () => {
     const page = (url: string) => ({ browser: { tabId: "t", url, title: "p" } });
     const local = pathToFileURL(join(attached, "report.html")).href;
