@@ -8,7 +8,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
-import { HelperCallError, HelperTransportError, ensureHelper, helperSha } from "./helper-client.ts";
+import { HelperCallError, HelperTransportError, callHelper, ensureHelper, helperSha } from "./helper-client.ts";
 import { failureText, LinkedComputersService, looksBinary } from "./linked-computers.ts";
 import { PROTECTED_REFUSAL, type LinkedComputerFacts } from "./linked-rules.ts";
 import { helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
@@ -90,7 +90,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  for (const name of ["srv", "data", "notes", "bg.pid", "svc.pid", "big.log", "blob.bin", "link-to-shared", "link-dir"]) await rm(join(rig.home, name), { recursive: true, force: true });
+  for (const name of ["srv", "data", "notes", "bg.pid", "svc.pid", ".ssh", ".claude", ".claude-team", "keys-link", "rec-link", "rec2-link", "big.log", "blob.bin", "link-to-shared", "link-dir"]) await rm(join(rig.home, name), { recursive: true, force: true });
   const shared = join(rig.home, ".orbita-shared");
   await mkdir(shared, { recursive: true });
   await mkdir(join(main(), "src"), { recursive: true });
@@ -276,8 +276,68 @@ describe("linked_write_file：整份写、补上级文件夹，只在家目录�
     await assert.rejects(stat(join(rig.home, ".orbita-shared", "new.json")));
   });
 
+  test("没有这个工作区：什么都不发，那一句列出有哪些", async () => {
+    const before = rig.calls();
+    const error = await fails(service(rig.exec).handle({ action: "write", computer: "gpu-box", path: "a.txt", workspace: "games", content: "x" }));
+    assert.match(error, /gpu-box has no shared workspace called "games"\. Its shared workspaces: gen\./);
+    assert.equal(rig.calls(), before);
+  });
+
   test("目标是文件夹：拒", async () => {
     assert.match(await fails(service(rig.exec).handle({ action: "write", computer: "gpu-box", path: "~/srv", content: "x" })), /not a regular file/);
+  });
+});
+
+describe("助手自己按 realpath 拒 ~/.ssh 与 Claude Code 的会话记录（主进程那道字面检查之外的一道）", () => {
+  /** 直接调助手：绕过主进程的字面检查，看助手本身拒不拒 */
+  async function helperCode(cmd: string, path: string, body?: string): Promise<string | null> {
+    const helper = await ensureHelper(rig.exec, SSH);
+    try {
+      await callHelper(rig.exec, SSH, helper, { cmd, args: { path } }, 30_000, body);
+      return null;
+    } catch (error) {
+      if (error instanceof HelperCallError) return error.code;
+      throw error;
+    }
+  }
+
+  beforeEach(async () => {
+    for (const dir of [join(rig.home, ".ssh"), join(rig.home, ".claude", "projects", "-p"), join(rig.home, ".claude-team", "projects", "-p")]) await mkdir(dir, { recursive: true });
+    await writeFile(join(rig.home, ".ssh", "authorized_keys"), "ssh-ed25519 AAAA test\n");
+    await writeFile(join(rig.home, ".claude", "projects", "-p", "s.jsonl"), "{}\n");
+    await writeFile(join(rig.home, ".claude-team", "projects", "-p", "s.jsonl"), "{}\n");
+    await symlink(join(rig.home, ".ssh"), join(rig.home, "keys-link"));
+    await symlink(join(rig.home, ".claude", "projects"), join(rig.home, "rec-link"));
+    await symlink(join(rig.home, ".claude-team", "projects"), join(rig.home, "rec2-link"));
+  });
+
+  const cases = (): [string, string, string][] => [
+    [".ssh 绝对路径", join(rig.home, ".ssh", "authorized_keys"), join(rig.home, ".ssh", "new_key")],
+    [".ssh 经软链接", join(rig.home, "keys-link", "authorized_keys"), join(rig.home, "keys-link", "new_key")],
+    [".claude/projects 绝对路径", join(rig.home, ".claude", "projects", "-p", "s.jsonl"), join(rig.home, ".claude", "projects", "-p", "new.jsonl")],
+    [".claude/projects 经软链接", join(rig.home, "rec-link", "-p", "s.jsonl"), join(rig.home, "rec-link", "-p", "new.jsonl")],
+    [".claude-team/projects 绝对路径", join(rig.home, ".claude-team", "projects", "-p", "s.jsonl"), join(rig.home, ".claude-team", "projects", "-p", "new.jsonl")],
+    [".claude-team/projects 经软链接", join(rig.home, "rec2-link", "-p", "s.jsonl"), join(rig.home, "rec2-link", "-p", "new.jsonl")],
+  ];
+
+  test("读：一律 protected", async () => {
+    for (const [what, existing] of cases()) assert.equal(await helperCode("agent-read", existing), "protected", what);
+  });
+
+  test("写（改已有的、建新的）：一律 protected，盘上不变", async () => {
+    for (const [what, existing, fresh] of cases()) {
+      const before = await readFile(existing, "utf8");
+      assert.equal(await helperCode("agent-write", existing, "x"), "protected", `${what}（已有）`);
+      assert.equal(await helperCode("agent-write", fresh, "x"), "protected", `${what}（新建）`);
+      assert.equal(await readFile(existing, "utf8"), before, what);
+      await assert.rejects(stat(fresh), what);
+    }
+  });
+
+  test("对照：家目录里旁边的 .claude 设置文件照常能读写", async () => {
+    await writeFile(join(rig.home, ".claude", "settings.json"), "{}");
+    assert.equal(await helperCode("agent-read", join(rig.home, ".claude", "settings.json")), null);
+    assert.equal(await helperCode("agent-write", join(rig.home, ".claude", "notes.md"), "x"), null);
   });
 });
 

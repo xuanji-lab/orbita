@@ -42,6 +42,7 @@ import { invokedPluginOf } from "../plugin/invoked.ts";
 import { builtinPluginsOff } from "../../shared/plugin.ts";
 import { INTERCONNECT_PLUGIN } from "../../shared/linked-computer.ts";
 import { askOrbitaMark, isAskOrbitaChat } from "./ask-orbita-chat.ts";
+import { interconnectToolsOn } from "./interconnect-switch.ts";
 import type { SkillStore } from "../skill/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { getIntentEdges, getIntentHealth } from "./intent-lab-client.ts";
@@ -444,7 +445,7 @@ export function registerAgentIpc(
   const readAskOrbitaLinked = async (input: { sessionId: string; kind?: "chat"; askOrbita?: true }): Promise<boolean> => {
     const meta = await sessions.readMeta(input.sessionId).catch(() => null);
     if (!isAskOrbitaChat(meta, input)) return false;
-    return (await readCapabilities(null)).interconnect && (await readCloudSessions());
+    return interconnectToolsOn((await readCapabilities(null)).interconnect, await readCloudSessions());
   };
 
   /**
@@ -731,7 +732,7 @@ export function registerAgentIpc(
         gitAttribution: await readGitAttribution(),
         attributionLanguage: await readAttributionLanguage(),
         workspaceName: await workspaceNameOf(input.workspaceId),
-        planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: capabilities.interconnect && (await readCloudSessions()), featuresOff: await readFeaturesOff(),
+        planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: interconnectToolsOn(capabilities.interconnect, await readCloudSessions()), featuresOff: await readFeaturesOff(),
         computerUse: await readComputerUse(),
       }),
     });
@@ -788,7 +789,7 @@ export function registerAgentIpc(
     await beginMemoryTurn(input.sessionId, text);
     const automationTools = await readAutomationTools(input.sessionId);
     const capabilities = await readCapabilities(input.workspaceId);
-    const piSessionFile = await host.interrupt({ type: "interrupt", text, sessionMemory: true, ...(automationTools ? { automationTools: true } : {}), ...(await readSubAgentEnv(input)), ...(await sentImages(input)), ...(await sentFileRefs(input)), ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}), ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}), ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}), ...(await readAnswerPreferences(input.workspaceId)), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId, input.autoCompact), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: capabilities.interconnect && (await readCloudSessions()), featuresOff: await readFeaturesOff() }) });
+    const piSessionFile = await host.interrupt({ type: "interrupt", text, sessionMemory: true, ...(automationTools ? { automationTools: true } : {}), ...(await readSubAgentEnv(input)), ...(await sentImages(input)), ...(await sentFileRefs(input)), ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}), ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}), ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}), ...(await readAnswerPreferences(input.workspaceId)), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId, input.autoCompact), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: interconnectToolsOn(capabilities.interconnect, await readCloudSessions()), featuresOff: await readFeaturesOff() }) });
     await settleFirstTurn(input, piSessionFile);
   }
   ipcMain.handle(ipcChannels.agentCompact, async (_e, input: CompactAgentInput): Promise<void> => {
@@ -803,7 +804,7 @@ export function registerAgentIpc(
       return;
     }
     const capabilities = await readCapabilities(input.workspaceId);
-    const piSessionFile = await host.compact({ type: "compact", ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: capabilities.interconnect && (await readCloudSessions()), featuresOff: await readFeaturesOff() }) });
+    const piSessionFile = await host.compact({ type: "compact", ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: interconnectToolsOn(capabilities.interconnect, await readCloudSessions()), featuresOff: await readFeaturesOff() }) });
     if (piSessionFile !== null) await sessions.setPiSessionFile(input.sessionId, piSessionFile);
   });
 
