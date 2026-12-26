@@ -256,11 +256,6 @@
 .cloud-me-input {
   width: 240px;
 }
-.cloud-adopt-confirm {
-  display: grid;
-  gap: var(--space-2);
-  margin-top: var(--space-1);
-}
 .cloud-key-again {
   justify-self: start;
 }
@@ -658,6 +653,38 @@ button.cl-card {
 }
 .cl-card .join-adopt {
   justify-self: stretch;
+}
+/* 名字从左边排、按需折行；「确认」在最后一行的右端，名字不会排到它底下 */
+.cl-name-pick {
+  justify-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.cl-name-pick-name {
+  min-width: 0;
+  max-width: 100%;
+}
+.cl-name-pick-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cl-name-pick-confirm {
+  flex: none;
+  margin-left: auto;
+}
+.cl-name-pick-name[aria-pressed="true"] {
+  background: var(--option-active-bg);
+  border-color: var(--color-text-primary);
+}
+/* 键与键只隔 8：焦点环画在键里面，不压到隔壁的框上 */
+.cl-name-pick > .pv-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 .cl-step-actions {
   justify-self: stretch;

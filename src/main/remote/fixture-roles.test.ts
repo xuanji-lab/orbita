@@ -47,7 +47,9 @@ test("几种互联电脑：管理员、成员（登录过期）、可以邀请�
   assert.deepEqual(labbox.people.filter((p) => p.manager).map((p) => p.name), ["周航"]);
   const renderBox = reachable(fixture.probe({ id: "render-box" }));
   assert.equal(renderBox.me, null);
-  assert.deepEqual(renderBox.people, []);
+  assert.equal(renderBox.people.length, 10);
+  assert.deepEqual(renderBox.people.filter((p) => p.manager).map((p) => p.name), ["Kai"]);
+  assert.ok(renderBox.people.some((p) => p.name === "一个名字特别长的合成测试队友"));
 
   const gpuLab = computer(fixture, "gpu-lab");
   assert.equal(fixture.probe({ id: "gpu-lab" }).reachable, false);

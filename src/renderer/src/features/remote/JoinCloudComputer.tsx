@@ -18,6 +18,7 @@ import {
   displayNameFor,
   lineCheckDue,
   nameFormOf,
+  pickAfter,
   failedTries,
   joinableTarget,
   linesToMeasure,
@@ -904,40 +905,40 @@ export function AgentTeachStep(props: { teach: NonNullable<ReturnType<typeof age
   );
 }
 
-export function NamePicker(props: {
-  view: NameFormView;
-  busy: boolean;
-  onPick: (personId: string) => void;
-  onConfirm: (choice: { personId: string; name: string }) => void;
-  onCancel: () => void;
-}) {
+export function NamePicker(props: { view: NameFormView; onPick: (personId: string | null) => void; onConfirm: (choice: { personId: string; name: string }) => void }) {
   const t = useT();
   const { view } = props;
   if (view.names.length === 0) return null;
+  const current = view.choice?.personId ?? null;
   return (
     <div className="join-adopt" data-adopt>
       <StepSay>{t.cloud.adoptIntro}</StepSay>
-      <StepActions>
+      <div className="cl-name-pick">
         {view.names.map((person) => (
-          <button key={person.id} type="button" className="pv-btn line" disabled={props.busy} aria-pressed={person.picked} onClick={() => props.onPick(person.id)}>
+          <button
+            key={person.id}
+            type="button"
+            className="pv-btn line cl-name-pick-name"
+            title={person.name}
+            disabled={person.disabled}
+            aria-pressed={person.picked}
+            onClick={() => props.onPick(pickAfter(current, person.id))}
+          >
             <Icon name="user" size={14} strokeWidth={1.8} />
-            {person.name}
+            <span className="cl-name-pick-text">{person.name}</span>
           </button>
         ))}
-      </StepActions>
-      {view.confirm !== null && (
-        <div className="cloud-adopt-confirm" role="alert">
-          <StepSay>{t.cloud.adoptAsk(view.confirm.name)}</StepSay>
-          <StepActions>
-            <button type="button" className="pv-btn line" data-role="adopt" disabled={props.busy} onClick={() => view.confirm !== null && props.onConfirm(view.confirm)}>
-              {t.cloud.adoptConfirm(view.confirm.name)}
-            </button>
-            <button type="button" className="pv-btn line" disabled={props.busy} onClick={props.onCancel}>
-              {t.cloud.cancel}
-            </button>
-          </StepActions>
-        </div>
-      )}
+        <button
+          type="button"
+          className="pv-btn line cl-name-pick-confirm"
+          data-role="adopt"
+          disabled={!view.confirm.enabled}
+          onClick={() => view.choice !== null && props.onConfirm(view.choice)}
+        >
+          {view.confirm.spinning && <Icon name="loader-circle" size={14} spin />}
+          {t.cloud.cards.action.confirm}
+        </button>
+      </div>
     </div>
   );
 }
@@ -968,7 +969,7 @@ function NameStep(props: {
     },
     [problemRef],
   );
-  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: false });
+  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: false, busy: saving });
   const nameProblem = personNameProblem(name);
   const valid = nameProblem === null && connectStepOf(probe).kind !== "python3";
   const hint =
@@ -1041,7 +1042,7 @@ function NameStep(props: {
           {t.cloud.cards.action.save}
         </button>
       </StepActions>
-      <NamePicker view={view} busy={saving} onPick={setPickedId} onCancel={() => setPickedId(null)} onConfirm={(choice) => submit({ personId: choice.personId }, choice.name)} />
+      <NamePicker view={view} onPick={setPickedId} onConfirm={(choice) => submit({ personId: choice.personId }, choice.name)} />
     </div>
   );
 }

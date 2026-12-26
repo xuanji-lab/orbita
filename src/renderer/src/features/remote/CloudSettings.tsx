@@ -1145,7 +1145,7 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
-  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: false });
+  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: false, busy });
   const nameProblem = personNameProblem(name);
   const valid = nameProblem === null;
   const hint =
@@ -1211,9 +1211,7 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
       </StepActions>
       <NamePicker
         view={view}
-        busy={busy}
         onPick={setPickedId}
-        onCancel={() => setPickedId(null)}
         onConfirm={(choice) => finish(api.remoteSetup.adopt({ computerId: computer.id, personId: choice.personId }), choice.name)}
       />
     </div>
