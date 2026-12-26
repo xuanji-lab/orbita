@@ -437,7 +437,7 @@ function General(props: {
   return (
     <div className="set-page">
       <SettingGroup label={t.settings.appearance}>
-        <SettingRow name={t.settings.theme}>
+        <SettingRow name={t.settings.theme} className="set-theme-row">
           <ThemePicker value={props.settings.theme} onChange={props.onChange} />
         </SettingRow>
         <SettingRow name={t.settings.language} info={t.settings.languageInfo}>
@@ -1890,6 +1890,7 @@ function DownloadDirectoryRow() {
     <SettingRow
       name={t.settings.downloadDirectory}
       info={t.settings.downloadDirectoryInfo}
+      className="set-path-row"
       note={
         error !== null && (
           <span role="alert" className="set-row-error">
@@ -1977,7 +1978,7 @@ function ClearBrowserDataRow(props: { onCleared: () => void }) {
 
 /**
  * Data 组的唯一一行：数据目录的绝对路径 + Reveal。路径是全页唯一可能很长的控件，
- * 名字列保底 150px（`.set-row` 的列定义），窗口窄了先从左截路径（`.data-dir-path`）。
+ * 说明先让到 200px（`.set-path-row`），再窄就从左截路径（`.data-dir-path`）。
  */
 function DataDirectoryRow() {
   const t = useT();
@@ -2015,6 +2016,7 @@ function DataDirectoryRow() {
     <SettingRow
       name={t.settings.dataDirectory}
       info={t.settings.dataDirectoryInfo}
+      className="set-path-row"
       note={
         revealError !== null && (
           <span role="alert" className="set-row-error">

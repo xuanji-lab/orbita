@@ -194,17 +194,22 @@
 
 /* ===== Theme 预览卡（ThemeCard.tsx） ===== */
 
+/* 名字列只留名字本身的宽：150px 的保底会让四张卡在行里明明放得下时也折成两行 */
+.set-row.set-theme-row {
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto);
+}
+
+/* 两张一组再折行：控件列放不下一行四张时只会退成 2×2，不出 3+1 的残行 */
 .theme-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 100px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-3);
 }
 
-/* 四档主题在窄控件列里排 2×2，够宽才排 4×1：不用 flex 挤出 3+1 的残行。 */
-@container setpage (min-width: 620px) {
-  .theme-grid {
-    grid-template-columns: repeat(4, 100px);
-  }
+.theme-pair {
+  display: flex;
+  gap: var(--space-3);
 }
 
 .theme-card {
@@ -429,13 +434,22 @@
 
 /* ===== Data directory 行（SettingsView.tsx 的 DataDirectoryRow） ===== */
 
+/* 路径 + 按钮的行（数据目录、下载位置）：路径是这一行的内容，说明只是常驻的帮助，
+   所以说明先让到 200px，再不够才截路径；按钮不折到路径下面 */
+.set-row.set-path-row {
+  grid-template-columns: minmax(200px, 1fr) minmax(0, auto);
+}
+
+.set-path-row .set-inline {
+  flex-wrap: nowrap;
+}
+
 /* 从左边截断：`direction: rtl` 让溢出与省略号落在左边；路径本身包在
    `<bdi dir="ltr">` 里，保住从左到右的阅读顺序（开头的 `/` 不会被挪到末尾）。
    不能改用本元素上的 `unicode-bidi: plaintext`——它按首个强字符把整段判回 ltr，
    省略号跟着回到右边，截掉的恰好是末段（2026-09-23 实测）。 */
 .data-dir-path {
   min-width: 0;
-  max-width: 320px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -924,7 +938,8 @@ a.exp-pr:hover {
  * 「分组标题文字太小了」——比它统领的行名还小；base 与行名同档，层级靠字重与颜色，不再靠缩小
  * （设计系统：层级先靠字重与颜色，字号最后）。
  *
- * 窄于 620px（窄窗 / 右栏占位）退成一栏：节名回到节的上方、左对齐，行占满。
+ * 窄于 642px（窄窗 / 右栏占位）退成一栏：节名回到节的上方、左对齐，行占满。642 是两栏时主题行
+ * 还放得下行名（en「Theme」45.23px）+ 间距 16 + 四张卡 436 的最小整数页宽：120 + 24 + 45.23 + 16 + 436 = 641.23。
  */
 .set-page {
   container: setpage / inline-size;
@@ -963,7 +978,7 @@ a.exp-pr:hover {
     border-bottom: 0;
   }
 }
-@container setpage (max-width: 620px) {
+@container setpage (width < 642px) {
   :root {
     .set-page > .set-group {
       grid-template-columns: minmax(0, 1fr);

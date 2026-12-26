@@ -108,7 +108,7 @@ the English copy; the Chinese copy follows the same voice.
   `.section-label` class carries this; other group labels keep the quiet treatment above. **Two columns
   (2026-11-07):** on a wide settings page the section name lives in the left index gutter (120px, right-aligned,
   `base` semibold primary — same size as the row names, set apart by weight and ink, level three before size)
-  on the same baseline as the section's first row; below 620px of page the page is one column again and the title
+  on the same baseline as the section's first row; below 642px of page (the narrowest page whose two-column theme row still holds the name, the gap and four theme cards) the page is one column again and the title
   returns above its rows at `--font-size-lg`. Rows sit top-aligned with no hairline between them (8px above and
   below, 32px between sections); the page is 120 + 24 + 640 wide, not the content column's measure — 1000px put
   "name ↔ control" half a screen apart.

@@ -169,3 +169,126 @@ describe("迁移页：不画框，字样不超过四种", () => {
     assert.match(migrationParts[3] ?? "", /<Icon name="chevron-right" size=\{14\}/);
   });
 });
+
+/**
+ * 主题行：行里放得下「名字 + 间距 + 四张卡」就排一行，放不下只退成 2×2。单测量不到真实宽度
+ * （量法是验收时的 CDP 脚本），这里钉住决定它的三处：名字列只留名字的宽、卡两张一组折行、
+ * 列数不挂在页宽断点上。
+ */
+const themeSource = readFileSync(new URL("./ThemeCard.tsx", import.meta.url), "utf8");
+
+describe("主题行：四张卡放得下就一行", () => {
+  it("主题行挂 set-theme-row，名字列下限是名字本身的宽，不是 150px 保底", () => {
+    assert.match(settingsView, /<SettingRow name=\{t\.settings\.theme\} className="set-theme-row">/);
+    assert.match(
+      ruleBody(settingsCss, ".set-row.set-theme-row"),
+      /grid-template-columns:\s*minmax\(max-content,\s*1fr\)\s+minmax\(0,\s*auto\)/,
+    );
+  });
+
+  it("卡片两张一组，组与组之间 flex 折行：只会 4×1 或 2×2，不出 3+1", () => {
+    assert.match(themeSource, /THEME_PAIRS = \[THEME_PREFERENCES\.slice\(0, 2\), THEME_PREFERENCES\.slice\(2\)\]/);
+    assert.match(themeSource, /THEME_PAIRS\.map\([\s\S]*className="theme-pair"[\s\S]*pair\.map\(/);
+    const grid = ruleBody(settingsCss, ".theme-grid");
+    assert.match(grid, /display:\s*flex/);
+    assert.match(grid, /flex-wrap:\s*wrap/);
+    assert.match(grid, /justify-content:\s*flex-end/);
+    assert.doesNotMatch(grid, /grid-template-columns/);
+    const pair = ruleBody(settingsCss, ".theme-pair");
+    assert.match(pair, /display:\s*flex/);
+    assert.doesNotMatch(pair, /flex-wrap:\s*wrap/);
+  });
+
+  it("没有任何 @container 断点去改主题卡的排法（页宽的一栏 / 两栏切换只管节名）", () => {
+    for (const block of settingsCss.matchAll(/@container[^{]*\{([\s\S]*?)\n\}/g)) {
+      assert.doesNotMatch(block[1] ?? "", /theme-/);
+    }
+  });
+});
+
+/**
+ * 设置页一栏 / 两栏的切换点 = 两栏时主题行还放得下「行名 + 间距 + 四张卡」的最小整数页宽。
+ * 行名取更宽的 en「Theme」：Manrope 500 14px 实测 45.23px（字体随应用打包，Mac 上同宽）。
+ * 节名栏、间距、卡宽从 CSS 与 token 里读，任何一项改了而断点没跟着改，这里就报。
+ */
+const spacingCss = readFileSync(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url), "utf8");
+const EN_THEME_NAME_PX = 45.23;
+
+function px(value: string): number {
+  const token = /^var\((--[\w-]+)\)$/.exec(value.trim());
+  if (token !== null) {
+    const decl = new RegExp(`${token[1]}:\\s*([\\d.]+)px;`).exec(spacingCss);
+    assert.ok(decl, `找不到 token ${token[1]}`);
+    return Number(decl[1]);
+  }
+  const plain = /^([\d.]+)px$/.exec(value.trim());
+  assert.ok(plain, `不是 px 值：${value}`);
+  return Number(plain[1]);
+}
+
+function declOf(body: string, prop: string): string {
+  const match = new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+);`).exec(body);
+  assert.ok(match, `找不到 ${prop}`);
+  return match[1] ?? "";
+}
+
+describe("设置页一栏 / 两栏的切换点", () => {
+  it("只有一条 setpage 断点，值是两栏主题行放得下四张卡的最小整数页宽", () => {
+    const queries = [...settingsCss.matchAll(/@container setpage \(width < (\d+)px\)/g)];
+    assert.equal(queries.length, 1);
+    assert.equal([...settingsCss.matchAll(/@container setpage/g)].length, 1);
+    const rules = rulesOf(settingsCss);
+    const group = rules.find((r) => r.selector === ".set-page > .set-group" && r.body.includes("120px"));
+    assert.ok(group, "找不到两栏版式的节规则");
+    const labelColumn = px(/^([\d.]+px)/.exec(declOf(group.body, "grid-template-columns"))?.[1] ?? "");
+    const labelGap = px(declOf(group.body, "column-gap"));
+    const rowGap = px(declOf(ruleBody(settingsCss, ".set-row"), "gap"));
+    const cardWidth = px(declOf(ruleBody(settingsCss, ".theme-card"), "width"));
+    const cardGap = px(declOf(ruleBody(settingsCss, ".theme-grid"), "gap"));
+    assert.equal(px(declOf(ruleBody(settingsCss, ".theme-pair"), "gap")), cardGap);
+    const needed = labelColumn + labelGap + EN_THEME_NAME_PX + rowGap + 4 * cardWidth + 3 * cardGap;
+    assert.equal(Number(queries[0]?.[1]), Math.ceil(needed));
+  });
+
+  it("设置页的样式与组件里不再有写死 620px 的地方", () => {
+    assert.doesNotMatch(settingsCss, /620px/);
+    assert.doesNotMatch(settingsView, /620px/);
+  });
+});
+
+/**
+ * 路径 + 按钮的行（数据目录、下载位置）：路径让位——单行、从左截、悬停看全路径；按钮与路径同一行；
+ * 说明先让：名字与说明这一列下限 200px（别的行 150px），控件列取剩下的全部，路径只在说明保不住 200px 时才截。
+ */
+describe("路径行：路径让位，说明不被挤成窄条", () => {
+  it("两条路径行都挂 set-path-row，路径带 title 看全路径", () => {
+    assert.equal([...settingsView.matchAll(/className="set-path-row"/g)].length, 2);
+    assert.equal([...settingsView.matchAll(/<code className="data-dir-path" title=\{dir\.path\}>/g)].length, 2);
+    for (const name of ["t.settings.dataDirectory", "t.settings.downloadDirectory"]) {
+      const at = settingsView.indexOf(`name={${name}}`);
+      assert.ok(at >= 0, `找不到 ${name} 那一行`);
+      assert.match(settingsView.slice(at, at + 200), /className="set-path-row"/, `${name} 没挂 set-path-row`);
+    }
+  });
+
+  it("名字与说明列下限 200px、控件列 auto：说明先让到 200，再不够才截路径", () => {
+    const body = ruleBody(settingsCss, ".set-row.set-path-row");
+    const columns = /grid-template-columns:\s*minmax\((\d+)px,\s*1fr\)\s+minmax\(0,\s*auto\);/.exec(body);
+    assert.ok(columns, ".set-path-row 的列定义变了");
+    assert.equal(Number(columns[1]), 200);
+    assert.doesNotMatch(body, /fit-content|%/);
+    const base = /grid-template-columns:\s*minmax\((\d+)px,/.exec(ruleBody(settingsCss, ".set-row"));
+    assert.ok(Number(columns[1]) > Number(base?.[1]), "路径行的说明下限要高于普通行");
+    assert.equal([...settingsCss.matchAll(/minmax\(200px/g)].length, 1, "200 只写在一处");
+  });
+
+  it("按钮不折到路径下面；路径单行、可收到 0、溢出出省略号", () => {
+    assert.match(ruleBody(settingsCss, ".set-path-row .set-inline"), /flex-wrap:\s*nowrap/);
+    const path = ruleBody(settingsCss, ".data-dir-path");
+    assert.match(path, /min-width:\s*0;/);
+    assert.match(path, /overflow:\s*hidden;/);
+    assert.match(path, /white-space:\s*nowrap;/);
+    assert.match(path, /text-overflow:\s*ellipsis;/);
+    assert.doesNotMatch(path, /max-width/, "路径自己不再设宽度上限：截不截只由行里给说明留下 200px 之后的余量决定");
+  });
+});
