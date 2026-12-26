@@ -34,6 +34,7 @@ import { useFileTree } from "./useFileTree";
 import { useWorkspaceFiles } from "./useWorkspaceFiles.ts";
 import { WorkspaceFileList } from "./WorkspaceFileList";
 import { effectiveScope, filterWorkspaceFiles, scopeAvailable, sourceTitle, type FilesScope } from "./workspace-files-view.ts";
+import { workspaceControlsShown } from "./chat-files-view.ts";
 import { Segmented } from "../settings/SettingControls";
 import { flushAllDocxForLeave, flushDocxForLeave } from "../docx/docx-flush.ts";
 import {
@@ -288,13 +289,13 @@ export function FilesPanel(props: {
   } | null>(null);
   const focusWorkspaceId = props.focusWorkspaceId ?? null;
   const focusDone = props.focusDone === true;
-  const tree = useFileTree(sessionId, workspaceId, session.workspaces, focusWorkspaceId);
+  const tree = useFileTree(sessionId, workspaceId, session.workspaces, focusWorkspaceId, props.chat === true);
   const [scope, setScopeState] = useState<FilesScope>(scopeMemory.current);
   const setScope = (next: FilesScope): void => {
     scopeMemory.current = next;
     setScopeState(next);
   };
-  const wholeWorkspace = effectiveScope(scope, workspaceId) === "workspace";
+  const wholeWorkspace = workspaceControlsShown(props.chat === true) && effectiveScope(scope, workspaceId) === "workspace";
   const recent = useWorkspaceFiles(workspaceId, wholeWorkspace);
   /** 别的会话的文件夹不在 tree.roots 里，面包屑的根名从列表里取 */
   const recentRootLabels = useMemo(() => {
@@ -2203,9 +2204,11 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
               )}
             />
           )}
-          <PanelIconButton title={t.files.attach} onClick={attach}>
-            <Icon name="plus" size={16} strokeWidth={2} />
-          </PanelIconButton>
+          {workspaceControlsShown(props.chat === true) && (
+            <PanelIconButton title={t.files.attach} onClick={attach}>
+              <Icon name="plus" size={16} strokeWidth={2} />
+            </PanelIconButton>
+          )}
           {/* 两种布局的切换键（同一个位置：页头最右）：布局 A 只在论文项目里出现
               （布局 B 是为稿件工作台做的）；布局 B 里**总是**在——否则在 B 里打开一个
               非项目文件后再也点不回去（只能靠快捷键退出） */}
@@ -2307,7 +2310,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
           data-tree={layoutAttrs["data-tree"]}
         >
           <div className="files-panel-tree">
-            {scopeAvailable(workspaceId) && (
+            {scopeAvailable(workspaceId) && workspaceControlsShown(props.chat === true) && (
               <div className="files-scope">
                 <Segmented
                   className="files-scope-seg"
