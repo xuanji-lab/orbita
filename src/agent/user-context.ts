@@ -26,6 +26,7 @@
  *
  * 纯模块：不 import electron、不 import 进程相关的东西，可被 `node --test` 直接加载。
  */
+import { hideInviteCodes, invitationsIn } from "../shared/invite-in-text.ts";
 import { replyLanguageNote } from "../shared/reply-language.ts";
 import type { AnswerPreferences } from "../shared/settings.ts";
 import type { ContextMessage } from "./image-byte-budget.ts";
@@ -38,7 +39,13 @@ export interface UserContext {
   /** IANA 时区名（如 `Asia/Shanghai`），由运行环境解析 */
   timeZone: string;
   preferences?: AnswerPreferences;
+  invitation?: boolean;
 }
+
+export const INVITATION_NOTE =
+  "invitation: this message contains an Orbita Interconnect invitation. Tell the user to paste the whole invitation under " +
+  "Settings › Interconnect › Paste invite code (设置 › 互联 › 粘贴邀请码) and do not describe any other way to join. " +
+  "Its invite code is replaced by a placeholder in these conversation turns; do not ask for it.";
 
 /**
  * 情境文本的样子（英文键名 + 本地化时间，中英文模型都读得懂）：
@@ -53,7 +60,11 @@ export interface UserContext {
  * 与运行环境 locale 无关——同一份输入在任何机器上字节相同（前缀缓存的硬要求）。
  */
 export function formatUserContext(ctx: UserContext): string {
-  const lines = [`sent_at: ${formatSentAt(ctx.sentAt, ctx.timeZone)} (${ctx.timeZone})`, ...preferenceLines(ctx.preferences)];
+  const lines = [
+    `sent_at: ${formatSentAt(ctx.sentAt, ctx.timeZone)} (${ctx.timeZone})`,
+    ...preferenceLines(ctx.preferences),
+    ...(ctx.invitation === true ? [INVITATION_NOTE] : []),
+  ];
   return `<user_context>\n${lines.join("\n")}\n</user_context>`;
 }
 
@@ -147,12 +158,33 @@ export function injectUserContext(
       next.push(message);
       continue;
     }
-    const prefix = formatUserContext({ sentAt: record.timestamp, timeZone, preferences });
+    const hidden = withInviteCodesHidden(message);
+    const prefix = formatUserContext({ sentAt: record.timestamp, timeZone, preferences, ...(hidden === null ? {} : { invitation: true }) });
     const lang = langs[index] ?? null;
-    next.push(withNotes(message, prefix, lang === null ? null : replyLanguageNote(lang)));
+    next.push(withNotes(hidden ?? message, prefix, lang === null ? null : replyLanguageNote(lang)));
     touched = true;
   }
   return touched ? { messages: next } : undefined;
+}
+
+/**
+ * 邀请码是一次性的钥匙，不进发给模型的对话：每轮重放时都在这一层换掉，转录与 pi 本子里的原文不动，
+ * 界面上的消息照旧带着整份邀请。没有邀请回 null。
+ */
+function withInviteCodesHidden(message: ContextMessage): ContextMessage | null {
+  const record = message as { content?: unknown };
+  if (typeof record.content === "string") {
+    return invitationsIn(record.content).length === 0 ? null : ({ ...message, content: hideInviteCodes(record.content) } as ContextMessage);
+  }
+  if (!Array.isArray(record.content)) return null;
+  let found = false;
+  const content = record.content.map((block: unknown) => {
+    const text = (block as { type?: unknown; text?: unknown }).type === "text" ? (block as { text?: unknown }).text : undefined;
+    if (typeof text !== "string" || invitationsIn(text).length === 0) return block;
+    found = true;
+    return { ...(block as object), text: hideInviteCodes(text) };
+  });
+  return found ? ({ ...message, content } as ContextMessage) : null;
 }
 
 /** 单条消息前面垫情境、末尾缀标记：块数组前插 / 后追一个 text 块；字符串正文直接拼接。 */

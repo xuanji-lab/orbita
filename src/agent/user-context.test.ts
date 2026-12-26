@@ -4,7 +4,8 @@
  */
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, test } from "node:test";
-import { formatUserContext, injectUserContext, turnAnswerPreferences, type UserContext } from "./user-context.ts";
+import { formatUserContext, injectUserContext, INVITATION_NOTE, turnAnswerPreferences, type UserContext } from "./user-context.ts";
+import { encodeInviteCode } from "../shared/invite-code.ts";
 import { replyLanguageNote } from "../shared/reply-language.ts";
 import type { ContextMessage } from "./image-byte-budget.ts";
 
@@ -312,5 +313,45 @@ describe("turnAnswerPreferences：哪一轮带偏好", () => {
   test("子会话不带；命令里没有偏好时也是空", () => {
     deepStrictEqual(turnAnswerPreferences({ role: "child", chat: false, preferences }), {});
     deepStrictEqual(turnAnswerPreferences({ role: "root", chat: false, preferences: undefined }), {});
+  });
+});
+
+describe("消息里夹着 Orbita 邀请", () => {
+  const code = encodeInviteCode({ secret: new Uint8Array(16).fill(5), expiresAt: Date.UTC(2026, 11, 27), team: "0123456789" });
+  const invitation = ["名称：teamhost", "地址：dev@inviteteam-deadlink", `邀请码：${code}`].join("\n");
+  const sent = userMessage(SH_MONDAY, `帮我加入\n${invitation}`);
+  const texts = (message: ContextMessage | undefined): string =>
+    ((message as unknown as { content: { type: string; text?: string }[] } | undefined)?.content ?? []).map((block) => block.text ?? "").join("\n");
+
+  test("发出的那一轮：交给模型的这条里没有邀请码，地址留着；情境里说一次去设置里贴", () => {
+    const out = injectUserContext([sent], "Asia/Shanghai")?.messages ?? [];
+    const text = texts(out[0]);
+    strictEqual(text.includes(code), false);
+    strictEqual(text.includes("邀请码：（已隐去）"), true);
+    strictEqual(text.includes("地址：dev@inviteteam-deadlink"), true);
+    strictEqual(text.split(INVITATION_NOTE).length - 1, 1);
+    strictEqual(INVITATION_NOTE.includes("设置 › 互联 › 粘贴邀请码"), true);
+  });
+
+  test("之后的一轮把它当历史重放：照样藏着，提示只跟着那一条，别的消息没有；入参里的原文不动", () => {
+    const later = [sent, ASSISTANT, userMessage(SH_MONDAY + 60_000, "然后呢")];
+    const out = injectUserContext(later, "Asia/Shanghai")?.messages ?? [];
+    strictEqual(texts(out[0]).includes(code), false);
+    strictEqual(texts(out[0]).includes(INVITATION_NOTE), true);
+    strictEqual(texts(out[2]).includes(INVITATION_NOTE), false);
+    strictEqual(texts(sent).includes(code), true);
+    deepStrictEqual(injectUserContext(later, "Asia/Shanghai"), injectUserContext(later, "Asia/Shanghai"));
+  });
+
+  test("正文是字符串的消息同样藏；没有邀请、码是坏的：没有提示，正文原样", () => {
+    const plain = { role: "user", content: invitation, timestamp: SH_MONDAY } as unknown as ContextMessage;
+    const out = injectUserContext([plain], "UTC")?.messages[0] as unknown as { content: string };
+    strictEqual(out.content.includes(code), false);
+    strictEqual(out.content.includes(INVITATION_NOTE), true);
+    for (const body of ["你好", invitation.replace(code, code.slice(0, 30))]) {
+      const text = texts(injectUserContext([userMessage(SH_MONDAY, body)], "UTC")?.messages[0]);
+      strictEqual(text.includes(INVITATION_NOTE), false);
+      strictEqual(text.includes(body), true);
+    }
   });
 });
