@@ -186,7 +186,7 @@ export interface RemoteChatData {
   authors: ReadonlyMap<string, RemoteAuthor | null>;
   cursor: string | undefined;
   turn: RemoteTurn | null;
-  turnFailure: { turnId: string; code: "auth" | "failed"; detail: string } | null;
+  turnFailure: { turnId: string; code: "auth" | "failed" | "runner"; detail: string } | null;
   /** 读成功就清掉；有它时记录保留上一次读到的 */
   failure: { failure: RemoteReadFailure; detail: string } | null;
   loading: boolean;
