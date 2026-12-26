@@ -99,6 +99,12 @@ function newComputerId(): string {
   return `cloud-${randomBytes(6).toString("hex")}`;
 }
 
+function withMe(host: RemoteHostConfig, me: CloudPerson): RemoteHostConfig {
+  const next: RemoteHostConfig = { ...host, me };
+  delete next.meRename;
+  return next;
+}
+
 /** 128 位随机数（不由主机名 / IP / 账号推出来） */
 function newPersonId(): string {
   return randomBytes(16).toString("hex");
@@ -283,7 +289,11 @@ export class CloudSetupService {
 
   private rememberMe(hostId: string, me: CloudPerson): Promise<CloudSettings> {
     this.probes.delete(hostId);
-    return this.mutate((config) => ({ ...config, hosts: config.hosts.map((host) => (host.id === hostId ? { ...host, me } : host)) }));
+    return this.mutate((config) => ({
+      ...config,
+      // 这台的名字刚定下：跟着「我」的名字要改的那条（如果有）就此作废，跟不跟着由名字一样不一样决定
+      hosts: config.hosts.map((host) => (host.id === hostId ? withMe(host, me) : host)),
+    }));
   }
 
   /** 名册被清过时按同一个 id 重新登记。查重与写入由助手在互联电脑上一把锁里做完 */

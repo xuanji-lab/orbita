@@ -51,6 +51,8 @@ import { admitOfferOf, agentTeachOf, stepRightOf, stepRowsOf, type StepFacts } f
 import { StepActions, StepList, StepSay, type StepItem } from "./StepList.tsx";
 import { passwordKeyCommand, shellKindOf, sshSessionCommand, claudeLoginRemote, type ShellKind } from "./terminal-command.ts";
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
+import { joinSuggestion } from "./me-name-view.ts";
+import { useMeProfile } from "./useMeProfile.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -93,6 +95,7 @@ export function JoinRow(props: {
   const t = useT();
   const m = t.cloud.join;
   const rows = t.cloud.rows;
+  const me = useMeProfile();
   const [text, setText] = useState(props.initialText);
   const read = useMemo(() => readInvitation(text), [text]);
   const [progress, setProgress] = useState<JoinProgress>(() => (props.resume === null ? startProgress() : resumeProgress(props.resume)));
@@ -662,7 +665,7 @@ export function JoinRow(props: {
           problemRef={nameProblem}
           target={target}
           probe={outcome}
-          suggestion={props.settings.computers.find((computer) => computer.me !== null)?.me?.name ?? ""}
+          suggestion={joinSuggestion(me.name, props.settings.computers)}
           addRun={startAfter}
           onDone={props.onDone}
         />
@@ -955,7 +958,12 @@ function NameStep(props: {
 }) {
   const t = useT();
   const { target, probe } = props;
-  const [name, setName] = useState(props.probe.me?.name ?? props.suggestion);
+  const prefill = props.probe.me?.name ?? props.suggestion;
+  const [name, setName] = useState(prefill);
+  const [typed, setTyped] = useState(false);
+  useEffect(() => {
+    if (!typed) setName(prefill);
+  }, [prefill, typed]);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -1030,6 +1038,7 @@ function NameStep(props: {
           aria-invalid={hint !== null ? true : undefined}
           onChange={(event) => {
             setName(event.target.value);
+            setTyped(true);
             setProblem(null);
             setPickedId(null);
           }}

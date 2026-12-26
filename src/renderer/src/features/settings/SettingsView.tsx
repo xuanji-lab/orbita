@@ -60,6 +60,7 @@ import { PreferencesSettings } from "./PreferencesSettings";
 import { FeaturesSettings, MemoryOffNotice } from "./FeaturesSettings";
 import { LatexSettings } from "./LatexSettings";
 import { SettingGroup, SettingRow } from "./SettingRow";
+import { MeGroup } from "./MeGroup";
 import { WordExportSettings } from "./WordExportSettings";
 import { Segmented, SelectButton, Switch } from "./SettingControls";
 import { WallFactsMenu, WallGroupHead, WallSearch, WallToolbar } from "./WallToolbar";
@@ -452,6 +453,7 @@ function General(props: {
 
   return (
     <div className="set-page">
+      <MeGroup />
       <SettingGroup label={t.settings.appearance}>
         <SettingRow name={t.settings.theme} className="set-theme-row">
           <ThemePicker value={props.settings.theme} onChange={props.onChange} />

@@ -1,0 +1,16 @@
+/* ===== 设置 › 通用 › 「我」（MeGroup.tsx）=====
+ * 控件靠右、不折行：名字框收窄也不把按钮挤到下一行；头像与两个按钮同一条中线 */
+.set-me-ctl {
+  flex-wrap: nowrap;
+}
+
+.set-me-ctl > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.text-field.set-me-name {
+  width: 220px;
+  min-width: 96px;
+  max-width: 100%;
+}

@@ -172,6 +172,7 @@ import { LocalCommentStore } from "./comments/local-store.ts";
 import { KeptCommentStore } from "./comments/kept-store.ts";
 import { mirrorComments, observeKept, startFixtureKept } from "./comments/kept-wiring.ts";
 import { PersonPictureStore } from "./remote/pictures.ts";
+import type { MeNames } from "./remote/me-names.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { readLocalPublicKeys } from "./remote/local-keys.ts";
 import { MirrorService } from "./remote/mirror.ts";
@@ -684,6 +685,8 @@ void app.whenReady().then(async () => {
   });
   // 线路服务建在 registerRemoteIpc 里，建好之前一律走家地址
   let remoteLines: LinesService | null = null;
+  // 「我」的名字（me-names.ts）同样建在 registerRemoteIpc 里
+  let meNames: MeNames | null = null;
   const lineRoute: SshRoute = (target) => remoteLines?.route(target) ?? { target, options: [] };
   const routedExec = createSystemSshExecutor({ route: lineRoute });
   const routedStreamer = createSystemSshStreamer({ route: lineRoute });
@@ -694,6 +697,9 @@ void app.whenReady().then(async () => {
     viewCache: remoteViewCache,
     pictures: remoteScene === null ? personPictures : null,
     onHostUnreachable: (hostId, cause) => void remoteLines?.failover(hostId, cause).catch(() => null),
+    onHostReached: (host) => {
+      if (host.meRename?.state === "waiting") void meNames?.reached(host.id);
+    },
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
   // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
@@ -783,6 +789,7 @@ void app.whenReady().then(async () => {
     cloudLinks,
     carryRemote,
     lines: remoteLinesService,
+    me: remoteMe,
   } = registerRemoteIpc(
     remoteScene,
     remoteService,
@@ -800,8 +807,13 @@ void app.whenReady().then(async () => {
     remoteScene === null
       ? null
       : (fixture) => startFixtureKept({ scene: remoteScene, store: keptComments, links: fixture.links, metas: () => sessions.list(), broadcast: fixture.broadcast }),
+    {
+      read: async () => (await settings.read()).myName ?? null,
+      write: async (name) => void (await settings.write({ myName: name })),
+    },
   );
   remoteLines = remoteLinesService;
+  meNames = remoteMe;
   // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
   const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
   commentCarry = new CommentCarry({ store: localComments, remote: carryRemote, sessions: () => sessions.list(), meta: (id) => sessions.readMeta(id).catch(() => null) });

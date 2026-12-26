@@ -3,6 +3,7 @@
  * 页面重载不会跑 renderer 的清理函数，靠 renderer 自觉退订会只涨不降。
  */
 import { homedir } from "node:os";
+import { isMeSetNameArgs, meProfileChannels, meProfilePushChannels, type MeProfile, type MeSetNameResult } from "../../shared/me-profile.ts";
 import { dirname, join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from "electron";
 import {
@@ -67,6 +68,7 @@ import {
   type PersonPictures,
 } from "../../shared/remote-pictures.ts";
 import type { PersonPictureStore } from "./pictures.ts";
+import { MeNames, remoteConfigMeBackend } from "./me-names.ts";
 import {
   isCloudAddNamedArgs,
   isCloudAddWorkspaceArgs,
@@ -207,6 +209,8 @@ export function registerRemoteIpc(
   outputs: RemoteOutputsSource | null = null,
   onLineSwitched: () => void = () => undefined,
   onFixtureLinks: ((fixture: { links: () => CloudLinkView[]; broadcast: (snapshot: RemoteSnapshot) => void }) => void) | null = null,
+  /** 「我」的名字存在哪（settings.json 的 myName）；fixture 开着时不用它，名字只在内存里 */
+  myName: MyNameStore = memoryMyName(),
 ): {
   reader: CloudSessionsReader;
   handoffCloud: HandoffCloud;
@@ -214,6 +218,7 @@ export function registerRemoteIpc(
   carryRemote: CarryRemote;
   /** fixture 开着、没有设置服务时是 null */
   lines: LinesService | null;
+  me: MeNames;
 } {
   // 只给原型截「读取中」用，真实数据源不读它
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
@@ -297,7 +302,39 @@ export function registerRemoteIpc(
   const notesFixture = scene === null ? null : new RemoteNotesFixture(scene, broadcastFixture);
   // 带邀请码的那一条的临时私钥（0600）；fixture 另用一个目录
   const inviteKeys = new InviteKeyStore(join(dirname(configPath), scene === null ? "remote-invites" : "remote-invites-fixture"));
-  const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, dirname(configPath), carry, onLineSwitched);
+  const fixtureName = memoryMyName();
+  const me = new MeNames(
+    setupFixture !== null
+      ? {
+          readName: fixtureName.read,
+          writeName: fixtureName.write,
+          hosts: () => Promise.resolve(setupFixture.meHosts()),
+          updateRenames: (change) => Promise.resolve(setupFixture.updateMeRenames(change)),
+          rename: async (computerId, name) => {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            const result = setupFixture.setName({ computerId, name });
+            if (result.ok && scene !== null) broadcastFixture(remoteFixture(scene, Date.now()));
+            return result;
+          },
+        }
+      : remoteConfigMeBackend({
+          configPath,
+          readName: myName.read,
+          writeName: myName.write,
+          rename: (computerId, name) => (setup === null ? Promise.resolve({ ok: false, failure: "offline", detail: SETUP_OFF }) : setup.setName({ computerId, name })),
+        }),
+    broadcastMeProfile,
+  );
+  registerMeProfileIpc(me);
+  // 真实一支是 5 秒一次的同步发现连回来了（RemoteService 的 onHostReached）；fixture 没有同步，在连回来的那一刻补上
+  const backAt = offlineWindow?.until ?? null;
+  if (setupFixture !== null && backAt !== null) {
+    setTimeout(() => {
+      for (const host of setupFixture.meHosts()) if (host.rename?.state === "waiting") void me.reached(host.id);
+    }, Math.max(0, backAt - Date.now()) + 100).unref();
+  }
+  void me.refresh().catch((error: unknown) => console.warn(`[remote] 「我」的名字没读出来：${error instanceof Error ? error.message : String(error)}`));
+  const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, dirname(configPath), carry, onLineSwitched, me);
   registerRemoteNotesIpc(notesFixture, service, notes);
   registerRemotePicturesIpc(scene, pictures);
   const carryRemote: CarryRemote =
@@ -327,9 +364,9 @@ export function registerRemoteIpc(
   registerRemoteOutputsIpc(scene === null ? outputs : new RemoteOutputsFixture(scene), scene !== null);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
-    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks, carryRemote, lines };
+    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks, carryRemote, lines, me };
   }
-  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks, carryRemote, lines };
+  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks, carryRemote, lines, me };
 }
 
 const OUTPUTS_OFF = "shared workspace outputs not available";
@@ -480,6 +517,7 @@ function registerRemoteSetupIpc(
   configDir: string,
   carry: () => CommentCarry | null,
   onLineSwitched: () => void,
+  me: MeNames,
 ): { links: () => Promise<CloudLinkView[]>; lines: LinesService | null } {
   const relayDraftsPath = join(configDir, "remote-relay-drafts.json");
   let lines: LinesService | null = null;
@@ -526,17 +564,22 @@ function registerRemoteSetupIpc(
     if (scene !== null && result.ok && !sender.isDestroyed()) sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
     return result;
   };
+  /** 在一台上起了名 / 认领 / 改了名：还没有「我」的名字就从这里来；那台跟不跟着随之重算 */
+  const named = (result: CloudNameResult): CloudNameResult => {
+    if (result.ok) void me.refresh().catch(() => undefined);
+    return result;
+  };
   ipcMain.handle(remoteSetupChannels.setName, async (event, raw: unknown): Promise<CloudNameResult> => {
     if (!isCloudSetNameArgs(raw)) throw new Error("invalid set-name args");
-    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.setName(raw);
+    if (fixture === null) return named(setup === null ? offlineName : await setup.setName(raw));
     await new Promise((resolve) => setTimeout(resolve, 400));
-    return pushFixture(event.sender, fixture.setName(raw));
+    return named(pushFixture(event.sender, fixture.setName(raw)));
   });
   ipcMain.handle(remoteSetupChannels.adopt, async (event, raw: unknown): Promise<CloudNameResult> => {
     if (!isCloudAdoptArgs(raw)) throw new Error("invalid adopt args");
-    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.adopt(raw);
+    if (fixture === null) return named(setup === null ? offlineName : await setup.adopt(raw));
     await new Promise((resolve) => setTimeout(resolve, 400));
-    return pushFixture(event.sender, fixture.adopt(raw));
+    return named(pushFixture(event.sender, fixture.adopt(raw)));
   });
   ipcMain.handle(remoteSetupChannels.setMark, async (event, raw: unknown): Promise<CloudSetMarkResult> => {
     if (!isCloudSetMarkArgs(raw)) throw new Error("invalid set-mark args");
@@ -558,6 +601,7 @@ function registerRemoteSetupIpc(
       await new Promise((resolve) => setTimeout(resolve, 400));
       result = pushFixture(event.sender, fixture.addNamed(raw));
     }
+    named(result);
     const sink = progressSinkOf(raw.run, progressTo(event.sender));
     const added = result.ok ? result.settings.computers.find((computer) => sameLine(computer.ssh, raw.draft.ssh)) : undefined;
     if (result.ok) await held.named(raw.draft.ssh);
@@ -596,10 +640,14 @@ function registerRemoteSetupIpc(
   });
   ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
     if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");
-    if (fixture === null) return setup === null ? { reachable: false, reason: "unknown", detail: SETUP_OFF } : setup.probe(raw);
+    const reached = (probe: CloudProbe): CloudProbe => {
+      if (probe.reachable && "id" in raw) void me.reached(raw.id);
+      return probe;
+    };
+    if (fixture === null) return setup === null ? { reachable: false, reason: "unknown", detail: SETUP_OFF } : reached(await setup.probe(raw));
     // fixture 也停半秒，界面的「正在测试」看得见；慢线路（slowlink / deadlink）另外再停
     await new Promise((resolve) => setTimeout(resolve, 600));
-    return fixture.userProbe(raw);
+    return reached(await fixture.userProbe(raw));
   });
   ipcMain.handle(remoteSetupChannels.listDirs, async (_e, raw: unknown): Promise<CloudListDirsResult> => {
     if (!isCloudListDirsArgs(raw)) throw new Error("invalid list-dirs args");
@@ -924,6 +972,37 @@ function registerLineCheckIpc(service: LineCheckService): void {
 const MIRROR_OFF = "workspace sharing service not available";
 
 const SETUP_OFF = "linked computer setup service not available";
+const offlineName: CloudNameResult = { ok: false, failure: "offline", detail: SETUP_OFF };
+
+export interface MyNameStore {
+  read: () => Promise<string | null>;
+  write: (name: string) => Promise<void>;
+}
+
+function memoryMyName(): MyNameStore {
+  let name: string | null = null;
+  return {
+    read: () => Promise.resolve(name),
+    write: (next) => {
+      name = next;
+      return Promise.resolve();
+    },
+  };
+}
+
+export function broadcastMeProfile(profile: MeProfile): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(meProfilePushChannels.changed, profile);
+  }
+}
+
+function registerMeProfileIpc(me: MeNames): void {
+  ipcMain.handle(meProfileChannels.get, (): Promise<MeProfile> => me.view());
+  ipcMain.handle(meProfileChannels.setName, (_e, raw: unknown): Promise<MeSetNameResult> => {
+    if (!isMeSetNameArgs(raw)) return Promise.resolve({ ok: false, failure: "invalid", detail: "invalid name" });
+    return me.setName(raw.name);
+  });
+}
 
 const READ_ONLY = "this session runs on its owner's computer; only they can send to it or stop it";
 

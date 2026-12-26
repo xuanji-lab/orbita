@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SettingsStore } from "./store.ts";
+import { SettingsStore, withoutMyName } from "./store.ts";
 import { DEFAULT_SETTINGS, FEATURE_IDS, effectiveAppMode, featureOn, featuresOff } from "../../shared/settings.ts";
 
 let dir = "";
@@ -326,5 +326,18 @@ describe("SettingsStore", () => {
       allowNetwork: false,
       allowedApps: ["notepad.exe"],
     });
+  });
+});
+
+describe("myName 只由主进程写", () => {
+  test("主进程写进去、其它键的写入不把它冲掉", async () => {
+    await store.write({ myName: "  小林 " });
+    await store.write({ theme: "graphite" });
+    assert.equal((await new SettingsStore(dir).read()).myName, "小林");
+  });
+
+  test("渲染层的补丁里带着 myName 也不认", () => {
+    const patch = { theme: "light", myName: "冒名" } as Parameters<typeof withoutMyName>[0];
+    assert.deepEqual(withoutMyName(patch), { theme: "light" });
   });
 });

@@ -48,6 +48,8 @@ import {
 } from "./cloud-view.ts";
 import { PersonAvatar } from "./PersonAvatar.tsx";
 import { PictureChooser } from "./PictureChooser.tsx";
+import { joinSuggestion } from "./me-name-view.ts";
+import { useMeProfile } from "./useMeProfile.ts";
 import { pictureOf } from "./person-picture-urls.ts";
 import { usePersonPictures } from "./usePersonPictures.ts";
 import { AddressHint, Disclosure, Note, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
@@ -587,6 +589,7 @@ function SavedBody(props: {
   const rows = t.cloud.rows;
   const w = t.cloud.cards;
   const { computer, probe, links, actions } = props;
+  const me = useMeProfile();
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const [tab, setTab] = useState<CardTab>(cardTabOf(props.opened));
   const [asked, setAsked] = useState(props.opened === "line");
@@ -604,7 +607,7 @@ function SavedBody(props: {
   });
   const tabsRef = useRef<HTMLDivElement>(null);
   if (body === "name" && probe !== undefined && probe.reachable) {
-    const others = props.settings.computers.find((c) => c.id !== computer.id && c.me !== null)?.me?.name ?? "";
+    const others = joinSuggestion(me.name, props.settings.computers, computer.id);
     const items = stepRowsOf(links).map((row) => ({
       id: row.id,
       name: rows.linkName[row.id],
@@ -1142,6 +1145,10 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
   const t = useT();
   const { computer, probe } = props;
   const [name, setName] = useState(props.suggestion);
+  const [typed, setTyped] = useState(false);
+  useEffect(() => {
+    if (!typed) setName(props.suggestion);
+  }, [props.suggestion, typed]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -1197,6 +1204,7 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
           aria-invalid={hint !== null ? true : undefined}
           onChange={(event) => {
             setName(event.target.value);
+            setTyped(true);
             setProblem(null);
             setPickedId(null);
           }}
