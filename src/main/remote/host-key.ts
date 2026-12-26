@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePublicKey, type CloudHostKeyRecorded, type CloudHostKeyScan, type CloudHostKeyTrustResult, type CloudUnreachable } from "../../shared/remote-setup.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
+import { sshIdentityArgs } from "./ssh-identity.ts";
 import { cloudUnreachableOf, isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, sshTargetArgs, stoppedWaiting } from "./ssh-exec.ts";
 
 /** SHA256: + 密钥本体（线格式）的 sha256 的 base64，去掉末尾的 = */
@@ -98,7 +99,7 @@ export function hostKeyFetchArgs(target: string, tempConfigPath: string): string
     "ForwardAgent=no",
     "PermitLocalCommand=no",
   ];
-  return [...options.flatMap((option) => ["-o", option]), "-T", ...sshTargetArgs(target), "true"];
+  return [...options.flatMap((option) => ["-o", option]), "-T", ...sshIdentityArgs(), ...sshTargetArgs(target), "true"];
 }
 
 /** 20 秒，加上人手点的连接等连上多给的 7 秒 */
@@ -136,7 +137,7 @@ export class HostKeyService {
 
   async scan(target: string): Promise<CloudHostKeyScan> {
     // ssh 据端口把这一行记成 [主机]:端口，下面按这个名字查、写、核对
-    const config = await this.run("ssh", ["-G", ...sshTargetArgs(target)], 15_000);
+    const config = await this.run("ssh", ["-G", ...sshIdentityArgs(), ...sshTargetArgs(target)], 15_000);
     if (config.code !== 0) {
       return { ok: false, failure: "unsupported", detail: (config.spawnError ?? config.stderr).trim().slice(0, 300) || `ssh -G exit ${String(config.code)}` };
     }
@@ -248,7 +249,7 @@ export class HostKeyService {
  */
   async recorded(target: string, expected: readonly string[]): Promise<CloudHostKeyRecorded> {
     if (expected.length === 0) return { kind: "mismatch", detail: "the invitation lists no host fingerprint" };
-    const config = await this.run("ssh", ["-G", ...sshTargetArgs(target)], 15_000);
+    const config = await this.run("ssh", ["-G", ...sshIdentityArgs(), ...sshTargetArgs(target)], 15_000);
     if (config.code !== 0) return { kind: "unknown", detail: (config.spawnError ?? config.stderr).trim().slice(0, 300) || `ssh -G exit ${String(config.code)}` };
     const host = configValue(config.stdout, "hostkeyalias") ?? configValue(config.stdout, "hostname");
     if (host === null || host === "") return { kind: "unknown", detail: "ssh -G printed no hostname" };

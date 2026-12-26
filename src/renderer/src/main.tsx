@@ -6,11 +6,13 @@ import { resolveTheme } from "@shared/theme-resolve";
 import { htmlLang } from "./locale.ts";
 import { effectiveLanguage } from "@shared/settings";
 import { watchWindowActivity } from "./shell/window-activity.ts";
+import { setTerminalOwnKey } from "./features/remote/terminal-command.ts";
 import "./styles.css";
 
 // 窗口不在前台（失焦 / 标签页隐藏）时暂停持续动效（styles.css 的
 // `[data-window-inactive="true"]` 规则）——见 window-activity.ts 的理由。
 watchWindowActivity();
+setTerminalOwnKey(api.ownSshKey);
 
 // 文件落在输入框以外的地方：Chromium 默认把窗口导航到那个 file://——整个应用被换成
 // 一张图，草稿与排队全丢。输入框自己的 drop 在冒泡到这里之前已经处理完；这里只拦默认行为。

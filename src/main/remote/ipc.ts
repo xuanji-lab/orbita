@@ -130,7 +130,7 @@ import {
   type CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
 import type { RemoteChatService } from "./chat-service.ts";
-import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
+import { generatePersonKey, personPublicKeys } from "./ssh-identity.ts";
 import { HostKeyService } from "./host-key.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
 import { removeLineAndTunnel, RouteService } from "./route.ts";
@@ -352,7 +352,7 @@ export function registerRemoteIpc(
       },
       redeemTeamInvite: async (ssh) => {
         const held = await inviteKeys.teamKey(Date.now());
-        const own = (await readLocalPublicKeys(homedir()))[0];
+        const own = (await personPublicKeys())[0];
         if (held === null || own === undefined) return null;
         return redeemWithKey({ run: runLocalWithInput }, ssh, held.path, own.line, held.expiresAt);
       },
@@ -562,10 +562,10 @@ function registerRemoteSetupIpc(
     // 本机没有公钥就生成一把，不问（同第 3 步的「生成一把密钥」）
     ownPublicKey: async () => {
       if (fixture !== null) return (fixture.localKeys()[0] ?? (fixture.generateKey().ok ? fixture.localKeys()[0] : undefined))?.line ?? null;
-      const found = (await readLocalPublicKeys(homedir()))[0];
+      const found = (await personPublicKeys())[0];
       if (found !== undefined) return found.line;
-      const made = await generateLocalKey(homedir());
-      return made.ok ? made.key.line : ((await readLocalPublicKeys(homedir()))[0]?.line ?? null);
+      const made = await generatePersonKey();
+      return made.ok ? made.key.line : ((await personPublicKeys())[0]?.line ?? null);
     },
     attempt: async (ssh, keyPath, publicKey, expiresAt) => {
       if (fixture === null) return redeemWithKey({ run: runLocalWithInput }, ssh, keyPath, publicKey, expiresAt);
@@ -736,10 +736,10 @@ function registerRemoteSetupIpc(
   // fixture 开着时全是合成的：不读、不写本机 ~/.ssh，不跑 ssh
   const hostKeys = fixture === null ? new HostKeyService({ home: homedir() }) : null;
   ipcMain.handle(remoteSetupChannels.localKeys, (): CloudPublicKey[] | Promise<CloudPublicKey[]> =>
-    fixture !== null ? fixture.localKeys() : readLocalPublicKeys(homedir()),
+    fixture !== null ? fixture.localKeys() : personPublicKeys(),
   );
   ipcMain.handle(remoteSetupChannels.generateKey, async (): Promise<CloudGenerateKeyResult> => {
-    if (fixture === null) return generateLocalKey(homedir());
+    if (fixture === null) return generatePersonKey();
     await new Promise((resolve) => setTimeout(resolve, 400));
     return fixture.generateKey();
   });

@@ -5920,6 +5920,7 @@ export const en = {
       },
     },
     intro: "Everyone in a team sees the team's shared workspaces. Orbita reaches the team's computers with your system's ssh and stores no passwords.",
+    ownKey: "This instance reaches linked computers with its own test key, so they see it as a different person.",
     empty: "No linked computers yet.",
     emptyHint: "Add one to share workspaces with others on it.",
     add: "Add linked computer",

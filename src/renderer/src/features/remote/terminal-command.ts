@@ -1,4 +1,5 @@
 import { parsePublicKey, parseSshAddress, sshLogin } from "../../../../shared/remote-setup.ts";
+import { sshIdentityArgs } from "../../../../shared/remote-ssh-identity.ts";
 import { authorizeKeyCommand } from "./setup-guide.ts";
 
 export type ShellKind = "posix" | "powershell" | "cmd";
@@ -28,12 +29,19 @@ function commandOf(args: readonly string[], shell: ShellKind): string | null {
   return quoted.every((arg): arg is string => arg !== null) ? quoted.join(" ") : null;
 }
 
+let ownKey: string | null = null;
+
+/** main.tsx 启动时设一次：开发版自己一把钥匙时，交给终端的 ssh 也只用它 */
+export function setTerminalOwnKey(path: string | null): void {
+  ownKey = path;
+}
+
 /** 目标放在 `--` 之后：以 - 开头的地址也不会被 ssh 当成选项 */
 function targetArgs(ssh: string): string[] | null {
   const parsed = parseSshAddress(ssh);
   if (!parsed.ok) return null;
   const { port } = parsed.address;
-  return [...(port === null ? [] : ["-p", String(port)]), "--", sshLogin(parsed.address)];
+  return [...sshIdentityArgs(ownKey), ...(port === null ? [] : ["-p", String(port)]), "--", sshLogin(parsed.address)];
 }
 
 export function passwordKeyCommand(ssh: string, publicKey: string, shell: ShellKind): string | null {

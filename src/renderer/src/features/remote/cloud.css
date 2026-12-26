@@ -101,6 +101,12 @@
   line-height: var(--line-height-ui);
   color: var(--color-text-secondary);
 }
+.cl-own-key {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
 /* join.css 里那一行的字从图标列右边起 */
 .cloud-page {
   --cloud-glyph: 20px;

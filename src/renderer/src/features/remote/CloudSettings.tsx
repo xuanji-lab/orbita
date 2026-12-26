@@ -351,6 +351,12 @@ export function CloudSettingsView(props: { now?: number }) {
         <section className="pv-wall-group">
           <WallGroupHead title={t.cloud.title} />
           <p className="cl-lead">{t.cloud.intro}</p>
+          {api.ownSshKey !== null && (
+            <p className="cl-lead cl-own-key" data-own-key>
+              <Icon name="key" size={14} />
+              {t.cloud.ownKey}
+            </p>
+          )}
         </section>
         {blocks}
         {provisionalItems.length > 0 && (
