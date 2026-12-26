@@ -5853,7 +5853,7 @@ export const zh: Messages = {
       passwordOff: () => "Orbita 查过了：经中转站进来的登录它只收密钥。",
       passwordOn: () => "经中转站进来的登录它还收密码。",
       passwordUnknown: () => "Orbita 没查出经中转站进来的登录它收不收密码。",
-      field: { host: "地址", port: "给我们开的端口", account: "账号", sshPort: "中转站自己的 ssh 端口", login: "你在中转站上的登录" },
+      field: { host: "地址", port: "给我们开的端口", account: "账号", sshPort: "中转站自己的 ssh 端口", login: "你已有的登录" },
       fieldPlaceholder: { host: "中转站的域名或地址", port: "比如 2222", account: "转发用的账号名", sshPort: "不填就是 22", login: "账号@地址" },
       fieldBad: {
         host: "只能有字母、数字、点和连字符，不以连字符开头。",
@@ -6001,8 +6001,8 @@ export const zh: Messages = {
         tunnelByHand: (computer) => `${lead(computer)}上的助手是旧版，这一步要你来：在终端里运行这条，它在${spaced(computer)}上装一个开机就起、断了会重连的转发。跑完了点「做好了」。`,
         line: (computer, at) => `Orbita 经${spaced(at)}连一次，看对面是不是${trail(computer)}；对上了就加成一条线路。`,
         manualLine: "现在就可以试这条线路。",
-        prepare: "填上你在中转站上的登录，在终端里跑一条命令；这个账号要能用 sudo。",
-        sameAccount: "转发用的账号不能是你登录用的那个：那样你自己的账号就登录不上去了。",
+        prepare: "用你已有的登录（要能用 sudo）跑一条命令，它会新建一个只管转发的账号。",
+        sameAccount: "新转发账号不能是你已有的登录：那样你自己的账号就登录不上去了。",
         unreachable: (port) => `连不上中转站的 ${port} 端口。多半是云厂商那一层防火墙（安全组）没放行，那一层只有中转站的主人能开。把这句话发给他：`,
         firewallAsk: (host, port) => `请在云厂商的防火墙（安全组）里为 ${host} 放行 TCP ${port} 端口的入站连接。`,
       },
@@ -6041,7 +6041,7 @@ export const zh: Messages = {
         showScript: "看命令",
         hideScript: "收起命令",
       },
-      prepareField: { account: "转发用的账号", port: "转发用的端口" },
+      prepareField: { account: "新转发账号的名字", port: "对外转发的端口" },
     },
     retention: {
       label: "会话保留",

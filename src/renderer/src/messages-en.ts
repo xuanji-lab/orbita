@@ -6199,7 +6199,7 @@ export const en = {
       passwordOff: (_computer: string) => "Orbita checked: logins through the relay take keys only.",
       passwordOn: (_computer: string) => "Logins through the relay still take passwords.",
       passwordUnknown: (_computer: string) => "Orbita couldn't tell whether logins through the relay take passwords.",
-      field: { host: "Address", port: "The port opened for us", account: "Account", sshPort: "The relay's own ssh port", login: "Your login on the relay" },
+      field: { host: "Address", port: "The port opened for us", account: "Account", sshPort: "The relay's own ssh port", login: "Your existing login" },
       fieldPlaceholder: { host: "relay's domain or address", port: "e.g. 2222", account: "forwarding account", sshPort: "empty = 22", login: "you@relay.example.com" },
       fieldBad: {
         host: "Only letters, digits, dots and hyphens; not starting with a hyphen.",
@@ -6349,8 +6349,8 @@ export const en = {
           `The helper on ${computer} is older, so this step is yours: run this in the terminal. It installs forwarding on ${computer} that starts at boot and reconnects. Press Done when it has run.`,
         line: (computer: string, at: string) => `Orbita connects once through ${at} and checks that ${computer} answers; if it does, the line is added.`,
         manualLine: "You can try the line now.",
-        prepare: "Fill in your login on the relay and run one command in the terminal; that account needs sudo.",
-        sameAccount: "The forwarding account can't be the one you log in with: that would lock you out of your own account.",
+        prepare: "Run one command with your existing login (it needs sudo); it creates a new account that only forwards.",
+        sameAccount: "The new forwarding account can't be your existing login: that would lock you out of your own account.",
         unreachable: (port: string) =>
           `Orbita can't reach port ${port} on the relay. Most likely the hosting provider's own firewall (security group) blocks it, and only the relay's owner can open that. Send them this:`,
         firewallAsk: (host: string, port: string) => `Please allow inbound TCP ${port} to ${host} in the hosting provider's firewall (security group).`,
@@ -6390,7 +6390,7 @@ export const en = {
         showScript: "Show the command",
         hideScript: "Hide the command",
       },
-      prepareField: { account: "Forwarding account", port: "Port to forward" },
+      prepareField: { account: "New forwarding account name", port: "Public forwarding port" },
     },
     // 会话保留天数（Claude Code 的 cleanupPeriodDays）：卡上的提示
     retention: {
