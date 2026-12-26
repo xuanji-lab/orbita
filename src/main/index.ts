@@ -818,7 +818,6 @@ void app.whenReady().then(async () => {
   );
   remoteLines = remoteLinesService;
   meNames = remoteMe;
-  // 「审查改动」读互联电脑上共享工作区的 git 状态（remote:review-*）：只读；fixture 下换成合成数据
   registerRemoteReviewIpc(
     remoteScene === null
       ? new RemoteReviewService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot, exec: routedExec })

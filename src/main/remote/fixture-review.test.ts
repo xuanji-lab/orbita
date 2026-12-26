@@ -1,6 +1,3 @@
-/**
- * fixture 的「审查改动」：开发与截图要用到的每一种情况都在（ORBITA_REMOTE_FIXTURE=full）。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { RemoteReviewFixture } from "./fixture-review.ts";

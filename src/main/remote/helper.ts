@@ -5528,7 +5528,6 @@ def review_kill(proc):
 
 
 def review_git(argv, cwd, deadline, limit, extra=()):
-    # 回 (退出码, stdout, stderr, 截断了没有)；stdout 超过 limit 当场杀掉，截断的那份只给调用方判「太大」
     if deadline - time.monotonic() <= 0:
         raise ReviewTimeout()
     command = ["git", "--no-pager", "--no-optional-locks"] + REVIEW_GIT_CONFIG + list(extra) + list(argv)
@@ -5618,7 +5617,6 @@ def review_filter_overrides(cwd, deadline):
 
 
 def review_prepare(real, deadline):
-    # 回 ({base, extra, prefix}, 失败的状态)：不是仓库、拿不准的都在这里说。prefix 是这个文件夹在仓库里的相对位置
     code, out, err, _truncated = review_git(["rev-parse", "--is-inside-work-tree", "--show-prefix"], real, deadline, 65536)
     lines = out.split(b"\n")
     if code != 0 or lines[0].strip() != b"true":
@@ -5645,7 +5643,6 @@ def review_decode(raw):
 
 
 def review_parse_status(data, prefix):
-    # git status --porcelain=v2 -z：1 普通改动，2 改名 / 复制（后面跟原路径），u 冲突，? 未跟踪。
     # porcelain 的路径总是相对仓库根（不看 status.relativePaths），换成相对这个文件夹；不在它里面的不要
     def local(raw):
         path = review_decode(raw)
@@ -5686,7 +5683,7 @@ def review_parse_status(data, prefix):
 
 
 def review_parse_numstat(data):
-    # git diff --numstat -z：「增\t删\t路径」；改名是「增\t删\t」后跟原路径与新路径两段。二进制的增删是 -
+    # numstat -z 的改名记录是「增\t删\t」后跟原路径与新路径两段（各以 NUL 结尾）
     stats = {}
     parts = data.split(b"\0")
     index = 0

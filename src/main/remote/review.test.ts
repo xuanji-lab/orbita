@@ -1,7 +1,3 @@
-/**
- * 「审查改动」的主进程一侧：助手回执的校验与归类（纯函数）、按快照找工作区、老助手 / 连不上 / 越界的回执，
- * 以及经本地 shell 执行器跑真助手、真 git 的一整趟。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -117,6 +113,17 @@ describe("parseRemoteReviewState：助手的回执当不可信数据", () => {
     assert.equal(state.total, 520);
   });
 
+  test("同一路径出现两次：只列一行，总数也只算一次", () => {
+    const folders = parseRemoteReviewState({ folders: [{ dir: "/srv/gen", state: { kind: "ok", files: [file({ path: "a.txt" }), file({ path: "a.txt", added: 9 }), file({ path: "b.txt" })] } }] });
+    const state = folders?.[0]?.state;
+    assert.deepEqual(state?.kind === "ok" ? { paths: state.entries.map((entry) => entry.path), added: state.entries[0]?.added, total: state.total, truncated: state.truncated } : null, {
+      paths: ["a.txt", "b.txt"],
+      added: 1,
+      total: 2,
+      truncated: false,
+    });
+  });
+
   test("没有 folders、第一项不是绝对路径、状态不认识：整份不要", () => {
     assert.equal(parseRemoteReviewState(null), null);
     assert.equal(parseRemoteReviewState({ folders: [] }), null);
@@ -164,7 +171,6 @@ function snapshotOf(dir: string, attached: readonly string[] = []): RemoteSnapsh
   } as unknown as RemoteSnapshot;
 }
 
-/** 一台装着某个版本助手的互联电脑：test -f 说在，--stdin 调用按 answer 回 */
 function fakeExec(answer: (cmd: string) => SshExecResult): { exec: SshExecutor; calls: () => string[] } {
   const seen: string[] = [];
   const exec: SshExecutor = async (request: SshExecRequest) => {

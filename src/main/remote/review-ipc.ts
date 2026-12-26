@@ -1,7 +1,3 @@
-/**
- * 「审查改动」读互联电脑的 IPC（shared/remote-review.ts）：四层契约的第 2 层。只有两个读通道；
- * fixture 开着时 source 是合成数据，绝不连真的互联电脑。
- */
 import { ipcMain } from "electron";
 import { isRemoteReviewDiffArgs, remoteReviewChannels, type RemoteReviewDiffResult, type RemoteReviewListResult } from "../../shared/remote-review.ts";
 import { isRemoteWorkspaceRef } from "../../shared/remote-sessions.ts";

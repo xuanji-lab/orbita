@@ -1,7 +1,3 @@
-/**
- * 互联电脑上共享工作区的「审查改动」（shared/remote-review.ts）：经助手的 review-state / review-diff 读，只读。
- * 工作区按侧栏快照找（主机按名字、工作区按主机 + 目录）；助手回的东西当不可信数据逐项校验。
- */
 import {
   REMOTE_REVIEW_MAX_FILES,
   type RemoteReviewDiffArgs,
@@ -18,7 +14,6 @@ import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
-/** 读的一侧：真的走 ssh，fixture 给合成数据，同一个形状 */
 export interface RemoteReviewSource {
   list(ref: RemoteWorkspaceRef): Promise<RemoteReviewListResult>;
   diff(args: RemoteReviewDiffArgs): Promise<RemoteReviewDiffResult>;
@@ -35,10 +30,7 @@ const CALL_TIMEOUT_MS = 45_000;
 const MAX_SYMLINK = 300;
 const MAX_MESSAGE = 300;
 
-/**
- * porcelain v2 的一行（type：1 普通、2 改名 / 复制、u 冲突、? 未跟踪；xy：暂存位 + 工作区位）→ 对最近一次提交而言它是什么。
- * null = 对提交而言什么都没变（加进暂存区之后又在工作区删掉了），不列。改名之后又在工作区删掉 = 原路径被删了。
- */
+/** 加进暂存区后又在工作区删掉的，对提交而言没变（null）；改名后又删掉的，对提交而言是原路径被删 */
 export function remoteReviewKindOf(type: string, xy: string, from: string | undefined): RemoteReviewKind | null {
   if (type === "?") return "untracked";
   const staged = xy.charAt(0);
@@ -115,7 +107,7 @@ function parseState(raw: unknown): RemoteReviewFolderState | null {
   return { kind: "ok", entries, total: counted, truncated: Reflect.get(raw, "truncated") === true || counted > entries.length };
 }
 
-/** review-state 的回执 → 文件夹列表；形状不对回 null。主文件夹只认第一项，其余一律当附加的 */
+/** 主文件夹只认第一项：回执不可信，不让它自己标哪个是主文件夹 */
 export function parseRemoteReviewState(data: unknown): RemoteReviewFolder[] | null {
   if (typeof data !== "object" || data === null) return null;
   const folders: unknown = Reflect.get(data, "folders");
@@ -131,7 +123,6 @@ export function parseRemoteReviewState(data: unknown): RemoteReviewFolder[] | nu
   return out;
 }
 
-/** review-diff 的回执 → 本机审查面板同一个 ReviewDiff；「太大」的判定与本机同一个函数 */
 export function parseRemoteReviewDiff(data: unknown): ReviewDiff {
   if (typeof data !== "object" || data === null) return reviewDiffError("failed", "review-diff returned no object");
   const failed: unknown = Reflect.get(data, "failed");

@@ -1,13 +1,3 @@
-/**
- * fixture 的「审查改动」（ORBITA_REMOTE_FIXTURE 开着时 remote:review-* 走这里，绝不连真的互联电脑）：
- *
- * - gpubox「生成模型」：改、增、删、改名、未跟踪各有，一份二进制改动、一份超过正文上限的改动；
- *   附加的数据集文件夹自己是个仓库，改了一处；另一个附加文件夹已经不在了（界面略去）。
- * - gpubox「游戏开发」：不是 git 仓库。
- * - gpubox「论文写作」：当成那边的助手是旧版、不认识这两条命令（真的助手按主机分新旧；这里借一个看得见会话的工作区演）。
- * - labbox「orbita」：仓库太大，时限里没答完。
- * 连不上的主机照 fixtureHostOffline 说连不上。
- */
 import { REMOTE_REVIEW_MAX_FILES, type RemoteReviewDiffArgs, type RemoteReviewDiffResult, type RemoteReviewEntry, type RemoteReviewFolder, type RemoteReviewListResult } from "../../shared/remote-review.ts";
 import type { RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import { reviewDiffError, type ReviewDiff } from "../../shared/review.ts";
@@ -17,6 +7,7 @@ import { parseRemoteReviewDiff, type RemoteReviewSource } from "./review.ts";
 const GENERATIVE = "/home/shared/generative-models";
 const DATASET = "/home/shared/datasets/cifar10";
 const GAME = "/home/shared/game-dev";
+/** 真的助手新旧按主机分；老助手借一个看得见会话的工作区来演 */
 const PAPER = "/home/shared/paper";
 const ORBITA = "/home/shared/orbita";
 const SLOW_MS = 350;

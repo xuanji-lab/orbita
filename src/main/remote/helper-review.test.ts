@@ -1,7 +1,3 @@
-/**
- * 「审查改动」的两条助手命令（review-state / review-diff），经本地 shell 执行器跑真的 python 助手与真的 git，
- * 仓库建在临时目录里：分组与标记的原料、上限、时限、路径边界，以及仓库配置里点名的程序一个都不跑、不写 index。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -14,6 +10,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { addRemoteWorkspace, attachRemoteDir } from "./workspaces.ts";
 import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { REVIEW_DIFF_MAX_BYTES } from "../../shared/review.ts";
+import { parseRemoteReviewState } from "./review.ts";
 
 const run = promisify(execFile);
 const ME = testPersonId("e");
@@ -87,7 +84,6 @@ async function dir(rig: TestRig, ...parts: string[]): Promise<string> {
   return realpath(path);
 }
 
-/** 主仓库：改、增、删、改名、未跟踪、二进制改动各一个 */
 async function mainRepo(rig: TestRig): Promise<string> {
   const main = await dir(rig, "srv", "gen");
   await git(rig, main, "init", "-q");
@@ -306,6 +302,48 @@ describe("review-diff：一个文件的改动", () => {
     });
   });
 
+  test("工作区是仓库里的子目录：..、.、sub/..、../x 都拒，拿不到上一层的改动", async () => {
+    await withRig(async (rig) => {
+      const repo = await dir(rig, "srv", "mono");
+      await git(rig, repo, "init", "-q");
+      await mkdir(join(repo, "app", "sub"), { recursive: true });
+      await writeFile(join(repo, "app", "a.txt"), "1\n");
+      await writeFile(join(repo, "app", "sub", "b.txt"), "1\n");
+      await writeFile(join(repo, "x"), "parent\n");
+      await git(rig, repo, "add", ".");
+      await git(rig, repo, "commit", "-q", "-m", "init");
+      await writeFile(join(repo, "x"), "parent changed\n");
+      await writeFile(join(repo, "app", "a.txt"), "2\n");
+      const app = await realpath(join(repo, "app"));
+      await registered(rig, app);
+      for (const path of ["..", ".", "sub/..", "../x", "sub/../..", "./../x"]) {
+        await assert.rejects(
+          call(rig, "review-diff", { dir: app, folder: app, path }),
+          (error: unknown) => error instanceof HelperCallError && error.code === "forbidden",
+          path,
+        );
+      }
+      const own = await call<DiffReply>(rig, "review-diff", { dir: app, folder: app, path: "a.txt" });
+      assert.match(own.diff ?? "", /^\+2$/m);
+      assert.doesNotMatch(own.diff ?? "", /parent/);
+    });
+  });
+
+  test("未跟踪的二进制文件：上限以内与超过上限都只说二进制，不回正文", async () => {
+    await withRig(async (rig) => {
+      const main = await dir(rig, "srv", "gen");
+      await git(rig, main, "init", "-q");
+      await writeFile(join(main, "small.bin"), Buffer.from("text before\0after\n"));
+      const large = Buffer.alloc(REVIEW_DIFF_MAX_BYTES + 10, 0x61);
+      large[100] = 0;
+      await writeFile(join(main, "large.bin"), large);
+      await registered(rig, main);
+      const diff = (path: string): Promise<DiffReply> => call<DiffReply>(rig, "review-diff", { dir: main, folder: main, path });
+      assert.deepEqual(await diff("small.bin"), { diff: null, binary: true });
+      assert.deepEqual(await diff("large.bin"), { diff: null, binary: true });
+    });
+  });
+
   test("文件名以冒号开头也只当字面路径（不吃 pathspec 魔法）", async () => {
     await withRig(async (rig) => {
       const main = await dir(rig, "srv", "gen");
@@ -450,6 +488,33 @@ describe("说不出改动的几种原因", () => {
       const diff = await call<DiffReply>(rig, "review-diff", { dir: main, folder: main, path: "a.txt", timeoutMs: 400 });
       assert.deepEqual(diff.failed, { kind: "timeout" });
     });
+  });
+
+  test("git 不肯碰这个仓库（属主不对）：说 unsafe，不说不是仓库；git 太旧：说 old-git", async () => {
+    const cases = [
+      {
+        code: "unsafe",
+        exit: 128,
+        stderr: "fatal: detected dubious ownership in repository at '/srv/gen'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /srv/gen",
+      },
+      { code: "old-git", exit: 129, stderr: "unknown option: --no-optional-locks\nusage: git [--version] [--help] [-C <path>] [-c <name>=<value>]" },
+    ] as const;
+    for (const item of cases) {
+      await withRig(async (rig) => {
+        const main = await dir(rig, "srv", "gen");
+        await writeFile(join(rig.root, "git-stderr.txt"), item.stderr + "\n");
+        await writeFile(join(rig.fakeBin, "git"), `#!/bin/sh\ncat ${join(rig.root, "git-stderr.txt")} >&2\nexit ${String(item.exit)}\n`);
+        await chmod(join(rig.fakeBin, "git"), 0o755);
+        await registered(rig, main);
+        const reply = await call<StateReply>(rig, "review-state", { dir: main });
+        assert.equal(reply.folders[0]!.state.kind, "error", item.code);
+        assert.equal(reply.folders[0]!.state.code, item.code);
+        const parsed = parseRemoteReviewState(reply)?.[0]?.state;
+        assert.equal(parsed?.kind === "error" ? parsed.code : parsed?.kind, item.code);
+        const diff = await call<DiffReply>(rig, "review-diff", { dir: main, folder: main, path: "a.txt" });
+        assert.equal(diff.failed?.code, item.code);
+      });
+    }
   });
 
   test("助手的正文上限与应用的 REVIEW_DIFF_MAX_BYTES 是同一个数", () => {
