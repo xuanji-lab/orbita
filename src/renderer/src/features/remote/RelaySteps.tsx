@@ -542,7 +542,7 @@ function SidePicker(props: { initial: CloudRelaySide | null; w: Words; confirm: 
 }
 
 /** 一个词放得下一行就整个挪到下一行，不在「-o」的连字符那里断开 */
-function CommandText(props: { text: string }) {
+export function CommandText(props: { text: string }) {
   return (
     <p className="cloud-mono relay-text">
       {props.text.split(/( +|\n)/).map((part, index) => (part === "" || /^( +|\n)$/.test(part) ? part : <span key={index} className="relay-token">{part}</span>))}

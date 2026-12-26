@@ -53,6 +53,9 @@ import { passwordKeyCommand, shellKindOf, sshSessionCommand, claudeLoginRemote, 
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
+import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
+import { addPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
+import type { TeamAccountCheckResult, TeamAddComputerResult } from "@shared/remote-team";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -91,6 +94,10 @@ export function JoinRow(props: {
   onMoved?: (from: string, to: string) => void;
   onDone: (settings: CloudSettings) => void;
   onFinished: () => void;
+  /** 管理员在团队里按「加电脑」：先问用哪个账号，账号查过之后由团队那边加，不起名 */
+  team?: { id: string } | null;
+  /** 团队那边加好了（team 给了的加电脑，或贴的是团队邀请的加入）；computerId / localId 不知道是 null */
+  onTeamDone?: (done: { teamId: string; computerId: string | null; localId: string | null }) => void;
 }) {
   const t = useT();
   const m = t.cloud.join;
@@ -119,6 +126,18 @@ export function JoinRow(props: {
   /** 加入前试过、没用上的那几条（连不上、钥不在邀请里）：之后量线路不再量它们 */
   const joinFailed = useRef<string[]>([]);
   const nameProblem = useRef<string | null>(null);
+  const fresh = props.resume === null;
+  const [teamChoice, setTeamChoice] = useState<TeamAccountChoice | null>(null);
+  const [teamLogin, setTeamLogin] = useState("");
+  const [notLinux, setNotLinux] = useState<string[]>([]);
+  /** 这一次加的是这台设备刚为团队建好的账号 */
+  const [teamFor, setTeamFor] = useState<{ teamId: string; account: string } | null>(null);
+  const [pastedCode, setPastedCode] = useState<string | undefined>(undefined);
+  const path = addPathOf(props.team, pastedCode);
+  const [teamCheck, setTeamCheck] = useState<TeamAccountCheckResult | "pending" | null>(null);
+  const [teamAdd, setTeamAdd] = useState<TeamAddComputerResult | "pending" | null>(null);
+  /** 团队那边成了之后留着的那一句（加进团队了 / 加入之后每台怎样） */
+  const [teamNote, setTeamNote] = useState<string | null>(null);
   const setCode = (on: boolean): void => {
     codeRunRef.current = on;
     setCodeRun(on);
@@ -286,6 +305,10 @@ export function JoinRow(props: {
     lineStarted.current = null;
     progressRef.current = startProgress();
     setProgress(progressRef.current);
+    setPastedCode(found.code);
+    setTeamCheck(null);
+    setTeamAdd(null);
+    setTeamNote(null);
     const relay = found.route === "relay";
     const lines: InvitationLine[] | null = found.lines === undefined ? null : [{ kind: classifyLine(found.ssh, relay) ?? "direct", ssh: found.ssh }, ...found.lines];
     invitation.current = lines === null ? null : { lines, fingerprints: found.fingerprints };
@@ -348,6 +371,11 @@ export function JoinRow(props: {
     invitation.current = null;
     joinFailed.current = [];
     setCode(false);
+    setTeamFor(null);
+    setPastedCode(undefined);
+    setTeamCheck(null);
+    setTeamAdd(null);
+    setTeamNote(null);
     update(startProgress());
   };
 
@@ -466,6 +494,55 @@ export function JoinRow(props: {
     onLinks(links);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linksKey]);
+
+  const teamId = props.team?.id ?? null;
+  const admitted = props.joined === null && outcome !== null && outcome.reachable && links?.links[2]?.state === "ok";
+  const teamStage = path === "team-add" ? teamAddStageOf({ admitted, check: teamCheck, add: teamAdd }) : null;
+  const teamDraft = target === null ? null : { name: target.name, ssh: target.ssh, claudeConfigDir: null };
+  const finishTeam = (done: { teamId: string; computerId: string | null; localId: string | null }, ssh: string): void => {
+    api.remoteSetup.pendingForget({ ssh }).then(onPending).catch(() => undefined);
+    api.remoteSetup.get().then(props.onDone).catch(() => undefined);
+    props.onTeamDone?.(done);
+  };
+  const teamStageKind = teamStage?.kind ?? null;
+  useEffect(() => {
+    if (teamId === null || teamDraft === null) return;
+    if (teamStageKind === "check" && teamCheck === null) {
+      setTeamCheck("pending");
+      api.remoteTeam
+        .accountCheck({ teamId, draft: teamDraft })
+        .then(setTeamCheck)
+        .catch((cause: unknown) => setTeamCheck({ ok: false, failure: "invalid", detail: errorText(cause) }));
+    }
+    if (teamStageKind === "add" && teamAdd === null) {
+      setTeamAdd("pending");
+      api.remoteTeam
+        .addComputer({ teamId, draft: teamDraft })
+        .then((result) => {
+          setTeamAdd(result);
+          if (!result.ok) return;
+          setTeamNote(t.cloud.teamAccount.team.added(teamDraft.name));
+          finishTeam({ teamId, computerId: result.computerId, localId: result.localId }, teamDraft.ssh);
+        })
+        .catch((cause: unknown) => setTeamAdd({ ok: false, failure: "invalid", detail: errorText(cause) }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teamStageKind, teamCheck, teamAdd, teamId, teamDraft?.ssh]);
+  const teamJoin = (name: string): Promise<string | null> => {
+    const draft = teamDraft;
+    if (draft === null) return Promise.resolve(null);
+    const words = t.cloud.teamAccount;
+    return api.remoteTeam
+      .join({ draft, name })
+      .then((result) => {
+        if (!result.ok) return teamFailureSentenceOf(result.failure, draft.name, words.team, words.taken);
+        const summary = teamJoinSummaryOf(result);
+        setTeamNote(words.team.joined(summary.team, summary.joined, summary.waiting));
+        finishTeam(teamJoinDoneOf(result), draft.ssh);
+        return null;
+      })
+      .catch((cause: unknown) => errorText(cause));
+  };
 
   const stopNote =
     progress.mismatch !== null
@@ -587,13 +664,61 @@ export function JoinRow(props: {
     broken: row.reason !== null && row.reason !== "login-unknown",
     right: stepRightOf(row, facts, row.state === "current" ? busyWord : null, w, rows),
   }));
+  const ta = t.cloud.teamAccount;
+  const otherTeam = teamStage?.kind === "other-team";
+  const reachableItem = items[0];
+  if (otherTeam && reachableItem !== undefined) {
+    items[0] = {
+      ...reachableItem,
+      broken: true,
+      more: (
+        <>
+          <StepSay bad>{ta.taken}</StepSay>
+          <StepActions>
+            <button type="button" className="pv-btn line" data-focus data-team-action="change" onClick={repaste}>
+              {ta.changeAccount}
+            </button>
+          </StepActions>
+        </>
+      ),
+    };
+  }
+
+  const teamBody = (): React.ReactNode => {
+    if (teamStage === null || teamStage.kind === "steps" || teamStage.kind === "other-team" || teamStage.kind === "done") return null;
+    if (teamStage.kind === "check") return <StepSay>{ta.team.checking}</StepSay>;
+    if (teamStage.kind === "add") return <StepSay>{ta.team.adding(target?.name ?? "")}</StepSay>;
+    const next = teamFailureActionOf(teamStage.failure);
+    return (
+      <>
+        <StepSay bad>{teamFailureSentenceOf(teamStage.failure, target?.name ?? "", ta.team, ta.taken)}</StepSay>
+        <StepActions>
+          <button
+            type="button"
+            className="pv-btn line"
+            data-focus
+            data-team-action={next}
+            onClick={() => {
+              if (next !== "retry") return repaste();
+              setTeamCheck(null);
+              setTeamAdd(null);
+            }}
+          >
+            {next === "retry" ? ta.team.retry : next === "change" ? ta.changeAccount : ta.team.back}
+          </button>
+        </StepActions>
+      </>
+    );
+  };
 
   const actionBody = (): React.ReactNode => {
+    if (otherTeam || (path === "team-join" && teamNote !== null)) return null;
+    if (teamStage !== null && teamStage.kind !== "steps") return teamBody();
     if (teachShown && teach !== null && teachProbe !== null && shownSsh !== null) {
       return <AgentTeachStep teach={teach} probe={teachProbe} ssh={shownSsh} computer={props.joined?.name === undefined ? (target?.name ?? shownSsh) : (target?.name ?? shownSsh)} snapshot={snapshot} />;
     }
     if (action === "connect" || action === "connect-again") {
-      return (
+      const find = (
         <FindField
           text={text}
           read={read}
@@ -608,6 +733,34 @@ export function JoinRow(props: {
           onConnect={connect}
           ask={askShownOf(action) ? snapshot : null}
         />
+      );
+      if (props.team === null || props.team === undefined || !fresh || teamFor !== null) return find;
+      const team = props.team;
+      return (
+        <TeamAccountQuestion key={notLinux.length} notLinux={notLinux.length > 0} confirmed={teamChoice} onConfirm={setTeamChoice}>
+          {teamChoice === "existing" ? (
+            find
+          ) : (
+            <NewTeamAccount
+              teamId={team.id}
+              login={teamLogin}
+              onLogin={setTeamLogin}
+              computers={props.settings.computers}
+              notLinux={notLinux}
+              onNotLinux={(login) => {
+                setNotLinux((before) => (before.includes(login) ? before : [...before, login]));
+                setTeamChoice(null);
+              }}
+              onDone={(done) => {
+                const found = readInvitation(done.address);
+                if (found.kind !== "ok") return;
+                setTeamFor({ teamId: done.teamId, account: done.account });
+                setText(done.address);
+                connectWith(found);
+              }}
+            />
+          )}
+        </TeamAccountQuestion>
       );
     }
     if (target === null || outcome === null) return null;
@@ -654,6 +807,18 @@ export function JoinRow(props: {
         />
       );
     }
+    if (action === "send-key" && teamFor !== null) {
+      return (
+        <>
+          <StepSay bad>{ta.notReady(teamFor.account)}</StepSay>
+          <StepActions>
+            <button type="button" className="pv-btn line" data-focus data-team-action="back" onClick={repaste}>
+              {ta.action.back}
+            </button>
+          </StepActions>
+        </>
+      );
+    }
     if (action === "send-key") return <AdmitStep ssh={target.ssh} invited={target.invited} busy={busy || redeeming} onCode={useCode} codeProblem={codeProblem} />;
     if (action === "name" && outcome.reachable) {
       const lineAdvice = afterAdvice ?? advice;
@@ -668,6 +833,7 @@ export function JoinRow(props: {
           suggestion={joinSuggestion(me.name, props.settings.computers)}
           addRun={startAfter}
           onDone={props.onDone}
+          {...(path === "team-join" ? { onName: teamJoin } : {})}
         />
         </>
       );
@@ -675,7 +841,13 @@ export function JoinRow(props: {
     return null;
   };
 
-  const body = actionBody();
+  const mainBody = actionBody();
+  const body = teamNote === null ? mainBody : (
+    <>
+      <StepSay>{teamNote}</StepSay>
+      {mainBody}
+    </>
+  );
   return (
     <div className="cl-join" data-join-action={teachShown ? "teach" : action} data-shown-key={shownKey ?? undefined}>
       <StepList items={items} label={t.cloud.ask.page.add} current={<div className="cl-join-action" ref={actionRef}>{body}</div>} />
@@ -955,6 +1127,8 @@ function NameStep(props: {
   /** addNamed 之后默认选最好那条时量线路：起一个 run、开始收它的事件 */
   addRun: () => string;
   onDone: (settings: CloudSettings) => void;
+  /** 团队邀请：起好的名字交给团队那边加入；回一句没成的话，成了是 null */
+  onName?: (name: string) => Promise<string | null>;
 }) {
   const t = useT();
   const { target, probe } = props;
@@ -991,6 +1165,20 @@ function NameStep(props: {
     if (saving) return;
     setSaving(true);
     setProblem(null);
+    const { onName } = props;
+    if (onName !== undefined && "name" in identity) {
+      onName(identity.name)
+        .then((failed) => {
+          if (failed === null) return;
+          setSaving(false);
+          setProblem(failed);
+        })
+        .catch((cause: unknown) => {
+          setSaving(false);
+          setProblem(errorText(cause));
+        });
+      return;
+    }
     const id = target.computerId;
     const result: Promise<CloudNameResult> =
       id !== null
@@ -1051,7 +1239,7 @@ function NameStep(props: {
           {t.cloud.cards.action.save}
         </button>
       </StepActions>
-      <NamePicker view={view} onPick={setPickedId} onConfirm={(choice) => submit({ personId: choice.personId }, choice.name)} />
+      {props.onName === undefined && <NamePicker view={view} onPick={setPickedId} onConfirm={(choice) => submit({ personId: choice.personId }, choice.name)} />}
     </div>
   );
 }

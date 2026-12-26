@@ -709,6 +709,23 @@ button.cl-card {
 .cl-join-action:empty {
   display: none;
 }
+.team-account,
+.team-account-new {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.team-account > *,
+.team-account-new > * {
+  min-width: 0;
+}
+/* 要建的账号只是给人看的值：与旁边的输入框同高、竖直居中 */
+.team-account-name {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height-sm);
+  overflow-wrap: anywhere;
+}
 .cl-paste {
   height: var(--control-height-sm);
   min-height: var(--control-height-sm);

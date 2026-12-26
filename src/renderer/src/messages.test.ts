@@ -63,6 +63,9 @@ const ALLOWED_LATIN = new Set([
   "xcode-select",
   "install",
   "doctor",
+  // 给团队建账号：只在这个系统上做得了，脚本要的建账号命令名——不是的时候照着说
+  "Linux",
+  "useradd",
   // 品牌
   "orbita",
   "GitHub",
@@ -339,6 +342,7 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   // 自动化：间隔的单位、触发方式是枚举；唤醒卡的上限可以为 null（没有上限）
   "automation.sched.interval": [[1, "hour"], [15, "minute"], [2, "day"]],
   "automation.wakeTitle": [["日报"]],
+  "cloud.teamAccount.team.joined": [["实验组", ["一号机"], []], ["", ["一号机", "二号机"], ["三号机"]], ["实验组", [], ["三号机"]]],
   "automation.wakeRun": [[3, 12], [3, null]],
   "automation.runBar.label": [["日报", 3, "10-31 01:45", "schedule"], ["日报", 3, "10-31 01:45", "manual"], ["日报", 3, "10-31 01:45", "caughtUp"]],
   // 语音文案的参数是厂商 id：两家各调一遍，插值出来的名字才被守卫看到
