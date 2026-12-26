@@ -11,6 +11,7 @@
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
     "build:bridge": "node guest-bridge/build.mjs",
+    "build:runner": "bun scripts/build-runner.mjs --target linux-x64 --target linux-arm64 --target darwin-arm64 --out build/runner",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node --test --experimental-test-module-mocks \"src/**/*.test.ts\" \"scripts/*.test.mjs\" \"guest-bridge/*.test.mjs\"",
     "ui:smoke": "bun scripts/ui-smoke.mjs",
@@ -135,6 +136,14 @@
       {
         "from": "resources/licenses",
         "to": "licenses"
+      },
+      {
+        "from": "build/runner",
+        "to": "runner",
+        "filter": [
+          "*/manifest.json",
+          "*/*.gz"
+        ]
       },
       {
         "from": "node_modules/@earendil-works/pi-coding-agent/package.json",

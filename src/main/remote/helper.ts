@@ -7093,9 +7093,11 @@ def clean_agent_provider(raw):
         raise HelperError("invalid", "provider is missing")
     if not isinstance(raw.get("id"), str) or AGENT_PROVIDER_ID_RE.match(raw["id"]) is None:
         raise HelperError("invalid", "provider id is malformed")
-    for key in ("api", "baseUrl", "apiKey"):
+    for key in ("api", "baseUrl"):
         if not isinstance(raw.get(key), str) or not raw[key]:
             raise HelperError("invalid", "provider " + key + " is missing")
+    if not isinstance(raw.get("apiKey"), str):
+        raise HelperError("invalid", "provider apiKey is missing")
     if not isinstance(raw.get("models"), list):
         raise HelperError("invalid", "provider models are missing")
     return raw

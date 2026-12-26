@@ -5,14 +5,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createServer, type Server } from "node:http";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import type { AddressInfo } from "node:net";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
-import { RUNNER_VERSION, runnerFileName, type RunnerBuild, type RunnerTarget } from "../../shared/remote-agent.ts";
-import type { ProviderSecrets } from "../../shared/agent-ipc.ts";
+import { join } from "node:path";
+import { RUNNER_VERSION, runnerFileName } from "../../shared/remote-agent.ts";
+import { cannedModel, runnerPackage, runnerScript, testProvider, TEST_KEY, type Step } from "./agent-test-rig.ts";
 import { startAgentTurn } from "./agent-turns.ts";
 import { followRequest, parseFollowEvent, type FollowEvent } from "./follow.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
@@ -21,85 +17,11 @@ import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
-const REPO = resolve(fileURLToPath(import.meta.url), "../../../..");
+const KEY = TEST_KEY;
 const ME = { identityId: testPersonId("a") };
 const SAM = { identityId: testPersonId("b") };
-const KEY = "sk-test-NEVER-ON-DISK-5d1f0c";
 const SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
 const SID2 = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
-const LINUX: RunnerTarget = { os: "linux", arch: "x64" };
-
-type Step = { text: string; delayMs?: number } | { tool: { name: string; args: Record<string, unknown> } } | { hold: Promise<void> };
-
-/** 回环上的假模型：每个请求按顺序取一份回答；取完了回一句 ok */
-async function cannedModel(replies: Step[][]): Promise<{ url: string; requests: () => number; authorizations: string[]; close: () => Promise<void> }> {
-  let served = 0;
-  const authorizations: string[] = [];
-  const server: Server = createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
-      authorizations.push(String(req.headers.authorization ?? ""));
-      const steps = replies[served] ?? [{ text: "ok" }];
-      served += 1;
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      const base = { id: "c", object: "chat.completion.chunk", created: 1, model: "canned" };
-      const write = (delta: Record<string, unknown>, finish: string | null = null): void => {
-        res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
-      };
-      void (async () => {
-        let tool = false;
-        for (const step of steps) {
-          if ("hold" in step) await step.hold;
-          else if ("tool" in step) {
-            tool = true;
-            write({ role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: step.tool.name, arguments: JSON.stringify(step.tool.args) } }] });
-          } else {
-            if (step.delayMs !== undefined) await sleep(step.delayMs);
-            write({ role: "assistant", content: step.text });
-          }
-        }
-        write({}, tool ? "tool_calls" : "stop");
-        res.end("data: [DONE]\n\n");
-      })();
-    });
-  });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const port = (server.address() as AddressInfo).port;
-  return {
-    url: `http://127.0.0.1:${String(port)}/v1`,
-    requests: () => served,
-    authorizations,
-    close: () =>
-      new Promise((done) => {
-        server.closeAllConnections();
-        server.close(() => done());
-      }),
-  };
-}
-
-function provider(url: string): ProviderSecrets {
-  return { id: "canned", api: "openai-completions", baseUrl: url, apiKey: KEY, models: [{ id: "canned-model", contextWindow: 32000, maxTokens: 4000 }] };
-}
-
-/** 假执行器：真的回合引擎，由测试进程自己的 node 跑源码；padding 让压缩包大到要分好几块传 */
-function runnerScript(padding = 0): string {
-  let filler = "";
-  let block = String(padding);
-  while (filler.length < padding) {
-    block = createHash("sha256").update(block).digest("hex");
-    filler += block;
-  }
-  if (padding > 0) filler = `# ${filler.slice(0, padding)}\n`;
-  return `#!/bin/sh\n${filler}exec "${process.execPath}" "${join(REPO, "src", "agent", "linked-runner.ts")}"\n`;
-}
-
-function packageOf(script: string | Buffer, override: Partial<RunnerBuild> = {}): RunnerPackage {
-  const binary = Buffer.isBuffer(script) ? script : Buffer.from(script, "utf8");
-  const gz = gzipSync(binary);
-  const sha = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
-  const build: RunnerBuild = { version: RUNNER_VERSION, target: LINUX, sha256: sha(binary), bytes: binary.length, gzSha256: sha(gz), gzBytes: gz.length, ...override };
-  return { build, readGz: async (offset, length) => gz.subarray(offset, offset + length) };
-}
 
 async function prepare(rig: TestRig): Promise<string> {
   const workDir = join(rig.root, "proj");
@@ -112,7 +34,7 @@ async function prepare(rig: TestRig): Promise<string> {
 }
 
 async function install(rig: TestRig, script = runnerScript()): Promise<string> {
-  const result = await installRunner({ exec: rig.exec, target: "local", source: async () => packageOf(script), onState: () => undefined });
+  const result = await installRunner({ exec: rig.exec, target: "local", source: async () => runnerPackage(script), onState: () => undefined });
   assert.ok(result.ok, JSON.stringify(result));
   return result.name;
 }
@@ -202,7 +124,7 @@ async function agentStart(rig: TestRig, runner: string, workDir: string, session
     sessionId,
     prompt,
     runner,
-    provider: provider(url),
+    provider: testProvider(url),
     label: { name: "我的服务", kind: "openai" },
     modelId: "canned-model",
     thinkingLevel: "off",
@@ -229,7 +151,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
   test("断在半路：下一次从互联电脑上已有的长度续传；回执丢了也不重复写；传完核对 sha256 才可执行", async () => {
     const rig = await makeTestRig();
     try {
-      const pkg = packageOf(runnerScript(6000));
+      const pkg = runnerPackage(runnerScript(6000));
       assert.ok(pkg.build.gzBytes > 3000, "the package spans several chunks");
       let puts = 0;
       const dropping = (mode: "before" | "after", at: number): typeof rig.exec => async (request) => {
@@ -271,7 +193,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
   test("压缩包被换了：核对不过，坏的那份删掉，句子是 checksum；下一次从头传", async () => {
     const rig = await makeTestRig();
     try {
-      const good = packageOf(runnerScript(2000));
+      const good = runnerPackage(runnerScript(2000));
       const bad: RunnerPackage = { build: good.build, readGz: async (offset, length) => Buffer.alloc(length, offset === 0 ? 0x1f : 0x41) };
       const failed = await installRunner({ exec: rig.exec, target: "local", source: async () => bad, chunkBytes: 512, onState: () => undefined });
       assert.equal(failed.ok ? null : failed.failure, "checksum");
@@ -287,7 +209,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
   test("两个人同时往没有执行器的电脑上传同一份：都成功，文件完好", async () => {
     const rig = await makeTestRig();
     try {
-      const pkg = packageOf(runnerScript(9000));
+      const pkg = runnerPackage(runnerScript(9000));
       const run = () => installRunner({ exec: rig.exec, target: "local", source: async () => pkg, chunkBytes: 700, onState: () => undefined });
       const [a, b] = await Promise.all([run(), run()]);
       assert.ok(a.ok && b.ok);
@@ -317,7 +239,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
       const helperPath = await ensureHelper(rig.exec, "local");
       const odd = async () => ({ code: 0, stdout: '{"ok":true,"data":{"system":"Windows","machine":"AMD64"}}\n', stderr: "", timedOut: false, spawnError: null });
       const exec: typeof rig.exec = (request) => ((request.stdin ?? "").includes('"runner-state"') ? odd() : rig.exec(request));
-      const refused = await installRunner({ exec, target: "local", source: async () => packageOf("x"), onState: () => undefined });
+      const refused = await installRunner({ exec, target: "local", source: async () => runnerPackage("x"), onState: () => undefined });
       assert.equal(refused.ok ? null : refused.failure, "unsupported-platform");
       assert.ok(helperPath.includes("helper-"));
     } finally {

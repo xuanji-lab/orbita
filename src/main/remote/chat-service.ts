@@ -5,7 +5,9 @@
  * 镜像副本「没了」不一定是永久的（主人取消归档、上传端重建关联目录），所以停住的视图仍低频复查。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { ProviderSecrets } from "../../shared/agent-ipc.ts";
 import { MIRROR_FORMAT } from "../../shared/cloud-mirror.ts";
+import { agentLogVersion, engineOf, isAgentLogHeader, type RemoteAgentChoice, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
 import type {
   RemoteReadResult,
   RemoteRecord,
@@ -34,13 +36,20 @@ import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { lastResultText, startTurn, stopTurn, tailTurn, type TurnOutcome } from "./turns.ts";
 import { attributeTurns, fetchTranscript, recordsFromClaudeCodeLines, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
+import { startAgentTurn } from "./agent-turns.ts";
+import { installRunner, singleFlight, type RunnerInstallResult, type RunnerSource } from "./runner-install.ts";
 
-/** auth = Claude 登录失效，界面给单独指引 */
+/** auth = Claude 登录失效，界面给单独指引；runner = 互联电脑上的执行器死了 */
 export interface TurnFailure {
   turnId: string;
-  code: "auth" | "failed";
+  code: "auth" | "failed" | "runner";
   detail: string;
 }
+
+/** 用自己的模型发话时主进程装配的服务：密钥只在 secrets 里，label 是列表与模型行上显示的名字 */
+export type AgentProviderResolution =
+  | { ok: true; secrets: ProviderSecrets; label: { name: string; kind?: string } }
+  | { ok: false; detail: string };
 
 type Partial = NonNullable<RemoteTranscriptChunk["partial"]>;
 
@@ -140,6 +149,12 @@ export interface RemoteChatDeps {
   /** 只给测试 */
   followOptions?: { backoffMs?: readonly number[]; staleMs?: number; helperArgs?: Record<string, unknown> };
   mirrorRecheckMs?: number;
+  /** 用自己的模型发话：取服务（含明文密钥），只在发话那一刻 */
+  resolveAgentProvider?: (providerId: string, modelId: string) => Promise<AgentProviderResolution>;
+  /** 本机这边的执行器（开发时现做，打包后随包带） */
+  runnerSource?: RunnerSource;
+  /** 放执行器的进度，推给所有主窗口 */
+  onRunnerInstall?: (update: RunnerInstallUpdate) => void;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
@@ -223,6 +238,9 @@ export class RemoteChatService {
   /** 订阅了、却还对不上快照的：轮询时再对 */
   private readonly unresolved = new Set<object>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** 这次运行里装好过的执行器（按互联电脑）；助手说没有就忘掉重装 */
+  private readonly runners = new Map<string, string>();
+  private readonly installOnce = singleFlight<string, RunnerInstallResult>();
 
   constructor(deps: RemoteChatDeps) {
     this.deps = {
@@ -379,7 +397,13 @@ export class RemoteChatService {
     mirror.skew = cloudSkew(state.now, this.deps.now());
   }
 
-  private convert(lines: readonly string[]): { ok: true; records: TranscriptItem[] } | ReadFailure {
+  private convert(lines: readonly string[]): { ok: true; records: RemoteRecord[] } | ReadFailure {
+    const first = lines[0];
+    if (first !== undefined && isAgentLogHeader(first)) {
+      const version = agentLogVersion(first);
+      if (version !== 1) return { ok: false, failure: "unsupported-format", detail: `session log version ${String(version)}` };
+      return { ok: true, records: effectiveMirrorRecords(parseMirrorLines(lines.slice(1))) };
+    }
     try {
       return { ok: true, records: recordsFromClaudeCodeLines(lines).records };
     } catch (error) {
@@ -1034,7 +1058,9 @@ export class RemoteChatService {
   }
 
   /** byAgent：这一轮是本机 Orbita 智能体交来的（交接）；助手登记主人时另记一笔，列表据此标出来 */
-  async send(args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean }): Promise<RemoteSendResult> {
+  async send(
+    args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean; agent?: RemoteAgentChoice },
+  ): Promise<RemoteSendResult> {
     const readOnly = this.readOnlyReason(args);
     if (readOnly === "mirror") {
       return { started: false, failure: "read-only", detail: "this session runs on its owner's computer; only they can send to it" };
@@ -1049,6 +1075,12 @@ export class RemoteChatService {
     // 没起名不起回合：名字是必需的，不拿主机名兜底
     const me = resolved.host.me;
     if (me === null) return { started: false, failure: "no-name", detail: `no name chosen on ${resolved.host.name} yet` };
+    const engine = args.isNew ? null : engineOf(this.summaryOf(args));
+    const wanted = args.agent === undefined ? "claude-code" : "orbita";
+    if (engine !== null && this.summaryOf(args) !== undefined && engine !== wanted) {
+      return { started: false, failure: "engine", detail: `this session is run by ${engine === "orbita" ? "Orbita with its owner's own model" : "Claude Code"}` };
+    }
+    if (args.agent !== undefined) return this.sendAgent(args, args.agent, resolved.host, me.id);
     // 一个可用的登录目录都没有就不起回合：没带登录目录的裸跑曾清空过凭据文件
     let claudeConfigDir = resolved.host.claudeConfigDir;
     if (claudeConfigDir === null && this.deps.resolveLoginDir !== undefined) {
@@ -1086,8 +1118,71 @@ export class RemoteChatService {
       if (error instanceof HelperCallError && error.code === "not-owner") {
         return { started: false, failure: "read-only", detail: error.message };
       }
+      if (error instanceof HelperCallError && error.code === "engine") return { started: false, failure: "engine", detail: error.message };
       return { started: false, failure: "spawn", detail: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  private summaryOf(ref: RemoteSessionRef): RemoteSnapshot["workspaces"][number]["sessions"][number] | undefined {
+    const workspace = this.deps.getSnapshot()?.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    return workspace?.sessions.find((candidate) => candidate.id === ref.sessionId);
+  }
+
+  /** 执行器先放好（同一台互联电脑同一时刻只放一次），再起一轮；密钥只在这一趟 ssh 的 stdin 里 */
+  private async ensureRunner(host: RemoteHostConfig, fresh: boolean): Promise<RunnerInstallResult> {
+    const known = this.runners.get(host.ssh);
+    if (known !== undefined && !fresh) return { ok: true, name: known };
+    const source = this.deps.runnerSource;
+    if (source === undefined) return { ok: false, failure: "build", detail: "this build of Orbita carries no runner" };
+    const result = await this.installOnce(host.ssh, () =>
+      installRunner({ exec: this.deps.exec, target: host.ssh, source, onState: (state) => this.deps.onRunnerInstall?.({ host: host.name, state }) }),
+    );
+    if (result.ok) this.runners.set(host.ssh, result.name);
+    else this.runners.delete(host.ssh);
+    return result;
+  }
+
+  private async sendAgent(
+    args: RemoteSessionRef & { isNew: boolean; text: string },
+    choice: RemoteAgentChoice,
+    host: RemoteHostConfig,
+    identityId: string,
+  ): Promise<RemoteSendResult> {
+    const resolver = this.deps.resolveAgentProvider;
+    if (resolver === undefined) return { started: false, failure: "provider", detail: "no model services on this computer" };
+    let fresh = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const runner = await this.ensureRunner(host, fresh);
+      if (!runner.ok) {
+        const failure = runner.failure === "old-helper" ? "old-helper" : runner.failure === "offline" ? "offline" : "runner";
+        return { started: false, failure, detail: runner.detail, install: runner.failure };
+      }
+      const provider = await resolver(choice.providerId, choice.modelId);
+      if (!provider.ok) return { started: false, failure: "provider", detail: provider.detail };
+      try {
+        const result = await startAgentTurn(this.deps.exec, host.ssh, {
+          dir: args.dir,
+          sessionId: args.sessionId,
+          prompt: args.text,
+          runner: runner.name,
+          provider: provider.secrets,
+          label: provider.label,
+          modelId: choice.modelId,
+          thinkingLevel: choice.thinkingLevel,
+          identityId,
+        });
+        if (!result.started) return { started: false, busy: result.busy };
+        this.afterTurnChanged();
+        return { started: true, turnId: result.turnId };
+      } catch (error) {
+        if (error instanceof HelperCallError && error.code === "no-runner" && attempt === 0) {
+          fresh = true;
+          continue;
+        }
+        return { started: false, ...agentStartFailure(error) };
+      }
+    }
+    return { started: false, failure: "runner", detail: "the runner went missing right after it was installed" };
   }
 
   async stop(args: RemoteSessionRef & { turnId: string }): Promise<RemoteStopResult> {
@@ -1146,7 +1241,7 @@ export class RemoteChatService {
       const failure = parseTurnFailure(turnId, { data });
       return {
         state: "ended",
-        failure: failure === null ? null : { code: failure.code, detail: failure.detail },
+        failure: failure === null ? null : { code: failure.code === "runner" ? "failed" : failure.code, detail: failure.detail },
         finalText,
       };
     } catch (error) {
@@ -1243,13 +1338,23 @@ export function persistedBlocksOf(line: string): { messageId: string; text: numb
   } catch {
     return null;
   }
-  if (typeof obj !== "object" || obj === null || Reflect.get(obj, "type") !== "assistant") return null;
+  if (typeof obj !== "object" || obj === null) return null;
+  // Orbita 的记录：一条助手消息完成时整条落一行，id 即增量里的 messageId
+  if (Reflect.get(obj, "role") === "assistant" && typeof Reflect.get(obj, "id") === "string") {
+    return blocksOf(String(Reflect.get(obj, "id")), Reflect.get(obj, "content"));
+  }
+  if (Reflect.get(obj, "type") !== "assistant") return null;
   if (Reflect.get(obj, "isSidechain") === true) return null;
   const message: unknown = Reflect.get(obj, "message");
   if (typeof message !== "object" || message === null) return null;
   const messageId: unknown = Reflect.get(message, "id");
   const content: unknown = Reflect.get(message, "content");
-  if (typeof messageId !== "string" || !Array.isArray(content)) return null;
+  if (typeof messageId !== "string") return null;
+  return blocksOf(messageId, content);
+}
+
+function blocksOf(messageId: string, content: unknown): { messageId: string; text: number; thinking: number } | null {
+  if (!Array.isArray(content)) return null;
   let text = 0;
   let thinking = 0;
   for (const block of content) {
@@ -1285,7 +1390,30 @@ function partialOf(view: WatchView): Partial | null {
 const AUTH_FAILURE =
   /failed to authenticate|authentication|oauth|invalid.{0,20}(api.?key|token)|unauthorized|not logged in|login expired|please run \/login|apikeyhelper script is failing/i;
 
+function agentStartFailure(error: unknown): { failure: Extract<RemoteSendResult, { failure: string }>["failure"]; detail: string } {
+  const detail = error instanceof Error ? error.message : String(error);
+  if (error instanceof HelperTransportError) return { failure: "offline", detail };
+  if (!(error instanceof HelperCallError)) return { failure: "spawn", detail };
+  switch (error.code) {
+    case "unknown-workspace":
+      return { failure: "unknown-workspace", detail };
+    case "no-identity":
+      return { failure: "no-name", detail };
+    case "not-owner":
+      return { failure: "read-only", detail };
+    case "engine":
+      return { failure: "engine", detail };
+    case "unknown-command":
+      return { failure: "old-helper", detail };
+    default:
+      return { failure: "spawn", detail };
+  }
+}
+
+const RUNNER_FAILURE = "runner:";
+
 export function classifyTurnFailure(turnId: string, detail: string): TurnFailure {
+  if (detail.startsWith(RUNNER_FAILURE)) return { turnId, code: "runner", detail: detail.slice(RUNNER_FAILURE.length).trim().slice(0, 300) };
   const text = detail.slice(0, 300);
   return { turnId, code: AUTH_FAILURE.test(text) ? "auth" : "failed", detail: text };
 }

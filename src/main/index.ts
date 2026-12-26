@@ -164,7 +164,9 @@ import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
-import { broadcastCloudLinks, broadcastPersonPictures, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { broadcastCloudLinks, broadcastPersonPictures, broadcastRunnerInstall, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { resolveAgentProvider } from "./remote/agent-provider.ts";
+import { bundledRunnerSource, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
 import { CommentCarry } from "./comments/carry.ts";
@@ -751,6 +753,12 @@ void app.whenReady().then(async () => {
     requestSidebarSync: () => void remoteService.sync(),
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
     cache: remoteViewCache,
+    resolveAgentProvider: (providerId, modelId) =>
+      resolveAgentProvider(() => providers.list(), (id) => resolveProviderSecrets(providers, id), providerId, modelId),
+    runnerSource: app.isPackaged
+      ? bundledRunnerSource(process.resourcesPath)
+      : devRunnerSource(app.getAppPath(), join(app.getPath("userData"), "runner-build")),
+    onRunnerInstall: broadcastRunnerInstall,
   });
   // fixture 用另一份文件，免得演示数据混进真的
   const keptComments = new KeptCommentStore(join(configDir, remoteScene === null ? "kept-comments.json" : "kept-comments-fixture.json"), broadcastKeptComments);
