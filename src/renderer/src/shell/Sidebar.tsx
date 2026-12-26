@@ -34,6 +34,9 @@ import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "../features/
 import { chatShareTargets, type ChatShareTarget } from "../features/chat/chat-share.ts";
 import { myRows, teammatesRowText, teammatesSummary } from "../features/remote/teammates.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
+import { workspacesByTeam, type CloudTeam } from "@shared/remote-team";
+import { useTeams } from "../features/remote/team-source.ts";
+import { newWorkspaceStepOf } from "../features/remote/team-view.ts";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
 import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
@@ -66,6 +69,7 @@ import {
   WORKSPACES_FOLD_KEY,
   SHARED_SECTION_FOLD_KEY,
   foldKeyForShared,
+  foldKeyForTeam,
   foldKeyForWorkspace,
   groupVisibleLimit,
   isGroupFolded,
@@ -1430,6 +1434,7 @@ function WorkspaceGroup(props: {
 type NewSharedStage =
   | { stage: "idle" }
   | { stage: "computers" }
+  | { stage: "pick"; picked: string | null }
   | { stage: "folder"; computer: CloudComputer; path: string | null; listing: CloudListDirsResult | null };
 
 /**
@@ -1442,6 +1447,8 @@ function useNewSharedFlow(
   onAdded: (key: string) => void,
   /** 选到一台我还没起名的互联电脑：去设置 › 互联起名（起名之前不能在它上面登记共享工作区） */
   onOpenCloudSettings: () => void,
+  /** 从团队那一行新建：只在这个团队的电脑里选，多于一台才问放哪台 */
+  team: CloudTeam | null = null,
 ) {
   const t = useT();
   const [computers, setComputers] = useState<CloudComputer[] | null>(null);
@@ -1474,15 +1481,58 @@ function useNewSharedFlow(
     onNote(null);
     setStage({ stage: "computers" });
     void loadComputers().then((list) => {
-      const only = list[0];
-      if (list.length === 1 && only !== undefined && only.me !== null) openFolder(only, null);
+      if (team === null) {
+        const only = list[0];
+        if (list.length === 1 && only !== undefined && only.me !== null) openFolder(only, null);
+        return;
+      }
+      const step = newWorkspaceStepOf(team);
+      if (step.kind === "ask") setStage({ stage: "pick", picked: null });
+      else if (step.kind === "folder") {
+        const local = list.find((computer) => computer.id === step.computer.localId);
+        if (local !== undefined && local.me !== null) openFolder(local, null);
+        else if (local !== undefined) setStage({ stage: "pick", picked: null });
+      }
     });
   };
   const onOpenChange = useCallback((open: boolean) => openChangeRef.current(open), []);
+  const teamStep = team === null ? null : newWorkspaceStepOf(team);
+  const localOf = (localId: string | null): CloudComputer | undefined => computers?.find((computer) => computer.id === localId);
+  const pickConfirm = (localId: string | null): void => {
+    const local = localOf(localId);
+    if (local === undefined) return;
+    if (local.me === null) onOpenCloudSettings();
+    else openFolder(local, null);
+  };
   let items: MenuItem[];
-  if (stage.stage === "folder") {
+  let footer: ((close: () => void) => React.ReactNode) | undefined;
+  if (stage.stage === "pick" && teamStep !== null) {
+    const choices = teamStep.kind === "ask" ? teamStep.choices : teamStep.kind === "folder" ? [teamStep.computer] : [];
+    items = [
+      { id: "pick", label: t.team.pickComputer, header: true },
+      ...choices.map(
+        (choice): MenuItem => ({
+          id: `c:${choice.id}`,
+          label: choice.name,
+          icon: "server",
+          checked: stage.picked === choice.localId,
+          keepOpen: true,
+          ...(localOf(choice.localId)?.me === null ? { hint: t.cloud.needsName } : {}),
+          onSelect: () => setStage({ stage: "pick", picked: choice.localId }),
+        }),
+      ),
+    ];
+    const picked = stage.picked;
+    footer = () => (
+      <div className="team-pick-footer">
+        <button type="button" className="pv-btn line" data-confirm disabled={picked === null} onClick={() => pickConfirm(picked)}>
+          {t.team.pickConfirm}
+        </button>
+      </div>
+    );
+  } else if (stage.stage === "folder") {
     const { computer } = stage;
-    const multi = (computers?.length ?? 0) > 1;
+    const multi = teamStep === null ? (computers?.length ?? 0) > 1 : teamStep.kind === "ask";
     items = cloudFolderItems(stage, t, {
       open: (next) => openFolder(computer, next),
       choose: (here) => {
@@ -1490,8 +1540,23 @@ function useNewSharedFlow(
         setStage({ stage: "idle" });
       },
       registered: "blocked",
-      ...(multi ? { back: { id: "back", label: t.cloud.pickComputer, icon: "chevron-left", keepOpen: true, onSelect: () => setStage({ stage: "computers" }) } } : {}),
+      ...(multi
+        ? {
+            back: {
+              id: "back",
+              label: teamStep === null ? t.cloud.pickComputer : t.team.pickComputer,
+              icon: "chevron-left",
+              keepOpen: true,
+              onSelect: () => setStage(teamStep === null ? { stage: "computers" } : { stage: "pick", picked: computer.id }),
+            },
+          }
+        : {}),
     });
+  } else if (teamStep !== null) {
+    items =
+      computers === null || stage.stage !== "computers" || teamStep.kind !== "none"
+        ? [{ id: "loading", label: t.cloud.checking, icon: "loader-circle" as const, fact: true }]
+        : [{ id: "none", label: t.team.noComputer, fact: true }];
   } else {
     items = [
       { id: "pick", label: t.cloud.pickComputer, header: true },
@@ -1531,6 +1596,7 @@ function useNewSharedFlow(
   return {
     computers,
     items,
+    footer,
     searchable: stage.stage === "folder",
     onOpenChange,
     naming,
@@ -1604,6 +1670,30 @@ function SharedSection(props: {
   useEffect(() => {
     if (activeId !== null && activeTitle !== null && activeTitle !== "") onTitle(activeId, activeTitle);
   }, [activeId, activeTitle, onTitle]);
+  const teams = useTeams();
+  const grouped =
+    teams === null || teams.teams.length === 0 || flow.computers === null || snapshot === "loading" ? null : workspacesByTeam(teams, flow.computers, snapshot.workspaces);
+  const sharedGroup = (shared: RemoteWorkspace): React.ReactNode => {
+    const key = foldKeyForShared(shared.host, shared.dir);
+    return (
+      <SharedWorkspaceGroup
+        key={key}
+        sharedKey={key}
+        workspace={shared}
+        foldKey={key}
+        groups={props.groups}
+        onGroups={props.onGroups}
+        onRetry={() => props.onRetry({ host: shared.host, dir: shared.dir })}
+        chat={props.chat}
+        active={props.active}
+        fixture={snapshot !== "loading" && snapshot.fixture === true}
+        onRemoved={props.onChanged}
+        onNote={setNote}
+        onOpenCloudSettings={props.onOpenCloudSettings}
+        staleNotice={snapshot !== "loading" && staleNoticeWorkspaces(snapshot.workspaces).has(shared)}
+      />
+    );
+  };
   return (
     <div style={{ marginBottom: "var(--space-3)" }}>
       {/*
@@ -1615,7 +1705,9 @@ function SharedSection(props: {
         label={t.remote.section}
         addLabel={t.remote.newShared}
         addIcon="folder-plus"
-        {...(flow.computers !== null && flow.computers.length === 0
+        {...(grouped !== null
+          ? {}
+          : flow.computers !== null && flow.computers.length === 0
           ? { onAdd: props.onOpenCloudSettings }
           : {
               addMenu: flow.items,
@@ -1626,25 +1718,7 @@ function SharedSection(props: {
         folded={folded}
         onToggleFold={() => props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY))}
       />
-      {flow.naming !== null && (
-        // 就地起名：同本地「新建工作区」那一行（InlineName，Enter 提交、Esc 放弃、失焦提交，空名不提交）
-        <div className="shared-naming" title={`${flow.naming.computer.name}:${flow.naming.dir}`}>
-          <span className="shared-naming-glyph">
-            <Icon name="folder" size={14} strokeWidth={1.8} />
-          </span>
-          <InlineName
-            editing
-            value={flow.naming.dir.slice(flow.naming.dir.lastIndexOf("/") + 1)}
-            placeholder={t.cloud.namePrompt}
-            onCommit={flow.commitName}
-            onCancel={flow.cancelName}
-          />
-          <span className="ws-host">
-            <Icon name="server" size={12} strokeWidth={1.8} />
-            {flow.naming.computer.name}
-          </span>
-        </div>
-      )}
+      <SharedNaming flow={flow} />
       {note !== null && (
         <p className="sidebar-move-note" role="status">
           <Icon name="triangle-alert" size={13} strokeWidth={1.8} />
@@ -1654,34 +1728,117 @@ function SharedSection(props: {
       {!folded &&
         (snapshot === "loading" ? (
           <Empty busy>{t.remote.loading}</Empty>
+        ) : grouped !== null ? (
+          grouped.map((group) =>
+            group.team === null ? (
+              group.workspaces.map((item) => sharedGroup(item.workspace))
+            ) : (
+              <TeamGroup
+                key={group.team.id}
+                team={group.team}
+                groups={props.groups}
+                onGroups={props.onGroups}
+                onNote={(message) => (message === null ? setNoteState(null) : setNote(message))}
+                onChanged={props.onChanged}
+                onAdded={setJustAdded}
+                onOpenCloudSettings={props.onOpenCloudSettings}
+              >
+                {group.workspaces.map((item) => sharedGroup(item.workspace))}
+              </TeamGroup>
+            ),
+          )
         ) : snapshot.workspaces.length === 0 ? (
           // 配了互联电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
           <Empty icon="server" hint={t.remote.noneHint}>
             {t.remote.noneYet}
           </Empty>
         ) : (
-          snapshot.workspaces.map((shared) => {
-            const key = foldKeyForShared(shared.host, shared.dir);
-            return (
-              <SharedWorkspaceGroup
-                key={key}
-                sharedKey={key}
-                workspace={shared}
-                foldKey={key}
-                groups={props.groups}
-                onGroups={props.onGroups}
-                onRetry={() => props.onRetry({ host: shared.host, dir: shared.dir })}
-                chat={props.chat}
-                active={props.active}
-                fixture={snapshot.fixture === true}
-                onRemoved={props.onChanged}
-                onNote={setNote}
-                onOpenCloudSettings={props.onOpenCloudSettings}
-                staleNotice={staleNoticeWorkspaces(snapshot.workspaces).has(shared)}
-              />
-            );
-          })
+          snapshot.workspaces.map(sharedGroup)
         ))}
+    </div>
+  );
+}
+
+/** 新建共享工作区的就地起名：同本地「新建工作区」那一行（InlineName，Enter 提交、Esc 放弃、失焦提交，空名不提交） */
+function SharedNaming(props: { flow: ReturnType<typeof useNewSharedFlow> }) {
+  const t = useT();
+  const { flow } = props;
+  if (flow.naming === null) return null;
+  return (
+    <div className="shared-naming" title={`${flow.naming.computer.name}:${flow.naming.dir}`}>
+      <span className="shared-naming-glyph">
+        <Icon name="folder" size={14} strokeWidth={1.8} />
+      </span>
+      <InlineName editing value={flow.naming.dir.slice(flow.naming.dir.lastIndexOf("/") + 1)} placeholder={t.cloud.namePrompt} onCommit={flow.commitName} onCancel={flow.cancelName} />
+      <span className="ws-host">
+        <Icon name="server" size={12} strokeWidth={1.8} />
+        {flow.naming.computer.name}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * 互联 › 团队 › 工作区：团队一行与工作区组头同一套几何（开合格、名字、悬停才出的「+」），不再多缩进一层。
+ * 收起团队，它的工作区一起收起；「+」只在这个团队的电脑里新建，能用的多于一台才问放哪台
+ */
+function TeamGroup(props: {
+  team: CloudTeam;
+  groups: SidebarGroupState;
+  onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
+  onNote: (message: string | null) => void;
+  onChanged: () => void;
+  onAdded: (key: string) => void;
+  onOpenCloudSettings: () => void;
+  children: React.ReactNode;
+}) {
+  const t = useT();
+  const { team } = props;
+  const key = foldKeyForTeam(team.id);
+  const folded = isGroupFolded(props.groups, key);
+  const flow = useNewSharedFlow(props.onNote, props.onChanged, props.onAdded, props.onOpenCloudSettings, team);
+  const toggle = (): void => props.onGroups((current) => toggleGroupFold(current, key));
+  return (
+    <div className="workspace-group team-group" data-team={team.id}>
+      <div
+        className="ws-head shared-ws-head team-head"
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest("button") !== null) return;
+          toggle();
+        }}
+      >
+        <button
+          type="button"
+          className="ws-fold"
+          aria-label={folded ? t.sidebar.expandGroup : t.sidebar.collapseGroup}
+          aria-expanded={!folded}
+          title={folded ? t.sidebar.expandGroup : t.sidebar.collapseGroup}
+          onClick={toggle}
+        >
+          <Icon name="layers" size={14} strokeWidth={1.8} />
+        </button>
+        <strong className="shared-ws-name">{team.name}</strong>
+        <span className="ws-head-acts">
+          <Menu
+            items={flow.items}
+            align="end"
+            placement="right"
+            panelMinWidth={220}
+            panelMaxWidth={300}
+            searchable={flow.searchable}
+            searchPlaceholder={t.cloud.filter}
+            onOpenChange={flow.onOpenChange}
+            footer={flow.footer}
+            trigger={({ open, toggle: toggleMenu }) => (
+              <IconButton label={t.remote.newShared} title={t.remote.newShared} size={20} ariaExpanded={open} onClick={toggleMenu} style={{ borderRadius: "var(--radius-xs)" }}>
+                <Icon name="folder-plus" size={14} />
+              </IconButton>
+            )}
+          />
+        </span>
+      </div>
+      <SharedNaming flow={flow} />
+      {!folded && props.children}
     </div>
   );
 }

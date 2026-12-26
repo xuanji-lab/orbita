@@ -1,0 +1,78 @@
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import { defaultGroupFolded, foldKeyForTeam, isGroupFolded, toggleGroupFold, type SidebarGroupState } from "../../shell/sidebar-fold.ts";
+
+const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const block = read("./TeamBlock.tsx");
+const page = read("./CloudSettings.tsx");
+const sidebar = read("../../shell/Sidebar.tsx");
+const between = (source: string, from: string, to: string): string => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+
+describe("团队块（读源码）", () => {
+  it("名字、成员条、邀请在成员条右端，只看 teamBlockOf 给不给", () => {
+    ok(block.includes('<h4 className="cl-team-name cloud-title">'));
+    ok(block.includes('className="cl-team-members"'));
+    const members = between(block, 'className="cl-team-members"', "</div>");
+    ok(members.indexOf("cl-team-strip") < members.indexOf("data-invite"), "邀请在成员条后面");
+    ok(members.includes("view.invite &&"), "能不能邀请看 view.invite");
+  });
+
+  it("加电脑：管理员才有，在最后一台电脑后面右对齐；没电脑时一句话", () => {
+    const tail = block.slice(block.indexOf("{props.wall}"));
+    ok(tail.includes("view.addComputer && !props.adding"));
+    ok(tail.includes('<div className="cl-team-end">'));
+    ok(block.includes("view.noComputer && !props.adding && <p className=\"cl-team-say\">{w.noComputer}</p>"));
+  });
+
+  it("成员那一行：按钮只按 memberActionsOf 出，没有就整段不画（不是灰掉）", () => {
+    const line = between(block, "function MemberLine(", "function RolePicker(");
+    ok(line.includes("const actions = memberActionsOf(row);"));
+    ok(line.includes("actions.length > 0 &&"));
+    ok(line.includes('actions.includes("role") &&') && line.includes('actions.includes("remove") &&'));
+    ok(line.includes("{w.role[row.member.role]}"), "角色用字说");
+  });
+
+  it("改角色：一个问题、选项在下、确定按钮一开始就在，没选是灰的", () => {
+    const picker = block.slice(block.indexOf("function RolePicker("));
+    ok(picker.includes("<StepSay>"));
+    ok(picker.includes("disabled={!view.confirm || props.busy}"));
+  });
+
+  it("没删干净：一人一句，跟着 view.pending", () => {
+    ok(block.includes("view.pending.map((line) =>"));
+    ok(block.includes("{w.pending(line.name, line.computers.join(w.listSeparator))}"));
+  });
+
+  it("页面：每个团队一块；没有团队时一句话加「新建团队」「粘贴邀请码」", () => {
+    ok(page.includes("<TeamBlock"));
+    ok(page.includes('none={teamsPageOf(teams) === "none"}'));
+    const start = between(page, "function TeamStart(", "function CreateTeam(");
+    ok(start.includes("{props.none && <p className=\"cl-team-say\">{w.none}</p>}"));
+    ok(start.includes("{w.create}") && start.includes("{w.paste}"));
+  });
+});
+
+describe("侧栏：互联 › 团队 › 工作区（读源码）", () => {
+  it("有团队就按 workspacesByTeam 分组，每个团队一行，收起时下面的工作区不画", () => {
+    ok(sidebar.includes("workspacesByTeam(teams, flow.computers, snapshot.workspaces)"));
+    ok(sidebar.includes("<TeamGroup"));
+    const group = between(sidebar, "function TeamGroup(", "\n}\n");
+    ok(group.includes("const key = foldKeyForTeam(team.id);"));
+    ok(group.includes("{!folded && props.children}"));
+    ok(group.includes('className="workspace-group team-group"'));
+    ok(group.includes('className="ws-head shared-ws-head team-head"'));
+  });
+
+  it("问放哪台：确定按钮一开始就在，没选是灰的", () => {
+    ok(sidebar.includes('<div className="team-pick-footer">'));
+    ok(sidebar.includes("disabled={picked === null} onClick={() => pickConfirm(picked)}"));
+  });
+
+  it("团队行默认展开，折起来只折那一个", () => {
+    const empty = (): SidebarGroupState => ({ overrides: new Set<string>(), pages: new Map<string, number>() });
+    strictEqual(defaultGroupFolded(foldKeyForTeam("tm-a")), false);
+    const once = toggleGroupFold(empty(), foldKeyForTeam("tm-a"));
+    deepStrictEqual([isGroupFolded(once, foldKeyForTeam("tm-a")), isGroupFolded(once, foldKeyForTeam("tm-b"))], [true, false]);
+  });
+});

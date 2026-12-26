@@ -42,6 +42,11 @@ export function foldKeyForShared(host: string, dir: string): string {
   return `shared:${host}:${dir}`;
 }
 
+/** 互联里一个团队的 key：收起它，它的工作区一起收起。 */
+export function foldKeyForTeam(teamId: string): string {
+  return `team:${teamId}`;
+}
+
 /** 「共享工作区」整节的固定 key（在「工作区」节上面，2026-12-05）。 */
 export const SHARED_SECTION_FOLD_KEY = "shared-section";
 
@@ -50,7 +55,7 @@ export const SHARED_SECTION_FOLD_KEY = "shared-section";
  * 共享工作区组默认展开（2026-12-20 起组里不再按人分小组：别人的会话在同伴面板）。手动开合过的照旧记在 overrides 里。
  */
 export function defaultGroupFolded(key: string): boolean {
-  if (key.startsWith("shared:")) return false;
+  if (key.startsWith("shared:") || key.startsWith("team:")) return false;
   return key !== TASKS_FOLD_KEY && key !== WORKSPACES_FOLD_KEY && key !== SHARED_SECTION_FOLD_KEY;
 }
 
