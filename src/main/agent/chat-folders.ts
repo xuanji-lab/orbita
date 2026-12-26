@@ -63,7 +63,7 @@ export async function chatFoldersOf(
 /** 转交给智能体时，聊天文件夹里的文件复制到新任务工作台的这个子目录 */
 export const HANDOFF_FOLDER = "from-chat";
 /** 第一条消息里逐个列出的文件数上限；再多只列文件夹 */
-export const HANDOFF_LIST_MAX = 30;
+const HANDOFF_LIST_MAX = 30;
 
 async function filesUnder(dir: string, prefix = ""): Promise<string[]> {
   let entries;

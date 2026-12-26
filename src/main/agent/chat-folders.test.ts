@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import { carryChatFiles, chatFoldersOf, grantedPaths, HANDOFF_FOLDER, HANDOFF_LIST_MAX, mirrorOutputRoots } from "./chat-folders.ts";
+import { carryChatFiles, chatFoldersOf, grantedPaths, HANDOFF_FOLDER, mirrorOutputRoots } from "./chat-folders.ts";
 import { resolveFileRoots } from "../files/roots.ts";
 import { createDoc, listDocs } from "../doc-panel/service.ts";
 import { applyOfficeRequest } from "../office/agent.ts";
@@ -240,9 +240,13 @@ describe("转交给智能体（C9）", () => {
     assert.deepEqual(await carryChatFiles((id) => sessions.workbenchPath(id), CHAT, TASK), []);
     const own = sessions.workbenchPath(CHAT);
     await mkdir(own, { recursive: true });
-    for (let i = 0; i <= HANDOFF_LIST_MAX; i += 1) await writeFile(join(own, `n${i}.md`), "x");
+    for (let i = 0; i < 30; i += 1) await writeFile(join(own, `n${String(i).padStart(2, "0")}.md`), "x");
+    const listed = await carryChatFiles((id) => sessions.workbenchPath(id), CHAT, TASK);
+    assert.equal(listed.length, 30, "30 个文件逐个列出");
+    assert.ok(listed.every((ref) => ref.kind === "file"));
+    await writeFile(join(own, "n30.md"), "x");
     const refs = await carryChatFiles((id) => sessions.workbenchPath(id), CHAT, TASK);
-    assert.deepEqual(refs, [{ path: join(sessions.workbenchPath(TASK), HANDOFF_FOLDER), name: HANDOFF_FOLDER, kind: "dir" }]);
+    assert.deepEqual(refs, [{ path: join(sessions.workbenchPath(TASK), HANDOFF_FOLDER), name: HANDOFF_FOLDER, kind: "dir" }], "第 31 个起只列文件夹");
   });
 });
 
