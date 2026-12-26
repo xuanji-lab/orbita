@@ -12,7 +12,6 @@ import { pathToFileURL } from "node:url";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
-  CHAT_PATH_POLICY,
   CHAT_TOOL_NAMES,
   chatFoldersOf,
   chatToolNames,
@@ -33,6 +32,7 @@ import { SUB_AGENT_TOOL_NAMES } from "./sub-agent-tools.ts";
 import { TERMINAL_TOOL_NAMES } from "./terminal-tools.ts";
 import type { PiExtensionApi } from "./permission.ts";
 import { FEATURE_TOOL_NAMES } from "./feature-tools.ts";
+import { CHAT_PATH_POLICY } from "./chat-paths.ts";
 import { FEATURE_IDS, type FeatureId } from "../shared/settings.ts";
 
 let root = "";
@@ -264,6 +264,7 @@ describe("写只能落在自己的文件夹（C3）", () => {
       assert.equal(await blocked(tool, input("../../elsewhere/file.md")), true, "..");
       assert.equal(await blocked(tool, input(join(own, "linkdir", "file.md"))), true, "symlink 指到外面");
       assert.equal(await blocked(tool, input("~/file.md")), true, "~");
+      assert.equal(await blocked(tool, input("~\\file.md")), true, "~\\（Windows 的家目录写法；pi 的 resolveToCwd 不认）");
     });
   }
 
@@ -320,6 +321,9 @@ describe("读只能读用户给的（C4）", () => {
       assert.equal(await blocked(tool, input(join(own, "link.txt"))), true, "文件夹里的 symlink 指到外面");
       assert.equal(await blocked(tool, input(join(grantedDir, "escape", "secret.txt"))), true, "附上的文件夹里的 symlink");
       assert.equal(await blocked(tool, input(pathToFileURL(join(outside, "secret.txt")).href)), true, "file://");
+      assert.equal(await blocked(tool, input(`file:${join(outside, "secret.txt")}`)), true, "file:/（单斜杠；pi 的 resolveToCwd 不认）");
+      assert.equal(await blocked(tool, input(`FILE://${join(outside, "secret.txt")}`)), true, "FILE://（大写；pi 的 resolveToCwd 不认）");
+      assert.equal(await blocked(tool, input("~\\secret.txt")), true, "~\\");
       assert.equal(await blocked(tool, input(join(homedir(), ".ssh", "id_rsa"))), true, "家目录");
     });
   }

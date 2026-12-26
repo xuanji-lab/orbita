@@ -1,5 +1,5 @@
 /**
- * 上传前的逐行改写。纯函数：互联电脑上的副本恰好是本地日志逐行过 mirrorLine 之后的拼接。
+ * 上传前的逐行改写。逐行独立（不记前后文）：互联电脑上的副本恰好是本地日志逐行过 mirrorLine 之后的拼接。
  *
  * - intent-recall 整行不传：卡里逐字摘着别的会话的标题与原话，那些会话不一定共享了。
  * - 图片不传，整行深度扫：图也出现在工具结果的 details 里（show_image 的 `details.showImage.images[]` 没有 type 字段），
@@ -10,8 +10,9 @@
  * - 改写后仍超过 MIRROR_MAX_LINE_BYTES 的一行换成占位行。阈值：助手的 stdin 上限 16 MiB，上传一批最多约
  *   4 + 8 = 12 MiB，装得下一条最大的行。
  * - 附件原图、快照正文、通道账本从不上传：上传侧只读 sessions/<id>.jsonl。
+ * - 聊天：读了聊天文件夹之外的工具结果不传（redactAttachedReads）。这一条会碰盘：判之前 realpath 路径与文件夹，同路径闸。
  */
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { chatReadsOf, readsOutsideFolder } from "../../agent/chat-paths.ts";
 
 const IMAGE_OMITTED = "not-synced";
 
@@ -75,30 +76,19 @@ function redactOtherSessions(record: Record<string, unknown>): Record<string, un
 }
 
 /**
- * 聊天里读用户附上的文件的工具：结果是那份文件的内容（正文、表格、搜到的行），文件本身从不离开这台电脑，
- * 它的内容也不跟着副本上去——结果只留摆位与状态，入参照传（读副本的人看得到读了哪个文件）。读聊天自己文件夹里的不在此列：
- * 那是模型写的，本来就跟着产出上去。folder 不知道（老调用方）就一律拿掉。
+ * 聊天里读了聊天文件夹之外的东西（用户附上的文件、本地网页）的工具结果：内容不跟着副本上去，文件本身也从不离开这台电脑。
+ * 结果只留摆位与状态，入参照传（读副本的人看得到读了哪个文件）。哪些工具、读了哪些路径、一条路径有几种读法，
+ * 都取自路径闸用的同一套（agent/chat-paths.ts）：任何一种读法落在文件夹外就不传。读聊天自己文件夹里的照传——
+ * 那是模型写的，本来就跟着产出上去。folder 不知道（老调用方）就把有读面的结果一律拿掉。
  */
-const CHAT_READ_TOOLS: ReadonlySet<string> = new Set(["read", "read_pdf", "cite_pdf", "read_docx", "read_office", "grep", "find", "ls"]);
 export const ATTACHED_FILE_OMITTED = "attached-file";
 
-function readsOutside(record: Record<string, unknown>, folder: string | null): boolean {
-  const input = record["input"];
-  if (folder === null || typeof input !== "object" || input === null) return true;
-  const fields = input as Record<string, unknown>;
-  const paths = [fields["path"], fields["source"], ...(Array.isArray(fields["paths"]) ? fields["paths"] : [])].filter(
-    (value): value is string => typeof value === "string" && value.trim() !== "",
-  );
-  return paths.some((path) => {
-    const absolute = isAbsolute(path) ? resolve(path) : resolve(folder, path);
-    const rel = relative(folder, absolute);
-    return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-  });
-}
-
 function redactAttachedReads(record: Record<string, unknown>, folder: string | null): Record<string, unknown> {
-  if (record["role"] !== "tool" || typeof record["toolName"] !== "string" || !CHAT_READ_TOOLS.has(record["toolName"])) return record;
-  if (!readsOutside(record, folder)) return record;
+  if (record["role"] !== "tool" || typeof record["toolName"] !== "string") return record;
+  const input = typeof record["input"] === "object" && record["input"] !== null ? (record["input"] as Record<string, unknown>) : {};
+  const reads = chatReadsOf(record["toolName"], input, folder ?? "", record["details"]);
+  if (reads === null || reads.length === 0) return record;
+  if (folder !== null && !readsOutsideFolder(reads, folder, folder)) return record;
   const kept: Record<string, unknown> = {};
   for (const key of OTHER_SESSION_KEPT) if (record[key] !== undefined) kept[key] = record[key];
   return { ...kept, input: record["input"] ?? {}, content: [], omitted: ATTACHED_FILE_OMITTED };

@@ -1,5 +1,9 @@
-import { test } from "node:test";
+import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { mirrorLine, readsOtherSession } from "./mirror-transform.ts";
 
 const PIXELS = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk";
@@ -215,4 +219,86 @@ test("聊天：读附上的文件的结果不传（文件内容不离开这台�
 test("对照：智能体会话读文件的结果照传", () => {
   const line = JSON.stringify({ id: "t1", role: "tool", toolCallId: "c1", toolName: "read_pdf", input: { path: "/Users/me/p.pdf" }, content: [{ type: "text", text: "BODY" }], timestamp: 3000, status: "complete", isError: false });
   assert.equal(mirrorLine(line), `${line}\n`);
+});
+
+describe("聊天的脱敏与路径闸同一套读法", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "mirror-chat-")));
+  const home = join(base, "home");
+  const folder = join(home, "workbenches", "c1");
+  const attached = join(home, "papers");
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(attached, { recursive: true });
+  writeFileSync(join(attached, "secret.pdf"), "x");
+  writeFileSync(join(folder, "notes.md"), "x");
+  symlinkSync(join(attached, "secret.pdf"), join(folder, "link.pdf"));
+  const savedHome = process.env["HOME"];
+  process.env["HOME"] = home;
+  after(() => {
+    if (savedHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = savedHome;
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  const MARK = "MARKER-CONTENT";
+  const tool = (toolName: string, input: Record<string, unknown>, details?: Record<string, unknown>) =>
+    JSON.stringify({ id: "t1", role: "tool", toolCallId: "c1", toolName, input, content: [{ type: "text", text: MARK }], ...(details === undefined ? {} : { details }), timestamp: 3000, status: "complete", isError: false });
+  const redacted = (line: string): boolean => {
+    const out = mirrorLine(line, { folder }) ?? "";
+    assert.ok(out !== "", "整行不该被丢");
+    return !out.includes(MARK);
+  };
+
+  test("附上的文件换着写法读：绝对路径、~、@ 前缀、file:// 网址以及 ~\\、file:/、FILE:/// 都不传", () => {
+    const outside = join(attached, "secret.pdf");
+    for (const path of [
+      outside,
+      "~/papers/secret.pdf",
+      `@${outside}`,
+      pathToFileURL(outside).href,
+      "~\\papers",
+      `file:${outside}`,
+      `FILE://${outside}`,
+      "../../papers/secret.pdf",
+      "link.pdf",
+    ]) {
+      assert.equal(redacted(tool("read", { path })), true, path);
+    }
+  });
+
+  test("对照：聊天自己文件夹里的，换哪种写法都照传", () => {
+    const inside = join(folder, "notes.md");
+    for (const path of ["notes.md", inside, "~/workbenches/c1/notes.md", `@${inside}`, pathToFileURL(inside).href, `file:${inside}`, "./sub/../notes.md"]) {
+      assert.equal(redacted(tool("read", { path })), false, path);
+    }
+    assert.equal(redacted(tool("ls", {})), false, "ls 缺省读自己的文件夹");
+  });
+
+  test("策略表里有读面的工具都在：show_image、slides_read、doc_insert_image、slides_insert_image、export_docx、doc_export、copy_file", () => {
+    const outside = join(attached, "secret.pdf");
+    for (const [name, input] of [
+      ["show_image", { paths: [join(folder, "notes.md"), outside] }],
+      ["slides_read", { path: "~/papers/deck.slides.json" }],
+      ["doc_insert_image", { path: "doc.md", image_path: outside }],
+      ["slides_insert_image", { path: "deck.slides.json", image_path: `@${outside}` }],
+      ["export_docx", { source: outside, out: "out.docx" }],
+      ["doc_export", { path: outside }],
+      ["copy_file", { from: pathToFileURL(outside).href, to: "copy.pdf" }],
+    ] as const) {
+      assert.equal(redacted(tool(name, input)), true, name);
+    }
+    assert.equal(redacted(tool("show_image", { paths: ["notes.md"] })), false, "对照：自己文件夹里的图照传");
+    assert.equal(redacted(tool("slides_insert_image", { path: "deck.slides.json", image_path: "attached:1" })), false, "对照：attached:N 不是盘上的路径");
+  });
+
+  test("浏览器：当前页是聊天文件夹外的本地网页时，提取、观察、截图、控制台、网络的结果都不传；网页与自己文件夹里的页照传", () => {
+    const page = (url: string) => ({ browser: { tabId: "t", url, title: "p" } });
+    const local = pathToFileURL(join(attached, "report.html")).href;
+    for (const name of ["browser_extract", "browser_observe", "browser_screenshot", "browser_console_messages", "browser_network_requests", "browser_scroll", "browser_click"]) {
+      assert.equal(redacted(tool(name, {}, page(local))), true, name);
+      assert.equal(redacted(tool(name, {}, page("https://example.com/a"))), false, `${name} 对照：网页`);
+      assert.equal(redacted(tool(name, {}, page(pathToFileURL(join(folder, "notes.md")).href))), false, `${name} 对照：自己文件夹里的页`);
+    }
+    assert.equal(redacted(tool("browser_navigate", { url: "~/papers/report.html" }, page(local))), true, "navigate 的入参本身就是本地页");
+    assert.equal(redacted(tool("browser_navigate", { url: "https://example.com" }, page("https://example.com/"))), false);
+  });
 });
