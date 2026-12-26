@@ -64,6 +64,38 @@ describe("团队块（读源码）", () => {
     ok(page.includes("teamSource.sync({ teamId })"));
   });
 
+  it("账号给了别的团队：卡停下（不量线路、不再查智能体），第二行说账号的事；这台的记录忘掉（同「移除」一样只调 pendingForget）", () => {
+    const row = read("./JoinCloudComputer.tsx");
+    ok(row.includes("const lineDue = lineCheckDue(progress) && !refused;"));
+    ok(row.includes("const teachShown = teach !== null && teachProbe !== null && !refused &&"));
+    ok(row.includes("const shownLinks = refused && links !== null ? refusedLinksOf(links) : links;"));
+    ok(row.includes("onLinks(shownLinks);"));
+    ok(row.includes("const refusedNote = refused ? t.cloud.teamAccount.taken : null;"));
+    const forget = between(row, "const refusedSsh = ", "}, [refusedSsh]);");
+    ok(forget.includes("api.remoteSetup.pendingForget({ ssh: refusedSsh })"));
+    ok(forget.includes("forgetPendingTeam(refusedSsh)"));
+    ok(page.includes("onNote={setNote}"));
+  });
+
+  it("没加完的那台记着团队：卡留在那个团队里，接着加时照团队的路走", () => {
+    const row = read("./JoinCloudComputer.tsx");
+    ok(row.includes('setPendingTeam(markSsh, { kind: "add", teamId: markTeam })'));
+    ok(row.includes('setPendingTeam(markSsh, { kind: "join" })'));
+    ok(row.includes("resumedPathOf(addPathOf(props.team, pastedCode), props.teamJoin === true)"));
+    ok(page.includes('resumeTeamOf(subject.kind === "pending" ? pendingTeamOf(subject.addition.ssh) : null, teamIds)'));
+    ok(page.includes("if (card.teamId !== team.id || placed.has(card.item.key)) continue;"));
+  });
+
+  it("团队里用已经建好的账号：只要那个账号的登录，不提邀请", () => {
+    const row = read("./JoinCloudComputer.tsx");
+    ok(row.includes("teamLogin={props.team !== null && props.team !== undefined && fresh && teamFor === null}"));
+    ok(row.includes("props.teamLogin === true ? t.cloud.teamAccount.existingLogin : t.cloud.cards.say.address"));
+  });
+
+  it("团队的先后在取团队那一处定下：设置页和侧栏同一份", () => {
+    ok(read("./team-source.ts").includes("shown = orderedTeams(next);"));
+  });
+
   it("团队的邀请：消息说加入哪个团队，没送到的电脑说一句", () => {
     ok(block.includes("team={{ name: team.name, missed }}"));
     ok(block.includes("setMissed(missedNamesOf(team, result.missed));"));

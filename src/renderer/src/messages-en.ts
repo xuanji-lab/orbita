@@ -6514,6 +6514,7 @@ export const en = {
           invalid: (computer: string) => `${computer} gave an answer Orbita couldn't read, so it wasn't added. Try again; if it keeps happening, update Orbita on that computer.`,
         },
       },
+      existingLogin: "Enter the team account's login: user@host.",
       script: {
         start: (account: string) => `Orbita is setting up the team account ${account} on this computer; sudo asks for your password next.`,
         new: (account: string) => `The account ${account} is made: only it can open its home folder, and this device's key is in place.`,

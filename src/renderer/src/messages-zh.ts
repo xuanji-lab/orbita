@@ -6159,6 +6159,7 @@ export const zh: Messages = {
           invalid: (computer) => `${computer} 的回答 Orbita 看不懂，没加进去。再试一次；一直这样就把那台上的 Orbita 升级一下。`,
         },
       },
+      existingLogin: "填团队账号的登录：用户@主机。",
       script: {
         start: (account) => `Orbita 正在这台电脑上建团队账号 ${account}，接下来 sudo 会问你的密码。`,
         new: (account) => `账号 ${account} 建好了：它的家目录只有它自己能进，这台设备的钥匙也放好了。`,

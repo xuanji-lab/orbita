@@ -56,6 +56,7 @@ import { agentTeachOf, closedLineOf, closedLineText, stepRightOf, stepRowsOf, ty
 import { cardTabOf, type CardTab } from "./card-wall.ts";
 import { TeamBlock } from "./TeamBlock.tsx";
 import { teamSource, useTeams } from "./team-source.ts";
+import { forgetPendingTeam, pendingTeamOf, resumeTeamOf } from "./pending-team.ts";
 import { createTeamReady, inviteComputerOf, provisionalReachedOf, teamBlockOf, teamComputerWaiting, teamsPageOf } from "./team-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
@@ -245,9 +246,11 @@ export function CloudSettingsView(props: { now?: number }) {
     return kind === "team" ? { kind, teamId: found.team.id, computerId: found.computer.id } : kind === null ? null : { kind };
   };
   const heldComputer = addingSsh === null ? undefined : settings.computers.find((c) => sameSshAddress(c.ssh, addingSsh));
+  const teamIds = teams.teams.filter((team) => team.provisional !== true).map((team) => team.id);
   const cards = subjects.map((subject) => {
     const key = keyOf(subject);
     const computer = subject.kind === "saved" || subject.kind === "unnamed" ? subject.computer : null;
+    const resume = resumeTeamOf(subject.kind === "pending" ? pendingTeamOf(subject.addition.ssh) : null, teamIds);
     const item: WallItem = {
       key,
       node: (
@@ -265,10 +268,13 @@ export function CloudSettingsView(props: { now?: number }) {
           actions={actions}
           removal={computer === null ? { kind: "local" } : removalOf(computer)}
           onMoved={onMoved}
+          team={resume.team}
+          teamJoin={resume.teamJoin}
+          onTeamDone={teamDone}
         />
       ),
     };
-    return { item, localId: computer?.id ?? null };
+    return { item, localId: computer?.id ?? null, teamId: resume.team?.id ?? null };
   });
   const newCard: WallItem | null =
     adding === null
@@ -310,6 +316,11 @@ export function CloudSettingsView(props: { now?: number }) {
   const provisionalItems = provisional.flatMap(itemsOf);
   const blocks = teams.teams.filter((team) => team.provisional !== true).map((team) => {
     const items = itemsOf(team);
+    for (const card of cards) {
+      if (card.teamId !== team.id || placed.has(card.item.key)) continue;
+      placed.add(card.item.key);
+      items.push(card.item);
+    }
     const here = newCard !== null && adding?.teamId === team.id;
     if (here) items.push(newCard);
     const invite = inviteComputerOf(team);
@@ -561,6 +572,7 @@ function ComputerCard(props: {
   onMoved?: (from: string, to: string) => void;
   /** 在这个团队里加电脑（「加电脑」与新建团队之后那一串）；贴邀请码进来的是 null */
   team?: { id: string } | null;
+  teamJoin?: boolean;
   onTeamDone?: (done: TeamDone) => void;
 }) {
   const t = useT();
@@ -571,6 +583,7 @@ function ComputerCard(props: {
   const [finished, setFinished] = useState(false);
   const finish = useCallback(() => setFinished(true), []);
   const [liveLinks, setLiveLinks] = useState<ComputerLinks | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [joinedTarget, setJoinedTarget] = useState<{ ssh: string; name: string } | null>(null);
   const [measured, setMeasured] = useState<LineCheckDone | null>(null);
   const [comparing, setComparing] = useState(false);
@@ -609,20 +622,29 @@ function ComputerCard(props: {
   const stateLine =
     !stepsShown && savedComputer !== null ? (
       <SavedState computer={savedComputer} links={props.heldLinks ?? props.links} checking={props.checking} measured={measured} comparing={comparing} />
+    ) : note !== null ? (
+      <span className="pv-vcard-note cl-card-state" data-state="unfinished">
+        {note}
+      </span>
     ) : (
       <CardStateText line={closedLineOf({ links: headLinks, saved: false, checking: false, people: null, line: null })} />
     );
   const { removal } = props;
   const remove = (): Promise<void> => {
-    if (subject.kind === "pending") return api.remoteSetup.pendingForget({ ssh: subject.addition.ssh }).then(actions.setPending);
+    if (subject.kind === "pending") {
+      forgetPendingTeam(subject.addition.ssh);
+      return api.remoteSetup.pendingForget({ ssh: subject.addition.ssh }).then(actions.setPending);
+    }
     if (removal !== null && removal.kind === "team")
       return teamSource.removeComputer({ teamId: removal.teamId, computerId: removal.computerId }).then(async () => actions.apply(await api.remoteSetup.get()));
     if (computer !== null) return api.remoteSetup.remove(computer.id).then((next) => actions.apply(next));
-    if (joinedTarget !== null)
+    if (joinedTarget !== null) {
+      forgetPendingTeam(joinedTarget.ssh);
       return api.remoteSetup.pendingForget({ ssh: joinedTarget.ssh }).then((list) => {
         actions.setPending(list);
         props.onClose();
       });
+    }
     return Promise.resolve();
   };
 
@@ -692,6 +714,8 @@ function ComputerCard(props: {
             onMoved={props.onMoved}
             onFinished={finish}
             team={props.team ?? null}
+            teamJoin={props.teamJoin === true}
+            onNote={setNote}
             {...(props.onTeamDone === undefined ? {} : { onTeamDone: props.onTeamDone })}
             onDone={(next) => {
               const known = new Set(props.settings.computers.filter((c) => c.me !== null).map((c) => c.id));

@@ -11,6 +11,8 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
   addPathOf,
+  refusedLinksOf,
+  resumedPathOf,
   knownOsOf,
   teamAccountChoicesOf,
   teamAccountCommand,
@@ -210,6 +212,23 @@ describe("加进团队：走哪条路、到了哪一步、没成说什么", () =
     deepStrictEqual(teamJoinSummaryOf({ ...result, teams: { teams: [] } }), { team: "", joined: [], waiting: [] });
     strictEqual(zh.cloud.teamAccount.team.joined("Orbit Lab", ["gpubox"], ["labbox"]), "加入「Orbit Lab」了。gpubox 能用了。labbox 这次没连上，等队友的 Orbita 把团队名单带过去就能用，不用再要邀请码。");
     strictEqual(en.cloud.teamAccount.team.joined("Orbit Lab", ["gpubox", "nas"], []), "You joined Orbit Lab. gpubox, nas are ready.");
+  });
+});
+
+describe("账号给了别的团队", () => {
+  it("第一环停下，后面四环回到还没开始：方块只有第一格是坏的，没有一格是好的", () => {
+    const all = { links: (["reachable", "host", "admitted", "named", "agent"] as const).map((id, at) => ({ id, state: at === 4 ? ("broken" as const) : ("ok" as const), reason: at === 4 ? ("no-claude" as const) : null })), firstNotOk: 4, okCount: 4 };
+    const shown = refusedLinksOf(all);
+    deepStrictEqual(shown.links.map((link) => link.state), ["broken", "todo", "todo", "todo", "todo"]);
+    deepStrictEqual(shown.links.slice(1).map((link) => link.reason), [null, null, null, null]);
+    strictEqual(shown.okCount, 0);
+    strictEqual(shown.firstNotOk, 0);
+  });
+
+  it("接着加一份团队邀请：码不在了也照团队邀请走；在团队里加、一台一台加照旧", () => {
+    strictEqual(resumedPathOf("single", true), "team-join");
+    strictEqual(resumedPathOf("single", false), "single");
+    strictEqual(resumedPathOf("team-add", true), "team-add");
   });
 });
 
