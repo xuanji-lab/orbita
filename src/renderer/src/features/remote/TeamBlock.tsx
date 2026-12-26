@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CloudComputer, CloudInviteCreateResult, CloudInviteWithdrawResult, CloudProbe } from "@shared/remote-setup";
 import type { CloudTeam, TeamFailure, TeamMemberRow, TeamRole } from "@shared/remote-team";
 import { Icon } from "../../shell/Icon";
+import { WallButton, WallGroupHead } from "../settings/WallToolbar";
 import { useT } from "../../locale.ts";
 import { InviteSheet } from "./InviteSheet.tsx";
 import { PersonAvatar } from "./PersonAvatar.tsx";
@@ -71,27 +72,56 @@ export function TeamBlock(props: {
       }),
   };
   return (
-    <section className="cl-team" data-team={team.id} aria-label={team.name}>
-      <h4 className="cl-team-name cloud-title">{team.name}</h4>
-      {(team.members.length > 0 || view.invite) && (
+    <section className="pv-wall-group cl-team" data-team={team.id} aria-label={team.name}>
+      <WallGroupHead
+        title={team.name}
+        end={
+          (view.invite || view.addComputer) && (
+            <>
+              {view.invite && (
+                <WallButton
+                  icon="user"
+                  label={w.invite}
+                  pressed={inviting}
+                  buttonRef={inviteButton}
+                  data={{ "data-invite": true }}
+                  onClick={() => {
+                    if (inviting) {
+                      setInviting(false);
+                      return;
+                    }
+                    setMissed([]);
+                    setInviting(true);
+                  }}
+                />
+              )}
+              {view.addComputer && (
+                <WallButton
+                  icon="server"
+                  label={w.addComputer}
+                  pressed={props.adding}
+                  data={{ "data-add-computer": true, "data-focus-key": `add:${team.id}` }}
+                  onClick={() => {
+                    if (!props.adding) props.onAddComputer();
+                  }}
+                />
+              )}
+            </>
+          )
+        }
+      />
+      {team.members.length > 0 && (
         <div className="cl-team-members" data-row="members">
-          {team.members.length > 0 && (
-            <button type="button" className="cl-team-strip" aria-expanded={open} aria-label={w.members(team.members.length)} onClick={() => setOpen((was) => !was)}>
-              {strip.shown.map((member) => (
-                <span key={member.id} className="cl-team-person-chip">
-                  <PersonAvatar name={member.name} size={20} picture={pictureFor(member.id)} />
-                  <span className="cl-team-chip-name">{member.name}</span>
-                </span>
-              ))}
-              {strip.more > 0 && <span className="cloud-secondary">{w.more(strip.more)}</span>}
-              <Icon name={open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
-            </button>
-          )}
-          {view.invite && !inviting && (
-            <button type="button" className="pv-btn line" data-invite ref={inviteButton} onClick={() => { setMissed([]); setInviting(true); }}>
-              {w.invite}
-            </button>
-          )}
+          <button type="button" className="cl-team-strip" aria-expanded={open} aria-label={w.members(team.members.length)} onClick={() => setOpen((was) => !was)}>
+            {strip.shown.map((member) => (
+              <span key={member.id} className="cl-team-person-chip">
+                <PersonAvatar name={member.name} size={20} picture={pictureFor(member.id)} />
+                <span className="cl-team-chip-name">{member.name}</span>
+              </span>
+            ))}
+            {strip.more > 0 && <span className="cloud-secondary">{w.more(strip.more)}</span>}
+            <Icon name={open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
+          </button>
         </div>
       )}
       {open && <MemberList team={team} pictureFor={pictureFor} now={props.now} showInvites={view.invite} />}
@@ -136,13 +166,6 @@ export function TeamBlock(props: {
       ))}
       {view.noComputer && !props.adding && <p className="cl-team-say">{w.noComputer}</p>}
       {props.wall}
-      {view.addComputer && !props.adding && (
-        <div className="cl-team-end">
-          <button type="button" className="pv-btn line" data-add-computer data-focus-key={`add:${team.id}`} onClick={props.onAddComputer}>
-            {w.addComputer}
-          </button>
-        </div>
-      )}
     </section>
   );
 }

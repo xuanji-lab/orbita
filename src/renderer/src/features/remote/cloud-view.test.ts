@@ -330,7 +330,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
     deepStrictEqual(bare, []);
   });
 
-  /** SelectButton 是设置页的下拉触发键（settings/SettingControls.tsx），画出来就是一个 <button> */
+  /** SelectButton 是设置页的下拉触发键（settings/SettingControls.tsx），WallButton 是卡片墙页工具栏和组头的键（settings/WallToolbar.tsx），画出来都是带框的 <button> */
   it("点击只挂在 <button> 上：不拿 div / span / li 当按钮", () => {
     const misuse: string[] = [];
     for (const file of pages) {
@@ -338,7 +338,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
       for (const m of source.matchAll(/\sonClick=/g)) {
         const before = source.slice(0, m.index ?? 0);
         const tag = /<([A-Za-z][\w.]*)\b[^<]*$/.exec(before)?.[1];
-        if (tag !== "button" && tag !== "SelectButton") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
+        if (tag !== "button" && tag !== "SelectButton" && tag !== "WallButton") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
       }
     }
     deepStrictEqual(misuse, []);

@@ -726,18 +726,16 @@ button.cl-card {
   gap: var(--space-2);
 }
 
-/* 一个团队一块：块与块之间只有一条线，块里不再套框 */
+/* 一个团队是一组，和别的卡片墙页的组一样：组与组之间只靠间距 */
 .cl-team {
-  display: grid;
-  gap: var(--space-3);
   min-width: 0;
-  margin-top: var(--space-3);
-  padding-top: var(--space-5);
-  border-top: 1px solid var(--color-border-subtle);
 }
-.cl-team-name {
-  margin: 0;
-  overflow-wrap: anywhere;
+/* 页面那一组操作靠右，和别的墙页搜索框后面那一串在同一处 */
+.cl-toolbar-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: auto;
 }
 /* 成员条是一个带框的按钮：点开看全部成员 */
 .cl-team-members {
@@ -790,14 +788,6 @@ button.cl-card {
 .cl-team .person-avatar {
   flex: none;
 }
-.cl-team-members > .pv-btn,
-.cl-team-end > .pv-btn {
-  flex: none;
-  white-space: nowrap;
-}
-.cl-team-members > .pv-btn {
-  margin-left: auto;
-}
 .cl-team-list,
 .cl-team-create,
 .cl-team-invite-none {
@@ -820,16 +810,6 @@ button.cl-card {
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
   overflow-wrap: anywhere;
-}
-.cl-team-end {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-3);
-}
-.cl-team-start {
-  border-top: 0;
-  padding-top: var(--space-2);
 }
 .cl-team-create > .cl-step-actions > .pv-input {
   flex: 1 1 180px;

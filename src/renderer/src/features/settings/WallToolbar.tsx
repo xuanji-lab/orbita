@@ -111,15 +111,20 @@ export function WallButton(props: {
   pressed?: boolean;
   disabled?: boolean;
   title?: string;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+  /** 页面自己找这只键用的 data-* 属性（焦点回落、测试） */
+  data?: Readonly<Record<`data-${string}`, string | true>>;
 }) {
   return (
     <button
       type="button"
+      ref={props.buttonRef}
       className="wall-btn"
       aria-pressed={props.pressed}
       disabled={props.disabled}
       title={props.title}
       onClick={props.onClick}
+      {...props.data}
     >
       <Icon name={props.icon} size={13} strokeWidth={1.8} />
       <span className="wall-btn-label">{props.label}</span>
@@ -144,11 +149,19 @@ export function WallFactsMenu(props: { icon: IconName; label: string; items: Men
   );
 }
 
-export function WallGroupHead(props: { title: string; count?: number; hint?: string }) {
-  return (
+/** end：组头右端放这一组自己的操作；不传就只有标题 */
+export function WallGroupHead(props: { title: string; count?: number; hint?: string; end?: React.ReactNode }) {
+  const heading = (
     <h3 className="wall-heading" title={props.hint}>
       <span className="wall-heading-title">{props.title}</span>
       {props.count !== undefined && <span className="wall-count">{props.count}</span>}
     </h3>
+  );
+  if (props.end === undefined || props.end === null || props.end === false) return heading;
+  return (
+    <div className="wall-heading-row">
+      {heading}
+      <span className="wall-heading-end">{props.end}</span>
+    </div>
   );
 }

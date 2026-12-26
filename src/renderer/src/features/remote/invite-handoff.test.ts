@@ -104,7 +104,7 @@ describe("接线（读源码）", () => {
   it("设置页：打开时、开着时都拿；开的是粘贴邀请码那张卡（teamId null），邀请填进它的框，不自己开始", () => {
     const take = page.slice(page.indexOf("const take = (): void => {"), page.indexOf("return onInvitationHandoff(take);"));
     ok(take.includes("teamId: null, initialText: text"));
-    ok(take.includes("setOpen(NEW_KEY)"));
+    ok(take.includes("setOpen((current) => openIn(forgetCard(current, NEW_KEY), START_GROUP, NEW_KEY));"), "粘贴那张开在页面那一组里，不算在哪个团队");
     ok(page.includes("    take();\n    return onInvitationHandoff(take);"), "打开时先拿一次，再等着");
     ok(page.includes("initialText={adding.initialText}"));
     ok(page.includes('initialText={props.initialText ?? ""}'));

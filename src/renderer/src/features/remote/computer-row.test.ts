@@ -168,7 +168,7 @@ describe("没加完的那台换了地址，行的 key 不变", () => {
     const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
     ok(page.includes("const keyOf = (subject: CardSubject): string => keyAfterMove(moved, cardKey(subject));"));
     ok(page.includes("const key = keyOf(subject);"));
-    ok(page.includes("open={open === key}"));
+    ok(page.includes("open={openOf(open, group) === key}"));
     ok(page.includes("onMoved={props.onMoved}"));
   });
 });
