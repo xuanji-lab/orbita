@@ -1,0 +1,18 @@
+{
+  "name": "interconnect",
+  "displayName": "互联",
+  "version": "0.1.0",
+  "description": "让智能体直接用你在 设置 › 互联 里接进来的电脑：看有哪几台、五个环节哪一环没成立，以团队账号的身份在那边跑一条命令、读写一份文件，把长任务交给那台电脑去跑，读你和队友在那边的会话。线路、钥匙、团队账号都用配互联时已经有的，不用再配一遍 ssh。团队账号没有 sudo：要 sudo、要密码、要登录的，智能体给出命令，由你在终端里跑。队友的会话对别人只读，这几件工具不写 Orbita 在那台电脑上的记录。",
+  "author": { "name": "Orbita" },
+  "license": "MIT",
+  "orbita": {
+    "workflow": [
+      { "title": "看有哪几台：名字、团队、系统、线路、五个环节", "skill": "interconnect", "detail": "linked_computers；哪一环没成立，给的就是卡上那一句" },
+      { "title": "在那台电脑上跑一条命令：查东西、装进团队账号的家目录、挪文件、看日志", "skill": "interconnect", "detail": "linked_run；没有终端、不能输入，到点连同它起的进程一起停；输出太长掐掉中间" },
+      { "title": "读、写那台电脑上的一份文件", "skill": "interconnect", "detail": "linked_read_file / linked_write_file；只写团队账号的家目录与共享工作区" },
+      { "title": "要 sudo、密码或登录的：给你命令，在终端里自己跑", "skill": "interconnect", "detail": "智能体不试，也不向你要密码", "wait": "chat" },
+      { "title": "长任务交给那台电脑去跑，这台睡了也不停", "skill": "interconnect", "detail": "handoff_to_cloud；check_handoff / stop_handoff 查、停" },
+      { "title": "读你和队友在那边的会话", "skill": "interconnect", "detail": "read_task / read_others；队友的会话只读，这几件工具不写 Orbita 在那边的记录" }
+    ]
+  }
+}

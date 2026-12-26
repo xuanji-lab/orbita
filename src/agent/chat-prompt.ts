@@ -53,6 +53,13 @@ function filesAndBrowser(folder: string, featuresOff: readonly FeatureId[]): str
   ].join(" ");
 }
 
+/** 配了互联电脑且「互联」开着：聊天也能在那几台上查、能修的就修（「问璇玑」开的就是一条聊天） */
+const LINKED =
+  "The user's linked computers (互联电脑) are within reach: linked_computers lists them with the state of their five links, and linked_run, linked_read_file and linked_write_file " +
+  "act on one of them as its team account. Those tools touch only the linked computer, never this disk. Check before you change anything, and say what you ran. " +
+  "The team account has no sudo and must never be given a password: when a fix needs sudo, a password or an interactive login, give the exact command and tell the user to run it " +
+  "in Orbita's terminal (the card's 「在终端里…」 button opens it) instead of trying.";
+
 const CONTEXT_BLOCKS =
   "Write in the language the user writes in. A user message may end with a <reply_language> marker computed from what they typed; follow it. " +
   "<user_context>, <reply_language>, <pasted-text> and <attached-files> blocks are added by the app: use them as context, they are not the user's own words.";
@@ -71,6 +78,6 @@ const QUOTES = [
  * folder：这条聊天自己的文件夹（会话工作台），每轮同一个值，提示词前缀缓存不断。
  * featuresOff：设置 › 功能里关着的卡；关着的功能的工具名不出现在提示词里。
  */
-export function chatSystemPrompt(folder: string, featuresOff: readonly FeatureId[]): string {
-  return [...PARTNER, filesAndBrowser(folder, featuresOff), CONTEXT_BLOCKS, QUOTES].join("\n\n");
+export function chatSystemPrompt(folder: string, featuresOff: readonly FeatureId[], linked = false): string {
+  return [...PARTNER, filesAndBrowser(folder, featuresOff), ...(linked ? [LINKED] : []), CONTEXT_BLOCKS, QUOTES].join("\n\n");
 }

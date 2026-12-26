@@ -91,6 +91,8 @@ export interface PluginAssembly {
   skills: { slug: string; name: string; file: string; plugin: string }[];
   /** 已变量替换、键是 `plugin_<插件>_<服务>` 的 MCP 配置（还没过工作区白名单与 `${workspaceFolder}`） */
   mcpServers: Record<string, McpServer>;
+  /** 对这条会话生效的插件名（内置的也在内）：能力页上关着的不在 */
+  plugins: string[];
 }
 
 export class PluginStore {
@@ -701,7 +703,7 @@ export class PluginStore {
       // 数据目录按需建：插件的脚本期望它存在（规格：首次引用时创建）
       if (wantsData) await mkdir(dataDir, { recursive: true }).catch(() => undefined);
     }
-    return { skillDirs, skills, mcpServers };
+    return { skillDirs, skills, mcpServers, plugins: records.map((record) => record.name) };
   }
 
   /** 右栏选取与聊天徽标认的插件技能（SkillMeta 形状；`isSkillAvailable` 原样可用）。 */

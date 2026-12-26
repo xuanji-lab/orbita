@@ -19,6 +19,8 @@ import type { RequestBroker } from "./request-broker.ts";
 import { withoutSwitchedOff } from "./feature-tools.ts";
 import { CHAT_PATH_POLICY, chatPathReadings, insideAny } from "./chat-paths.ts";
 import { createBrowserTools } from "./browser-tools.ts";
+import { createLinkedTools } from "./linked-tools.ts";
+import { LINKED_TOOL_NAMES } from "../shared/linked-computer.ts";
 import { createDocTools } from "./doc-tools.ts";
 import { createDocxExportTools } from "./docx-export-tools.ts";
 import { createDocxTools } from "./docx-tools.ts";
@@ -69,9 +71,12 @@ export const CHAT_TOOL_NAMES: readonly string[] = [
   "request_user_action",
 ];
 
-/** 这一轮聊天真正给模型的名单：白名单减去关着的功能 */
-export function chatToolNames(featuresOff: readonly FeatureId[]): string[] {
-  return withoutSwitchedOff(CHAT_TOOL_NAMES, (name) => name, featuresOff);
+/**
+ * 这一轮聊天真正给模型的名单：白名单减去关着的功能。linked = 配了互联电脑且能力页上「互联」开着：
+ * 「问璇玑」开的就是一条聊天，它要能在那台电脑上查、能修的就修（linked_*，不碰本机的盘）
+ */
+export function chatToolNames(featuresOff: readonly FeatureId[], linked = false): string[] {
+  return [...withoutSwitchedOff(CHAT_TOOL_NAMES, (name) => name, featuresOff), ...(linked ? LINKED_TOOL_NAMES : [])];
 }
 
 /** 一条聊天能碰的盘：own 可读可写；readable 只读（附件副本目录 + 用户附上的文件与文件夹） */
@@ -96,8 +101,8 @@ function readRefusal(raw: string, own: string): string {
 }
 
 /** tool_call 上的聊天路径闸；名单外的工具直接拒 */
-export function createChatPathGate(folders: ChatFolders, cwd: string, featuresOff: readonly FeatureId[]) {
-  const allowed = chatToolNames(featuresOff);
+export function createChatPathGate(folders: ChatFolders, cwd: string, featuresOff: readonly FeatureId[], linked = false) {
+  const allowed = chatToolNames(featuresOff, linked);
   const writable = [folders.own];
   const readable = [folders.own, ...folders.readable];
   return async (event: ToolCallLike): Promise<ToolCallGateResult> => {
@@ -224,6 +229,8 @@ export interface ChatToolContext {
   attachedImages: () => readonly string[];
   /** 设置 › 功能里关着的卡（命令的 featuresOff）：它们的工具不注册、不进名单 */
   featuresOff: readonly FeatureId[];
+  /** 「互联」这一组里的 linked_* 进不进聊天（命令的 cloudSessions）；交接与读队友会话不进 */
+  linked?: boolean;
 }
 
 /** 聊天这一轮注册的自定义工具：各工具自己的读写根也只给聊天能碰的地方（路径闸之外的第二道） */
@@ -248,8 +255,9 @@ export function createChatCustomTools(context: ChatToolContext): ToolDefinition[
     }),
     ...createDocxExportTools(broker, sessionId, { cwd: own }),
     ...createBrowserTools(broker, sessionId),
+    ...(context.linked === true ? createLinkedTools(broker, sessionId) : []),
   ];
-  const allowed = chatToolNames(context.featuresOff);
+  const allowed = chatToolNames(context.featuresOff, context.linked === true);
   return tools.filter((tool) => allowed.includes(tool.name)).map(forChat);
 }
 
@@ -258,7 +266,7 @@ export function createChatCustomTools(context: ChatToolContext): ToolDefinition[
  * 白名单同时管内建与自定义（pi 的 isAllowedTool），所以别处多注册一个工具也进不了聊天。
  */
 export function chatSessionTools(context: ChatToolContext): { customTools: ToolDefinition[]; tools: string[] } {
-  return { customTools: createChatCustomTools(context), tools: chatToolNames(context.featuresOff) };
+  return { customTools: createChatCustomTools(context), tools: chatToolNames(context.featuresOff, context.linked === true) };
 }
 
 /** 开轮命令 → 这条聊天能碰的盘：工作台可写；附件副本目录与按原位置附上的文件只读 */
