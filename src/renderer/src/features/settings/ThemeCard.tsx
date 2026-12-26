@@ -13,6 +13,8 @@ function themeTip(value: ThemePreference, t: Messages): string | undefined {
   return undefined;
 }
 
+const THEME_PAIRS = [THEME_PREFERENCES.slice(0, 2), THEME_PREFERENCES.slice(2)];
+
 /** `data-theme-preview` 认除 system 之外的每个真实主题；System 卡的缩略窗对半拼 light + black */
 type PreviewTheme = Exclude<ThemePreference, "system">;
 
@@ -29,13 +31,17 @@ export function ThemePicker(props: {
   const t = useT();
   return (
     <div className="theme-grid" role="group" aria-label={t.settings.theme}>
-      {THEME_PREFERENCES.map((value) => (
-        <ThemeCard
-          key={value}
-          value={value}
-          selected={props.value === value}
-          onSelect={() => props.onChange({ theme: value })}
-        />
+      {THEME_PAIRS.map((pair) => (
+        <div key={pair[0]} className="theme-pair">
+          {pair.map((value) => (
+            <ThemeCard
+              key={value}
+              value={value}
+              selected={props.value === value}
+              onSelect={() => props.onChange({ theme: value })}
+            />
+          ))}
+        </div>
       ))}
     </div>
   );

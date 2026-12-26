@@ -169,3 +169,39 @@ describe("迁移页：不画框，字样不超过四种", () => {
     assert.match(migrationParts[3] ?? "", /<Icon name="chevron-right" size=\{14\}/);
   });
 });
+
+/**
+ * 主题行：行里放得下「名字 + 间距 + 四张卡」就排一行，放不下只退成 2×2。单测量不到真实宽度
+ * （量法是验收时的 CDP 脚本），这里钉住决定它的三处：名字列只留名字的宽、卡两张一组折行、
+ * 列数不挂在页宽断点上。
+ */
+const themeSource = readFileSync(new URL("./ThemeCard.tsx", import.meta.url), "utf8");
+
+describe("主题行：四张卡放得下就一行", () => {
+  it("主题行挂 set-theme-row，名字列下限是名字本身的宽，不是 150px 保底", () => {
+    assert.match(settingsView, /<SettingRow name=\{t\.settings\.theme\} className="set-theme-row">/);
+    assert.match(
+      ruleBody(settingsCss, ".set-row.set-theme-row"),
+      /grid-template-columns:\s*minmax\(max-content,\s*1fr\)\s+minmax\(0,\s*auto\)/,
+    );
+  });
+
+  it("卡片两张一组，组与组之间 flex 折行：只会 4×1 或 2×2，不出 3+1", () => {
+    assert.match(themeSource, /THEME_PAIRS = \[THEME_PREFERENCES\.slice\(0, 2\), THEME_PREFERENCES\.slice\(2\)\]/);
+    assert.match(themeSource, /THEME_PAIRS\.map\([\s\S]*className="theme-pair"[\s\S]*pair\.map\(/);
+    const grid = ruleBody(settingsCss, ".theme-grid");
+    assert.match(grid, /display:\s*flex/);
+    assert.match(grid, /flex-wrap:\s*wrap/);
+    assert.match(grid, /justify-content:\s*flex-end/);
+    assert.doesNotMatch(grid, /grid-template-columns/);
+    const pair = ruleBody(settingsCss, ".theme-pair");
+    assert.match(pair, /display:\s*flex/);
+    assert.doesNotMatch(pair, /flex-wrap:\s*wrap/);
+  });
+
+  it("没有任何 @container 断点去改主题卡的排法（页宽 620 的一栏 / 两栏切换只管节名）", () => {
+    for (const block of settingsCss.matchAll(/@container[^{]*\{([\s\S]*?)\n\}/g)) {
+      assert.doesNotMatch(block[1] ?? "", /theme-/);
+    }
+  });
+});

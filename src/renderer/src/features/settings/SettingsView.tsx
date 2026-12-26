@@ -437,7 +437,7 @@ function General(props: {
   return (
     <div className="set-page">
       <SettingGroup label={t.settings.appearance}>
-        <SettingRow name={t.settings.theme}>
+        <SettingRow name={t.settings.theme} className="set-theme-row">
           <ThemePicker value={props.settings.theme} onChange={props.onChange} />
         </SettingRow>
         <SettingRow name={t.settings.language} info={t.settings.languageInfo}>

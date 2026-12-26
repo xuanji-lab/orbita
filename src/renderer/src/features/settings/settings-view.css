@@ -194,17 +194,22 @@
 
 /* ===== Theme 预览卡（ThemeCard.tsx） ===== */
 
+/* 名字列只留名字本身的宽：150px 的保底会让四张卡在行里明明放得下时也折成两行 */
+.set-row.set-theme-row {
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto);
+}
+
+/* 两张一组再折行：控件列放不下一行四张时只会退成 2×2，不出 3+1 的残行 */
 .theme-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 100px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-3);
 }
 
-/* 四档主题在窄控件列里排 2×2，够宽才排 4×1：不用 flex 挤出 3+1 的残行。 */
-@container setpage (min-width: 620px) {
-  .theme-grid {
-    grid-template-columns: repeat(4, 100px);
-  }
+.theme-pair {
+  display: flex;
+  gap: var(--space-3);
 }
 
 .theme-card {
