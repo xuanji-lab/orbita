@@ -477,7 +477,7 @@ export async function applyReadOthers(
 export const MY_CLOUD_PREFIX_MIN = 6;
 
 const MY_PREAMBLE =
-  "Your own sessions on the linked computers (Claude Code sessions you started there, and read-only copies your other computers shared). " +
+  "Your own sessions on the linked computers (sessions you started there, run by Claude Code or by Orbita with your own model, and read-only copies your other computers shared). " +
   "Read one with read_task, setting `task` to its exact ref (or a unique prefix of at least 6 hex characters of its session id).";
 
 export function buildMyCloudIndex(listing: CloudListing, now: number): string {
