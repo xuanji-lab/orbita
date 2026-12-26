@@ -163,3 +163,34 @@ describe("聊天行菜单的「转交给智能体」", () => {
     match(app, /if \(pendingHandoff\.workspaceId === null\) \{\s*openHandoffSheet\(\);\s*return;\s*\}/, "打开那条聊天之后没开转交小表");
   });
 });
+
+describe("删除一条聊天（C10）", () => {
+  const deleteStep = (workbenchFiles: number | null, t: Messages = zh): MenuItem[] =>
+    sessionMenuItems({
+      meta: meta({ id: "c-9", kind: "chat", workspaceId: null }), t, step: "delete", setStep: () => undefined, idCopied: false, onCopyId: () => undefined,
+      shareable: false, referred: false, localComments: 0, childCount: 0, workbenchFiles, chatTargets: [],
+      chatActions: { setStep: () => undefined, share: () => undefined, toTask: () => undefined },
+      workspaces: WS, moveIds: ["c-9"], onMove: () => undefined, ops, onRename: () => undefined, handoff: null,
+      enterDeleteStep: () => undefined, exitDeleteStep: () => undefined,
+    });
+
+  it("文件夹里有文件：确认那一项说出有几个文件一起删，点了才删", () => {
+    calls.length = 0;
+    const items = deleteStep(3);
+    deepStrictEqual(items.map((item) => item.id), ["cancel", "confirm"]);
+    equal(items[1]?.hint, zh.sidebar.deleteHintFiles(3));
+    match(items[1]?.hint ?? "", /3/);
+    equal(deleteStep(3, en)[1]?.hint, en.sidebar.deleteHintFiles(3));
+    deepStrictEqual(calls, []);
+    items[1]?.onSelect?.();
+    deepStrictEqual(calls, ["remove c-9"]);
+  });
+
+  it("文件夹是空的：同样先确认，只是不提文件", () => {
+    equal(deleteStep(null)[1]?.hint, undefined);
+  });
+
+  it("菜单进删除步时去数这条聊天文件夹里的文件（workbenchStat）", () => {
+    match(read("use-session-menu.ts"), /api\.session\s*\.workbenchStat\(meta\.id\)[\s\S]*?stat\.fileCount > 0\) setWorkbenchFiles\(stat\.fileCount\)/);
+  });
+});

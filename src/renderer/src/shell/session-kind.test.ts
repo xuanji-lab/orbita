@@ -7,7 +7,7 @@ import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
 import { CHAT_ICON } from "../features/remote/remote-chat.ts";
 import { FEATURE_ICON } from "./feature-icons.ts";
-import { remoteSessionKindOf, sessionKindIcon, sessionKindOf } from "./session-kind.ts";
+import { remoteSessionKindOf, remoteStaysOnMode, sessionKindIcon, sessionKindOf } from "./session-kind.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RENDERER_SRC = join(HERE, "..");
@@ -148,5 +148,40 @@ describe("顶栏只有图标与标题：「转交给智能体」搬进侧栏聊�
       .filter((value) => value !== "");
     deepStrictEqual(frames, ["inset 0 0 0 1px var(--color-border-default)"], "「起名字」的框又回到了灰底上看不见的那一档");
     match(css, /\n\.notice-exit \{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--color-border-subtle\)/, "面板上的 .notice-exit 本身不该跟着变");
+  });
+});
+
+describe("开着互联 / 队友会话时新建或切形态：先离开那条会话", () => {
+  const agentTarget = { mirror: MIRROR };
+  const chatTarget = { mirror: { ...MIRROR, chat: true as const } };
+
+  it("切进聊天探索：开着的任务会话收起，开着的共享聊天留着；切回任务 / 编排反过来", () => {
+    equal(remoteStaysOnMode(agentTarget, "chat"), false);
+    equal(remoteStaysOnMode(chatTarget, "chat"), true);
+    equal(remoteStaysOnMode(agentTarget, "agent"), true);
+    equal(remoteStaysOnMode(agentTarget, "orchestrate"), true);
+    equal(remoteStaysOnMode(chatTarget, "agent"), false);
+    equal(remoteStaysOnMode({}, "chat"), false, "没有副本信息的互联会话是任务");
+  });
+
+  it("App 切形态时按它收起互联会话", () => {
+    match(read("App.tsx"), /const changeAppMode = \(next: AppMode\): void => \{\s*changeSettings\(\{ appMode: next \}\);\s*if \(remoteChat !== null && !remoteStaysOnMode\(remoteChat, next\)\) setRemoteChat\(null\);/);
+  });
+
+  it("侧栏里每个新建入口（新聊天、新任务、工作区组的新任务、星系的新任务页）都走 startNew，先收起互联会话", () => {
+    const sidebar = read("shell/Sidebar.tsx");
+    match(sidebar, /const startNew = \(create: \(\) => void\): void => \{\s*props\.remoteChat\.onClose\(\);/);
+    const calls = [...sidebar.matchAll(/session\.newTask(?:In)?\(/g)].length;
+    const wrapped = [...sidebar.matchAll(/startNew\(\(\) => [^\n]*session\.newTask(?:In)?\(/g)].length;
+    ok(calls > 0);
+    equal(wrapped, 4, "四个新建入口都包在 startNew 里");
+    equal(calls, 5, "第五处是星系那一行里 newTask / newTaskIn 二选一，同在一个 startNew 里");
+    match(sidebar, /addLabel=\{t\.sidebar\.newChat\}\s*addIcon="plus"\s*onAdd=\{\(\) => startNew\(\(\) => session\.newTask\(\)\)\}/);
+  });
+
+  it("点开一条聊天行同样先收起互联会话（open）；顶栏的大「+」走 startNewTaskFromTools，也收起", () => {
+    match(read("shell/Sidebar.tsx"), /const open = \(id: string\) => \{\s*props\.remoteChat\.onClose\(\);/);
+    match(read("App.tsx"), /const startNewTaskFromTools = \(\): void => \{[\s\S]*?setRemoteChat\(null\);/);
+    match(read("App.tsx"), /onNewTask=\{startNewTaskFromTools\}/);
   });
 });

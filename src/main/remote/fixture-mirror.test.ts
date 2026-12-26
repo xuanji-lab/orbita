@@ -76,7 +76,7 @@ test("fixture 的归档副本：Sam Lee 两条、jordan（离线）一条、Ines
   }
 });
 
-test("fixture 的聊天副本：Sam Lee 共享了一条聊天、另一条经引用开给同伴，我另一台电脑也有一条；只读、读得出、没有工具调用", () => {
+test("fixture 的聊天副本：Sam Lee 共享了一条聊天、另一条经引用开给同伴，我另一台电脑也有一条；只读、读得出", () => {
   const sessions = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.sessions);
   const chats = sessions.filter((s) => s.origin?.chat === true);
   assert.deepEqual(chats.map((s) => s.author?.name).sort(), ["Alex Lin", "Sam Lee", "Sam Lee"]);
@@ -89,6 +89,21 @@ test("fixture 的聊天副本：Sam Lee 共享了一条聊天、另一条经引�
     const read = fixtureChat.read(ref, undefined);
     assert.ok(read.ok);
     assert.ok(read.records.length >= 2);
-    assert.ok(read.records.every((r) => (r.role === "user" || r.role === "assistant") && r.content.every((b) => b.type === "text")));
   }
+});
+
+test("fixture 的共享聊天带工具活动：读附件、开网页、写进聊天文件夹，同伴只读地看得到；读附件的结果没有内容", () => {
+  const sessions = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.sessions);
+  const shared = sessions.find((s) => s.origin?.chat === true && s.title === "DDPM 和 score matching 到底差在哪");
+  assert.ok(shared !== undefined);
+  const fixtureChat = new RemoteChatFixture("full");
+  const ref = { host: shared.host, dir: shared.dir, sessionId: shared.id };
+  assert.equal(fixtureChat.readOnlyReason(ref), "mirror");
+  const read = fixtureChat.read(ref, undefined);
+  assert.ok(read.ok);
+  const tools = read.records.filter((r) => r.role === "tool");
+  assert.deepEqual(tools.map((r) => (r.role === "tool" ? r.toolName : "")), ["read_pdf", "browser_navigate", "write"]);
+  const pdf = tools[0];
+  assert.ok(pdf !== undefined && pdf.role === "tool");
+  assert.ok(pdf.content.every((block) => block.type !== "text" || block.text === ""));
 });

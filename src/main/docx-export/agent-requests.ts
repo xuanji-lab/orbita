@@ -21,6 +21,7 @@ import {
   type WorkspaceRootsSource,
 } from "../agent/session-roots.ts";
 import { isInside } from "../path-boundary.ts";
+import type { ChatFolders } from "../agent/chat-folders.ts";
 import type { DocxExporter } from "./export.ts";
 
 export interface DocxExportSettings {
@@ -40,9 +41,13 @@ export async function applyDocxExportRequest(
   workspaces: WorkspaceRootsSource,
   settings: () => Promise<DocxExportSettings>,
   event: DocxExportEvent,
+  /** 聊天能碰的盘（main/agent/chat-folders.ts）：源与模板读得到附上的文件，产物只落在聊天自己的文件夹。缺席 = 不分聊天 */
+  chatFolders?: (sessionId: string) => Promise<ChatFolders | null>,
 ): Promise<DocxExportOutcome> {
   try {
-    const roots = await sessionAuthorizedRoots(sessions, workspaces, event.sessionId);
+    const chat = (await chatFolders?.(event.sessionId)) ?? null;
+    const roots = chat !== null ? [chat.own, ...chat.readable] : await sessionAuthorizedRoots(sessions, workspaces, event.sessionId);
+    const outRoots = chat !== null ? [chat.own] : roots;
     if (roots.length === 0) {
       return { ok: false, code: "out-of-scope", error: "This session has no authorized directory.", warnings: [] };
     }
@@ -51,7 +56,7 @@ export async function applyDocxExportRequest(
     const source = await resolveSource(event.request.source, roots, base);
     if ("error" in source) return { ok: false, code: "source-missing", error: source.error, warnings: [] };
 
-    const out = await authorizeOutput(event.request.out, roots, base);
+    const out = await authorizeOutput(event.request.out, outRoots, base);
     if ("error" in out) return { ok: false, code: "out-of-scope", error: out.error, warnings: [] };
 
     let explicitTemplate: string | null = null;

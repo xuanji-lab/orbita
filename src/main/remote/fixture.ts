@@ -97,6 +97,7 @@ import { recordsFromClaudeCodeLines } from "./transcript.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
+import { filesBlockOf } from "../../shared/prompt-attachments.ts";
 import { mismatchDetail, notFoundAfterWrite, sshFingerprint, type OfferedHostKey } from "./host-key.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResult } from "./ssh-exec.ts";
@@ -1592,7 +1593,10 @@ function otherSessionTool(id: string, callId: string, at: number): RemoteRecord 
   return { id, role: "tool", toolCallId: callId, toolName: "read_task", input: {}, content: [], timestamp: at, status: "complete", isError: false, ...mark };
 }
 
-/** 合成的聊天：只有一问一答，没有工具调用 */
+/**
+ * 合成的聊天：一问一答。「DDPM 和 score matching」那条另外带一轮读附件、开网页、写笔记的工具活动——
+ * 附件的读取结果是镜像上传时拿掉内容的样子（mirror-transform 的 attached-file），网页与写进聊天文件夹的笔记照传。
+ */
 const FIXTURE_CHATS: Readonly<Record<string, readonly string[]>> = {
   "DDPM 和 score matching 到底差在哪": [
     "DDPM 和 score matching 到底差在哪？我总觉得是同一件事换了个说法。",
@@ -1605,6 +1609,39 @@ const FIXTURE_CHATS: Readonly<Record<string, readonly string[]>> = {
     "常见的排法：问题与动机 2 页，相关工作 1 页，方法 5 到 6 页，实验 5 页，局限与下一步 1 页，总结 1 页。方法部分先给一张总图，再逐块展开；实验先放主结果表，再放消融。",
   ],
 };
+
+const SAM_CHAT_FOLDER = "/Users/sam/Library/Application Support/Orbita/workbenches/chat-ddpm";
+const SAM_ATTACHED_PAPER = "/Users/sam/Library/Application Support/Orbita/sessions/chat-ddpm.attachments/p1/song2021-sde.pdf";
+
+function chatToolRound(seed: string, at: number): { records: RemoteRecord[]; userId: string } {
+  const userId = `${seed}-ut`;
+  const note = `${SAM_CHAT_FOLDER}/ddpm-vs-score.md`;
+  return {
+    userId,
+    records: [
+      {
+        id: userId,
+        role: "user",
+        content: [
+          { type: "text", text: "附件是 Song 2021 那篇，帮我对一下第 3 节，再查查有没有后来的勘误，最后整理成一页笔记。" },
+          { type: "text", text: filesBlockOf([{ path: SAM_ATTACHED_PAPER, kind: "file" }]) },
+        ],
+        timestamp: at,
+      },
+      assistantCall(`${seed}-at1`, "先读附件第 3 节。", `${seed}-kt1`, "read_pdf", { path: SAM_ATTACHED_PAPER, pages: "5-8" }, at + 4_000),
+      toolItem(`${seed}-tt1`, `${seed}-kt1`, "read_pdf", { path: SAM_ATTACHED_PAPER, pages: "5-8" }, "", at + 6_000),
+      assistantCall(`${seed}-at2`, "再查一下后来的勘误。", `${seed}-kt2`, "browser_navigate", { url: "score-based generative modeling SDE errata" }, at + 9_000),
+      toolItem(`${seed}-tt2`, `${seed}-kt2`, "browser_navigate", { url: "score-based generative modeling SDE errata" }, "Loaded: Search results — 10 results", at + 12_000),
+      assistantCall(`${seed}-at3`, "", `${seed}-kt3`, "write", { path: note, content: "# DDPM 与 score matching\n" }, at + 20_000),
+      toolItem(`${seed}-tt3`, `${seed}-kt3`, "write", { path: note }, `Successfully wrote 1.2 KB to ${note}`, at + 21_000),
+      assistantText(
+        `${seed}-at4`,
+        "第 3 节的式 (6) 就是上面那个系数关系；没有找到勘误。笔记写在这条聊天的文件夹里：ddpm-vs-score.md。",
+        at + 30_000,
+      ),
+    ],
+  };
+}
 
 function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatState {
   const seed = summary.id.slice(0, 8);
@@ -1627,6 +1664,11 @@ function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatStat
       base.records.push(index % 2 === 0 ? userItem(id, text, at + index * 60_000) : assistantText(id, text, at + index * 60_000));
       if (index % 2 === 0) base.authors.push({ recordId: id, author: summary.author });
     });
+    if (title === "DDPM 和 score matching 到底差在哪") {
+      const tools = chatToolRound(seed, summary.lastActiveAt - MIN);
+      base.records.push(...tools.records);
+      base.authors.push({ recordId: tools.userId, author: summary.author });
+    }
     return base;
   }
   if (title === "Baseline FID numbers") {

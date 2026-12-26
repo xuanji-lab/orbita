@@ -3,7 +3,7 @@
  * 事件是单向广播：主进程收到 agent 进程的消息就原样转给所有窗口，不在中间加工。
  */
 import { ipcMain } from "electron";
-import { access } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { mainWindows } from "../window/main-windows.ts";
 import { openRefsAfterSend } from "./open-refs.ts";
@@ -64,6 +64,7 @@ import { SubAgentStore } from "../planet/sub-agents.ts";
 import type { SubAgentTurnIdentity } from "../../shared/sub-agent.ts";
 import { attributionOf, parseChatHandoffSource } from "../../shared/session.ts";
 import { computerUseTurnContext, turnFields } from "./turn-fields.ts";
+import { carryChatFiles, chatFoldersOf } from "./chat-folders.ts";
 import { browserDownloadDir } from "../browser/download-dir.ts";
 import { AgentHost } from "./host.ts";
 
@@ -426,18 +427,31 @@ export function registerAgentIpc(
     return meta === null ? input.kind === "chat" : meta.kind === "chat";
   };
 
+  const chatFolderSource = {
+    readMeta: (id: string) => sessions.readMeta(id),
+    load: async (id: string) => sessions.load(id),
+    workbenchPath: (id: string) => sessions.workbenchPath(id),
+    attachmentsPath: attachmentDirOf,
+  };
+
   /**
-   * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 互联 / 电脑使用。
-   * 工具本身由 runtime 按 chat 整个关掉，这里清空是为了不白读配置、不为聊天连 MCP。
+   * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 互联 / 电脑使用。工具面是 runtime 里聊天的白名单
+   * （读用户给的、写进工作台、内置浏览器，设置 › 功能里关着的那几组不给）；cwd 换成这条聊天的工作台，相对路径与 ls / find 的缺省都落在它里面。
+   * pending：这一轮刚附上的文件（还没进转录），按原位置引用的那些也要读得到。
    */
   const chatTurnFields = async (
     input: SubmitAgentInput | CompactAgentInput,
     provider: ProviderSecrets,
     fresh?: false,
-  ): Promise<ReturnType<typeof turnFields>> =>
-    turnFields({ ...input, workspaceId: null }, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, {
+    pending: readonly SentFileRef[] = [],
+  ): Promise<ReturnType<typeof turnFields>> => {
+    const folders = await chatFoldersOf(chatFolderSource, input.sessionId, { pending, assumeChat: true });
+    const workbench = folders?.own ?? sessions.workbenchPath(input.sessionId);
+    await mkdir(workbench, { recursive: true });
+    const granted = (folders?.readable ?? []).filter((path) => path !== attachmentDirOf(input.sessionId));
+    const fields = turnFields({ ...input, workspaceId: null }, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, {
       skillsDirs: [],
-      directories: { attached: [], workbench: sessions.workbenchPath(input.sessionId) },
+      directories: { attached: [], workbench, ...(granted.length > 0 ? { granted } : {}) },
       mcpServers: {},
       compaction: await readCompaction(input.sessionId, fresh),
       gitAttribution: false,
@@ -446,8 +460,10 @@ export function registerAgentIpc(
       planFirst: false,
       pluginTools: false,
       cloudSessions: false,
-      featuresOff: [],
+      featuresOff: await readFeaturesOff(),
     });
+    return { ...fields, cwd: workbench };
+  };
 
   /**
    * 开轮 / 压缩 / 换模型的装配入口：同 resolveProviderSecrets，但「这家已关闭」按界面语言写成
@@ -506,6 +522,21 @@ export function registerAgentIpc(
     input.files !== undefined && input.files.length > 0
       ? { files: await sessions.saveExternalFiles(input.sessionId, input.files) }
       : {};
+
+  /**
+   * 「转交给智能体」开出的新任务的第一轮：聊天文件夹里的文件复制进新任务的工作台，作为附件列在第一条消息里。
+   * 只在 meta 还没建（真新会话）且载荷带着来源聊天时做；之后的轮次与普通任务一字不差。
+   */
+  const withHandoffFiles = async (input: SubmitAgentInput, sent: { files?: SentFileRef[] }): Promise<{ files?: SentFileRef[] }> => {
+    const fromChat = parseChatHandoffSource(input.fromChat);
+    if (fromChat === null || (await sessions.readMeta(input.sessionId).catch(() => null)) !== null) return sent;
+    const carried = await carryChatFiles((id) => sessions.workbenchPath(id), fromChat.chatId, input.sessionId).catch((cause: unknown) => {
+      console.error(`[agent] 转交时没能把聊天 ${fromChat.chatId} 的文件带进新任务`, cause);
+      return [];
+    });
+    const files = [...(sent.files ?? []), ...carried];
+    return files.length > 0 ? { files } : {};
+  };
 
   ipcMain.handle(ipcChannels.providerBuiltins, () => host.listBuiltins());
 
@@ -653,7 +684,8 @@ export function registerAgentIpc(
     setTurnOrigin(input.sessionId, origin);
     onTurnAbandoned(input.sessionId);
     if (await isChatTurn(input)) {
-      await settleFirstTurn(input, await host.submit({ type: "submit", text: input.text, chat: true, ...(await chatTurnPayload(input)), ...(await chatTurnFields(input, provider, input.autoCompact)) }));
+      const payload = await chatTurnPayload(input);
+      await settleFirstTurn(input, await host.submit({ type: "submit", text: input.text, chat: true, ...payload, ...(await chatTurnFields(input, provider, input.autoCompact, payload.files)) }));
       await maybeGenerateTitle(input);
       return;
     }
@@ -672,7 +704,7 @@ export function registerAgentIpc(
       ...(automationTools ? { automationTools: true } : {}),
       ...(await readSubAgentEnv(input)),
       ...(await sentImages(input)),
-      ...(await sentFileRefs(input)),
+      ...(await withHandoffFiles(input, await sentFileRefs(input))),
       ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}),
       ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}),
       ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}),
@@ -730,7 +762,8 @@ export function registerAgentIpc(
     setTurnOrigin(input.sessionId, "user");
     onTurnAbandoned(input.sessionId);
     if (await isChatTurn(input)) {
-      await settleFirstTurn(input, await host.interrupt({ type: "interrupt", text: input.text, chat: true, ...(await chatTurnPayload(input)), ...(await chatTurnFields(input, provider, input.autoCompact)) }));
+      const payload = await chatTurnPayload(input);
+      await settleFirstTurn(input, await host.interrupt({ type: "interrupt", text: input.text, chat: true, ...payload, ...(await chatTurnFields(input, provider, input.autoCompact, payload.files)) }));
       return;
     }
     // interrupt 是排队消息的「立即发送」分支（会话还忙碌时）：与 submit 同一份组装，

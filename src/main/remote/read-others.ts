@@ -144,7 +144,7 @@ function wherePhrase(workspace: RemoteWorkspace, session: RemoteSessionSummary, 
 const UNSUPPORTED = "This copy was written in a format this version of Orbita can't read. Update Orbita to see it.";
 const UNSUPPORTED_SHORT = "written in a format this version of Orbita can't read";
 const ARCHIVED_SHORT = "archived by its owner (still readable)";
-const CHAT_SHORT = "a plain chat (the model had no tools)";
+const CHAT_SHORT = "a chat (the model could only read the files it was given, browse the web and write into the chat's own folder)";
 
 const listingOrder = (a: Entry, b: Entry): number =>
   Number(a.session.origin?.archived === true) - Number(b.session.origin?.archived === true) || b.session.lastActiveAt - a.session.lastActiveAt;

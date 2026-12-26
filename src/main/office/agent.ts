@@ -19,6 +19,7 @@ import {
 import type { OfficeService } from "./service.ts";
 import type { SessionRootsSource, WorkspaceRootsSource } from "../agent/session-roots.ts";
 import { sessionAuthorizedRoots } from "../agent/session-roots.ts";
+import type { ChatFolders } from "../agent/chat-folders.ts";
 
 /** 会话工作台目录（备份落在这里）。SessionStore 结构上满足它，测试不必造整个 store */
 export interface OfficeWorkbenchSource {
@@ -50,26 +51,46 @@ function validateOps(request: Extract<OfficeAgentRequest, { kind: "edit" }>): { 
  * 一次 office 请求。**任何路径都回执**——挂着不回的话 agent 进程里那次工具调用
  * 会永远等下去（terminalRequest 同一条纪律）。
  */
+/** 智能体会话：工作区 + 附加目录，外加会话自己的工作台（文件面板同样能看到它） */
+async function agentRoots(
+  sessions: SessionRootsSource & OfficeWorkbenchSource,
+  workspaces: WorkspaceRootsSource,
+  sessionId: string,
+): Promise<string[]> {
+  const roots = await sessionAuthorizedRoots(sessions, workspaces, sessionId);
+  try {
+    return [...roots, sessions.workbenchPath(sessionId)];
+  } catch {
+    return roots;
+  }
+}
+
 export async function applyOfficeRequest(
   office: OfficeService,
   sessions: SessionRootsSource & OfficeWorkbenchSource,
   workspaces: WorkspaceRootsSource,
   event: { sessionId: string; request: OfficeAgentRequest },
+  /** 聊天能碰的盘（main/agent/chat-folders.ts）；不是聊天回 null。缺席 = 不分聊天（旧调用方与测试） */
+  chatFolders?: (sessionId: string) => Promise<ChatFolders | null>,
 ): Promise<OfficeAgentOutcome> {
   try {
     const { request } = event;
     if (officeFormatOf(request.file) === null) {
       return { ok: false, error: `Only .xlsx and .pptx are handled here (got "${request.file}")` };
     }
-    const roots = await sessionAuthorizedRoots(sessions, workspaces, event.sessionId);
-    // 工作台也放行（会话自己的草稿区；文件面板同样能看到它）
-    let workbench: string | null = null;
-    try {
-      workbench = sessions.workbenchPath(event.sessionId);
-    } catch {
-      workbench = null;
+    const chat = (await chatFolders?.(event.sessionId)) ?? null;
+    const allowed = chat !== null
+      ? request.kind === "read" ? [chat.own, ...chat.readable] : [chat.own]
+      : await agentRoots(sessions, workspaces, event.sessionId);
+    const real = await realpathInside(request.file, allowed);
+    if (real === null && chat !== null) {
+      return {
+        ok: false,
+        error: request.kind === "read"
+          ? `"${request.file}" was not attached to this chat (or does not exist)`
+          : `"${request.file}" is outside this chat's folder ${chat.own}: copy it there with copy_file and edit the copy`,
+      };
     }
-    const real = await realpathInside(request.file, [...roots, ...(workbench === null ? [] : [workbench])]);
     if (real === null) {
       return {
         ok: false,

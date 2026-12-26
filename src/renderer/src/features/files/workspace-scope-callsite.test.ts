@@ -60,10 +60,10 @@ describe("整个工作区：组件接线", () => {
     assert.match(list, /onClick=\{props\.state\.showMore\}/, "「再显示」按钮没接上");
   });
 
-  it("范围开关只在属于工作区的会话里出现；列表只在「整个工作区」生效时取数", () => {
+  it("范围开关只在属于工作区的会话里出现（聊天里不出）；列表只在「整个工作区」生效时取数", () => {
     const panel = read("FilesPanel.tsx");
-    assert.match(panel, /\{scopeAvailable\(workspaceId\) && \(\s*<div className="files-scope">/);
-    assert.match(panel, /const wholeWorkspace = effectiveScope\(scope, workspaceId\) === "workspace";/);
+    assert.match(panel, /\{scopeAvailable\(workspaceId\) && workspaceControlsShown\(props\.chat === true\) && \(\s*<div className="files-scope">/);
+    assert.match(panel, /const wholeWorkspace = workspaceControlsShown\(props\.chat === true\) && effectiveScope\(scope, workspaceId\) === "workspace";/);
     assert.match(panel, /useWorkspaceFiles\(workspaceId, wholeWorkspace\)/);
   });
 

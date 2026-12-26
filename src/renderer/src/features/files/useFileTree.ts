@@ -3,6 +3,7 @@ import { api } from "../../api";
 import { useLocale, useT } from "../../locale.ts";
 import { failMessage } from "../../fail-message.ts";
 import type { FileEntry, FileRoot } from "@shared/files";
+import { treeRootsFor } from "./chat-files-view.ts";
 import type { Workspace } from "@shared/workspace";
 import { mergeRefresh, refreshTargets } from "./tree-view";
 
@@ -68,6 +69,8 @@ export function useFileTree(
    * 列目录 / 刷新的请求全部带上；主进程按 id 解路径，白名单随请求生效。
    */
   extraWorkspaceId: string | null = null,
+  /** 聊天探索：树里只留聊天自己的文件夹（chat-files-view.ts） */
+  chat = false,
 ): FileTreeState {
   const t = useT();
   const locale = useLocale();
@@ -134,6 +137,7 @@ export function useFileTree(
       // sessionId null（新任务没发首条消息）时主进程不出 session 根，面板不用再过滤
       const { visible, attachments, cited, subsessions } = splitRoots(
         await api.files.roots({ sessionId, workspaceId, ...(extraWorkspaceId === null ? {} : { extraWorkspaceId }) }),
+        chat,
       );
       setRoots(visible);
       setAttachmentsRoot(attachments);
@@ -148,7 +152,7 @@ export function useFileTree(
     } finally {
       setRootsLoading(false);
     }
-  }, [sessionId, workspaceId, extraWorkspaceId, loadDir, t, locale]);
+  }, [sessionId, workspaceId, extraWorkspaceId, chat, loadDir, t, locale]);
 
   useEffect(() => {
     generationRef.current += 1;
@@ -206,6 +210,7 @@ export function useFileTree(
       try {
         const { visible, attachments, cited, subsessions } = splitRoots(
           await api.files.roots({ sessionId, workspaceId, ...(extraWorkspaceId === null ? {} : { extraWorkspaceId }) }),
+          chat,
         );
         if (generationRef.current !== generation) return;
         const results = new Map<string, readonly FileEntry[] | null>();
@@ -259,7 +264,7 @@ export function useFileTree(
         setRefreshing(false);
       }
     })();
-  }, [sessionId, workspaceId, extraWorkspaceId, t, locale]);
+  }, [sessionId, workspaceId, extraWorkspaceId, chat, t, locale]);
 
   /**
    * agent 一轮跑完自动刷新：agent 写盘是面板过期的头号来源。**任何会话**的 phase
@@ -295,14 +300,17 @@ export function useFileTree(
 }
 
 /** fs:roots 的回执拆成「进树的根」与「只进白名单的附件根 / 引用过的 PDF 根 / 子会话工作台」 */
-function splitRoots(all: readonly FileRoot[]): {
+function splitRoots(all: readonly FileRoot[], chat: boolean): {
   visible: FileRoot[];
   attachments: FileRoot | null;
   cited: FileRoot[];
   subsessions: FileRoot[];
 } {
   return {
-    visible: all.filter((root) => root.kind !== "attachments" && root.kind !== "cited" && root.kind !== "subsession"),
+    visible: treeRootsFor(
+      all.filter((root) => root.kind !== "attachments" && root.kind !== "cited" && root.kind !== "subsession"),
+      chat,
+    ),
     attachments: all.find((root) => root.kind === "attachments") ?? null,
     cited: all.filter((root) => root.kind === "cited"),
     subsessions: all.filter((root) => root.kind === "subsession"),

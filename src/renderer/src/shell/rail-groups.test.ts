@@ -10,7 +10,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RAIL_GROUP_IDS, layoutRail, withGroupRules, type RailGroupId, type RailPlacement } from "./rail-groups.ts";
+import { panelSwitchedOff } from "../feature-switches.ts";
+import type { FeatureId } from "../../../shared/settings.ts";
+import { CHAT_PANELS, CHAT_RAIL_IDS, RAIL_GROUP_IDS, chatRailItems, layoutRail, withGroupRules, type RailGroupId, type RailPlacement } from "./rail-groups.ts";
 
 interface Item extends RailPlacement {
   id: string;
@@ -159,5 +161,46 @@ describe("结构守卫", () => {
   it("Menu 的分隔项不进键盘光标、搜索时被丢弃", () => {
     assert.match(menu, /item\.header !== true && item\.rule !== true/);
     assert.match(menu, /if \(item\.rule === true\) continue;/);
+  });
+});
+
+describe("聊天探索的右栏（C7）", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const read = (path: string): string => readFileSync(join(here, path), "utf8");
+  const everything: Item[] = [
+    ...entries({ subsessions: true, plugins: true, intent: true, automation: true }),
+    item("docs", "session"),
+    item("slides", "session"),
+    item("orchestra", "agent"),
+    item("something-added-later", "agent"),
+  ];
+
+  it("只留文件、文档、演示、内置浏览器（外加右下的设置）；以后加的入口不会顺带进来", () => {
+    assert.deepEqual([...CHAT_RAIL_IDS], ["files", "docs", "slides", "browser", "settings"]);
+    const layout = layoutRail(chatRailItems(everything));
+    assert.deepEqual(layout.stack.flatMap((part) => part.items.map((entry) => entry.id)), ["files", "docs", "slides", "browser"]);
+    assert.deepEqual(layout.dock.map((entry) => entry.id), ["settings"]);
+    assert.deepEqual(layout.more, []);
+  });
+
+  it("聊天里能开的面板只有文件、文档、演示", () => {
+    assert.deepEqual([...CHAT_PANELS].sort(), ["docs", "files", "slides"]);
+  });
+
+  it("RightRail 在聊天里按白名单过滤，App 传的是 chat，切进聊天时收起名单外的面板", () => {
+    assert.match(read("RightRail.tsx"), /props\.chat === true \? chatRailItems\(all\) : all/);
+    const app = read("../App.tsx");
+    assert.match(app, /chat=\{chatMode\}/);
+    assert.match(app, /!CHAT_PANELS\.has\(rightPanel\)/);
+  });
+
+  it("功能开关在聊天里同样藏入口：浏览器关掉没有内置浏览器，文档与演示关掉没有文档、演示；别的卡不动聊天的右栏", () => {
+    const visible = (off: FeatureId[]): string[] =>
+      layoutRail(chatRailItems(everything).filter((entry) => !panelSwitchedOff(entry.id, off))).stack.flatMap((part) => part.items.map((entry) => entry.id));
+    assert.deepEqual(visible([]), ["files", "docs", "slides", "browser"]);
+    assert.deepEqual(visible(["browser", "docs-slides"]), ["files"]);
+    assert.deepEqual(visible(["browser"]), ["files", "docs", "slides"]);
+    assert.deepEqual(visible(["memory", "automation", "sub-sessions", "paper", "office", "terminal"]), ["files", "docs", "slides", "browser"]);
+    assert.match(read("RightRail.tsx"), /const items = props\.chat === true \? chatRailItems\(all\) : all;\s*const layout = layoutRail\(items\.filter\(\(item\) => !panelSwitchedOff\(item\.id, off\)\)\);/);
   });
 });

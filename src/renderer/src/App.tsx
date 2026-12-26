@@ -44,7 +44,7 @@ import { Sidebar, type Overlay } from "./shell/Sidebar";
 import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
-import { remoteSessionKindOf } from "./shell/session-kind.ts";
+import { remoteSessionKindOf, remoteStaysOnMode } from "./shell/session-kind.ts";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
 import { RemoteFolders } from "./features/remote/RemoteFolders.tsx";
 import { shownWorkspaceOf } from "./features/remote/attached-dirs.ts";
@@ -78,6 +78,7 @@ import { useFocusShell } from "./features/focus/use-focus-shell.tsx";
 import { docPanelLayout } from "./features/doc-panel/doc-panel-width.ts";
 import { DocPaperContext, effectivePaper } from "./features/doc-panel/doc-paper.ts";
 import { RightRail, type RailEntry, type RightPanelKind } from "./shell/RightRail";
+import { CHAT_PANELS } from "./shell/rail-groups.ts";
 import {
   composeEntry,
   forgetMissing,
@@ -686,9 +687,9 @@ export function App() {
     const workspace = session.workspaces.find((item) => item.id === target);
     if (workspace !== undefined) session.newTaskIn(workspace);
   }, [orchestrate, overlay, session]);
-  // 聊天探索没有「这条会话」那一组面板：切进来时开着的那一块收起
+  // 聊天探索只有文件、文档、演示三块面板：切进来时开着的别的那一块收起
   useEffect(() => {
-    if (chatMode && rightPanel !== null && CHAT_HIDDEN_PANELS.has(rightPanel)) setRightPanel(null);
+    if (chatMode && rightPanel !== null && !CHAT_PANELS.has(rightPanel)) setRightPanel(null);
   }, [chatMode, rightPanel]);
   // 切回单智能体时「编排」面板没有内容可画（它只属于编排形态）：收起右栏，不留一块空白框
   useEffect(() => {
@@ -917,6 +918,7 @@ export function App() {
   }, [mainOpenId, openKind, changeSettings]);
   const changeAppMode = (next: AppMode): void => {
     changeSettings({ appMode: next });
+    if (remoteChat !== null && !remoteStaysOnMode(remoteChat, next)) setRemoteChat(null);
     if (mainOpenId !== "" && (next === "chat") !== viewingChat) session.newTask();
   };
 
@@ -2608,6 +2610,7 @@ export function App() {
               ) : shownPanel === "files" ? (
                 <FilesPanel
                 session={session}
+                chat={chatMode}
                 escapeRef={filesEscapeRef}
                 citeFocus={citeFocus}
                 focusWorkspaceId={focusFilesView?.workspaceId ?? null}
@@ -2846,7 +2849,7 @@ export function App() {
           railEntries={railEntries}
           intentAvailable={settings.experimentalFeatures?.["intent-system"] === true}
           orchestraAvailable={orchestrate}
-          sessionPanels={!chatMode}
+          chat={chatMode}
           automation={{ running: runningCount(automations.automations) }}
           subSessions={
             channelParentId !== null && hasSubSessions
@@ -2897,7 +2900,6 @@ export function App() {
 }
 
 /** 右栏面板种类 → 面板打开次数的键。「这条任务」（context）按页签分成 task / context，不在表里 */
-const CHAT_HIDDEN_PANELS: ReadonlySet<RightPanelKind> = new Set<RightPanelKind>(["context", "review", "files", "docs", "slides", "subsessions"]);
 
 const PANEL_USAGE_KEY_OF: Partial<Record<RightPanelKind, PanelUsageKey>> = {
   files: "files",

@@ -149,6 +149,7 @@ import { registerLatexIpc } from "./latex/ipc.ts";
 import { OFFICE_BACKUP_DIR, registerOfficeIpc } from "./office/ipc.ts";
 import { removeEmptyLegacyOfficeBackupDirs } from "./office/legacy-backups.ts";
 import { applyOfficeRequest } from "./office/agent.ts";
+import { chatFoldersOf, mirrorOutputRoots } from "./agent/chat-folders.ts";
 import { applyDocxExportRequest } from "./docx-export/agent-requests.ts";
 import { createDocxExporter, printReferenceDoc, spawnPandoc } from "./docx-export/export.ts";
 import { createPandocProbe } from "./docx-export/probe.ts";
@@ -766,7 +767,7 @@ void app.whenReady().then(async () => {
             digests: (ids) => statusDigests.digests(ids),
             children: async (id) => childSessions(await sessions.list(), id),
             roots: async (owner) =>
-              (await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })).map((root) => root.path),
+              mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),
           },
           meta,
         ),
@@ -880,6 +881,9 @@ void app.whenReady().then(async () => {
     userDownloadDir: () => browserDownloadDir(settings),
     // 与每轮告诉 agent 的目录清单同一个来源（resolveTurnDirectories）：工作台、附加目录，外加 cwd 与浏览器下载
     sessionRoots: async (sessionId) => {
+      // 聊天开得了的本地网页只在它能读的范围里：自己的文件夹、附件副本与附上的文件（main/agent/chat-folders.ts）
+      const chat = await chatFoldersOf(sessions, sessionId);
+      if (chat !== null) return [chat.own, ...chat.readable];
       const meta = await sessions.readMeta(sessionId);
       const directories = await resolveTurnDirectories(workspaces, sessions, channels, {
         sessionId,
@@ -1762,6 +1766,7 @@ void app.whenReady().then(async () => {
           };
         },
         event,
+        (sessionId) => chatFoldersOf(sessions, sessionId),
       )
         .then((outcome) => agentHost.answerDocxExport(event.requestId, outcome))
         .catch((cause: unknown) =>
@@ -1777,7 +1782,7 @@ void app.whenReady().then(async () => {
     // LaTeX：agent 的 compile_latex——latexmk 进程与 .log 解析都在主进程（terminalRequest
     // 同一条边界）。同样任何路径都回执，否则那次工具调用会永远等下去
     if (event.type === "officeRequest") {
-      void applyOfficeRequest(office, sessions, workspaces, event)
+      void applyOfficeRequest(office, sessions, workspaces, event, (sessionId) => chatFoldersOf(sessions, sessionId))
         .then((outcome) => agentHost.answerOffice(event.requestId, outcome))
         .catch((cause: unknown) =>
           agentHost.answerOffice(event.requestId, {

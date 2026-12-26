@@ -54,3 +54,15 @@ export function layoutRail<T extends RailPlacement>(items: readonly T[]): RailLa
 export function withGroupRules<T, R>(groups: readonly RailGroupItems<T>[], rule: (before: RailGroupId) => R): (T | R)[] {
   return groups.flatMap((entry, index) => (index === 0 ? entry.items : [rule(entry.group), ...entry.items]));
 }
+
+/**
+ * 聊天探索的右栏只有它用得上的：文件（这条聊天自己的文件夹）、文档、演示、内置浏览器，外加右下的设置。
+ * 名单是白名单：智能体那边以后加的入口不会顺带出现在聊天里。
+ */
+export const CHAT_RAIL_IDS = ["files", "docs", "slides", "browser", "settings"] as const;
+/** 聊天里能开的右栏面板（浏览器是独立窗口，不占面板位） */
+export const CHAT_PANELS: ReadonlySet<string> = new Set(["files", "docs", "slides"]);
+
+export function chatRailItems<T extends { id: string }>(items: readonly T[]): T[] {
+  return items.filter((item) => (CHAT_RAIL_IDS as readonly string[]).includes(item.id));
+}

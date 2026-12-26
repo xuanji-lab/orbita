@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FeatureId } from "../shared/settings.ts";
 import { SUB_AGENT_TOOL_NAMES } from "./sub-agent-tools.ts";
+import { CHAT_TOOL_NAMES } from "./chat-tools.ts";
+import { FEATURE_TOOL_NAMES } from "./feature-tools.ts";
 import { TOOLS_FINGERPRINT_KEY } from "./prompt-stability.ts";
 
 const RUNTIME = fileURLToPath(new URL("./runtime.ts", import.meta.url));
@@ -117,6 +119,8 @@ async function submit(options: {
   sessionMemory?: boolean;
   files?: boolean;
   sessionId?: string;
+  chat?: boolean;
+  answerPreferences?: { global?: string };
 }): Promise<Turn> {
   const sessionId = options.sessionId ?? `s${++sessionCount}`;
   const bodyCount = bodies.length;
@@ -146,6 +150,8 @@ async function submit(options: {
     ...(options.featuresOff.length > 0 ? { featuresOff: options.featuresOff } : {}),
     ...(options.subAgentTools === true ? { subAgentTools: true } : {}),
     ...(options.sessionMemory === true ? { sessionMemory: true } : {}),
+    ...(options.chat === true ? { chat: true, directories: { attached: [], workbench: join(root, "cwd") } } : {}),
+    ...(options.answerPreferences !== undefined ? { answerPreferences: options.answerPreferences } : {}),
   });
   await waitFor(
     () => events.slice(eventCount).find((event) => event.type === "failed" || (event.type === "phase" && event.sessionId === sessionId && event.phase === "idle")),
@@ -160,6 +166,7 @@ async function submit(options: {
 
 const toolNames = (body: RequestBody): string[] => (body.tools ?? []).map((tool) => tool.function?.name ?? "");
 const userText = (body: RequestBody): string => JSON.stringify((body.messages ?? []).filter((message) => message.role === "user"));
+const systemText = (body: RequestBody): string => JSON.stringify((body.messages ?? []).filter((message) => message.role === "system" || message.role === "developer"));
 const recalled = (turn: Turn): boolean => turn.events.some((event) => event.type === "memoryRecallRequest");
 
 describe("功能开关：真开轮路径上模型收到什么", () => {
@@ -218,5 +225,64 @@ describe("功能开关：附件说明里的 read_docx", () => {
     const text = userText((await submit({ featuresOff: ["office"], files: true })).body);
     assert.match(text, /attached-files/);
     assert.doesNotMatch(text, /read_docx/);
+  });
+});
+
+describe("功能开关：聊天探索的一轮", () => {
+  const owned = (...ids: FeatureId[]): string[] => ids.flatMap((id) => FEATURE_TOOL_NAMES[id] ?? []);
+
+  test("什么都没关：聊天拿到整份名单，提示词讲浏览器与 Office 的读法", async () => {
+    const turn = await submit({ featuresOff: [], chat: true });
+    assert.deepEqual(toolNames(turn.body).sort(), [...CHAT_TOOL_NAMES].sort());
+    const system = systemText(turn.body);
+    for (const name of ["read_docx", "read_office", "request_user_action"]) assert.ok(system.includes(name), `${name} 应在提示词里`);
+  });
+
+  test("浏览器与文档演示关着：这两组的工具不进清单，提示词不提它们；常开的与 Office 照旧", async () => {
+    const turn = await submit({ featuresOff: ["browser", "docs-slides"], chat: true });
+    const names = toolNames(turn.body);
+    const system = systemText(turn.body);
+    for (const name of owned("browser", "docs-slides")) {
+      assert.ok(!names.includes(name), `${name} 不该在清单里`);
+      assert.ok(!system.includes(name), `${name} 不该在提示词里`);
+    }
+    for (const name of ["read", "write", "read_pdf", "copy_file", "read_office", "read_docx", "export_docx"]) assert.ok(names.includes(name), `${name} 应在清单里`);
+  });
+
+  test("Office 关着：read_office / edit_office / read_docx / edit_docx 都不在，提示词与附件说明都不提", async () => {
+    const turn = await submit({ featuresOff: ["office"], chat: true, files: true });
+    const names = toolNames(turn.body);
+    const system = systemText(turn.body);
+    for (const name of owned("office")) {
+      assert.ok(!names.includes(name), `${name} 不该在清单里`);
+      assert.ok(!system.includes(name), `${name} 不该在提示词里`);
+    }
+    assert.match(userText(turn.body), /attached-files/);
+    assert.doesNotMatch(userText(turn.body), /read_docx/);
+    assert.ok(names.includes("browser_navigate") && names.includes("slides_create"));
+  });
+
+  test("记忆、自动化、子会话、可见终端以及技能插件、互联、外部会话关着：聊天的清单与提示词一字不差", async () => {
+    const control = await submit({ featuresOff: [], chat: true, sessionId: "chat-control" });
+    const off = await submit({
+      featuresOff: ["memory", "automation", "sub-sessions", "terminal", "skills-plugins", "interconnect", "external-sessions"],
+      chat: true,
+      sessionId: "chat-others-off",
+    });
+    assert.deepEqual(toolNames(off.body), toolNames(control.body));
+    assert.equal(systemText(off.body).replaceAll("chat-others-off", "chat-control"), systemText(control.body));
+  });
+
+  test("论文工具关着：聊天只少 export_docx（FEATURE_TOOL_NAMES 里它归论文工具），提示词不变", async () => {
+    const control = await submit({ featuresOff: [], chat: true, sessionId: "chat-paper-on" });
+    const off = await submit({ featuresOff: ["paper"], chat: true, sessionId: "chat-paper-off" });
+    assert.deepEqual(toolNames(off.body).sort(), toolNames(control.body).filter((name) => name !== "export_docx").sort());
+    assert.equal(systemText(off.body).replaceAll("chat-paper-off", "chat-paper-on"), systemText(control.body));
+  });
+
+  test("回答偏好：聊天的一轮不带，智能体的一轮带（对照）", async () => {
+    const preference = "答案先给结论-偏好探针";
+    assert.doesNotMatch(userText((await submit({ featuresOff: [], chat: true, answerPreferences: { global: preference } })).body), new RegExp(preference));
+    assert.match(userText((await submit({ featuresOff: [], answerPreferences: { global: preference } })).body), new RegExp(preference));
   });
 });

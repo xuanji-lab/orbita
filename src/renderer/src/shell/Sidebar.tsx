@@ -396,6 +396,12 @@ export function Sidebar(props: {
     props.onOverlay(null);
     session.openSession(id);
   };
+  /** 新建（聊天、任务、星系的新任务页）同点开一条本地会话：主对话区开着的互联 / 队友会话先收起，设置 / 看板退掉 */
+  const startNew = (create: () => void): void => {
+    props.remoteChat.onClose();
+    props.onOverlay(null);
+    create();
+  };
 
   /** 切形态：只翻 settings.appMode；切进编排后落在哪座星系由 App 的落点 effect 定（启动时已是编排也走它） */
   const switchMode = (next: AppMode): void => {
@@ -807,10 +813,7 @@ export function Sidebar(props: {
               label={t.sidebar.chats}
               addLabel={t.sidebar.newChat}
               addIcon="plus"
-              onAdd={() => {
-                props.onOverlay(null);
-                session.newTask();
-              }}
+              onAdd={() => startNew(() => session.newTask())}
             />
             {sessionList.error !== null && <ListError message={sessionList.error} onRetry={session.reloadSessions} />}
             {session.loads.sessions.kind === "loading" && liveChats.length === 0 ? (
@@ -872,12 +875,10 @@ export function Sidebar(props: {
                   active={activeAgentId === (workspace?.id ?? null)}
                   designing={props.designingWorkspaceId === (workspace?.id ?? null) && workspace !== null}
                   now={now}
-                  onOpen={() => {
+                  onOpen={() =>
                     // 盖着设置 / 周看板时先退掉，再落到这座星系自己的 New Task 页
-                    props.onOverlay(null);
-                    if (workspace === null) session.newTask();
-                    else session.newTaskIn(workspace);
-                  }}
+                    startNew(() => (workspace === null ? session.newTask() : session.newTaskIn(workspace)))
+                  }
                   onRename={(name) => workspace !== null && session.renameWorkspace(workspace.id, name)}
                   onRemove={() => workspace !== null && session.removeWorkspace(workspace.id)}
                   onBrowse={() => workspace !== null && props.onBrowseWorkspace(workspace.id)}
@@ -1007,8 +1008,7 @@ export function Sidebar(props: {
                           unfoldGroup(current, foldKeyForWorkspace(workspace.id)),
                         );
                         // 插件页只占主槽、侧栏列表还在：新任务要把它退掉，不然点了没反应
-                        props.onOverlay(null);
-                        session.newTaskIn(workspace);
+                        startNew(() => session.newTaskIn(workspace));
                       }}
                       onRename={(name) => session.renameWorkspace(workspace.id, name)}
                       onRemove={() => session.removeWorkspace(workspace.id)}
@@ -1056,8 +1056,7 @@ export function Sidebar(props: {
                   onAdd={() => {
                     // 同上：新任务落 TASKS，先展开再建
                     setGroups((current) => unfoldGroup(current, TASKS_FOLD_KEY));
-                    props.onOverlay(null);
-                    session.newTask();
+                    startNew(() => session.newTask());
                   }}
                   count={ageDays === null ? undefined : loose.length}
                   folded={tasksFolded}
