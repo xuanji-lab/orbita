@@ -102,7 +102,7 @@ function aborted(signal: AbortSignal): Promise<never> {
 }
 
 /**
- * 分块取整份进 temp（已建好的空文件），每块核对 sig 与第一块一致、长度不越过 size。取完核 sha256（有的话）。
+ * 分块取整份进 temp（已建好的空文件），每块核对 sig 与第一块一致、长度正好是 size。取完核 sha256（有的话）。
  * 失败抛 FileReadError；取消时在飞的那一块不等它回来
  */
 export async function fetchInto(
@@ -118,18 +118,23 @@ export async function fetchInto(
   let received = 0;
   let firstSig: string | null = null;
   options.onProgress?.(0);
-  while (received < expected.size || firstSig === null) {
-    const length = Math.max(1, Math.min(chunkBytes, expected.size - received));
+  // 最后一块多要 1 个字节：多回来了 = 变长了；回得比要的少 = 到头了，不再多问一次
+  for (;;) {
+    const remaining = expected.size - received;
+    const length = Math.min(chunkBytes, remaining + 1);
     const chunk = await Promise.race([reader.read(received, length), stop]);
     firstSig ??= chunk.sig;
     if (chunk.sig !== firstSig) throw new FileReadError("changed", "the file changed on the linked computer while it was being read");
-    if (chunk.data.length === 0 && received < expected.size) throw new FileReadError("changed", "the file got shorter while it was being read");
-    if (received + chunk.data.length > expected.size) throw new FileReadError("changed", "the file got longer while it was being read");
+    if (chunk.data.length > remaining) throw new FileReadError("changed", "the file got longer while it was being read");
+    if (chunk.data.length === 0) {
+      if (remaining > 0) throw new FileReadError("changed", "the file got shorter while it was being read");
+      break;
+    }
     await handle.write(chunk.data, 0, chunk.data.length, received);
     hash.update(chunk.data);
     received += chunk.data.length;
     options.onProgress?.(received);
-    if (expected.size === 0) break;
+    if (received === expected.size && chunk.data.length < length) break;
   }
   const digest = reader.sha256();
   if (digest !== null && hash.digest("hex") !== digest) throw new FileReadError("changed", "content does not match its sha256");

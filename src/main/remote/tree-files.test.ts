@@ -26,6 +26,7 @@ afterEach(async () => {
 /** 内存里一份文件；facts / read 各数次数，hooks 能在第几块时改它 */
 function memoryReader(initial: Buffer, options: { name?: string; size?: number; onRead?: (offset: number) => Promise<void> | void; sigAt?: (offset: number) => string } = {}) {
   let data = initial;
+  let pending: Buffer | null = null;
   let version = 1;
   const counts = { facts: 0, reads: 0 };
   const reader: RemoteFileReader = {
@@ -36,13 +37,22 @@ function memoryReader(initial: Buffer, options: { name?: string; size?: number; 
     read: async (offset, length) => {
       counts.reads += 1;
       await options.onRead?.(offset);
-      return { data: data.subarray(offset, offset + length), sig: options.sigAt?.(offset) ?? `v${String(version)}` };
+      const out = { data: data.subarray(offset, offset + length), sig: options.sigAt?.(offset) ?? `v${String(version)}` };
+      if (pending !== null) {
+        data = pending;
+        pending = null;
+      }
+      return out;
     },
     sha256: () => null,
   };
   return {
     reader,
     counts,
+    /** 第一块读完后文件换成 next，签名不变（只看签名的话察觉不到） */
+    changeAfterFirstRead: (next: Buffer) => {
+      pending = next;
+    },
     change: (next: Buffer) => {
       data = next;
       version += 1;
@@ -109,6 +119,20 @@ describe("PreviewCache", () => {
     assert.equal(result.ok === false && result.failure, "changed");
     assert.deepEqual(await readdir(join(dir, "cache", "view")), []);
     assert.deepEqual(await readdir(join(dir, "cache", "stage")), []);
+  });
+
+  test("取的途中变长、变短（签名没变）→ changed，缓存里不留那份", async () => {
+    const mib = 1024 * 1024;
+    for (const next of [Buffer.alloc(5 * mib + 500, 1), Buffer.alloc(3 * mib, 1)]) {
+      const cache = new PreviewCache({ dir: join(dir, "cache") });
+      const mem = memoryReader(Buffer.alloc(5 * mib, 1));
+      mem.changeAfterFirstRead(next);
+      const result = await cache.preview(treeFile, mem.reader, null);
+      assert.equal(result.ok === false && result.failure, "changed", `${String(next.length)} 字节`);
+      assert.deepEqual(await readdir(join(dir, "cache", "view")), []);
+      assert.deepEqual(await readdir(join(dir, "cache", "stage")), []);
+      await removeTree(join(dir, "cache"));
+    }
   });
 
   test("文件不在了 → missing；启动后第一次用把上一次运行留下的清掉", async () => {
@@ -197,6 +221,23 @@ describe("downloadFile", () => {
     const cancelled = await downloadFile({ reader: slow.reader, chooseTarget: async (name) => join(dir, name), onProgress: () => undefined, signal: controller.signal, chunkBytes: 300 }, DOWNLOAD);
     assert.deepEqual(cancelled, { downloadId: DOWNLOAD, state: "cancelled", dismissed: false });
     assert.deepEqual(await readdir(dir), []);
+  });
+
+  test("途中变长、变短（签名没变）→ changed，选的名字上什么都没有", async () => {
+    for (const next of [Buffer.alloc(1500, 3), Buffer.alloc(500, 3)]) {
+      const mem = memoryReader(Buffer.alloc(1000, 3), { name: "run.bin" });
+      mem.changeAfterFirstRead(next);
+      const result = await downloadFile({ reader: mem.reader, chooseTarget: async (name) => join(dir, name), onProgress: () => undefined, signal: new AbortController().signal, chunkBytes: 300 }, DOWNLOAD);
+      assert.equal(result.state === "failed" && result.failure, "changed", `${String(next.length)} 字节`);
+      assert.deepEqual(await readdir(dir), []);
+    }
+  });
+
+  test("正好是块的整数倍：最后多问一次确认到头了", async () => {
+    const mem = memoryReader(Buffer.alloc(900, 3), { name: "run.bin" });
+    const result = await downloadFile({ reader: mem.reader, chooseTarget: async (name) => join(dir, name), onProgress: () => undefined, signal: new AbortController().signal, chunkBytes: 300 }, DOWNLOAD);
+    assert.equal(result.state, "done");
+    assert.equal((await readFile(join(dir, "run.bin"))).length, 900);
   });
 
   test("超过下载上限不问存哪；保存框关掉什么都不写", async () => {

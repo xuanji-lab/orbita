@@ -31,6 +31,7 @@ interface Reply {
   ok: boolean;
   data: Record<string, unknown>;
   error: string | null;
+  message: string | null;
 }
 
 function runHelper(cmd: string, args: Record<string, unknown>): Promise<Reply> {
@@ -40,8 +41,8 @@ function runHelper(cmd: string, args: Record<string, unknown>): Promise<Reply> {
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
     child.on("error", reject);
     child.on("close", () => {
-      const parsed = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null") as { ok: boolean; data?: Record<string, unknown>; error?: { code: string } };
-      resolve({ ok: parsed.ok, data: parsed.data ?? {}, error: parsed.error?.code ?? null });
+      const parsed = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null") as { ok: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } };
+      resolve({ ok: parsed.ok, data: parsed.data ?? {}, error: parsed.error?.code ?? null, message: parsed.error?.message ?? null });
     });
     child.stdin.end(`${JSON.stringify({ cmd, args })}\n`);
   });
@@ -51,6 +52,8 @@ const ID_ME = "aa".repeat(16);
 const main = (): string => join(home, "srv", "gen");
 const attached = (): string => join(home, "data", "cifar10");
 const outside = (): string => join(home, "private");
+/** 另一个登记过的工作区：它的文件夹不是 gen 的根 */
+const neighbour = (): string => join(home, "srv", "games");
 
 interface Entry {
   name: string;
@@ -78,6 +81,8 @@ async function setup(): Promise<void> {
   await mkdir(join(main(), ".cache"), { recursive: true });
   await mkdir(attached(), { recursive: true });
   await mkdir(outside(), { recursive: true });
+  await mkdir(neighbour(), { recursive: true });
+  await writeFile(join(neighbour(), "seed.txt"), "42");
   await writeFile(join(main(), "README.md"), "# gen\n");
   await writeFile(join(main(), "b.txt"), "0123456789");
   await writeFile(join(main(), ".env"), "X=1\n");
@@ -87,7 +92,12 @@ async function setup(): Promise<void> {
   await utimes(join(main(), "b.txt"), 1_700_000_000, 1_700_000_000);
   await writeFile(
     join(shared, "workspaces.json"),
-    JSON.stringify({ workspaces: [{ id: "ws-0123456789ab", dir: main(), name: "gen", attached: [{ dir: attached(), addedBy: { id: ID_ME }, addedAt: 5 }] }] }),
+    JSON.stringify({
+      workspaces: [
+        { id: "ws-0123456789ab", dir: main(), name: "gen", attached: [{ dir: attached(), addedBy: { id: ID_ME }, addedAt: 5 }] },
+        { id: "ws-ba9876543210", dir: neighbour(), name: "games", attached: [] },
+      ],
+    }),
   );
 }
 
@@ -131,6 +141,35 @@ describe("tree-list", () => {
     assert.equal((await list(outside())).error, "forbidden");
     assert.equal((await list(join(main(), "..", "private"))).error, "forbidden");
     assert.equal((await runHelper("tree-list", { dir: outside(), root: outside(), path: outside(), offset: 0, limit: 10 })).error, "unknown-workspace");
+  });
+
+  test("别的工作区的文件夹、谁的都不是的文件夹，当根就拒：拒在根这一关", async () => {
+    for (const rootDir of [neighbour(), outside()]) {
+      const reply = await list(rootDir, {}, rootDir);
+      assert.equal(reply.error, "forbidden");
+      assert.match(String(reply.message), /root is neither/);
+      const file = await read(join(rootDir, rootDir === outside() ? "secret.txt" : "seed.txt"), 0, 10, rootDir);
+      assert.match(String(file.message), /root is neither/);
+    }
+  });
+
+  test("路径用 .. 走出自己的根：走到同一工作区的另一个根、走到 /etc，都拒在「不在根里」这一关", async () => {
+    const sideways = await read(join(main(), "..", "..", "data", "cifar10", "labels.csv"), 0, 10);
+    assert.equal(sideways.error, "forbidden");
+    assert.match(String(sideways.message), /not inside its root/);
+    const up = await list(join(main(), "..", "..", "..", "..", "..", "..", "..", "..", "etc"));
+    assert.equal(up.error, "forbidden");
+    assert.match(String(up.message), /not inside its root/);
+  });
+
+  test("一个文件夹超过 5 万个名字：数到 5 万停，truncated、total 5 万", async () => {
+    const big = join(main(), "big");
+    await mkdir(big);
+    execFileSync("python3", ["-c", "import os,sys\nfor i in range(int(sys.argv[2])): open(os.path.join(sys.argv[1], 'f%06d' % i), 'w').close()", big, String(REMOTE_TREE_SCAN_MAX + 1)]);
+    const reply = await list(big, { limit: 10 });
+    assert.equal(reply.data["truncated"], true);
+    assert.equal(reply.data["total"], REMOTE_TREE_SCAN_MAX);
+    assert.equal(entriesOf(reply).length, 10);
   });
 
   test("软链：指到根外的列成 symlink、点不进去；指到根里的照它指的那种列", async () => {
