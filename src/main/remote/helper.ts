@@ -6853,6 +6853,9 @@ def cmd_runner_put(args, body):
             return {"installed": True, "partBytes": 0}
         path = os.path.join(runner_dir(home), name + ".gz.part")
         size = part_size(home, name)
+        if size > total:
+            os.unlink(path)
+            size = 0
         # 只接在现有长度之后：别人刚传了这一段、或上一次的回执没回到客户端，都回现有长度让客户端从那里续
         if offset != size or offset + len(chunk) > total:
             return {"installed": False, "partBytes": size}

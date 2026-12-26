@@ -89,8 +89,12 @@ export async function installRunner(options: InstallRunnerOptions): Promise<Runn
     let sent = count(state.partBytes);
     if (sent > build.gzBytes) sent = 0;
     let stalled = 0;
+    // 每一段要么写进去、要么得知对方已传到哪；轮数超过这个数说明回执在原地打转
+    let budget = Math.ceil(build.gzBytes / chunkBytes) * 3 + MAX_STALLED_PUTS;
     onState({ phase: "uploading", sent, total: build.gzBytes });
     while (sent < build.gzBytes) {
+      if (budget <= 0) return fail("upload", "the upload went round in circles");
+      budget -= 1;
       const length = Math.min(chunkBytes, build.gzBytes - sent);
       const chunk = await pkg.readGz(sent, length);
       const reply = await callHelper<RunnerStateReply>(
@@ -106,9 +110,10 @@ export async function installRunner(options: InstallRunnerOptions): Promise<Runn
         return { ok: true, name };
       }
       const next = count(reply.partBytes);
+      if (next > build.gzBytes) return fail("upload", "the linked computer holds more than the whole file");
       stalled = next > sent ? 0 : stalled + 1;
       if (stalled >= MAX_STALLED_PUTS) return fail("upload", "the upload made no progress");
-      sent = next > build.gzBytes ? 0 : next;
+      sent = next;
       onState({ phase: "uploading", sent, total: build.gzBytes });
     }
     onState({ phase: "verifying" });
