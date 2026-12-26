@@ -1141,6 +1141,8 @@ function ChatViewBody(props: {
   bareHeader?: boolean;
   /** 聊天探索的首页：只有输入框，发出去开一条聊天。看着的是一条聊天时不传也按聊天画：不出工作区芯片、意图与「先不共享」开关、上下文入口 */
   chat?: boolean;
+  /** 和 chat 一起传：这段新聊天是「问璇玑」开的，首轮带上标记（它从此有 linked_*） */
+  askOrbita?: boolean;
   /** 对话页输入框正上方的一张小表（聊天的「转交给智能体」），与回退确认栏同位 */
   footerSheet?: ReactNode;
   /** 转交记号：挂在哪条回答后面 → 从那里转交出去的任务；点「打开」去那条任务 */
@@ -2130,7 +2132,7 @@ function ChatViewBody(props: {
         if (homeActive && props.orchestrate !== true) startLeave();
         setMainRebuilt(false);
         if (entry !== undefined) submitEntry(entry.choice);
-        else if (chat && homeActive) session.sendInto({ id: null, kind: "chat" });
+        else if (chat && homeActive) session.sendInto({ id: null, kind: "chat", ...(props.askOrbita === true ? { askOrbita: true as const } : {}) });
         else session.send();
       }}
       onStop={session.stop}

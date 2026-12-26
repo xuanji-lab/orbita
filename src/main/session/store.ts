@@ -928,6 +928,8 @@ export class SessionStore {
         ...(meta.keepLocal === true ? { keepLocal: true as const } : {}),
         // 从聊天分出来的还是聊天：同样只有聊天那份工具、只在聊天形态里列（工作台在下面一并复制）
         ...(meta.kind === "chat" ? { kind: "chat" as const } : {}),
+        // 「问璇玑」那段分出来的带着同一张卡和同样的来历，仍是它
+        ...(meta.kind === "chat" && meta.askOrbita === true ? { askOrbita: true as const } : {}),
         createdAt: now,
         updatedAt: now,
       },

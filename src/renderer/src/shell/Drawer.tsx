@@ -256,6 +256,7 @@ export function Drawer(props: {
               onOpenProviders={props.onOpenProviders}
               homeBare={activeTab === NEW_TASK_TAB && props.view.sessionId === null}
               chat={activeTab === NEW_TASK_TAB && newChat}
+              askOrbita={activeTab === NEW_TASK_TAB && newChat}
               onOpenLinkedSession={props.onOpenLinkedSession}
               // 会话信息住顶部胶囊（DrawerCap），卡内不再有标题行；对话从面板顶上开始
               bareHeader

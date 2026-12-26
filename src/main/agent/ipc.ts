@@ -41,6 +41,7 @@ import type { PluginAssembly, PluginStore } from "../plugin/store.ts";
 import { invokedPluginOf } from "../plugin/invoked.ts";
 import { builtinPluginsOff } from "../../shared/plugin.ts";
 import { INTERCONNECT_PLUGIN } from "../../shared/linked-computer.ts";
+import { askOrbitaMark, isAskOrbitaChat } from "./ask-orbita-chat.ts";
 import type { SkillStore } from "../skill/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { getIntentEdges, getIntentHealth } from "./intent-lab-client.ts";
@@ -439,8 +440,15 @@ export function registerAgentIpc(
     attachmentsPath: attachmentDirOf,
   };
 
+  /** 聊天里只有「问璇玑」开的那段带 linked_*，另外仍要互联这项能力开着、配了互联电脑 */
+  const readAskOrbitaLinked = async (input: { sessionId: string; kind?: "chat"; askOrbita?: true }): Promise<boolean> => {
+    const meta = await sessions.readMeta(input.sessionId).catch(() => null);
+    if (!isAskOrbitaChat(meta, input)) return false;
+    return (await readCapabilities(null)).interconnect && (await readCloudSessions());
+  };
+
   /**
-   * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 互联 / 电脑使用。工具面是 runtime 里聊天的白名单
+   * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 电脑使用；互联只有「问璇玑」那段的 linked_*。工具面是 runtime 里聊天的白名单
    * （读用户给的、写进工作台、内置浏览器，设置 › 功能里关着的那几组不给）；cwd 换成这条聊天的工作台，相对路径与 ls / find 的缺省都落在它里面。
    * pending：这一轮刚附上的文件（还没进转录），按原位置引用的那些也要读得到。
    */
@@ -464,7 +472,7 @@ export function registerAgentIpc(
       computerUse: { ...(await readComputerUse()), enabled: false },
       planFirst: false,
       pluginTools: false,
-      cloudSessions: false,
+      cloudSessions: await readAskOrbitaLinked(input),
       featuresOff: await readFeaturesOff(),
     });
     return { ...fields, cwd: workbench };
@@ -581,6 +589,7 @@ export function registerAgentIpc(
       // 载荷只认 true（别的值当没开，与没开关的旧界面一样）
       ...(input.keepLocal === true ? { keepLocal: true as const } : {}),
       ...(chat ? { kind: "chat" as const } : {}),
+      ...askOrbitaMark(input),
       ...(fromChat === null ? {} : { fromChat }),
       createdAt: now,
       updatedAt: now,

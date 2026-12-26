@@ -159,11 +159,13 @@ export interface UndoDialogState {
  *   打开时盘上已经没有它（被删）就当没有：改开一条新会话，onCreated / onMissing 告诉调用方重记指针、提示一句。
  * - id 为 null = 开一条新会话；autoCompact: false = 这条会话不自动压缩（「新开专门的会话」），onCreated 拿到新 id。
  * - kind: "chat"（只对 id 为 null 有意义）= 开的是一条聊天：不属于任何工作区，落在默认目录。
+ * - askOrbita（只对新聊天有意义）= 这段是设置 › 互联的「问璇玑」开的：主进程落进 meta，它从此带 linked_*。
  */
 export interface SendInto {
   id: string | null;
   autoCompact?: false;
   kind?: "chat";
+  askOrbita?: true;
   onCreated?: (id: string) => void;
   onMissing?: () => void;
 }
@@ -2280,7 +2282,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       workspace: string | null,
       resume: { piSessionFile: string } | null,
       images?: readonly PromptImage[],
-      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; keepLocal?: true; kind?: "chat"; fromChat?: ChatHandoffSource; openRefs?: readonly string[] },
+      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; keepLocal?: true; kind?: "chat"; askOrbita?: true; fromChat?: ChatHandoffSource; openRefs?: readonly string[] },
     ): Promise<void> => {
       if (model === null) {
         engine.setError(engine.modelMissingText());
@@ -2319,6 +2321,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           // 同上，只在开新会话那一轮带：主进程建 meta 时落 keepLocal（早于第一条记录，什么都不会上传）
           ...(extras?.keepLocal === true && resume === null ? { keepLocal: true as const } : {}),
           ...(extras?.kind === "chat" && resume === null ? { kind: "chat" as const } : {}),
+          ...(extras?.kind === "chat" && extras.askOrbita === true && resume === null ? { askOrbita: true as const } : {}),
           ...(extras?.fromChat !== undefined && resume === null ? { fromChat: extras.fromChat } : {}),
         });
         // 新本子的首轮：submit 的开机确认（等 created → 建 meta）返回后侧栏才看得见它
@@ -2525,6 +2528,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         ...(into?.autoCompact === false ? { autoCompact: false as const } : {}),
         ...(keepLocal ? { keepLocal: true as const } : {}),
         ...(newChat ? { kind: "chat" as const } : {}),
+        ...(newChat && into?.askOrbita === true ? { askOrbita: true as const } : {}),
         openRefs,
       });
     } catch (cause) {
