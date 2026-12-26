@@ -27,7 +27,7 @@ describe("fixture 里每一台、每一条还没加完的：五个环节", () =>
       labbox: "ooo.o - - - - -",
       "gpu-lab": "xooo. timeout - - - -",
       "mac-mini": "oooox - - - - login-expired",
-      studio: "ooooo - - - - -",
+      studio: "oooox - - - - no-claude",
       "render-box": "ooo.o - - - - login-unknown",
       nas: "ooo.x - - - - no-python3",
       "lab-pc": "ooooo - - - - -",

@@ -5545,7 +5545,7 @@ export const zh: Messages = {
         noClaude: (computer, account) =>
           `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}里没有 Claude Code，你自己的登录下装的不算，团队账号要单独装一份。在终端里装好、登录，这里会自己接着走；也可以在 设置 › 模型服务 里配一家能在互联电脑上用的服务，会话就用你自己的模型跑。`,
         ownModel: (computer, account, why) =>
-          `${account === null ? "这个账号" : `团队账号 ${account} `}在${trail(computer)}上${why === "login" ? "的 Claude Code 登录过期了" : "没有 Claude Code（你自己的登录下装的不算）"}，这台设备上的会话会用你自己的模型服务跑，不用做什么。想用 Claude Code，就在终端里${why === "login" ? "登录" : "给这个账号装一份"}。`,
+          `${account === null ? "这个账号" : `团队账号 ${account} `}在${trail(lead(computer))}上${why === "login" ? "的 Claude Code 登录过期了" : "没有 Claude Code（你自己的登录下装的不算）"}，这台设备上的会话会用你自己的模型服务跑，不用做什么。想用 Claude Code，就在终端里${why === "login" ? "登录" : "给这个账号装一份"}。`,
         login: (computer) =>
           `${lead(computer)}上的 Claude Code 还没登录，或者登录过期了。登录要在浏览器里点一下，只有你能做：在终端里打开它，输入 /login，照着走，这里会自己接着走。`,
       },
