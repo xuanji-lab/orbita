@@ -5247,8 +5247,8 @@ export const zh: Messages = {
       changed: () => "读的时候文件变了，再试一次。",
       write: () => "这台电脑上存不下这个文件。",
     },
-    tooLarge: (size, limit) => `这个文件有 ${size}，超过了预览上限 ${limit}，下载下来再看。`,
-    noPreview: "这种文件没有预览，下载下来再看。",
+    tooLarge: (size, limit) => `${size}，超过预览上限 ${limit}。`,
+    noPreview: "这种文件没有预览。",
     blocked: {
       name: "名字里有这台电脑显示不了的字符，打不开，也下载不了。",
       link: "这个链接指向工作区和附加文件夹外面，打不开。",

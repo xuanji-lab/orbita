@@ -5559,8 +5559,8 @@ export const en = {
       changed: (_computer: string) => "The file changed while it was being read. Try again.",
       write: (_computer: string) => "This computer couldn't save the file.",
     },
-    tooLarge: (size: string, limit: string) => `This file is ${size}, over the ${limit} preview limit. Download it to view it.`,
-    noPreview: "There is no preview for this kind of file. Download it to view it.",
+    tooLarge: (size: string, limit: string) => `${size}, over the ${limit} preview limit.`,
+    noPreview: "No preview for this kind of file.",
     blocked: {
       name: "Its name has characters this computer can't show, so it can't be opened or downloaded.",
       link: "A link pointing outside the workspace and its attached folders. It can't be opened.",

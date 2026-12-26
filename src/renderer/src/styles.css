@@ -4202,10 +4202,16 @@ button.ssp-group-toggle:hover {
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
 }
+/* 放不下时先缩上层的段、最后缩文件名，都以省略号收尾，不在字中间截断、不顶到右边的大小时间 */
 .file-preview-crumb-seg {
-  flex: none;
+  flex: 0 100 auto;
+  min-width: 1ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .file-preview-crumb-seg.cur {
+  flex-shrink: 1;
+  min-width: 3ch;
   color: var(--color-text-secondary);
 }
 .file-preview-crumb-sep {

@@ -14,8 +14,7 @@ import { Icon } from "../../shell/Icon";
 import { FileTypeIcon } from "../../shell/FileTypeIcon";
 import { RowHoverAction } from "../../shell/RowHoverAction";
 import { IconButton } from "../../shell/IconButton";
-import { PanelGroupHead, PanelIconButton, PanelLine, PanelTitle, RightPanelFrame } from "../../shell/RightPanel";
-import { PanelEmpty } from "../../shell/PanelEmpty";
+import { PanelButton, PanelGroupHead, PanelIconButton, PanelLine, PanelTitle, RightPanelFrame } from "../../shell/RightPanel";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { useT } from "../../locale.ts";
 import { FilePreviewPane } from "../files/FilePreviewPane";
@@ -557,9 +556,13 @@ function RemotePreview(props: { file: OpenFile; place: RemoteTreePlace; host: st
           )}
         </header>
         <div className="remote-preview-note">
-        <PanelEmpty icon="file" exit={state.download ? { label: t.remoteFiles.download, onClick: props.onDownload } : undefined}>
-          {state.text}
-        </PanelEmpty>
+          <span className="remote-preview-note-text">{state.text}</span>
+          {state.download && (
+            <PanelButton onClick={props.onDownload}>
+              <Icon name="download" size={14} />
+              {t.remoteFiles.download}
+            </PanelButton>
+          )}
         </div>
       </div>
     );

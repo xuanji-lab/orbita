@@ -320,7 +320,7 @@ export function XlsxView(props: {
           </div>
         )}
         <div className="xlsx-toolbar-actions row-trailing">
-          <OpenExitButton onOpenDefault={props.onOpenDefault} />
+          <OpenExitButton onOpenDefault={props.onOpenDefault} inToolbar />
         </div>
       </div>
       {/*

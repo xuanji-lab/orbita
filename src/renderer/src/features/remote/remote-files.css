@@ -26,14 +26,18 @@
 .remote-tree-dim[data-warn="true"] {
   color: var(--color-warning);
 }
+/* 窄列（打开文件时树的那一列）里句子放不下一行半：「移除」换到下一行靠右，句子占满整行，不挤成细条 */
 .remote-tree-problem {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: flex-end;
+  column-gap: var(--space-2);
   padding-right: var(--space-2);
+  padding-bottom: var(--space-1);
 }
 .remote-tree-problem > .remote-tree-dim {
-  flex: 1 1 auto;
+  flex: 1 1 14em;
   min-width: 0;
   padding-top: var(--space-1);
   padding-bottom: var(--space-1);
@@ -53,7 +57,16 @@
   padding: 0 var(--space-3);
 }
 .remote-preview-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   padding: var(--space-3);
+}
+.remote-preview-note-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
 }
 .remote-download {
   display: flex;

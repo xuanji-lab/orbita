@@ -265,7 +265,7 @@ export function PptxView(props: {
           {deck !== null && <span className="pptx-count">{deck.slideCount}</span>}
         </span>
         <div className="pptx-toolbar-actions">
-          <OpenExitButton onOpenDefault={props.onOpenDefault} />
+          <OpenExitButton onOpenDefault={props.onOpenDefault} inToolbar />
         </div>
       </div>
       {canRender && (

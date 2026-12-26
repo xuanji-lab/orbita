@@ -20,9 +20,13 @@ export function usePreviewExit(openDefault: () => void): PreviewExit {
   return useContext(PreviewExitContext) ?? { label: t.files.openDefault, icon: "external-link", run: openDefault };
 }
 
-/** 空态 / 失败态里的那颗出口键 */
-export function OpenExitButton(props: { onOpenDefault: () => void }) {
+/**
+ * 空态 / 失败态里的那颗出口键。inToolbar = 摆在表格、演示的工具条上：有替身时不摆，下载已经在面包屑那一行
+ */
+export function OpenExitButton(props: { onOpenDefault: () => void; inToolbar?: true }) {
   const exit = usePreviewExit(props.onOpenDefault);
+  const replaced = useContext(PreviewExitContext) !== null;
+  if (props.inToolbar === true && replaced) return null;
   return (
     <PanelButton onClick={exit.run}>
       <Icon name={exit.icon} size={14} />
