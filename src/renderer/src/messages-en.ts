@@ -6617,7 +6617,7 @@ export const en = {
         "",
         inviteBlockEn(computer, ssh, fingerprints, route, code, others),
       ].join("\n"),
-    inviteKey: (team: string) => `Forward this message to your teammate to paste into Orbita. For 24 hours it is a key to ${team}, and it works once.`,
+    inviteKey: (team: string) => `Forward this message to your teammate to paste under Settings › Interconnect › Paste invite code in Orbita. For 24 hours it is a key to ${team}, and it works once.`,
     inviteMissed: (computers: string) => `The code did not reach ${computers}; your teammate gets it once Orbita reaches it again.`,
     members: (n: number) => (n === 1 ? "1 person in the team" : `${n} people in the team`),
     more: (n: number) => `+${n}`,

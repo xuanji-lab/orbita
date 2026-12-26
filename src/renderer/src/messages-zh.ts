@@ -6246,7 +6246,7 @@ export const zh: Messages = {
     inviteNone: "团队的电脑现在都连不上，等连上一台再邀请。",
     inviteMessage: (team, computer, ssh, fingerprints, route, code, others) =>
       [`邀请你加入团队「${team}」。在 Orbita 里打开 设置 › 互联 › 粘贴邀请码，把这一整段话贴进去。`, "", inviteBlockZh(computer, ssh, fingerprints, route, code, others)].join("\n"),
-    inviteKey: (team) => `把这段话转给队友，让对方贴进 Orbita。24 小时内它就是加入${spaced(team)}的钥匙，只能用一次。`,
+    inviteKey: (team) => `把这段话转给队友，让对方在 Orbita 的 设置 › 互联 › 粘贴邀请码 里贴进去。24 小时内它就是加入「${team}」的钥匙，只能用一次。`,
     inviteMissed: (computers) => `码没送到${spaced(computers)}上，等 Orbita 再连上它，队友就能用上。`,
     members: (n: number) => `团队里有 ${n} 个人`,
     more: (n: number) => `+${n}`,

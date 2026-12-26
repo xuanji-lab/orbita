@@ -263,6 +263,17 @@ describe("邀请块：文案", () => {
     strictEqual(en.cloud.invite.codeKey("gpubox"), "Forward this message to your teammate to paste into Orbita. For 24 hours it is a key to gpubox, and it works once.");
   });
 
+  it("团队邀请那一句说清贴在哪里：设置 › 互联 › 粘贴邀请码；框里第一行也写这个地方，但不再重复 24 小时", () => {
+    strictEqual(zh.team.inviteKey("Orbit Lab"), "把这段话转给队友，让对方在 Orbita 的 设置 › 互联 › 粘贴邀请码 里贴进去。24 小时内它就是加入「Orbit Lab」的钥匙，只能用一次。");
+    strictEqual(en.team.inviteKey("Orbit Lab"), "Forward this message to your teammate to paste under Settings › Interconnect › Paste invite code in Orbita. For 24 hours it is a key to Orbit Lab, and it works once.");
+    for (const [table, place] of [[zh, "设置 › 互联 › 粘贴邀请码"], [en, "Settings › Interconnect › Paste invite code"]] as const) {
+      const first = table.team.inviteMessage("Orbit Lab", "gpubox", "u@gpubox", [], null, "c".repeat(32), []).split("\n")[0] ?? "";
+      ok(first.includes(place), first);
+      ok(first.includes("Orbit Lab"), first);
+      doesNotMatch(table.team.inviteMessage("Orbit Lab", "gpubox", "u@gpubox", [], null, "c".repeat(32), []), /24/);
+    }
+  });
+
   it("没有码时那一句仍是一句话，也不再叫人贴公钥", () => {
     for (const table of [zh, en]) {
       for (const text of Object.values(table.cloud.invite.noCode)) {
