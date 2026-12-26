@@ -12,7 +12,8 @@ const between = (source: string, from: string, to: string): string => source.sli
 describe("团队块（读源码）", () => {
   it("团队是一组：组头用 WallGroupHead，邀请队友和加电脑在组头右端，只看 teamBlockOf 给不给", () => {
     ok(block.includes('<section className="pv-wall-group cl-team"'));
-    const head = between(block, "<WallGroupHead", "/>\n      {team.members.length > 0");
+    const head = between(block, "<WallGroupHead", "\n      )}\n      {team.members.length > 0");
+    ok(head.length < 3000, "组头那一段找到了尾");
     ok(head.includes("title={team.name}"));
     ok(head.includes("view.invite && (") && head.includes("label={w.invite}"), "能不能邀请看 view.invite");
     ok(head.includes("view.addComputer && (") && head.includes("label={w.addComputer}"), "加电脑只给管理员");

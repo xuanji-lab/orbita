@@ -730,6 +730,17 @@ button.cl-card {
 .cl-team {
   min-width: 0;
 }
+/* 改团队名：输入框占标题的位置，存、取消在右端，没存成那一句就在下面 */
+.cl-team-rename {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.cl-team-rename-input {
+  flex: 1 1 12em;
+  min-width: 0;
+  max-width: 320px;
+}
 /* 页面那一组操作靠右，和别的墙页搜索框后面那一串在同一处 */
 .cl-toolbar-end {
   display: flex;

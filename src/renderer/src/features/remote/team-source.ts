@@ -24,6 +24,11 @@ function subscribe(watcher: () => void): () => void {
   return () => watchers.delete(watcher);
 }
 
+/** 改名这类操作回来的就是新的整份团队：先换上，不等推送 */
+export function showTeams(next: CloudTeams): void {
+  show(next);
+}
+
 /** 开出、撤回邀请只回这个团队的邀请：就地换上，不等下一次推送 */
 export function showInvites(teamId: string, invites: TeamInvite[]): void {
   if (shown === null) return;

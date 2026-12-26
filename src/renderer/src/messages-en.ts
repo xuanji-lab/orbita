@@ -5999,7 +5999,7 @@ export const en = {
     hideDetail: "Hide",
     showCommand: "Show the whole command",
     hideCommand: "Hide the command",
-    nameLabel: "Name",
+    nameLabel: "Computer name",
     sshInvalid: "Host or user@host, optionally followed by :port, no spaces or special characters.",
     // 地址带端口（2026-12-24）：端口写坏了、IPv6 带端口各说一句；连不上时补一句核对端口
     sshPortInvalid: "The port must be a number from 1 to 65535, as in user@host:2201.",
@@ -6601,6 +6601,10 @@ export const en = {
     cancel: "Cancel",
     noComputer: "This team has no computer yet.",
     addComputer: "Add computer",
+    rename: "Rename",
+    renameLabel: "Team name",
+    renameSave: "Save",
+    renameFailed: (name: string, offline: boolean) => `${offline ? "None of the team's computers can be reached, so the" : "The"} name was not changed; the team is still called ${name}.`,
     invite: "Invite teammates",
     inviteNone: "None of the team's computers can be reached right now. Invite once one is back.",
     inviteMessage: (
