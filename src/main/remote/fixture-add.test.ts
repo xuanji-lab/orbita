@@ -313,3 +313,12 @@ test("起好名字才加上（addNamed）：之前名单里没有它；名字被
   const offline = fixture.addNamed({ draft: { name: "x", ssh: "dev@nokey-box", claudeConfigDir: null }, identity: { name: "小林" } });
   assert.equal(offline.ok ? "ok" : offline.failure, "offline");
 });
+
+test("团队账号：刚建好的（orbita- 开头）没有 Claude Code、没登录过、名册是空的", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const fresh = fixture.probe(draft("orbita-0123abcd@newteam-box"));
+  assert.ok(fresh.reachable);
+  assert.equal(fresh.claudePath, null);
+  assert.deepEqual(fresh.loginDirs, []);
+  assert.deepEqual(fresh.people, []);
+});

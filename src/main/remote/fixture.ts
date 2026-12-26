@@ -2247,6 +2247,8 @@ function draftProbe(draft: CloudComputerDraft, trusted: ReadonlySet<string>): Cl
   const now = Date.now();
   const usable: CloudLoginDir = { dir: `${HOME}/.claude`, state: "usable", expiresAt: now + 14 * DAY_MS };
   const retention: CloudRetention = { dir: `${HOME}/.claude`, days: "default" };
+  // 这台设备刚建好的团队账号：没装 Claude Code、没登录过
+  if (user.startsWith("orbita-")) return okProbe(host, [], { claudePath: null });
   if (host.includes("macnopython")) return okProbe(host, [], { python3: false, os: "macos" });
   if (host.includes("nopython")) return okProbe(host, [], { python3: false });
   if (host.includes("macunknown")) return okProbe(host, [{ dir: `${HOME}/.claude`, state: "unknown", expiresAt: null }], { retention, os: "macos" });
