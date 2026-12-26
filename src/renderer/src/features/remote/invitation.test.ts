@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { encodeInviteCode } from "../../../../shared/invite-code.ts";
-import { fingerprintMatches, readInvitation, type InvitationRead } from "./invitation.ts";
+import { fingerprintMatches, readInvitation, type InvitationRead } from "../../../../shared/invitation.ts";
 
 /** 第 43 个字符都是低 2 位为 0 的那 16 个之一，看起来像真的指纹 */
 const FP_A = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";

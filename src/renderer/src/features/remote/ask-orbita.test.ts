@@ -19,7 +19,7 @@ import {
 } from "./ask-orbita.ts";
 import { createAskReporter } from "./ask-orbita-report.ts";
 import { startProgress, type JoinProgress } from "./join-flow.ts";
-import type { InvitationRead } from "./invitation.ts";
+import type { InvitationRead } from "../../../../shared/invitation.ts";
 
 const CODE = "1ABCD-EFGH2-JKMNP-QRST3-VWXYZ-45678-9ABCD-EFGH0";
 const PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFake wen@laptop";

@@ -10,7 +10,7 @@ import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale.ts";
 import "./join.css";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
-import { readInvitation, type InvitationRead } from "./invitation.ts";
+import { readInvitation, type InvitationRead } from "../../../../shared/invitation.ts";
 import {
   applyProbe,
   admitWaitingShown,

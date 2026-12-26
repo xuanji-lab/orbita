@@ -352,7 +352,7 @@ describe("fixture：第一条连不上的那份邀请", () => {
 
 describe("fixture 的那份邀请读得出来", () => {
   it("名称、第一条、指纹、另外两条、邀请码都在", () => {
-    const parser = new URL("../../renderer/src/features/remote/invitation.ts", import.meta.url).href;
+    const parser = new URL("../../shared/invitation.ts", import.meta.url).href;
     const ran = spawnSync(
       process.execPath,
       ["--input-type=module", "-e", `import { readInvitation } from ${JSON.stringify(parser)}; console.log(JSON.stringify(readInvitation(process.argv[1])));`, fixtureJoinInvitationText(Date.UTC(2026, 11, 25))],

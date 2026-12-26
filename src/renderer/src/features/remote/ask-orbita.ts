@@ -12,7 +12,7 @@ import { canonicalHost, parseIPv6 } from "../../../../shared/remote-line.ts";
 import type { TextQuote } from "../../../../shared/quote.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { CloudViewer } from "./cloud-view.ts";
-import type { InvitationRead } from "./invitation.ts";
+import type { InvitationRead } from "../../../../shared/invitation.ts";
 import type { JoinProgress, StepId } from "./join-flow.ts";
 import { currentStep, STEPS } from "./join-flow.ts";
 import { connectStepOf, nextStepOf, portHintOf, timeoutKindOf } from "./setup-guide.ts";
