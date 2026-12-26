@@ -3,6 +3,7 @@
  * **只有开会话的人能接着聊**：别人的、未署名的会话谁都只能看。同一个人在几台电脑上用同一个身份 id，几台都算他自己。
  */
 import { isLinkId } from "./cloud-mirror.ts";
+import { isRemoteAgentChoice, type RemoteAgentChoice, type RemoteAgentInfo, type RunnerInstallFailure } from "./remote-agent.ts";
 import type { RemoteWorkspaceNotes } from "./remote-notes.ts";
 import type { IntentRecallRecord, SessionRecord } from "./session.ts";
 
@@ -46,6 +47,11 @@ export interface RemoteSessionSummary {
    * 缺席 = 人发的（或老账本）
    */
   byAgent?: true;
+  /**
+   * 在场 = 这条由 Orbita 自己的智能体在互联电脑上跑、用开它的人自己的模型服务（shared/remote-agent.ts）。
+   * 缺席 = Claude Code 的会话。老助手从不给这个字段，老客户端用自己的老助手、根本列不出这种会话
+   */
+  agent?: RemoteAgentInfo;
 }
 
 export interface RemoteMirrorOrigin {
@@ -273,7 +279,7 @@ export interface RemoteTranscriptChunk {
    * 最近一个已结束回合的失败。auth = 互联电脑上的 Claude 登录失效，界面给单独指引。detail 已截断。
    * 新回合起来时数据源会清掉它；一次性的 read 也会带（不依赖赶上「在跑 → 结束」那一下跳变）。
    */
-  turnFailure?: { turnId: string; code: "auth" | "failed"; detail: string } | null;
+  turnFailure?: { turnId: string; code: "auth" | "failed" | "runner"; detail: string } | null;
   /**
    * 正在写、还没落进 records 的那条回复。只有从 Orbita 发起的回合才有（Claude Code 的会话文件只按整条消息落盘）。
    * 约 100ms 节流推送；text / thinking 都是从头累积的全文，不是增量片段。
@@ -313,6 +319,11 @@ export interface RemoteSendArgs extends RemoteSessionRef {
   model?: string;
   /** 缺席 = 互联电脑的默认 */
   effort?: RemoteEffort;
+  /**
+   * 在场 = 这一轮用我自己的模型服务、由 Orbita 的智能体在互联电脑上跑；与 model / effort 互斥（那两个只给 Claude Code）。
+   * 会话的引擎在第一句定下：已经是 Claude Code 的会话带它会被拒（engine），反之亦然
+   */
+  agent?: RemoteAgentChoice;
 }
 
 export type RemoteSendFailure =
@@ -332,13 +343,21 @@ export type RemoteSendFailure =
    * 不是我的会话，只能看：镜像会话（在主人自己的电脑上跑）、别人开的、未署名的。快照里认得出来的主进程不调助手、
    * 直接拒；快照里还没有的由互联电脑上的助手按它记着的会话主人拒（not-owner）
    */
-  | "read-only";
+  | "read-only"
+  /** 执行器没能放上互联电脑（install 是哪一种），这一句没发出去 */
+  | "runner"
+  /** 我的模型服务此刻用不了（删了、关了、没钥匙），detail 是一句能照着做的话 */
+  | "provider"
+  /** 这条会话的引擎与这次选的不一样（Claude Code 开的不能换成我的模型，反之亦然） */
+  | "engine"
+  /** 互联电脑上的助手不认识用自己模型跑的命令 */
+  | "old-helper";
 
 export type RemoteSendResult =
   | { started: true; turnId: string }
   /** 已有一轮在跑（只有我能发，多半是我在另一台电脑上发的；busy = 锁里记的那个人，查不到是 null），这一句没发出去 */
   | { started: false; busy: RemoteAuthor | null }
-  | { started: false; failure: RemoteSendFailure; detail: string };
+  | { started: false; failure: RemoteSendFailure; detail: string; install?: RunnerInstallFailure };
 
 /** turnId 对不上就不停，防止停掉别人刚起的新一轮 */
 export interface RemoteStopArgs extends RemoteSessionRef {
@@ -385,8 +404,10 @@ export function isRemoteSendArgs(value: unknown): value is RemoteSendArgs {
   if (typeof isNew !== "boolean" || typeof text !== "string" || text.trim() === "") return false;
   const model: unknown = Reflect.get(value, "model");
   const effort: unknown = Reflect.get(value, "effort");
+  const agent: unknown = Reflect.get(value, "agent");
   if (model !== undefined && !isRemoteModel(model)) return false;
   if (effort !== undefined && !isRemoteEffort(effort)) return false;
+  if (agent !== undefined && (!isRemoteAgentChoice(agent) || model !== undefined || effort !== undefined)) return false;
   return new TextEncoder().encode(text).length <= REMOTE_PROMPT_MAX_BYTES;
 }
 

@@ -1187,6 +1187,11 @@ export type AgentCommand =
        * 见 agent/chat-tools.ts；featuresOff 里关着的组同样拿掉），cwd 是这条聊天的工作台，系统提示词整份换成聊天那份。缺席 = 智能体的一轮
        */
       chat?: true;
+      /**
+       * 在互联电脑上由执行器跑的一轮（shared/remote-agent.ts）：没有主进程可问，工具面换成 LINKED_AGENT_TOOLS 这份显式白名单，
+       * 不连 MCP、不召回记忆、不注册任何要回主进程答的工具。缺席 = 本机的一轮
+       */
+      linked?: true;
     }
   /**
    * 用 text（一条用户消息）异步生成会话标题（C-3）。**结果不当场返回**：标题

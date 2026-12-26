@@ -1,0 +1,214 @@
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  agentLogVersion,
+  engineOf,
+  installPercent,
+  isAgentLogHeader,
+  isLoopbackUrl,
+  isRemoteAgentChoice,
+  isRunnerBuild,
+  isRunnerInstallUpdate,
+  LINKED_AGENT_TOOLS,
+  parseRemoteAgentInfo,
+  parseRunnerFileName,
+  parseRunnerTurnInput,
+  remotePickerPlan,
+  runnerFileName,
+  runnersToRemove,
+  runnerTargetOfUname,
+  AGENT_LOG_HEADER,
+  type PickerProvider,
+} from "./remote-agent.ts";
+import { isRemoteSendArgs } from "./remote-sessions.ts";
+
+const SHA = "a".repeat(64);
+const SID = "11111111-2222-4333-8444-555555555555";
+
+describe("runnerTargetOfUname：只认 Linux / macOS 的 x64 与 arm64", () => {
+  it("Linux 两种处理器、macOS 两种", () => {
+    deepStrictEqual(runnerTargetOfUname("Linux", "x86_64"), { os: "linux", arch: "x64" });
+    deepStrictEqual(runnerTargetOfUname("Linux\n", "aarch64\n"), { os: "linux", arch: "arm64" });
+    deepStrictEqual(runnerTargetOfUname("Darwin", "arm64"), { os: "darwin", arch: "arm64" });
+    deepStrictEqual(runnerTargetOfUname("Darwin", "x86_64"), { os: "darwin", arch: "x64" });
+  });
+  it("Windows、32 位、别的系统不支持", () => {
+    strictEqual(runnerTargetOfUname("MINGW64_NT-10.0", "x86_64"), null);
+    strictEqual(runnerTargetOfUname("Linux", "armv7l"), null);
+    strictEqual(runnerTargetOfUname("FreeBSD", "amd64"), null);
+  });
+});
+
+describe("执行器的文件名", () => {
+  it("版本、平台、内容哈希前 16 位都在名字里，能读回来", () => {
+    const name = runnerFileName({ version: 3, target: { os: "linux", arch: "arm64" }, sha256: "0123456789abcdef" + "f".repeat(48) });
+    strictEqual(name, "orbita-runner-v3-linux-arm64-0123456789abcdef");
+    deepStrictEqual(parseRunnerFileName(name), { version: 3, target: { os: "linux", arch: "arm64" }, shaPrefix: "0123456789abcdef" });
+  });
+  it("别的名字不认（含 .part、路径、大写哈希）", () => {
+    for (const bad of ["orbita-runner-v1-linux-x64-0123", "orbita-runner-v1-linux-x64-0123456789abcdef.part", "../orbita-runner-v1-linux-x64-0123456789abcdef", "orbita-runner-v1-win32-x64-0123456789abcdef", "orbita-runner-v1-linux-x64-0123456789ABCDEF", "orbita-runner-v0-linux-x64-0123456789abcdef"]) {
+      strictEqual(parseRunnerFileName(bad), null, bad);
+    }
+  });
+  it("构建清单的形状", () => {
+    ok(isRunnerBuild({ version: 1, target: { os: "linux", arch: "x64" }, sha256: SHA, bytes: 10, gzSha256: SHA, gzBytes: 5 }));
+    ok(!isRunnerBuild({ version: 1, target: { os: "win32", arch: "x64" }, sha256: SHA, bytes: 10, gzSha256: SHA, gzBytes: 5 }));
+    ok(!isRunnerBuild({ version: 1, target: { os: "linux", arch: "x64" }, sha256: "zz", bytes: 10, gzSha256: SHA, gzBytes: 5 }));
+    ok(!isRunnerBuild({ version: 1, target: { os: "linux", arch: "x64" }, sha256: SHA, bytes: 0, gzSha256: SHA, gzBytes: 5 }));
+  });
+});
+
+describe("runnersToRemove：装好我这份之后删哪些", () => {
+  const v = (version: number, sha: string): string => runnerFileName({ version, target: { os: "linux", arch: "x64" }, sha256: sha.repeat(64).slice(0, 64) });
+  const mine = v(2, "b");
+  it("没有回合在用、版本不高于我的别的份都删", () => {
+    deepStrictEqual(runnersToRemove([v(1, "a"), v(2, "c"), mine], mine, new Set()), [v(1, "a"), v(2, "c")]);
+  });
+  it("还有回合在用的那份留着：那一轮在旧份上跑完", () => {
+    deepStrictEqual(runnersToRemove([v(1, "a"), mine], mine, new Set([v(1, "a")])), []);
+  });
+  it("更新的应用传上来的更高版本留着，认不出的名字不碰", () => {
+    deepStrictEqual(runnersToRemove([v(3, "d"), "notes.txt", mine], mine, new Set()), []);
+  });
+  it("我自己的名字认不出就什么都不删", () => {
+    deepStrictEqual(runnersToRemove([v(1, "a")], "garbage", new Set()), []);
+  });
+});
+
+describe("摘要里的 agent", () => {
+  it("名字与型号读回来；形状不对整个当没有", () => {
+    deepStrictEqual(parseRemoteAgentInfo({ provider: { id: "acme-gw", name: " Acme Gateway ", kind: "openrouter" }, modelId: "acme/large-1" }), {
+      provider: { id: "acme-gw", name: "Acme Gateway", kind: "openrouter" },
+      modelId: "acme/large-1",
+    });
+    strictEqual(parseRemoteAgentInfo({ provider: { id: "acme", name: "" }, modelId: "m" }), null);
+    strictEqual(parseRemoteAgentInfo({ provider: { id: "-x", name: "X" }, modelId: "m" }), null);
+    strictEqual(parseRemoteAgentInfo({ provider: { id: "x", name: "X" }, modelId: "has space" }), null);
+    strictEqual(parseRemoteAgentInfo("nope"), null);
+  });
+  it("引擎：缺 agent 就是 Claude Code", () => {
+    strictEqual(engineOf({}), "claude-code");
+    strictEqual(engineOf(null), "claude-code");
+    strictEqual(engineOf({ agent: { provider: { id: "x", name: "X" }, modelId: "m" } }), "orbita");
+  });
+});
+
+describe("发话的入参：agent 与 Claude Code 的 model / effort 互斥", () => {
+  const base = { host: "lab", dir: "/srv/w", sessionId: SID, isNew: true, text: "hi" };
+  const agent = { providerId: "acme", modelId: "acme-large", thinkingLevel: "medium" };
+  it("带我的模型", () => {
+    ok(isRemoteSendArgs({ ...base, agent }));
+    ok(isRemoteAgentChoice(agent));
+  });
+  it("和 model / effort 一起带不收；形状不对不收", () => {
+    ok(!isRemoteSendArgs({ ...base, agent, model: "opus" }));
+    ok(!isRemoteSendArgs({ ...base, agent, effort: "high" }));
+    ok(!isRemoteSendArgs({ ...base, agent: { ...agent, thinkingLevel: "loud" } }));
+    ok(!isRemoteSendArgs({ ...base, agent: { ...agent, providerId: "" } }));
+  });
+  it("不带 agent 时 Claude Code 照旧", () => {
+    ok(isRemoteSendArgs({ ...base, model: "opus", effort: "high" }));
+  });
+});
+
+describe("remotePickerPlan：链接会话的模型菜单列什么", () => {
+  const p = (id: string, scheme: PickerProvider["scheme"], baseUrl = "https://api.example.test/v1", extra: Partial<PickerProvider> = {}): PickerProvider => ({
+    id,
+    scheme,
+    baseUrl,
+    enabled: true,
+    usable: true,
+    ...extra,
+  });
+  const providers = [p("keyed", "api_key"), p("from-env", "env"), p("sub", "oauth"), p("local", "none", "http://127.0.0.1:11434/v1"), p("off", "api_key", undefined, { enabled: false }), p("nokey", "api_key", undefined, { usable: false })];
+  it("新开的：Claude Code 能用就有那一项；钥匙型的服务都列；订阅与指着本机的不列并说是哪种", () => {
+    deepStrictEqual(remotePickerPlan({ providers, claudeCodeUsable: true, engine: null }), {
+      claudeCode: true,
+      providerIds: ["keyed", "from-env"],
+      withheld: "both",
+      lockedTo: null,
+    });
+  });
+  it("只有订阅被拿掉时说订阅；什么都没拿掉不说", () => {
+    strictEqual(remotePickerPlan({ providers: [p("a", "api_key"), p("s", "oauth")], claudeCodeUsable: false, engine: null }).withheld, "subscription");
+    strictEqual(remotePickerPlan({ providers: [p("a", "api_key")], claudeCodeUsable: false, engine: null }).withheld, null);
+    strictEqual(remotePickerPlan({ providers: [p("l", "none", "http://localhost:8080")], claudeCodeUsable: false, engine: null }).withheld, "local");
+  });
+  it("Claude Code 开的会话只给 Claude Code；只有我的模型本来能选时才说一句", () => {
+    deepStrictEqual(remotePickerPlan({ providers, claudeCodeUsable: true, engine: "claude-code" }), { claudeCode: true, providerIds: [], withheld: null, lockedTo: "claude-code" });
+    strictEqual(remotePickerPlan({ providers: [p("s", "oauth")], claudeCodeUsable: true, engine: "claude-code" }).lockedTo, null);
+  });
+  it("我的模型开的会话只给我的模型；Claude Code 本来能用才说一句", () => {
+    deepStrictEqual(remotePickerPlan({ providers, claudeCodeUsable: true, engine: "orbita" }), { claudeCode: false, providerIds: ["keyed", "from-env"], withheld: "both", lockedTo: "orbita" });
+    strictEqual(remotePickerPlan({ providers, claudeCodeUsable: false, engine: "orbita" }).lockedTo, null);
+  });
+  it("回环地址", () => {
+    for (const url of ["http://localhost:1/v1", "http://127.0.0.1", "http://127.9.9.9:80", "http://[::1]:8080", "http://0.0.0.0", "http://api.localhost"]) ok(isLoopbackUrl(url), url);
+    for (const url of ["https://api.example.test", "http://10.0.0.5:8000", "http://192.168.1.2", "not a url"]) ok(!isLoopbackUrl(url), url);
+  });
+});
+
+describe("放执行器的进度", () => {
+  it("只有上传时有百分比；传完之前不显示 100", () => {
+    strictEqual(installPercent({ phase: "uploading", sent: 0, total: 100 }), 0);
+    strictEqual(installPercent({ phase: "uploading", sent: 42, total: 100 }), 42);
+    strictEqual(installPercent({ phase: "uploading", sent: 999, total: 1000 }), 99);
+    strictEqual(installPercent({ phase: "uploading", sent: 1000, total: 1000 }), 100);
+    strictEqual(installPercent({ phase: "verifying" }), null);
+    strictEqual(installPercent({ phase: "uploading", sent: 5, total: 0 }), null);
+  });
+  it("推送载荷的形状", () => {
+    ok(isRunnerInstallUpdate({ host: "lab", state: { phase: "ready" } }));
+    ok(!isRunnerInstallUpdate({ host: "", state: { phase: "ready" } }));
+    ok(!isRunnerInstallUpdate({ host: "lab", state: { phase: "done" } }));
+  });
+});
+
+describe("parseRunnerTurnInput：执行器只收形状对的一轮", () => {
+  const input = {
+    sessionId: SID,
+    turnId: "0123456789ab",
+    text: "do it",
+    cwd: "/srv/w",
+    attached: ["/srv/extra"],
+    workspaceName: "W",
+    provider: { id: "acme", api: "openai-completions", baseUrl: "https://api.example.test/v1", apiKey: "sk-test", models: [{ id: "m1" }] },
+    modelId: "m1",
+    thinkingLevel: "off",
+    piSessionDir: "/home/u/.orbita-shared/agent/x/pi",
+    attachmentsDir: "/home/u/.orbita-shared/agent/x/attachments",
+    logPath: "/home/u/.orbita-shared/agent/x/log.jsonl",
+    eventsPath: "/home/u/.orbita-shared/runs/x/0123456789ab.ndjson",
+    protectedPaths: ["/home/u/.orbita-shared/agent/x"],
+  };
+  it("全的读回来", () => {
+    const parsed = parseRunnerTurnInput(input);
+    ok(parsed !== null);
+    strictEqual(parsed.provider.apiKey, "sk-test");
+    strictEqual(parsed.piSessionFile, undefined);
+  });
+  it("相对路径、坏的回合 id、空的话、不认识的思考档都不收", () => {
+    strictEqual(parseRunnerTurnInput({ ...input, cwd: "srv/w" }), null);
+    strictEqual(parseRunnerTurnInput({ ...input, turnId: "XYZ" }), null);
+    strictEqual(parseRunnerTurnInput({ ...input, text: "  " }), null);
+    strictEqual(parseRunnerTurnInput({ ...input, thinkingLevel: "loud" }), null);
+    strictEqual(parseRunnerTurnInput({ ...input, attached: ["rel"] }), null);
+    strictEqual(parseRunnerTurnInput({ ...input, provider: { ...input.provider, headers: { a: 1 } } }), null);
+  });
+});
+
+describe("转录头一行", () => {
+  it("认得出、读得出版本；Claude Code 的行不是", () => {
+    const line = JSON.stringify(AGENT_LOG_HEADER);
+    ok(isAgentLogHeader(line));
+    strictEqual(agentLogVersion(line), 1);
+    ok(!isAgentLogHeader('{"type":"user","message":{"content":"orbita"}}'));
+    strictEqual(agentLogVersion("{bad"), null);
+  });
+});
+
+describe("给模型的工具", () => {
+  it("只有不依赖桌面应用的那些", () => {
+    deepStrictEqual([...LINKED_AGENT_TOOLS], ["read", "bash", "edit", "write", "grep", "find", "ls", "update_plan", "update_goal"]);
+  });
+});
