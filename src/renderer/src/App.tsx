@@ -44,7 +44,7 @@ import { Sidebar, type Overlay } from "./shell/Sidebar";
 import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
-import { remoteSessionKindOf } from "./shell/session-kind.ts";
+import { remoteSessionKindOf, remoteStaysOnMode } from "./shell/session-kind.ts";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
 import { RemoteFolders } from "./features/remote/RemoteFolders.tsx";
 import { shownWorkspaceOf } from "./features/remote/attached-dirs.ts";
@@ -918,6 +918,7 @@ export function App() {
   }, [mainOpenId, openKind, changeSettings]);
   const changeAppMode = (next: AppMode): void => {
     changeSettings({ appMode: next });
+    if (remoteChat !== null && !remoteStaysOnMode(remoteChat, next)) setRemoteChat(null);
     if (mainOpenId !== "" && (next === "chat") !== viewingChat) session.newTask();
   };
 
