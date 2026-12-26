@@ -2,7 +2,7 @@
  * 聊天探索（meta.kind = "chat"）那一轮的工具面：读用户给的文件、写进这条聊天自己的文件夹、用内置浏览器。
  *
  * 三道闸叠在一起，任何一道单独都能挡住越界：
- * 1. 名单：`CHAT_TOOL_NAMES` 交给 pi 的 `tools`（全局白名单，内建与自定义同一个判定），
+ * 1. 名单：`CHAT_TOOL_NAMES` 减去关着的功能（`chatToolNames`）交给 pi 的 `tools`（全局白名单，内建与自定义同一个判定），
  *    智能体那一轮以后新加的工具不在名单里就到不了聊天；
  * 2. 装配：聊天的自定义工具由 `createChatCustomTools` 单独造，根目录只给聊天自己的文件夹与用户给的文件；
  * 3. 路径闸：`createChatPathGate` 挂在 tool_call 上，按 `CHAT_PATH_POLICY` 取出每个工具入参里的路径，
@@ -17,7 +17,9 @@ import { resolveToCwd, type ToolDefinition } from "@earendil-works/pi-coding-age
 import { isInside } from "../main/path-boundary.ts";
 import type { TurnDirectories } from "../shared/agent-ipc.ts";
 import type { ToolCallGateResult, ToolCallLike } from "./permission.ts";
+import type { FeatureId } from "../shared/settings.ts";
 import type { RequestBroker } from "./request-broker.ts";
+import { withoutSwitchedOff } from "./feature-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { createDocTools } from "./doc-tools.ts";
 import { createDocxExportTools } from "./docx-export-tools.ts";
@@ -28,18 +30,22 @@ import { createPdfTools } from "./pdf-tools.ts";
 import { createSlidesTools } from "./slides-tools.ts";
 
 /** pi 内建里聊天要的：读与列、写与改。没有 bash */
-export const CHAT_BUILTIN_TOOLS = ["edit", "find", "grep", "ls", "read", "write"] as const;
+const CHAT_BUILTIN_TOOLS = ["edit", "find", "grep", "ls", "read", "write"] as const;
 
 /**
- * 聊天能用的全部工具名，按开关所属的功能分组（feature switches 落地时按组开关）：
- * - 文件：内建读写 + PDF / Word / 图片 + copy_file
- * - Office 文件：read_office / edit_office
- * - 文档与演示：doc_* / slides_* / export_docx
- * - 浏览器：browser_* / request_user_action
+ * 聊天能用的全部工具名：读用户给的、写进自己的文件夹、内置浏览器。
+ * 哪个名字归哪个功能开关只看 FEATURE_TOOL_NAMES（feature-tools.ts）；不归任何开关的常开。
  */
-export const CHAT_FILE_TOOLS = [...CHAT_BUILTIN_TOOLS, "read_pdf", "cite_pdf", "read_docx", "edit_docx", "show_image", "copy_file"] as const;
-export const CHAT_OFFICE_TOOLS = ["read_office", "edit_office"] as const;
-export const CHAT_DOCS_TOOLS = [
+export const CHAT_TOOL_NAMES: readonly string[] = [
+  ...CHAT_BUILTIN_TOOLS,
+  "read_pdf",
+  "cite_pdf",
+  "show_image",
+  "copy_file",
+  "read_docx",
+  "edit_docx",
+  "read_office",
+  "edit_office",
   "doc_open",
   "doc_insert_image",
   "doc_export",
@@ -50,8 +56,6 @@ export const CHAT_DOCS_TOOLS = [
   "slides_insert_image",
   "slides_export",
   "export_docx",
-] as const;
-export const CHAT_BROWSER_TOOLS = [
   "browser_navigate",
   "browser_observe",
   "browser_extract",
@@ -65,14 +69,12 @@ export const CHAT_BROWSER_TOOLS = [
   "browser_type",
   "browser_press",
   "request_user_action",
-] as const;
-
-export const CHAT_TOOL_NAMES: readonly string[] = [
-  ...CHAT_FILE_TOOLS,
-  ...CHAT_OFFICE_TOOLS,
-  ...CHAT_DOCS_TOOLS,
-  ...CHAT_BROWSER_TOOLS,
 ];
+
+/** 这一轮聊天真正给模型的名单：白名单减去关着的功能 */
+export function chatToolNames(featuresOff: readonly FeatureId[]): string[] {
+  return withoutSwitchedOff(CHAT_TOOL_NAMES, (name) => name, featuresOff);
+}
 
 /** 一条聊天能碰的盘：own 可读可写；readable 只读（附件副本目录 + 用户附上的文件与文件夹） */
 export interface ChatFolders {
@@ -219,12 +221,13 @@ function readRefusal(raw: string, own: string): string {
 }
 
 /** tool_call 上的聊天路径闸；名单外的工具直接拒 */
-export function createChatPathGate(folders: ChatFolders, cwd: string) {
+export function createChatPathGate(folders: ChatFolders, cwd: string, featuresOff: readonly FeatureId[]) {
+  const allowed = chatToolNames(featuresOff);
   const writable = [folders.own];
   const readable = [folders.own, ...folders.readable];
   return async (event: ToolCallLike): Promise<ToolCallGateResult> => {
     const policy = CHAT_PATH_POLICY[event.toolName];
-    if (policy === undefined || !CHAT_TOOL_NAMES.includes(event.toolName)) {
+    if (policy === undefined || !allowed.includes(event.toolName)) {
       return { block: true, reason: `${event.toolName} is not available in this chat.` };
     }
     for (const use of policy(event.input, cwd)) {
@@ -344,6 +347,8 @@ export interface ChatToolContext {
   folders: ChatFolders;
   /** 用户附在这条聊天里的图（附件副本的绝对路径，最近的在前），slides_insert_image 的 attached:N 用 */
   attachedImages: () => readonly string[];
+  /** 设置 › 功能里关着的卡（命令的 featuresOff）：它们的工具不注册、不进名单 */
+  featuresOff: readonly FeatureId[];
 }
 
 /** 聊天这一轮注册的自定义工具：各工具自己的读写根也只给聊天能碰的地方（路径闸之外的第二道） */
@@ -369,7 +374,8 @@ export function createChatCustomTools(context: ChatToolContext): ToolDefinition[
     ...createDocxExportTools(broker, sessionId, { cwd: own }),
     ...createBrowserTools(broker, sessionId),
   ];
-  return tools.filter((tool) => CHAT_TOOL_NAMES.includes(tool.name)).map(forChat);
+  const allowed = chatToolNames(context.featuresOff);
+  return tools.filter((tool) => allowed.includes(tool.name)).map(forChat);
 }
 
 /**
@@ -377,7 +383,7 @@ export function createChatCustomTools(context: ChatToolContext): ToolDefinition[
  * 白名单同时管内建与自定义（pi 的 isAllowedTool），所以别处多注册一个工具也进不了聊天。
  */
 export function chatSessionTools(context: ChatToolContext): { customTools: ToolDefinition[]; tools: string[] } {
-  return { customTools: createChatCustomTools(context), tools: [...CHAT_TOOL_NAMES] };
+  return { customTools: createChatCustomTools(context), tools: chatToolNames(context.featuresOff) };
 }
 
 /** 开轮命令 → 这条聊天能碰的盘：工作台可写；附件副本目录与按原位置附上的文件只读 */

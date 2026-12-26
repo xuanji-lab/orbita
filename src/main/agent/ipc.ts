@@ -436,7 +436,7 @@ export function registerAgentIpc(
 
   /**
    * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 互联 / 电脑使用。工具面是 runtime 里聊天的白名单
-   * （读用户给的、写进工作台、内置浏览器）；cwd 换成这条聊天的工作台，相对路径与 ls / find 的缺省都落在它里面。
+   * （读用户给的、写进工作台、内置浏览器，设置 › 功能里关着的那几组不给）；cwd 换成这条聊天的工作台，相对路径与 ls / find 的缺省都落在它里面。
    * pending：这一轮刚附上的文件（还没进转录），按原位置引用的那些也要读得到。
    */
   const chatTurnFields = async (
@@ -460,7 +460,7 @@ export function registerAgentIpc(
       planFirst: false,
       pluginTools: false,
       cloudSessions: false,
-      featuresOff: [],
+      featuresOff: await readFeaturesOff(),
     });
     return { ...fields, cwd: workbench };
   };

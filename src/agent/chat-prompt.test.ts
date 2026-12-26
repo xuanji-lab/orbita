@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { chatSystemPrompt } from "./chat-prompt.ts";
 import { CHAT_TOOL_NAMES, chatSessionTools } from "./chat-tools.ts";
+import { FEATURE_TOOL_NAMES } from "./feature-tools.ts";
 import { RequestBroker } from "./request-broker.ts";
 import { QUOTE_FROM_HERE, QUOTE_FROM_MY_OTHER, QUOTE_FROM_TEAMMATE, QUOTE_GUIDELINE, QUOTE_NOTE } from "../shared/quote.ts";
 import type { PiExtensionApi } from "./permission.ts";
@@ -61,7 +62,7 @@ async function runTurn(chat: boolean): Promise<Captured> {
             factory: (pi: PiExtensionApi) => {
               pi.on("before_agent_start", (event) => {
                 captured.piBase.push(event.systemPrompt);
-                return chat ? { systemPrompt: chatSystemPrompt(FOLDER) } : undefined;
+                return chat ? { systemPrompt: chatSystemPrompt(FOLDER, []) } : undefined;
               });
             },
           },
@@ -74,6 +75,7 @@ async function runTurn(chat: boolean): Promise<Captured> {
       sessionId: "chat-1",
       folders: { own: FOLDER, readable: [] },
       attachedImages: () => [],
+      featuresOff: [],
     });
     const { session } = await createAgentSessionFromServices({
       services,
@@ -98,7 +100,7 @@ test("聊天：模型拿到的工具恰好是聊天白名单，系统提示词�
   const context = contexts[0];
   assert.ok(context !== undefined);
   assert.deepEqual((context.tools ?? []).map((tool) => tool.name).sort(), [...CHAT_TOOL_NAMES].sort());
-  assert.equal(context.systemPrompt, chatSystemPrompt(FOLDER));
+  assert.equal(context.systemPrompt, chatSystemPrompt(FOLDER, []));
   assert.match(piBase[0] ?? "", /Available tools/);
 });
 
@@ -126,11 +128,11 @@ test("对照：同样的装配不带聊天白名单时智能体的工具照常�
   const { contexts, activeTools } = await runTurn(false);
   assert.ok(activeTools.includes(agentOnlyTool.name));
   assert.ok(activeTools.includes("bash"));
-  assert.notEqual(contexts[0]?.systemPrompt, chatSystemPrompt(FOLDER));
+  assert.notEqual(contexts[0]?.systemPrompt, chatSystemPrompt(FOLDER, []));
 });
 
 test("聊天提示词：每种附件拿哪个工具读写明，说出自己的文件夹，没有技能、shell 与工作区", () => {
-  const prompt = chatSystemPrompt(FOLDER);
+  const prompt = chatSystemPrompt(FOLDER, []);
   assert.match(prompt, /<attached-files>/);
   assert.match(prompt, /PDF with read_pdf/);
   assert.match(prompt, /Word \(\.docx\) with read_docx/);
@@ -142,15 +144,30 @@ test("聊天提示词：每种附件拿哪个工具读写明，说出自己的�
   }
 });
 
+test("聊天提示词：关着的功能的工具名一个不提，常开的照旧讲", () => {
+  const off = chatSystemPrompt(FOLDER, ["browser", "docs-slides", "office"]);
+  for (const name of [...(FEATURE_TOOL_NAMES.browser ?? []), ...(FEATURE_TOOL_NAMES["docs-slides"] ?? []), ...(FEATURE_TOOL_NAMES.office ?? [])]) {
+    assert.ok(!off.includes(name), `${name} 不该出现在提示词里`);
+  }
+  assert.doesNotMatch(off, /built-in browser/);
+  assert.match(off, /browser is switched off/);
+  assert.match(off, /Word, Excel and PowerPoint files are switched off/);
+  assert.match(off, /PDF with read_pdf/);
+  assert.match(off, /copy_file/);
+  const on = chatSystemPrompt(FOLDER, []);
+  for (const name of ["read_docx", "read_office", "request_user_action"]) assert.ok(on.includes(name), `对照：${name} 开着时在`);
+  assert.equal(chatSystemPrompt(FOLDER, ["memory", "automation", "sub-sessions", "paper", "terminal"]), on);
+});
+
 test("聊天提示词：默认在对话里回答，用户要文件或值得留的文档才写，写了说在哪", () => {
-  const prompt = chatSystemPrompt(FOLDER);
+  const prompt = chatSystemPrompt(FOLDER, []);
   assert.match(prompt, /Answer in the conversation by default/);
   assert.match(prompt, /Write a file only when the user asks for one or the result is a document worth keeping/);
   assert.match(prompt, /say in your reply which file you wrote and where it is/);
 });
 
 test("聊天提示词讲清引用的三种出处与 note，且说明读不到引用会话的其余部分", () => {
-  const prompt = chatSystemPrompt(FOLDER);
+  const prompt = chatSystemPrompt(FOLDER, []);
   assert.doesNotMatch(prompt, /<quoted_context> blocks quote earlier parts of this conversation/);
   assert.match(prompt, /session="cloud:…"/);
   assert.match(prompt, /teammate's session/);

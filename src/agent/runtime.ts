@@ -960,7 +960,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   const computerUsePlan = computerUseTurnPlan(command.computerUse);
   const chat = command.chat === true;
   const chatFolders = chat ? chatFoldersOf(command) : null;
-  const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd);
+  const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd, featuresOff);
 
   // 工具闸门只剩抬超时、受保护路径与电脑使用预算（2026-11-16「只留放行」：没有档位判定、
   // 没有请示）。预算只在电脑使用工具组真的注册时挂上：关着时这些工具不存在，计数也无从谈起。
@@ -1076,7 +1076,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
             // 开始跑，幂等由该函数自己兑底。
             pi.on("before_agent_start", (event) => {
               planOptions.state.stopping = false;
-              if (chatFolders !== null) return { systemPrompt: chatSystemPrompt(chatFolders.own) };
+              if (chatFolders !== null) return { systemPrompt: chatSystemPrompt(chatFolders.own, featuresOff) };
               // 段装配抽成了纯函数（./system-prompt.ts）：「派出 / 删除子会话前后整份
               // 提示词逐字节相同」这类断言可以直接对着它测，指纹记账也吃同一份段名单。
               // 开轮目录清单同样逐轮重讲：工作区挂新目录、换工作区，下一轮就生效。
@@ -1395,6 +1395,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     sessionId: command.sessionId,
     folders: chatFolders,
     attachedImages: () => [...new Set([...budget.refs.values(), ...budget.pendingRefs.values()])].reverse(),
+    featuresOff,
   });
   const customTools = chatTools !== null ? chatTools.customTools : [
     ...mcpHub.toolsFor(mcpScope),

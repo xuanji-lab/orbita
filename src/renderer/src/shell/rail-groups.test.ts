@@ -10,6 +10,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { panelSwitchedOff } from "../feature-switches.ts";
+import type { FeatureId } from "../../../shared/settings.ts";
 import { CHAT_PANELS, CHAT_RAIL_IDS, RAIL_GROUP_IDS, chatRailItems, layoutRail, withGroupRules, type RailGroupId, type RailPlacement } from "./rail-groups.ts";
 
 interface Item extends RailPlacement {
@@ -190,5 +192,15 @@ describe("聊天探索的右栏（C7）", () => {
     const app = read("../App.tsx");
     assert.match(app, /chat=\{chatMode\}/);
     assert.match(app, /!CHAT_PANELS\.has\(rightPanel\)/);
+  });
+
+  it("功能开关在聊天里同样藏入口：浏览器关掉没有内置浏览器，文档与演示关掉没有文档、演示；别的卡不动聊天的右栏", () => {
+    const visible = (off: FeatureId[]): string[] =>
+      layoutRail(chatRailItems(everything).filter((entry) => !panelSwitchedOff(entry.id, off))).stack.flatMap((part) => part.items.map((entry) => entry.id));
+    assert.deepEqual(visible([]), ["files", "docs", "slides", "browser"]);
+    assert.deepEqual(visible(["browser", "docs-slides"]), ["files"]);
+    assert.deepEqual(visible(["browser"]), ["files", "docs", "slides"]);
+    assert.deepEqual(visible(["memory", "automation", "sub-sessions", "paper", "office", "terminal"]), ["files", "docs", "slides", "browser"]);
+    assert.match(read("RightRail.tsx"), /const items = props\.chat === true \? chatRailItems\(all\) : all;\s*const layout = layoutRail\(items\.filter\(\(item\) => !panelSwitchedOff\(item\.id, off\)\)\);/);
   });
 });

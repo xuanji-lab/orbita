@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { ipcChannels, type SubmitAgentInput } from "../../shared/agent-ipc.ts";
-import { DEFAULT_SETTINGS } from "../../shared/settings.ts";
+import { DEFAULT_SETTINGS, type AppSettings } from "../../shared/settings.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,10 +38,12 @@ const REF_B = "33333333-3333-4333-8333-333333333333";
 
 const opened: Array<{ writingId: string; ids: readonly string[] }> = [];
 const sent: string[] = [];
+const commands: Record<string, unknown>[] = [];
 
 const host = {
-  submit: async () => {
+  submit: async (command: Record<string, unknown>) => {
     sent.push("submit");
+    commands.push(command);
     return null;
   },
   interrupt: async () => {
@@ -66,7 +68,8 @@ const sessions = {
   workbenchPath: (id: string) => join(workbenches, id),
   needsAutoTitle: async () => false,
 } as unknown as Params[2];
-const settings = { read: async () => DEFAULT_SETTINGS } as unknown as Params[12];
+let currentSettings: AppSettings = DEFAULT_SETTINGS;
+const settings = { read: async () => currentSettings } as unknown as Params[12];
 const none = {} as never;
 
 const { submitTurn } = registerAgentIpc(
@@ -143,4 +146,25 @@ test("没带 openRefs：不调 openRefsOnSend", async () => {
   opened.length = 0;
   await handler(ipcChannels.agentSubmit)({}, input([]));
   assert.deepEqual(opened, []);
+});
+
+test("聊天的一轮：带上设置里关着的功能，回答偏好照旧不带", async () => {
+  commands.length = 0;
+  currentSettings = { ...DEFAULT_SETTINGS, features: { browser: false, "docs-slides": false }, answerPreference: "先给结论" };
+  try {
+    await handler(ipcChannels.agentSubmit)({}, input([]));
+  } finally {
+    currentSettings = DEFAULT_SETTINGS;
+  }
+  const command = commands.at(-1);
+  assert.ok(command !== undefined);
+  assert.equal(command.chat, true);
+  assert.deepEqual([...((command.featuresOff as string[] | undefined) ?? [])].sort(), ["browser", "docs-slides"]);
+  assert.equal("answerPreferences" in command, false);
+});
+
+test("对照：什么都没关时聊天的一轮不带 featuresOff 键", async () => {
+  commands.length = 0;
+  await handler(ipcChannels.agentSubmit)({}, input([]));
+  assert.equal("featuresOff" in (commands.at(-1) ?? {}), false);
 });

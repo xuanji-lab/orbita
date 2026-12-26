@@ -5,6 +5,7 @@
  * 追加只能叠在这些话后面。聊天手里的工具（chat-tools.ts）在这里只讲「拿什么读哪种文件、写到哪」，不逐个念工具清单。
  */
 
+import type { FeatureId } from "../shared/settings.ts";
 import { QUOTE_FROM_HERE, QUOTE_FROM_MY_OTHER, QUOTE_FROM_PAGE, QUOTE_FROM_TEAMMATE, QUOTE_NOTE, QUOTE_NUMBERED_REPLY } from "../shared/quote.ts";
 
 const PARTNER = [
@@ -18,18 +19,37 @@ const PARTNER = [
   "Length follows the topic: a quick question gets a short answer, a question that deserves depth gets a long, well-organised one.",
 ];
 
-function filesAndBrowser(folder: string): string {
-  return [
+function readers(officeOn: boolean): string {
+  const office = officeOn
+    ? "PDF with read_pdf, Word (.docx) with read_docx, Excel (.xlsx) and PowerPoint (.pptx) with read_office, "
+    : "PDF with read_pdf, ";
+  const officeOff = officeOn
+    ? ""
+    : " Word, Excel and PowerPoint files are switched off in this app's settings: if the user attaches one, say you cannot open it here.";
+  return (
     "Files the user gives you arrive as an <attached-files> list of paths. Read them yourself, directly: " +
-      "PDF with read_pdf, Word (.docx) with read_docx, Excel (.xlsx) and PowerPoint (.pptx) with read_office, " +
-      "text, Markdown, CSV, code and images with read. A listed folder can be explored with ls, find and grep.",
+    office +
+    "text, Markdown, CSV, code and images with read. A listed folder can be explored with ls, find and grep." +
+    officeOff
+  );
+}
+
+function browsing(browserOn: boolean): string {
+  return browserOn
+    ? "For anything current, or a fact you are not sure of, use the built-in browser: search, open the pages and read them, and say which pages you used. " +
+        "Downloads and saved screenshots land in the chat's folder. Leave sign-ins and CAPTCHAs to the user (request_user_action)."
+    : "The browser is switched off in this app's settings, so you cannot look anything up: answer from what you know and say when something may be out of date.";
+}
+
+function filesAndBrowser(folder: string, featuresOff: readonly FeatureId[]): string {
+  return [
+    readers(!featuresOff.includes("office")),
     `This chat has its own folder: ${folder}. Everything you write goes there; you cannot write anywhere else, ` +
       "and you cannot read anything on the disk that the user did not attach. To change an attached file, copy it into the folder " +
       "(copy_file) or write a new version there, and work on the copy.",
     "Answer in the conversation by default. Write a file only when the user asks for one or the result is a document worth keeping " +
       "(a report, a draft, a table, a deck); then say in your reply which file you wrote and where it is.",
-    "For anything current, or a fact you are not sure of, use the built-in browser: search, open the pages and read them, and say which pages you used. " +
-      "Downloads and saved screenshots land in the chat's folder. Leave sign-ins and CAPTCHAs to the user (request_user_action).",
+    browsing(!featuresOff.includes("browser")),
   ].join(" ");
 }
 
@@ -47,7 +67,10 @@ const QUOTES = [
   QUOTE_NUMBERED_REPLY,
 ].join(" ");
 
-/** folder：这条聊天自己的文件夹（会话工作台），每轮同一个值，提示词前缀缓存不断 */
-export function chatSystemPrompt(folder: string): string {
-  return [...PARTNER, filesAndBrowser(folder), CONTEXT_BLOCKS, QUOTES].join("\n\n");
+/**
+ * folder：这条聊天自己的文件夹（会话工作台），每轮同一个值，提示词前缀缓存不断。
+ * featuresOff：设置 › 功能里关着的卡；关着的功能的工具名不出现在提示词里。
+ */
+export function chatSystemPrompt(folder: string, featuresOff: readonly FeatureId[]): string {
+  return [...PARTNER, filesAndBrowser(folder, featuresOff), CONTEXT_BLOCKS, QUOTES].join("\n\n");
 }
