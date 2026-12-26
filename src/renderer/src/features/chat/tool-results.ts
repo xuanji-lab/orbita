@@ -1825,6 +1825,19 @@ export function toolCallSummary(toolName: string, input: unknown): string | null
     // read_others：ref 不给人看（谁的 · 标题等结果卡来了由行补）；列目录时摘按人收窄的名字
     case "read_others":
       return str("person");
+    // 在互联电脑上动手：哪台 · 跑的那条命令 / 那份文件（文件给整条路径：那台电脑上的，basename 认不出是哪）
+    case "linked_run": {
+      const computer = str("computer");
+      const command = str("command");
+      return computer === null || command === null ? command : `${computer} · ${command}`;
+    }
+    case "linked_read_file":
+    case "linked_write_file": {
+      const computer = str("computer");
+      const path = str("path");
+      const where = path === null ? null : str("workspace") === null ? path : `${str("workspace") ?? ""}/${path}`;
+      return computer === null || where === null ? where : `${computer} · ${where}`;
+    }
     case "read_task":
     // 子会话：delegate 的入参同样有 task 字段——派出卡的任务预览复用这条摘要
     case "delegate":

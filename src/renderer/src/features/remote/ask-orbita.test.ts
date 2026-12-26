@@ -428,4 +428,31 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
     ok(text.includes("Team account: orbita-1a2b3c4d"));
     ok(text.includes('"Install Claude Code in the terminal"'));
   });
+
+  it("卡尾「你可以做的」：用 linked_* 查、团队账号能修的就修；要 sudo / 密码的给命令走终端（两种语言）", () => {
+    for (const t of [zh, en]) {
+      const text = cardOf({ ...reachable, os: "linux" }, false, t);
+      const w = t.cloud.cards.action;
+      ok(text.includes(`${t.cloud.ask.label.mayDo}${t.cloud.ask.mayDo(["linked_run", "linked_read_file", "linked_write_file"].join(t.cloud.ask.listSep), [w.connectThere, w.loginThere, w.installClaude].join(t.cloud.ask.listSep))}`), text);
+      ok(/linked_run/.test(text) && /sudo/.test(text));
+      ok(!text.includes("~/.local/bin/claude"), "Claude Code 好好的就不提装");
+    }
+    ok(cardOf(reachable, false).includes("在 Orbita 的终端里自己跑"));
+  });
+
+  it("缺 Claude Code：可以经 linked_run 跑官方安装命令（不登录），装好后让人按卡上的按钮或在终端里 /login", () => {
+    for (const t of [zh, en]) {
+      const text = cardOf(noClaude, false, t);
+      const install = t.cloud.ask.mayInstall("gpu-lab", "orbita-1a2b3c4d", "curl -fsSL https://claude.ai/install.sh | bash", t.cloud.cards.action.installClaude, "linked_run");
+      ok(text.includes(`- ${install}`), text);
+      ok(/\/login/.test(install));
+    }
+  });
+
+  it("这次没连上的不写「缺 Claude Code、可以装」；一台都没有就没有卡尾", () => {
+    const offline: CloudProbe = { reachable: false, reason: "timeout", detail: "" };
+    ok(!cardOf(offline, false).includes("linked_run 跑 `curl"));
+    const empty = askCardOf({ page: "list", computers: [], unfinished: [], loadError: null, editing: null, lines: NO_LINES }, zh).text;
+    ok(!empty.includes(zh.cloud.ask.label.mayDo));
+  });
 });

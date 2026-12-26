@@ -209,6 +209,7 @@ import {
   processHeadline,
   processRows,
   stepVerb,
+  linkedCommandOf,
   outsideFailure,
   THUMBS_SHOWN,
   allOutputs,
@@ -6204,7 +6205,12 @@ function StepBody(props: { call: ToolCallUnit; result: ToolTranscriptItem; think
   const images = result.content.filter((block): block is Extract<(typeof result.content)[number], { type: "image" }> => block.type === "image");
   const text =
     images.length > 0 ? result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n") : toolResultText(result, t);
-  const command = call.toolName === "bash" || call.toolName === "powershell" ? toolCallSummary(call.toolName, call.input) : null;
+  const command =
+    call.toolName === "bash" || call.toolName === "powershell"
+      ? toolCallSummary(call.toolName, call.input)
+      : call.toolName === "linked_run"
+        ? linkedCommandOf(call.input)
+        : null;
   return (
     <div className="proc-step-body">
       {props.thinking.length > 0 && (
@@ -6819,7 +6825,14 @@ function toolIcon(toolName: string): IconName {
     case "read_task":
       return "book-open";
     case "read_others":
+    case "linked_computers":
       return "server";
+    case "linked_run":
+      return "terminal";
+    case "linked_read_file":
+      return "file-text";
+    case "linked_write_file":
+      return "pencil-line";
     // 受管浏览器：导航与读取都是「在网上」，截图单独一个相机形状不值得——同一枚地球
     case "browser_navigate":
     case "browser_observe":

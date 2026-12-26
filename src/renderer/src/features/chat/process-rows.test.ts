@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { ToolTranscriptItem } from "@earendil-works/pi-protocol";
-import { mergeOutputs, outsideFailure, allOutputs, assignImages, groupOutputs, deckPagesFrom, imagesOf, processHeadline, processRows, stepVerb, turnOutputs } from "./process-rows.ts";
+import { mergeOutputs, outsideFailure, allOutputs, assignImages, groupOutputs, deckPagesFrom, imagesOf, linkedCommandOf, processHeadline, processRows, stepVerb, turnOutputs } from "./process-rows.ts";
 import type { ProcessStep, ToolCallUnit, ToolResultIndex } from "./tool-results.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
@@ -32,6 +32,15 @@ describe("stepVerb：过程里每一步都是「动作 · 对象」，不露工�
     assert.deepEqual(stepVerb("read_others", {}, en.chat.stepVerb), { verb: "List linked computer sessions", object: null, raw: null });
     assert.equal(stepVerb("read_others", { session: "cloud:gpubox/ws-1/s-9" }, en.chat.stepVerb).verb, "Read linked computer session");
     assert.deepEqual(stepVerb("read", { path: "/a/b/handoff.txt" }, zh.chat.stepVerb), { verb: "读文件", object: "handoff.txt", raw: null });
+  });
+
+  test("在互联电脑上动手：一行写明哪台、跑的命令或那份文件（文件带工作区或整条路径），两种语言都有动作", () => {
+    assert.deepEqual(stepVerb("linked_run", { computer: "gpu-box", command: "nvidia-smi" }, zh.chat.stepVerb), { verb: "在互联电脑上跑命令", object: "gpu-box · nvidia-smi", raw: null });
+    assert.deepEqual(stepVerb("linked_read_file", { computer: "gpu-box", path: "~/logs/train.log" }, en.chat.stepVerb), { verb: "Read on linked computer", object: "gpu-box · ~/logs/train.log", raw: null });
+    assert.deepEqual(stepVerb("linked_write_file", { computer: "gpu-box", path: "src/a.py", workspace: "gen", content: "x" }, zh.chat.stepVerb), { verb: "写互联电脑上的文件", object: "gpu-box · gen/src/a.py", raw: null });
+    assert.deepEqual(stepVerb("linked_computers", {}, zh.chat.stepVerb), { verb: "列互联电脑", object: null, raw: null });
+    assert.equal(linkedCommandOf({ computer: "gpu-box", command: "  ls -la  " }), "ls -la");
+    assert.equal(linkedCommandOf({ computer: "gpu-box" }), null);
   });
 
   test("动词表里没有的工具落「用工具」，原名放 raw 里不藏", () => {

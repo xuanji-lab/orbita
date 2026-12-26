@@ -1,3 +1,4 @@
+import { LINK_WORDS_EN } from "../../shared/remote-link-words.ts";
 import { thinkingLevelLabel, type ThinkingLevel } from "../../shared/thinking.ts";
 import type { DictationProvider } from "../../shared/voice.ts";
 import type { ArtifactOpenResult } from "../../shared/browser.ts";
@@ -2860,6 +2861,10 @@ export const en = {
       handoff: "Sent to linked computer",
       checkHandoff: "Checked handoff",
       stopHandoff: "Stopped handoff",
+      listLinked: "Listed linked computers",
+      linkedRun: "Ran on linked computer",
+      linkedRead: "Read on linked computer",
+      linkedWrite: "Wrote on linked computer",
       reply: "Replied to",
       reportDone: "Reported to parent",
       reportQuestion: "Asked parent",
@@ -3125,7 +3130,7 @@ export const en = {
     thinking: "Thinking",
     stuck: "Stuck",
     toolLabel: (id: string) =>
-      ({ handoff_to_cloud: "send to linked computer", check_handoff: "check handoff", stop_handoff: "stop handoff", web_search: "web search", web_fetch: "fetch page", browser_navigate: "open page", browser_extract: "read page", terminal_read: "read terminal", terminal_execute: "run in terminal", read_pdf: "read PDF", read_docx: "read Word", report_to_parent: "report", reply_subsession: "reply" })[id] ?? "tool",
+      ({ handoff_to_cloud: "send to linked computer", linked_computers: "list linked computers", linked_run: "run on linked computer", linked_read_file: "read file on linked computer", linked_write_file: "write file on linked computer", check_handoff: "check handoff", stop_handoff: "stop handoff", web_search: "web search", web_fetch: "fetch page", browser_navigate: "open page", browser_extract: "read page", terminal_read: "read terminal", terminal_execute: "run in terminal", read_pdf: "read PDF", read_docx: "read Word", report_to_parent: "report", reply_subsession: "reply" })[id] ?? "tool",
     stuckTip: (minutes: number) => `The same call has run for ${minutes} min`,
     stoppedByYou: "You stopped it",
     idleLine: "This turn ended without handing back",
@@ -3440,6 +3445,14 @@ export const en = {
     kvUpdatesValue: "Never automatic — replace it yourself",
     kvUpdatesBuiltin: "Comes with Orbita and updates with it",
     builtinNote: "This plugin comes with Orbita. You can turn it off, but not uninstall it; its content updates with Orbita.",
+    linkedTitle: "Linked computers",
+    linkedHint: "What the agent can reach",
+    linkedTeam: (team: string) => `team ${team}`,
+    linkedNoTeam: "no team",
+    linkedOff: "Turned off: the agent gets none of these tools — no list, no commands or files, no hand-off, no reading sessions on linked computers.",
+    linkedNone: "No linked computer yet, so the agent gets none of these tools. Add one in Settings › Interconnect.",
+    linkedOpen: "Open Settings › Interconnect",
+    linkedLoading: "Reading linked computers…",
     workflowTitle: "Workflow",
     workflowHint: "How it gets the work done, step by step",
     workflowSkill: "Skill",
@@ -5726,7 +5739,12 @@ export const en = {
         lineInUse: "Line this device uses: ",
         failing: "Link not in place: ",
         offers: "What the card offers: ",
+        mayDo: "What you may do here: ",
       },
+      mayDo: (tools: string, terminal: string) =>
+        `if this conversation has the ${tools} tools, check these linked computers with them as the team account and fix what that account can fix itself, saying what you ran. Anything that needs sudo, a password or an interactive login: don't try; give the exact command and tell the person to run it in Orbita's terminal (the card's "${terminal}" buttons open it).`,
+      mayInstall: (computer: string, account: string | null, command: string, button: string, tool: string) =>
+        `Claude Code is missing for ${account === null ? "this account" : `the team account ${account}`} on ${computer}: you may install it with ${tool} by running \`${command}\` (no sudo; it lands in ~/.local/bin/claude). Do not start claude or its login through ${tool}. Then tell the person to sign in: press "${button}" on the card, or run claude in Orbita's terminal and type /login.`,
       source: { invitation: "an invitation", legacy: "an older invitation", address: "just an address", command: "an ssh command" },
       role: { manager: "manager", member: "member" },
       offer: {
@@ -5782,26 +5800,15 @@ export const en = {
     rows: {
       newName: "New linked computer",
       count: (ok: number) => `${ok}/5`,
-      linkName: { reachable: "Reachable", host: "It is this computer", admitted: "It knows you", named: "You have a name", agent: "The agent there works" },
-      linkState: { ok: "holds", broken: "broken now", todo: "not done yet" },
+      linkName: LINK_WORDS_EN.linkName,
+      linkState: LINK_WORDS_EN.linkState,
       linksLabel: (ok: number, parts: string) => `${ok}/5. ${parts}`,
       linkPair: (name: string, state: string) => `${name}: ${state}`,
       linkSeparator: "; ",
       hostHow: { invitation: "fingerprint matches the invitation", manual: "you checked the fingerprint", known: "this computer recorded it before" },
-      linkBroken: {
-        timeout: "Can't connect",
-        refused: "Can't connect",
-        "not-found": "Can't find it",
-        unknown: "Can't connect",
-        "host-key": "Its host key isn't confirmed yet",
-        "host-key-changed": "Its host key changed",
-        "no-key": "It doesn't know this computer's key",
-        "no-python3": "No python3 there",
-        "no-claude": "Claude Code isn't installed there",
-        "login-expired": "Claude Code's login there has expired",
-      },
+      linkBroken: LINK_WORDS_EN.linkBroken,
       todo: {
-        named: "Pick a name: it's what teammates see for you there.",
+        named: LINK_WORDS_EN.todoNamed,
       },
       advice: {
         one: (kind: string, ms: string, loss: string) => `Use ${kind}: ${ms}, ${loss}.`,
@@ -5868,12 +5875,10 @@ export const en = {
         code: "Enter the invite code you were given.",
         codeBad: "That doesn't look like an invite code: paste it as it is; case and dashes don't matter.",
         install: (computer: string, what: string) => `${what} isn't on ${computer}. Connect in the terminal and install it; this continues by itself.`,
-        noClaude: (computer: string, account: string | null) =>
-          `${account === null ? "This account" : `The team account ${account}`} on ${computer} has no Claude Code; one installed under your own login there doesn't count, the team account needs its own. Install it in the terminal and sign in, and this continues by itself. Or set up a provider that works on linked computers in Settings › Providers, and sessions run on your own model.`,
+        noClaude: LINK_WORDS_EN.noClaude,
         ownModel: (computer: string, account: string | null, why: "claude" | "login") =>
           `${account === null ? "This account" : `The team account ${account}`} on ${computer} ${why === "login" ? "has an expired Claude Code sign-in" : "has no Claude Code (one under your own login doesn't count)"}, so sessions from this device run on your own provider; nothing to do. To use Claude Code, ${why === "login" ? "sign in" : "install it for this account"} in the terminal.`,
-        login: (computer: string) =>
-          `Claude Code on ${computer} isn't signed in, or its login expired. Signing in needs a click in a browser that only you can do: open it in the terminal, type /login and follow along; this continues by itself.`,
+        login: LINK_WORDS_EN.login,
       },
       action: {
         confirm: "Confirm",

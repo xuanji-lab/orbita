@@ -102,6 +102,8 @@ export function PluginsView(props: {
    */
   sub?: PluginsSub;
   onSubChange?: (sub: PluginsSub | undefined) => void;
+  /** 「互联」那一条没有互联电脑时的去处：打开 设置 › 互联 */
+  onOpenCloudSettings?: () => void;
 }) {
   const messages = useT();
   const t = messages.plugins;
@@ -530,6 +532,7 @@ export function PluginsView(props: {
         onScope={(scope) => state.setScope(selected.id, scope)}
         onChanged={state.refresh}
         onUninstalled={() => setSelectedId(null)}
+        {...(props.onOpenCloudSettings === undefined ? {} : { onOpenCloudSettings: props.onOpenCloudSettings })}
       />
     );
 
