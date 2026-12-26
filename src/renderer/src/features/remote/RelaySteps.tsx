@@ -349,7 +349,7 @@ export function RelaySteps(props: {
         <>
           <StepSay>{w.say.passwordOn(computer.name)}</StepSay>
           <StepActions>
-            <TerminalButton label={w.action.offInTerminal} build={terminalOf(`${need.write} && ${need.reload}`)} primary />
+            <TerminalButton label={w.action.offInTerminal} build={terminalOf(need.command)} primary />
             <button type="button" className="pv-btn line" data-relay-action="recheck" onClick={check}>
               {w.action.recheck}
             </button>

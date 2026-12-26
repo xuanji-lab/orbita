@@ -6235,15 +6235,25 @@ export const en = {
     relayPrepare: {
       done: "Orbita: the relay side is ready. Back in Orbita, press Done.",
       failed: {
-        root: "Orbita: stopped, sudo didn't give root.",
+        root: "Orbita: stopped, your account on the relay can't use sudo. Ask the relay's owner to give the account a password, or to let it use sudo without one.",
         same: "Orbita: stopped, the forwarding account is the account you logged in with.",
-        taken: (account: string) => `Orbita: stopped, an account named ${account} already exists and can log in. Pick another forwarding account name.`,
+        taken: (account: string) => `Orbita: stopped, an account named ${account} already exists and wasn't made by Orbita. Pick another forwarding account name.`,
         account: "Orbita: stopped, creating the forwarding account failed.",
         key: "Orbita: stopped, adding the key failed.",
         sshd: "Orbita: stopped, changing the ssh settings failed.",
         test: "Orbita: stopped, the changed ssh settings failed sshd -t and were put back.",
         reload: "Orbita: stopped, reloading ssh failed.",
         firewall: "Orbita: stopped, opening the port in ufw failed.",
+        scope: "Orbita: this server's ssh can't limit the rule to the forwarding account, so nothing was changed.",
+      },
+    },
+    passwordOff: {
+      done: "Orbita: logins through the relay take keys only now. Back in Orbita, press Check again.",
+      failed: {
+        write: "Orbita: stopped, writing the ssh settings failed. Nothing was changed.",
+        test: "Orbita: stopped, the changed ssh settings failed the check and were put back.",
+        scope: "Orbita: this computer's ssh can't turn off passwords for relay logins alone, so nothing was changed.",
+        reload: "Orbita: stopped, reloading ssh failed.",
       },
     },
     relaySetup: {

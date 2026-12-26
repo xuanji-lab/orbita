@@ -13,8 +13,8 @@ import {
   looksTailscale,
   loopbackAuthCommand,
   PASSWORD_OFF_FILE,
+  PASSWORD_OFF_PATH,
   parseRelayLogin,
-  passwordOffCommands,
   relayFieldsOf,
   relayKeyCommand,
   relayTunnelCommand,
@@ -210,17 +210,9 @@ describe("给人复制的命令（整串比对）", () => {
     ok(!tailscaleStepsText(zh.cloud.route, "box", "dev@box;reboot").includes("reboot"));
   });
 
-  it("关密码：一份 drop-in，只对本机来的连接（经中转站进来的）关；再检查、重载", () => {
+  it("关密码：一份排在最前的 drop-in，只对本机来的连接（经中转站进来的）关", () => {
     strictEqual(PASSWORD_OFF_FILE, "Match Address 127.0.0.1,::1\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n");
-    deepStrictEqual(passwordOffCommands(), {
-      write:
-        "printf 'Match Address 127.0.0.1,::1\\n    PasswordAuthentication no\\n    KbdInteractiveAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/00-orbita-no-password.conf >/dev/null",
-      reload: "sudo sshd -t && { sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd; }",
-    });
-    ok(bashParses(passwordOffCommands().write));
-    ok(bashParses(passwordOffCommands().reload));
-    const printed = spawnSync("bash", ["-c", passwordOffCommands().write.replace(/ \| sudo tee .*$/, "")], { encoding: "utf8" });
-    strictEqual(printed.stdout, PASSWORD_OFF_FILE, "printf 写出来的字节就是这份文件");
+    strictEqual(PASSWORD_OFF_PATH, "/etc/ssh/sshd_config.d/00-orbita-no-password.conf");
   });
 
   it("查经中转站进来的收不收密码：在互联电脑上问本机，只问不登录，不读用户的 ssh 配置与 known_hosts", () => {

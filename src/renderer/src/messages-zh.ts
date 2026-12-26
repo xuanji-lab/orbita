@@ -5889,15 +5889,25 @@ export const zh: Messages = {
     relayPrepare: {
       done: "Orbita：中转站这头配好了。回到 Orbita 点「做好了」。",
       failed: {
-        root: "Orbita：没配完，sudo 没有拿到管理员权限。",
+        root: "Orbita：没配完，你在中转站上的账号用不了 sudo。请中转站的主人给这个账号设一个密码，或者让它用 sudo 时不用输密码。",
         same: "Orbita：没配完，转发用的账号就是你登录用的账号。",
-        taken: (account) => `Orbita：没配完，已经有一个叫 ${account} 的账号，而且能登录。换一个转发用的账号名。`,
+        taken: (account) => `Orbita：没配完，已经有一个叫 ${account} 的账号，不是 Orbita 建的。换一个转发用的账号名。`,
         account: "Orbita：没配完，建转发用的账号没成。",
         key: "Orbita：没配完，放钥匙没成。",
         sshd: "Orbita：没配完，改 ssh 配置没成。",
         test: "Orbita：没配完，改过的 ssh 配置没通过检查，已经改回去了。",
         reload: "Orbita：没配完，重新加载 ssh 没成。",
         firewall: "Orbita：没配完，在 ufw 里放行端口没成。",
+        scope: "Orbita：这台服务器的 ssh 没法把这条规则只用在转发用的账号上，什么都没改。",
+      },
+    },
+    passwordOff: {
+      done: "Orbita：经中转站进来的登录只认钥匙了。回到 Orbita 点「再查一次」。",
+      failed: {
+        write: "Orbita：没改成，写 ssh 配置没成，什么都没改。",
+        test: "Orbita：没改成，改过的 ssh 配置没通过检查，已经改回去了。",
+        scope: "Orbita：这台电脑的 ssh 没法只对经中转站进来的登录关密码，什么都没改。",
+        reload: "Orbita：没改完，重新加载 ssh 没成。",
       },
     },
     relaySetup: {

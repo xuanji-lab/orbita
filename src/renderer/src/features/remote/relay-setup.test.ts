@@ -16,6 +16,7 @@ import {
   type RelaySetupPlan,
   type RelayStepId,
 } from "./relay-setup.ts";
+import { passwordOffRemote } from "./relay-prepare.ts";
 import { loopbackAuthCommand, relayKeyCommand, relayTunnelCommand, relayTunnelFull } from "./route-guide.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
@@ -161,7 +162,7 @@ describe("步骤：Orbita 自己装", () => {
   it("还收密码登录：第一步要人关，装转发与存线路挡着（说为什么），别的照常往下", () => {
     const p = plan({ auth: { state: "on", methods: ["publickey", "password"] } });
     const first = need(p, "password");
-    ok(first.kind === "password-off" && first.write.includes("PasswordAuthentication no"));
+    deepStrictEqual(first, { kind: "password-off", command: passwordOffRemote(en.cloud.passwordOff) });
     deepStrictEqual(p.steps.find((step) => step.id === "tunnel")?.status, { state: "blocked", reason: "password-on", detail: "publickey, password" });
     deepStrictEqual(p.steps.find((step) => step.id === "line")?.status, { state: "blocked", reason: "password-on", detail: "publickey, password" });
     strictEqual(p.canTest, false);

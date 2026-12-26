@@ -3,11 +3,10 @@ import { parseRelayPublicKey, sameRelayTarget } from "../../../../shared/remote-
 import { isRelayAccount, type CloudAuthMethods, type CloudOs, type CloudRelay, type CloudRelayDraft, type CloudRelaySide } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { RelayTrial } from "./lines-panel.ts";
-import { relayPrepareScript } from "./relay-prepare.ts";
+import { passwordOffRemote, relayPrepareScript } from "./relay-prepare.ts";
 import {
   loopbackAuthCommand,
   parseRelayLogin,
-  passwordOffCommands,
   relayFieldsOf,
   relayKeyCommand,
   relayKeyOptions,
@@ -77,7 +76,7 @@ export interface RelaySetupFacts {
 
 export type RelayNeed =
   | { kind: "wait" }
-  | { kind: "password-off"; write: string; reload: string }
+  | { kind: "password-off"; command: string }
   /** command 在互联电脑上跑 */
   | { kind: "password-check"; command: string; detail: string }
   | { kind: "make-key" }
@@ -136,13 +135,13 @@ function passwordBlock(auth: RelaySetupFacts["auth"]): { reason: RelayBlockReaso
   return null;
 }
 
-function passwordStep(facts: RelaySetupFacts): Draft {
+function passwordStep(facts: RelaySetupFacts, m: Messages["cloud"]): Draft {
   const { auth } = facts;
   const need: RelayNeed =
     auth.state === "checking"
       ? { kind: "wait" }
       : auth.state === "on"
-        ? { kind: "password-off", ...passwordOffCommands() }
+        ? { kind: "password-off", command: passwordOffRemote(m.passwordOff) }
         : auth.state === "unknown"
           ? { kind: "password-check", command: loopbackAuthCommand(sshdPortOf(facts.ssh)), detail: auth.detail }
           : { kind: "wait" };
@@ -261,7 +260,7 @@ function autoSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTu
   const keyNeed: RelayNeed = key.state === "making" ? { kind: "wait" } : key.state === "failed" ? { kind: "key-failed", failure: key.failure, detail: key.detail } : { kind: "make-key" };
   const relaySide = relaySideSteps(facts, m, target);
   return [
-    passwordStep(facts),
+    passwordStep(facts, m),
     { id: "key", by: "orbita", done: key.state === "made", need: keyNeed, blocked: null },
     ...relaySide.steps,
     autoTunnelStep(facts, relaySide.ready ? target : null),
@@ -273,7 +272,7 @@ function manualSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: Relay
   const fields = relayFieldsOf(facts.draft);
   const tunnelNeed = target === null ? null : byHandTunnel(target.relay, target, facts.os, true);
   return [
-    passwordStep(facts),
+    passwordStep(facts, m),
     { id: "key", by: "person", done: relayPublicKeyOf(facts) !== null, need: { kind: "paste-key", command: relayKeyCommand() }, blocked: null },
     ...relaySideSteps(facts, m, target).steps,
     {

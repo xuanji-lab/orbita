@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { relayPrepareCommand, relayPrepareRemote, relayPrepareScript } from "./relay-prepare.ts";
-import { relayKeyOptions, relaySshdSnippet } from "./route-guide.ts";
+import { passwordOffRemote, passwordOffScript, relayPrepareCommand, relayPrepareRemote, relayPrepareScript } from "./relay-prepare.ts";
+import { PASSWORD_OFF_FILE, relayKeyOptions, relaySshdSnippet } from "./route-guide.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
 const BLOB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
@@ -44,7 +44,7 @@ after(() => {
 const STUBS: Record<string, string> = {
   id: `#!/bin/sh
 echo "id $*" >> "$STATE/calls"
-if [ "$#" -eq 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi
+if [ "$#" -eq 1 ] && [ "$1" = -u ]; then cat "$STATE/uid" 2>/dev/null || echo 0; exit 0; fi
 [ -f "$STATE/users/$2" ] && { echo 1001; exit 0; }
 exit 1
 `,
@@ -66,7 +66,29 @@ echo "chown $*" >> "$STATE/calls"
 `,
   sshd: `#!/bin/sh
 echo "sshd $*" >> "$STATE/calls"
+if [ "$1" = -T ]; then
+  [ -f "$STATE/dump-exit" ] && exit 1
+  spec="$3"
+  if grep -rqs '^Match User' "$ETC" && [ ! -f "$STATE/unscoped" ] && case "$spec" in user=orbita,*) true ;; *) false ;; esac; then
+    printf 'gatewayports yes\\nallowtcpforwarding remote\\n'
+  else
+    printf 'gatewayports no\\nallowtcpforwarding yes\\n'
+  fi
+  if grep -qs '^Match Address 127.0.0.1' "$ETC/sshd_config.d/00-orbita-no-password.conf" && [ ! -f "$STATE/unread" ] && case "$spec" in *addr=127.0.0.1) true ;; *) false ;; esac; then
+    printf 'passwordauthentication no\\nkbdinteractiveauthentication no\\n'
+  else
+    printf 'passwordauthentication yes\\nkbdinteractiveauthentication yes\\n'
+  fi
+  if [ -f "$STATE/leaky" ] && grep -rqs '^Match ' "$ETC"; then echo 'subsystem none'; fi
+  exit 0
+fi
 exit "$(cat "$STATE/sshd-exit" 2>/dev/null || echo 0)"
+`,
+  sudo: `#!/bin/sh
+echo "sudo $*" >> "$STATE/calls"
+[ -f "$STATE/sudo-exit" ] && exit 1
+[ -f "$STATE/uid-sticky" ] || echo 0 > "$STATE/uid"
+exec "$@"
 `,
   systemctl: `#!/bin/sh
 echo "systemctl $*" >> "$STATE/calls"
@@ -110,7 +132,7 @@ function bench(options: { include?: boolean; ufw?: "active" | "inactive" | "abse
     run: (text, env = {}) => {
       const done = spawnSync("bash", ["-c", text.replaceAll("/etc/ssh", etc)], {
         encoding: "utf8",
-        env: { PATH: `${bin}:/usr/bin:/bin`, STATE: state, ROOT: root, SUDO_USER: "alex", ...env },
+        env: { PATH: `${bin}:/usr/bin:/bin`, STATE: state, ROOT: root, ETC: etc, TMPDIR: root, SUDO_USER: "alex", ...env },
       });
       const lines = done.stdout.split("\n").filter((line) => line !== "");
       return { status: done.status, last: lines.at(-1) ?? "", out: done.stdout + done.stderr };
@@ -186,7 +208,7 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
     const second = b.run(script());
     strictEqual(second.status, 0, second.out);
     strictEqual(second.last, W.done);
-    deepStrictEqual(b.calls().filter((call) => !call.startsWith("ufw status")), []);
+    deepStrictEqual(b.calls().filter((call) => !call.startsWith("ufw status") && !call.startsWith("sshd -T ")), []);
     deepStrictEqual(snapshot(join(b.root, "etc")), before);
     deepStrictEqual(snapshot(b.home("orbita")), homeBefore);
   });
@@ -235,6 +257,126 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
     }
   });
 
+  it("写之前、写之后各问一次别的账号看到的 sshd -T：一样才往下；转发账号看到的是 Match 里的那两样", () => {
+    const b = bench();
+    strictEqual(b.run(script()).last, W.done);
+    const calls = b.calls();
+    const other = "sshd -T -C user=orbita-check-orbita,host=x,addr=203.0.113.1";
+    const mine = "sshd -T -C user=orbita,host=x,addr=203.0.113.1";
+    deepStrictEqual(
+      calls.filter((call) => call.startsWith("sshd")),
+      [other, "sshd -t", other, mine],
+    );
+    ok(calls.indexOf(mine) < calls.indexOf("systemctl reload ssh"));
+  });
+
+  it("Match 没在文件末尾收住（写之后别的账号看到的变了）：退回原样、不建账号、不重载；最后一行说这台服务器做不到、什么都没改", () => {
+    for (const include of [true, false]) {
+      const b = bench({ include });
+      writeFileSync(join(b.state, "leaky"), "");
+      const etc = snapshot(join(b.root, "etc"));
+      const done = b.run(script());
+      strictEqual(done.status, 1);
+      strictEqual(done.last, W.failed.scope);
+      deepStrictEqual(Object.fromEntries(Object.entries(snapshot(join(b.root, "etc"))).map(([k, v]) => [k, v.split(":").slice(1).join(":")])), Object.fromEntries(Object.entries(etc).map(([k, v]) => [k, v.split(":").slice(1).join(":")])));
+      const calls = b.calls();
+      ok(!calls.some((call) => call.startsWith("useradd") || call.startsWith("systemctl") || call.startsWith("service") || call.startsWith("ufw allow")), calls.join("\n"));
+      strictEqual(existsSync(b.home("orbita")), false);
+    }
+  });
+
+  it("转发账号看不到 GatewayPorts yes、AllowTcpForwarding remote：同样退回、不重载", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "unscoped"), "");
+    const done = b.run(script());
+    strictEqual(done.last, W.failed.scope);
+    strictEqual(existsSync(join(b.etc, "sshd_config.d", "orbita-relay-orbita.conf")), false);
+    ok(!b.calls().some((call) => call.startsWith("systemctl") || call.startsWith("useradd")));
+  });
+
+  it("drop-in 原来就有（旧的一份）：没过时换回原来的字节", () => {
+    const b = bench();
+    const drop = join(b.etc, "sshd_config.d", "orbita-relay-orbita.conf");
+    writeFileSync(drop, "Match User orbita\n    GatewayPorts no\n");
+    writeFileSync(join(b.state, "unscoped"), "");
+    strictEqual(b.run(script()).last, W.failed.scope);
+    strictEqual(readFileSync(drop, "utf8"), "Match User orbita\n    GatewayPorts no\n");
+  });
+
+  it("sshd -T 问不出来：一步不做就停", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "dump-exit"), "");
+    const etc = snapshot(join(b.root, "etc"));
+    strictEqual(b.run(script()).last, W.failed.scope);
+    deepStrictEqual(snapshot(join(b.root, "etc")), etc);
+    ok(!b.calls().some((call) => call.startsWith("useradd")));
+  });
+
+  it("同名账号已经在、不能登录、但不是 Orbita 建的（www-data、nobody 这类）：什么都不改，说换一个名字", () => {
+    for (const ak of [null, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP7x someone\n"]) {
+      const b = bench();
+      writeFileSync(join(b.state, "users", "orbita"), `orbita:x:33:33::${b.home("orbita")}:/usr/sbin/nologin\n`);
+      if (ak !== null) {
+        mkdirSync(join(b.home("orbita"), ".ssh"), { recursive: true });
+        writeFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), ak);
+      }
+      const etc = snapshot(join(b.root, "etc"));
+      const done = b.run(script());
+      strictEqual(done.last, W.failed.taken("orbita"));
+      deepStrictEqual(snapshot(join(b.root, "etc")), etc);
+      deepStrictEqual(b.calls(), []);
+    }
+  });
+
+  it("同名账号已经在、不能登录、authorized_keys 里有 Orbita 转发的那一行（以前跑过）：接着用，不再建", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "users", "orbita"), `orbita:x:1001:1001::${b.home("orbita")}:/usr/sbin/nologin\n`);
+    mkdirSync(join(b.home("orbita"), ".ssh"), { recursive: true });
+    writeFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), `${relayKeyOptions("2300")} ${KEY}\n`);
+    const done = b.run(script());
+    strictEqual(done.last, W.done, done.out);
+    ok(!b.calls().some((call) => call.startsWith("useradd")));
+    strictEqual(readFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), "utf8"), `${KEYLINE}\n`);
+  });
+
+  it("不是 root 跑起来的：先 sudo 一次，成了就以 root 重跑；sudo 不成就说去请主人给密码或免密 sudo", () => {
+    const file = (b: Bench, text: string): string => {
+      const path = join(b.root, "prepare.sh");
+      writeFileSync(path, text.replaceAll("/etc/ssh", b.etc));
+      return path;
+    };
+    const ok1 = bench();
+    writeFileSync(join(ok1.state, "uid"), "1000");
+    const run1 = spawnSync("bash", [file(ok1, script())], { encoding: "utf8", env: { PATH: `${join(ok1.root, "bin")}:/usr/bin:/bin`, STATE: ok1.state, ROOT: ok1.root, ETC: ok1.etc, TMPDIR: ok1.root } });
+    strictEqual(run1.stdout.trim().split("\n").at(-1), W.done, run1.stdout + run1.stderr);
+    ok(ok1.calls().includes("sudo true") && ok1.calls().some((call) => call.startsWith("sudo bash ")));
+    const no = bench();
+    writeFileSync(join(no.state, "uid"), "1000");
+    writeFileSync(join(no.state, "sudo-exit"), "1");
+    const etc = snapshot(join(no.root, "etc"));
+    const run2 = spawnSync("bash", [file(no, script())], { encoding: "utf8", env: { PATH: `${join(no.root, "bin")}:/usr/bin:/bin`, STATE: no.state, ROOT: no.root, ETC: no.etc, TMPDIR: no.root } });
+    strictEqual(run2.status, 1);
+    strictEqual(run2.stdout.trim(), W.failed.root);
+    ok(zh.cloud.relayPrepare.failed.root.includes("设一个密码") && zh.cloud.relayPrepare.failed.root.includes("不用输密码"));
+    ok(W.failed.root.includes("password") && W.failed.root.includes("without"));
+    deepStrictEqual(snapshot(join(no.root, "etc")), etc);
+  });
+
+  it("sudo 之后还不是 root：停在开头那一句，什么都不碰", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "uid"), "1000");
+    writeFileSync(join(b.state, "uid-sticky"), "");
+    const path = join(b.root, "prepare.sh");
+    writeFileSync(path, script().replaceAll("/etc/ssh", b.etc));
+    const before = snapshot(join(b.root, "etc"));
+    const done = spawnSync("bash", [path], { encoding: "utf8", timeout: 20_000, env: { PATH: `${join(b.root, "bin")}:/usr/bin:/bin`, STATE: b.state, ROOT: b.root, ETC: b.etc, TMPDIR: b.root } });
+    strictEqual(done.status, 1, done.stdout + done.stderr);
+    strictEqual(done.stdout.trim(), W.failed.root);
+    deepStrictEqual(b.calls(), ["sudo true", `sudo bash ${path} again`]);
+    deepStrictEqual(snapshot(join(b.root, "etc")), before);
+    strictEqual(existsSync(b.home("orbita")), false);
+  });
+
   it("同名账号已经在、能登录（比如 root、别人的账号）：什么都不改，说换一个名字", () => {
     const b = bench();
     writeFileSync(join(b.state, "users", "orbita"), `orbita:x:1001:1001::${b.home("orbita")}:/bin/bash\n`);
@@ -275,7 +417,7 @@ describe("终端里那一行", () => {
     const posix = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 2200, text, "posix");
     ok(posix !== null && !posix.includes("\n"));
     ok(posix.startsWith("ssh -t -p 2200 -- alex@relay.example.net 'f=$(mktemp) && echo "), posix);
-    ok(posix.endsWith(" | base64 -d > $f && sudo bash $f; rm -f $f'"), posix);
+    ok(posix.endsWith(" | base64 -d > $f && bash $f; rm -f $f'"), posix);
     strictEqual(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "posix")?.startsWith("ssh -t -- alex@relay.example.net "), true);
     const b64 = /echo (\S+) \|/.exec(relayPrepareRemote(text))?.[1] ?? "";
     strictEqual(Buffer.from(b64, "base64").toString("utf8"), text);
@@ -285,5 +427,64 @@ describe("终端里那一行", () => {
     ok(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "cmd") !== null);
     ok(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "powershell") !== null);
     ok(bashParses(posix));
+  });
+});
+
+describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目录）", () => {
+  const P = en.cloud.passwordOff;
+  const dropOf = (b: Bench): string => join(b.etc, "sshd_config.d", "00-orbita-no-password.conf");
+  const reloaded = (b: Bench): boolean => b.calls().some((call) => call.startsWith("systemctl reload") || call.startsWith("service"));
+
+  it("写下那份文件、sshd -t、外面来的看到的前后一样、本机来的不收密码，才重载；最后一行说好了", () => {
+    const b = bench();
+    const done = b.run(passwordOffScript(P));
+    strictEqual(done.status, 0, done.out);
+    strictEqual(done.last, P.done);
+    strictEqual(readFileSync(dropOf(b), "utf8"), PASSWORD_OFF_FILE);
+    const outside = "sshd -T -C user=orbita-check,host=x,addr=203.0.113.1";
+    deepStrictEqual(
+      b.calls().filter((call) => call.startsWith("sshd")),
+      [outside, "sshd -t", outside, "sshd -T -C user=orbita-check,host=x,addr=127.0.0.1"],
+    );
+    ok(reloaded(b));
+    ok(bashParses(passwordOffScript(zh.cloud.passwordOff)));
+  });
+
+  it("外面来的看到的变了（Match 没收住）：文件删掉、不重载；最后一行说这台电脑做不到、什么都没改", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "leaky"), "");
+    const done = b.run(passwordOffScript(P));
+    strictEqual(done.status, 1);
+    strictEqual(done.last, P.failed.scope);
+    strictEqual(existsSync(dropOf(b)), false);
+    ok(!reloaded(b));
+  });
+
+  it("本机来的还收密码（文件没被读进去）：同样退回；原来就有的那份换回原来的字节", () => {
+    const b = bench();
+    writeFileSync(dropOf(b), "PasswordAuthentication no\n");
+    writeFileSync(join(b.state, "unread"), "");
+    strictEqual(b.run(passwordOffScript(P)).last, P.failed.scope);
+    strictEqual(readFileSync(dropOf(b), "utf8"), "PasswordAuthentication no\n");
+    ok(!reloaded(b));
+  });
+
+  it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "sshd-exit"), "1");
+    strictEqual(b.run(passwordOffScript(P)).last, P.failed.test);
+    strictEqual(existsSync(dropOf(b)), false);
+    ok(!reloaded(b));
+    const c = bench();
+    writeFileSync(join(c.state, "dump-exit"), "");
+    strictEqual(c.run(passwordOffScript(P)).last, P.failed.scope);
+    strictEqual(existsSync(dropOf(c)), false);
+  });
+
+  it("终端里那一段：整段交给 sudo bash；解出来就是那段", () => {
+    const remote = passwordOffRemote(zh.cloud.passwordOff);
+    ok(remote.startsWith("f=$(mktemp) && echo ") && remote.endsWith(" | base64 -d > $f && sudo bash $f; rm -f $f"), remote);
+    const b64 = /echo (\S+) \|/.exec(remote)?.[1] ?? "";
+    strictEqual(Buffer.from(b64, "base64").toString("utf8"), passwordOffScript(zh.cloud.passwordOff));
   });
 });

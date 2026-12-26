@@ -1,4 +1,4 @@
-import { strictEqual } from "node:assert/strict";
+import { ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,5 +83,37 @@ describe("sshd 真读一遍：中转站上那段 Match User 只管转发用的�
     const config = bench({}, ["Subsystem sftp internal-sftp", "", "# orbita relay: orbita", relaySshdSnippet("orbita")], false);
     strictEqual(forwarding(config, "orbita").split(" ")[0], "allowtcpforwarding=remote");
     strictEqual(forwarding(config, "alex").split(" ")[0], "allowtcpforwarding=yes");
+  });
+});
+
+describe("sshd 真读一遍：两段命令在写前写后比的那份 sshd -T", { skip }, () => {
+  const dump = (config: string, spec: string): string => {
+    const run = spawnSync(SSHD ?? "", ["-T", "-f", config, "-C", spec], { encoding: "utf8" });
+    strictEqual(run.status, 0, run.stderr);
+    // 每个 bench 的 HostKey 路径不一样
+    return run.stdout
+      .split("\n")
+      .filter((line) => !line.startsWith("hostkey "))
+      .join("\n");
+  };
+  const MAIN = ["PasswordAuthentication yes", "X11Forwarding yes", "Subsystem sftp internal-sftp"];
+
+  it("命令里那样问（没有的账号、host=x、只给 addr）问得出；Match 在文件末尾收住时，别人看到的一个字不差", () => {
+    const outside = "user=orbita-check,host=x,addr=203.0.113.1";
+    strictEqual(dump(bench({ "00-orbita-no-password.conf": PASSWORD_OFF_FILE }, MAIN), outside), dump(bench({}, MAIN), outside));
+    const other = "user=orbita-check-orbita,host=x,addr=203.0.113.1";
+    strictEqual(dump(bench({ "orbita-relay-orbita.conf": `${relaySshdSnippet("orbita")}\n` }, MAIN), other), dump(bench({}, MAIN), other));
+    const mine = dump(bench({ "orbita-relay-orbita.conf": `${relaySshdSnippet("orbita")}\n` }, MAIN), "user=orbita,host=x,addr=203.0.113.1").split("\n");
+    ok(mine.includes("gatewayports yes") && mine.includes("allowtcpforwarding remote"));
+    const loop = dump(bench({ "00-orbita-no-password.conf": PASSWORD_OFF_FILE }, MAIN), "user=orbita-check,host=x,addr=127.0.0.1").split("\n");
+    ok(loop.includes("passwordauthentication no") && loop.includes("kbdinteractiveauthentication no"));
+  });
+
+  it("Match 没收住时（同样的块写在后面那几行前头）：别人看到的就变了，比得出来", () => {
+    const runOn = (block: string): string => bench({}, [block, "PasswordAuthentication yes", "X11Forwarding yes"]);
+    const outside = "user=orbita-check,host=x,addr=203.0.113.1";
+    strictEqual(dump(runOn(PASSWORD_OFF_FILE), outside) === dump(bench({}, ["PasswordAuthentication yes", "X11Forwarding yes"]), outside), false);
+    const other = "user=orbita-check-orbita,host=x,addr=203.0.113.1";
+    strictEqual(dump(runOn(relaySshdSnippet("orbita")), other) === dump(bench({}, ["PasswordAuthentication yes", "X11Forwarding yes"]), other), false);
   });
 });
