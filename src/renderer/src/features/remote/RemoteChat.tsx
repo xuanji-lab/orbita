@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import type { TextQuote } from "@shared/quote";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteSendFailure } from "@shared/remote-sessions";
+import type { RunnerInstallFailure } from "@shared/remote-agent";
 import { REMOTE_EFFORTS } from "../../../../shared/remote-sessions.ts";
 import { api } from "../../api";
 import { Chip } from "../../shell/Chip";
@@ -37,6 +38,7 @@ import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
   offlineText,
+  othersSessionOf,
   remoteChoosable,
   remoteComposerState,
   remoteUnansweredCalls,
@@ -50,11 +52,22 @@ import { initialRemoteDraft, setRemoteDraft } from "./remote-draft.ts";
 import { useTranscriptComments } from "./TranscriptComments.tsx";
 import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
 import { CommentStatusCard } from "./CommentStatusCard.tsx";
+import { installPercent, remotePickerPlan, type RemoteAgentInfo, type RemotePickerPlan, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
+import { modelThinkingLevels } from "../../../../shared/model-defaults.ts";
+import { THINKING_LEVELS } from "../../../../shared/thinking.ts";
+import type { ProviderDto } from "@shared/provider";
+import type { ModelPair } from "@shared/settings";
+import type { BuiltinProvider } from "@shared/agent-ipc";
+import { modelChipParts, ModelPickerMenu } from "../settings/model-menu";
+import { declaredThinkingLevels, modelPreferenceById } from "../settings/providers-view-model.ts";
+import { effectiveEnginePick, pickerProvidersOf, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
+import { showsInstallLine, useRunnerInstall } from "./runner-install-store.ts";
+import { RemoteAgentLineContext, type RemoteAgentLine } from "./remote-agent-line.ts";
 import "../settings/providers-view.css";
 
 type ActionProblem =
   | { kind: "busy"; by: RemoteAuthor | null }
-  | { kind: "send"; failure: RemoteSendFailure; detail: string }
+  | { kind: "send"; failure: RemoteSendFailure; detail: string; install?: RunnerInstallFailure }
   | { kind: "stop"; detail: string };
 
 const noop = (): void => {};
@@ -71,6 +84,9 @@ export function RemoteChat(props: {
   };
   /** 快照里找得到这条会话才有 */
   comments: CommentsBinding | null;
+  /** 选模型菜单里的星标：与本机输入框同一份 */
+  starredModels: readonly ModelPair[];
+  onToggleStarModel: (pair: ModelPair) => void;
 }) {
   const t = useT();
   const { target } = props;
@@ -86,6 +102,9 @@ export function RemoteChat(props: {
     setRemoteDraft({ host: target.host, dir: target.dir, sessionId: target.sessionId, isNew: target.isNew }, draft);
   }, [target.host, target.dir, target.sessionId, target.isNew, draft]);
   const [sending, setSending] = useState(false);
+  // 用自己的模型发出的那句：执行器还在往互联电脑上放时就画成气泡；没发出去也留着，重发就是它
+  const [outgoing, setOutgoing] = useState<{ text: string; at: number } | null>(null);
+  useEffect(() => setOutgoing(null), [target.host, target.dir, target.sessionId]);
   const [problem, setProblem] = useState<ActionProblem | null>(null);
   /** 换一个值就重订阅，订阅即推一份全量 */
   const [watchNonce, setWatchNonce] = useState(0);
@@ -102,6 +121,30 @@ export function RemoteChat(props: {
     setRemoteChoice(target.host, target.dir, next);
     setChoiceState(next);
   };
+  const usable = props.base.usable;
+  // 刚由这里开出来的会话，快照还没带上它的引擎
+  const [startedAgent, setStartedAgent] = useState<RemoteAgentInfo | undefined>(undefined);
+  useEffect(() => setStartedAgent(undefined), [target.host, target.dir, target.sessionId]);
+  const sessionAgent = target.agent ?? startedAgent;
+  const engineNow = target.isNew ? null : sessionAgent !== undefined ? "orbita" : "claude-code";
+  const plan = useMemo(() => remotePickerPlan({ providers: pickerProvidersOf(usable), claudeCodeUsable: true, engine: engineNow }), [usable, engineNow]);
+  const [storedPick, setStoredPick] = useState(() => storedEnginePick(target.host, target.dir));
+  useEffect(() => setStoredPick(storedEnginePick(target.host, target.dir)), [target.host, target.dir]);
+  // 已开的会话默认用它自己的模型；在这条会话里换过的只管这条
+  const [sessionPick, setSessionPick] = useState<RemoteEnginePick | null>(null);
+  useEffect(() => setSessionPick(null), [target.host, target.dir, target.sessionId]);
+  const pick = effectiveEnginePick({
+    stored: target.isNew ? storedPick : sessionPick,
+    plan,
+    providers: usable,
+    session: target.isNew ? null : { agent: sessionAgent ?? null },
+  });
+  const choosePick = (next: RemoteEnginePick): void => {
+    storeEnginePick(target.host, target.dir, next);
+    setStoredPick(next);
+    setSessionPick(next);
+  };
+  const install = useRunnerInstall(target.host, api.remote.onRunnerInstall);
   const foreign = useMemo<ForeignTranscript>(
     () => (mirror === undefined ? { kind: "cloud", host: target.host } : { kind: "mirror", owner: mirror.owner, mine: mirror.mine }),
     [mirror, target.host],
@@ -166,23 +209,32 @@ export function RemoteChat(props: {
   const turn = composerState.kind === "mine" || composerState.kind === "read-only" ? composerState.turn : null;
 
   const send = (): void => {
-    const text = draft.trim();
-    if (text === "" || sending) return;
+    const text = draft.trim() === "" ? (outgoing?.text ?? "") : draft.trim();
+    if (text === "" || sending || pick === null) return;
     setSending(true);
     setProblem(null);
+    if (pick.kind === "orbita") {
+      setOutgoing({ text, at: Date.now() });
+      setDraft("");
+    }
     void api.remote
-      .send({ ...ref, isNew: target.isNew, text, ...choiceArgs(choice) })
+      .send({ ...ref, isNew: target.isNew, text, ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choice)) })
       .then((result) => {
         if (result.started) {
           noteSentChoice(ref, result.turnId, choice);
           // 画到互联电脑的记录里有了它为止，不先消失再出现
           setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
-          setDraft("");
+          setOutgoing(null);
+          if (pick.kind !== "orbita") setDraft("");
+          if (target.isNew && pick.kind === "orbita") {
+            setStartedAgent(agentInfoOf(pick.choice.providerId, pick.choice.modelId, usable));
+            setSessionPick(pick);
+          }
           if (target.isNew) props.onCreated();
           // 不等下一拍轮询
           setWatchNonce((n) => n + 1);
         } else if ("busy" in result) setProblem({ kind: "busy", by: result.busy });
-        else setProblem({ kind: "send", failure: result.failure, detail: result.detail });
+        else setProblem({ kind: "send", failure: result.failure, detail: result.detail, ...(result.install === undefined ? {} : { install: result.install }) });
       })
       .catch((cause: unknown) => setProblem({ kind: "send", failure: "spawn", detail: cause instanceof Error ? cause.message : String(cause) }))
       .finally(() => setSending(false));
@@ -210,8 +262,15 @@ export function RemoteChat(props: {
   const split = useMemo(() => splitRecords(data.records), [data.records]);
   // 还没落进记录的那句排在正在写的回复之前，真记录落下来就在同一个位置换成它
   const transcript = useMemo(
-    () => transcriptWithPartial(itemsWithEcho(split.items, echo, echoNow), shown.partial, shown.turn?.startedAt ?? null),
-    [split.items, echo, echoNow, shown.partial, shown.turn],
+    () =>
+      transcriptWithPartial(
+        echo === null && outgoing !== null
+          ? itemsWithEcho(split.items, startEcho(data, { turnId: "outgoing", text: outgoing.text }, outgoing.at), "pending")
+          : itemsWithEcho(split.items, echo, echoNow),
+        shown.partial,
+        shown.turn?.startedAt ?? null,
+      ),
+    [split.items, echo, echoNow, outgoing, data, shown.partial, shown.turn],
   );
   const session = useMemo(
     () => remoteSession(props.base, target, transcript, split, turn !== null || sending, data.loading, draft, setDraft),
@@ -236,8 +295,10 @@ export function RemoteChat(props: {
           ? ""
           : target.isNew
             ? t.remoteChat.placeholderNew(target.host)
-            : t.remoteChat.placeholder(target.workspaceName),
-    disabled: composerState.kind !== "ready" || sending,
+            : sessionAgent !== undefined
+              ? t.remoteAgent.placeholder(target.workspaceName)
+              : t.remoteChat.placeholder(target.workspaceName),
+    disabled: composerState.kind !== "ready" || sending || pick === null,
     running: composerState.kind === "mine",
     onSend: send,
     onStop: stop,
@@ -251,6 +312,12 @@ export function RemoteChat(props: {
         notesAbout={target.notMine === undefined && mirror === undefined && !target.isNew ? props.notes.aboutCount : 0}
         onOpenNotes={props.notes.onOpenAbout}
         choice={choosable ? { value: choice, onChange: choose } : null}
+        agentSession={sessionAgent !== undefined}
+        engine={
+          choosable
+            ? { pick, plan, providers: usable, catalog: props.base.catalog, onPick: choosePick, starred: props.starredModels, onToggleStar: props.onToggleStarModel }
+            : null
+        }
       />
     ),
     onRefusedRef: () => setRefused(true),
@@ -258,6 +325,11 @@ export function RemoteChat(props: {
     notices: (
       <>
       {refused && <Notice icon="info">{t.remoteChat.refuseRef(target.host)}</Notice>}
+      {choosable && pick === null && <Notice icon="info">{t.remoteAgent.noService}</Notice>}
+      {choosable && pick?.kind === "orbita" && data.records.length === 0 && echo === null && outgoing === null && (
+        <Notice icon="info">{t.remoteAgent.toolsNote(target.host)}</Notice>
+      )}
+      <InstallLine host={target.host} state={install} />
       <RemoteNotices
         mirror={mirror}
         foreign={foreign}
@@ -268,6 +340,7 @@ export function RemoteChat(props: {
         failedChoice={data.turnFailure === null ? null : sentChoiceOf(ref, data.turnFailure.turnId)}
         undelivered={echo !== null && echoNow === "undelivered" ? { putBack: putBackFor === echo.turnId ? null : putBack } : null}
         onRetry={() => setWatchNonce((n) => n + 1)}
+        onResend={send}
         onOpenCloudSettings={props.onOpenCloudSettings}
       />
       </>
@@ -280,7 +353,9 @@ export function RemoteChat(props: {
   );
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
+  const agentLine = useAgentLine(target, sessionAgent ?? (target.isNew && pick?.kind === "orbita" ? agentInfoOf(pick.choice.providerId, pick.choice.modelId, usable) : undefined));
   return (
+    <RemoteAgentLineContext.Provider value={agentLine}>
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
         <MirrorCopyContext.Provider value={copy}>
@@ -291,6 +366,46 @@ export function RemoteChat(props: {
         </MirrorCopyContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
+    </RemoteAgentLineContext.Provider>
+  );
+}
+
+function agentInfoOf(providerId: string, modelId: string, providers: readonly ProviderDto[]): RemoteAgentInfo {
+  const provider = providers.find((candidate) => candidate.id === providerId);
+  return {
+    provider: { id: providerId, name: provider?.displayName ?? providerId, ...(provider?.kind === undefined ? {} : { kind: provider.kind }) },
+    modelId,
+  };
+}
+
+/** 模型行后面的「我的服务 / 谁的服务」 */
+function useAgentLine(target: RemoteChatTarget, agent: RemoteAgentInfo | undefined): RemoteAgentLine | null {
+  const t = useT();
+  const owner = othersSessionOf(target);
+  const providerId = agent?.provider.id;
+  const providerName = agent?.provider.name;
+  const kind = agent?.provider.kind;
+  return useMemo(() => {
+    if (providerId === undefined || providerName === undefined) return null;
+    const service = owner === null ? t.remoteAgent.myService : owner.kind === "person" ? t.remoteAgent.ownerService(owner.name) : t.remoteChat.ownerTitleUnsigned;
+    return { service, kind: kind ?? null, providerName };
+  }, [providerId, providerName, kind, owner, t]);
+}
+
+function InstallLine(props: { host: string; state: RunnerInstallState | null }) {
+  const t = useT();
+  const { state } = props;
+  if (!showsInstallLine(state)) return null;
+  const text =
+    state.phase === "uploading"
+      ? t.remoteAgent.installing.uploading(props.host, installPercent(state) ?? 0)
+      : state.phase === "verifying"
+        ? t.remoteAgent.installing.verifying(props.host)
+        : t.remoteAgent.installing.preparing(props.host);
+  return (
+    <Notice icon="arrow-up">
+      {text}
+    </Notice>
   );
 }
 
@@ -357,6 +472,7 @@ export function RemoteReader(props: {
           failedChoice={null}
           undelivered={null}
           onRetry={() => setWatchNonce((n) => n + 1)}
+          onResend={noop}
           onOpenCloudSettings={props.onOpenCloudSettings}
         />
       </>
@@ -368,7 +484,9 @@ export function RemoteReader(props: {
   );
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : "others");
+  const agentLine = useAgentLine(target, target.agent);
   return (
+    <RemoteAgentLineContext.Provider value={agentLine}>
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
         <MirrorCopyContext.Provider value={copy}>
@@ -381,6 +499,7 @@ export function RemoteReader(props: {
         </MirrorCopyContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
+    </RemoteAgentLineContext.Provider>
   );
 }
 
@@ -480,11 +599,16 @@ function RemoteBar(props: {
   onOpenNotes: () => void;
   /** null = 不出（只读的会话） */
   choice: { value: RemoteChoice; onChange: (next: RemoteChoice) => void } | null;
+  engine: EngineChooser | null;
+  /** 已开的会话由 Orbita 跑（只读时没有引擎芯片，标记要自己说清） */
+  agentSession: boolean;
 }) {
   const t = useT();
+  const agentPicked = props.engine === null ? props.agentSession : props.engine.pick?.kind === "orbita";
   return (
     <span className="remote-bar">
-      {props.choice !== null && <RemoteChoosers host={props.host} value={props.choice.value} onChange={props.choice.onChange} />}
+      {props.engine !== null && <EngineChoosers host={props.host} engine={props.engine} />}
+      {props.choice !== null && !agentPicked && <RemoteChoosers host={props.host} value={props.choice.value} onChange={props.choice.onChange} />}
       {props.foreign.kind === "mirror" ? (
         <span className="remote-marker" title={t.remoteMirror.barTip(props.workspace, props.host)}>
           <Icon name="monitor" size={13} strokeWidth={1.8} />
@@ -492,11 +616,11 @@ function RemoteBar(props: {
         </span>
       ) : (
         <>
-          <span className="remote-marker" title={t.remoteChat.markerTip(props.workspace, props.host)}>
+          <span className="remote-marker" title={agentPicked ? t.remoteAgent.markerTip(props.workspace, props.host) : t.remoteChat.markerTip(props.workspace, props.host)}>
             <Icon name="server" size={13} strokeWidth={1.8} />
-            {t.remoteChat.marker(props.host)}
+            {agentPicked || props.engine !== null ? props.host : t.remoteChat.marker(props.host)}
           </span>
-          <span className="remote-autoexec" title={t.remoteChat.autoExecTip(props.host)}>
+          <span className="remote-autoexec" title={agentPicked ? t.remoteAgent.autoExecTip(props.host) : t.remoteChat.autoExecTip(props.host)}>
             <Icon name="zap" size={12} strokeWidth={1.8} />
             {t.remoteChat.autoExec}
           </span>
@@ -521,6 +645,105 @@ function RemoteBar(props: {
         </span>
       )}
     </span>
+  );
+}
+
+interface EngineChooser {
+  /** null = 什么都发不了 */
+  pick: RemoteEnginePick | null;
+  plan: RemotePickerPlan;
+  providers: readonly ProviderDto[];
+  catalog: readonly BuiltinProvider[];
+  onPick: (next: RemoteEnginePick) => void;
+  starred: readonly ModelPair[];
+  onToggleStar: (pair: ModelPair) => void;
+}
+
+/**
+ * 一个菜单里选引擎与模型：第一项是这台互联电脑上的 Claude Code，下面是我的服务（与本机同一份卡片、名字与头像）。
+ * 用不了的服务与「这条会话换不了引擎」各在菜单底下说一句。选了我的服务，旁边是它的思考档
+ */
+function EngineChoosers(props: { host: string; engine: EngineChooser }) {
+  const t = useT();
+  const { pick, plan, providers, catalog } = props.engine;
+  const listed = useMemo(() => providers.filter((provider) => plan.providerIds.includes(provider.id)), [providers, plan.providerIds]);
+  const agent = pick?.kind === "orbita" ? pick.choice : null;
+  const leading: MenuItem[] = plan.claudeCode
+    ? [
+        {
+          id: "claude-code",
+          label: t.remoteAgent.claudeCodeItem(props.host),
+          checked: pick?.kind === "claude-code",
+          onSelect: () => props.engine.onPick({ kind: "claude-code" }),
+        },
+      ]
+    : [];
+  const notes = [
+    plan.withheld === null ? null : plan.withheld === "local" ? t.remoteAgent.withheld.local(props.host) : t.remoteAgent.withheld[plan.withheld],
+    plan.lockedTo === null ? null : t.remoteAgent.locked[plan.lockedTo],
+  ].filter((note): note is string => note !== null);
+  const parts = agent === null ? null : modelChipParts(listed, catalog, { providerId: agent.providerId, modelId: agent.modelId });
+  const supported =
+    agent === null
+      ? null
+      : modelThinkingLevels(
+          agent.modelId,
+          catalog,
+          null,
+          modelPreferenceById(listed, agent.providerId),
+          declaredThinkingLevels(listed, agent.providerId, agent.modelId),
+        );
+  const thinkingItems: MenuItem[] =
+    agent === null
+      ? []
+      : (supported ?? THINKING_LEVELS).map((level): MenuItem => ({
+          id: level,
+          label: t.thinkingLevel(level, agent.modelId),
+          checked: agent.thinkingLevel === level,
+          disabled: supported !== null && !supported.includes(level),
+          onSelect: () => props.engine.onPick({ kind: "orbita", choice: { ...agent, thinkingLevel: level } }),
+        }));
+  if (listed.length === 0 && leading.length === 0) return null;
+  return (
+    <>
+      <ModelPickerMenu
+        t={t}
+        providers={listed}
+        catalog={catalog}
+        selected={agent === null ? null : { providerId: agent.providerId, modelId: agent.modelId }}
+        starred={props.engine.starred}
+        onToggleStar={props.engine.onToggleStar}
+        onSelect={(providerId, modelId) =>
+          props.engine.onPick({ kind: "orbita", choice: { providerId, modelId, thinkingLevel: agent?.thinkingLevel ?? "medium" } })
+        }
+        leading={leading}
+        placement="above"
+        footer={notes.length === 0 ? undefined : () => <div className="remote-engine-notes">{notes.map((note) => <p key={note}>{note}</p>)}</div>}
+        trigger={({ open, toggle }) => (
+          <Chip
+            active={open}
+            title={parts === null ? t.remoteAgent.modelTip(props.host) : `${parts.name} · ${parts.detail}\n${t.remoteAgent.modelTip(props.host)}`}
+            onClick={toggle}
+            leading={parts?.avatar}
+            className="chip-model remote-choice"
+          >
+            {agent === null ? t.remoteAgent.claudeCodeChip : (parts?.name ?? agent.modelId)}
+          </Chip>
+        )}
+      />
+      {agent !== null && (
+        <Menu
+          items={thinkingItems}
+          placement="above"
+          panelMinWidth={112}
+          trigger={({ open, toggle }) => (
+            <Chip active={open} title={t.chat.thinkingTip} onClick={toggle} className="chip-think remote-choice">
+              {t.thinkingLevel(agent.thinkingLevel, agent.modelId)}
+            </Chip>
+          )}
+        />
+      )}
+    </>
   );
 }
 
@@ -557,7 +780,7 @@ function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (n
         placement="above"
         panelMinWidth={160}
         trigger={({ open, toggle }) => (
-          <Chip active={open} title={t.remoteChat.modelTip(props.host)} onClick={toggle} chevron className="chip-model remote-choice">
+          <Chip active={open} title={t.remoteChat.modelTip(props.host)} onClick={toggle} className="chip-model remote-choice">
             {value.model ?? t.remoteChat.modelDefault}
           </Chip>
         )}
@@ -567,7 +790,7 @@ function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (n
         placement="above"
         panelMinWidth={112}
         trigger={({ open, toggle }) => (
-          <Chip active={open} title={t.remoteChat.effortTip} onClick={toggle} chevron className="chip-think remote-choice">
+          <Chip active={open} title={t.remoteChat.effortTip} onClick={toggle} className="chip-think remote-choice">
             {value.effort === null ? t.remoteChat.effortDefault : t.thinkingLevel(value.effort, null)}
           </Chip>
         )}
@@ -607,6 +830,8 @@ function RemoteNotices(props: {
   /** putBack = null 表示已经放回输入框 */
   undelivered: { putBack: (() => void) | null } | null;
   onRetry: () => void;
+  /** 放执行器失败后再发一次（草稿还在） */
+  onResend: () => void;
   onOpenCloudSettings: () => void;
 }) {
   const { t, data, problem } = props;
@@ -662,6 +887,9 @@ function RemoteNotices(props: {
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />
       )}
+      {data.turn === null && data.turnFailure !== null && data.turnFailure.code === "runner" && (
+        <DetailNotice tone="bad" text={t.remoteAgent.turnRunner(props.host)} detail={data.turnFailure.detail} />
+      )}
       {data.turn === null && data.turnFailure !== null && data.turnFailure.code === "failed" && (
         <DetailNotice
           tone="bad"
@@ -696,6 +924,25 @@ function RemoteNotices(props: {
           <Notice tone="bad">{problem.by === null ? t.remoteChat.sendBusyAnon : t.remoteChat.sendBusy(problem.by.name)}</Notice>
         ) : problem.kind === "stop" ? (
           <Notice tone="bad">{t.remoteChat.stopFailed(problem.detail)}</Notice>
+        ) : problem.install !== undefined ? (
+          <DetailNotice
+            tone="bad"
+            text={t.remoteAgent.installFailed[problem.install](props.host)}
+            detail={problem.detail}
+            exit={{ label: t.remoteChat.retry, onClick: props.onResend }}
+          />
+        ) : problem.failure === "engine" || problem.failure === "provider" || problem.failure === "old-helper" ? (
+          <DetailNotice
+            tone="bad"
+            text={
+              problem.failure === "engine"
+                ? t.remoteAgent.sendEngine
+                : problem.failure === "provider"
+                  ? t.remoteAgent.sendProvider
+                  : t.remoteAgent.sendOldHelper(props.host)
+            }
+            detail={problem.detail}
+          />
         ) : (
           <DetailNotice
             tone="bad"

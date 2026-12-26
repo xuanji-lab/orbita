@@ -5490,6 +5490,47 @@ export const en = {
     echoUndeliveredBack: (host: string) =>
       `Your last message above didn't reach the session on ${host} (the turn ended without it). It's back in the input box; edit it and send again.`,
   },
+  /** 互联电脑上用 Orbita 与我自己的服务跑的会话：选模型、放执行器、模型行、失败 */
+  remoteAgent: {
+    claudeCodeItem: (host: string) => `Claude Code · ${host}`,
+    claudeCodeChip: "Claude Code",
+    markerTip: (workspace: string, host: string) => `${workspace} · ${host}. Runs Orbita on ${host} with your own model service.`,
+    autoExecTip: (host: string) =>
+      `Orbita on ${host} runs without confirmations (there is no screen to confirm on): what you send is carried out directly, including editing files and running commands.`,
+    modelTip: (host: string) =>
+      `The model from your next message on. Claude Code runs on ${host}; your own services run there through Orbita, and the key is used only for that turn.`,
+    withheld: {
+      subscription: "Services you sign in to with a subscription aren't listed: the sign-in stays on this computer.",
+      local: (host: string) => `Services running on this computer aren't listed: on ${host} that address would mean ${host} itself.`,
+      both: "Subscription services and services running on this computer aren't listed: they only work here.",
+    },
+    locked: {
+      "claude-code": "This session runs on Claude Code and stays that way. Start a new session to use your own service.",
+      orbita: "This session runs on your own service and stays that way. Start a new session to use Claude Code.",
+    },
+    toolsNote: (host: string) => `On ${host} it can use files, the shell and search only. The browser, plugins and other tools of this computer don't come along.`,
+    installing: {
+      preparing: (host: string) => `Getting Orbita ready for ${host}…`,
+      uploading: (host: string, percent: number) => `Putting Orbita on ${host} · ${percent}%`,
+      verifying: (host: string) => `Checking Orbita on ${host}…`,
+    },
+    installFailed: {
+      "unsupported-platform": (host: string) => `Orbita can't run on the system of ${host}.`,
+      build: (host: string) => `This computer couldn't prepare Orbita for ${host}.`,
+      offline: (host: string) => `Can't reach ${host}, so Orbita wasn't put there.`,
+      upload: (host: string) => `Putting Orbita on ${host} didn't finish.`,
+      checksum: (host: string) => `The copy of Orbita on ${host} didn't check out and was removed.`,
+      "old-helper": (host: string) => `The helper on ${host} is too old to take Orbita.`,
+    },
+    sendEngine: "Not sent: this session runs on a different engine.",
+    sendProvider: "Not sent: the chosen service can't be used right now.",
+    sendOldHelper: (host: string) => `Not sent: the helper on ${host} is too old for this.`,
+    noService: "None of your services can be used here. Add one with an API key in Model services.",
+    turnRunner: (host: string) => `Orbita stopped unexpectedly on ${host}, so the last turn didn't finish. Send again to continue.`,
+    myService: "my service",
+    placeholder: (workspace: string) => `Continue in ${workspace}`,
+    ownerService: (name: string) => `${name}'s service`,
+  },
   /**
    * 共享工作区里别人本机会话的只读副本（2026-12-19，读的一半）：侧栏行的「在谁的电脑上」、对话区的只读说明与同步状态、
    * 外来记录里文件 / 图 / 太大的占位（features/chat/foreign-transcript.tsx）。只说人自己起的名字，不说设备、主机、IP

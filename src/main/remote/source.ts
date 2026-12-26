@@ -7,6 +7,7 @@
  * 绝不在主人不在的时候说「在跑」。
  */
 import { isLinkId, isReadableMirrorFormat } from "../../shared/cloud-mirror.ts";
+import { parseRemoteAgentInfo, type RemoteAgentInfo } from "../../shared/remote-agent.ts";
 import type {
   RemoteAttachedDir,
   RemoteAttachedProblem,
@@ -47,6 +48,8 @@ interface HelperSession {
   author: RemoteAuthor | null;
   /** 智能体交给互联电脑的（助手只在是的时候回 byAgent: true；老助手不回） */
   byAgent: boolean;
+  /** 用开它的人自己的模型跑的（缺席 = Claude Code） */
+  agent: RemoteAgentInfo | null;
 }
 
 function parseHelperSession(raw: unknown): HelperSession | null {
@@ -66,6 +69,7 @@ function parseHelperSession(raw: unknown): HelperSession | null {
     lastActiveAt,
     author: parseAuthor(Reflect.get(raw, "author")),
     byAgent: Reflect.get(raw, "byAgent") === true,
+    agent: parseRemoteAgentInfo(Reflect.get(raw, "agent")),
   };
 }
 
@@ -284,6 +288,7 @@ function toSummary(hostName: string, workspaceDir: string, session: HelperSessio
     state: downgradeStaleWaiting(session, now).state,
     lastActiveAt: session.lastActiveAt,
     ...(session.byAgent ? { byAgent: true as const } : {}),
+    ...(session.agent === null ? {} : { agent: session.agent }),
   };
 }
 

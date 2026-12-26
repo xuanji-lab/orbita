@@ -9,6 +9,7 @@ import type {
   RemoteWorkspace,
 } from "@shared/remote-sessions";
 import type { ReadOthersCard } from "@shared/agent-ipc";
+import type { RemoteAgentInfo } from "../../../../shared/remote-agent.ts";
 import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
 import type { Messages } from "../../messages-en.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
@@ -81,6 +82,8 @@ export interface RemoteChatTarget {
   cloudRef?: string;
   /** token 每次点都换，同一条再点一次也滚过去 */
   focus?: RemoteChatFocus;
+  /** 用 Orbita 与开它的人自己的服务跑的；缺席 = Claude Code（或新开的） */
+  agent?: RemoteAgentInfo;
 }
 
 export type RemoteChatFocus =
@@ -127,6 +130,7 @@ export function remoteChatTarget(
         }),
     ...(initialDraft === undefined ? {} : { initialDraft }),
     ...(session === null ? {} : { cloudRef: cloudRefOf(workspace, session) }),
+    ...(session?.agent === undefined ? {} : { agent: session.agent }),
   };
 }
 
@@ -186,7 +190,7 @@ export interface RemoteChatData {
   authors: ReadonlyMap<string, RemoteAuthor | null>;
   cursor: string | undefined;
   turn: RemoteTurn | null;
-  turnFailure: { turnId: string; code: "auth" | "failed"; detail: string } | null;
+  turnFailure: { turnId: string; code: "auth" | "failed" | "runner"; detail: string } | null;
   /** 读成功就清掉；有它时记录保留上一次读到的 */
   failure: { failure: RemoteReadFailure; detail: string } | null;
   loading: boolean;

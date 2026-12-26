@@ -152,6 +152,14 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
       return `This cloud session is not the user's, so nothing can be sent to it (${detail}).`;
     case "spawn":
       return `The linked computer ${quoted(host)} could not start Claude Code (${detail}). Nothing is running.`;
+    case "runner":
+      return `The Orbita runner could not be put on the linked computer ${quoted(host)} (${detail}). Nothing was started.`;
+    case "provider":
+      return `The model service chosen for this session can't be used on ${quoted(host)} (${detail}). Nothing was started.`;
+    case "engine":
+      return `This cloud session runs on a different engine and can't be continued this way (${detail}). Nothing was started.`;
+    case "old-helper":
+      return `The helper on the linked computer ${quoted(host)} is too old for this (${detail}). Nothing was started.`;
   }
 }
 

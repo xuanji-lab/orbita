@@ -129,8 +129,10 @@ def harden_permissions(home):
             path = os.path.join(root, name)
             if os.path.islink(path):
                 continue
+            # 执行器得能执行（runner/ 下按名字认出来的那些）
+            executable = os.path.basename(root) == "runner" and RUNNER_NAME_RE.match(name) is not None
             try:
-                os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+                os.chmod(path, 0o700 if os.path.isdir(path) or executable else 0o600)
             except OSError:
                 pass
         if root == base and "mirrors" in dirs:
@@ -1224,6 +1226,9 @@ def cmd_list(args):
                 bucket = by_dir[info["dir"]]
                 if len(bucket) < MAX_SESSIONS_PER_WORKSPACE:
                     bucket.append(info)
+    for info in agent_list(home, now, authors, dirs):
+        if len(by_dir[info["dir"]]) < MAX_SESSIONS_PER_WORKSPACE:
+            by_dir[info["dir"]].append(info)
     result = []
     for entry in workspaces:
         sessions = by_dir[entry["dir"]]
@@ -1502,6 +1507,8 @@ def cmd_start(args):
     if effort is not None and effort not in EFFORTS:
         raise HelperError("invalid", "effort is not a known level")
     by = require_identity(home, args)
+    if agent_session_info(home, sid) is not None:
+        raise HelperError("engine", "this session runs on your own model; it cannot continue with Claude Code")
     via = "agent" if args.get("via") == "agent" else None
     # 在拿锁之前：别人的会话正在跑时回 not-owner，不回 busy。新开的在这里登记主人
     claim = args.get("resume") is not True and not session_used(home, sid, claude_config_dir)
@@ -1721,6 +1728,9 @@ def cmd_stop(args):
 
 def find_session_file(home, sid, registered_dirs):
     # 可能有多份（桌面应用分叉会复制历史）：优先回 cwd 落在已登记工作区里的那份
+    agent = agent_session_file(home, sid, registered_dirs)
+    if agent is not None:
+        return agent
     projects = os.path.join(home, ".claude", "projects")
     fallback = None
     try:
@@ -3414,6 +3424,8 @@ SESSION_FILES_SCAN_MAX = 64 * 1024 * 1024
 
 
 def written_paths(path):
+    if is_agent_log(path):
+        return agent_written_paths(path, None)
     paths = []
     seen = set()
     scanned = 0
@@ -6756,6 +6768,565 @@ def cmd_team_edit(args):
     return team_locked(home, change)
 
 
+# 用自己的模型跑的会话（契约在客户端 src/shared/remote-agent.ts）：Orbita 的回合引擎打成的执行器在这里跑，密钥随每一轮经 stdin 来、
+# 只进那一轮执行器的内存，这里从不把它写进文件、命令行或环境。
+#
+#   runner/orbita-runner-v<版本>-<系统>-<处理器>-<sha16>     执行器（核对过 sha256 才改成这个名字，0700）
+#   runner/<名字>.gz.part                                   上传到一半的压缩包（只追加，断了从它的长度续传）
+#   runner/<名字>.lock                                      上传与收尾都持它（flock）：两个人同时传同一份不互相踩
+#   agent/<sid>/session.json   {sessionId, dir, title, createdAt, by, agent:{provider:{id,name,kind?}, modelId}}
+#   agent/<sid>/log.jsonl      头一行 {"orbita":"session-jsonl","version":1}，之后每行一条 Orbita 的记录，只追加
+#   agent/<sid>/last.json      最近一轮的结局 {turnId, ok, at}
+#   agent/<sid>/pi/            pi 自己的本子；agent/<sid>/attachments/
+#   runs/<sid>/<回合>.json      不含密钥的回合信息（给包装进程记账用）；.pid / .started / .ndjson / .log 同 Claude Code 的回合
+#
+# 引擎在第一句定下：agent/<sid>/ 在就是 Orbita 的会话，start（Claude Code）对它拒；Claude Code 用过的 id 这里拒。
+
+RUNNER_NAME_RE = re.compile(r"^orbita-runner-v([1-9][0-9]{0,5})-(linux|darwin)-(x64|arm64)-([0-9a-f]{16})$")
+AGENT_LOG_HEADER = {"orbita": "session-jsonl", "version": 1}
+RUNNER_MAX_GZ = 512 * 1024 * 1024
+RUNNER_PIPE_DEADLINE_SEC = 10
+AGENT_PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
+AGENT_MODEL_RE = re.compile(r"^[^\s\x00-\x1f]{1,160}$")
+AGENT_THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+AGENT_WRITE_TOOLS = ("write", "edit")
+
+
+def runner_dir(home):
+    return os.path.join(shared_dir(home), "runner")
+
+
+def agent_dir(home, sid):
+    return os.path.join(shared_dir(home), "agent", sid)
+
+
+def require_runner_name(args):
+    name = args.get("name")
+    if not isinstance(name, str) or RUNNER_NAME_RE.match(name) is None:
+        raise HelperError("invalid", "runner name is malformed")
+    return name
+
+
+def runner_lock(home, name):
+    ensure_dir0700(runner_dir(home))
+    fd = os.open(os.path.join(runner_dir(home), name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def runner_ready(home, name):
+    path = os.path.join(runner_dir(home), name)
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def part_size(home, name):
+    try:
+        return os.path.getsize(os.path.join(runner_dir(home), name + ".gz.part"))
+    except OSError:
+        return 0
+
+
+def cmd_runner_state(args):
+    home = os.path.expanduser("~")
+    out = {"system": platform.system(), "machine": platform.machine()}
+    if args.get("name") is not None:
+        name = require_runner_name(args)
+        out["installed"] = runner_ready(home, name)
+        out["partBytes"] = 0 if out["installed"] else part_size(home, name)
+    return out
+
+
+def cmd_runner_put(args, body):
+    name = require_runner_name(args)
+    offset = args.get("offset")
+    total = args.get("total")
+    if not is_count(offset) or not is_count(total) or total > RUNNER_MAX_GZ:
+        raise HelperError("invalid", "offset and total must be non-negative integers")
+    try:
+        chunk = base64.b64decode(body.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        raise HelperError("invalid", "body is not base64")
+    home = os.path.expanduser("~")
+    lock = runner_lock(home, name)
+    try:
+        if runner_ready(home, name):
+            return {"installed": True, "partBytes": 0}
+        path = os.path.join(runner_dir(home), name + ".gz.part")
+        size = part_size(home, name)
+        if size > total:
+            os.unlink(path)
+            size = 0
+        # 只接在现有长度之后：别人刚传了这一段、或上一次的回执没回到客户端，都回现有长度让客户端从那里续
+        if offset != size or offset + len(chunk) > total:
+            return {"installed": False, "partBytes": size}
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            write_all(fd, chunk)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return {"installed": False, "partBytes": size + len(chunk)}
+    finally:
+        os.close(lock)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            block = handle.read(1048576)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def live_runner_names(home):
+    names = set()
+    runs = os.path.join(shared_dir(home), "runs")
+    try:
+        sids = os.listdir(runs)
+    except OSError:
+        return names
+    for sid in sids:
+        rdir = os.path.join(runs, sid)
+        try:
+            entries = os.listdir(rdir)
+        except OSError:
+            continue
+        for entry in entries:
+            path = os.path.join(rdir, entry)
+            try:
+                if entry.endswith(".pid"):
+                    with open(path, "r", encoding="utf-8") as handle:
+                        info = json.load(handle)
+                    if pid_alive(int(info.get("pid"))) and isinstance(info.get("runner"), str):
+                        names.add(info["runner"])
+                elif entry.endswith(".json") and time.time() - os.path.getmtime(path) < 60:
+                    # 刚起、还没写下 pid 的回合也算在用：不然收尾删旧份可能删在它启动之前
+                    with open(path, "r", encoding="utf-8") as handle:
+                        info = json.load(handle)
+                    if isinstance(info.get("runner"), str):
+                        names.add(info["runner"])
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+    return names
+
+
+def prune_runners(home, mine):
+    # 没有回合在用、版本不高于我的别的份才删（客户端 runnersToRemove 同一条）；更新的应用传的留着
+    own = RUNNER_NAME_RE.match(mine)
+    removed = []
+    if own is None:
+        return removed
+    live = live_runner_names(home)
+    try:
+        entries = os.listdir(runner_dir(home))
+    except OSError:
+        return removed
+    for entry in entries:
+        match = RUNNER_NAME_RE.match(entry)
+        if match is None or entry == mine or entry in live or int(match.group(1)) > int(own.group(1)):
+            continue
+        lock = runner_lock(home, entry)
+        try:
+            for suffix in ("", ".gz.part", ".tmp"):
+                try:
+                    os.unlink(os.path.join(runner_dir(home), entry + suffix))
+                except OSError:
+                    pass
+            removed.append(entry)
+        finally:
+            os.close(lock)
+    return removed
+
+
+def cmd_runner_commit(args):
+    name = require_runner_name(args)
+    sha = args.get("sha256")
+    gz_sha = args.get("gzSha256")
+    total = args.get("total")
+    if not isinstance(sha, str) or SHA256_RE.match(sha) is None or not isinstance(gz_sha, str) or SHA256_RE.match(gz_sha) is None:
+        raise HelperError("invalid", "sha256 is malformed")
+    if not sha.startswith(RUNNER_NAME_RE.match(name).group(4)) or not is_count(total):
+        raise HelperError("invalid", "sha256 does not match the runner name")
+    home = os.path.expanduser("~")
+    lock = runner_lock(home, name)
+    try:
+        final = os.path.join(runner_dir(home), name)
+        if not runner_ready(home, name):
+            part = final + ".gz.part"
+            if part_size(home, name) != total:
+                raise HelperError("incomplete", "the upload is not complete yet")
+            if file_sha256(part) != gz_sha:
+                os.unlink(part)
+                raise HelperError("checksum", "the uploaded file does not match its sha256; it was removed")
+            temp = final + ".tmp"
+            import gzip
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+            try:
+                with gzip.open(part, "rb") as source, os.fdopen(fd, "wb") as target:
+                    shutil.copyfileobj(source, target, 1048576)
+                    target.flush()
+                    os.fsync(target.fileno())
+            except (OSError, EOFError) as error:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
+                os.unlink(part)
+                raise HelperError("checksum", "the uploaded file could not be unpacked: " + str(error)[:120])
+            if file_sha256(temp) != sha:
+                os.unlink(temp)
+                os.unlink(part)
+                raise HelperError("checksum", "the unpacked runner does not match its sha256; it was removed")
+            os.chmod(temp, 0o700)
+            os.replace(temp, final)
+            os.unlink(part)
+    finally:
+        os.close(lock)
+    return {"installed": True, "removed": prune_runners(home, name)}
+
+
+def agent_session_info(home, sid):
+    try:
+        with open(os.path.join(agent_dir(home, sid), "session.json"), "r", encoding="utf-8") as handle:
+            info = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(info, dict) or not isinstance(info.get("dir"), str) or not info["dir"].startswith("/"):
+        return None
+    return info
+
+
+def agent_session_file(home, sid, registered_dirs):
+    # find_session_file 的第一站：这条是 Orbita 的会话就回它的转录与工作目录
+    if not is_uuid(sid):
+        return None
+    info = agent_session_info(home, sid)
+    log = os.path.join(agent_dir(home, sid), "log.jsonl")
+    if info is None or not os.path.isfile(log):
+        return None
+    return log, info["dir"]
+
+
+def agent_list(home, now, authors, dirs):
+    root = os.path.join(shared_dir(home), "agent")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    out = []
+    for sid in names:
+        if not is_uuid(sid):
+            continue
+        info = agent_session_info(home, sid)
+        if info is None:
+            continue
+        workspace = workspace_of(info["dir"], dirs)
+        if workspace is None:
+            continue
+        try:
+            mtime = os.stat(os.path.join(agent_dir(home, sid), "log.jsonl")).st_mtime
+        except OSError:
+            continue
+        last = read_small_json(os.path.join(agent_dir(home, sid), "last.json"))[0] or {}
+        if live_turn(home, sid) is not None:
+            state = "running"
+        elif last.get("ok") is False:
+            state = "failed"
+        elif last.get("turnId"):
+            state = "waiting"
+        else:
+            state = "idle"
+        item = {
+            "id": sid, "dir": workspace, "title": clean_str(info.get("title"), MAX_TITLE) or "Untitled", "state": state,
+            "lastActiveAt": int(mtime * 1000), "author": authors.get(sid),
+        }
+        agent = info.get("agent")
+        if isinstance(agent, dict):
+            item["agent"] = agent
+        out.append(item)
+    return out
+
+
+def is_agent_log(path):
+    try:
+        with open(path, "rb") as handle:
+            first = handle.readline(256)
+    except OSError:
+        return False
+    return first.startswith(b'{"orbita":')
+
+
+def agent_written_paths(path, cwd):
+    paths = []
+    seen = set()
+    scanned = 0
+    with open(path, "rb") as handle:
+        for line in handle:
+            scanned += len(line)
+            if scanned > SESSION_FILES_SCAN_MAX:
+                break
+            if b'"toolCall"' not in line:
+                continue
+            try:
+                obj = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            content = obj.get("content") if isinstance(obj, dict) and obj.get("role") == "assistant" else None
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict) or block.get("type") != "toolCall" or block.get("toolName") not in AGENT_WRITE_TOOLS:
+                    continue
+                tool_input = block.get("input")
+                target = tool_input.get("path") if isinstance(tool_input, dict) else None
+                if not isinstance(target, str) or not target:
+                    continue
+                if not target.startswith("/") and cwd:
+                    target = os.path.join(cwd, target)
+                if target not in seen:
+                    seen.add(target)
+                    paths.append(target)
+    return paths
+
+
+def clean_agent_provider(raw):
+    # 执行器要的那些照原样交过去；这里只核形状，不记、不写
+    if not isinstance(raw, dict):
+        raise HelperError("invalid", "provider is missing")
+    if not isinstance(raw.get("id"), str) or AGENT_PROVIDER_ID_RE.match(raw["id"]) is None:
+        raise HelperError("invalid", "provider id is malformed")
+    for key in ("api", "baseUrl"):
+        if not isinstance(raw.get(key), str) or not raw[key]:
+            raise HelperError("invalid", "provider " + key + " is missing")
+    if not isinstance(raw.get("apiKey"), str):
+        raise HelperError("invalid", "provider apiKey is missing")
+    if not isinstance(raw.get("models"), list):
+        raise HelperError("invalid", "provider models are missing")
+    return raw
+
+
+def clean_agent_label(raw):
+    if not isinstance(raw, dict):
+        raise HelperError("invalid", "label is missing")
+    name = clean_str(raw.get("name"), 80)
+    if not name:
+        raise HelperError("invalid", "label name is empty")
+    label = {"name": name}
+    kind = clean_str(raw.get("kind"), 80)
+    if kind:
+        label["kind"] = kind
+    return label
+
+
+def newest_pi_book(pi_dir):
+    try:
+        names = [name for name in os.listdir(pi_dir) if name.endswith(".jsonl")]
+    except OSError:
+        return None
+    if not names:
+        return None
+    names.sort(key=lambda name: os.path.getmtime(os.path.join(pi_dir, name)))
+    return os.path.join(pi_dir, names[-1])
+
+
+def write_to_pipe(fd, data, deadline):
+    while data:
+        left = deadline - time.time()
+        if left <= 0:
+            raise HelperError("start-failed", "the runner did not take its turn input in time")
+        _r, ready, _x = select.select([], [fd], [], left)
+        if not ready:
+            continue
+        written = os.write(fd, data[:65536])
+        data = data[written:]
+
+
+def cmd_agent_start(args):
+    directory = clean_str(args.get("dir"), 512)
+    sid = args.get("sessionId")
+    prompt = args.get("prompt")
+    if not directory.startswith("/"):
+        raise HelperError("invalid", "dir must be an absolute path")
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
+        raise HelperError("invalid", "prompt is empty or over 64KB")
+    runner = require_runner_name({"name": args.get("runner")})
+    model_id = args.get("modelId")
+    thinking = args.get("thinkingLevel")
+    if not isinstance(model_id, str) or AGENT_MODEL_RE.match(model_id) is None:
+        raise HelperError("invalid", "modelId is malformed")
+    if thinking not in AGENT_THINKING:
+        raise HelperError("invalid", "thinkingLevel is not a known level")
+    provider = clean_agent_provider(args.get("provider"))
+    label = clean_agent_label(args.get("label"))
+    home = os.path.expanduser("~")
+    if not runner_ready(home, runner):
+        raise HelperError("no-runner", "the runner is not on this computer")
+    real = os.path.realpath(directory)
+    workspaces = read_workspaces(home)
+    home_dir = workspace_of(real, [entry["dir"] for entry in workspaces])
+    if home_dir is None or not os.path.isdir(real):
+        raise HelperError("unknown-workspace", "dir is not inside any registered workspace")
+    owning = next(entry for entry in workspaces if entry["dir"] == home_dir)
+    by = require_identity(home, args)
+    existing = agent_session_info(home, sid)
+    if existing is None and session_used(home, sid, ""):
+        raise HelperError("engine", "this session is run by Claude Code; it cannot continue with your own model")
+    require_owner(home, sid, by["id"], existing is None)
+    sdir = agent_dir(home, sid)
+    runs = os.path.join(shared_dir(home), "runs", sid)
+    locks = os.path.join(shared_dir(home), "locks")
+    for path in (sdir, os.path.join(sdir, "pi"), os.path.join(sdir, "attachments"), runs, locks):
+        ensure_dir0700(path)
+    lock_path = os.path.join(locks, sid + ".lock")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        holder = None
+        try:
+            with open(lock_path, "r", encoding="utf-8") as handle:
+                holder = sanitize_author(json.load(handle).get("by"), read_names(home))
+        except (OSError, ValueError):
+            pass
+        os.close(lock_fd)
+        return {"started": False, "busy": holder}
+    turn_id = uuid.uuid4().hex[:12]
+    os.ftruncate(lock_fd, 0)
+    os.write(lock_fd, json.dumps({"by": by, "turnId": turn_id, "since": now_ms()}).encode("utf-8"))
+    log = os.path.join(sdir, "log.jsonl")
+    if existing is None:
+        write_private_json(os.path.join(sdir, "session.json"), {
+            "sessionId": sid, "dir": real, "title": " ".join(prompt.split())[:80], "createdAt": now_ms(), "by": by,
+            "agent": {"provider": dict(label, id=provider["id"]), "modelId": model_id},
+        })
+    if not os.path.exists(log):
+        with os.fdopen(open_private(log, True), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(AGENT_LOG_HEADER) + "\n")
+    started = now_ms()
+    write_private_json(os.path.join(runs, turn_id + ".json"), {
+        "sessionId": sid, "turnId": turn_id, "dir": real, "title": prompt[:80], "by": by, "startedAt": started, "runner": runner,
+    })
+    turn = {
+        "sessionId": sid, "turnId": turn_id, "text": prompt, "cwd": real,
+        "attached": dirs_for_run(os.path.realpath(home_dir), real, owning["attached"]),
+        "workspaceName": clean_str(owning.get("name"), MAX_NAME), "provider": provider, "modelId": model_id,
+        "thinkingLevel": thinking, "piSessionDir": os.path.join(sdir, "pi"),
+        "attachmentsDir": os.path.join(sdir, "attachments"), "logPath": log,
+        "eventsPath": os.path.join(runs, turn_id + ".ndjson"), "protectedPaths": [sdir],
+    }
+    book = newest_pi_book(os.path.join(sdir, "pi"))
+    if book is not None:
+        turn["piSessionFile"] = book
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(open_private(os.path.join(runs, turn_id + ".log"), True), "ab") as out:
+        proc = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--run-agent", str(lock_fd), str(read_fd), sid, turn_id],
+            stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True, pass_fds=(lock_fd, read_fd),
+        )
+    os.close(lock_fd)
+    os.close(read_fd)
+    try:
+        write_to_pipe(write_fd, json.dumps(turn, ensure_ascii=False).encode("utf-8"), time.time() + RUNNER_PIPE_DEADLINE_SEC)
+    finally:
+        os.close(write_fd)
+        turn = None
+        provider = None
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        if os.path.exists(os.path.join(runs, turn_id + ".started")):
+            return {"started": True, "turnId": turn_id}
+        if proc.poll() is not None:
+            break
+        time.sleep(0.05)
+    raise HelperError("start-failed", "turn failed to start (see runs/" + sid[:8] + ".../" + turn_id + ".log)")
+
+
+def last_event_line(path):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - 65536))
+            lines = [line for line in handle.read().split(b"\n") if line.strip()]
+    except OSError:
+        return None
+    try:
+        return json.loads(lines[-1].decode("utf-8", "replace")) if lines else None
+    except ValueError:
+        return None
+
+
+def runner_env(home):
+    env = {"HOME": home, "PATH": path_with_system_dirs(os.environ.get("PATH", "/usr/bin:/bin"))}
+    for key in ("LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME", "SHELL", "TZ"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    return env
+
+
+def cmd_run_agent(lock_fd_text, read_fd_text, sid, turn_id):
+    lock_fd = int(lock_fd_text)
+    read_fd = int(read_fd_text)
+    home = os.path.expanduser("~")
+    runs = os.path.join(shared_dir(home), "runs", sid)
+    info = read_small_json(os.path.join(runs, turn_id + ".json"))[0]
+    if not isinstance(info, dict) or not is_uuid(sid) or TURN_ID_RE.match(turn_id) is None:
+        return 2
+    events = os.path.join(runs, turn_id + ".ndjson")
+    started = time.time()
+    append_ledger(home, {"t": int(started * 1000), "sessionId": sid, "turnId": turn_id, "kind": "start", "by": info["by"],
+                         "cwd": info["dir"], "title": info["title"]})
+    stopping = {"flag": False}
+    error_message = None
+    code = None
+    try:
+        proc = subprocess.Popen([os.path.join(runner_dir(home), info["runner"])], stdin=read_fd,
+                                stdout=sys.stdout, stderr=sys.stderr, cwd=info["dir"], env=runner_env(home))
+    except OSError as error:
+        proc = None
+        error_message = "the runner could not start: " + str(error)[:160]
+    os.close(read_fd)
+    if proc is not None:
+        def on_term(_signum, _frame):
+            stopping["flag"] = True
+        signal.signal(signal.SIGTERM, on_term)
+        os.close(open_private(os.path.join(runs, turn_id + ".started"), False))
+        write_private_json(os.path.join(runs, turn_id + ".pid"), {
+            "pid": os.getpid(), "pgid": os.getpgid(0), "runnerPid": proc.pid, "turnId": turn_id, "by": info["by"],
+            "startedAt": info["startedAt"], "runner": info["runner"],
+        })
+        while True:
+            try:
+                code = proc.wait()
+                break
+            except InterruptedError:
+                continue
+        if code != 0 and not stopping["flag"]:
+            error_message = ("the runner stopped unexpectedly (killed by signal " + str(-code) + ")") if code < 0 else (
+                "the runner stopped unexpectedly (exit code " + str(code) + ")")
+    last = last_event_line(events)
+    finished = isinstance(last, dict) and last.get("type") == "result"
+    if not finished:
+        if error_message is None and stopping["flag"]:
+            text = ""
+        else:
+            text = error_message or "the runner ended without finishing the turn"
+        with os.fdopen(open_private(events, True), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "result", "is_error": text != "", "result": "runner: " + text if text else ""}) + "\n")
+        last = {"is_error": text != ""}
+    write_private_json(os.path.join(agent_dir(home, sid), "last.json"), {"turnId": turn_id, "ok": last.get("is_error") is not True, "at": now_ms()})
+    try:
+        os.unlink(os.path.join(runs, turn_id + ".pid"))
+    except OSError:
+        pass
+    append_ledger(home, {"t": now_ms(), "sessionId": sid, "turnId": turn_id, "kind": "turn", "by": info["by"], "cwd": info["dir"],
+                         "title": info["title"], "exit": code, "error": error_message, "durationMs": int((time.time() - started) * 1000)})
+    _ = lock_fd
+    return 0
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--enrol":
         # authorized_keys 里临时钥那一行的固定命令（argv 只有本助手写进去的 id）；stdin 是一行公钥，回一行 JSON
@@ -6772,6 +7343,8 @@ def main():
         except Exception as error:
             emit_fail("internal", type(error).__name__)
         return
+    if len(sys.argv) == 6 and sys.argv[1] == "--run-agent":
+        sys.exit(cmd_run_agent(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))
     if len(sys.argv) >= 2 and sys.argv[1] == "--run":
         # 回合包装进程：不进 JSON 协议，退出码即结果
         if len(sys.argv) != 4:
@@ -6854,12 +7427,20 @@ def main():
         "team-get": cmd_team_get,
         "team-put": cmd_team_put,
         "team-edit": cmd_team_edit,
+        "runner-state": cmd_runner_state,
+        "runner-commit": cmd_runner_commit,
+        "agent-start": cmd_agent_start,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
         if len(data) > MIRROR_MAX_STDIN:
             emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
         commands["mirror-push"] = lambda push_args: cmd_mirror_push(push_args, data)
+    if cmd == "runner-put":
+        chunk = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
+        if len(chunk) > MIRROR_MAX_STDIN:
+            emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
+        commands["runner-put"] = lambda put_args: cmd_runner_put(put_args, chunk)
     if cmd == "mirror-file-put":
         body = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
         if len(body) > MIRROR_MAX_STDIN:

@@ -28,8 +28,15 @@ import {
   type RemoteNoteUpdateArgs,
   type RemoteNoteUpdateResult,
 } from "../../shared/remote-notes.ts";
+import { remoteRunnerChannels, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
 
 export const remoteApi = {
+  /** 往互联电脑上放执行器的进度（我自己发话触发的，所有主窗口都收） */
+  onRunnerInstall: (listener: (update: RunnerInstallUpdate) => void): (() => void) => {
+    const handler = (_event: unknown, update: RunnerInstallUpdate): void => listener(update);
+    ipcRenderer.on(remoteRunnerChannels.install, handler);
+    return () => ipcRenderer.removeListener(remoteRunnerChannels.install, handler);
+  },
   list: (): Promise<RemoteSnapshot | null> => ipcRenderer.invoke(remoteChannels.list),
   retry: (ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> => ipcRenderer.invoke(remoteChannels.retry, ref),
   subscribe: (listener: (snapshot: RemoteSnapshot | null) => void): (() => void) => {

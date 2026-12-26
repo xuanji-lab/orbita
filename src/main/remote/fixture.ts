@@ -94,6 +94,7 @@ import {
 import { NO_NOTES } from "./notes.ts";
 import { encodePng, longSweepLines, pictureSessionLines, picturesMirrorRecords, type Rgb } from "./fixture-transcripts.ts";
 import { recordsFromClaudeCodeLines } from "./transcript.ts";
+import { installPercent, type RemoteAgentInfo, type RunnerInstallState } from "../../shared/remote-agent.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
@@ -165,6 +166,7 @@ interface Row {
   state?: RemoteSessionState;
   ago: number;
   byAgent?: true;
+  agent?: RemoteAgentInfo;
 }
 
 function rows(host: string, dir: string, author: RemoteAuthor | null, list: readonly Row[], now: number, prefix: string): RemoteSessionSummary[] {
@@ -177,6 +179,7 @@ function rows(host: string, dir: string, author: RemoteAuthor | null, list: read
     state: row.state ?? "idle",
     lastActiveAt: now - row.ago,
     ...(row.byAgent === true ? { byAgent: true as const } : {}),
+    ...(row.agent === undefined ? {} : { agent: row.agent }),
   }));
 }
 
@@ -232,6 +235,22 @@ const DDPM_UNSIGNED: readonly Row[] = [
   { title: "Untitled", ago: 2 * DAY },
   { title: "看一下 disk usage", ago: 5 * DAY },
 ];
+
+/** 用 Orbita 与自己的服务跑的（服务商是编的）：我的一条在跑、一条做完等我、一条执行器停了；Sam Lee 的一条在跑 */
+const NORTHWIND: RemoteAgentInfo = { provider: { id: "northwind", name: "Northwind AI" }, modelId: "northwind-coder-2" };
+const KESTREL: RemoteAgentInfo = { provider: { id: "kestrel", name: "Kestrel" }, modelId: "kestrel-large" };
+const SAM_SERVICE: RemoteAgentInfo = { provider: { id: "harbor", name: "Harbor Models" }, modelId: "harbor-pro" };
+const AGENT_ME: readonly Row[] = [
+  { title: "用自己的模型把 sampler.py 的注释改成英文", state: "running", ago: 1 * MIN, agent: NORTHWIND },
+  { title: "用自己的模型整理三张结果表", state: "waiting", ago: 7 * MIN, agent: NORTHWIND },
+  { title: "用自己的模型重跑 eval 脚本", state: "failed", ago: 26 * MIN, agent: KESTREL },
+];
+const AGENT_SAM: readonly Row[] = [{ title: "Check the data pipeline with my own model", state: "running", ago: 2 * MIN, agent: SAM_SERVICE }];
+/** 这台上还没放过 Orbita：用自己的模型发第一句时演一遍上传 */
+const FIXTURE_NO_RUNNER = new Set([HOST_ORBITA]);
+const FIXTURE_INSTALL_STEPS = 24;
+const FIXTURE_INSTALL_STEP_MS = 900;
+const FIXTURE_RUNNER_BYTES = 40_144_039;
 
 const ORBITA_ME: readonly Row[] = [
   { title: "共享工作区侧栏原型：按人分组", state: "running", ago: 2 * MIN },
@@ -1154,7 +1173,9 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
           GENERATIVE,
           [
             ...rows(HOST, GENERATIVE, ME, DDPM_ME, now, "generative-me"),
+            ...rows(HOST, GENERATIVE, ME, AGENT_ME, now, "generative-agent-me"),
             ...rows(HOST, GENERATIVE, SAM, DDPM_SAM, now, "generative-sam"),
+            ...rows(HOST, GENERATIVE, SAM, AGENT_SAM, now, "generative-agent-sam"),
             ...rows(HOST, GENERATIVE, null, DDPM_UNSIGNED, now, "generative-anon"),
             ...mirrorRows(HOST, GENERATIVE, SAM, MIRROR_SAM, now, "mirror-sam"),
             ...mirrorRows(HOST, GENERATIVE, ME, MIRROR_ME, now, "mirror-me"),
@@ -1276,8 +1297,10 @@ interface ChatState {
   turn: RemoteTurn | null;
   script: Item[];
   failure?: { failure: RemoteReadFailure; detail: string };
-  turnFailure?: { turnId: string; code: "auth" | "failed"; detail: string } | null;
+  turnFailure?: { turnId: string; code: "auth" | "failed" | "runner"; detail: string } | null;
   version: number;
+  /** 用自己的服务跑的会话：回答记的是那个模型 */
+  agentModel?: ItemModel;
   stream?: StreamSim;
   partial?: { turnId: string; text: string; thinking: string; stopped?: true } | null;
   unshareAfter?: number;
@@ -1401,6 +1424,43 @@ function scriptFor(seed: string, at: number, count: number, lead = "接着跑下
 export const LONG_SWEEP_TURNS = 3000;
 
 function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
+  const chat = summary.agent === undefined ? initialChatOf(summary, now) : initialAgentChat(summary, now);
+  if (summary.agent === undefined) return chat;
+  const failed = summary.state === "failed";
+  const turnId = createHash("sha1").update(`${summary.id}-runner`).digest("hex").slice(0, 12);
+  return {
+    ...chat,
+    agentModel: { provider: summary.agent.provider.id, id: summary.agent.modelId },
+    ...(failed ? { turnFailure: { turnId, code: "runner" as const, detail: "the runner stopped unexpectedly (killed by signal 9)" } } : {}),
+  };
+}
+
+function initialAgentChat(summary: RemoteSessionSummary, now: number): ChatState {
+  const seed = summary.id.slice(0, 8);
+  const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
+  const who = summary.author ?? ME;
+  const id = `${seed}-u0`;
+  const started = summary.state === "running" ? now - 2 * 60_000 : summary.lastActiveAt - 3 * 60_000;
+  const ask = summary.title.startsWith("Check the data pipeline")
+    ? "Check data/pipeline.py end to end: shapes, normalisation, and whether the 50k split is shuffled."
+    : summary.title;
+  const read = { path: summary.title.startsWith("Check") ? "data/pipeline.py" : summary.title.includes("eval") ? "scripts/eval.py" : "sampler.py" };
+  base.records.push(
+    userItem(id, ask, started),
+    assistantCall(`${seed}-a0`, "先看一下文件。", `${seed}-c0`, "read", read, started + 3_000),
+    toolItem(`${seed}-t0`, `${seed}-c0`, "read", read, "1\timport torch\n2\timport numpy as np\n3\t\n4\tdef build(cfg):", started + 4_000),
+  );
+  base.authors.push({ recordId: id, author: who });
+  if (summary.state === "running") {
+    base.turn = { turnId: fixtureUuid(`${seed}-turn`).replace(/-/g, "").slice(0, 12), by: who, startedAt: started };
+    base.script = scriptFor(seed, started + 10_000, 40);
+  } else if (summary.state !== "failed") {
+    base.records.push(assistantText(`${seed}-a1`, "三张表已合成一张，放在 `results/summary.md`：按 n 分行，FID、记忆化比例、训练步数各一列。", started + 90_000));
+  }
+  return base;
+}
+
+function initialChatOf(summary: RemoteSessionSummary, now: number): ChatState {
   if (summary.origin !== undefined) return initialMirrorChat(summary, now);
   const seed = summary.id.slice(0, 8);
   const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
@@ -1860,7 +1920,10 @@ export class RemoteChatFixture {
     const from = cursor === undefined ? 0 : Number.parseInt(cursor, 10);
     const reset = cursor === undefined || !Number.isFinite(from) || from > state.records.length;
     const start = reset ? 0 : from;
-    const records = state.records.slice(start);
+    const agentModel = state.agentModel;
+    const records = state.records
+      .slice(start)
+      .map((record) => (agentModel !== undefined && record.role === "assistant" ? { ...record, model: agentModel } : record));
     const ids = new Set(records.map((r) => r.id));
     // 署名按名册现查：改名之后，过去的消息也换成新名字
     return {
@@ -1983,6 +2046,38 @@ export class RemoteChatFixture {
     const timer = this.timers.get(sessionId);
     if (timer !== undefined) clearInterval(timer);
     this.timers.delete(sessionId);
+  }
+
+  private readonly installed = new Set<string>();
+
+  /**
+   * 用自己的服务发话：没放过 Orbita 的那台先演一遍上传（进度经 onInstall 推出去，约 20 秒），句子里有「放不上」就演上传断了。
+   * 之后同 Claude Code 那一支，只是回答记成选的那个模型
+   */
+  async sendAgent(args: RemoteSendArgs, onInstall: (state: RunnerInstallState) => void): Promise<RemoteSendResult> {
+    const agent = args.agent;
+    if (agent === undefined) return this.send(args);
+    if (FIXTURE_NO_RUNNER.has(args.host) && !this.installed.has(args.host)) {
+      onInstall({ phase: "preparing" });
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      for (let step = 0; step <= FIXTURE_INSTALL_STEPS; step += 1) {
+        const state: RunnerInstallState = { phase: "uploading", sent: Math.floor((FIXTURE_RUNNER_BYTES * step) / FIXTURE_INSTALL_STEPS), total: FIXTURE_RUNNER_BYTES };
+        onInstall(state);
+        if (args.text.includes("放不上") && (installPercent(state) ?? 0) >= 60) {
+          const detail = "ssh: connection reset by peer (uploaded 24.1 MB of 40.1 MB; the next try resumes from there)";
+          onInstall({ phase: "failed", failure: "upload", detail });
+          return { started: false, failure: "runner", detail, install: "upload" };
+        }
+        await new Promise((resolve) => setTimeout(resolve, FIXTURE_INSTALL_STEP_MS));
+      }
+      onInstall({ phase: "verifying" });
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      this.installed.add(args.host);
+      onInstall({ phase: "ready" });
+    }
+    const result = this.send(args);
+    if (result.started) this.chat(args).agentModel = { provider: agent.providerId, id: agent.modelId };
+    return result;
   }
 
   send(args: RemoteSendArgs, options: { byAgent?: boolean } = {}): RemoteSendResult {

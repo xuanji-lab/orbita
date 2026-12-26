@@ -191,6 +191,7 @@ import {
 } from "../../shared/remote-outputs.ts";
 import { downloadOutput, type RemoteOutputsSource } from "./outputs.ts";
 import { RemoteOutputsFixture } from "./fixture-outputs.ts";
+import { remoteRunnerChannels, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
 
 /** 不认识的当没开，并在主进程日志里说一句：不静默吞掉拼错的名字 */
 export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
@@ -522,6 +523,12 @@ function registerRemotePicturesIpc(scene: RemoteFixtureScene | null, store: Pers
     if (fixture !== null) return fixture.clearMine();
     return store === null ? invalid : store.clearMine();
   });
+}
+
+export function broadcastRunnerInstall(update: RunnerInstallUpdate): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(remoteRunnerChannels.install, update);
+  }
 }
 
 export function broadcastCloudLinks(views: CloudLinkView[]): void {
@@ -1068,6 +1075,10 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
     const readOnly = fixture.readOnlyReason(raw);
     if (readOnly !== null) return { started: false, failure: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
+    if (raw.agent !== undefined) {
+      const host = raw.host;
+      return fixture.sendAgent(raw, (state) => broadcastRunnerInstall({ host, state }));
+    }
     return fixture.send(raw);
   });
   ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {

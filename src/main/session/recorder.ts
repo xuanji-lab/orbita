@@ -39,7 +39,7 @@ import type { TaskLedger } from "../usage/task-ledger.ts";
 import { taskRecordOf } from "../usage/task-cost.ts";
 
 export function createSessionRecorder(
-  store: SessionStore,
+  store: Pick<SessionStore, "record" | "setAutoTitle" | "setStats" | "setModel">,
   /**
    * 任务账本（侧栏用量格与价格 · 能力图共用，可选——旧夹具不传则不记）。assistant 记录落盘的
    * 同一条路径上按「会话 × 型号 × 档的连续一段」增量记账，档取记录上刚盖的章；意图召回的 token

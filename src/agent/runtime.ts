@@ -32,6 +32,7 @@ import {
 import { CATALOG_REFRESH_EVERY_MS, CatalogRefresher, createModelRuntime, refreshCatalogs } from "./model-catalog.ts";
 import { fetchTokenrhythmCatalog, tokenrhythmCachePath } from "./tokenrhythm-catalog.ts";
 import { createToolCallGate, ENABLED_BUILTIN_TOOLS, type PiExtensionApi } from "./permission.ts";
+import { LINKED_AGENT_TOOLS } from "../shared/remote-agent.ts";
 import { createShellPathResolver } from "./shell-path.ts";
 import { TranscriptAdapter, type AdaptableEvent } from "./transcript-adapter.ts";
 import { forModel, preparePromptImages } from "./prompt-images.ts";
@@ -959,6 +960,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
    */
   const computerUsePlan = computerUseTurnPlan(command.computerUse);
   const chat = command.chat === true;
+  const linked = "linked" in command && command.linked === true;
   const chatFolders = chat ? chatFoldersOf(command) : null;
   const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd, featuresOff);
 
@@ -1081,7 +1083,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
               // 提示词逐字节相同」这类断言可以直接对着它测，指纹记账也吃同一份段名单。
               // 开轮目录清单同样逐轮重讲：工作区挂新目录、换工作区，下一轮就生效。
               // 父子会话行不进系统提示词（本 PR）：对方工作台由 delegate 回执与通道信封告知。
-              const extra = extraToolNames(
+              const extra = linked ? LINKED_AGENT_TOOLS.filter((name) => !(ENABLED_BUILTIN_TOOLS as readonly string[]).includes(name)) : extraToolNames(
                 role,
                 command.workspaceId,
                 memoryTools,
@@ -1384,7 +1386,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   // Home 会话没有工作区根：不往工具描述里加绑定行（与 resolveServersForWorkspace
   // 对 Home 跳过 `${workspaceFolder}` 那条同源）
   const mcpLabel = command.workspaceId === null ? "" : command.cwd;
-  if (!chat) {
+  if (!chat && !linked) {
     await mcpHub.ensure(mcpScope, command.mcpServers, mcpLabel);
     send({ type: "mcp", servers: mcpHub.describe() });
   }
@@ -1397,7 +1399,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     attachedImages: () => [...new Set([...budget.refs.values(), ...budget.pendingRefs.values()])].reverse(),
     featuresOff,
   });
-  const customTools = chatTools !== null ? chatTools.customTools : [
+  const linkedTools = linked ? [...createPlanTools(planOptions), ...createGoalTools({ branch: () => sessionManager.getBranch() })] : null;
+  const customTools = chatTools !== null ? chatTools.customTools : linkedTools !== null ? linkedTools : [
     ...mcpHub.toolsFor(mcpScope),
     // read_pdf 不过 broker：附件副本与工作区 PDF 都在 agent read 边界内，直读（./pdf-tools.ts）
     // cite_pdf 与 read_pdf 同台常驻（2026-11-22 PDF 引用转正）
@@ -1535,6 +1538,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     ...(registeredTools.length > 0 ? { customTools: registeredTools } : {}),
     // 聊天的工具面是显式白名单：pi 的 tools 连自定义工具一起过滤，名单外的一个都到不了模型
     ...(chatTools !== null ? { tools: chatTools.tools } : {}),
+    ...(linked ? { tools: [...LINKED_AGENT_TOOLS] } : {}),
   });
   // 订阅车道改写的落点补全（cc-billing-stream.ts）：压缩 / 分支摘要绕过主循环的
   // before_provider_request，包一层 streamFunction 把改写给到每一条出站请求
