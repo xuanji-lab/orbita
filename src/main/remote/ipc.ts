@@ -169,6 +169,9 @@ import {
 } from "../../shared/remote-line.ts";
 import { runLocal, runLocalWithInput } from "./local-run.ts";
 import { InviteKeyStore } from "./invite-keys.ts";
+import { TeamFixture } from "./team-fixture.ts";
+import { broadcastTeams, registerRemoteTeamIpc } from "./team-ipc.ts";
+import type { TeamService } from "./team-service.ts";
 import { HeldInvites, redeemWithKey } from "./invite-redeem.ts";
 import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
@@ -213,6 +216,7 @@ export function registerRemoteIpc(
   onFixtureLinks: ((fixture: { links: () => CloudLinkView[]; broadcast: (snapshot: RemoteSnapshot) => void }) => void) | null = null,
   /** 「我」的名字存在哪（settings.json 的 myName）；fixture 开着时不用它，名字只在内存里 */
   myName: MyNameStore = memoryMyName(),
+  team: TeamService | null = null,
 ): {
   reader: CloudSessionsReader;
   handoffCloud: HandoffCloud;
@@ -337,6 +341,24 @@ export function registerRemoteIpc(
   }
   void me.refresh().catch((error: unknown) => console.warn(`[remote] 「我」的名字没读出来：${error instanceof Error ? error.message : String(error)}`));
   const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, dirname(configPath), carry, onLineSwitched, me);
+  if (setupFixture === null && team !== null) {
+    const hostKeys = new HostKeyService({ home: homedir() });
+    team.attach({
+      trustHost: async (ssh, fingerprints) => {
+        if (fingerprints.length === 0 || (await hostKeys.recorded(ssh, fingerprints)).kind !== "unknown") return;
+        const scanned = await hostKeys.scan(ssh);
+        if (scanned.ok) await hostKeys.trust(scanned.key.token, fingerprints);
+      },
+      redeemTeamInvite: async (ssh) => {
+        const held = await inviteKeys.teamKey(Date.now());
+        const own = (await readLocalPublicKeys(homedir()))[0];
+        if (held === null || own === undefined) return null;
+        return redeemWithKey({ run: runLocalWithInput }, ssh, held.path, own.line, held.expiresAt);
+      },
+      dropTeamInvite: () => inviteKeys.dropTeamKey(),
+    });
+  }
+  registerRemoteTeamIpc(setupFixture === null ? team : null, setupFixture === null ? null : new TeamFixture(setupFixture.get().computers, broadcastTeams));
   registerRemoteNotesIpc(notesFixture, service, notes);
   registerRemotePicturesIpc(scene, pictures);
   const carryRemote: CarryRemote =

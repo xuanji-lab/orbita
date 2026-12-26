@@ -42,6 +42,7 @@ import { panelUsageApi } from "./api/panel-usage.ts";
 import { remoteApi } from "./api/remote.ts";
 import { remoteSetupApi } from "./api/remote-setup.ts";
 import { remotePicturesApi } from "./api/remote-pictures.ts";
+import { remoteTeamApi } from "./api/remote-team.ts";
 import { meProfileApi } from "./api/me-profile.ts";
 import { remoteOutputsApi } from "./api/remote-outputs.ts";
 import { remoteReviewApi } from "./api/remote-review.ts";
@@ -94,6 +95,7 @@ const api = {
   remote: remoteApi,
   remoteSetup: remoteSetupApi,
   remotePictures: remotePicturesApi,
+  remoteTeam: remoteTeamApi,
   meProfile: meProfileApi,
   remoteOutputs: remoteOutputsApi,
   remoteReview: remoteReviewApi,
