@@ -189,16 +189,25 @@ export async function workspaceScopeRoots(
   return roots;
 }
 
+/** 互联电脑文件的预览缓存目录（main/remote/tree-files.ts）：启动时定下；没定 = 不开 */
+let remotePreviewDir: string | null = null;
+
+export function setRemotePreviewRoot(dir: string | null): void {
+  remotePreviewDir = dir;
+}
+
 /**
- * 只给 renderer 的 IPC 用：「整个工作区」列表里别的会话工作台里的文件要预览得了。
- * agent 侧仍走 resolveFileRoots，借不到别的会话的工作台。
+ * 只给 renderer 的 IPC 用：「整个工作区」列表里别的会话工作台里的文件要预览得了；
+ * 互联电脑文件的预览缓存（只读）也在这里，面板的本地预览读得到它。
+ * agent 侧仍走 resolveFileRoots，借不到别的会话的工作台，也碰不到预览缓存。
  */
 export async function resolvePanelRoots(
   workspaces: WorkspaceStore,
   sessions: SessionStore,
   req: FileRootsRequest,
 ): Promise<FileRoot[]> {
-  const roots = await resolveFileRoots(workspaces, sessions, req);
+  const local = await resolveFileRoots(workspaces, sessions, req);
+  const roots = remotePreviewDir === null ? local : [...local, { kind: "remote" as const, label: "", path: remotePreviewDir, exists: true }];
   const scope = req.workspaceId === null ? null : await workspaceScopeRoots(workspaces, sessions, req.workspaceId);
   if (scope === null) return roots;
   const known = new Set(roots.map((root) => root.path));

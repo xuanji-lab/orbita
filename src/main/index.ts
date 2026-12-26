@@ -140,7 +140,7 @@ import { registerDocIpc } from "./doc-panel/ipc.ts";
 import { applySlidesRequest } from "./slides/agent-requests.ts";
 import { exportDeck } from "./slides/export.ts";
 import { registerSlidesIpc } from "./slides/ipc.ts";
-import { resolveFileRoots } from "./files/roots.ts";
+import { resolveFileRoots, setRemotePreviewRoot } from "./files/roots.ts";
 import { TerminalService } from "./terminal/service.ts";
 import { registerTerminalIpc } from "./terminal/ipc.ts";
 import { LatexRunner } from "./latex/run.ts";
@@ -184,6 +184,11 @@ import { RemoteOutputsService } from "./remote/outputs.ts";
 import { RemoteReviewService } from "./remote/review.ts";
 import { RemoteReviewFixture } from "./remote/fixture-review.ts";
 import { registerRemoteReviewIpc } from "./remote/review-ipc.ts";
+import { RemoteOutputsFixture } from "./remote/fixture-outputs.ts";
+import { RemoteTreeService } from "./remote/tree.ts";
+import { RemoteTreeFixture } from "./remote/fixture-tree.ts";
+import { PreviewCache } from "./remote/tree-files.ts";
+import { registerRemoteTreeIpc } from "./remote/tree-ipc.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
 import { RemoteService } from "./remote/service.ts";
@@ -823,6 +828,22 @@ void app.whenReady().then(async () => {
       ? new RemoteReviewService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot, exec: routedExec })
       : new RemoteReviewFixture(remoteScene),
   );
+  // 共享工作区的文件（remote:tree-list / file-preview / tree-download）：预览取进 <userData>/remote-file-cache（只读，启动时清掉），
+  // 文件面板的本地预览按同一道白名单读它；fixture 下换成合成数据
+  const remotePreviewCache = new PreviewCache({ dir: join(configDir, "remote-file-cache") });
+  setRemotePreviewRoot(remotePreviewCache.root);
+  registerRemoteTreeIpc({
+    tree:
+      remoteScene === null
+        ? new RemoteTreeService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot, exec: routedExec })
+        : new RemoteTreeFixture(remoteScene),
+    outputs:
+      remoteScene === null
+        ? new RemoteOutputsService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot, exec: routedExec })
+        : new RemoteOutputsFixture(remoteScene),
+    cache: remotePreviewCache,
+    fixture: remoteScene !== null,
+  });
   // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
   const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
   commentCarry = new CommentCarry({ store: localComments, remote: carryRemote, sessions: () => sessions.list(), meta: (id) => sessions.readMeta(id).catch(() => null) });
