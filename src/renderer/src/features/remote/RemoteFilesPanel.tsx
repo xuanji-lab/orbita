@@ -1,3 +1,4 @@
+import type { RemoteSessionState } from "@shared/remote-sessions";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { RemoteWorkspace } from "@shared/remote-sessions";
 import {
@@ -78,7 +79,7 @@ export interface RemoteOpenRequest {
 export function RemoteFilesPanel(props: {
   workspace: RemoteWorkspace;
   /** 打开着的这条会话此刻的状态（running 落下来 = 这一轮跑完，树重读一次） */
-  sessionState: string | null;
+  sessionState: RemoteSessionState | null;
   /** 队友的会话（只读打开）：改东西的控件一个都不出 */
   teammate: boolean;
   /** 面板是从右栏那条队友的会话借来的（主对话区是本机会话）：顶行一颗「看本机的文件」还回去；不是借来的 = null */

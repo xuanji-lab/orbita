@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { REMOTE_TREE_BATCH, type RemoteTreeRef } from "../../../../shared/remote-files.ts";
+import type { RemoteSessionState } from "../../../../shared/remote-sessions.ts";
 import { api } from "../../api";
+import { remoteTurnEnded } from "./panel-claim.ts";
 import {
   dropGone,
   folderKey,
@@ -10,7 +12,6 @@ import {
   refreshLimit,
   refreshTargets,
   TREE_CACHE_WORKSPACES,
-  turnEnded,
   type FolderState,
   type ListedPage,
 } from "./remote-tree-view.ts";
@@ -76,7 +77,7 @@ export interface RemoteTree {
  * 一个工作区的树：根在 roots 里；面板挂着才问。刷新的三个时机：挂上时、手动、会话这一轮跑完；
  * 窗口在前台时每 REMOTE_TREE_POLL_MS 再看一次展开着的文件夹，窗口藏起来就停。
  */
-export function useRemoteTree(ref: RemoteTreeRef, roots: readonly string[], sessionState: string | null, enabled: boolean): RemoteTree {
+export function useRemoteTree(ref: RemoteTreeRef, roots: readonly string[], sessionState: RemoteSessionState | null, enabled: boolean): RemoteTree {
   const key = `${ref.host}\u0000${ref.dir}`;
   const mem = memoryFor(key);
   const [version, setVersion] = useState(0);
@@ -164,7 +165,7 @@ export function useRemoteTree(ref: RemoteTreeRef, roots: readonly string[], sess
   useEffect(() => {
     const prev = lastState.current;
     lastState.current = sessionState;
-    if (enabled && turnEnded(prev, sessionState)) refresh();
+    if (enabled && remoteTurnEnded(prev, sessionState)) refresh();
   }, [enabled, sessionState, refresh]);
 
   const toggle = (root: string, path: string): void => {

@@ -5,7 +5,6 @@ import { en } from "../../messages-en.ts";
 import type { RemoteReviewFolder, RemoteReviewListResult } from "../../../../shared/remote-review.ts";
 import type { RemoteChatTarget } from "../remote/remote-chat.ts";
 import {
-  NO_REVIEW_CLAIM,
   REMOTE_REVIEW_CONTROLS,
   RemoteReviewMemory,
   remoteAbsolutePath,
@@ -14,12 +13,7 @@ import {
   remoteKindLetter,
   remoteReviewSections,
   remoteReviewView,
-  remoteTurnEnded,
-  nextReviewClaim,
-  releaseReviewClaim,
   reviewPanelTargetOf,
-  showsBackToLocal,
-  type ReviewClaimState,
   type RemoteReviewTarget,
 } from "./remote-review-panel.ts";
 
@@ -63,71 +57,6 @@ describe("面板看哪里", () => {
   });
 });
 
-describe("队友的标签借走审查改动", () => {
-  const sam = chat({ sessionId: "22222222-2222-4222-8222-222222222222", notMine: { kind: "person", name: "Sam" } });
-  const samMirror = chat({ sessionId: "33333333-3333-4333-8333-333333333333", mirror: { linkId: "lk-0123456789abcdef", owner: "Sam", mine: false, readable: true, ownerOnline: true, syncedAt: 1 } });
-  const LOCAL = "local-session";
-  const walk = (steps: ReadonlyArray<readonly [string | null, RemoteChatTarget | null] | "release" | readonly ["main", string]>): ReviewClaimState => {
-    let state: ReviewClaimState = NO_REVIEW_CLAIM;
-    let main = LOCAL;
-    let panel: string | null = null;
-    for (const step of steps) {
-      if (step === "release") state = releaseReviewClaim(state);
-      else if (step[0] === "main") {
-        main = step[1] as string;
-        state = nextReviewClaim(state, panel, main, null);
-      } else {
-        panel = step[0];
-        state = nextReviewClaim(state, panel, main, step[1] as RemoteChatTarget | null);
-      }
-    }
-    return state;
-  };
-
-  test("从队友的标签直接点审查改动：借走，审查改动看它的工作区", () => {
-    const state = walk([["review", null], ["drawer", sam], ["review", sam]]);
-    assert.equal(state.claim, sam);
-    assert.equal(reviewPanelTargetOf(null, state.claim).kind, "remote");
-  });
-
-  test("换到别的面板、收起右栏、主对话区换会话：借期结束，下一次审查改动是本机的", () => {
-    for (const end of [["files", null], [null, null], ["main", "another-session"]] as const) {
-      const state = walk([["drawer", sam], ["review", sam], end, ...(end[0] === "main" ? [] : [["review", sam] as const])]);
-      assert.equal(state.claim, null, String(end[0]));
-      assert.deepEqual(reviewPanelTargetOf(null, state.claim), { kind: "local" });
-    }
-    assert.equal(walk([["drawer", sam], ["review", sam], ["files", null], ["review", null]]).claim, null);
-  });
-
-  test("审查改动一直是显示的面板：借期持续；回到队友的标签再点审查改动：重新借走", () => {
-    const same = walk([["drawer", sam], ["review", sam]]);
-    assert.equal(nextReviewClaim(same, "review", LOCAL, null), same);
-    assert.equal(walk([["drawer", sam], ["review", sam], ["files", null], ["drawer", sam], ["review", sam]]).claim, sam);
-  });
-
-  test("不是从标签直接点来的、标签前面是选择器、或那条是副本：不借", () => {
-    assert.equal(walk([["files", null], ["review", sam]]).claim, null);
-    assert.equal(walk([["drawer", null], ["review", null]]).claim, null);
-    assert.equal(walk([["drawer", samMirror], ["review", samMirror]]).claim, null);
-  });
-
-  test("「看本机的改动」立刻结束借期；主对话区是互联电脑上的会话时它永远赢", () => {
-    const released = walk([["drawer", sam], ["review", sam], "release"]);
-    assert.equal(released.claim, null);
-    assert.equal(released.panel, "review");
-    assert.equal(releaseReviewClaim(released), released);
-    assert.deepEqual(reviewPanelTargetOf(chat(), sam), { kind: "remote", target: TARGET });
-  });
-
-  test("「看本机的改动」只在借期里、主对话区是本机会话时出现", () => {
-    assert.equal(showsBackToLocal(null, LOCAL, sam), true);
-    assert.equal(showsBackToLocal(null, LOCAL, null), false);
-    assert.equal(showsBackToLocal(null, null, sam), false);
-    assert.equal(showsBackToLocal(chat(), LOCAL, sam), false);
-    assert.equal(showsBackToLocal(null, LOCAL, samMirror), false);
-  });
-});
-
 describe("只读", () => {
   test("控件里没有任何会写的：没有暂存、丢弃、提交、还原、在本机打开", () => {
     assert.deepEqual([...REMOTE_REVIEW_CONTROLS].sort(), ["copy-path", "expand", "refresh"]);
@@ -138,16 +67,6 @@ describe("只读", () => {
 });
 
 describe("什么时候重拉", () => {
-  test("这条会话的回合结束（跑着 / 等着 → 停下 / 失败）才算", () => {
-    assert.equal(remoteTurnEnded("running", "idle"), true);
-    assert.equal(remoteTurnEnded("waiting", "failed"), true);
-    assert.equal(remoteTurnEnded("running", "running"), false);
-    assert.equal(remoteTurnEnded("idle", "idle"), false);
-    assert.equal(remoteTurnEnded(null, "idle"), false);
-    assert.equal(remoteTurnEnded("idle", "running"), false);
-    assert.equal(remoteTurnEnded("running", null), false);
-  });
-
   test("窗口藏着时不问，欠着", () => {
     assert.equal(remoteFetchDecision(true), "owe");
     assert.equal(remoteFetchDecision(false), "ask");

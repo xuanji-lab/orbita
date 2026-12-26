@@ -30,7 +30,6 @@ import {
   refreshTargets,
   rootOfPath,
   rowUse,
-  turnEnded,
   type FolderState,
 } from "./remote-tree-view.ts";
 
@@ -195,14 +194,6 @@ describe("刷新", () => {
     assert.equal(needsReread({ size: 10, modifiedAt: 1000 }, undefined), false);
   });
 
-  test("这一轮跑完才算：running 落到别的", () => {
-    assert.equal(turnEnded("running", "idle"), true);
-    assert.equal(turnEnded("running", "failed"), true);
-    assert.equal(turnEnded("running", null), true);
-    assert.equal(turnEnded("idle", "running"), false);
-    assert.equal(turnEnded("running", "running"), false);
-    assert.equal(turnEnded(null, "idle"), false);
-  });
 });
 
 describe("rootOfPath", () => {

@@ -50,7 +50,7 @@ import { RemoteFilesPanel, type RemoteOpenRequest } from "./features/remote/Remo
 import { cloudWorkspaceOf } from "./features/remote/attached-dirs.ts";
 import { RemoteFileOpenContext, type RemoteFileOpener } from "./features/remote/remote-file-open.ts";
 import { rootOfPath } from "./features/remote/remote-tree-view.ts";
-import { filesClaimOnPanelChange, filesPanelTargetOf } from "./features/remote/remote-files-target.ts";
+import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackToLocal } from "./features/remote/panel-claim.ts";
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
 import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
@@ -149,7 +149,7 @@ import { TerminalPanel } from "./features/terminal/TerminalPanel";
 import { RunInTerminalContext, type TerminalInput } from "./features/terminal/terminal-input.ts";
 import { ReviewPanel } from "./features/review/ReviewPanel";
 import { RemoteReviewPanel } from "./features/review/RemoteReviewPanel";
-import { NO_REVIEW_CLAIM, nextReviewClaim, releaseReviewClaim, reviewPanelTargetOf, showsBackToLocal } from "./features/review/remote-review-panel.ts";
+import { reviewPanelTargetOf } from "./features/review/remote-review-panel.ts";
 import { DocsPanel } from "./features/doc-panel/DocsPanel";
 import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
 import { liveFileOpen, onOpenPanelRequest, onOpenPluginBoardRequest, onOpenProgressRequest, requestOpenPanel } from "./shell/open-panel.ts";
@@ -208,12 +208,11 @@ export function App() {
   const [chatStatusOn] = useChatStatusFlag();
   /** 右侧分屏面板开哪个；两个面板互斥，同一时刻至多一个 */
   const [rightPanel, setRightPanelRaw] = useState<RightPanelKind | null>(null);
-  /** 右栏前面那条读着的会话（Drawer 的 onReadingShown 报上来）；「文件」面板借给它的那一条见 filesClaimOnPanelChange */
+  /** 右栏前面那条读着的会话（Drawer 的 onReadingShown 报上来）：审查改动、文件借给它的那一条见 panelClaim */
   const [drawerReading, setDrawerReading] = useState<RemoteChatTarget | null>(null);
-  const [filesClaim, setFilesClaim] = useState<RemoteChatTarget | null>(null);
-  // 好些入口把 setRightPanel 记在空依赖的 useCallback 里，判断要读当下的值
-  const panelNow = useRef({ rightPanel, filesClaim, drawerReading });
-  panelNow.current = { rightPanel, filesClaim, drawerReading };
+  // 好些入口把 setRightPanel 记在空依赖的 useCallback 里，要读当下的面板
+  const rightPanelNow = useRef(rightPanel);
+  rightPanelNow.current = rightPanel;
   /**
    * 右栏切换（含收起）的唯一入口。**离开「文件」面板 = FilesPanel 卸载 = 打开着的
    * docx 编辑器卸载**：先把待存改动落盘；失败就**不切**（评审 2a：「打字后点审查改动」
@@ -222,18 +221,14 @@ export function App() {
    */
   const setRightPanel = useCallback(
     (next: RightPanelKind | null | ((current: RightPanelKind | null) => RightPanelKind | null)): void => {
-      const now = panelNow.current;
-      const target = typeof next === "function" ? next(now.rightPanel) : next;
-      const claim = filesClaimOnPanelChange(now.filesClaim, now.rightPanel, target, now.drawerReading);
-      if (target === "files" || target === now.rightPanel) {
-        setFilesClaim(claim);
+      const current = rightPanelNow.current;
+      const target = typeof next === "function" ? next(current) : next;
+      if (target === "files" || target === current) {
         setRightPanelRaw(target);
         return;
       }
       void flushAllDocxForLeave().then((outcome) => {
-        if (!outcome.ok) return;
-        setFilesClaim(claim);
-        setRightPanelRaw(target);
+        if (outcome.ok) setRightPanelRaw(target);
       });
     },
     [],
@@ -536,10 +531,6 @@ export function App() {
    * 主对话区开着的远程会话与留言的接头：它在哪个共享工作区（按 host + dir 在当下的快照里找——侧栏点开、
    * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条
    */
-  // 主对话区换了会话：借给队友会话的「文件」面板还回去
-  useEffect(() => setFilesClaim(null), [remoteChat?.host, remoteChat?.dir, remoteChat?.sessionId, session.sessionId]);
-  const { target: filesTarget, claimed: filesClaimed } = filesPanelTargetOf(remoteChat, filesClaim);
-  const remoteFilesWorkspace = cloudWorkspaceOf(remoteSnapshot, filesTarget);
   const [remoteFileOpen, setRemoteFileOpen] = useState<RemoteOpenRequest | null>(null);
   const remoteOpenToken = useRef(0);
   const remoteFileOpenerOf = (target: RemoteChatTarget): RemoteFileOpener | null => {
@@ -1815,12 +1806,17 @@ export function App() {
   /** 抽屉选择器要排除的：主槽正看着的那条（它已经在中间了） */
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
   useEffect(() => setDrawerReading(null), [mainSessionId, remoteChat?.host, remoteChat?.dir, remoteChat?.sessionId]);
-  const [reviewClaim, setReviewClaim] = useState(NO_REVIEW_CLAIM);
+  const [panelClaim, setPanelClaim] = useState(NO_PANEL_CLAIM);
   const mainKey = `${mainSessionId ?? ""}\n${remoteChat?.host ?? ""}\n${remoteChat?.dir ?? ""}\n${remoteChat?.sessionId ?? ""}`;
-  const claimNow = nextReviewClaim(reviewClaim, shownPanel, mainKey, drawerReading);
-  if (claimNow !== reviewClaim) setReviewClaim(claimNow);
-  const reviewTarget = reviewPanelTargetOf(remoteChat, claimNow.claim);
-  const backToLocal = showsBackToLocal(remoteChat, mainSessionId, claimNow.claim);
+  const claimNow = nextPanelClaim(panelClaim, shownPanel, mainKey, drawerReading);
+  if (claimNow !== panelClaim) setPanelClaim(claimNow);
+  const reviewClaim = claimOf(claimNow, "review");
+  const reviewTarget = reviewPanelTargetOf(remoteChat, reviewClaim);
+  const reviewBackToLocal = showsBackToLocal(remoteChat, mainSessionId, reviewClaim);
+  const filesClaim = claimOf(claimNow, "files");
+  const filesTarget = remoteChat ?? filesClaim;
+  const remoteFilesWorkspace = cloudWorkspaceOf(remoteSnapshot, filesTarget);
+  const filesBackToLocal = showsBackToLocal(remoteChat, mainSessionId, filesClaim);
   const reviewSessionState =
     reviewTarget.kind !== "remote" || remoteSnapshot === null || remoteSnapshot === "loading"
       ? null
@@ -2657,7 +2653,7 @@ export function App() {
                   key={`${reviewTarget.target.host}:${reviewTarget.target.dir}`}
                   target={reviewTarget.target}
                   sessionState={reviewSessionState}
-                  {...(backToLocal ? { onShowLocal: () => setReviewClaim(releaseReviewClaim) } : {})}
+                  {...(reviewBackToLocal ? { onShowLocal: () => setPanelClaim(releasePanelClaim) } : {})}
                 />
               ) : shownPanel === "files" && remoteFilesWorkspace !== null && filesTarget !== null ? (
                 // 互联电脑上的会话：文件面板是那个共享工作区的文件（主文件夹 + 附加文件夹），附加 / 移除也在这里
@@ -2666,7 +2662,7 @@ export function App() {
                   workspace={remoteFilesWorkspace}
                   sessionState={remoteFilesWorkspace.sessions.find((item) => item.id === filesTarget.sessionId)?.state ?? null}
                   teammate={filesTarget.notMine !== undefined}
-                  onShowLocal={filesClaimed ? () => setFilesClaim(null) : null}
+                  onShowLocal={filesBackToLocal ? () => setPanelClaim(releasePanelClaim) : null}
                   openRequest={remoteFileOpen}
                   onOpenHandled={() => setRemoteFileOpen(null)}
                   onChanged={() => void api.remote.list().then(setRemoteSnapshot)}

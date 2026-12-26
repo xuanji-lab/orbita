@@ -154,11 +154,6 @@ export function needsReread(open: RemoteFileFacts, entry: Pick<RemoteTreeEntry, 
   return entry.size !== open.size || entry.modifiedAt !== open.modifiedAt;
 }
 
-/** 会话这一轮刚跑完（running → 别的） */
-export function turnEnded(prev: string | null, next: string | null): boolean {
-  return prev === "running" && next !== "running";
-}
-
 export function folderFailureText(failure: RemoteTreeFailure, computer: string, t: Messages): string {
   return t.remoteFiles.folder[failure](computer);
 }
