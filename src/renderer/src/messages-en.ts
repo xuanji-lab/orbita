@@ -5467,6 +5467,39 @@ export const en = {
    * 共享工作区里别人本机会话的只读副本（2026-12-19，读的一半）：侧栏行的「在谁的电脑上」、对话区的只读说明与同步状态、
    * 外来记录里文件 / 图 / 太大的占位（features/chat/foreign-transcript.tsx）。只说人自己起的名字，不说设备、主机、IP
    */
+  /** 共享工作区的附加文件夹（文件面板里，打开着一条互联电脑上的会话时） */
+  remoteFolders: {
+    addedBy: (name: string) => `Added by ${name}`,
+    addedByMe: "Added by me",
+    addedByUnknown: "Added by someone no longer on the list",
+    problem: {
+      missing: "This folder is no longer there.",
+      "not-directory": "This is now a file, not a folder.",
+      unreadable: "The account on the linked computer can't read it.",
+    },
+    mainMissing: "The workspace's own folder is no longer there.",
+    skipped: (problem: string) => `${problem} Sessions skip it until it's back.`,
+    empty: "No attached folders yet.",
+    team: "Shared with teammates: sessions started in this workspace can read and write every folder listed here.",
+    chooseMain: "this workspace's folder",
+    chooseInsideMain: "inside this workspace's folder",
+    chooseAttached: "already attached",
+    attaching: (name: string) => `Attaching ${name}…`,
+    removing: "Removing…",
+    noName: (computer: string) => `Choose a name on ${computer} before adding folders.`,
+    failed: {
+      "main-folder": (_computer: string) => "That's this workspace's own folder (or inside it). Sessions can already use it.",
+      duplicate: (_computer: string) => "That folder is already attached.",
+      missing: (computer: string) => `That folder isn't on ${computer}.`,
+      "not-directory": (_computer: string) => "That's a file, not a folder.",
+      unreadable: (computer: string) => `The account on ${computer} can't read that folder.`,
+      offline: (computer: string) => `Can't reach ${computer}. Nothing changed.`,
+      invalid: (_computer: string) => "Nothing changed: the list is full or the path is not valid.",
+      "not-found": (computer: string) => `This workspace is no longer on ${computer}.`,
+      "no-name": (computer: string) => `Choose a name on ${computer} first.`,
+      unavailable: (computer: string) => `The Orbita helper on ${computer} is too old for attached folders.`,
+    },
+  },
   remoteMirror: {
     whereOwner: (name: string) => `on ${name}'s computer`,
     whereMine: "on your other computer",

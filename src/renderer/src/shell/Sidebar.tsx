@@ -41,6 +41,8 @@ import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
+import { cloudFolderItems } from "../features/remote/cloud-folder-menu.ts";
+import { fetchCloudFolder } from "../features/remote/cloud-folder-fetch.ts";
 import {
   type AppMode,
   SIDEBAR_AGE_CHOICES,
@@ -1456,18 +1458,11 @@ function useNewSharedFlow(
   }, []);
   const openFolder = (computer: CloudComputer, path: string | null): void => {
     setStage({ stage: "folder", computer, path, listing: null });
-    void api.remoteSetup
-      .listDirs({ computerId: computer.id, path })
-      .then((listing) =>
-        setStage((current) =>
-          current.stage === "folder" && current.computer.id === computer.id && current.path === path
-            ? { stage: "folder", computer, path: listing.ok ? listing.path : path, listing }
-            : current,
-        ),
-      )
-      .catch((cause: unknown) =>
-        setStage({ stage: "folder", computer, path, listing: { ok: false, failure: "offline", detail: cause instanceof Error ? cause.message : String(cause) } }),
-      );
+    void fetchCloudFolder(computer, path).then((result) =>
+      setStage((current) =>
+        current.stage === "folder" && current.computer.id === computer.id && current.path === path ? { stage: "folder", computer, ...result } : current,
+      ),
+    );
   };
   // Menu 把 onOpenChange 放进 effect 依赖：每次渲染换一个新函数会让它每次渲染都回声一次 open=true，
   // 把菜单拨回第一步。所以给一个稳定的回调，实际处理走 ref 里最新的那份
@@ -1485,48 +1480,19 @@ function useNewSharedFlow(
     });
   };
   const onOpenChange = useCallback((open: boolean) => openChangeRef.current(open), []);
-  const parentOf = (path: string): string => (path.lastIndexOf("/") <= 0 ? "/" : path.slice(0, path.lastIndexOf("/")));
   let items: MenuItem[];
   if (stage.stage === "folder") {
-    const { computer, path, listing } = stage;
+    const { computer } = stage;
     const multi = (computers?.length ?? 0) > 1;
-    items = [
-      { id: "where", label: `${computer.name} · ${path ?? "~"}`, header: true },
-      ...(multi ? [{ id: "back", label: t.cloud.pickComputer, icon: "chevron-left" as const, keepOpen: true, onSelect: () => setStage({ stage: "computers" }) }] : []),
-    ];
-    if (listing === null) items.push({ id: "loading", label: t.cloud.loadingDirs, icon: "loader-circle", fact: true });
-    else if (!listing.ok) {
-      items.push({ id: "failed", label: t.cloud.dirsFailed[listing.failure](computer.name), icon: "triangle-alert", fact: true, danger: true });
-      if (path !== null && path !== "/") items.push({ id: "up", label: t.cloud.up, icon: "arrow-up", keepOpen: true, onSelect: () => openFolder(computer, parentOf(path)) });
-    } else {
-      const here = listing.path;
-      items.push(
-        {
-          id: "choose",
-          label: t.cloud.chooseHere,
-          icon: "check",
-          hint: here.slice(here.lastIndexOf("/") + 1) || "/",
-          onSelect: () => {
-            setNaming({ computer, dir: here });
-            setStage({ stage: "idle" });
-          },
-        },
-        ...(here !== "/" ? [{ id: "up", label: t.cloud.up, icon: "arrow-up" as const, keepOpen: true, onSelect: () => openFolder(computer, parentOf(here)) }] : []),
-        { id: "rule", label: "", rule: true },
-        ...(listing.dirs.length === 0 ? [{ id: "none", label: t.cloud.noSubdirs, fact: true }] : []),
-        ...listing.dirs.map(
-          (dir): MenuItem => ({
-            id: `dir:${dir.name}`,
-            label: dir.name,
-            icon: "folder",
-            ...(dir.registered
-              ? { disabled: true, hint: t.cloud.registered }
-              : { keepOpen: true, onSelect: () => openFolder(computer, `${here === "/" ? "" : here}/${dir.name}`) }),
-          }),
-        ),
-        ...(listing.truncated ? [{ id: "truncated", label: t.cloud.dirsTruncated(listing.dirs.length), fact: true }] : []),
-      );
-    }
+    items = cloudFolderItems(stage, t, {
+      open: (next) => openFolder(computer, next),
+      choose: (here) => {
+        setNaming({ computer, dir: here });
+        setStage({ stage: "idle" });
+      },
+      registered: "blocked",
+      ...(multi ? { back: { id: "back", label: t.cloud.pickComputer, icon: "chevron-left", keepOpen: true, onSelect: () => setStage({ stage: "computers" }) } } : {}),
+    });
   } else {
     items = [
       { id: "pick", label: t.cloud.pickComputer, header: true },

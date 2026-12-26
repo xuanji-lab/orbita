@@ -46,6 +46,8 @@ import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { remoteSessionKindOf } from "./shell/session-kind.ts";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
+import { RemoteFolders } from "./features/remote/RemoteFolders.tsx";
+import { shownWorkspaceOf } from "./features/remote/attached-dirs.ts";
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
 import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
@@ -517,6 +519,7 @@ export function App() {
    * 主对话区开着的远程会话与留言的接头：它在哪个共享工作区（按 host + dir 在当下的快照里找——侧栏点开、
    * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条
    */
+  const remoteFolderWorkspace = shownWorkspaceOf(remoteSnapshot, remoteChat);
   const remoteChatNotes = (target: RemoteChatTarget) => {
     const workspace =
       remoteSnapshot === null || remoteSnapshot === "loading"
@@ -2595,7 +2598,10 @@ export function App() {
                   （不会把上一条会话停的那一层原样带过去）；淡入动画仍只跟面板种类走。
                   文件 / 终端 / 辅助对话不重挂（它们的状态本就全局共用或另有清理） */}
               <Fragment key={hasSubLayer(shownPanel) ? `${railCtx.owner ?? ""}#${railCtx.epoch}` : "-"}>
-              {remoteChat !== null &&
+              {shownPanel === "files" && remoteFolderWorkspace !== null ? (
+                // 本地工作区的附加文件夹住在文件面板里：互联电脑上的共享工作区也放在这个位置
+                <RemoteFolders workspace={remoteFolderWorkspace} onChanged={() => void api.remote.list().then(setRemoteSnapshot)} />
+              ) : remoteChat !== null &&
               (shownPanel === "files" || shownPanel === "review" || shownPanel === "context" || shownPanel === "docs" || shownPanel === "slides") ? (
                 // 文档 / 幻灯片面板同理：读的是本机会话的文件（远程会话里点开的产物也会请求它们），这里不给看
                 <RemoteLocalPanelNote host={remoteChat.host} kind={shownPanel} mirror={remoteChat.mirror} />
