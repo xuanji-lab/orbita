@@ -16,6 +16,14 @@ export interface RunnerPackage {
 /** 本机这边的执行器：开发时现做，打包后取随包带的；null = 这个平台没有 */
 export type RunnerSource = (target: RunnerTarget) => Promise<RunnerPackage | null>;
 
+/** 开发时现做执行器超过了时限 */
+export class RunnerBuildTimeout extends Error {
+  constructor(seconds: number) {
+    super(`building the runner took longer than ${String(seconds)} s`);
+    this.name = "RunnerBuildTimeout";
+  }
+}
+
 export type RunnerInstallResult = { ok: true; name: string } | { ok: false; failure: RunnerInstallFailure; detail: string };
 
 export interface InstallRunnerOptions {
@@ -72,10 +80,11 @@ export async function installRunner(options: InstallRunnerOptions): Promise<Runn
     return fail(failure, detail);
   }
   let pkg: RunnerPackage | null;
+  onState({ phase: "local" });
   try {
     pkg = await options.source(platform);
   } catch (error) {
-    return fail("build", error instanceof Error ? error.message : String(error));
+    return fail(error instanceof RunnerBuildTimeout ? "build-timeout" : "build", error instanceof Error ? error.message : String(error));
   }
   if (pkg === null) return fail("build", `no runner for ${platform.os}-${platform.arch}`);
   const { build } = pkg;

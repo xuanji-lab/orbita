@@ -168,9 +168,9 @@ import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
-import { broadcastCloudLinks, broadcastPersonPictures, broadcastRunnerInstall, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { broadcastCloudLinks, broadcastPersonPictures, broadcastRunnerInstall, registerRemoteIpc, registerRunnerSupplyIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
 import { resolveAgentProvider } from "./remote/agent-provider.ts";
-import { bundledRunnerSource, devRunnerSource } from "./remote/runner-source.ts";
+import { bundledRunnerSource, bundledRunnerSupply, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
 import { CommentCarry } from "./comments/carry.ts";
@@ -770,6 +770,14 @@ void app.whenReady().then(async () => {
       : devRunnerSource(app.getAppPath(), join(app.getPath("userData"), "runner-build")),
     onRunnerInstall: broadcastRunnerInstall,
   });
+  // 合成数据下可以演打包后的样子（只带 Linux 的两份），好看「这台放不了」那一句
+  registerRunnerSupplyIpc(() =>
+    remoteScene !== null && process.env["ORBITA_REMOTE_FIXTURE_RUNNER"] === "bundled"
+      ? { kind: "bundled", targets: ["linux-arm64", "linux-x64"] }
+      : app.isPackaged
+        ? bundledRunnerSupply(process.resourcesPath)
+        : { kind: "builds" },
+  );
   // fixture 用另一份文件，免得演示数据混进真的
   const keptComments = new KeptCommentStore(join(configDir, remoteScene === null ? "kept-comments.json" : "kept-comments-fixture.json"), broadcastKeptComments);
   registerKeptCommentIpc(keptComments);

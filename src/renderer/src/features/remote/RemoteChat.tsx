@@ -53,7 +53,7 @@ import { useTranscriptComments } from "./TranscriptComments.tsx";
 import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
 import { CommentStatusCard } from "./CommentStatusCard.tsx";
 import { installPercent, type RemoteAgentInfo, type RemotePickerPlan, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
-import { linkedPickerPlan } from "./linked-agent.ts";
+import { linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
 import { useClaudeCodeThere } from "./useClaudeCodeThere.ts";
 import { modelThinkingLevels } from "../../../../shared/model-defaults.ts";
 import { THINKING_LEVELS } from "../../../../shared/thinking.ts";
@@ -63,7 +63,7 @@ import type { BuiltinProvider } from "@shared/agent-ipc";
 import { modelChipParts, ModelPickerMenu } from "../settings/model-menu";
 import { declaredThinkingLevels, modelPreferenceById } from "../settings/providers-view-model.ts";
 import { effectiveEnginePick, pickerProvidersOf, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
-import { showsInstallLine, useRunnerInstall } from "./runner-install-store.ts";
+import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine, useRunnerInstall, useRunnerSupply } from "./runner-install-store.ts";
 import { reportEnginePicks } from "../chat/handoff-store.ts";
 import { RemoteAgentLineContext, type RemoteAgentLine } from "./remote-agent-line.ts";
 import "../settings/providers-view.css";
@@ -131,7 +131,12 @@ export function RemoteChat(props: {
   const sessionAgent = target.agent ?? startedAgent;
   const engineNow = target.isNew ? null : sessionAgent !== undefined ? "orbita" : "claude-code";
   const claudeCodeThere = useClaudeCodeThere(target.host, target.isNew);
-  const plan = useMemo(() => linkedPickerPlan({ providers: pickerProvidersOf(usable), claudeCode: claudeCodeThere, engine: engineNow }), [usable, claudeCodeThere, engineNow]);
+  const supply = useRunnerSupply(api.remote.runnerSupply);
+  const runnerThere = runnerKnownOf(target.host, supply);
+  const plan = useMemo(
+    () => linkedPickerPlan({ providers: pickerProvidersOf(usable), claudeCode: claudeCodeThere, engine: engineNow, runner: runnerThere }),
+    [usable, claudeCodeThere, engineNow, runnerThere],
+  );
   const [storedPick, setStoredPick] = useState(() => storedEnginePick(target.host, target.dir));
   useEffect(() => setStoredPick(storedEnginePick(target.host, target.dir)), [target.host, target.dir]);
   // 已开的会话默认用它自己的模型；在这条会话里换过的只管这条
@@ -406,7 +411,9 @@ function InstallLine(props: { host: string; state: RunnerInstallState | null }) 
       ? t.remoteAgent.installing.uploading(props.host, installPercent(state) ?? 0)
       : state.phase === "verifying"
         ? t.remoteAgent.installing.verifying(props.host)
-        : t.remoteAgent.installing.preparing(props.host);
+        : state.phase === "local"
+          ? t.remoteAgent.installing.local
+          : t.remoteAgent.installing.preparing(props.host);
   return (
     <Notice icon="arrow-up">
       {text}
@@ -840,6 +847,7 @@ function RemoteNotices(props: {
   onOpenCloudSettings: () => void;
 }) {
   const { t, data, problem } = props;
+  const supply = useRunnerSupply(api.remote.runnerSupply);
   const failure = data.failure;
   const noLogin = problem !== null && problem.kind === "send" && problem.failure === "no-login";
   const noName = problem !== null && problem.kind === "send" && problem.failure === "no-name";
@@ -932,7 +940,7 @@ function RemoteNotices(props: {
         ) : problem.install !== undefined ? (
           <DetailNotice
             tone="bad"
-            text={t.remoteAgent.installFailed[problem.install](props.host)}
+            text={devBuildFailure(problem.install, supply) ? t.remoteAgent.installFailedDev[problem.install](RUNNER_BUILD_COMMAND) : t.remoteAgent.installFailed[problem.install](props.host)}
             detail={problem.detail}
             exit={{ label: t.remoteChat.retry, onClick: props.onResend }}
           />

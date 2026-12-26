@@ -249,6 +249,7 @@ const AGENT_SAM: readonly Row[] = [{ title: "Check the data pipeline with my own
 /** 这台上还没放过 Orbita：用自己的模型发第一句时演一遍上传 */
 const FIXTURE_NO_RUNNER = new Set([HOST_ORBITA]);
 const FIXTURE_INSTALL_STEPS = 24;
+const FIXTURE_LOCAL_PREP_MS = 4_000;
 const FIXTURE_INSTALL_STEP_MS = 900;
 const FIXTURE_RUNNER_BYTES = 40_144_039;
 
@@ -2051,7 +2052,8 @@ export class RemoteChatFixture {
   private readonly installed = new Set<string>();
 
   /**
-   * 用自己的服务发话：没放过 Orbita 的那台先演一遍上传（进度经 onInstall 推出去，约 20 秒），句子里有「放不上」就演上传断了。
+   * 用自己的服务发话：没放过 Orbita 的那台先演一遍本机备执行器与上传（进度经 onInstall 推出去，约 25 秒），
+   * 句子里有「备不好」就演本机备执行器超时，有「放不上」就演上传断了。
    * 之后同 Claude Code 那一支，只是回答记成选的那个模型
    */
   async sendAgent(args: RemoteSendArgs, onInstall: (state: RunnerInstallState) => void, options: { byAgent?: boolean } = {}): Promise<RemoteSendResult> {
@@ -2060,6 +2062,13 @@ export class RemoteChatFixture {
     if (FIXTURE_NO_RUNNER.has(args.host) && !this.installed.has(args.host)) {
       onInstall({ phase: "preparing" });
       await new Promise((resolve) => setTimeout(resolve, 1_200));
+      onInstall({ phase: "local" });
+      await new Promise((resolve) => setTimeout(resolve, FIXTURE_LOCAL_PREP_MS));
+      if (args.text.includes("备不好")) {
+        const detail = "building the runner took longer than 300 s";
+        onInstall({ phase: "failed", failure: "build-timeout", detail });
+        return { started: false, failure: "runner", detail, install: "build-timeout" };
+      }
       for (let step = 0; step <= FIXTURE_INSTALL_STEPS; step += 1) {
         const state: RunnerInstallState = { phase: "uploading", sent: Math.floor((FIXTURE_RUNNER_BYTES * step) / FIXTURE_INSTALL_STEPS), total: FIXTURE_RUNNER_BYTES };
         onInstall(state);
