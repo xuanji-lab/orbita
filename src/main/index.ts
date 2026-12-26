@@ -190,6 +190,8 @@ import { RemoteTreeFixture } from "./remote/fixture-tree.ts";
 import { PreviewCache } from "./remote/tree-files.ts";
 import { registerRemoteTreeIpc } from "./remote/tree-ipc.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
+import { TeamService } from "./remote/team-service.ts";
+import { broadcastTeams } from "./remote/team-ipc.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
 import { RemoteService } from "./remote/service.ts";
 import { RemoteNotesService } from "./remote/notes.ts";
@@ -820,6 +822,19 @@ void app.whenReady().then(async () => {
       read: async () => (await settings.read()).myName ?? null,
       write: async (name) => void (await settings.write({ myName: name })),
     },
+    // 互联以团队为单位（remote-team:*）：团队记录缓存在 remote-teams.json，同步时把较新的名册带给落后的电脑。fixture 开着时不建
+    remoteScene === null
+      ? new TeamService({
+          configPath: join(configDir, "remote.json"),
+          exec: routedExec,
+          storePath: join(configDir, "remote-teams.json"),
+          localKeys: async () => (await readLocalPublicKeys(homedir())).map((key) => key.line),
+          rosters: () => cloudSetup.rosterPeople(),
+          requestSidebarSync: () => void remoteService.sync(),
+          removeHost: async (id) => void (await cloudSetup.remove(id)),
+          onChanged: broadcastTeams,
+        })
+      : null,
   );
   remoteLines = remoteLinesService;
   meNames = remoteMe;

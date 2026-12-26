@@ -6055,6 +6055,707 @@ def cmd_review_diff(args):
     return {"diff": out.decode("utf-8", "replace"), "binary": False}
 
 
+# ~/.orbita-shared/team.json：这个账号装着的团队（一个账号至多一个）。每台电脑上一份，合并只在这里做：
+# {"v": 1, "id": "tm-<16 hex>", "self": "pc-<12 hex>"（这个账号是团队的哪台电脑）, "name": <戳>,
+#  "members": [{"id", "createdAt", "keys": ["<类型> <本体>"], "name": <戳>, "role": <戳>, "picture": <戳>}],
+#  "removed": [{"id", "name", "at", "by", "keys", "pending": ["pc-…"]}],
+#  "computers": [{"id", "addedAt", "name": <戳>, "account": <戳>, "addresses": <戳>, "fingerprints": <戳>}],
+#  "dropped": [{"id", "at"}], "clock": {"pc-…": n}, "conflicts": [...], "projected": {...}}
+# 戳 = {"v": 值, "c": 写它的电脑, "n": 那台的第几次改动, "t": 那台的钟}。每台电脑只给自己的计数加一；clock 是见过的每台的最大计数。
+# 合并一项：对方见过我这个戳（clock[c] >= n）而我没见过它的 → 它的新；都没见过对方的 → 分开时各改了一次：
+#   t 大的留下（一样就按 c、n），另一次记进 conflicts（不悄悄丢）。钥匙只增不减（并集），移除了的人永远不回来：
+#   removed 里的 id 不进 members（名册里谁还列着他都不算），也不能再起名（removed.json，老助手也认）。
+# 名册仍是 people.json（老助手、老客户端、route-set 等只读它）：每次在锁里先把 people.json 里别人（老命令）改过的吸收进来
+#   （和 projected——上次写进 people.json 的样子——比，不一样的就是这台上的新改动），合并，再把团队记录写回 people.json。
+# authorized_keys 只动团队记录里认得的钥：成员的钥缺了补上；移除了的人的钥（且没有还在的成员在用）删掉；别的行一律不碰。
+#   这台删干净了才把自己从那条移除的 pending 里去掉。
+
+TEAM_FORMAT = 1
+TEAM_ID_RE = re.compile(r"^tm-[0-9a-f]{16}\Z")
+TEAM_PC_RE = re.compile(r"^pc-[0-9a-f]{12}\Z")
+TEAM_ROLES = ("manager", "inviter", "member")
+MAX_TEAM_NAME = 40
+MAX_TEAM_COMPUTERS = 32
+MAX_TEAM_REMOVED = 500
+MAX_TEAM_CONFLICTS = 20
+MAX_TEAM_ADDRESSES = 8
+MAX_TEAM_FINGERPRINTS = 8
+MAX_TEAM_MEMBERS = 500
+TEAM_FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
+
+
+def team_path(home):
+    return os.path.join(shared_dir(home), "team.json")
+
+
+def team_new_id(prefix, nbytes):
+    return prefix + binascii.hexlify(os.urandom(nbytes)).decode("ascii")
+
+
+def team_clean_name(value):
+    name = clean_person_name(value)
+    return name if name is not None and len(name) <= MAX_TEAM_NAME else None
+
+
+def team_clean_keys(raw):
+    keys = []
+    for item in raw if isinstance(raw, list) else []:
+        parsed = clean_public_key(item) if isinstance(item, str) else None
+        if parsed is not None:
+            line = parsed[0] + " " + parsed[1]
+            if line not in keys:
+                keys.append(line)
+    return sorted(keys)[:MAX_PERSON_KEYS]
+
+
+def team_clean_value(field, value):
+    if field == "name":
+        return team_clean_name(value)
+    if field == "role":
+        return value if value in TEAM_ROLES else None
+    if field == "picture":
+        if value is None:
+            return ("none",)
+        return value if isinstance(value, str) and PICTURE_MARK_RE.match(value) is not None else None
+    if field == "account":
+        if value is None:
+            return ("none",)
+        return value if isinstance(value, str) and LOGIN_NAME_RE.match(value) is not None else None
+    if field == "addresses":
+        if not isinstance(value, list):
+            return None
+        out = []
+        for item in value[:MAX_TEAM_ADDRESSES]:
+            if isinstance(item, str) and is_ssh_address(item) and item not in out:
+                out.append(item)
+        return out
+    if field == "fingerprints":
+        if not isinstance(value, list):
+            return None
+        return [item for item in value[:MAX_TEAM_FINGERPRINTS] if isinstance(item, str) and TEAM_FINGERPRINT_RE.match(item) is not None]
+    return None
+
+
+def team_clean_stamp(field, raw):
+    if not isinstance(raw, dict):
+        return None
+    value = team_clean_value(field, raw.get("v"))
+    if value is None:
+        return None
+    writer = raw.get("c")
+    if not isinstance(writer, str) or TEAM_PC_RE.match(writer) is None or not is_count(raw.get("n")) or raw.get("n") < 1 or not is_count(raw.get("t")):
+        return None
+    return {"v": None if value == ("none",) else value, "c": writer, "n": raw["n"], "t": raw["t"]}
+
+
+def team_clean_record(raw):
+    # 过了 ssh 边界或读自磁盘：不合格的条目丢掉，骨架不对是 None
+    if not isinstance(raw, dict) or raw.get("v") != TEAM_FORMAT:
+        return None
+    team_id = raw.get("id")
+    name = team_clean_stamp("name", raw.get("name"))
+    if not isinstance(team_id, str) or TEAM_ID_RE.match(team_id) is None or name is None:
+        return None
+    clock = {}
+    raw_clock = raw.get("clock")
+    for writer, count in (raw_clock.items() if isinstance(raw_clock, dict) else []):
+        if isinstance(writer, str) and TEAM_PC_RE.match(writer) is not None and is_count(count):
+            clock[writer] = count
+    removed = []
+    gone = set()
+    for item in raw.get("removed") if isinstance(raw.get("removed"), list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or PERSON_ID_RE.match(item["id"]) is None or item["id"] in gone:
+            continue
+        gone.add(item["id"])
+        pending = [each for each in item.get("pending", []) if isinstance(each, str) and TEAM_PC_RE.match(each) is not None] if isinstance(item.get("pending"), list) else []
+        by = item.get("by")
+        removed.append({
+            "id": item["id"],
+            "name": team_clean_name(item.get("name")) or "?",
+            "at": item["at"] if is_count(item.get("at")) else 0,
+            "by": by if isinstance(by, str) and PERSON_ID_RE.match(by) is not None else "",
+            "keys": team_clean_keys(item.get("keys")),
+            "pending": sorted(set(pending)),
+        })
+    members = []
+    seen = set()
+    for item in raw.get("members") if isinstance(raw.get("members"), list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or PERSON_ID_RE.match(item["id"]) is None:
+            continue
+        if item["id"] in seen or item["id"] in gone:
+            continue
+        stamps = dict((field, team_clean_stamp(field, item.get(field))) for field in ("name", "role", "picture"))
+        if stamps["name"] is None or stamps["role"] is None:
+            continue
+        seen.add(item["id"])
+        member = {"id": item["id"], "createdAt": item["createdAt"] if is_count(item.get("createdAt")) else 0, "keys": team_clean_keys(item.get("keys"))}
+        member.update((field, stamp) for field, stamp in stamps.items() if stamp is not None)
+        members.append(member)
+        if len(members) >= MAX_TEAM_MEMBERS:
+            break
+    dropped = []
+    dropped_ids = set()
+    for item in raw.get("dropped") if isinstance(raw.get("dropped"), list) else []:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and TEAM_PC_RE.match(item["id"]) is not None and item["id"] not in dropped_ids:
+            dropped_ids.add(item["id"])
+            dropped.append({"id": item["id"], "at": item["at"] if is_count(item.get("at")) else 0})
+    computers = []
+    for item in raw.get("computers") if isinstance(raw.get("computers"), list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or TEAM_PC_RE.match(item["id"]) is None:
+            continue
+        if item["id"] in dropped_ids or any(each["id"] == item["id"] for each in computers):
+            continue
+        stamps = dict((field, team_clean_stamp(field, item.get(field))) for field in ("name", "account", "addresses", "fingerprints"))
+        if stamps["name"] is None:
+            continue
+        computer = {"id": item["id"], "addedAt": item["addedAt"] if is_count(item.get("addedAt")) else 0}
+        computer.update((field, stamp) for field, stamp in stamps.items() if stamp is not None)
+        computers.append(computer)
+        if len(computers) >= MAX_TEAM_COMPUTERS:
+            break
+    conflicts = []
+    for item in raw.get("conflicts") if isinstance(raw.get("conflicts"), list) else []:
+        if not isinstance(item, dict) or item.get("field") not in ("name", "role", "picture", "team-name") or not is_count(item.get("at")):
+            continue
+        person = item.get("person")
+        conflicts.append({
+            "person": person if isinstance(person, str) and PERSON_ID_RE.match(person) is not None else None,
+            "field": item["field"],
+            "kept": clean_str(item.get("kept"), 80),
+            "lost": clean_str(item.get("lost"), 80),
+            "at": item["at"],
+        })
+    record = {"v": TEAM_FORMAT, "id": team_id, "name": name, "members": members, "removed": removed[-MAX_TEAM_REMOVED:],
+              "computers": computers, "dropped": dropped, "clock": clock, "conflicts": conflicts[-MAX_TEAM_CONFLICTS:]}
+    self_id = raw.get("self")
+    if isinstance(self_id, str) and TEAM_PC_RE.match(self_id) is not None:
+        record["self"] = self_id
+    projected = raw.get("projected")
+    if isinstance(projected, dict):
+        record["projected"] = dict((pid, view) for pid, view in projected.items() if isinstance(pid, str) and PERSON_ID_RE.match(pid) is not None and isinstance(view, dict))
+    return record
+
+
+def read_team(home):
+    try:
+        with open(team_path(home), "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return team_clean_record(raw)
+
+
+def team_stamp(record, value):
+    writer = record["self"]
+    record["clock"][writer] = record["clock"].get(writer, 0) + 1
+    return {"v": value, "c": writer, "n": record["clock"][writer], "t": now_ms()}
+
+
+def team_known(stamp, clock):
+    return clock.get(stamp["c"], 0) >= stamp["n"]
+
+
+def team_value_text(value):
+    if isinstance(value, list):
+        return ", ".join(value)
+    return "" if value is None else str(value)
+
+
+def team_pick(a, b, clock_a, clock_b, conflicts, person, field):
+    # a 是这边的、b 是对方的；都可能是 None（那一边没有这一项）
+    if a is None or b is None:
+        return a if b is None else b
+    if a["c"] == b["c"] and a["n"] == b["n"]:
+        return a
+    a_seen = team_known(a, clock_b)
+    b_seen = team_known(b, clock_a)
+    if a_seen and not b_seen:
+        return b
+    if b_seen and not a_seen:
+        return a
+    winner, loser = (a, b) if (a["t"], a["c"], a["n"]) >= (b["t"], b["c"], b["n"]) else (b, a)
+    if winner["v"] != loser["v"] and field in ("name", "role", "picture", "team-name"):
+        note = {"person": person, "field": field, "kept": team_value_text(winner["v"])[:80], "lost": team_value_text(loser["v"])[:80], "at": winner["t"]}
+        if note not in conflicts:
+            conflicts.append(note)
+    return winner
+
+
+def team_merge(mine, theirs):
+    # mine 是这台的（有 self 与 projected），theirs 是带来的；回新的一份，两边的改动都在
+    clock_a = mine["clock"]
+    clock_b = theirs["clock"]
+    conflicts = list(mine["conflicts"])
+    for note in theirs["conflicts"]:
+        if note not in conflicts:
+            conflicts.append(note)
+    removed = {}
+    for item in mine["removed"] + theirs["removed"]:
+        have = removed.get(item["id"])
+        if have is None:
+            removed[item["id"]] = dict(item, keys=list(item["keys"]), pending=list(item["pending"]))
+            continue
+        have["keys"] = team_clean_keys(have["keys"] + item["keys"])
+        have["pending"] = sorted(set(have["pending"]) & set(item["pending"]))
+        have["at"] = min(have["at"], item["at"]) if have["at"] and item["at"] else max(have["at"], item["at"])
+        if not have["by"]:
+            have["by"] = item["by"]
+    members = []
+    theirs_members = dict((item["id"], item) for item in theirs["members"])
+    order = [item["id"] for item in mine["members"]] + [item["id"] for item in theirs["members"] if item["id"] not in set(each["id"] for each in mine["members"])]
+    mine_members = dict((item["id"], item) for item in mine["members"])
+    for pid in order:
+        if pid in removed:
+            continue
+        a = mine_members.get(pid)
+        b = theirs_members.get(pid)
+        if a is None or b is None:
+            members.append(dict(a or b))
+            continue
+        merged = {"id": pid, "createdAt": min(x for x in (a["createdAt"], b["createdAt"]) if x) if (a["createdAt"] or b["createdAt"]) else 0,
+                  "keys": team_clean_keys(a["keys"] + b["keys"])}
+        for field in ("name", "role", "picture"):
+            stamp = team_pick(a.get(field), b.get(field), clock_a, clock_b, conflicts, pid, field)
+            if stamp is not None:
+                merged[field] = stamp
+        members.append(merged)
+    dropped = dict((item["id"], item) for item in mine["dropped"])
+    for item in theirs["dropped"]:
+        dropped.setdefault(item["id"], item)
+    computers = []
+    theirs_computers = dict((item["id"], item) for item in theirs["computers"])
+    mine_ids = set(item["id"] for item in mine["computers"])
+    for item in mine["computers"] + [each for each in theirs["computers"] if each["id"] not in mine_ids]:
+        if item["id"] in dropped:
+            continue
+        other = theirs_computers.get(item["id"]) if item["id"] in mine_ids else None
+        if other is None:
+            computers.append(dict(item))
+            continue
+        merged = {"id": item["id"], "addedAt": min(item["addedAt"], other["addedAt"]) if item["addedAt"] and other["addedAt"] else max(item["addedAt"], other["addedAt"])}
+        for field in ("name", "account", "addresses", "fingerprints"):
+            stamp = team_pick(item.get(field), other.get(field), clock_a, clock_b, conflicts, None, field)
+            if stamp is not None:
+                merged[field] = stamp
+        computers.append(merged)
+    for item in removed.values():
+        item["pending"] = [each for each in item["pending"] if each not in dropped]
+    clock = dict(clock_a)
+    for writer, count in clock_b.items():
+        clock[writer] = max(clock.get(writer, 0), count)
+    record = {
+        "v": TEAM_FORMAT,
+        "id": mine["id"],
+        "name": team_pick(mine["name"], theirs["name"], clock_a, clock_b, conflicts, None, "team-name"),
+        "members": members,
+        "removed": sorted(removed.values(), key=lambda item: (item["at"], item["id"]))[-MAX_TEAM_REMOVED:],
+        "computers": computers,
+        "dropped": sorted(dropped.values(), key=lambda item: (item["at"], item["id"])),
+        "clock": clock,
+        "conflicts": sorted(conflicts, key=lambda item: item["at"])[-MAX_TEAM_CONFLICTS:],
+    }
+    if "self" in mine:
+        record["self"] = mine["self"]
+    if "projected" in mine:
+        record["projected"] = mine["projected"]
+    return record
+
+
+def team_ensure_manager(record):
+    # 分开时两台各撤了一位管理员：合起来一个都不剩就按起名先后补上最早的那位（记进 conflicts）
+    if not record["members"] or any(item["role"]["v"] == "manager" for item in record["members"]):
+        return
+    first = min(record["members"], key=lambda item: (item["createdAt"] or 1 << 62, item["id"]))
+    lost = first["role"]["v"]
+    first["role"] = team_stamp(record, "manager")
+    record["conflicts"] = (record["conflicts"] + [{"person": first["id"], "field": "role", "kept": "manager", "lost": lost, "at": first["role"]["t"]}])[-MAX_TEAM_CONFLICTS:]
+
+
+def team_role_of(entry):
+    if entry.get("manager") is True:
+        return "manager"
+    return "inviter" if entry.get("invite") is True else "member"
+
+
+def team_entry_view(entry):
+    mark = entry.get("picture")
+    return {
+        "name": clean_person_name(entry.get("name")),
+        "role": team_role_of(entry),
+        "picture": mark if isinstance(mark, str) and PICTURE_MARK_RE.match(mark) is not None else None,
+    }
+
+
+def team_self_facts(home):
+    lines = read_lines(home)
+    addresses = []
+    for line in lines:
+        if line["address"] not in addresses:
+            addresses.append(line["address"])
+    try:
+        fingerprints = [item["fingerprint"] for item in cmd_host_keys({})["keys"]]
+    except Exception:
+        fingerprints = []
+    account = login_name()
+    return {"account": account if LOGIN_NAME_RE.match(account or "") is not None else None, "addresses": addresses[:MAX_TEAM_ADDRESSES], "fingerprints": fingerprints[:MAX_TEAM_FINGERPRINTS]}
+
+
+def team_refresh_self(home, record, address=None):
+    # 这台自己报：账号、记着的线路地址（在前）、主机指纹。客户端连它用的地址（address）没记过就补在后面
+    mine = next((item for item in record["computers"] if item["id"] == record["self"]), None)
+    if mine is None:
+        return
+    facts = team_self_facts(home)
+    known = list((mine.get("addresses") or {}).get("v") or [])
+    if isinstance(address, str) and is_ssh_address(address) and address not in known:
+        known.append(address)
+    facts["addresses"] = (facts["addresses"] + [item for item in known if item not in facts["addresses"]])[:MAX_TEAM_ADDRESSES]
+    if not facts["addresses"]:
+        facts.pop("addresses")
+    for field, value in facts.items():
+        current = mine.get(field)
+        if current is None or current["v"] != value:
+            mine[field] = team_stamp(record, value)
+
+
+def team_migrate(home, entries, seed_name):
+    # 升级前的名册：这个账号就是一个只有这一台的团队，团队名取这台的名字。在名册的锁里做：第一个来的定团队 id，之后的都读它
+    valid = roster_valid(entries)
+    if not valid:
+        return None
+    self_id = team_new_id("pc-", 6)
+    record = {"v": TEAM_FORMAT, "id": team_new_id("tm-", 8), "self": self_id, "members": [], "removed": [], "computers": [],
+              "dropped": [], "clock": {}, "conflicts": [], "projected": {}}
+    name = team_clean_name(seed_name) or team_clean_name(platform.node().split(".")[0]) or "Orbita"
+    record["name"] = team_stamp(record, name)
+    record["computers"].append({"id": self_id, "addedAt": now_ms(), "name": team_stamp(record, name)})
+    has_manager = any(entry.get("manager") is True for entry in valid)
+    first = first_manager(valid)
+    for entry in valid:
+        view = team_entry_view(entry)
+        role = view["role"] if has_manager else ("manager" if entry is first else view["role"])
+        created = entry.get("createdAt")
+        record["members"].append({
+            "id": entry["id"], "createdAt": created if is_count(created) else 0,
+            "keys": team_clean_keys([key_type + " " + body for key_type, body in entry_keys(entry)]),
+            "name": team_stamp(record, view["name"]), "role": team_stamp(record, role), "picture": team_stamp(record, view["picture"]),
+        })
+    for former in read_entries_raw(home, "removed"):
+        pid = former.get("id")
+        if isinstance(pid, str) and PERSON_ID_RE.match(pid) is not None and not any(item["id"] == pid for item in record["members"]):
+            record["removed"].append({"id": pid, "name": team_clean_name(former.get("name")) or "?", "at": former.get("removedAt") if is_count(former.get("removedAt")) else 0,
+                                      "by": "", "keys": [], "pending": []})
+    return record
+
+
+def team_absorb(home, record, entries):
+    # people.json 里老命令（name-set、mark-set、person-remove、picture-*）留下的改动记成这台的改动
+    projected = record.get("projected", {})
+    members = dict((item["id"], item) for item in record["members"])
+    gone = set(item["id"] for item in record["removed"])
+    valid = roster_valid(entries)
+    present = set()
+    for entry in valid:
+        pid = entry["id"]
+        if pid in gone:
+            continue
+        present.add(pid)
+        view = team_entry_view(entry)
+        keys = team_clean_keys([key_type + " " + body for key_type, body in entry_keys(entry)])
+        member = members.get(pid)
+        if member is None:
+            created = entry.get("createdAt")
+            member = {"id": pid, "createdAt": created if is_count(created) else now_ms(), "keys": keys,
+                      "name": team_stamp(record, view["name"]), "role": team_stamp(record, view["role"]), "picture": team_stamp(record, view["picture"])}
+            record["members"].append(member)
+            members[pid] = member
+            continue
+        member["keys"] = team_clean_keys(member["keys"] + keys)
+        before = projected.get(pid)
+        for field in ("name", "role", "picture"):
+            base = before.get(field) if isinstance(before, dict) and field in before else (member.get(field) or {}).get("v")
+            if view[field] != base and (member.get(field) is None or member[field]["v"] != view[field]):
+                member[field] = team_stamp(record, view[field])
+    former = read_former(home)
+    for pid in list(members):
+        if pid in present or pid not in projected or pid not in former:
+            continue
+        member = members.pop(pid)
+        record["members"] = [item for item in record["members"] if item["id"] != pid]
+        record["removed"].append({"id": pid, "name": member["name"]["v"], "at": now_ms(), "by": "", "keys": member["keys"],
+                                  "pending": [item["id"] for item in record["computers"] if item["id"] != record["self"]]})
+        team_stamp(record, None)
+
+
+def team_project(home, record, entries):
+    # 团队记录 → people.json：已有条目里不认识的键（线路报告等）原样留着；移除了的人记进 removed.json
+    by_id = dict((entry.get("id"), entry) for entry in entries if isinstance(entry, dict))
+    gone = dict((item["id"], item) for item in record["removed"])
+    out = []
+    projected = {}
+    pictures = picture_marks(entries)
+    for member in record["members"]:
+        entry = by_id.get(member["id"])
+        entry = dict(entry) if entry is not None else {"id": member["id"], "createdAt": member["createdAt"] or now_ms()}
+        entry["name"] = member["name"]["v"]
+        entry["updatedAt"] = max(entry.get("updatedAt", 0) if is_count(entry.get("updatedAt")) else 0, member["name"]["t"])
+        role = member["role"]["v"]
+        for mark, wanted in (("manager", role == "manager"), ("invite", role == "inviter")):
+            if wanted:
+                entry[mark] = True
+            elif mark in entry:
+                del entry[mark]
+        if member["keys"]:
+            entry["keys"] = list(member["keys"])
+        mark = (member.get("picture") or {}).get("v")
+        here = pictures.get(member["id"])
+        if mark is not None and mark == here:
+            entry["picture"] = mark
+        elif mark is None and "picture" in entry:
+            del entry["picture"]
+            drop_picture_file(home, member["id"])
+        projected[member["id"]] = {"name": entry["name"], "role": role, "picture": entry.get("picture")}
+        out.append(entry)
+    record["projected"] = projected
+    if gone:
+        def remember(former):
+            have = set(item.get("id") for item in former)
+            for item in gone.values():
+                if item["id"] not in have:
+                    former.append({"id": item["id"], "name": item["name"], "removedAt": item["at"] or now_ms()})
+            return former[-MAX_FORMER:], None
+
+        mutate_entries(home, "removed", remember)
+        for pid in gone:
+            if pid in by_id:
+                drop_picture_file(home, pid)
+    return out
+
+
+def team_apply_keys(home, record, spared=frozenset()):
+    # 回这台删干净了没有。只动团队记录里认得的钥
+    wanted = set()
+    for member in record["members"]:
+        for line in member["keys"]:
+            parsed = clean_public_key(line)
+            if parsed is not None:
+                wanted.add((parsed[0], parsed[1]))
+    doomed = set()
+    for item in record["removed"]:
+        for line in item["keys"]:
+            parsed = clean_public_key(line)
+            if parsed is not None:
+                doomed.add((parsed[0], parsed[1]))
+    doomed -= wanted | set(spared)
+    try:
+        if doomed:
+            rewrite_authorized(home, lambda line: authorized_line_key(line) in doomed)
+        for key_type, body in sorted(wanted):
+            append_authorized(home, key_type, body, key_type + " " + body + " orbita-team-" + record["id"][3:])
+    except (OSError, HelperError):
+        return False
+    return True
+
+
+def team_finish(home, record, entries, spared=frozenset()):
+    team_ensure_manager(record)
+    new_entries = team_project(home, record, entries)
+    if team_apply_keys(home, record, spared):
+        for item in record["removed"]:
+            if record["self"] in item["pending"]:
+                item["pending"] = [each for each in item["pending"] if each != record["self"]]
+    record["removed"] = record["removed"][-MAX_TEAM_REMOVED:]
+    return new_entries
+
+
+def team_locked(home, change):
+    # 名册那把锁（people.lock）：people.json 与 team.json 一起改。change(record, entries) 回 (新 record 或 None, 新 entries 或 None, 结果)
+    ensure_dir0700(shared_dir(home))
+    lockpath = os.path.join(shared_dir(home), "people.lock")
+    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        entries = read_entries_raw(home, "people")
+        record, new_entries, result = change(read_team(home), entries)
+        if new_entries is not None:
+            write_shared_json(os.path.join(shared_dir(home), "people.json"), {"people": new_entries})
+        if record is not None:
+            write_shared_json(team_path(home), record)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return result
+
+
+def team_holding(record, entries):
+    if record is not None:
+        return {"kind": "team", "teamId": record["id"], "name": record["name"]["v"], "members": len(record["members"])}
+    count = len(roster_valid(entries))
+    return {"kind": "legacy", "members": count} if count > 0 else {"kind": "empty"}
+
+
+def team_out(record, identity_id):
+    view = dict((key, value) for key, value in record.items() if key != "projected")
+    member = next((item for item in record["members"] if item["id"] == identity_id), None) if identity_id else None
+    return {
+        "team": view,
+        "self": record["self"],
+        "me": None if member is None else {"id": member["id"], "name": member["name"]["v"]},
+        "removed": bool(identity_id) and any(item["id"] == identity_id for item in record["removed"]),
+    }
+
+
+def team_identity(args):
+    identity_id = args.get("identityId")
+    if identity_id is None:
+        return None
+    if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
+        raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
+    return identity_id
+
+
+def team_record_keys(home, record, identity_id, args):
+    member = next((item for item in record["members"] if item["id"] == identity_id), None) if identity_id else None
+    if member is None:
+        return set()
+    keys = reported_keys(home, args)
+    member["keys"] = team_clean_keys(member["keys"] + [key_type + " " + body for key_type, body in keys])
+    return keys
+
+
+def cmd_team_get(args):
+    # 有名册没团队记录的（升级前）就地迁移；新建的空账号什么都不写，回 holding = empty
+    home = os.path.expanduser("~")
+    identity_id = team_identity(args)
+    seed_name = args.get("seedName")
+
+    def change(record, entries):
+        if record is None or "self" not in record:
+            record = team_migrate(home, entries, seed_name)
+            if record is None:
+                return None, None, {"holding": team_holding(None, entries), "team": None}
+        else:
+            team_absorb(home, record, entries)
+        team_refresh_self(home, record, args.get("address"))
+        spared = team_record_keys(home, record, identity_id, args)
+        new_entries = team_finish(home, record, entries, spared)
+        out = team_out(record, identity_id)
+        out["holding"] = team_holding(record, entries)
+        return record, new_entries, out
+
+    return team_locked(home, change)
+
+
+def team_require_member(record, identity_id, manager=False):
+    if identity_id and any(item["id"] == identity_id for item in record["removed"]):
+        raise HelperError("removed", "you were removed from this team")
+    member = next((item for item in record["members"] if item["id"] == identity_id), None) if identity_id else None
+    if member is None:
+        raise HelperError("no-identity", "you are not a member of this team")
+    if manager and member["role"]["v"] != "manager":
+        raise HelperError("not-manager", "you are no longer a manager of this team")
+    return member
+
+
+def cmd_team_put(args):
+    # 带来一份团队记录：合并、写回、按它改名册与 authorized_keys。join 只用在把这个账号加进团队的那一次
+    home = os.path.expanduser("~")
+    identity_id = team_identity(args)
+    incoming = team_clean_record(args.get("team"))
+    if incoming is None:
+        raise HelperError("invalid", "team is not a valid team record")
+    join = args.get("join")
+    if join is not None:
+        computer_id = join.get("computerId") if isinstance(join, dict) else None
+        computer_name = team_clean_name(join.get("name")) if isinstance(join, dict) else None
+        if not isinstance(computer_id, str) or TEAM_PC_RE.match(computer_id) is None or computer_name is None:
+            raise HelperError("invalid", "join needs computerId and name")
+
+    def change(record, entries):
+        if record is None or "self" not in record:
+            if team_holding(None, entries)["kind"] == "legacy":
+                record = team_migrate(home, entries, None)
+            elif join is None:
+                raise HelperError("no-team", "this account holds no team")
+        if record is not None and record["id"] != incoming["id"]:
+            raise HelperError("other-team", "this account already holds another team: " + record["name"]["v"])
+        if record is None:
+            if any(item["id"] == computer_id for item in incoming["dropped"]):
+                raise HelperError("invalid", "that computer was removed from the team")
+            team_require_member(incoming, identity_id, manager=True)
+            record = dict(incoming, self=computer_id, projected={}, conflicts=list(incoming["conflicts"]))
+            record["computers"] = [item for item in incoming["computers"] if item["id"] != computer_id] + [{"id": computer_id, "addedAt": now_ms(), "name": None}]
+            record["computers"][-1]["name"] = team_stamp(record, computer_name)
+        else:
+            team_absorb(home, record, entries)
+            if record["self"] in set(item["id"] for item in incoming["dropped"]):
+                raise HelperError("dropped", "this computer was removed from the team")
+            record = team_merge(record, incoming)
+            team_require_member(record, identity_id)
+        team_refresh_self(home, record, args.get("address"))
+        spared = team_record_keys(home, record, identity_id, args)
+        new_entries = team_finish(home, record, entries, spared)
+        return record, new_entries, team_out(record, identity_id)
+
+    return team_locked(home, change)
+
+
+def cmd_team_edit(args):
+    # 只有管理员：改团队名、改角色、移除一个人、把一台电脑移出团队。在这台上盖戳，之后由客户端带到别的电脑
+    home = os.path.expanduser("~")
+    identity_id = team_identity(args)
+    edit = args.get("edit")
+    if not isinstance(edit, dict) or edit.get("kind") not in ("rename", "role", "remove", "drop"):
+        raise HelperError("invalid", "edit.kind must be rename, role, remove or drop")
+    kind = edit["kind"]
+
+    def change(record, entries):
+        if record is None or "self" not in record:
+            raise HelperError("no-team", "this account holds no team")
+        team_absorb(home, record, entries)
+        caller = team_require_member(record, identity_id, manager=True)
+        managers = [item for item in record["members"] if item["role"]["v"] == "manager"]
+        if kind == "rename":
+            name = team_clean_name(edit.get("name"))
+            if name is None:
+                raise HelperError("invalid", "team name must be 1-40 visible characters")
+            record["name"] = team_stamp(record, name)
+        elif kind in ("role", "remove"):
+            target = next((item for item in record["members"] if item["id"] == edit.get("personId")), None)
+            if target is None:
+                raise HelperError("not-found", "that person is no longer in this team")
+            if kind == "role":
+                role = edit.get("role")
+                if role not in TEAM_ROLES:
+                    raise HelperError("invalid", "role must be manager, inviter or member")
+                if target["role"]["v"] == "manager" and role != "manager" and len(managers) <= 1:
+                    raise HelperError("last-manager", "a team needs at least one manager")
+                if target["role"]["v"] != role:
+                    target["role"] = team_stamp(record, role)
+            else:
+                if target["id"] == caller["id"]:
+                    raise HelperError("self", "you cannot remove yourself")
+                if target["role"]["v"] == "manager" and len(managers) <= 1:
+                    raise HelperError("last-manager", "a team needs at least one manager")
+                record["members"] = [item for item in record["members"] if item["id"] != target["id"]]
+                record["removed"].append({"id": target["id"], "name": target["name"]["v"], "at": now_ms(), "by": caller["id"], "keys": list(target["keys"]),
+                                          "pending": sorted(item["id"] for item in record["computers"])})
+                team_stamp(record, None)
+        else:
+            computer_id = edit.get("computerId")
+            if not any(item["id"] == computer_id for item in record["computers"]):
+                raise HelperError("not-found", "that computer is not in this team")
+            if computer_id == record["self"]:
+                raise HelperError("invalid", "remove this computer from another computer of the team")
+            record["computers"] = [item for item in record["computers"] if item["id"] != computer_id]
+            record["dropped"].append({"id": computer_id, "at": now_ms()})
+            for item in record["removed"]:
+                item["pending"] = [each for each in item["pending"] if each != computer_id]
+            team_stamp(record, None)
+        spared = team_record_keys(home, record, identity_id, args)
+        new_entries = team_finish(home, record, entries, spared)
+        return record, new_entries, team_out(record, identity_id)
+
+    return team_locked(home, change)
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--enrol":
         # authorized_keys 里临时钥那一行的固定命令（argv 只有本助手写进去的 id）；stdin 是一行公钥，回一行 JSON
@@ -6150,6 +6851,9 @@ def main():
         "invite-withdraw": cmd_invite_withdraw,
         "review-state": cmd_review_state,
         "review-diff": cmd_review_diff,
+        "team-get": cmd_team_get,
+        "team-put": cmd_team_put,
+        "team-edit": cmd_team_edit,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)

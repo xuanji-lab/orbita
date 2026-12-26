@@ -1,0 +1,454 @@
+/**
+ * 团队这一层，端到端：几台「电脑」是 test-rig 的临时家目录（真的助手、真的 people.json / team.json / authorized_keys），
+ * 几台「设备」各有自己的 remote.json 与公钥。执行器按设备的公钥在不在那台的 authorized_keys 里决定让不让进——
+ * 移除一个人之后他的设备真的进不去。连不上的电脑回 ssh 的超时。
+ */
+import { after, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeInviteCode } from "../../shared/invite-code.ts";
+import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type CloudTeams } from "../../shared/remote-team.ts";
+import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
+import { TeamService } from "./team-service.ts";
+import { makeTestRig, type TestRig } from "./test-rig.ts";
+
+const rigs: TestRig[] = [];
+after(async () => {
+  for (const rig of rigs) await rig.cleanup();
+});
+
+function field(bytes: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(bytes.length);
+  return Buffer.concat([length, bytes]);
+}
+
+function ed25519(seed: number): string {
+  return `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, seed))]).toString("base64")}`;
+}
+
+interface Computer {
+  rig: TestRig;
+  ssh: string;
+  offline: boolean;
+}
+
+async function computer(ssh: string, keys: string[] = []): Promise<Computer> {
+  const rig = await makeTestRig();
+  rigs.push(rig);
+  await mkdir(join(rig.home, ".ssh"), { recursive: true, mode: 0o700 });
+  await writeFile(join(rig.home, ".ssh", "authorized_keys"), keys.map((key) => `${key}\n`).join(""), { mode: 0o600 });
+  return { rig, ssh, offline: false };
+}
+
+async function authorized(at: Computer): Promise<string> {
+  return readFile(join(at.rig.home, ".ssh", "authorized_keys"), "utf8").catch(() => "");
+}
+
+/** 公钥不在那台的 authorized_keys 里就不让进，同 sshd */
+function executor(computers: Computer[], key: string): SshExecutor {
+  return async (request) => {
+    const at = computers.find((each) => each.ssh === request.target);
+    if (at === undefined || at.offline) return { code: 255, stdout: "", stderr: `ssh: connect to host ${request.target} port 22: Connection timed out`, timedOut: false, spawnError: null };
+    if (!(await authorized(at)).includes(key.split(" ")[1] ?? "?")) return { code: 255, stdout: "", stderr: "Permission denied (publickey).", timedOut: false, spawnError: null };
+    return at.rig.exec(request);
+  };
+}
+
+interface Device {
+  service: TeamService;
+  configPath: string;
+  key: string;
+  removedHosts: string[];
+}
+
+async function device(computers: Computer[], key: string, hosts: RemoteHostConfig[] = [], extra: Partial<ConstructorParameters<typeof TeamService>[0]> = {}): Promise<Device> {
+  const dir = await mkdtemp(join(tmpdir(), "orbita-team-device-"));
+  const configPath = join(dir, "remote.json");
+  await saveRemoteConfig(configPath, { hosts, links: [] });
+  const removedHosts: string[] = [];
+  const service = new TeamService({
+    configPath,
+    exec: executor(computers, key),
+    storePath: join(dir, "remote-teams.json"),
+    localKeys: async () => [key],
+    removeHost: async (id) => {
+      removedHosts.push(id);
+      const config = await loadRemoteConfig(configPath);
+      if (config !== null) await saveRemoteConfig(configPath, { hosts: config.hosts.filter((host) => host.id !== id), links: [] });
+    },
+    ...extra,
+  });
+  return { service, configPath, key, removedHosts };
+}
+
+function only(teams: CloudTeams): CloudTeam {
+  assert.equal(teams.teams.length, 1, JSON.stringify(teams.teams.map((t) => t.name)));
+  const team = teams.teams[0];
+  assert.ok(team !== undefined);
+  return team;
+}
+
+function ok<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {
+  assert.equal(result.ok, true, JSON.stringify(result));
+  return result as Extract<T, { ok: true }>;
+}
+
+const ALEX_KEY = ed25519(1);
+const SAM_KEY = ed25519(2);
+const JO_KEY = ed25519(3);
+const STRANGER_KEY = ed25519(9);
+
+/** Alex 建团队、加两台（gpubox、labbox）。新账号里只有 Alex 这台设备的钥（brief 38 那一步放进去的） */
+async function alexTeam(): Promise<{ gpu: Computer; lab: Computer; alex: Device; teamId: string; computers: Computer[] }> {
+  const gpu = await computer("orbita-t1@gpubox", [ALEX_KEY, STRANGER_KEY]);
+  const lab = await computer("orbita-t1@labbox", [ALEX_KEY]);
+  const computers = [gpu, lab];
+  const alex = await device(computers, ALEX_KEY);
+  const created = ok(await alex.service.create("Lab team", "Alex"));
+  ok(await alex.service.addComputer(created.teamId, { name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }));
+  ok(await alex.service.addComputer(created.teamId, { name: "labbox", ssh: lab.ssh, claudeConfigDir: null }));
+  return { gpu, lab, alex, teamId: created.teamId, computers };
+}
+
+/** 被邀请方的设备：第一台已用码登记过（这里直接把公钥放进去，同 enrol），别的电脑的登记走 redeemTeamInvite */
+async function invitee(computers: Computer[], key: string, first: Computer): Promise<Device> {
+  await writeFile(join(first.rig.home, ".ssh", "authorized_keys"), `${await authorized(first)}${key}\n`);
+  return device(computers, key, [], {
+    redeemTeamInvite: async (ssh) => {
+      const at = computers.find((each) => each.ssh === ssh);
+      if (at === undefined || at.offline) return { ok: false, failure: "offline", detail: "timeout" };
+      await writeFile(join(at.rig.home, ".ssh", "authorized_keys"), `${await authorized(at)}${key}\n`);
+      return { ok: true, added: true };
+    },
+  });
+}
+
+describe("团队：建、加电脑、一份码邀请", () => {
+  test("建团队、加两台：我在两台上是同一个 id、管理员；两台的名册一样", async () => {
+    const { alex, teamId, gpu, lab } = await alexTeam();
+    const team = only(await alex.service.list());
+    assert.equal(team.id, teamId);
+    assert.deepEqual(team.computers.map((c) => [c.name, c.contact.state]), [
+      ["gpubox", "online"],
+      ["labbox", "online"],
+    ]);
+    deepRoles(team, [["Alex", "manager"]]);
+    const hosts = (await loadRemoteConfig(alex.configPath))?.hosts ?? [];
+    assert.equal(new Set(hosts.map((host) => host.me?.id)).size, 1);
+    assert.equal(hosts[0]?.me?.id, team.me);
+    for (const at of [gpu, lab]) assert.equal((await authorized(at)).includes(STRANGER_KEY) || at === lab, true);
+  });
+
+  test("邀请码给整个团队（第 2 版，带团队 id）；Sam 贴一次、起一次名，两台都能用、同一个 id", async () => {
+    const { alex, teamId, gpu, lab, computers } = await alexTeam();
+    const invite = ok(await alex.service.inviteCreate(teamId));
+    assert.equal(decodeInviteCode(invite.code)?.team, teamId.slice(3, 13));
+    assert.deepEqual(invite.missed, []);
+    assert.equal(invite.invite.computers.length, 2);
+
+    const sam = await invitee(computers, SAM_KEY, gpu);
+    const joined = ok(await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam"));
+    assert.deepEqual(joined.computers.map((c) => c.outcome), ["joined", "joined"]);
+    const team = only(joined.teams);
+    assert.equal(team.id, teamId);
+    assert.deepEqual(team.computers.map((c) => c.contact.state), ["online", "online"]);
+    const hosts = (await loadRemoteConfig(sam.configPath))?.hosts ?? [];
+    assert.deepEqual(hosts.map((host) => host.ssh), [gpu.ssh, lab.ssh]);
+    assert.equal(new Set(hosts.map((host) => host.me?.id)).size, 1);
+    assert.equal(teamPowers(team).mayManage, false);
+    assert.equal((await authorized(lab)).includes(SAM_KEY), true);
+  });
+
+  test("加入时 labbox 连不上：那台是 waiting；之后 Alex 的 Orbita 连上 labbox 把名册带过去，Sam 不用再要码就能用", async () => {
+    const { alex, teamId, gpu, lab, computers } = await alexTeam();
+    ok(await alex.service.inviteCreate(teamId));
+    lab.offline = true;
+    const sam = await invitee(computers, SAM_KEY, gpu);
+    const joined = ok(await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam"));
+    assert.deepEqual(joined.computers.map((c) => c.outcome), ["joined", "waiting"]);
+    lab.offline = false;
+    assert.equal((await authorized(lab)).includes(SAM_KEY), false);
+    ok(await alex.service.sync());
+    assert.equal((await authorized(lab)).includes(SAM_KEY), true);
+    const team = only(ok(await sam.service.sync()).teams);
+    assert.deepEqual(team.computers.map((c) => c.contact.state), ["online", "online"]);
+  });
+
+  test("之后加进团队的电脑：已有成员什么都不做，下一次同步就能用", async () => {
+    const { alex, teamId, gpu, computers } = await alexTeam();
+    ok(await alex.service.inviteCreate(teamId));
+    const sam = await invitee(computers, SAM_KEY, gpu);
+    ok(await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam"));
+    const third = await computer("orbita-t1@thirdbox", [ALEX_KEY]);
+    computers.push(third);
+    ok(await alex.service.addComputer(teamId, { name: "thirdbox", ssh: third.ssh, claudeConfigDir: null }));
+    assert.equal((await authorized(third)).includes(SAM_KEY), true);
+    const team = only(ok(await sam.service.sync()).teams);
+    assert.deepEqual(team.computers.map((c) => [c.name, c.contact.state]), [
+      ["gpubox", "online"],
+      ["labbox", "online"],
+      ["thirdbox", "online"],
+    ]);
+  });
+});
+
+function deepRoles(team: CloudTeam, expected: [string, string][]): void {
+  assert.deepEqual(team.members.map((m) => [m.name, m.role]), expected);
+}
+
+async function withSam(): Promise<{ alex: Device; sam: Device; teamId: string; gpu: Computer; lab: Computer; computers: Computer[]; samId: string }> {
+  const base = await alexTeam();
+  ok(await base.alex.service.inviteCreate(base.teamId));
+  const sam = await invitee(base.computers, SAM_KEY, base.gpu);
+  const joined = ok(await sam.service.join({ name: "gpubox", ssh: base.gpu.ssh, claudeConfigDir: null }, "Sam"));
+  ok(await base.alex.service.sync());
+  const samId = only(joined.teams).me;
+  assert.ok(samId !== null);
+  return { ...base, sam, samId };
+}
+
+describe("团队：角色与移除", () => {
+  test("改角色存在团队上，每台一样", async () => {
+    const { alex, sam, teamId, samId } = await withSam();
+    ok(await alex.service.setRole(teamId, samId, "inviter"));
+    const team = only(ok(await sam.service.sync()).teams);
+    deepRoles(team, [
+      ["Alex", "manager"],
+      ["Sam", "inviter"],
+    ]);
+    assert.equal(teamPowers(team).mayInvite, true);
+    assert.deepEqual(teamMemberRows(only(await alex.service.list())).find((row) => row.isMe)?.roles, []);
+  });
+
+  test("移除时 labbox 连不上：gpubox 当场删、labbox 记着没删完；Alex 的 Orbita 下次连上 labbox 删完、标记清掉；Sam 的设备再也进不去", async () => {
+    const { alex, sam, teamId, gpu, lab, samId } = await withSam();
+    lab.offline = true;
+    const removed = ok(await alex.service.removeMember(teamId, samId));
+    assert.equal(removed.pending.length, 1);
+    assert.equal(removed.done.length, 1);
+    assert.equal((await authorized(gpu)).includes(SAM_KEY), false);
+    assert.equal((await authorized(lab)).includes(SAM_KEY), true);
+    const progress = removalProgress(only(removed.teams), samId);
+    assert.deepEqual(progress.pending.map((c) => c.name), ["labbox"]);
+
+    lab.offline = false;
+    const after = only(ok(await alex.service.sync()).teams);
+    assert.equal((await authorized(lab)).includes(SAM_KEY), false);
+    assert.equal(removalProgress(after, samId).finished, true);
+
+    const samView = only(ok(await sam.service.sync()).teams);
+    assert.deepEqual(samView.computers.map((c) => c.contact.state), ["offline", "offline"]);
+  });
+
+  test("被移除的人的钥匙还连得上（和留下的人共用一把）：他的设备下次连上就不再显示这个团队", async () => {
+    const base = await alexTeam();
+    ok(await base.alex.service.inviteCreate(base.teamId));
+    const jo = await invitee(base.computers, ALEX_KEY, base.gpu);
+    const joined = ok(await jo.service.join({ name: "gpubox", ssh: base.gpu.ssh, claudeConfigDir: null }, "Jo"));
+    const joId = only(joined.teams).me;
+    assert.ok(joId !== null);
+    ok(await base.alex.service.removeMember(base.teamId, joId));
+    const after = ok(await jo.service.sync());
+    assert.deepEqual(after.teams.teams, []);
+    assert.deepEqual((await loadRemoteConfig(jo.configPath))?.hosts, []);
+  });
+
+  test("两台设备同时在两台电脑上改（Alex 在 gpubox 上改 Sam 的角色，Sam 升了管理员，在 labbox 上改团队名，两台此时互不相通）：都在", async () => {
+    const { alex, sam, teamId, samId, gpu, lab } = await withSam();
+    ok(await alex.service.setRole(teamId, samId, "manager"));
+    ok(await sam.service.sync());
+    lab.offline = true;
+    ok(await alex.service.setRole(teamId, samId, "inviter"));
+    lab.offline = false;
+    gpu.offline = true;
+    ok(await sam.service.rename(teamId, "Lab two"));
+    gpu.offline = false;
+    ok(await alex.service.sync());
+    ok(await sam.service.sync());
+    for (const each of [only(await alex.service.list()), only(await sam.service.list())]) {
+      assert.equal(each.name, "Lab two");
+      assert.equal(each.members.find((m) => m.id === samId)?.role, "inviter");
+    }
+  });
+});
+
+describe("团队：一个账号一个团队、去掉一台电脑", () => {
+  test("加的账号装着另一个团队：拒 other-team，本机什么都没写", async () => {
+    const { alex, teamId, computers } = await alexTeam();
+    const other = await computer("orbita-t2@labbox", [ALEX_KEY]);
+    computers.push(other);
+    const otherDevice = await device([other], ALEX_KEY);
+    const second = ok(await otherDevice.service.create("Other team", "Alex"));
+    ok(await otherDevice.service.addComputer(second.teamId, { name: "labbox", ssh: other.ssh, claudeConfigDir: null }));
+    const svc = new TeamService({ configPath: alex.configPath, exec: executor([other], ALEX_KEY), localKeys: async () => [ALEX_KEY] });
+    const check = ok(await svc.accountCheck(teamId, { name: "x", ssh: other.ssh, claudeConfigDir: null }));
+    assert.equal(check.fit, "other-team");
+    const before = await loadRemoteConfig(alex.configPath);
+    const refused = await alex.service.addComputer(teamId, { name: "labbox-2", ssh: other.ssh, claudeConfigDir: null });
+    assert.equal(refused.ok ? null : refused.failure, "other-team");
+    assert.deepEqual(await loadRemoteConfig(alex.configPath), before);
+  });
+
+  test("去掉 labbox：全队都不再用它（Sam 的设备下次同步也去掉），labbox 上的东西不动", async () => {
+    const { alex, sam, teamId, lab } = await withSam();
+    const team = only(await alex.service.list());
+    const labId = team.computers.find((c) => c.name === "labbox")?.id ?? "";
+    const people = await readFile(join(lab.rig.home, ".orbita-shared", "people.json"), "utf8");
+    ok(await alex.service.removeComputer(teamId, labId));
+    assert.deepEqual(only(await alex.service.list()).computers.map((c) => c.name), ["gpubox"]);
+    const samTeam = only(ok(await sam.service.sync()).teams);
+    assert.deepEqual(samTeam.computers.map((c) => c.name), ["gpubox"]);
+    assert.deepEqual(((await loadRemoteConfig(sam.configPath))?.hosts ?? []).map((h) => h.name), ["gpubox"]);
+    assert.equal(await readFile(join(lab.rig.home, ".orbita-shared", "people.json"), "utf8"), people);
+  });
+});
+
+describe("团队：迁移（升级前的互联电脑）", () => {
+  test("两台设备先后升级：同一台电脑得到同一个团队 id，成员与角色都在，谁也不用重新加入；还没连上时是 provisional", async () => {
+    const box = await computer("dev@gpubox", [ALEX_KEY, JO_KEY]);
+    await mkdir(join(box.rig.home, ".orbita-shared"), { recursive: true });
+    const people = [
+      { id: "a".repeat(32), name: "Alex", manager: true, createdAt: 1, keys: [ALEX_KEY] },
+      { id: "d".repeat(32), name: "Jo", createdAt: 2, keys: [JO_KEY] },
+    ];
+    await writeFile(join(box.rig.home, ".orbita-shared", "people.json"), JSON.stringify({ people }));
+    const host = (id: string, me: string, name: string): RemoteHostConfig => ({ id, name: "gpubox", ssh: box.ssh, claudeConfigDir: null, claudePath: null, me: { id: me, name } });
+    const jo = await device([box], JO_KEY, [host("cloud-jo", "d".repeat(32), "Jo")]);
+    const alex = await device([box], ALEX_KEY, [host("cloud-alex", "a".repeat(32), "Alex")]);
+    const before = only(await jo.service.list());
+    assert.equal(before.provisional, true);
+    assert.equal(before.name, "gpubox");
+    const joTeam = only(ok(await jo.service.sync()).teams);
+    const alexTeam = only(ok(await alex.service.sync()).teams);
+    assert.equal(joTeam.provisional, undefined);
+    assert.equal(joTeam.id, alexTeam.id);
+    assert.equal(joTeam.name, "gpubox");
+    deepRoles(alexTeam, [
+      ["Alex", "manager"],
+      ["Jo", "member"],
+    ]);
+    assert.equal(alexTeam.me, "a".repeat(32));
+    assert.equal(joTeam.computers[0]?.localId, "cloud-jo");
+  });
+});
+
+async function teamFile(at: Computer): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(join(at.rig.home, ".orbita-shared", "team.json"), "utf8")) as Record<string, unknown>;
+}
+
+function counting(exec: SshExecutor, cmd: string): { exec: SshExecutor; calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    exec: async (request) => {
+      if (typeof request.stdin === "string" && request.stdin.startsWith(`{"cmd":"${cmd}"`)) calls.push(request.target);
+      return exec(request);
+    },
+  };
+}
+
+describe("团队：同步与改动的细节", () => {
+  test("一次同步里，第二台带来的改动也交回第一台（第二轮）", async () => {
+    const { alex, sam, teamId, samId, gpu } = await withSam();
+    ok(await alex.service.setRole(teamId, samId, "manager"));
+    ok(await sam.service.sync());
+    gpu.offline = true;
+    ok(await sam.service.rename(teamId, "Lab two"));
+    gpu.offline = false;
+    assert.notEqual((await teamFile(gpu))["name"], undefined);
+    assert.equal(((await teamFile(gpu))["name"] as { v: string }).v, "Lab team");
+    ok(await alex.service.sync());
+    assert.equal(((await teamFile(gpu))["name"] as { v: string }).v, "Lab two");
+  });
+
+  test("手里的团队记录不再列我（也没有移除我的那条）：本机丢掉这个团队与它的电脑", async () => {
+    const { sam, samId, computers } = await withSam();
+    const storePath = join(sam.configPath, "..", "remote-teams.json");
+    const file = JSON.parse(await readFile(storePath, "utf8")) as { teams: { record: { members: { id: string }[] } }[] };
+    for (const each of file.teams) each.record.members = each.record.members.filter((member) => member.id !== samId);
+    await writeFile(storePath, JSON.stringify(file));
+    for (const each of computers) each.offline = true;
+    const after = ok(await sam.service.sync());
+    assert.deepEqual(after.teams.teams, []);
+    assert.equal(sam.removedHosts.length, 2);
+  });
+
+  test("团队只剩一台：不能把它去掉", async () => {
+    const gpu = await computer("orbita-t1@gpubox", [ALEX_KEY]);
+    const alex = await device([gpu], ALEX_KEY);
+    const created = ok(await alex.service.create("Solo", "Alex"));
+    const added = ok(await alex.service.addComputer(created.teamId, { name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }));
+    const refused = await alex.service.removeComputer(created.teamId, added.computerId);
+    assert.equal(refused.ok ? null : refused.failure, "invalid");
+    assert.deepEqual(only(await alex.service.list()).computers.map((c) => c.name), ["gpubox"]);
+  });
+
+  test("去掉排在第一的那台：在别的电脑上去掉，不在它自己身上试", async () => {
+    const { alex, teamId, gpu, lab } = await alexTeam();
+    const gpuId = only(await alex.service.list()).computers.find((c) => c.name === "gpubox")?.id ?? "";
+    ok(await alex.service.removeComputer(teamId, gpuId));
+    assert.deepEqual(only(await alex.service.list()).computers.map((c) => c.name), ["labbox"]);
+    assert.deepEqual(((await teamFile(lab))["computers"] as { id: string }[]).map((c) => c.id).includes(gpuId), false);
+    assert.equal(((await teamFile(gpu))["computers"] as { id: string }[]).some((c) => c.id === gpuId), true);
+  });
+
+  test("本机已有这个地址：加电脑拒 duplicate，什么都不写", async () => {
+    const { alex, teamId, gpu } = await alexTeam();
+    const before = await loadRemoteConfig(alex.configPath);
+    const refused = await alex.service.addComputer(teamId, { name: "again", ssh: gpu.ssh, claudeConfigDir: null });
+    assert.equal(refused.ok ? null : refused.failure, "duplicate");
+    assert.deepEqual(await loadRemoteConfig(alex.configPath), before);
+  });
+
+  test("加入走完（成了、没成）都删掉团队邀请的临时钥匙", async () => {
+    const { alex, teamId, gpu, computers } = await alexTeam();
+    ok(await alex.service.inviteCreate(teamId));
+    let drops = 0;
+    await writeFile(join(gpu.rig.home, ".ssh", "authorized_keys"), `${await authorized(gpu)}${SAM_KEY}\n`);
+    const sam = await device(computers, SAM_KEY, [], { dropTeamInvite: async () => void (drops += 1) });
+    ok(await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam"));
+    assert.equal(drops, 1);
+    const again = await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam");
+    assert.equal(again.ok ? null : again.failure, "duplicate");
+    assert.equal(drops, 2);
+  });
+
+  test("迁移只问还没归到团队的电脑：第二次同步不再 team-get", async () => {
+    const box = await computer("dev@gpubox", [ALEX_KEY]);
+    await mkdir(join(box.rig.home, ".orbita-shared"), { recursive: true });
+    await writeFile(join(box.rig.home, ".orbita-shared", "people.json"), JSON.stringify({ people: [{ id: "a".repeat(32), name: "Alex", manager: true, createdAt: 1, keys: [ALEX_KEY] }] }));
+    const counter = counting(executor([box], ALEX_KEY), "team-get");
+    const host: RemoteHostConfig = { id: "cloud-alex", name: "gpubox", ssh: box.ssh, claudeConfigDir: null, claudePath: null, me: { id: "a".repeat(32), name: "Alex" } };
+    const alex = await device([box], ALEX_KEY, [host], { exec: counter.exec });
+    ok(await alex.service.sync());
+    ok(await alex.service.sync());
+    assert.deepEqual(counter.calls, [box.ssh]);
+  });
+
+  test("第一台拒了（不再是管理员）：不拿到另一台还当我是管理员的旧记录上再试", async () => {
+    const { alex, sam, teamId, samId, lab } = await withSam();
+    ok(await alex.service.setRole(teamId, samId, "manager"));
+    ok(await sam.service.sync());
+    lab.offline = true;
+    ok(await alex.service.setRole(teamId, samId, "member"));
+    lab.offline = false;
+    const alexId = only(await alex.service.list()).me ?? "";
+    const refused = await sam.service.setRole(teamId, alexId, "member");
+    assert.equal(refused.ok ? null : refused.failure, "not-manager");
+    const labRecord = await teamFile(lab);
+    assert.equal((labRecord["members"] as { id: string; role: { v: string } }[]).find((m) => m.id === alexId)?.role.v, "manager");
+  });
+
+  test("撤回邀请时有一台连不上：那台的邀请还记着，下次再撤", async () => {
+    const { alex, teamId, lab } = await alexTeam();
+    const created = ok(await alex.service.inviteCreate(teamId));
+    const labId = only(await alex.service.list()).computers.find((c) => c.name === "labbox")?.id ?? "";
+    lab.offline = true;
+    const withdrawn = ok(await alex.service.inviteWithdraw(teamId, created.invite.id));
+    assert.deepEqual(withdrawn.invites.map((each) => [each.id, each.computers]), [[created.invite.id, [labId]]]);
+  });
+});

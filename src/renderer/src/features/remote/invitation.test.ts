@@ -398,6 +398,17 @@ describe("邀请码一行", () => {
     for (const text of variants) deepStrictEqual(readCode(text), withCode(CODE), text);
   });
 
+  it("团队的码（48 个字符）：整串、空格隔开、折成几行都读得出；只抄了前 40 个字符读不出", () => {
+    const TEAM = encodeInviteCode({ secret: Uint8Array.from({ length: 16 }, (_v, i) => i * 3 + 2), expiresAt: Date.UTC(2026, 11, 26, 9), team: "0123456789" });
+    const head = "名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：" + FP_A;
+    const groups = TEAM.split("-");
+    for (const text of [`${head}\n邀请码：${TEAM}`, `${head}\n邀请码：${groups.join(" ")}`, `${head}\n邀请码：${groups.slice(0, 8).join("-")}-\n${groups.slice(8).join("-")}`, `${head}\n邀请码：${TEAM}（24 小时内有效）`]) {
+      deepStrictEqual(readCode(text), withCode(TEAM), text);
+    }
+    const cut = readCode(`${head}\n邀请码：${groups.slice(0, 8).join("-")}`);
+    strictEqual(cut.kind === "ok" ? cut.badCode : undefined, true);
+  });
+
   it("读到 I / L / O（抄错了的）照 Crockford 当 1 / 0", () => {
     const fuzzy = CODE.replaceAll("1", "l").replaceAll("0", "O");
     deepStrictEqual(readCode(`名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${FP_A}\n邀请码：${fuzzy}`), withCode(CODE));

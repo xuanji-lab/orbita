@@ -138,7 +138,7 @@ export function isRemoteFixtureScene(value: string): value is RemoteFixtureScene
 }
 
 const HOST = "gpubox";
-function fixturePersonId(seed: string): string {
+export function fixturePersonId(seed: string): string {
   return createHash("sha1").update(`orbita-remote-fixture-person:${seed}`).digest("hex").slice(0, 32);
 }
 // 名字是这里的初始值，界面上显示的以 FIXTURE_IDENTITIES 的名册为准（改名即变）。

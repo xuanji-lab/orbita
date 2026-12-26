@@ -241,6 +241,12 @@ export class CloudSetupService {
     };
   }
 
+  /** 每台本机记着的名册（团队那一层给还没连上过的旧互联电脑列成员） */
+  async rosterPeople(): Promise<ReadonlyMap<string, readonly CloudMember[]>> {
+    const rosters = await this.roster.all();
+    return new Map([...rosters].map(([id, roster]) => [id, roster.people]));
+  }
+
   async get(): Promise<CloudSettings> {
     return this.toSettings(await this.config());
   }

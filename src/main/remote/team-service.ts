@@ -1,0 +1,623 @@
+/**
+ * 团队这一层：把本机缓存里的团队记录交给团队的每台电脑（team-put），那边的助手合并、按它改名册与 authorized_keys，
+ * 回合并后的一份；一轮下来手里是最新的，再交给第一轮里落在后面的那几台。改动（改名、角色、移除、去掉电脑）在一台连得上的电脑上盖戳（team-edit），
+ * 再照这样带到别的电脑。连不上的电脑等下一次：移除的人在那台上的钥匙留着，团队记录里那条移除的 pending 一直列着它。
+ *
+ * 一台本机电脑（remote.json 的 host）至多属于一个团队；同一台物理电脑经两个账号在两个团队里，就是两个 host，什么都不合并。
+ */
+import { randomBytes } from "node:crypto";
+import { teamInviteTag } from "../../shared/invite-code.ts";
+import {
+  accountFit,
+  isProvisionalTeamId,
+  migratedTeamName,
+  parseTeamAccountHolding,
+  type CloudTeams,
+  type TeamAccountCheckResult,
+  type TeamAddComputerResult,
+  type TeamCreateResult,
+  type TeamFailure,
+  type TeamInviteCreateResult,
+  type TeamInviteWithdrawResult,
+  type TeamJoinComputer,
+  type TeamJoinResult,
+  type TeamRemoveMemberResult,
+  type TeamResult,
+  type TeamRole,
+} from "../../shared/remote-team.ts";
+import { isCanonicalPublicKey, isPersonId, sameSshAddress, type CloudComputerDraft, type CloudInviteRedeemResult, type CloudMember, type CloudPerson } from "../../shared/remote-setup.ts";
+import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
+import { freshInviteSecret } from "./invite-keys.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
+import {
+  localTeamRecord,
+  newTeamComputerId,
+  parseTeamRecord,
+  recordFingerprints,
+  recordView,
+  renameLocal,
+  sameRecord,
+  teamsView,
+  TeamStore,
+  type ContactNote,
+  type StoredTeam,
+  type TeamRecord,
+  type TeamStoreFile,
+} from "./team-store.ts";
+
+export interface TeamServiceDeps {
+  configPath: string;
+  exec: SshExecutor;
+  /** 不传 = 只在内存里（测试） */
+  storePath?: string | null;
+  /** 本机公钥（「类型 本体 [注释]」），报给助手记在我名下 */
+  localKeys?: () => Promise<readonly string[]>;
+  /** 本机记着的每台的名册（provisional 的团队用它列成员） */
+  rosters?: () => Promise<ReadonlyMap<string, readonly CloudMember[]>>;
+  now?: () => number;
+  /** 本机 remote.json 里加了 / 去掉了电脑 */
+  requestSidebarSync?: () => void;
+  /** 本机不再用这台（团队把它去掉了、我被移出了团队）：清它的共享关联、缓存等，同设置页的「移除」 */
+  removeHost?: (hostId: string) => Promise<void>;
+  onChanged?: (teams: CloudTeams) => void;
+  /** 第一次连团队里的一台：主机密钥按团队记录里那台自己报的指纹认（对不上就不认，留给设置页的那一步） */
+  trustHost?: (ssh: string, fingerprints: readonly string[]) => Promise<void>;
+  /** 被邀请方：用团队邀请的临时钥匙在这台上登记本机公钥；没有那把钥匙了回 null */
+  redeemTeamInvite?: (ssh: string) => Promise<CloudInviteRedeemResult | null>;
+  /** 加入流程走完（成没成）之后：删掉团队邀请的临时钥匙 */
+  dropTeamInvite?: () => Promise<void>;
+}
+
+function newPersonId(): string {
+  return randomBytes(16).toString("hex");
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface Reply {
+  team: TeamRecord;
+  self: string;
+  removed: boolean;
+}
+
+function parseReply(data: unknown): Reply | null {
+  if (!isObject(data)) return null;
+  const team = parseTeamRecord(data["team"]);
+  const self = isObject(data["team"]) ? data["team"]["self"] : null;
+  if (team === null || typeof self !== "string") return null;
+  return { team, self, removed: data["removed"] === true };
+}
+
+function failureOf(error: unknown): { failure: TeamFailure; detail: string } {
+  if (error instanceof HelperTransportError) return { failure: "offline", detail: error.detail };
+  if (error instanceof HelperCallError) {
+    const code = error.code;
+    if (code === "not-manager" || code === "last-manager" || code === "self" || code === "other-team" || code === "not-found" || code === "removed" || code === "not-allowed") {
+      return { failure: code, detail: error.message };
+    }
+    if (code === "name-taken") return { failure: "taken", detail: error.message };
+    if (code === "no-identity") return { failure: "removed", detail: error.message };
+  }
+  return { failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
+}
+
+function uniqueName(base: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${String(n)}`;
+    const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+function newHostId(): string {
+  return `cloud-${randomBytes(6).toString("hex")}`;
+}
+
+export class TeamService {
+  private deps: TeamServiceDeps;
+  private readonly store: TeamStore;
+  private readonly contacts = new Map<string, ContactNote>();
+  private readonly now: () => number;
+  /** 同步、改动、加入排成一条：两次改动不会各拿着旧的那份交给电脑 */
+  private running: Promise<unknown> = Promise.resolve();
+
+  constructor(deps: TeamServiceDeps) {
+    this.deps = deps;
+    this.store = new TeamStore(deps.storePath ?? null);
+    this.now = deps.now ?? (() => Date.now());
+  }
+
+  /** 邀请码与主机密钥那几样在 IPC 那一层才有 */
+  attach(extra: Pick<TeamServiceDeps, "trustHost" | "redeemTeamInvite" | "dropTeamInvite">): void {
+    this.deps = { ...this.deps, ...extra };
+  }
+
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.running.catch(() => undefined).then(task);
+    this.running = next;
+    return next;
+  }
+
+  private async config(): Promise<RemoteConfig> {
+    return (await loadRemoteConfig(this.deps.configPath)) ?? { hosts: [], links: [] };
+  }
+
+  private async keys(): Promise<string[]> {
+    try {
+      const lines = (await this.deps.localKeys?.()) ?? [];
+      return [...new Set(lines.map((line) => line.split(" ").slice(0, 2).join(" ")).filter(isCanonicalPublicKey))].slice(0, 8);
+    } catch {
+      return [];
+    }
+  }
+
+  async list(): Promise<CloudTeams> {
+    const [store, config, rosters] = await Promise.all([this.store.read(), this.config(), this.deps.rosters?.() ?? Promise.resolve(new Map<string, readonly CloudMember[]>())]);
+    return teamsView(store, config.hosts, rosters, this.contacts);
+  }
+
+  private async changed(): Promise<CloudTeams> {
+    const teams = await this.list();
+    this.deps.onChanged?.(teams);
+    return teams;
+  }
+
+  private note(hostId: string, ok: boolean, error?: unknown): void {
+    const previous = this.contacts.get(hostId);
+    const at = this.now();
+    if (ok) this.contacts.set(hostId, { at, ok, reason: "unknown", lastOnlineAt: at });
+    else {
+      const reason = error instanceof HelperTransportError ? error.unreachable : "unknown";
+      this.contacts.set(hostId, { at, ok, reason, lastOnlineAt: previous?.lastOnlineAt ?? null });
+    }
+  }
+
+  private async call(host: Pick<RemoteHostConfig, "id" | "ssh">, cmd: string, args: Record<string, unknown>): Promise<unknown> {
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      const data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd, args });
+      this.note(host.id, true);
+      return data;
+    } catch (error) {
+      this.note(host.id, !(error instanceof HelperTransportError), error);
+      throw error;
+    }
+  }
+
+  private async teamOf(teamId: string): Promise<StoredTeam | null> {
+    return (await this.store.read()).teams.find((team) => team.record.id === teamId) ?? null;
+  }
+
+  private putTeam(stored: StoredTeam): Promise<void> {
+    return this.store.mutate((file) => ({ store: { teams: [...file.teams.filter((team) => team.record.id !== stored.record.id), stored] }, result: undefined }));
+  }
+
+  private dropTeam(teamId: string): Promise<void> {
+    return this.store.mutate((file) => ({ store: { teams: file.teams.filter((team) => team.record.id !== teamId) }, result: undefined }));
+  }
+
+  /** 本机的、指着这个团队电脑的 host（remote.json 里还在的） */
+  private mappedHosts(stored: StoredTeam, config: RemoteConfig): { computerId: string; host: RemoteHostConfig }[] {
+    const out: { computerId: string; host: RemoteHostConfig }[] = [];
+    for (const [computerId, hostId] of Object.entries(stored.hosts)) {
+      const host = config.hosts.find((each) => each.id === hostId);
+      if (host !== undefined) out.push({ computerId, host });
+    }
+    return out;
+  }
+
+  /** 全部：先把还没连上过的旧互联电脑迁过来，再同步每个团队 */
+  sync(teamId?: string): Promise<TeamResult> {
+    return this.serial(async () => {
+      if (teamId === undefined || isProvisionalTeamId(teamId)) await this.migrate(teamId === undefined ? null : teamId.slice(3));
+      const store = await this.store.read();
+      for (const team of store.teams) if (teamId === undefined || team.record.id === teamId) await this.syncTeam(team.record.id);
+      return { ok: true, teams: await this.changed() };
+    });
+  }
+
+  /** 升级前加的、还没归到任何团队的本机电脑：team-get 让那边（第一次）定下团队，本机记下 */
+  private async migrate(onlyHost: string | null): Promise<void> {
+    const config = await this.config();
+    const store = await this.store.read();
+    const claimed = new Set(store.teams.flatMap((team) => Object.values(team.hosts)));
+    const keys = await this.keys();
+    for (const host of config.hosts) {
+      if (claimed.has(host.id) || (onlyHost !== null && host.id !== onlyHost)) continue;
+      let data: unknown;
+      try {
+        data = await this.call(host, "team-get", { ...(host.me === null ? {} : { identityId: host.me.id, keys }), seedName: migratedTeamName(host.name), address: host.ssh });
+      } catch {
+        continue;
+      }
+      const reply = parseReply(data);
+      if (reply === null) continue;
+      await this.adopt(reply, host, host.me);
+    }
+  }
+
+  /** 读到一份团队记录：并进缓存，把这台本机电脑记成它的那一台 */
+  private adopt(reply: Reply, host: RemoteHostConfig, me: CloudPerson | null): Promise<void> {
+    return this.store.mutate((file) => {
+      const have = file.teams.find((team) => team.record.id === reply.team.id);
+      const teams = file.teams.map((team) => ({ ...team, hosts: Object.fromEntries(Object.entries(team.hosts).filter(([, id]) => id !== host.id)) }));
+      const meId = me !== null && !reply.removed && recordView(reply.team).members.some((member) => member.id === me.id) ? me.id : (have?.me ?? null);
+      const stored: StoredTeam = {
+        record: reply.team,
+        me: meId,
+        hosts: { ...(have?.hosts ?? {}), [reply.self]: host.id },
+        seenAt: this.now(),
+        writer: have?.writer ?? newTeamComputerId(),
+        invites: have?.invites ?? [],
+      };
+      return { store: { teams: [...teams.filter((team) => team.record.id !== reply.team.id), stored] }, result: undefined };
+    });
+  }
+
+  /**
+   * 一轮：手里那份依次交给每台连得上的，每台回合并后的，接着交下一台；一轮下来手里是最新的，
+   * 再交给第一轮里拿到的不是最新那份的几台。团队里多了本机还没有的电脑就加上（用团队记录里它的地址）；
+   * 团队去掉了的电脑本机不再用；我被移出了团队，本机丢掉这个团队与它的电脑
+   */
+  private async syncTeam(teamId: string, again = true): Promise<void> {
+    let stored = await this.teamOf(teamId);
+    if (stored === null) return;
+    stored = await this.addMissingHosts(stored);
+    const config = await this.config();
+    let current = stored.record;
+    const keys = await this.keys();
+    const reached: { computerId: string; host: RemoteHostConfig; got: TeamRecord }[] = [];
+    const gone: string[] = [];
+    let removed = false;
+    for (const { computerId, host } of this.mappedHosts(stored, config)) {
+      if (this.contacts.get(host.id)?.ok !== true) await this.deps.trustHost?.(host.ssh, recordFingerprints(current, computerId));
+      try {
+        const data = await this.call(host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, address: host.ssh });
+        const reply = parseReply(data);
+        if (reply === null) continue;
+        current = reply.team;
+        reached.push({ computerId, host, got: reply.team });
+      } catch (error) {
+        if (error instanceof HelperCallError && error.code === "dropped") gone.push(computerId);
+        else if (error instanceof HelperCallError && error.code === "removed") removed = true;
+      }
+    }
+    for (const each of reached) {
+      if (sameRecord(each.got, current)) continue;
+      try {
+        await this.call(each.host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current });
+      } catch {
+        // 下一次同步再交
+      }
+    }
+    if (removed) {
+      await this.forgetTeam(stored);
+      return;
+    }
+    const view = recordView(current);
+    const inTeam = new Set(view.computers.map((computer) => computer.id));
+    const hosts = Object.fromEntries(Object.entries(stored.hosts).filter(([computerId]) => inTeam.has(computerId) && !gone.includes(computerId)));
+    for (const [computerId, hostId] of Object.entries(stored.hosts)) if (hosts[computerId] === undefined) await this.deps.removeHost?.(hostId);
+    const me = stored.me !== null && view.members.some((member) => member.id === stored?.me) ? stored.me : null;
+    if (stored.me !== null && me === null) {
+      await this.forgetTeam(stored);
+      return;
+    }
+    await this.putTeam({ ...stored, record: current, hosts, me, seenAt: reached.length > 0 ? this.now() : stored.seenAt });
+    const fresh = view.computers.some((computer) => hosts[computer.id] === undefined && computer.addresses.length > 0);
+    if (again && fresh) await this.syncTeam(teamId, false);
+  }
+
+  /** 被移出团队：本机不再显示它，它的电脑本机也不再用（互联电脑上的东西不动） */
+  private async forgetTeam(stored: StoredTeam): Promise<void> {
+    for (const hostId of Object.values(stored.hosts)) await this.deps.removeHost?.(hostId);
+    await this.dropTeam(stored.record.id);
+  }
+
+  /** 团队记录里有、本机还没有的电脑：照团队记录里的地址加进 remote.json（我用团队里的同一个 id） */
+  private async addMissingHosts(stored: StoredTeam): Promise<StoredTeam> {
+    if (stored.me === null) return stored;
+    const view = recordView(stored.record);
+    const me = view.members.find((member) => member.id === stored.me);
+    if (me === undefined) return stored;
+    const config = await this.config();
+    const missing = view.computers.filter((computer) => !config.hosts.some((host) => host.id === stored.hosts[computer.id]) && computer.addresses[0] !== undefined);
+    if (missing.length === 0) return stored;
+    const hosts = { ...stored.hosts };
+    await mutateRemoteConfig(this.deps.configPath, (now) => {
+      const taken = new Set(now.hosts.map((host) => host.name));
+      const added: RemoteHostConfig[] = [];
+      for (const computer of missing) {
+        const ssh = computer.addresses[0] ?? "";
+        const existing = now.hosts.find((host) => sameSshAddress(host.ssh, ssh));
+        if (existing !== undefined) continue;
+        const name = uniqueName(computer.name, taken);
+        taken.add(name);
+        const host: RemoteHostConfig = { id: newHostId(), name, ssh, claudeConfigDir: null, claudePath: null, me: { id: me.id, name: me.name } };
+        hosts[computer.id] = host.id;
+        added.push(host);
+      }
+      return { ...now, hosts: [...now.hosts, ...added] };
+    });
+    this.deps.requestSidebarSync?.();
+    const next = { ...stored, hosts };
+    await this.putTeam(next);
+    return next;
+  }
+
+  async create(name: string, myName: string): Promise<TeamCreateResult> {
+    const writer = newTeamComputerId();
+    const me: CloudPerson = { id: newPersonId(), name: myName.trim() };
+    const record = localTeamRecord({ name: name.trim(), me, keys: await this.keys(), writer, now: this.now() });
+    await this.putTeam({ record, me: me.id, hosts: {}, seenAt: null, writer, invites: [] });
+    return { ok: true, teams: await this.changed(), teamId: record.id };
+  }
+
+  /** 在团队一台连得上的电脑上改，改完带到别的电脑；团队还没有电脑就只改本机这份 */
+  private async edit(teamId: string, edit: Record<string, unknown>, avoid: string | null = null): Promise<{ ok: true; stored: StoredTeam } | { ok: false; failure: TeamFailure; detail: string }> {
+    if (isProvisionalTeamId(teamId)) return { ok: false, failure: "provisional", detail: "this linked computer has not been reached since the upgrade" };
+    const stored = await this.teamOf(teamId);
+    if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
+    if (stored.me === null) return { ok: false, failure: "removed", detail: "you are not a member of this team" };
+    const config = await this.config();
+    let last: { failure: TeamFailure; detail: string } = { failure: "offline", detail: "no computer of this team could be reached" };
+    for (const { computerId, host } of this.mappedHosts(stored, config)) {
+      if (computerId === avoid) continue;
+      try {
+        const reply = parseReply(await this.call(host, "team-edit", { identityId: stored.me, edit, keys: await this.keys() }));
+        if (reply === null) return { ok: false, failure: "invalid", detail: "team-edit returned an unexpected shape" };
+        const next = { ...stored, record: reply.team, seenAt: this.now() };
+        await this.putTeam(next);
+        await this.syncTeam(teamId);
+        return { ok: true, stored: (await this.teamOf(teamId)) ?? next };
+      } catch (error) {
+        last = failureOf(error);
+        if (last.failure !== "offline") return { ok: false, ...last };
+      }
+    }
+    return { ok: false, ...last };
+  }
+
+  rename(teamId: string, name: string): Promise<TeamResult> {
+    return this.serial(async () => {
+      const stored = await this.teamOf(teamId);
+      if (stored !== null && recordView(stored.record).computers.length === 0) {
+        if (recordView(stored.record).members.find((member) => member.id === stored.me)?.role !== "manager") return { ok: false, failure: "not-manager", detail: "only managers rename the team" };
+        await this.putTeam({ ...stored, record: renameLocal(stored.record, name.trim(), stored.writer, this.now()) });
+        return { ok: true, teams: await this.changed() };
+      }
+      const result = await this.edit(teamId, { kind: "rename", name: name.trim() });
+      return result.ok ? { ok: true, teams: await this.changed() } : result;
+    });
+  }
+
+  setRole(teamId: string, personId: string, role: TeamRole): Promise<TeamResult> {
+    return this.serial(async () => {
+      const result = await this.edit(teamId, { kind: "role", personId, role });
+      return result.ok ? { ok: true, teams: await this.changed() } : result;
+    });
+  }
+
+  /** 每台连得上的当场删；连不上的记在团队记录里，下次有管理员的 Orbita 连上它就删 */
+  removeMember(teamId: string, personId: string): Promise<TeamRemoveMemberResult> {
+    return this.serial(async () => {
+      const stored = await this.teamOf(teamId);
+      if (stored !== null && stored.me === personId) return { ok: false, failure: "self", detail: "you cannot remove yourself" };
+      const result = await this.edit(teamId, { kind: "remove", personId });
+      if (!result.ok) return result;
+      const view = recordView(result.stored.record);
+      const pending = view.removals.find((removal) => removal.personId === personId)?.pending ?? [];
+      const done = view.computers.map((computer) => computer.id).filter((id) => !pending.includes(id));
+      return { ok: true, teams: await this.changed(), done, pending: pending.filter((id) => view.computers.some((computer) => computer.id === id)) };
+    });
+  }
+
+  /** 全队都不再用它；那台上的账号、文件、team.json 都不动（之后交给它的记录它会拒：dropped） */
+  removeComputer(teamId: string, computerId: string): Promise<TeamResult> {
+    return this.serial(async () => {
+      const stored = await this.teamOf(teamId);
+      if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
+      const others = recordView(stored.record).computers.filter((computer) => computer.id !== computerId);
+      if (others.length === 0) return { ok: false, failure: "invalid", detail: "a team keeps at least one computer" };
+      const result = await this.edit(teamId, { kind: "drop", computerId }, computerId);
+      if (!result.ok) return result;
+      const hostId = stored.hosts[computerId];
+      if (hostId !== undefined) await this.deps.removeHost?.(hostId);
+      const now = await this.teamOf(teamId);
+      if (now !== null) await this.putTeam({ ...now, hosts: Object.fromEntries(Object.entries(now.hosts).filter(([id]) => id !== computerId)) });
+      return { ok: true, teams: await this.changed() };
+    });
+  }
+
+  async accountCheck(teamId: string, draft: CloudComputerDraft): Promise<TeamAccountCheckResult> {
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, draft.ssh);
+      const data = await callHelper<unknown>(this.deps.exec, draft.ssh, helperPath, { cmd: "team-get", args: {} });
+      const holding = parseTeamAccountHolding(isObject(data) ? data["holding"] : null);
+      if (holding === null) return { ok: false, failure: "invalid", detail: "team-get returned an unexpected shape" };
+      return { ok: true, holding, fit: accountFit(holding, teamId) };
+    } catch (error) {
+      const failed = failureOf(error);
+      return { ok: false, failure: failed.failure === "offline" ? "offline" : "invalid", detail: failed.detail };
+    }
+  }
+
+  /** 管理员把一个账号加进团队：那边装上团队记录（成员的钥匙随之写进去），本机记下这台、我用团队里的同一个 id */
+  addComputer(teamId: string, draft: CloudComputerDraft): Promise<TeamAddComputerResult> {
+    return this.serial(async () => {
+      if (isProvisionalTeamId(teamId)) return { ok: false, failure: "provisional", detail: "sync this team first" };
+      const stored = await this.teamOf(teamId);
+      if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
+      if (stored.me === null) return { ok: false, failure: "removed", detail: "you are not a member of this team" };
+      const config = await this.config();
+      if (config.hosts.some((host) => sameSshAddress(host.ssh, draft.ssh))) return { ok: false, failure: "duplicate", detail: `${draft.ssh} is already added` };
+      const computerId = newTeamComputerId();
+      const hostId = newHostId();
+      let reply: Reply | null;
+      try {
+        reply = parseReply(
+          await this.call({ id: hostId, ssh: draft.ssh }, "team-put", { identityId: stored.me, keys: await this.keys(), team: stored.record, join: { computerId, name: draft.name.trim() }, address: draft.ssh }),
+        );
+      } catch (error) {
+        return { ok: false, ...failureOf(error) };
+      }
+      if (reply === null) return { ok: false, failure: "invalid", detail: "team-put returned an unexpected shape" };
+      const me = recordView(reply.team).members.find((member) => member.id === stored.me);
+      if (me === undefined) return { ok: false, failure: "invalid", detail: "the team record lost me" };
+      await mutateRemoteConfig(this.deps.configPath, (now) => {
+        const name = uniqueName(draft.name.trim(), new Set(now.hosts.map((host) => host.name)));
+        const host: RemoteHostConfig = { id: hostId, name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: { id: me.id, name: me.name } };
+        return { ...now, hosts: [...now.hosts, host] };
+      });
+      await this.putTeam({ ...stored, record: reply.team, hosts: { ...stored.hosts, [reply.self]: hostId }, seenAt: this.now() });
+      await this.syncTeam(teamId);
+      this.deps.requestSidebarSync?.();
+      return { ok: true, teams: await this.changed(), computerId: reply.self, localId: hostId };
+    });
+  }
+
+  /** 一份码给整个团队：同一把临时钥装到每台连得上的电脑（各台各记一份邀请，各自一次性、24 小时） */
+  inviteCreate(teamId: string): Promise<TeamInviteCreateResult> {
+    return this.serial(async () => {
+      if (isProvisionalTeamId(teamId)) return { ok: false, failure: "provisional", detail: "sync this team first" };
+      const stored = await this.teamOf(teamId);
+      if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
+      if (stored.me === null) return { ok: false, failure: "removed", detail: "you are not a member of this team" };
+      const config = await this.config();
+      const fresh = freshInviteSecret();
+      const at: Record<string, string> = {};
+      let expiresAt = Number.MAX_SAFE_INTEGER;
+      let first: { computerId: string; localId: string } | null = null;
+      let last: { failure: TeamFailure | "unsupported"; detail: string } = { failure: "offline", detail: "no computer of this team could be reached" };
+      const mapped = this.mappedHosts(stored, config);
+      for (const { computerId, host } of mapped) {
+        try {
+          const data = await this.call(host, "invite-create", { identityId: stored.me, key: fresh.publicLine });
+          const invite = isObject(data) && isObject(data["invite"]) ? data["invite"] : null;
+          const id = invite?.["id"];
+          const expires = invite?.["expiresAt"];
+          if (typeof id !== "string" || typeof expires !== "number") continue;
+          at[computerId] = id;
+          expiresAt = Math.min(expiresAt, expires);
+          first ??= { computerId, localId: host.id };
+        } catch (error) {
+          if (error instanceof HelperCallError && error.code === "unknown-command") last = { failure: "unsupported", detail: error.message };
+          else if (error instanceof HelperCallError && error.code === "not-allowed") return { ok: false, failure: "not-allowed", detail: error.message };
+          else last = failureOf(error);
+        }
+      }
+      if (first === null) return { ok: false, ...last };
+      const invite = { id: randomBytes(16).toString("hex"), expiresAt, at };
+      const now = this.now();
+      const invites = [...stored.invites.filter((each) => each.expiresAt > now), invite];
+      await this.putTeam({ ...stored, invites });
+      const missed = recordView(stored.record).computers.map((computer) => computer.id).filter((id) => at[id] === undefined);
+      return {
+        ok: true,
+        code: fresh.codeFor(expiresAt, teamInviteTag(teamId)),
+        invite: { id: invite.id, expiresAt, computers: Object.keys(at) },
+        computerId: first.computerId,
+        localId: first.localId,
+        missed,
+        invites: invites.map((each) => ({ id: each.id, expiresAt: each.expiresAt, computers: Object.keys(each.at) })),
+      };
+    });
+  }
+
+  inviteWithdraw(teamId: string, inviteId: string): Promise<TeamInviteWithdrawResult> {
+    return this.serial(async () => {
+      const stored = await this.teamOf(teamId);
+      if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
+      const invite = stored.invites.find((each) => each.id === inviteId);
+      const config = await this.config();
+      const left: Record<string, string> = {};
+      for (const [computerId, perComputer] of Object.entries(invite?.at ?? {})) {
+        const host = config.hosts.find((each) => each.id === stored.hosts[computerId]);
+        try {
+          if (host === undefined) throw new Error("not on this device");
+          await this.call(host, "invite-withdraw", { identityId: stored.me, inviteId: perComputer });
+        } catch {
+          left[computerId] = perComputer;
+        }
+      }
+      const invites = stored.invites.flatMap((each) => (each.id !== inviteId ? [each] : Object.keys(left).length > 0 ? [{ ...each, at: left }] : []));
+      await this.putTeam({ ...stored, invites });
+      return { ok: true, invites: invites.map((each) => ({ id: each.id, expiresAt: each.expiresAt, computers: Object.keys(each.at) })) };
+    });
+  }
+
+  /**
+   * 被邀请方：第一台已经用码登记过本机公钥。在那台起一次名（新的 id），读出团队，团队的每台都加进本机（同一个 id）；
+   * 别的电脑用同一把临时钥登记本机公钥，登记不上的等队友的 Orbita 把名册（连同我的钥匙）带过去
+   */
+  join(draft: CloudComputerDraft, name: string): Promise<TeamJoinResult> {
+    return this.serial(async () => {
+      try {
+        return await this.joinInner(draft, name);
+      } finally {
+        await this.deps.dropTeamInvite?.();
+      }
+    });
+  }
+
+  private async joinInner(draft: CloudComputerDraft, name: string): Promise<TeamJoinResult> {
+    const config = await this.config();
+    if (config.hosts.some((host) => sameSshAddress(host.ssh, draft.ssh))) return { ok: false, failure: "duplicate", detail: `${draft.ssh} is already added` };
+    const hostId = newHostId();
+    const target = { id: hostId, ssh: draft.ssh };
+    const keys = await this.keys();
+    const identityId = newPersonId();
+    let reply: Reply | null;
+    try {
+      const named: unknown = await this.call(target, "name-set", { identityId, name: name.trim(), keys });
+      if (!isObject(named) || named["id"] !== identityId) return { ok: false, failure: "invalid", detail: "name-set returned an unexpected shape" };
+      reply = parseReply(await this.call(target, "team-get", { identityId, keys, seedName: migratedTeamName(draft.name), address: draft.ssh }));
+    } catch (error) {
+      return { ok: false, ...failureOf(error) };
+    }
+    if (reply === null) return { ok: false, failure: "invalid", detail: "team-get returned an unexpected shape" };
+    const team = reply.team;
+    const me = recordView(team).members.find((member) => member.id === identityId);
+    if (me === undefined || !isPersonId(me.id)) return { ok: false, failure: "invalid", detail: "the team record does not list me" };
+    const firstName = recordView(team).computers.find((computer) => computer.id === reply?.self)?.name ?? draft.name.trim();
+    await mutateRemoteConfig(this.deps.configPath, (now) => {
+      const host: RemoteHostConfig = {
+        id: hostId,
+        name: uniqueName(firstName, new Set(now.hosts.map((each) => each.name))),
+        ssh: draft.ssh,
+        claudeConfigDir: draft.claudeConfigDir,
+        claudePath: null,
+        me: { id: me.id, name: me.name },
+      };
+      return { ...now, hosts: [...now.hosts, host] };
+    });
+    const existing = await this.teamOf(team.id);
+    await this.putTeam({ record: team, me: identityId, hosts: { ...(existing?.hosts ?? {}), [reply.self]: hostId }, seenAt: this.now(), writer: existing?.writer ?? newTeamComputerId(), invites: existing?.invites ?? [] });
+    const saved = await this.teamOf(team.id);
+    if (saved === null) return { ok: false, failure: "invalid", detail: "the team was not stored" };
+    const withHosts = await this.addMissingHosts(saved);
+    const after = await this.config();
+    const computers: TeamJoinComputer[] = [{ computerId: reply.self, outcome: "joined" }];
+    for (const { computerId, host } of this.mappedHosts(withHosts, after)) {
+      if (computerId === reply.self) continue;
+      await this.deps.trustHost?.(host.ssh, recordFingerprints(team, computerId));
+      const redeemed = (await this.deps.redeemTeamInvite?.(host.ssh)) ?? null;
+      computers.push({ computerId, outcome: redeemed?.ok === true ? "joined" : "waiting" });
+    }
+    for (const computer of recordView(team).computers) {
+      if (!computers.some((each) => each.computerId === computer.id)) computers.push({ computerId: computer.id, outcome: "waiting" });
+    }
+    await this.syncTeam(team.id);
+    this.deps.requestSidebarSync?.();
+    return { ok: true, teams: await this.changed(), teamId: team.id, computers };
+  }
+
+  /** 测试与 fixture 用：直接看缓存 */
+  snapshot(): Promise<TeamStoreFile> {
+    return this.store.read();
+  }
+}
