@@ -34,7 +34,7 @@ import { useFileTree } from "./useFileTree";
 import { useWorkspaceFiles } from "./useWorkspaceFiles.ts";
 import { WorkspaceFileList } from "./WorkspaceFileList";
 import { effectiveScope, filterWorkspaceFiles, scopeAvailable, sourceTitle, type FilesScope } from "./workspace-files-view.ts";
-import { workspaceControlsShown } from "./chat-files-view.ts";
+import { docRootFor, workspaceControlsShown } from "./chat-files-view.ts";
 import { Segmented } from "../settings/SettingControls";
 import { flushAllDocxForLeave, flushDocxForLeave } from "../docx/docx-flush.ts";
 import {
@@ -1434,7 +1434,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
 
   /** 新建文档 / 演示文稿：在当前工作区根下建好，文件树重拉，开成标签并直接进编辑 */
   const createDocument = (kind: DocKind): void => {
-    const root = tree.roots.find((candidate) => candidate.kind === "workspace" && candidate.exists);
+    const root = docRootFor(tree.roots, props.chat === true);
     if (root === undefined) {
       setActionError(t.doc.newFailed(t.files.rootsFailed));
       return;
@@ -2190,7 +2190,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
           >
             <Icon name={tree.refreshing ? "loader-circle" : "folder-sync"} size={16} strokeWidth={1.8} spin={tree.refreshing} />
           </PanelIconButton>
-          {docsSlidesOn && (
+          {docsSlidesOn && (props.chat !== true || docRootFor(tree.roots, true) !== undefined) && (
             <Menu
               items={[
                 { id: "doc", label: t.doc.newDoc, icon: FEATURE_ICON.doc, onSelect: () => createDocument("doc") },
