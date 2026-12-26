@@ -51,6 +51,7 @@ const environment = {
   planFirst: false,
   pluginTools: false,
   cloudSessions: false,
+  featuresOff: [],
 };
 
 describe("turnFields", () => {
@@ -81,6 +82,14 @@ describe("turnFields", () => {
   test("cloudSessions 原样进命令：配了互联电脑 = true（runtime 据此注册 read_others），没配 = false", () => {
     assert.equal(turnFields(input, provider, "/pi", "/a", [], { ...environment, cloudSessions: true }).cloudSessions, true);
     assert.equal(turnFields(input, provider, "/pi", "/a", [], environment).cloudSessions, false);
+  });
+
+  test("featuresOff：全开时键不出现（命令与以前一字不差），有关着的项才带", () => {
+    assert.equal("featuresOff" in turnFields(input, provider, "/pi", "/a", [], environment), false);
+    assert.deepEqual(
+      turnFields(input, provider, "/pi", "/a", [], { ...environment, featuresOff: ["memory", "office"] }).featuresOff,
+      ["memory", "office"],
+    );
   });
 
   // 续会话的唯一通路：renderer 的 resume → 命令的 piSessionFile → runtime 的 SessionManager.open。

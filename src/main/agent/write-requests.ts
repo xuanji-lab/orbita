@@ -7,7 +7,8 @@
  * 按会话归属查（session meta 的 workspaceId；没有工作区的会话报错——
  * 「workspace」对它没有指称，宁可报错也不猜成 global）。
  */
-import type { AgentEvent } from "../../shared/agent-ipc.ts";
+import type { AgentEvent, PreferenceWriteOutcome } from "../../shared/agent-ipc.ts";
+import { ANSWER_PREFERENCE_MAX_LENGTH, type AppSettings, type SettingsPatch } from "../../shared/settings.ts";
 import { isMcpServerName, parseServer, type McpStatus } from "../../shared/mcp.ts";
 import type { SkillScope } from "../../shared/skill.ts";
 import type { SkillStore } from "../skill/store.ts";
@@ -43,6 +44,30 @@ export async function applySkillWrite(
     return { ok: true, path: (await skills.locateDir(event.slug)) ?? undefined };
   } catch (cause) {
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
+export async function applyPreferenceWrite(
+  write: (patch: SettingsPatch) => Promise<AppSettings>,
+  event: Extract<AgentEvent, { type: "preferenceWriteRequest" }>,
+): Promise<{ outcome: PreferenceWriteOutcome; settings?: AppSettings }> {
+  if (event.text.length > ANSWER_PREFERENCE_MAX_LENGTH) {
+    return {
+      outcome: {
+        ok: false,
+        error: `The text is ${event.text.length} characters; the limit is ${ANSWER_PREFERENCE_MAX_LENGTH}. Shorten it and try again.`,
+      },
+    };
+  }
+  try {
+    const settings = await write(
+      event.scope === "global"
+        ? { answerPreference: event.text }
+        : { workspaceAnswerPreferences: { [event.workspaceId]: event.text } },
+    );
+    return { outcome: { ok: true }, settings };
+  } catch (cause) {
+    return { outcome: { ok: false, error: cause instanceof Error ? cause.message : String(cause) } };
   }
 }
 

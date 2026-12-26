@@ -24,6 +24,8 @@ import {
   effectiveGuestAllowExe,
   effectiveGuestBrowser,
   effectiveLanguage,
+  featureOn,
+  featuresOff,
   lastUsedPair,
   type Language,
   type ThemePreference,
@@ -34,7 +36,7 @@ import { OFFICECLI_PATH_ENV, resolveOfficecliPath } from "./agent/officecli-bin.
 import { PI_PACKAGE_DIR_ENV, piPackageDir } from "./agent/pi-package.ts";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { applyMcpWrite, applySkillWrite } from "./agent/write-requests.ts";
+import { applyMcpWrite, applyPreferenceWrite, applySkillWrite } from "./agent/write-requests.ts";
 import { applyReadTask } from "./session/read-task.ts";
 import { applyReadOthers, createMyCloudSessions } from "./remote/read-others.ts";
 import { registerImportIpc } from "./session/import-ipc.ts";
@@ -100,6 +102,7 @@ import { BoardTemplateStore, PluginBoards, boardPluginsIn } from "./plugin/board
 import { registerChatEmbedIpc } from "./chat-embed/ipc.ts";
 import { registerBoardIpc } from "./plugin/board-ipc.ts";
 import { BOARD_TEMPLATES_DIR } from "../shared/plugin-board.ts";
+import { builtinPluginsOff } from "../shared/plugin.ts";
 import { registerPluginIpc } from "./plugin/ipc.ts";
 import { PanelFrames, isPanelFrameUrl } from "./plugin/panel-frame.ts";
 import { installPanelProtocol, registerPanelScheme } from "./plugin/panel-protocol.ts";
@@ -563,6 +566,7 @@ void app.whenReady().then(async () => {
     void keepAwake.sync().catch(() => undefined);
     // 切了语言，电脑使用那批文案下一条回执就跟上（与 consent 文本同一套「现读」纪律）
     setComputerUseUiLanguage(effectiveLanguage(next.language));
+    syncMemoryFeature(featureOn(next, "memory"));
   });
   registerWindowIpc();
   const initialSettings = await settings.read();
@@ -880,6 +884,12 @@ void app.whenReady().then(async () => {
     appVersion: app.getVersion(),
   });
   registerBrowserIpc(browserSandbox, settings, configDir);
+  const browserOn = async (): Promise<boolean> => featureOn(await settings.read(), "browser");
+  const openLocalPage = async (path: string): Promise<void> => {
+    if (await browserOn()) return browserSandbox.openLocalFile(path);
+    const failure = await shell.openPath(path);
+    if (failure !== "") throw new Error(failure);
+  };
   mainWindows.onLastClosed(() => {
     // 窗口全关 = 没有人能回答授权提问：按**拒绝**结掉（与「本轮结束」不同，这条路上
     // 「没人能答」本身就是拒绝）。紧接着应用会退出，这次写可能是 best-effort——
@@ -1464,6 +1474,13 @@ void app.whenReady().then(async () => {
       });
       return;
     }
+    if (event.type === "preferenceWriteRequest") {
+      void applyPreferenceWrite((patch) => settings.write(patch), event).then(({ outcome, settings: next }) => {
+        agentHost.answerPreferenceWrite(event.requestId, outcome);
+        if (next !== undefined) broadcastAgentEvent({ type: "settingsChanged", settings: next });
+      });
+      return;
+    }
     if (event.type === "mcpWriteRequest") {
       void applyMcpWrite(mcp, () => agentHost.mcpReload(), (name) => mcpIpc.statusOf(name), event).then(
         (result) => {
@@ -2036,12 +2053,20 @@ void app.whenReady().then(async () => {
     // 提取调用失败留账的），init 里没有模型就只能干等用户下一句话。setChore
     // 以前没有任何调用点，init 永远不带模型（2026-10-29 实例 memui 实测：重启后
     // 「有待提取的事件段，但没有家务活模型」，三个段挂着不提）
-    if (!memoryHost.isRunning()) memoryHost.setChore(await choreModelPayload(settings, providers));
+    // 记忆关着时服务仍会为记忆库的读写拉起：不给家务活模型，它就提不出新记忆
+    if (!memoryHost.isRunning()) memoryHost.setChore(memoryFeatureOn ? await choreModelPayload(settings, providers) : undefined);
     const started = await memoryHost.ensureStarted();
     if (!started) return false;
     await syncVectorConfig();
     memoryHost.setPower(powerMonitor.isOnBatteryPower());
     return true;
+  };
+  let memoryFeatureOn = featureOn(await settings.read(), "memory");
+  const syncMemoryFeature = (on: boolean): void => {
+    if (on === memoryFeatureOn) return;
+    memoryFeatureOn = on;
+    memoryHost.stop();
+    if (on) void ensureMemoryService().catch((cause: unknown) => console.error("[memory] 打开记忆后拉起服务失败", cause));
   };
   powerMonitor.on("on-battery", () => memoryHost.setPower(true));
   powerMonitor.on("on-ac", () => memoryHost.setPower(false));
@@ -2054,6 +2079,8 @@ void app.whenReady().then(async () => {
     readMeta: (id) => sessions.readMeta(id),
     readChore: () => choreModelPayload(settings, providers),
     settle: async (payload) => {
+      // 轮开始时记忆还开着、收尾前被关掉的那一轮也不记
+      if (!memoryFeatureOn) return;
       // 轮后兑现时确保服务在跑（崩溃后自愈；已拉起时这里是空操作）。
       // 没拉起来照样交给 host：它在「服务不在」时记一行带会话 / 轮号的丢弃诊断。
       // 抛错由跟踪器的 deliver 接住记日志（settle 的 Promise 在那里被 await）
@@ -2078,7 +2105,7 @@ void app.whenReady().then(async () => {
   };
   // 启动即拉起服务——启动清扫要处理上次退出留下的旧段（闲置追认 /
   // 半路提取续跑），不等第一轮对话才动。失败只记日志（下次轮后再试拉起）
-  void ensureMemoryService().catch((cause: unknown) => console.error("[memory] 启动 / 同步服务失败", cause));
+  if (memoryFeatureOn) void ensureMemoryService().catch((cause: unknown) => console.error("[memory] 启动 / 同步服务失败", cause));
   /*
    * 从历史生成：记忆系统上线前的聊天记录按历史时间正序逐轮喂给
    * 记忆服务。「处理过没有」只问段文件（主进程只读），任务快照落在 memory/ 外面——
@@ -2095,6 +2122,7 @@ void app.whenReady().then(async () => {
       return choice === undefined ? null : { providerId: choice.providerId, modelId: choice.modelId };
     },
     prepare: async () => {
+      if (!memoryFeatureOn) return "记忆在设置 › 功能里关着";
       const chore = await choreModelPayload(settings, providers);
       if (chore === undefined) return "没配家务活模型（设置 › 模型服务 › 家务活模型）";
       memoryHost.setChore(chore);
@@ -2194,7 +2222,7 @@ void app.whenReady().then(async () => {
     },
     agentHost,
     providers,
-    (sessionId, path) => browserSandbox.openSessionArtifact(sessionId, path),
+    (sessionId, path) => browserSandbox.openSessionArtifact(sessionId, path, openLocalPage),
     (ids, workspaceId) =>
       moveSessions(
         {
@@ -2283,6 +2311,7 @@ void app.whenReady().then(async () => {
     workspaces,
     reloadMcp: () => agentHost.mcpReload(),
     agentRequests: pluginAgent,
+    pluginsOff: async () => builtinPluginsOff(featuresOff(await settings.read())),
     listDrafts: () =>
       scanDrafts({
         workspaces: () => workspaces.list(),
@@ -2392,7 +2421,7 @@ void app.whenReady().then(async () => {
   // 文件面板（fs:roots / fs:list / fs:reveal / fs:write-xlsx）：根每次现算，不缓存。
   // 网格写回要把人的改动记进 Office 的那份改动清单（与 edit_office 同一批），所以放在
   // office 之后建——那一个是进程级单例，agent 的 read_office / edit_office 也用它。
-  registerFilesIpc(workspaces, sessions, (path) => browserSandbox.openLocalFile(path), mediaTokens, office);
+  registerFilesIpc(workspaces, sessions, (path) => openLocalPage(path), mediaTokens, office);
   // 旧版本留在会话工作台里的空 office-backups（只删空目录，非空的旧备份一个字节都不动）
   void removeEmptyLegacyOfficeBackupDirs(join(configDir, "workbenches")).catch(() => undefined);
   // Word 导出：pandoc 探测 / 模板体检 / 内置默认模板的 IPC 面（设置页的「Word 导出」组）。
@@ -2557,6 +2586,7 @@ void app.whenReady().then(async () => {
     abort: (sessionId) => agentHost.abort(sessionId),
     notify: broadcastAutomationEvent,
     onActiveChange: (count) => void keepAwake.sync(count).catch((cause: unknown) => console.error("[automation] 阻止睡眠同步失败", cause)),
+    enabled: async () => featureOn(await settings.read(), "automation"),
   });
   const automationDeps: AutomationRequestDeps = {
     store: automationStore,
@@ -2664,7 +2694,12 @@ void app.whenReady().then(async () => {
    */
   const openLink = (url: string): void => {
     if (isWebLink(url)) {
-      void browserSandbox.open(url).catch((cause: unknown) => console.error("[browser] 链接打开失败", url, cause));
+      void browserOn()
+        .then(async (on) => {
+          if (on) await browserSandbox.open(url);
+          else await shell.openExternal(url);
+        })
+        .catch((cause: unknown) => console.error("[browser] 链接打开失败", url, cause));
     } else if (isSystemHandoffLink(url)) {
       void shell.openExternal(url);
     } else {
