@@ -5946,7 +5946,7 @@ export const zh: Messages = {
         reply: "他回给你的",
         tunnel: "常驻转发",
         line: "试一次这条线路",
-        side: "中转站谁来配",
+        side: "中转站谁来配？",
         prepare: "配好中转站",
       },
       need: {
@@ -5980,7 +5980,7 @@ export const zh: Messages = {
       busy: { checking: "正在查…", key: "正在生成…", tunnel: "正在装…", line: "正在试…" },
       say: {
         passwordOn: (computer) =>
-          `${lead(computer)}对经中转站进来的登录还收密码，而中转站会把这个端口对着整个互联网，所以先在终端里关掉：只关经中转站进来的，局域网和 Tailscale 里的登录照旧；sudo 会在那里问你的密码。`,
+          `要你在终端里关掉${spaced(computer)}经中转站进来的密码登录，局域网和 Tailscale 里的登录不受影响。`,
         passwordUnknown: (computer) =>
           `Orbita 查不出${spaced(computer)}对经中转站进来的登录收不收密码。在终端里到${spaced(computer)}上查一次：最后括号里有 password 或 keyboard-interactive，就是还收。`,
         keyMaking: (computer) => `Orbita 正在${spaced(computer)}上生成一把只给转发用的钥匙，不动你已有的钥匙。`,
@@ -6001,8 +6001,7 @@ export const zh: Messages = {
         tunnelByHand: (computer) => `${lead(computer)}上的助手是旧版，这一步要你来：在终端里运行这条，它在${spaced(computer)}上装一个开机就起、断了会重连的转发。跑完了点「做好了」。`,
         line: (computer, at) => `Orbita 经${spaced(at)}连一次，看对面是不是${trail(computer)}；对上了就加成一条线路。`,
         manualLine: "现在就可以试这条线路。",
-        side: "中转站你自己能登录上去，还是别人管着？",
-        prepare: "填上你在中转站上的登录，Orbita 给出一条命令：在终端里用你的账号登录上去，用 sudo 建好转发用的账号、放好钥匙、改好 ssh 配置；sudo 会在那里问你的密码。",
+        prepare: "填上你在中转站上的登录，在终端里跑一条命令；这个账号要能用 sudo。",
         sameAccount: "转发用的账号不能是你登录用的那个：那样你自己的账号就登录不上去了。",
         unreachable: (port) => `连不上中转站的 ${port} 端口。多半是云厂商那一层防火墙（安全组）没放行，那一层只有中转站的主人能开。把这句话发给他：`,
         firewallAsk: (host, port) => `请在云厂商的防火墙（安全组）里为 ${host} 放行 TCP ${port} 端口的入站连接。`,
@@ -6036,8 +6035,8 @@ export const zh: Messages = {
         install: "装上并连上",
         done: "做好了",
         test: "试一次",
-        sideSelf: "我能登录，有 sudo",
-        sideOwner: "别人管着",
+        sideSelf: "我自己",
+        sideOwner: "管它的人",
         copyAsk: "复制这句话",
         showScript: "看命令",
         hideScript: "收起命令",

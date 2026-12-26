@@ -241,10 +241,11 @@ export function relayPrepareNeedOf(facts: RelaySetupFacts, m: Messages["cloud"])
   return { kind: "prepare", script: fields.sshPort === null ? null : script, login, same, bad: fields.bad };
 }
 
-/** 中转站那头：先问谁来配；请主人配是消息与回话两步，自己配是一步 */
+/** 中转站那头：先问谁来配，没选之前两条路的步骤都不列；请主人配是消息与回话两步，自己配是一步 */
 function relaySideSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): { steps: Draft[]; ready: boolean } {
   const side = facts.draft.side ?? (facts.copied.message === true || facts.copied.reply === true ? "owner" : null);
   const sideStep: Draft = { id: "side", by: "person", done: side !== null, need: { kind: "choose-side" }, blocked: null };
+  if (side === null) return { steps: [sideStep], ready: false };
   if (side === "self") {
     const need = relayPrepareNeedOf(facts, m);
     const ready = target !== null && need.script !== null && facts.copied.prepared === true;

@@ -221,7 +221,7 @@ describe("步骤：Orbita 自己装", () => {
 describe("步骤：旧助手退回到给人复制命令", () => {
   it("relay-key 不认得：同样六步同样的次序；钥匙由人生成后贴回来，消息里是真的那一行，没有占位", () => {
     const base = { key: { state: "unavailable" as const }, ssh: "dev@192.168.1.20:2201" };
-    const p0 = plan({ ...base, draft: { host: "", port: "", account: "", sshPort: "" }, copied: {} });
+    const p0 = plan({ ...base, draft: { host: "", port: "", account: "", sshPort: "", side: "owner" }, copied: {} });
     strictEqual(p0.mode, "manual");
     deepStrictEqual(
       p0.steps.map((step) => [step.id, step.by]),
@@ -290,11 +290,12 @@ describe("手装的与 Orbita 装的是同一个服务", () => {
 });
 
 describe("关密码那一步的话：关的是谁的", () => {
-  it("只关经中转站进来的；局域网与 Tailscale 照旧；名字与做完后的那一句跟着变（中英）", () => {
-    const zhSay = zh.cloud.relaySteps.say.passwordOn("lab-pc");
-    ok(zhSay.includes("只关经中转站进来的") && zhSay.includes("局域网和 Tailscale 里的登录照旧") && zhSay.includes("sudo"), zhSay);
-    const enSay = en.cloud.relaySteps.say.passwordOn("lab-pc");
-    ok(enSay.includes("only logins through the relay") && enSay.includes("local network or over Tailscale stay as they are"), enSay);
+  it("一句话：要你在终端里关经中转站进来的；局域网与 Tailscale 不受影响；名字与做完后的那一句跟着变（中英）", () => {
+    strictEqual(zh.cloud.relaySteps.say.passwordOn("lab-pc"), "要你在终端里关掉 lab-pc 经中转站进来的密码登录，局域网和 Tailscale 里的登录不受影响。");
+    strictEqual(
+      en.cloud.relaySteps.say.passwordOn("lab-pc"),
+      "In the terminal, turn off password logins through the relay on lab-pc; logins on the local network and over Tailscale are not affected.",
+    );
     strictEqual(zh.cloud.relaySteps.name.password, "中转站来的只认钥匙");
     strictEqual(zh.cloud.relaySteps.fact.password, "中转站来的已不收密码");
     strictEqual(en.cloud.relaySteps.name.password, "Keys only via the relay");
@@ -305,9 +306,11 @@ describe("关密码那一步的话：关的是谁的", () => {
 describe("中转站那头谁来配", () => {
   const SELF: CloudRelayDraft = { host: "relay.example.net", port: "2222", account: "tunnel", sshPort: "", side: "self", login: "alex@relay.example.net" };
 
-  it("没选过：钥匙之后先问这一句；请主人配的两步排在后面还没开始", () => {
+  it("没选过：钥匙之后先问这一句；哪条路的步骤都还不列", () => {
     const p = plan({ draft: { ...DRAFT, side: undefined }, copied: {} });
-    deepStrictEqual(states(p), ["password:done", "key:done", "side:current", "message:not-yet", "reply:not-yet", "tunnel:not-yet", "line:not-yet"]);
+    deepStrictEqual(states(p), ["password:done", "key:done", "side:current", "tunnel:not-yet", "line:not-yet"]);
+    const manual = plan({ key: { state: "unavailable" }, draft: { ...DRAFT, side: undefined }, copied: {} });
+    deepStrictEqual(manual.steps.map((step) => step.id), ["password", "key", "side", "tunnel", "line"]);
     deepStrictEqual(need(p, "side"), { kind: "choose-side" });
   });
 

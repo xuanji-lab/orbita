@@ -282,7 +282,6 @@ export function RelaySteps(props: {
   const sideContent = (): ReactNode => (
     <SidePicker
       key={relaySideOf(state.draft) ?? "none"}
-      question={w.say.side}
       initial={relaySideOf(state.draft)}
       w={w}
       confirm={t.cloud.cards.action.confirm}
@@ -515,33 +514,30 @@ export function RelaySteps(props: {
 }
 
 /** 一个问题，选项在下面靠左，确定钉在右端、一开始就在，选了才能按 */
-function SidePicker(props: { question: string; initial: CloudRelaySide | null; w: Words; confirm: string; onConfirm: (side: CloudRelaySide) => void }) {
+function SidePicker(props: { initial: CloudRelaySide | null; w: Words; confirm: string; onConfirm: (side: CloudRelaySide) => void }) {
   const [picked, setPicked] = useState<CloudRelaySide | null>(props.initial);
   const choices: { side: CloudRelaySide; label: string }[] = [
     { side: "self", label: props.w.action.sideSelf },
     { side: "owner", label: props.w.action.sideOwner },
   ];
   return (
-    <>
-      <StepSay>{props.question}</StepSay>
-      <div className="cl-name-pick">
-        {choices.map((choice) => (
-          <button
-            key={choice.side}
-            type="button"
-            className="pv-btn line cl-name-pick-name"
-            aria-pressed={picked === choice.side}
-            data-relay-side={choice.side}
-            onClick={() => setPicked(choice.side)}
-          >
-            <span className="cl-name-pick-text">{choice.label}</span>
-          </button>
-        ))}
-        <button type="button" className="pv-btn line cl-name-pick-confirm" data-relay-action="side-confirm" disabled={picked === null} onClick={() => picked !== null && props.onConfirm(picked)}>
-          {props.confirm}
+    <div className="cl-name-pick">
+      {choices.map((choice) => (
+        <button
+          key={choice.side}
+          type="button"
+          className="pv-btn line cl-name-pick-name"
+          aria-pressed={picked === choice.side}
+          data-relay-side={choice.side}
+          onClick={() => setPicked(choice.side)}
+        >
+          <span className="cl-name-pick-text">{choice.label}</span>
         </button>
-      </div>
-    </>
+      ))}
+      <button type="button" className="pv-btn line cl-name-pick-confirm" data-relay-action="side-confirm" disabled={picked === null} onClick={() => picked !== null && props.onConfirm(picked)}>
+        {props.confirm}
+      </button>
+    </div>
   );
 }
 

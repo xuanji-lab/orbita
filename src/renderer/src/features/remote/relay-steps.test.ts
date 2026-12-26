@@ -78,8 +78,6 @@ describe("轮到哪一行、每行右边写什么（页面喂进去的事实）"
       "password:current Checking…",
       "key:todo Orbita makes it on lab-pc",
       "side:todo Needs your choice",
-      "message:todo Needs you to forward one message",
-      "reply:todo Needs the address and port the owner sends back",
       "tunnel:todo Orbita installs it on lab-pc",
       "line:todo Orbita connects once through the relay",
     ]);

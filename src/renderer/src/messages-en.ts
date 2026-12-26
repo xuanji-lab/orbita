@@ -6292,7 +6292,7 @@ export const en = {
         reply: "What the owner sent back",
         tunnel: "Always-on forwarding",
         line: "Try the line",
-        side: "Who sets up the relay",
+        side: "Who sets up the relay?",
         prepare: "Set up the relay",
       },
       need: {
@@ -6326,7 +6326,7 @@ export const en = {
       busy: { checking: "Checking…", key: "Making…", tunnel: "Installing…", line: "Trying…" },
       say: {
         passwordOn: (computer: string) =>
-          `${computer} still takes passwords for logins that come through the relay, and the relay puts this port on the open internet, so turn that off in the terminal first: only logins through the relay are affected, logins on your local network or over Tailscale stay as they are. sudo asks for your password there.`,
+          `In the terminal, turn off password logins through the relay on ${computer}; logins on the local network and over Tailscale are not affected.`,
         passwordUnknown: (computer: string) =>
           `Orbita can't tell whether ${computer} takes passwords for logins through the relay. Check on ${computer} in the terminal: if the last brackets list password or keyboard-interactive, it still does.`,
         keyMaking: (computer: string) => `Orbita is making a key on ${computer} that is only used for forwarding. Your other keys are not touched.`,
@@ -6349,9 +6349,7 @@ export const en = {
           `The helper on ${computer} is older, so this step is yours: run this in the terminal. It installs forwarding on ${computer} that starts at boot and reconnects. Press Done when it has run.`,
         line: (computer: string, at: string) => `Orbita connects once through ${at} and checks that ${computer} answers; if it does, the line is added.`,
         manualLine: "You can try the line now.",
-        side: "Can you log in to the relay yourself, or does someone else run it?",
-        prepare:
-          "Fill in your login on the relay and Orbita gives you one command: in the terminal it logs in with your account and, with sudo, creates the forwarding account, adds the key and updates the ssh settings; sudo asks for your password there.",
+        prepare: "Fill in your login on the relay and run one command in the terminal; that account needs sudo.",
         sameAccount: "The forwarding account can't be the one you log in with: that would lock you out of your own account.",
         unreachable: (port: string) =>
           `Orbita can't reach port ${port} on the relay. Most likely the hosting provider's own firewall (security group) blocks it, and only the relay's owner can open that. Send them this:`,
@@ -6386,8 +6384,8 @@ export const en = {
         install: "Install and connect",
         done: "Done",
         test: "Try it",
-        sideSelf: "I can log in with sudo",
-        sideOwner: "Someone else runs it",
+        sideSelf: "Me",
+        sideOwner: "Whoever runs it",
         copyAsk: "Copy this",
         showScript: "Show the command",
         hideScript: "Hide the command",
