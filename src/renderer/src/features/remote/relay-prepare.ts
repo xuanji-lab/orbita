@@ -24,6 +24,8 @@ const SSHD = 'SSHD=$(command -v sshd || echo /usr/sbin/sshd)';
 const RELOAD = "{ systemctl reload ssh || systemctl reload sshd || service ssh reload; } >/dev/null 2>&1";
 /** 文档用的地址（RFC 5737）：代表「从外面来的」，不会撞上谁的 Match 规则 */
 const OUTSIDE_ADDR = "203.0.113.1";
+/** 建账号时写进备注栏：上一次建了账号、没放上钥匙就停了的，下一次还认得是自己建的 */
+const RELAY_ACCOUNT_MARK = "Orbita relay";
 
 /**
  * 以人的账号跑（bash 文件），自己再经 sudo 以 root 跑一遍：sudo 不成时还能说一句人看得懂的。
@@ -65,7 +67,8 @@ export function relayPrepareScript(input: RelayPrepareInput, words: PrepareWords
     "    */nologin|*/false) ;;",
     `    *) ${fail(words.failed.taken(input.account))} ;;`,
     "  esac",
-    "  grep -q '^restrict,port-forwarding,permitlisten=' \"$(getent passwd \"$ACCOUNT\" | cut -d: -f6)/.ssh/authorized_keys\" 2>/dev/null ||",
+    `  [ "$(getent passwd "$ACCOUNT" | cut -d: -f5)" = ${sh(RELAY_ACCOUNT_MARK)} ] ||`,
+    "    grep -q '^restrict,port-forwarding,permitlisten=' \"$(getent passwd \"$ACCOUNT\" | cut -d: -f6)/.ssh/authorized_keys\" 2>/dev/null ||",
     `    ${fail(words.failed.taken(input.account))}`,
     "else",
     "  NEW=1",
@@ -91,7 +94,7 @@ export function relayPrepareScript(input: RelayPrepareInput, words: PrepareWords
     "  printf '%s\\n' \"$MINE\" | grep -qx 'gatewayports yes' &&",
     `  printf '%s\\n' "$MINE" | grep -qx 'allowtcpforwarding remote' || ${undoFail(words.failed.scope)}`,
     "",
-    `[ -z "$NEW" ] || useradd -m -s "$(command -v nologin || echo /bin/false)" -p '*' "$ACCOUNT" || ${undoFail(words.failed.account)}`,
+    `[ -z "$NEW" ] || useradd -m -s "$(command -v nologin || echo /bin/false)" -c ${sh(RELAY_ACCOUNT_MARK)} -p '*' "$ACCOUNT" || ${undoFail(words.failed.account)}`,
     "HOME_DIR=$(getent passwd \"$ACCOUNT\" | cut -d: -f6)",
     `[ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] || ${undoFail(words.failed.key)}`,
     `[ -d "$HOME_DIR/.ssh" ] || { mkdir "$HOME_DIR/.ssh" && chmod 700 "$HOME_DIR/.ssh" && chown "$ACCOUNT:" "$HOME_DIR/.ssh"; } || ${undoFail(words.failed.key)}`,

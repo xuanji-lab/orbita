@@ -55,14 +55,16 @@ cat "$STATE/users/$2"
   useradd: `#!/bin/sh
 echo "useradd $*" >> "$STATE/calls"
 shell=""
+comment=""
 while [ "$#" -gt 1 ]; do
-  case "$1" in -s) shell="$2"; shift 2 ;; -p) shift 2 ;; *) shift ;; esac
+  case "$1" in -s) shell="$2"; shift 2 ;; -c) comment="$2"; shift 2 ;; -p) shift 2 ;; *) shift ;; esac
 done
 mkdir -p "$ROOT/home/$1"
-echo "$1:x:1001:1001::$ROOT/home/$1:$shell" > "$STATE/users/$1"
+echo "$1:x:1001:1001:$comment:$ROOT/home/$1:$shell" > "$STATE/users/$1"
 `,
   chown: `#!/bin/sh
 echo "chown $*" >> "$STATE/calls"
+exit "$(cat "$STATE/chown-exit" 2>/dev/null || echo 0)"
 `,
   sshd: `#!/bin/sh
 echo "sshd $*" >> "$STATE/calls"
@@ -75,7 +77,7 @@ if [ "$1" = -T ]; then
     printf 'gatewayports no\\nallowtcpforwarding yes\\n'
   fi
   if grep -qs '^Match Address 127.0.0.1' "$ETC/sshd_config.d/00-orbita-no-password.conf" && [ ! -f "$STATE/unread" ] && case "$spec" in *addr=127.0.0.1) true ;; *) false ;; esac; then
-    printf 'passwordauthentication no\\nkbdinteractiveauthentication no\\n'
+    printf 'passwordauthentication %s\\nkbdinteractiveauthentication %s\\n' "$([ -f "$STATE/half-pw" ] && echo yes || echo no)" "$([ -f "$STATE/half-kbd" ] && echo yes || echo no)"
   else
     printf 'passwordauthentication yes\\nkbdinteractiveauthentication yes\\n'
   fi
@@ -188,7 +190,7 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
     strictEqual(first.status, 0, first.out);
     strictEqual(first.last, W.done);
     const calls = b.calls();
-    ok(calls.some((call) => /^useradd -m -s \S*nologin -p \* orbita$/.test(call)), calls.join("\n"));
+    ok(calls.some((call) => /^useradd -m -s \S*nologin -c Orbita relay -p \* orbita$/.test(call)), calls.join("\n"));
     strictEqual(readFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), "utf8"), `${KEYLINE}\n`);
     strictEqual(readFileSync(join(b.etc, "sshd_config.d", "orbita-relay-orbita.conf"), "utf8"), `${relaySshdSnippet("orbita")}\n`);
     ok(!readFileSync(join(b.etc, "sshd_config"), "utf8").includes("Match"));
@@ -377,6 +379,40 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
     strictEqual(existsSync(b.home("orbita")), false);
   });
 
+  it("同名账号能登录、哪怕 authorized_keys 里有 Orbita 转发那一行或备注是 Orbita 的：照样不用", () => {
+    for (const comment of ["", "Orbita relay"]) {
+      const b = bench();
+      writeFileSync(join(b.state, "users", "orbita"), `orbita:x:1001:1001:${comment}:${b.home("orbita")}:/bin/bash\n`);
+      mkdirSync(join(b.home("orbita"), ".ssh"), { recursive: true });
+      writeFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), `${KEYLINE}\n`);
+      const etc = snapshot(join(b.root, "etc"));
+      strictEqual(b.run(script()).last, W.failed.taken("orbita"), comment);
+      deepStrictEqual(snapshot(join(b.root, "etc")), etc);
+      deepStrictEqual(b.calls(), []);
+    }
+  });
+
+  it("上一次建了账号、没放上钥匙就停了（备注是 Orbita 的、没有 authorized_keys）：接着用，不再建", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "users", "orbita"), `orbita:x:1001:1001:Orbita relay:${b.home("orbita")}:/usr/sbin/nologin\n`);
+    mkdirSync(b.home("orbita"), { recursive: true });
+    const done = b.run(script());
+    strictEqual(done.last, W.done, done.out);
+    ok(!b.calls().some((call) => call.startsWith("useradd")));
+    strictEqual(readFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), "utf8"), `${KEYLINE}\n`);
+  });
+
+  it("钥匙那步失败停下后再跑一次：认得是自己建的账号，这次配好", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "chown-exit"), "1");
+    strictEqual(b.run(script()).last, W.failed.key);
+    ok(b.calls().some((call) => call.startsWith("useradd")));
+    rmSync(join(b.state, "chown-exit"));
+    writeFileSync(join(b.state, "calls"), "");
+    strictEqual(b.run(script()).last, W.done);
+    ok(!b.calls().some((call) => call.startsWith("useradd")));
+  });
+
   it("同名账号已经在、能登录（比如 root、别人的账号）：什么都不改，说换一个名字", () => {
     const b = bench();
     writeFileSync(join(b.state, "users", "orbita"), `orbita:x:1001:1001::${b.home("orbita")}:/bin/bash\n`);
@@ -467,6 +503,18 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     strictEqual(b.run(passwordOffScript(P)).last, P.failed.scope);
     strictEqual(readFileSync(dropOf(b), "utf8"), "PasswordAuthentication no\n");
     ok(!reloaded(b));
+  });
+
+  it("本机来的只关了一样（密码还收、或键盘交互还收）：同样退回、不重载", () => {
+    for (const half of ["half-pw", "half-kbd"]) {
+      const b = bench();
+      writeFileSync(join(b.state, half), "");
+      const done = b.run(passwordOffScript(P));
+      strictEqual(done.status, 1, half);
+      strictEqual(done.last, P.failed.scope, half);
+      strictEqual(existsSync(dropOf(b)), false, half);
+      ok(!reloaded(b), half);
+    }
   });
 
   it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", () => {
