@@ -68,10 +68,23 @@ describe("renameOnChange：改「我」的名字时哪几台跟着", () => {
     assert.equal(renameOnChange(waiting, "小林", "Alex"), null);
   });
 
-  test("上一次的 taken / failed 说的是上一个名字：再改一次就清掉；名字又一样了的照常跟着", () => {
-    assert.equal(renameOnChange(host("a", "Alex", { name: "Sam", state: "taken" }), "Sam", "小林"), null);
-    assert.equal(renameOnChange(host("a", "Alex", { name: "Sam", state: "failed" }), "Sam", "Bo"), null);
-    assert.deepEqual(renameOnChange(host("a", "Alex", { name: "Sam", state: "taken" }), "Alex", "小林"), { name: "小林", state: "waiting" });
+  test("名字被占、助手没存下的那台仍然跟着：下次改「我」的名字照样去试新名字", () => {
+    const taken = host("a", "Alex", { name: "Kai", state: "taken" });
+    const failed = host("b", "Alex", { name: "Kai", state: "failed" });
+    assert.ok(followsMyName(taken, "Kai") && followsMyName(failed, "Kai"));
+    assert.ok(!followsMyName(taken, "Alex"), "它眼下叫的名字是没改成留下的，不算它跟着的名字");
+    assert.deepEqual(renameOnChange(taken, "Kai", "Robin"), { name: "Robin", state: "waiting" });
+    assert.deepEqual(renameOnChange(failed, "Kai", "Robin"), { name: "Robin", state: "waiting" });
+  });
+
+  test("改回那台眼下就叫的名字：记录清掉，不用去改", () => {
+    assert.equal(renameOnChange(host("a", "Alex", { name: "Kai", state: "taken" }), "Kai", "Alex"), null);
+    assert.equal(renameOnChange(host("a", "Alex", { name: "Kai", state: "failed" }), "Kai", "Alex"), null);
+  });
+
+  test("没有记录、名字也不一样的（本人在成员页另起的）不跟", () => {
+    assert.equal(renameOnChange(host("a", "Alex L"), "Kai", "Robin"), undefined);
+    assert.equal(renameOnChange(host("a", "Alex L"), "Alex", "Robin"), undefined);
   });
 
   test("只改了大小写：照样改成新的写法；完全一样的不动", () => {
@@ -188,6 +201,56 @@ describe("MeNames：改「我」的名字", () => {
     assert.deepEqual((await me.view()).renames.map((each) => each.computerId), ["d"]);
     await me.reached("d");
     assert.equal(memory.calls.filter((call) => call.startsWith("d=")).length, 1, "taken 的不再去试");
+  });
+
+  test("Alex → Kai（两台被占）→ Robin：被占的两台再试 Robin；Robin 在其中一台也被占时，那句话点出那台", async () => {
+    const taken = new Map([
+      ["b", ["Kai"]],
+      ["c", ["Kai", "Robin"]],
+    ]);
+    const memory = memoryBackend([host("a", "Alex"), host("b", "Alex"), host("c", "Alex")], { name: "Alex", taken });
+    const me = new MeNames(memory.backend, () => undefined);
+    await me.setName("Kai");
+    await settle();
+    assert.deepEqual((await me.view()).renames.map((each) => `${each.computerId}:${each.state}:${each.kept}`), ["b:taken:Alex", "c:taken:Alex"]);
+    await me.setName("Robin");
+    await settle();
+    assert.deepEqual(memory.hosts().map((each) => each.me?.name), ["Robin", "Robin", "Alex"]);
+    assert.deepEqual((await me.view()).renames.map((each) => `${each.computerId}:${each.state}:${each.kept}`), ["c:taken:Alex"]);
+    taken.delete("c");
+    await me.setName("Lin");
+    await settle();
+    assert.deepEqual(memory.hosts().map((each) => each.me?.name), ["Lin", "Lin", "Lin"]);
+    assert.deepEqual((await me.view()).renames, [], "都一样了，什么都不说");
+  });
+
+  test("没改成的那台：改回它眼下的名字时不去调助手，记录清掉", async () => {
+    const memory = memoryBackend([host("a", "Alex"), host("b", "Alex")], { name: "Alex", taken: new Map([["b", ["Kai"]]]) });
+    const me = new MeNames(memory.backend, () => undefined);
+    await me.setName("Kai");
+    await settle();
+    const before = memory.calls.length;
+    await me.setName("Alex");
+    await settle();
+    assert.deepEqual(memory.calls.slice(before), ["a=Alex"]);
+    assert.deepEqual((await me.view()).renames, []);
+  });
+
+  test("助手没存下的那台：连上时不再试，下次改「我」的名字时再试", async () => {
+    let refuse = true;
+    const memory = memoryBackend([host("a", "Alex")], { name: "Alex" });
+    const rename = memory.backend.rename;
+    memory.backend.rename = (id, target) => (refuse ? Promise.resolve({ ok: false, failure: "invalid", detail: "no python3" }) : rename(id, target));
+    const me = new MeNames(memory.backend, () => undefined);
+    await me.setName("Kai");
+    await settle();
+    assert.deepEqual((await me.view()).renames.map((each) => each.state), ["failed"]);
+    refuse = false;
+    await me.reached("a");
+    assert.equal(memory.hosts()[0]?.me?.name, "Alex");
+    await me.setName("Robin");
+    await settle();
+    assert.equal(memory.hosts()[0]?.me?.name, "Robin");
   });
 
   test("不合法的名字不存；与现在的一样什么都不做", async () => {

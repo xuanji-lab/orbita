@@ -1,14 +1,14 @@
 /**
- * 「我」的名字与各台互联电脑上的名字。一台跟不跟着它不另记：那台上我的名字与「我」的名字相同（personNameKey 口径）就跟着，
- * 在成员页改成别的就不跟了，改回一样的又跟上。只有「要改、还没改成」的那几台在 remote.json 里记一条 meRename。
- * 改名只用各台早就有的 name-set（setup-service 的 setName），对助手没有新要求。
+ * 一台跟不跟着「我」的名字：有 meRename 记录的跟着（它该叫记录里的名字，只是还没改成）；没有记录的看名字一不一样。
+ * 不跟着只有一个来由：本人在那台的成员页改了名或认领了别人（setup-service 的 rememberMe 清掉记录）。
+ * 没改成（连不上、名字被占、助手没存下）不算本人的选择，所以记录留着，下次改「我」的名字时照样去试。
+ * 改名只用各台早就有的 name-set，对助手没有新要求。
  */
 import type { MeProfile, MeRenameState, MeSetNameResult } from "../../shared/me-profile.ts";
 import { personNameKey, personNameProblem, type CloudNameResult, type CloudPerson } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 
 export interface MeRename {
-  /** 要改成的名字 */
   name: string;
   state: MeRenameState;
 }
@@ -20,10 +20,7 @@ export interface MeHost {
   rename: MeRename | null;
 }
 
-/**
- * 还没有「我」的名字时它从哪来：各台上我的名字里出现最多的那个；一样多时取 remote.json 里排得靠前（先加的）那台的。
- * 已经有了就不动
- */
+/** 名字不一样时取出现最多的；一样多时取先加的那台的（remote.json 里的先后） */
 export function inheritedMyName(current: string | null, hosts: readonly MeHost[]): string | null {
   if (current !== null) return current;
   const tally = new Map<string, { name: string; count: number }>();
@@ -39,10 +36,10 @@ export function inheritedMyName(current: string | null, hosts: readonly MeHost[]
   return best?.name ?? null;
 }
 
-/** 还在等着改的那台按它要改成的名字算：连不上的那段时间里它仍然跟着 */
+/** 有记录的按记录里的名字算：它眼下叫的名字是没改成留下的，不是本人选的 */
 function heldName(host: MeHost): string | null {
   if (host.me === null) return null;
-  return host.rename?.state === "waiting" ? host.rename.name : host.me.name;
+  return host.rename?.name ?? host.me.name;
 }
 
 export function followsMyName(host: MeHost, myName: string | null): boolean {
@@ -54,18 +51,15 @@ function sameRename(a: MeRename | null, b: MeRename | null): boolean {
   return a === b || (a !== null && b !== null && a.name === b.name && a.state === b.state);
 }
 
-/**
- * 「我」的名字从 from 改成 to 时这台的记录：跟着 from 的记成「等着改成 to」；名字已经就是 to 的、不跟着的，旧记录清掉
- * （上一次的 taken / failed 说的是上一个名字）。undefined = 不动
- */
+/** undefined = 不动 */
 export function renameOnChange(host: MeHost, from: string | null, to: string): MeRename | null | undefined {
   const next: MeRename | null = host.me !== null && host.me.name !== to && followsMyName(host, from) ? { name: to, state: "waiting" } : null;
   return sameRename(host.rename, next) ? undefined : next;
 }
 
 /**
- * 去那台改名（改成 target）回来之后这台的记录。那边已有人叫这个名字：那台留着原来的名字，记 taken；
- * 连不上：照旧等着；别的失败：记 failed，不再每次连上都去试。期间又改过（记录不再是这一次的）就不动
+ * 连不上不记 failed：那是暂时的，连上就该改。别的失败记下来，免得每次连上都去试同一个必然失败的名字；
+ * 下次改「我」的名字时照样再试。记录已经不是这一次的（期间又改过）就不动
  */
 export function renameAfterAttempt(current: MeRename | null, target: string, result: CloudNameResult): MeRename | null | undefined {
   if (current === null || current.state !== "waiting" || current.name !== target) return undefined;
