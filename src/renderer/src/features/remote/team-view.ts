@@ -89,6 +89,11 @@ export function inviteComputerOf(team: CloudTeam): TeamComputer | null {
   return team.computers.find((computer) => computer.localId !== null && teamComputerStatus(computer) === "online") ?? null;
 }
 
+/** 邀请码没装到的那几台：按团队里的名字说 */
+export function missedNamesOf(team: CloudTeam, missed: readonly string[]): string[] {
+  return team.computers.filter((computer) => missed.includes(computer.id)).map((computer) => computer.name);
+}
+
 /** 这台设备上还没有它（加入时没连上、刚加进团队）：那一行只有名字和一句话 */
 export function teamComputerWaiting(computer: TeamComputer): boolean {
   return computer.localId === null || teamComputerStatus(computer) === "not-set-up";

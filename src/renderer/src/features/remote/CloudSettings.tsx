@@ -4,7 +4,7 @@ import "../settings/card-wall.css";
 import "./cloud.css";
 import type { CloudComputer, CloudLoginDir, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem, sameSshAddress } from "@shared/remote-setup";
-import { TEAM_NAME_MAX, teamOfLocalComputer } from "@shared/remote-team";
+import { TEAM_NAME_MAX, teamComputerStatus, teamOfLocalComputer, type CloudTeam } from "@shared/remote-team";
 import type { LineCheckDone } from "@shared/remote-line";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -301,14 +301,17 @@ export function CloudSettingsView(props: { now?: number }) {
           ),
         };
   const placed = new Set<string>();
-  const blocks = teams.teams.map((team) => {
-    const items: WallItem[] = team.computers.flatMap((computer): WallItem[] => {
-      if (teamComputerWaiting(computer)) return [{ key: `waiting:${computer.id}`, node: <WaitingCard name={computer.name} /> }];
-      const card = cards.find((each) => each.localId === computer.localId);
-      if (card === undefined) return [];
+  const itemsOf = (team: CloudTeam): WallItem[] =>
+    team.computers.map((computer): WallItem => {
+      const card = teamComputerWaiting(computer) ? undefined : cards.find((each) => each.localId === computer.localId);
+      if (card === undefined) return { key: `team:${computer.id}`, node: <WaitingCard name={computer.name} say={t.team.contact[teamComputerStatus(computer)]} /> };
       placed.add(card.item.key);
-      return [card.item];
+      return card.item;
     });
+  const provisional = teams.teams.filter((team) => team.provisional === true);
+  const provisionalItems = provisional.flatMap(itemsOf);
+  const blocks = teams.teams.filter((team) => team.provisional !== true).map((team) => {
+    const items = itemsOf(team);
     const here = newCard !== null && adding?.teamId === team.id;
     if (here) items.push(newCard);
     const invite = inviteComputerOf(team);
@@ -341,6 +344,12 @@ export function CloudSettingsView(props: { now?: number }) {
           <p className="cl-lead">{t.cloud.intro}</p>
         </section>
         {blocks}
+        {provisionalItems.length > 0 && (
+          <section className="cl-team" data-team="provisional" aria-label={t.team.provisional}>
+            <h4 className="cl-team-name cloud-title">{t.team.provisional}</h4>
+            <CardWall items={provisionalItems} openKey={open} label={t.team.provisional} />
+          </section>
+        )}
         {loose.length > 0 && (
           <section className="cl-team" data-team="unfinished" aria-label={t.team.unfinished}>
             <h4 className="cl-team-name cloud-title">{t.team.unfinished}</h4>
@@ -476,8 +485,7 @@ function CreateTeam(props: { onCancel: () => void; onCreated: (teamId: string) =
 }
 
 /** 团队里有、这台设备上还没有的那台：只有名字和一句话，不能点 */
-function WaitingCard(props: { name: string }) {
-  const t = useT();
+function WaitingCard(props: { name: string; say: string }) {
   return (
     <div className="pv-vcard cl-card cl-card-waiting" data-row="waiting">
       <span className="pv-vcard-top">
@@ -485,7 +493,7 @@ function WaitingCard(props: { name: string }) {
       </span>
       <span className="pv-vcard-text cl-card-text">
         <span className="pv-vcard-name">{props.name}</span>
-        <span className="pv-vcard-note cl-card-state">{t.team.waiting}</span>
+        <span className="pv-vcard-note cl-card-state">{props.say}</span>
       </span>
     </div>
   );

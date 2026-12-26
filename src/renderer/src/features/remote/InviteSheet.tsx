@@ -22,6 +22,8 @@ export function InviteSheet(props: {
   managerNames: string;
   /** 团队的邀请：一份码给团队，不是给这一台 */
   source?: { create: () => Promise<CloudInviteCreateResult>; withdraw: (inviteId: string) => Promise<CloudInviteWithdrawResult> };
+  /** 团队的邀请：消息说加入哪个团队；missed 是这份码没送到的那几台 */
+  team?: { name: string; missed: readonly string[] };
   onRoute: () => void;
   onInvites: (invites: CloudInvite[]) => void;
   onClose: () => void;
@@ -124,9 +126,16 @@ export function InviteSheet(props: {
   const summary = valid === null ? null : keySummary(valid);
   const otherLines = inviteOtherLinesOf(props.probe.lines, address);
   const say =
-    view.say === "reading" ? v.fingerprintReading(computer.name) : view.say === "making" ? v.making : view.say === "key" ? v.codeKey(computer.name) : v.noCode[view.say];
+    view.say === "reading" ? v.fingerprintReading(computer.name) : view.say === "making" ? v.making : view.say === "key" ? (props.team === undefined ? v.codeKey(computer.name) : t.team.inviteKey(props.team.name)) : v.noCode[view.say];
   const markCopied = (): void => opening.current?.copied();
-  const message = fingerprints === undefined ? "" : v.message(computer.name, address, fingerprints, props.route?.kind ?? null, code.s === "ok" ? code.code : null, otherLines);
+  const shownCode = code.s === "ok" ? code.code : null;
+  const message =
+    fingerprints === undefined
+      ? ""
+      : props.team === undefined
+        ? v.message(computer.name, address, fingerprints, props.route?.kind ?? null, shownCode, otherLines)
+        : t.team.inviteMessage(props.team.name, computer.name, address, fingerprints, props.route?.kind ?? null, shownCode, otherLines);
+  const missed = props.team !== undefined && code.s === "ok" && props.team.missed.length > 0 ? t.team.inviteMissed(props.team.missed.join(t.team.listSeparator)) : null;
 
   return (
     <div className="cl-invite" data-computer={computer.id} ref={blockRef}>
@@ -144,6 +153,7 @@ export function InviteSheet(props: {
             {message}
           </p>
           {fingerprints.length === 0 && <StepSay>{v.fingerprintMissing}</StepSay>}
+          {missed !== null && <StepSay>{missed}</StepSay>}
           {note !== null && (
             <InviteRouteLine
               note={note}

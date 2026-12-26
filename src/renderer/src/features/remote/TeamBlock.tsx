@@ -9,8 +9,8 @@ import { pictureOf } from "./person-picture-urls.ts";
 import { usePersonPictures } from "./usePersonPictures.ts";
 import { routeOf } from "./route-guide.ts";
 import { StepActions, StepSay } from "./StepList.tsx";
-import { teamSource } from "./team-source.ts";
-import { failureNeedsSync, hoursLeftOf, memberActionsOf, memberLinesOf, memberStripOf, rolePickerOf, teamBlockOf, teamInviteAsCloud, teamWithdrawAsCloud } from "./team-view.ts";
+import { showInvites, teamSource } from "./team-source.ts";
+import { failureNeedsSync, hoursLeftOf, memberActionsOf, memberLinesOf, memberStripOf, missedNamesOf, rolePickerOf, teamBlockOf, teamInviteAsCloud, teamWithdrawAsCloud } from "./team-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -39,6 +39,7 @@ export function TeamBlock(props: {
   const view = teamBlockOf(team);
   const [open, setOpen] = useState(false);
   const [inviting, setInviting] = useState(false);
+  const [missed, setMissed] = useState<string[]>([]);
   const inviteButton = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
   useEffect(() => {
@@ -55,8 +56,19 @@ export function TeamBlock(props: {
     .map((member) => member.name)
     .join(t.cloud.members.nameSeparator);
   const inviteSource = {
-    create: (): Promise<CloudInviteCreateResult> => teamSource.inviteCreate({ teamId: team.id }).then(teamInviteAsCloud),
-    withdraw: (inviteId: string): Promise<CloudInviteWithdrawResult> => teamSource.inviteWithdraw({ teamId: team.id, inviteId }).then(teamWithdrawAsCloud),
+    create: (): Promise<CloudInviteCreateResult> =>
+      teamSource.inviteCreate({ teamId: team.id }).then((result) => {
+        if (result.ok) {
+          setMissed(missedNamesOf(team, result.missed));
+          showInvites(team.id, result.invites);
+        }
+        return teamInviteAsCloud(result);
+      }),
+    withdraw: (inviteId: string): Promise<CloudInviteWithdrawResult> =>
+      teamSource.inviteWithdraw({ teamId: team.id, inviteId }).then((result) => {
+        if (result.ok) showInvites(team.id, result.invites);
+        return teamWithdrawAsCloud(result);
+      }),
   };
   return (
     <section className="cl-team" data-team={team.id} aria-label={team.name}>
@@ -76,7 +88,7 @@ export function TeamBlock(props: {
             </button>
           )}
           {view.invite && !inviting && (
-            <button type="button" className="pv-btn line" data-invite ref={inviteButton} onClick={() => setInviting(true)}>
+            <button type="button" className="pv-btn line" data-invite ref={inviteButton} onClick={() => { setMissed([]); setInviting(true); }}>
               {w.invite}
             </button>
           )}
@@ -108,6 +120,7 @@ export function TeamBlock(props: {
             viewer={view.addComputer ? "manager" : "member"}
             managerNames={managerNames}
             source={inviteSource}
+            team={{ name: team.name, missed }}
             onRoute={props.onRoute}
             onInvites={() => undefined}
             onClose={() => {
@@ -189,7 +202,15 @@ function MemberList(props: { team: CloudTeam; pictureFor: (personId: string) => 
                 type="button"
                 className="pv-btn line"
                 disabled={busy !== null}
-                onClick={() => done(invite.id, teamSource.inviteWithdraw({ teamId: team.id, inviteId: invite.id }))}
+                onClick={() =>
+                  done(
+                    invite.id,
+                    teamSource.inviteWithdraw({ teamId: team.id, inviteId: invite.id }).then((result) => {
+                      if (result.ok) showInvites(team.id, result.invites);
+                      return result;
+                    }),
+                  )
+                }
               >
                 {busy === invite.id && <Icon name="loader-circle" size={14} spin />}
                 {t.cloud.members.withdraw}

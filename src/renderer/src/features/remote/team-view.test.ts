@@ -9,6 +9,7 @@ import {
   memberActionsOf,
   memberLinesOf,
   memberStripOf,
+  missedNamesOf,
   newWorkspaceStepOf,
   rolePickerOf,
   teamBlockOf,
@@ -125,6 +126,14 @@ describe("电脑那一行", () => {
     strictEqual(inviteComputerOf(team())?.name, "gpubox");
     strictEqual(inviteComputerOf(team({ computers: [computer(LAB, "labbox", "cloud-2", OFFLINE)] })), null);
     strictEqual(inviteComputerOf(team({ computers: [computer(LAB, "labbox", null)] })), null);
+  });
+
+  it("邀请单子写的那一台与主进程开码用的一样：团队里第一台连上了、本机有的；没送到的按名字说", () => {
+    const night = computer("pc-000000000003", "nightbox", "cloud-3");
+    const lab = team({ computers: [computer(LAB, "labbox", "cloud-2", OFFLINE), computer(GPU, "gpubox", null), night] });
+    strictEqual(inviteComputerOf(lab)?.id, night.id);
+    deepStrictEqual(missedNamesOf(lab, [LAB, GPU]), ["labbox", "gpubox"]);
+    deepStrictEqual(missedNamesOf(team(), []), []);
   });
 
   it("这台设备上还没有它：只有一句话", () => {
