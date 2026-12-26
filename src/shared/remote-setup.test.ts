@@ -5,6 +5,7 @@ import {
   parsePublicKey,
   isCanonicalPublicKey,
   isCloudAddWorkspaceArgs,
+  isCloudAttachDirArgs,
   isCloudAuthorizeKeyArgs,
   isCloudHostKeyScanArgs,
   isCloudHostKeyRecordedArgs,
@@ -127,6 +128,15 @@ describe("配置与新建的入参", () => {
     strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: "/home/dev/orbita", name: "" }), false);
     strictEqual(isCloudRemoveWorkspaceArgs({ host: "gpubox", dir: "/home/dev/orbita" }), true);
     strictEqual(isCloudRemoveWorkspaceArgs({ host: "", dir: "/x" }), false);
+  });
+  it("附加 / 拿掉一个附加文件夹：互联电脑名、工作区 id（ws- 加 12 位小写十六进制）、绝对路径", () => {
+    strictEqual(isCloudAttachDirArgs({ host: "gpubox", workspaceId: "ws-0123456789ab", dir: "/srv/data" }), true);
+    strictEqual(isCloudAttachDirArgs({ host: "", workspaceId: "ws-0123456789ab", dir: "/srv/data" }), false);
+    strictEqual(isCloudAttachDirArgs({ host: "gpubox", workspaceId: "ws-0123456789AB", dir: "/srv/data" }), false);
+    strictEqual(isCloudAttachDirArgs({ host: "gpubox", workspaceId: "0123456789ab", dir: "/srv/data" }), false);
+    strictEqual(isCloudAttachDirArgs({ host: "gpubox", workspaceId: "ws-0123456789ab", dir: "srv/data" }), false);
+    strictEqual(isCloudAttachDirArgs({ host: "gpubox", workspaceId: "ws-0123456789ab", dir: "/srv/\u0000x" }), false);
+    strictEqual(isCloudAttachDirArgs({ host: "gpubox", workspaceId: "ws-0123456789ab" }), false);
   });
   it("人名：去首尾空白后 1–40 个字符（按字符数，不按 UTF-16 单元），不含控制字符；必填，没有 null", () => {
     strictEqual(isPersonName("alex"), true);
