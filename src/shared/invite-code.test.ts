@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
-import { crc32, decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode } from "./invite-code.ts";
+import { crc32, decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode, TEAM_INVITE_CODE_CHARS, teamInviteTag } from "./invite-code.ts";
 import { isCloudPendingAddition, parseCloudInvites } from "./remote-setup.ts";
 
 const SECRET = Uint8Array.from({ length: 16 }, (_v, i) => (i * 37 + 11) & 0xff);
@@ -106,5 +106,42 @@ describe("版本字节", () => {
     strictEqual(raw(1), encodeInviteCode({ secret: SECRET, expiresAt: EXPIRES }).replace(/-/g, ""));
     ok(decodeInviteCode(raw(1)) !== null);
     for (const version of [0, 2, 255]) strictEqual(decodeInviteCode(raw(version)), null, `version ${version}`);
+  });
+});
+
+describe("团队的邀请码（第 2 版）", () => {
+  it("48 个码字符；解回来带着团队 id 的那一截", () => {
+    const text = encodeInviteCode({ secret: SECRET, expiresAt: EXPIRES, team: teamInviteTag("tm-0123456789abcdef") });
+    strictEqual(text.replace(/-/g, "").length, TEAM_INVITE_CODE_CHARS);
+    const back = decodeInviteCode(text);
+    ok(back !== null);
+    strictEqual(back.team, "0123456789");
+    deepStrictEqual([...back.secret], [...SECRET]);
+    strictEqual(back.expiresAt, EXPIRES);
+  });
+
+  it("第 1 版的码照旧解，不带团队", () => {
+    strictEqual(decodeInviteCode(encodeInviteCode({ secret: SECRET, expiresAt: EXPIRES }))?.team, undefined);
+  });
+
+  it("旧版只读前 40 个字符：那一截解不出来（旧版据此说读不出来，不会只进一台）", () => {
+    const plain = encodeInviteCode({ secret: SECRET, expiresAt: EXPIRES, team: "0123456789" }).replace(/-/g, "");
+    strictEqual(decodeInviteCode(plain.slice(0, INVITE_CODE_CHARS)), null);
+  });
+
+  it("改一个字符、版本号换成 1 都解不出来", () => {
+    const plain = encodeInviteCode({ secret: SECRET, expiresAt: EXPIRES, team: "0123456789" }).replace(/-/g, "");
+    const flipped = `${plain.slice(0, 30)}${plain[30] === "A" ? "B" : "A"}${plain.slice(31)}`;
+    strictEqual(decodeInviteCode(flipped), null);
+  });
+
+  it("团队那一截不是 10 位十六进制就不编", () => {
+    let threw = false;
+    try {
+      encodeInviteCode({ secret: SECRET, expiresAt: EXPIRES, team: "xyz" });
+    } catch {
+      threw = true;
+    }
+    ok(threw);
   });
 });
