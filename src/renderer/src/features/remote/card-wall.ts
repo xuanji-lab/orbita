@@ -52,6 +52,37 @@ export function revealScrollOf(view: Span, head: Span, focus: Span | null, margi
   return Math.max(0, Math.min(bottom + margin - view.bottom, keepHead));
 }
 
+export interface RevealMemory {
+  step: string | null;
+  height: number;
+  /** 上次自动滚过以后，人自己滚过页面 */
+  hand: boolean;
+}
+
+export type RevealEvent =
+  | { kind: "open"; step: string | null; height: number }
+  | { kind: "hand" }
+  | { kind: "grow"; step: string | null; height: number };
+
+/** 换成下一步是新的一步：人滚过也让人看到它。高度不变就不滚，人在框里打字时不会被拽走 */
+export function revealOnEvent(memory: RevealMemory, event: RevealEvent): { memory: RevealMemory; reveal: boolean } {
+  if (event.kind === "hand") return { memory: { ...memory, hand: true }, reveal: false };
+  const next = { step: event.step, height: event.height, hand: memory.hand };
+  if (event.kind === "open") return { memory: { ...next, hand: false }, reveal: true };
+  if (event.step === null) return { memory: next, reveal: false };
+  if (event.step !== memory.step) return { memory: { ...next, hand: false }, reveal: true };
+  if (Math.abs(event.height - memory.height) < 1) return { memory: next, reveal: false };
+  return { memory: next, reveal: !memory.hand };
+}
+
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+
+/** 键盘滚页面：框里打字、按钮上按空格是在操作那个东西，不算 */
+export function scrollKeyIsHand(key: string, target: "editable" | "button" | "other"): boolean {
+  if (!SCROLL_KEYS.has(key) || target === "editable") return false;
+  return !(target === "button" && key === " ");
+}
+
 export interface Box {
   left: number;
   top: number;

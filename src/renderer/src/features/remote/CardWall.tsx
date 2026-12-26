@@ -1,5 +1,19 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { flipOf, openCellOf, resizedOf, revealScrollOf, rowSpanOf, wallColumnsFor, wallMotionMs, type Box, type Span } from "./card-wall.ts";
+import {
+  flipOf,
+  openCellOf,
+  resizedOf,
+  revealOnEvent,
+  revealScrollOf,
+  rowSpanOf,
+  scrollKeyIsHand,
+  wallColumnsFor,
+  wallMotionMs,
+  type Box,
+  type RevealEvent,
+  type RevealMemory,
+  type Span,
+} from "./card-wall.ts";
 
 export interface WallItem {
   key: string;
@@ -43,6 +57,17 @@ function revealOpenCard(list: HTMLElement, openKey: string): void {
     const delta = revealScrollOf(spanOf(scroller), spanOf(head), focus === null ? null : spanOf(focus));
     if (delta !== 0) scroller.scrollTop += delta;
   });
+}
+
+function currentStepOf(list: HTMLElement, openKey: string): { step: string | null; height: number } {
+  const current = list.querySelector<HTMLElement>(`:scope > [data-key="${CSS.escape(openKey)}"] [aria-current="step"]`);
+  return current === null ? { step: null, height: 0 } : { step: current.dataset.step ?? "", height: current.offsetHeight };
+}
+
+function keyTargetOf(target: EventTarget | null): "editable" | "button" | "other" {
+  if (!(target instanceof HTMLElement)) return "other";
+  if (target.isContentEditable || target.closest("input, textarea, select") !== null) return "editable";
+  return target.closest("button, [role='button'], [role='tab']") !== null ? "button" : "other";
 }
 
 function reducedMotion(): boolean {
@@ -131,6 +156,68 @@ export function CardWall(props: { items: readonly WallItem[]; openKey: string | 
       cancelAnimationFrame(frame);
       resize.disconnect();
       mutation.disconnect();
+    };
+  }, [props.openKey]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const openKey = props.openKey;
+    if (list === null || openKey === null) return;
+    const cell = list.querySelector<HTMLElement>(`:scope > [data-key="${CSS.escape(openKey)}"]`);
+    const scroller = scrollerOf(list);
+    if (cell === null || scroller === null) return;
+    let memory: RevealMemory = { step: null, height: 0, hand: false };
+    let opened = false;
+    let frame = 0;
+    const apply = (event: RevealEvent): void => {
+      const next = revealOnEvent(memory, event);
+      memory = next.memory;
+      if (next.reveal) revealOpenCard(list, openKey);
+    };
+    // 卡按内容重新占行、挪动动画开始都要再等一帧，量好了再看
+    const check = (): void => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          if (!cell.isConnected) return;
+          apply({ kind: opened ? "grow" : "open", ...currentStepOf(list, openKey) });
+          opened = true;
+        });
+      });
+    };
+    const resize = new ResizeObserver(check);
+    const watch = (): void => {
+      resize.disconnect();
+      resize.observe(cell);
+      const current = cell.querySelector('[aria-current="step"]');
+      if (current !== null) resize.observe(current);
+    };
+    const mutation = new MutationObserver(() => {
+      watch();
+      check();
+    });
+    mutation.observe(cell, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-current"] });
+    watch();
+    check();
+    const hand = (): void => apply({ kind: "hand" });
+    const onPointer = (event: PointerEvent): void => {
+      if (event.target === scroller) hand();
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (scrollKeyIsHand(event.key, keyTargetOf(event.target))) hand();
+    };
+    scroller.addEventListener("wheel", hand, { passive: true });
+    scroller.addEventListener("touchmove", hand, { passive: true });
+    scroller.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      mutation.disconnect();
+      scroller.removeEventListener("wheel", hand);
+      scroller.removeEventListener("touchmove", hand);
+      scroller.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [props.openKey]);
 
