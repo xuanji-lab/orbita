@@ -284,7 +284,7 @@ describe("邀请块：卡的语言", () => {
   });
 
   it("关上后焦点回到「邀请队友」", () => {
-    const settings = read("./CloudSettings.tsx");
+    const settings = read("./TeamBlock.tsx");
     match(settings, /data-invite ref=\{inviteButton\}/);
     match(settings, /refocus\.current = true;\s*setInviting\(false\);/);
     match(settings, /inviteButton\.current\?\.focus\(\)/);

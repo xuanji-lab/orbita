@@ -1,6 +1,6 @@
 /** 指纹由主进程经已有的连接从互联电脑上读（不做未认证的扫描），每一个都写上：队友的 ssh 先拿到哪一种都对得上。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CloudComputer, CloudInvite, CloudProbe, CloudRoute } from "@shared/remote-setup";
+import type { CloudComputer, CloudInvite, CloudInviteCreateResult, CloudInviteWithdrawResult, CloudProbe, CloudRoute } from "@shared/remote-setup";
 import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -20,6 +20,8 @@ export function InviteSheet(props: {
   route: CloudRoute | null;
   viewer: CloudViewer;
   managerNames: string;
+  /** 团队的邀请：一份码给团队，不是给这一台 */
+  source?: { create: () => Promise<CloudInviteCreateResult>; withdraw: (inviteId: string) => Promise<CloudInviteWithdrawResult> };
   onRoute: () => void;
   onInvites: (invites: CloudInvite[]) => void;
   onClose: () => void;
@@ -43,8 +45,8 @@ export function InviteSheet(props: {
   const sayRef = useRef<HTMLParagraphElement>(null);
   const computerId = computer.id;
   const deps = useRef({
-    create: () => api.remoteSetup.inviteCreate({ computerId }),
-    withdraw: (inviteId: string) => api.remoteSetup.inviteWithdraw({ computerId, inviteId }),
+    create: props.source?.create ?? (() => api.remoteSetup.inviteCreate({ computerId })),
+    withdraw: props.source?.withdraw ?? ((inviteId: string) => api.remoteSetup.inviteWithdraw({ computerId, inviteId })),
     onInvites: props.onInvites,
     onCode: setCode,
   });

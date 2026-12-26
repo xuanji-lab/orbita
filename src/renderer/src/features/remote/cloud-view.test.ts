@@ -6,17 +6,10 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
   invitesAfterUnsentWithdraw,
-  invitesShownOf,
   unsentInviteOf,
-  cloudRowOf,
   loginStateOf,
-  mayInviteOf,
-  memberCaptionOf,
-  memberMenuOf,
-  memberOrderOf,
   needsName,
   osOf,
-  pendingMemberOf,
   retentionRowOf,
   roleOf,
   rosterStateOf,
@@ -116,27 +109,9 @@ describe("我是谁、谁管、谁能邀请", () => {
     strictEqual(rosterStateOf(null), "unreadable");
     strictEqual(rosterStateOf({ people: [] }), "empty");
   });
-  it("邀请同事：管理员总能；成员要有「可以邀请」；没起名不出", () => {
-    strictEqual(mayInviteOf("manager", { id: ME, name: "Alex Lin" }, [me]), true);
-    strictEqual(mayInviteOf("member", { id: SAM, name: "Sam Lee" }, [me, sam]), true);
-    strictEqual(mayInviteOf("member", { id: ZHOU, name: "周航" }, [me, zhou]), false);
-    // 本机记着名字、名册里没有了
-    strictEqual(mayInviteOf("unnamed", null, [me]), false);
-    strictEqual(mayInviteOf("unnamed", null, null), false);
-  });
 });
 
 describe("列表的一行", () => {
-  it("只有人数、邀请同事、小点与系统；连不上时用本机记着的名册与系统，不出邀请", () => {
-    deepStrictEqual(cloudRowOf(computer(), base), { os: "linux", count: 2, invite: true, dot: null });
-    const asMember: CloudProbe = { ...base, me: { id: ZHOU, name: "周航" }, people: [me, zhou] };
-    deepStrictEqual(cloudRowOf(computer({ me: { id: ZHOU, name: "周航" } }), asMember), { os: "linux", count: 2, invite: false, dot: null });
-    const cached = computer({ roster: { people: [me, sam, jordan], seenAt: 5, os: "macos" } });
-    deepStrictEqual(cloudRowOf(cached, offline), { os: "macos", count: 3, invite: false, dot: "red" });
-    deepStrictEqual(cloudRowOf(computer(), undefined), { os: "unknown", count: null, invite: false, dot: null });
-    strictEqual(cloudRowOf(computer({ me: null }), { ...base, me: null, people: [] }).count, null);
-    strictEqual(cloudRowOf(computer({ me: null, roster: { people: [], seenAt: 1, os: "linux" } }), offline).count, null);
-  });
   it("系统：连上读到的为准；没有 python3（问不到）、还没连上过是 unknown；四个系统与 unknown 都有图标", () => {
     strictEqual(osOf(computer({ roster: { people: [], seenAt: 1, os: "linux" } }), { ...base, os: "macos" }), "macos");
     strictEqual(osOf(computer(), { ...base, python3: false, os: "unknown" }), "unknown");
@@ -148,54 +123,6 @@ describe("列表的一行", () => {
     }
     strictEqual(zh.cloud.os.harmony, "鸿蒙");
     strictEqual(en.cloud.os.unknown, "Unknown system");
-  });
-});
-
-describe("成员卡", () => {
-  it("顺序：我、管理员、其余；同档照名册顺序", () => {
-    const people = [jordan, member(ZHOU, "周航", { manager: true }), sam, me];
-    deepStrictEqual(
-      memberOrderOf(people, ME).map((p) => p.name),
-      ["Alex Lin", "周航", "jordan", "Sam Lee"],
-    );
-  });
-  it("一行小字：你 / 管理员 / 可以邀请；管理员不写可以邀请", () => {
-    deepStrictEqual(memberCaptionOf(me, ME), ["you", "manager"]);
-    deepStrictEqual(memberCaptionOf(sam, ME), ["mayInvite"]);
-    deepStrictEqual(memberCaptionOf(member(SAM, "Sam Lee", { manager: true, mayInvite: true }), ME), ["manager"]);
-    deepStrictEqual(memberCaptionOf(jordan, ME), []);
-  });
-  it("管理员看别人：设为 / 取消管理员、让他邀请 / 不再让他邀请（管理员不列）、移除", () => {
-    const people = [me, sam, jordan];
-    deepStrictEqual(memberMenuOf(sam, people, ME, "manager", true).map((i) => i.kind), ["make-manager", "revoke-invite", "remove"]);
-    deepStrictEqual(memberMenuOf(jordan, people, ME, "manager", true).map((i) => i.kind), ["make-manager", "grant-invite", "remove"]);
-    const boss = member(SAM, "Sam Lee", { manager: true, mayInvite: true });
-    deepStrictEqual(memberMenuOf(boss, [me, boss], ME, "manager", true).map((i) => i.kind), ["unset-manager", "remove"]);
-  });
-  it("成员看别人没有菜单；连不上（旧名单）谁都没有菜单；没起名没有菜单", () => {
-    const people = [member(ZHOU, "周航", { manager: true }), member(ME, "Alex Lin"), sam];
-    deepStrictEqual(memberMenuOf(sam, people, ME, "member", true), []);
-    deepStrictEqual(memberMenuOf(sam, [me, sam], ME, "manager", false), []);
-    deepStrictEqual(memberMenuOf(me, [me, sam], ME, "manager", false), []);
-    deepStrictEqual(memberMenuOf(sam, [me, sam], null, "unnamed", true), []);
-  });
-  it("我自己：改我的名字；管理员另有取消我的管理员，唯一的一位照样列出但点不了；从不移除自己", () => {
-    deepStrictEqual(memberMenuOf(me, [me, sam], ME, "manager", true).map((i) => i.kind), ["rename-me", "picture-me", "step-down-blocked"]);
-    const other = member(SAM, "Sam Lee", { manager: true });
-    deepStrictEqual(memberMenuOf(me, [me, other], ME, "manager", true).map((i) => i.kind), ["rename-me", "picture-me", "step-down"]);
-    deepStrictEqual(memberMenuOf(member(ME, "Alex Lin"), [other, member(ME, "Alex Lin")], ME, "member", true).map((i) => i.kind), ["rename-me", "picture-me"]);
-  });
-  it("等着确认的那一件：名单变了、连不上、他不在了就作废", () => {
-    const other = member(SAM, "Sam Lee", { manager: true });
-    const stepDown = { kind: "step-down" as const, personId: ME };
-    deepStrictEqual(pendingMemberOf(stepDown, [me, other], ME, "manager", true), stepDown);
-    strictEqual(pendingMemberOf(stepDown, [me, sam], ME, "manager", true), null);
-    const remove = { kind: "remove" as const, personId: SAM };
-    deepStrictEqual(pendingMemberOf(remove, [me, sam], ME, "manager", true), remove);
-    strictEqual(pendingMemberOf(remove, [me, sam], ME, "manager", false), null);
-    strictEqual(pendingMemberOf(remove, [me], ME, "manager", true), null);
-    strictEqual(pendingMemberOf(remove, [me, sam], ME, "member", true), null);
-    strictEqual(pendingMemberOf(null, [me], ME, "manager", true), null);
   });
 });
 
@@ -319,24 +246,6 @@ describe("成员那一块：行本身不可点就没有悬停；有事可做的�
     for (const rule of rules(/\.cloud-person-more/)) doesNotMatch(rule, /opacity\s*:\s*0|visibility\s*:\s*hidden|display\s*:\s*none/);
   });
 
-  it("「⋯」有没有只看菜单里有没有东西", () => {
-    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    ok(source.includes("{items.length > 0 && busy !== person.id && ("));
-  });
-
-  it("谁看到什么：管理员对别人、对自己都有；成员只对自己有；连不上、我还没起名时谁都没有", () => {
-    const me = member(ME, "Alex Lin", { manager: true });
-    const sam = member(SAM, "Sam Lee");
-    const people = [me, sam];
-    ok(memberMenuOf(sam, people, ME, "manager", true).length > 0);
-    ok(memberMenuOf(me, people, ME, "manager", true).length > 0);
-    ok(memberMenuOf(sam, [member(ME, "Alex Lin"), sam], ME, "member", true).length === 0);
-    ok(memberMenuOf(member(ME, "Alex Lin"), [member(ME, "Alex Lin"), sam], ME, "member", true).length > 0);
-    for (const person of people) {
-      strictEqual(memberMenuOf(person, people, ME, "manager", false).length, 0);
-      strictEqual(memberMenuOf(person, people, null, "unnamed", true).length, 0);
-    }
-  });
 });
 
 describe("互联设置各页：字只有四种、动作都是按钮、没有下划线", () => {
@@ -350,17 +259,18 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
 
   it("没有下划线；没有文字按钮 notice-exit", () => {
     doesNotMatch(css, /text-decoration\s*:\s*underline/);
-    const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx"];
+    const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx", "TeamBlock.tsx"];
     const uses = pages.flatMap((file) => [...readFileSync(new URL(`./${file}`, import.meta.url), "utf8").matchAll(/className="notice-exit[^"]*"/g)].map((m) => `${file}: ${m[0]}`));
     deepStrictEqual(uses, []);
   });
 
-  it("详情里的「保存」、「移除」与它的确认、出错时的「再试一次」都是带框的按钮；名字、地址、我在这台上叫是框本身", () => {
+  it("详情里的「保存」、「移除」与它的确认、出错时的「再试一次」都是带框的按钮；名字、地址是框本身", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
     const field = source.slice(source.indexOf("function InlineField("), source.indexOf("function NameField("));
     ok(field.includes('<button type="button" className="pv-btn line" data-role="save"'));
     ok(field.includes('className="pv-input cl-field"'));
-    for (const used of ["<NameField ", "<AddressField ", "<MeField "]) ok(source.includes(used), used);
+    for (const used of ["<NameField ", "<AddressField "]) ok(source.includes(used), used);
+    ok(!source.includes("<MeField "), "名字跟着团队，不按电脑改");
     ok(source.includes('<button type="button" className="pv-btn line" data-remove onClick={() => setArmed(true)}>'));
     ok(source.includes('className="pv-btn danger-solid"'));
     ok(readFileSync(new URL("./ErrorActions.tsx", import.meta.url), "utf8").includes('<button type="button" className="pv-btn line" data-focus data-retry'));
@@ -368,10 +278,10 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
 });
 
 describe("互联设置各页：按钮看起来就是按钮", () => {
-  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx"];
+  const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx", "TeamBlock.tsx"];
   const FRAMED = new Set(["line", "accent", "danger-solid"]);
-  /** 收起的卡（整张是一个按钮）、点开那张卡的卡头、标签、做完可点回去的步骤行、头像、⋯ */
-  const ALLOWED = new Set(["cl-card", "cl-card-head-main", "cl-tab", "cl-step-reopen", "cloud-person-picture", "cl-more"]);
+  /** 收起的卡（整张是一个按钮）、点开那张卡的卡头、标签、做完可点回去的步骤行、团队的成员条、⋯ */
+  const ALLOWED = new Set(["cl-card", "cl-card-head-main", "cl-tab", "cl-step-reopen", "cl-team-strip", "cl-more"]);
 
   /** 从 from 起读一个 JSX 属性值或整个开标签：花括号里的 > 不算结束 */
   function readUntil(source: string, from: number, stop: (ch: string) => boolean): string {
@@ -457,22 +367,6 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   });;
 });
 
-
-describe("成员卡里的邀请中", () => {
-  const NOW = Date.UTC(2026, 11, 25, 12);
-  const at = (hours: number): number => NOW + hours * 3_600_000;
-  it("按到期先后列，剩几小时往下取整；不到 1 小时是 0（说「不到 1 小时」）；到了期的不列", () => {
-    deepStrictEqual(
-      invitesShownOf([{ id: "b", expiresAt: at(23.4) }, { id: "a", expiresAt: at(0.5) }, { id: "c", expiresAt: at(0) }, { id: "d", expiresAt: at(-1) }], true, NOW),
-      [{ id: "a", hoursLeft: 0 }, { id: "b", hoursLeft: 23 }],
-    );
-    deepStrictEqual(invitesShownOf([{ id: "e", expiresAt: at(24) }], true, NOW), [{ id: "e", hoursLeft: 24 }]);
-  });
-  it("不能邀请的人、那边的助手不报邀请（旧版）：一行都没有", () => {
-    deepStrictEqual(invitesShownOf([{ id: "b", expiresAt: at(3) }], false, NOW), []);
-    deepStrictEqual(invitesShownOf(undefined, true, NOW), []);
-  });
-});
 
 describe("关上邀请窗时撤掉没人收到的那份", () => {
   const invite = { id: "a".repeat(32) };

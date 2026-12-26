@@ -74,7 +74,7 @@ describe("卡片墙：点开的那张就地变大", () => {
 describe("配好的卡点开在哪一页", () => {
   it("五步刚成立那一下开在「线路」接着量；平常开在「成员」", () => {
     strictEqual(cardTabOf("line"), "lines");
-    strictEqual(cardTabOf(null), "members");
+    strictEqual(cardTabOf(null), "details");
   });
 });
 

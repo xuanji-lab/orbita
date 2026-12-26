@@ -65,12 +65,6 @@ export function viewerOf(role: CloudRole, roster: RosterState): CloudViewer {
   return "manager";
 }
 
-export function mayInviteOf(role: CloudRole, me: CloudPerson | null, people: readonly CloudMember[] | null): boolean {
-  if (role === "manager") return true;
-  if (role === "member") return people?.find((person) => person.id === me?.id)?.mayInvite === true;
-  return false;
-}
-
 export function managersOf(people: readonly CloudMember[]): CloudMember[] {
   return people.filter((person) => person.manager);
 }
@@ -119,98 +113,13 @@ export function statusLineOf(fact: StatusFact, viewer: CloudViewer, managers: st
   return t.cloud.status.tell[fact.kind](managers, computer);
 }
 
-export interface CloudRowView {
-  /** 连不上 / 还在连时是本机记着的，都没有是 unknown */
-  os: CloudOs;
-  /** null = 不写人数 */
-  count: number | null;
-  invite: boolean;
-  dot: StatusDot | null;
-}
-
 export function osOf(computer: Pick<CloudComputer, "roster">, probe: CloudProbe | undefined): CloudOs {
   if (probe !== undefined && probe.reachable && probe.python3) return probe.os;
   return computer.roster?.os ?? "unknown";
 }
 
-export function cloudRowOf(computer: Pick<CloudComputer, "me" | "roster">, probe: CloudProbe | undefined): CloudRowView {
-  const members = membersOf(probe, computer);
-  const people = members?.people ?? null;
-  const me = shownMeOf(computer, probe);
-  const connected = probe !== undefined && probe.reachable && probe.python3;
-  return {
-    os: osOf(computer, probe),
-    count: people !== null && people.length > 0 ? people.length : null,
-    invite: connected && mayInviteOf(roleOf(me, people), me, people),
-    dot: statusDotOf(statusFactOf(probe)),
-  };
-}
-
 export function shownMeOf(computer: Pick<CloudComputer, "me">, probe: CloudProbe | undefined): CloudPerson | null {
   return probe !== undefined && probe.reachable && probe.python3 ? probe.me : computer.me;
-}
-
-/** 同一档里按名册的顺序（助手已按名字排好） */
-export function memberOrderOf(people: readonly CloudMember[], meId: string | null): CloudMember[] {
-  const rank = (person: CloudMember): number => (person.id === meId ? 0 : person.manager ? 1 : 2);
-  return people
-    .map((person, index) => ({ person, index }))
-    .sort((a, b) => rank(a.person) - rank(b.person) || a.index - b.index)
-    .map((entry) => entry.person);
-}
-
-/** 管理员不写可以邀请（总能邀请） */
-export type MemberCaption = "you" | "manager" | "mayInvite";
-
-export function memberCaptionOf(person: CloudMember, meId: string | null): MemberCaption[] {
-  const parts: MemberCaption[] = [];
-  if (person.id === meId) parts.push("you");
-  if (person.manager) parts.push("manager");
-  else if (person.mayInvite) parts.push("mayInvite");
-  return parts;
-}
-
-/** step-down-blocked：唯一的管理员照样列出这一项但点不了，带着原因，不悄悄不见 */
-export type MemberMenuItem =
-  | { kind: "make-manager" }
-  | { kind: "unset-manager" }
-  | { kind: "grant-invite" }
-  | { kind: "revoke-invite" }
-  | { kind: "remove" }
-  | { kind: "rename-me" }
-  | { kind: "picture-me" }
-  | { kind: "step-down" }
-  | { kind: "step-down-blocked" };
-
-/** 空 = 不出「···」。连不上时的旧名单只读 */
-export function memberMenuOf(target: CloudMember, people: readonly CloudMember[], meId: string | null, role: CloudRole, live: boolean): MemberMenuItem[] {
-  if (!live || meId === null) return [];
-  if (target.id === meId) {
-    const items: MemberMenuItem[] = [{ kind: "rename-me" }, { kind: "picture-me" }];
-    if (role === "manager" && target.manager) items.push({ kind: managersOf(people).length > 1 ? "step-down" : "step-down-blocked" });
-    return items;
-  }
-  if (role !== "manager") return [];
-  const items: MemberMenuItem[] = [{ kind: target.manager ? "unset-manager" : "make-manager" }];
-  if (!target.manager) items.push({ kind: target.mayInvite ? "revoke-invite" : "grant-invite" });
-  items.push({ kind: "remove" });
-  return items;
-}
-
-/** 还作不作数按此刻的名单重算：菜单里已经没有这一项了就作废 */
-export type PendingMember = { kind: "step-down" | "remove"; personId: string };
-
-export function pendingMemberOf(
-  pending: PendingMember | null,
-  people: readonly CloudMember[],
-  meId: string | null,
-  role: CloudRole,
-  live: boolean,
-): PendingMember | null {
-  if (pending === null) return null;
-  const target = people.find((person) => person.id === pending.personId);
-  if (target === undefined) return null;
-  return memberMenuOf(target, people, meId, role, live).some((item) => item.kind === pending.kind) ? pending : null;
 }
 
 /**
@@ -224,17 +133,6 @@ export function retentionRowOf(retention: CloudRetention | undefined, viewer: Cl
   if (retention.days === "unknown") return { value: { kind: "unknown" }, longer: false };
   const days = retention.days === "default" ? CLAUDE_DEFAULT_RETENTION_DAYS : retention.days;
   return { value: { kind: "days", days }, longer: viewer === "manager" && retentionNoticeOf(retention.days)?.kind === "short" };
-}
-
-const HOUR_MS = 3_600_000;
-
-/** 到了期的不再列（互联电脑下次跑助手时自己清掉）；只给能邀请的人看，谁邀请的谁不写 */
-export function invitesShownOf(invites: readonly CloudInvite[] | undefined, mayInvite: boolean, now: number): { id: string; hoursLeft: number }[] {
-  if (!mayInvite || invites === undefined) return [];
-  return invites
-    .filter((invite) => invite.expiresAt > now)
-    .sort((a, b) => a.expiresAt - b.expiresAt)
-    .map((invite) => ({ id: invite.id, hoursLeft: Math.floor((invite.expiresAt - now) / HOUR_MS) }));
 }
 
 /** 邀请窗关上时：码开出来了、消息一次都没复制过（复制按钮、在框里选中复制都算），那份邀请没人收到，撤掉 */
