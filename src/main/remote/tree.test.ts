@@ -92,6 +92,12 @@ describe("placeAllowed", () => {
     assert.equal("failure" in placeAllowed(snapshot, place("/srv/gen", "/srv/gen/../x")), true);
     assert.equal("failure" in placeAllowed(snapshot, place("/srv/gen", "/data/cifar/a")), true);
   });
+  test("改名前打开的文件面板还带着旧名字：快照已换成新名字也认", () => {
+    const fresh: RemoteSnapshot = { ...snapshot, workspaces: snapshot.workspaces.map((workspace) => ({ ...workspace, host: "gpu-2" })), renamed: { gpubox: "gpu-2" } };
+    assert.deepEqual(placeAllowed(fresh, place("/srv/gen", "/srv/gen/a.py")), { ok: true });
+    const unrelated = placeAllowed({ ...fresh, renamed: undefined }, place("/srv/gen", "/srv/gen/a.py"));
+    assert.equal("failure" in unrelated && unrelated.failure, "missing");
+  });
   test("不认识附加文件夹的老助手 → unsupported；不在名单里的工作区 → missing", () => {
     const old = placeAllowed(snapshotOf("/srv/gen", undefined), place("/srv/gen", "/srv/gen"));
     assert.equal("failure" in old && old.failure, "unsupported");

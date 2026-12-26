@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import type { AgentEvent, ReadOthersCard, ReadOthersOutcome } from "../../shared/agent-ipc.ts";
 import {
   cloudRefOf,
+  currentCloudRef,
   isMyRemoteSession,
   type RemoteOfflineReason,
   type RemoteRecord,
@@ -37,6 +38,8 @@ export interface CloudListing {
   hosts: readonly string[];
   failures: ReadonlyMap<string, RemoteHostFailure>;
   fixture: boolean;
+  /** 快照的 renamed：会话里早先拿到的 cloud: 引用可能还带着改名前的电脑名 */
+  renamed?: Readonly<Record<string, string>>;
 }
 
 /** 只有读：这条路径将来任何写调用 tsc 当场拒绝。 */
@@ -74,6 +77,7 @@ export function createCloudSessionsReader(deps: {
         hosts: config.hosts.map((host) => host.name),
         failures: deps.service.hostFailures,
         fixture: false,
+        ...(snapshot.renamed === undefined ? {} : { renamed: snapshot.renamed }),
       };
     },
     // 不留视图：工具读一次就丢，长跑的应用读再多条也不在对话区服务里攒缓存
@@ -91,6 +95,7 @@ export function createFixtureCloudSessionsReader(scene: RemoteFixtureScene, chat
         hosts: [...new Set(snapshot.workspaces.map((workspace) => workspace.host))],
         failures: new Map(),
         fixture: true,
+        ...(snapshot.renamed === undefined ? {} : { renamed: snapshot.renamed }),
       });
     },
     read: (ref) => Promise.resolve(chat.read(ref, undefined)),
@@ -446,7 +451,7 @@ export async function applyReadOthers(
 ): Promise<ReadOthersOutcome> {
   const listing = await reader.listing();
   if (listing === null) return { ok: false, error: NOT_SET_UP };
-  const wanted = event.session?.trim() ?? "";
+  const wanted = currentCloudRef(listing.renamed, event.session?.trim() ?? "");
   if (wanted === "") {
     const person = event.person?.trim();
     return { ok: true, card: null, text: buildCloudIndex(listing, now(), person === undefined || person === "" ? undefined : person) };
@@ -532,10 +537,11 @@ export function createMyCloudSessions(
       if (got.listing === null) return byRef ? { ok: false, error: "No linked computer is set up in this app, so there is no session on a linked computer to read." } : null;
       const all = entriesOf(got.listing.workspaces);
       const mine = all.filter((entry) => isMine(entry.workspace, entry.session));
-      const matches = byRef ? mine.filter((entry) => entry.ref === wanted) : mine.filter((entry) => hexOf(entry.session.id).startsWith(prefix));
+      const current = currentCloudRef(got.listing.renamed, wanted);
+      const matches = byRef ? mine.filter((entry) => entry.ref === current) : mine.filter((entry) => hexOf(entry.session.id).startsWith(prefix));
       if (matches.length === 0) {
         if (!byRef) return null;
-        const theirs = all.some((entry) => entry.ref === wanted);
+        const theirs = all.some((entry) => entry.ref === current);
         return {
           ok: false,
           error: theirs

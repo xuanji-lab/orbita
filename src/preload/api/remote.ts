@@ -28,7 +28,7 @@ import {
   type RemoteNoteUpdateArgs,
   type RemoteNoteUpdateResult,
 } from "../../shared/remote-notes.ts";
-import { remoteRunnerChannels, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
+import { remoteRunnerChannels, type RunnerInstallUpdate, type RunnerSupply } from "../../shared/remote-agent.ts";
 
 export const remoteApi = {
   /** 往互联电脑上放执行器的进度（我自己发话触发的，所有主窗口都收） */
@@ -37,6 +37,8 @@ export const remoteApi = {
     ipcRenderer.on(remoteRunnerChannels.install, handler);
     return () => ipcRenderer.removeListener(remoteRunnerChannels.install, handler);
   },
+  /** 这个应用的执行器从哪来：从源码跑的现做，打包的只有随包带的那几份 */
+  runnerSupply: (): Promise<RunnerSupply> => ipcRenderer.invoke(remoteRunnerChannels.supply),
   list: (): Promise<RemoteSnapshot | null> => ipcRenderer.invoke(remoteChannels.list),
   retry: (ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> => ipcRenderer.invoke(remoteChannels.retry, ref),
   subscribe: (listener: (snapshot: RemoteSnapshot | null) => void): (() => void) => {

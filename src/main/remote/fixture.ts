@@ -249,6 +249,7 @@ const AGENT_SAM: readonly Row[] = [{ title: "Check the data pipeline with my own
 /** 这台上还没放过 Orbita：用自己的模型发第一句时演一遍上传 */
 const FIXTURE_NO_RUNNER = new Set([HOST_ORBITA]);
 const FIXTURE_INSTALL_STEPS = 24;
+const FIXTURE_LOCAL_PREP_MS = 4_000;
 const FIXTURE_INSTALL_STEP_MS = 900;
 const FIXTURE_RUNNER_BYTES = 40_144_039;
 
@@ -417,7 +418,8 @@ function fixtureIdentity(
 
 const FIXTURE_IDENTITIES = new Map<string, FixtureIdentity>();
 
-function identityOf(host: string): FixtureIdentity {
+function identityOf(name: string): FixtureIdentity {
+  const host = fixtureOriginalName(name);
   let found = FIXTURE_IDENTITIES.get(host);
   if (found === undefined) {
     const me: CloudPerson = { id: ME.id, name: ME.name };
@@ -473,7 +475,8 @@ function peopleOf(host: string): CloudPerson[] {
   return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => personNameKey(a.name).localeCompare(personNameKey(b.name)));
 }
 
-function membersOf(host: string): CloudMember[] {
+function membersOf(name: string): CloudMember[] {
+  const host = fixtureOriginalName(name);
   const identity = identityOf(host);
   const lines = FIXTURE_LINE_REPORTS.get(host);
   return peopleOf(host).map((p) => {
@@ -509,7 +512,12 @@ const FIXTURE_OS: Readonly<Record<string, CloudOs>> = {
   "render-box": "unknown",
 };
 
-function osOf(host: string): CloudOs {
+/** 演打包好的应用（只带 Linux 的执行器）时 gpubox 报 macOS：选模型菜单里「我的服务」不列、说为什么 */
+const FIXTURE_MAC_HOST = process.env["ORBITA_REMOTE_FIXTURE_RUNNER"] === "bundled" ? HOST : null;
+
+function osOf(name: string): CloudOs {
+  const host = fixtureOriginalName(name);
+  if (host === FIXTURE_MAC_HOST) return "macos";
   return FIXTURE_OS[host] ?? "linux";
 }
 
@@ -629,7 +637,49 @@ export function fixtureStrangerKeyLine(address: string): string {
   return `ssh-ed25519 ${syntheticEd25519(`stranger:${address}`)}`;
 }
 
+/** 设置里改过名的电脑：用过的每个名字 → 演示数据里的原名；原名 → 现在的名字。演示数据内部一律用原名 */
+const FIXTURE_ORIGINAL = new Map<string, string>();
+const FIXTURE_CURRENT = new Map<string, string>();
+
+export function renameFixtureComputer(from: string, to: string): void {
+  if (from === to) return;
+  const original = fixtureOriginalName(from);
+  FIXTURE_ORIGINAL.set(from, original);
+  FIXTURE_ORIGINAL.set(to, original);
+  FIXTURE_CURRENT.set(original, to);
+}
+
+export function fixtureOriginalName(name: string): string {
+  return FIXTURE_ORIGINAL.get(name) ?? name;
+}
+
+export function fixtureCurrentName(name: string): string {
+  const original = fixtureOriginalName(name);
+  return FIXTURE_CURRENT.get(original) ?? original;
+}
+
+function fixtureRef<T extends { host: string }>(ref: T): T {
+  const host = fixtureOriginalName(ref.host);
+  return host === ref.host ? ref : { ...ref, host };
+}
+
+/** 同真实一支的快照：电脑用现在的名字，改过名的带 renamed */
 export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
+  const raw = fixtureSnapshot(scene, now);
+  const renamed: Record<string, string> = {};
+  for (const name of FIXTURE_ORIGINAL.keys()) {
+    const current = fixtureCurrentName(name);
+    if (current !== name) renamed[name] = current;
+  }
+  if (Object.keys(renamed).length === 0) return raw;
+  return {
+    ...raw,
+    renamed,
+    workspaces: raw.workspaces.map((w) => ({ ...w, host: fixtureCurrentName(w.host), sessions: w.sessions.map((session) => ({ ...session, host: fixtureCurrentName(session.host) })) })),
+  };
+}
+
+function fixtureSnapshot(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
   // 快照也带 fixture 标记：对话区在还没读过记录时（新开）靠它标「合成数据」。
   // gpubox 连不上时：它的工作区是断开那一刻同步到的那份，再经 offlineWorkspace 标连不上——同真实数据源
   const since = fixtureOfflineSince(scene, now);
@@ -687,7 +737,7 @@ function fixtureOfflineSince(scene: RemoteFixtureScene, now: number): number | n
 }
 
 export function fixtureHostOffline(scene: RemoteFixtureScene, host: string, now: number): boolean {
-  return host === HOST && fixtureOfflineSince(scene, now) !== null;
+  return fixtureOriginalName(host) === HOST && fixtureOfflineSince(scene, now) !== null;
 }
 
 const FIXTURE_TIMEOUT = "ssh: connect to host gpubox port 22: Operation timed out";
@@ -761,7 +811,7 @@ export function fixtureReferredLive(
     if (live.get(sid) === ws) continue;
     FIXTURE_REFERRED_LIVE.delete(sid);
     changed = true;
-    const workspace = remoteFixture(scene, now).workspaces.find((candidate) => candidate.id === ws);
+    const workspace = fixtureSnapshot(scene, now).workspaces.find((candidate) => candidate.id === ws);
     const own = FIXTURE_OWN_LINKS.get(ws) ?? FIXTURE_LAST_OWN_LINKS.get(ws);
     for (const note of notes) {
       if (note.about !== sid || note.link === undefined || note.anchor === undefined || fixtureWorkspaceId(note.host, note.dir) !== ws) continue;
@@ -950,7 +1000,7 @@ export class RemoteNotesFixture {
   }
 
   private workspace(host: string, workspaceId: string): RemoteWorkspace | undefined {
-    return remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === workspaceId);
+    return fixtureSnapshot(this.scene, Date.now()).workspaces.find((w) => w.host === fixtureOriginalName(host) && w.id === workspaceId);
   }
 
   private push(): void {
@@ -1861,14 +1911,15 @@ export class RemoteChatFixture {
   constructor(scene: RemoteFixtureScene, onSnapshot: (snapshot: RemoteSnapshot) => void = () => undefined) {
     this.scene = scene;
     this.onSnapshot = onSnapshot;
-    for (const workspace of remoteFixture(scene, Date.now()).workspaces) {
+    for (const workspace of fixtureSnapshot(scene, Date.now()).workspaces) {
       for (const summary of workspace.sessions) this.summaries.set(summary.id, summary);
     }
   }
 
   /** 契约要求 handler 再查一遍 */
   knowsWorkspace(ref: { host: string; dir: string }): boolean {
-    return remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === ref.host && w.dir === ref.dir);
+    ref = fixtureRef(ref);
+    return fixtureSnapshot(this.scene, Date.now()).workspaces.some((w) => w.host === ref.host && w.dir === ref.dir);
   }
 
   private isMirror(ref: RemoteSessionRef): boolean {
@@ -1877,8 +1928,9 @@ export class RemoteChatFixture {
 
   /** 口径同 RemoteChatService.readOnlyReason；按当下的快照算，改名 / 认领之后「我」会变 */
   readOnlyReason(ref: RemoteSessionRef): "mirror" | "not-mine" | null {
+    ref = fixtureRef(ref);
     if (ref.mirror !== undefined || this.isMirror(ref)) return "mirror";
-    const workspace = remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === ref.host && w.dir === ref.dir);
+    const workspace = fixtureSnapshot(this.scene, Date.now()).workspaces.find((w) => w.host === ref.host && w.dir === ref.dir);
     const session = workspace?.sessions.find((s) => s.id === ref.sessionId);
     if (workspace === undefined || session === undefined) return null;
     return session.author !== null && session.author.id === workspace.me ? null : "not-mine";
@@ -1901,13 +1953,14 @@ export class RemoteChatFixture {
   private mirrorInfo(ref: RemoteSessionRef): { syncedAt: number; ownerOnline: boolean } | undefined {
     if (!this.isMirror(ref)) return undefined;
     const now = Date.now();
-    const found = remoteFixture(this.scene, now)
+    const found = fixtureSnapshot(this.scene, now)
       .workspaces.flatMap((w) => w.sessions)
       .find((summary) => summary.id === ref.sessionId)?.origin;
     return found === undefined ? undefined : { syncedAt: found.syncedAt, ownerOnline: found.ownerOnline };
   }
 
   read(ref: RemoteSessionRef, cursor: string | undefined): RemoteReadResult {
+    ref = fixtureRef(ref);
     if (fixtureHostOffline(this.scene, ref.host, Date.now())) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT, fixture: true };
     const state = this.chat(ref);
     settleHandoff(state, ref.sessionId, Date.now());
@@ -1941,6 +1994,7 @@ export class RemoteChatFixture {
   }
 
   watch(ref: RemoteSessionRef, push: (result: RemoteReadResult) => void): () => void {
+    ref = fixtureRef(ref);
     this.unwatch(ref.sessionId);
     let cursor: string | undefined;
     const emit = (): void => {
@@ -2051,15 +2105,24 @@ export class RemoteChatFixture {
   private readonly installed = new Set<string>();
 
   /**
-   * 用自己的服务发话：没放过 Orbita 的那台先演一遍上传（进度经 onInstall 推出去，约 20 秒），句子里有「放不上」就演上传断了。
+   * 用自己的服务发话：没放过 Orbita 的那台先演一遍本机备执行器与上传（进度经 onInstall 推出去，约 25 秒），
+   * 句子里有「备不好」就演本机备执行器超时，有「放不上」就演上传断了。
    * 之后同 Claude Code 那一支，只是回答记成选的那个模型
    */
   async sendAgent(args: RemoteSendArgs, onInstall: (state: RunnerInstallState) => void, options: { byAgent?: boolean } = {}): Promise<RemoteSendResult> {
+    args = fixtureRef(args);
     const agent = args.agent;
     if (agent === undefined) return this.send(args, options);
     if (FIXTURE_NO_RUNNER.has(args.host) && !this.installed.has(args.host)) {
       onInstall({ phase: "preparing" });
       await new Promise((resolve) => setTimeout(resolve, 1_200));
+      onInstall({ phase: "local" });
+      await new Promise((resolve) => setTimeout(resolve, FIXTURE_LOCAL_PREP_MS));
+      if (args.text.includes("备不好")) {
+        const detail = "building the runner took longer than 300 s";
+        onInstall({ phase: "failed", failure: "build-timeout", detail });
+        return { started: false, failure: "runner", detail, install: "build-timeout" };
+      }
       for (let step = 0; step <= FIXTURE_INSTALL_STEPS; step += 1) {
         const state: RunnerInstallState = { phase: "uploading", sent: Math.floor((FIXTURE_RUNNER_BYTES * step) / FIXTURE_INSTALL_STEPS), total: FIXTURE_RUNNER_BYTES };
         onInstall(state);
@@ -2081,6 +2144,7 @@ export class RemoteChatFixture {
   }
 
   send(args: RemoteSendArgs, options: { byAgent?: boolean } = {}): RemoteSendResult {
+    args = fixtureRef(args);
     if (args.text.includes("离线") || fixtureHostOffline(this.scene, args.host, Date.now())) return { started: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     if (args.text.includes("没登录")) {
       return { started: false, failure: "no-login", detail: "the Claude Code login on this linked computer has expired (/home/dev/.claude expired 2026-12-02)" };
@@ -2120,6 +2184,7 @@ export class RemoteChatFixture {
    * 补一条做完的回答再回结局，演重启后接上没交回的活
    */
   turnOutcome(ref: RemoteSessionRef, turnId: string): TurnOutcome {
+    ref = fixtureRef(ref);
     if (fixtureHostOffline(this.scene, ref.host, Date.now())) return { state: "unreachable", detail: FIXTURE_TIMEOUT };
     const state = this.chat(ref);
     settleHandoff(state, ref.sessionId, Date.now());
@@ -2136,6 +2201,7 @@ export class RemoteChatFixture {
   }
 
   stop(args: RemoteStopArgs): RemoteStopResult {
+    args = fixtureRef(args);
     if (fixtureHostOffline(this.scene, args.host, Date.now())) return { stopped: false, reason: "offline", detail: FIXTURE_TIMEOUT };
     const state = this.chat(args);
     if (state.turn === null || state.turn.turnId !== args.turnId) return { stopped: false, reason: "not-running", detail: "这一轮已经结束了" };
@@ -2413,7 +2479,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     if (host === OLD_HELPER_HOST) return { ok: false, failure: "unsupported", detail: "unknown-command: unknown cmd: invite-create" };
     const me = meOn(host);
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
@@ -2467,7 +2533,7 @@ export class RemoteSetupFixture {
 
   /** 交接挑引擎用：按名字（RemoteWorkspace.host） */
   probeByName(name: string): CloudProbe | null {
-    const entry = this.computers.find((each) => each.computer.name === name);
+    const entry = this.computers.find((each) => each.computer.name === fixtureCurrentName(name));
     return entry === undefined ? null : this.probeOf(entry);
   }
 
@@ -2482,9 +2548,9 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
-    const target = remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === args.cloudWorkspaceId);
+    const target = fixtureSnapshot(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === args.cloudWorkspaceId);
     if (target === undefined) return { ok: false, failure: "unknown-workspace", detail: args.cloudWorkspaceId };
     const linkId = `lk-${createHash("sha1").update(`orbita-fixture-local-link:${args.localWorkspaceId}:${String(++this.linkSeq)}`).digest("hex").slice(0, 16)}`;
     FIXTURE_OWN_LINKS.set(target.id, linkId);
@@ -2582,6 +2648,7 @@ export class RemoteSetupFixture {
     const at = this.computers.find((c) => c.computer.id === next.id);
     if (at !== undefined) {
       const sshChanged = at.computer.ssh !== next.ssh;
+      renameFixtureComputer(at.computer.name, next.name.trim());
       at.computer = { id: next.id, name: next.name.trim(), ssh: next.ssh, claudeConfigDir: next.claudeConfigDir, me: null, roster: null };
       if (sshChanged) at.probe = draftProbe(next, this.trustedHosts);
       if (at.probe.reachable) {
@@ -2633,7 +2700,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
     const identity = identityOf(host);
     const me = meOn(host);
@@ -2746,7 +2813,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable || !probe.python3) return probe;
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     const me = meOn(host);
     return {
       ...probe,
@@ -2852,7 +2919,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     const me = meOn(host);
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
     if (!identityOf(host).managers.has(me)) return { ok: false, failure: "not-manager", detail: "you are no longer a manager on this linked computer" };
@@ -2899,7 +2966,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     if (host === OLD_HELPER_HOST) return { ok: false, failure: "unsupported", detail: "unknown-command: unknown cmd: line-add" };
     const me = meOn(host);
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
@@ -2918,7 +2985,7 @@ export class RemoteSetupFixture {
   lineReport(computerId: string, line: CloudLineReport): LineReportOutcome {
     const entry = this.computers.find((c) => c.computer.id === computerId);
     if (entry === undefined) return "failed";
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     if (host === OLD_HELPER_HOST) return "unsupported";
     const me = meOn(host);
     if (me === null) return "no-name";
@@ -2940,7 +3007,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { state: "unknown", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { state: "unknown", detail: probe.detail };
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     const now = Date.now();
     const last = this.authAsked.get(host);
     const round = last === undefined ? 0 : now - last.at > 1000 ? last.round + 1 : last.round;
@@ -2993,7 +3060,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
-    const host = entry.computer.name;
+    const host = fixtureOriginalName(entry.computer.name);
     if (host === OLD_HELPER_HOST || host === RELAY_OLD_HOST) return { ok: false, failure: "unavailable", detail: "unknown cmd: relay-key" };
     const me = meOn(host);
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
@@ -3079,8 +3146,8 @@ export class RemoteSetupFixture {
     }
     const path = args.path ?? HOME;
     if (path === "/root" || path === `${HOME}/private`) return { ok: false, failure: "permission", detail: `ls: cannot open directory '${path}': Permission denied` };
-    const host = entry.computer.name;
-    const registered = new Set(remoteFixture(this.scene, Date.now()).workspaces.filter((w) => w.host === host).map((w) => w.dir));
+    const host = fixtureOriginalName(entry.computer.name);
+    const registered = new Set(fixtureSnapshot(this.scene, Date.now()).workspaces.filter((w) => w.host === host).map((w) => w.dir));
     let names: string[];
     if (path === HOME) names = LIGHT_DIRS;
     else if (path === `${HOME}/datasets`) names = Array.from({ length: 320 }, (_, i) => `run-${String(i + 1).padStart(3, "0")}`);
@@ -3102,8 +3169,8 @@ export class RemoteSetupFixture {
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
-    const host = entry.computer.name;
-    if (remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === host && w.dir === args.dir)) {
+    const host = fixtureOriginalName(entry.computer.name);
+    if (fixtureSnapshot(this.scene, Date.now()).workspaces.some((w) => w.host === host && w.dir === args.dir)) {
       return { ok: false, failure: "duplicate", detail: args.dir };
     }
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
@@ -3112,8 +3179,9 @@ export class RemoteSetupFixture {
   }
 
   attachDir(args: CloudAttachDirArgs): CloudAttachDirResult {
+    args = fixtureRef(args);
     const now = Date.now();
-    const workspace = remoteFixture(this.scene, now).workspaces.find((w) => w.host === args.host && w.id === args.workspaceId);
+    const workspace = fixtureSnapshot(this.scene, now).workspaces.find((w) => w.host === args.host && w.id === args.workspaceId);
     if (workspace === undefined) return { ok: false, failure: "not-found", detail: "no workspace with this id" };
     if (fixtureHostOffline(this.scene, args.host, now)) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     if (workspace.attached === undefined) return { ok: false, failure: "unavailable", detail: "unknown cmd: workspace-attach" };
@@ -3128,8 +3196,9 @@ export class RemoteSetupFixture {
   }
 
   detachDir(args: CloudAttachDirArgs): CloudAttachDirResult {
+    args = fixtureRef(args);
     const now = Date.now();
-    const workspace = remoteFixture(this.scene, now).workspaces.find((w) => w.host === args.host && w.id === args.workspaceId);
+    const workspace = fixtureSnapshot(this.scene, now).workspaces.find((w) => w.host === args.host && w.id === args.workspaceId);
     if (workspace === undefined) return { ok: false, failure: "not-found", detail: "no workspace with this id" };
     if (fixtureHostOffline(this.scene, args.host, now)) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     FIXTURE_ATTACHED.set(

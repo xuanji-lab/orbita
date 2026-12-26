@@ -5,7 +5,7 @@
  * stdin 第一行是请求的 JSON（JSON.stringify 不产生裸换行），换行之后的全部字节是数据体。
  * 助手文件名带源码哈希：服务器上老的 helper-<旧哈希>.py 原样留着，老客户端照旧调它自己的那份。
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { HELPER_SOURCE } from "./helper.ts";
 import { cloudUnreachableOf, offlineReasonOf, type SshExecResult, type SshExecutor } from "./ssh-exec.ts";
 import type { RemoteOfflineReason } from "../../shared/remote-sessions.ts";
@@ -53,14 +53,37 @@ function transportError(result: SshExecResult): HelperTransportError {
   return new HelperTransportError(offlineReasonOf(result), detail, cloudUnreachableOf(result));
 }
 
-export async function ensureHelper(exec: SshExecutor, target: string, source: string = HELPER_SOURCE): Promise<string> {
+/** 按执行器、再按「哪台 + 哪一份」记正在放的那一次 */
+const placing = new WeakMap<SshExecutor, Map<string, Promise<string>>>();
+
+/**
+ * 同一个应用里，同一份助手往同一台电脑上同一时刻只放一次：后来的等着那一次，拿它的结果。
+ * 别的客户端同时在放时靠临时名里的随机数互不相踩（内容相同，mv 谁后都一样）。
+ */
+export function ensureHelper(exec: SshExecutor, target: string, source: string = HELPER_SOURCE): Promise<string> {
+  let running = placing.get(exec);
+  if (running === undefined) {
+    running = new Map();
+    placing.set(exec, running);
+  }
+  const key = `${target}\n${helperSha(source)}`;
+  const existing = running.get(key);
+  if (existing !== undefined) return existing;
+  const flights = running;
+  const next = placeHelper(exec, target, source).finally(() => {
+    if (flights.get(key) === next) flights.delete(key);
+  });
+  flights.set(key, next);
+  return next;
+}
+
+async function placeHelper(exec: SshExecutor, target: string, source: string): Promise<string> {
   const sha = helperSha(source);
   const path = helperRemotePath(sha);
   const probe = await exec({ target, command: `test -f "${path}"`, timeoutMs: 15_000 });
   if (isTransportFailure(probe)) throw transportError(probe);
   if (probe.code === 0) return path;
-  // 临时名带随机后缀：两个客户端同时传同一份不互相踩（内容相同，mv 谁后都一样）
-  const temp = `${path}.${createHash("sha256").update(String(process.pid) + String(Date.now())).digest("hex").slice(0, 8)}.tmp`;
+  const temp = `${path}.${randomBytes(8).toString("hex")}.tmp`;
   const upload = await exec({
     target,
     command: `mkdir -p "$HOME/.orbita-shared/bin" && cat > "${temp}" && mv "${temp}" "${path}"`,

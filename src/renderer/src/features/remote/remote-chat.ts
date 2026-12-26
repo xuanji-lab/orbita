@@ -5,12 +5,13 @@ import type {
   RemoteReadResult,
   RemoteRecord,
   RemoteSessionSummary,
+  RemoteSnapshot,
   RemoteTurn,
   RemoteWorkspace,
 } from "@shared/remote-sessions";
 import type { ReadOthersCard } from "@shared/agent-ipc";
 import type { RemoteAgentInfo } from "../../../../shared/remote-agent.ts";
-import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
+import { cloudRefOf, currentHostName, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
 import type { Messages } from "../../messages-en.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import type { UnansweredCalls } from "../chat/unanswered-calls.ts";
@@ -341,4 +342,13 @@ export function authorLabelOf(author: RemoteAuthor | null | undefined, me: strin
 export function offlineText(t: Messages, host: string, data: RemoteChatData): string {
   if (data.cachedAt !== null) return t.remoteChat.cachedOffline(host, relativeTime(data.cachedAt, t));
   return data.records.length === 0 ? t.remoteChat.neverOpenedOffline(host) : t.remoteChat.offline(host);
+}
+
+/**
+ * 这台电脑的名字快照里哪儿都没有了（不是现在的名字，也不是改名前的）：连不上说的不对，该说它改了名或被移除了。
+ * 快照还没到时不下这个结论
+ */
+export function hostGone(snapshot: RemoteSnapshot | "loading" | null, host: string): boolean {
+  if (snapshot === null || snapshot === "loading") return false;
+  return !snapshot.workspaces.some((workspace) => workspace.host === host) && currentHostName(snapshot.renamed, host) === host;
 }

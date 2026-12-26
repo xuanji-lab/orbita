@@ -37,7 +37,7 @@ export interface TestRig {
 const HELPER_PATH = String.raw`"\$HOME/\.orbita-shared/bin/helper-[0-9a-f]{12}\.py"`;
 const HELPER_COMMAND_SHAPES: readonly RegExp[] = [
   new RegExp(`^test -f ${HELPER_PATH}$`),
-  new RegExp(String.raw`^mkdir -p "\$HOME/\.orbita-shared/bin" && cat > "\$HOME/\.orbita-shared/bin/helper-[0-9a-f]{12}\.py\.[0-9a-f]{8}\.tmp" && mv "[^"]+" ${HELPER_PATH}$`),
+  new RegExp(String.raw`^mkdir -p "\$HOME/\.orbita-shared/bin" && cat > "\$HOME/\.orbita-shared/bin/helper-[0-9a-f]{12}\.py\.[0-9a-f]{16}\.tmp" && mv "[^"]+" ${HELPER_PATH}$`),
   new RegExp(`^python3 ${HELPER_PATH} --stdin$`),
 ];
 

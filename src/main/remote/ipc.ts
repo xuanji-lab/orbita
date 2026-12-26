@@ -193,7 +193,7 @@ import {
 } from "../../shared/remote-outputs.ts";
 import { downloadOutput, type RemoteOutputsSource } from "./outputs.ts";
 import { RemoteOutputsFixture } from "./fixture-outputs.ts";
-import { remoteRunnerChannels, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
+import { remoteRunnerChannels, type RunnerInstallUpdate, type RunnerSupply } from "../../shared/remote-agent.ts";
 
 /** 不认识的当没开，并在主进程日志里说一句：不静默吞掉拼错的名字 */
 export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
@@ -557,6 +557,10 @@ function registerRemotePicturesIpc(scene: RemoteFixtureScene | null, store: Pers
   });
 }
 
+export function registerRunnerSupplyIpc(supply: () => RunnerSupply): void {
+  ipcMain.handle(remoteRunnerChannels.supply, (): RunnerSupply => supply());
+}
+
 export function broadcastRunnerInstall(update: RunnerInstallUpdate): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.webContents.send(remoteRunnerChannels.install, update);
@@ -614,9 +618,12 @@ function registerRemoteSetupIpc(
     if (!isCloudComputerDraft(raw)) throw new Error("invalid linked computer draft");
     return fixture !== null ? fixture.add(raw) : real().add(raw);
   });
-  ipcMain.handle(remoteSetupChannels.update, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
+  ipcMain.handle(remoteSetupChannels.update, (event, raw: unknown): CloudSettings | Promise<CloudSettings> => {
     if (!isCloudComputerUpdate(raw)) throw new Error("invalid linked computer update");
-    return fixture !== null ? fixture.update(raw) : real().update(raw);
+    if (fixture === null) return real().update(raw);
+    const settings = fixture.update(raw);
+    if (scene !== null && !event.sender.isDestroyed()) event.sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
+    return settings;
   });
   ipcMain.handle(remoteSetupChannels.remove, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
     if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");

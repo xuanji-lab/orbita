@@ -2,7 +2,7 @@
  * 远程会话不另写一套消息列表：记录装成 ChatSession 形状交给同一个 ChatView 渲染，凡是会碰本地会话的动作一律换成空操作。
  * 两种远程会话都提供 ForeignTranscriptContext：记录里的路径是别的机器上的，按路径开本机文件的入口一律换成说明。
  */
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { TextQuote } from "@shared/quote";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteSendFailure } from "@shared/remote-sessions";
@@ -18,7 +18,7 @@ import type { Messages } from "../../messages-en.ts";
 import { ChatView, Notice, type RemoteComposerSpec } from "../chat/ChatView";
 import { ForeignTranscriptContext } from "../chat/foreign-transcript.tsx";
 import { foreignWhere, type ForeignTranscript } from "../chat/foreign-where.ts";
-import { MirrorCopyContext, type MirrorCopy } from "./mirror-refs.ts";
+import { MirrorCopyContext, RemoteRefsContext, type MirrorCopy } from "./mirror-refs.ts";
 import { splitRecords, type SplitRecords } from "../chat/session-states.ts";
 import { UnansweredCallsContext } from "../chat/unanswered-calls.ts";
 import type { ChatSession } from "../chat/useChatSession";
@@ -37,6 +37,7 @@ import { ECHO_GRACE_MS, echoOf, echoPhase, echoStopAnswered, itemsWithEcho, obse
 import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
+  hostGone,
   offlineText,
   othersSessionOf,
   remoteChoosable,
@@ -53,7 +54,7 @@ import { useTranscriptComments } from "./TranscriptComments.tsx";
 import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
 import { CommentStatusCard } from "./CommentStatusCard.tsx";
 import { installPercent, type RemoteAgentInfo, type RemotePickerPlan, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
-import { linkedPickerPlan } from "./linked-agent.ts";
+import { linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
 import { useClaudeCodeThere } from "./useClaudeCodeThere.ts";
 import { modelThinkingLevels } from "../../../../shared/model-defaults.ts";
 import { THINKING_LEVELS } from "../../../../shared/thinking.ts";
@@ -63,7 +64,7 @@ import type { BuiltinProvider } from "@shared/agent-ipc";
 import { modelChipParts, ModelPickerMenu } from "../settings/model-menu";
 import { declaredThinkingLevels, modelPreferenceById } from "../settings/providers-view-model.ts";
 import { effectiveEnginePick, pickerProvidersOf, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
-import { showsInstallLine, useRunnerInstall } from "./runner-install-store.ts";
+import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine, useRunnerInstall, useRunnerSupply } from "./runner-install-store.ts";
 import { reportEnginePicks } from "../chat/handoff-store.ts";
 import { RemoteAgentLineContext, type RemoteAgentLine } from "./remote-agent-line.ts";
 import "../settings/providers-view.css";
@@ -107,7 +108,8 @@ export function RemoteChat(props: {
   const [sending, setSending] = useState(false);
   // 用自己的模型发出的那句：执行器还在往互联电脑上放时就画成气泡；没发出去也留着，重发就是它
   const [outgoing, setOutgoing] = useState<{ text: string; at: number } | null>(null);
-  useEffect(() => setOutgoing(null), [target.host, target.dir, target.sessionId]);
+  // 不跟着电脑名字：改名后同一条会话照旧（换一条会话时整个组件重挂）
+  useEffect(() => setOutgoing(null), [target.dir, target.sessionId]);
   const [problem, setProblem] = useState<ActionProblem | null>(null);
   /** 换一个值就重订阅，订阅即推一份全量 */
   const [watchNonce, setWatchNonce] = useState(0);
@@ -127,16 +129,21 @@ export function RemoteChat(props: {
   const usable = props.base.usable;
   // 刚由这里开出来的会话，快照还没带上它的引擎
   const [startedAgent, setStartedAgent] = useState<RemoteAgentInfo | undefined>(undefined);
-  useEffect(() => setStartedAgent(undefined), [target.host, target.dir, target.sessionId]);
+  useEffect(() => setStartedAgent(undefined), [target.dir, target.sessionId]);
   const sessionAgent = target.agent ?? startedAgent;
   const engineNow = target.isNew ? null : sessionAgent !== undefined ? "orbita" : "claude-code";
   const claudeCodeThere = useClaudeCodeThere(target.host, target.isNew);
-  const plan = useMemo(() => linkedPickerPlan({ providers: pickerProvidersOf(usable), claudeCode: claudeCodeThere, engine: engineNow }), [usable, claudeCodeThere, engineNow]);
+  const supply = useRunnerSupply(api.remote.runnerSupply);
+  const runnerThere = runnerKnownOf(target.host, supply);
+  const plan = useMemo(
+    () => linkedPickerPlan({ providers: pickerProvidersOf(usable), claudeCode: claudeCodeThere, engine: engineNow, runner: runnerThere }),
+    [usable, claudeCodeThere, engineNow, runnerThere],
+  );
   const [storedPick, setStoredPick] = useState(() => storedEnginePick(target.host, target.dir));
   useEffect(() => setStoredPick(storedEnginePick(target.host, target.dir)), [target.host, target.dir]);
   // 已开的会话默认用它自己的模型；在这条会话里换过的只管这条
   const [sessionPick, setSessionPick] = useState<RemoteEnginePick | null>(null);
-  useEffect(() => setSessionPick(null), [target.host, target.dir, target.sessionId]);
+  useEffect(() => setSessionPick(null), [target.dir, target.sessionId]);
   const pick = effectiveEnginePick({
     stored: target.isNew ? storedPick : sessionPick,
     plan,
@@ -406,7 +413,9 @@ function InstallLine(props: { host: string; state: RunnerInstallState | null }) 
       ? t.remoteAgent.installing.uploading(props.host, installPercent(state) ?? 0)
       : state.phase === "verifying"
         ? t.remoteAgent.installing.verifying(props.host)
-        : t.remoteAgent.installing.preparing(props.host);
+        : state.phase === "local"
+          ? t.remoteAgent.installing.local
+          : t.remoteAgent.installing.preparing(props.host);
   return (
     <Notice icon="arrow-up">
       {text}
@@ -684,7 +693,7 @@ function EngineChoosers(props: { host: string; engine: EngineChooser }) {
       ]
     : [];
   const notes = [
-    plan.withheld === null ? null : plan.withheld === "local" ? t.remoteAgent.withheld.local(props.host) : t.remoteAgent.withheld[plan.withheld],
+    plan.withheld === null ? null : plan.withheld === "local" || plan.withheld === "no-runner" ? t.remoteAgent.withheld[plan.withheld](props.host) : t.remoteAgent.withheld[plan.withheld],
     plan.lockedTo === null ? null : t.remoteAgent.locked[plan.lockedTo],
   ].filter((note): note is string => note !== null);
   const parts = agent === null ? null : modelChipParts(listed, catalog, { providerId: agent.providerId, modelId: agent.modelId });
@@ -840,6 +849,8 @@ function RemoteNotices(props: {
   onOpenCloudSettings: () => void;
 }) {
   const { t, data, problem } = props;
+  const supply = useRunnerSupply(api.remote.runnerSupply);
+  const gone = hostGone(useContext(RemoteRefsContext)?.snapshot ?? null, props.host);
   const failure = data.failure;
   const noLogin = problem !== null && problem.kind === "send" && problem.failure === "no-login";
   const noName = problem !== null && problem.kind === "send" && problem.failure === "no-name";
@@ -866,7 +877,15 @@ function RemoteNotices(props: {
       {failure !== null && (
         <DetailNotice
           tone="bad"
-          text={failure.failure === "offline" ? offlineText(t, props.host, data) : failure.failure === "missing" ? t.remoteChat.missing(props.host) : t.remoteChat.unreadable}
+          text={
+            failure.failure === "offline"
+              ? gone
+                ? t.remoteChat.hostGone(props.host)
+                : offlineText(t, props.host, data)
+              : failure.failure === "missing"
+                ? t.remoteChat.missing(props.host)
+                : t.remoteChat.unreadable
+          }
           detail={failure.detail}
           exit={{ label: t.remoteChat.retry, onClick: props.onRetry }}
         />
@@ -932,7 +951,7 @@ function RemoteNotices(props: {
         ) : problem.install !== undefined ? (
           <DetailNotice
             tone="bad"
-            text={t.remoteAgent.installFailed[problem.install](props.host)}
+            text={devBuildFailure(problem.install, supply) ? t.remoteAgent.installFailedDev[problem.install](RUNNER_BUILD_COMMAND) : t.remoteAgent.installFailed[problem.install](props.host)}
             detail={problem.detail}
             exit={{ label: t.remoteChat.retry, onClick: props.onResend }}
           />
@@ -953,7 +972,9 @@ function RemoteNotices(props: {
             tone="bad"
             text={
               problem.failure === "offline"
-                ? t.remoteChat.sendOffline(props.host)
+                ? gone
+                  ? t.remoteChat.hostGone(props.host)
+                  : t.remoteChat.sendOffline(props.host)
                 : problem.failure === "spawn"
                   ? t.remoteChat.sendSpawn
                   : t.remoteChat.sendUnknown(props.host)

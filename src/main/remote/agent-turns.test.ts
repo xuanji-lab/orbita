@@ -165,7 +165,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
       const states: string[] = [];
       const first = await installRunner({ exec: dropping("before", 2), target: "local", source: async () => pkg, chunkBytes: 1024, onState: (s) => states.push(s.phase === "uploading" ? `up:${String(s.sent)}` : s.phase) });
       assert.deepEqual(first.ok ? null : first.failure, "offline");
-      assert.deepEqual(states.slice(0, 3), ["preparing", "up:0", "up:1024"]);
+      assert.deepEqual(states.slice(0, 4), ["preparing", "local", "up:0", "up:1024"]);
       assert.equal(states.at(-1), "failed");
       const name = runnerFileName(pkg.build);
       const part = join(rig.home, ".orbita-shared", "runner", `${name}.gz.part`);
@@ -174,7 +174,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
       const resumed: string[] = [];
       const second = await installRunner({ exec: dropping("after", 1), target: "local", source: async () => pkg, chunkBytes: 1024, onState: (s) => resumed.push(s.phase === "uploading" ? `up:${String(s.sent)}` : s.phase) });
       assert.equal(second.ok ? null : second.failure, "offline");
-      assert.equal(resumed[1], "up:1024", "resumes from what the computer already has");
+      assert.equal(resumed[2], "up:1024", "resumes from what the computer already has");
       assert.equal((await readFile(part)).length, 2048, "the chunk whose reply was lost did land");
       puts = 0;
       const third = await installRunner({ exec: rig.exec, target: "local", source: async () => pkg, chunkBytes: 1024, onState: () => undefined });
@@ -184,7 +184,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
       assert.equal(await exists(part), false);
       const again: string[] = [];
       await installRunner({ exec: rig.exec, target: "local", source: async () => pkg, onState: (s) => again.push(s.phase) });
-      assert.deepEqual(again, ["preparing", "ready"], "already there: nothing is sent");
+      assert.deepEqual(again, ["preparing", "local", "ready"], "already there: nothing is sent");
     } finally {
       await rig.cleanup();
     }

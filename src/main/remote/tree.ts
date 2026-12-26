@@ -16,7 +16,7 @@ import {
   type RemoteTreeListResult,
   type RemoteTreePlace,
 } from "../../shared/remote-files.ts";
-import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
+import { answersTo, findRemoteHost, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudSkew } from "./mirror-read.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -132,8 +132,14 @@ export function parseFileChunk(data: unknown): FileChunk {
 type Resolved = { host: RemoteHostConfig } | { failure: RemoteTreeFailure; detail: string };
 
 /** root 是工作区的主文件夹或某个附加文件夹（快照里的原样路径），path 字面上在 root 里 */
-export function placeAllowed(snapshot: RemoteSnapshot, place: RemoteTreePlace): { ok: true } | { failure: RemoteTreeFailure; detail: string } {
-  const workspace = snapshot.workspaces.find((candidate) => candidate.host === place.host && candidate.dir === place.dir);
+export function placeAllowed(
+  snapshot: RemoteSnapshot,
+  place: RemoteTreePlace,
+  host?: RemoteHostConfig,
+): { ok: true } | { failure: RemoteTreeFailure; detail: string } {
+  const workspace = snapshot.workspaces.find(
+    (candidate) => (host === undefined ? sameHostIn(snapshot, candidate.host, place.host) : answersTo(host, candidate.host)) && candidate.dir === place.dir,
+  );
   if (workspace === undefined) return { failure: "missing", detail: `${place.dir} is not a registered workspace on ${place.host}` };
   if (workspace.attached === undefined) return { failure: "unsupported", detail: "this helper does not know attached folders or the file tree" };
   const roots = [workspace.dir, ...workspace.attached.map((entry) => entry.dir)];
@@ -159,11 +165,11 @@ export class RemoteTreeService implements RemoteTreeSource {
 
   private async resolve(place: RemoteTreePlace): Promise<Resolved> {
     const config = await this.deps.loadConfig();
-    const host = config?.hosts.find((candidate) => candidate.name === place.host || candidate.id === place.host);
+    const host = findRemoteHost(config, place.host);
     if (config === null || host === undefined) return { failure: "offline", detail: `no host named "${place.host}" in remote.json` };
     const snapshot = this.deps.getSnapshot();
     if (snapshot === null) return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
-    const allowed = placeAllowed(snapshot, place);
+    const allowed = placeAllowed(snapshot, place, host);
     return "failure" in allowed ? allowed : { host };
   }
 

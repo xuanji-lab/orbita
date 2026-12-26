@@ -168,9 +168,9 @@ import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
-import { broadcastCloudLinks, broadcastPersonPictures, broadcastRunnerInstall, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { broadcastCloudLinks, broadcastPersonPictures, broadcastRunnerInstall, registerRemoteIpc, registerRunnerSupplyIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
 import { resolveAgentProvider } from "./remote/agent-provider.ts";
-import { bundledRunnerSource, devRunnerSource } from "./remote/runner-source.ts";
+import { bundledRunnerSource, bundledRunnerSupply, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
 import { CommentCarry } from "./comments/carry.ts";
@@ -695,6 +695,7 @@ void app.whenReady().then(async () => {
   // 否则走 RemoteService 经 SSH 读服务器，<configDir>/remote.json 不在时 list 回 null、侧栏不出现它。
   // 订阅按 webContents 记（ipc.ts 把 sender 生命周期翻成退订），有订阅者时每 5 秒同步、变了逐个推
   const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
+  const handoffStore = new HandoffStore(join(configDir, remoteScene === null ? "handoffs.json" : "handoffs-fixture.json"));
   // 远程会话的本机缓存（view-cache.ts）：打开看过的会话先画上次看到的，再去互联电脑核对。fixture 用另一个目录，
   // 合成数据与真的缓存互不相混
   const remoteViewCache = new ViewCache({ dir: join(configDir, remoteScene === null ? "remote-view-cache" : "remote-view-cache-fixture") });
@@ -750,6 +751,15 @@ void app.whenReady().then(async () => {
       void personPictures.dropHost(id);
       void remoteLines?.drop(id);
     },
+    // 改名：记着旧名字的交接改过来，面板那几行跟着刷新
+    onComputerRenamed: (_id, from, to) => {
+      void handoffStore
+        .renameHost(from, to)
+        .then(async (parents) => {
+          for (const parentId of parents) broadcastHandoffEvent({ type: "changed", parentId, handoffs: await handoffs.views(parentId) });
+        })
+        .catch((error: unknown) => console.warn(`[handoff] 改名后改交接记录失败：${error instanceof Error ? error.message : String(error)}`));
+    },
     onWorkspaceRemoved: (id, dir) => {
       void remoteViewCache.removeWorkspace(id, dir);
       void remoteLastSync.removeWorkspace(id, dir);
@@ -770,6 +780,14 @@ void app.whenReady().then(async () => {
       : devRunnerSource(app.getAppPath(), join(app.getPath("userData"), "runner-build")),
     onRunnerInstall: broadcastRunnerInstall,
   });
+  // 合成数据下可以演打包后的样子（只带 Linux 的两份），好看「这台放不了」那一句
+  registerRunnerSupplyIpc(() =>
+    remoteScene !== null && process.env["ORBITA_REMOTE_FIXTURE_RUNNER"] === "bundled"
+      ? { kind: "bundled", targets: ["linux-arm64", "linux-x64"] }
+      : app.isPackaged
+        ? bundledRunnerSupply(process.resourcesPath)
+        : { kind: "builds" },
+  );
   // fixture 用另一份文件，免得演示数据混进真的
   const keptComments = new KeptCommentStore(join(configDir, remoteScene === null ? "kept-comments.json" : "kept-comments-fixture.json"), broadcastKeptComments);
   registerKeptCommentIpc(keptComments);
@@ -903,7 +921,7 @@ void app.whenReady().then(async () => {
   // 交给互联电脑（main/handoff/）：账在 <userData>/handoffs.json（fixture 用另一份，合成数据与真的不相混）；
   // 看守有在跑的交接时每分钟问一次，启动（建完主窗口后）与唤醒时立刻问
   const handoffs = new HandoffService({
-    store: new HandoffStore(join(configDir, remoteScene === null ? "handoffs.json" : "handoffs-fixture.json")),
+    store: handoffStore,
     cloud: handoffCloud,
     channels,
     sessions,

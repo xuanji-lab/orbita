@@ -55,6 +55,8 @@ import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackTo
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
 import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
+import { followRenamedTarget, migrateRenamedStores } from "./features/remote/follow-rename.ts";
+import { currentHostName } from "@shared/remote-sessions";
 import { linkedDrag, taskDrag } from "./shell/ref-drop.ts";
 import { handoffStore, reportEnginePicks, useHandoffs } from "./features/chat/handoff-store.ts";
 import type { HandoffView } from "@shared/handoff";
@@ -511,6 +513,12 @@ export function App() {
    * 本地这边换了会话（侧栏点开、新任务、首页卡片…）就收起它——主对话区同一时刻只放一条。
    */
   const [remoteChat, setRemoteChat] = useState<RemoteChatTarget | null>(null);
+  /** 改名后跟过来的那条 → 它开着时的键 */
+  const remoteChatKeyAlias = useRef(new Map<string, string>());
+  const remoteChatKey = (target: RemoteChatTarget): string => {
+    const key = remoteChatKeyOf(target);
+    return remoteChatKeyAlias.current.get(key) ?? key;
+  };
   /**
    * 右栏同伴面板看的是哪个共享工作区（面板关了也留着，下回从侧栏打开别的工作区才换）。
    * tab = null：回到这个工作区上次停的页签
@@ -605,16 +613,17 @@ export function App() {
   );
   /** 点子会话面板里交接的那一行：在主对话区打开互联电脑上那条会话（快照里找得到就照侧栏点开的样子，找不到按交接的账拼） */
   const openHandoff = (view: HandoffView): void => {
+    const host = currentHostName(renamedNow, view.host);
     const workspace =
       remoteSnapshot === null || remoteSnapshot === "loading"
         ? null
-        : (remoteSnapshot.workspaces.find((w) => w.host === view.host && w.dir === view.dir) ?? null);
+        : (remoteSnapshot.workspaces.find((w) => w.host === host && w.dir === view.dir) ?? null);
     const summary = workspace?.sessions.find((entry) => entry.id === view.sessionId) ?? null;
     openRemoteSession(
       workspace !== null && summary !== null
         ? remoteChatTarget(workspace, remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true, summary)
         : {
-            host: view.host,
+            host,
             dir: view.dir,
             sessionId: view.sessionId,
             isNew: false,
@@ -1503,6 +1512,38 @@ export function App() {
   };
   /** 右栏里开着读的别人的会话（辅助对话的标签，排在停靠的后面）：只活在这次运行里 */
   const [readings, setReadings] = useState<RemoteReading[]>([]);
+  const renamedNow = remoteSnapshot === null || remoteSnapshot === "loading" ? undefined : remoteSnapshot.renamed;
+  const renamedKey = renamedNow === undefined ? "" : JSON.stringify(renamedNow);
+  // 设置里改了电脑名：开着的、记下的都换成新名字。主对话区那条仍用开它时的键，不重挂（输入框里没发的字还在）
+  useEffect(() => {
+    if (renamedNow === undefined) return;
+    migrateRenamedStores(renamedNow);
+    reportEnginePicks();
+    setRemoteChat((current) => {
+      if (current === null) return current;
+      const next = followRenamedTarget(renamedNow, current);
+      if (next !== current) {
+        const before = remoteChatKeyOf(current);
+        remoteChatKeyAlias.current.set(remoteChatKeyOf(next), remoteChatKeyAlias.current.get(before) ?? before);
+      }
+      return next;
+    });
+    setReadings((current) => {
+      const next = current.map((reading) => {
+        const target = followRenamedTarget(renamedNow, reading.target);
+        return target === reading.target ? reading : { ...reading, target };
+      });
+      return next.every((reading, index) => reading === current[index]) ? current : next;
+    });
+    setPanelClaim((state) => {
+      if (state.claim === null) return state;
+      const target = followRenamedTarget(renamedNow, state.claim.target);
+      return target === state.claim.target ? state : { ...state, claim: { ...state.claim, target } };
+    });
+    setTeammatesTarget((current) => (current === null ? null : followRenamedTarget(renamedNow, current)));
+    // renamedKey 是 renamedNow 的内容：快照每次推都是新对象，内容没变不再搬
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renamedKey]);
   /**
    * 打开一条互联电脑上的会话（侧栏、同伴页、read_others 的卡、气泡里的胶囊、交接都走这里）：
    * 我的在主对话区；别人的开在右栏的标签里，主对话区（连同输入框里的草稿）原样不动
@@ -1833,7 +1874,7 @@ export function App() {
   }, [session, t]);
   /** 抽屉选择器要排除的：主槽正看着的那条（它已经在中间了） */
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
-  const mainKey = `${mainSessionId ?? ""}\n${remoteChat?.host ?? ""}\n${remoteChat?.dir ?? ""}\n${remoteChat?.sessionId ?? ""}`;
+  const mainKey = `${mainSessionId ?? ""}\n${remoteChat === null ? "" : remoteChatKey(remoteChat)}`;
   claimStartNow.current = { shown: shownPanel, main: mainKey, mainLinked: remoteChat !== null };
   const claimNow = nextPanelClaim(panelClaim, shownPanel, mainKey);
   if (claimNow !== panelClaim) setPanelClaim(claimNow);
@@ -2553,7 +2594,7 @@ export function App() {
             ) : remoteChat !== null ? (
               <RemoteFileOpenContext.Provider value={remoteFileOpenerOf(remoteChat)}>
               <RemoteChat
-                key={`${remoteChat.host}:${remoteChat.dir}:${remoteChat.sessionId}`}
+                key={remoteChatKey(remoteChat)}
                 base={session}
                 target={remoteChat}
                 onCreated={() => setRemoteChat((current) => (current === null ? null : { ...current, isNew: false }))}
@@ -3019,4 +3060,8 @@ function usePlatform(): void {
   useEffect(() => {
     document.documentElement.dataset["platform"] = api.platform;
   }, []);
+}
+
+function remoteChatKeyOf(target: RemoteChatTarget): string {
+  return `${target.host}:${target.dir}:${target.sessionId}`;
 }

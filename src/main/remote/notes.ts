@@ -33,7 +33,7 @@ import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { isUuid, type RemoteAuthor, type RemoteSnapshot, type RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
@@ -297,11 +297,11 @@ export class RemoteNotesService {
 
   private async resolve(hostName: string, workspaceId: string): Promise<Resolved> {
     const config = await this.deps.loadConfig();
-    const host = config?.hosts.find((candidate) => candidate.name === hostName);
+    const host = findRemoteHost(config ?? null, hostName);
     if (host === undefined) return { failure: "offline", detail: `no linked computer named "${hostName}" in remote.json` };
     const snapshot = this.deps.getSnapshot();
     if (snapshot === null) return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
-    const workspace = snapshot.workspaces.find((candidate) => candidate.host === hostName && candidate.id === workspaceId);
+    const workspace = snapshot.workspaces.find((candidate) => sameHostIn(snapshot, candidate.host, hostName) && candidate.id === workspaceId);
     if (workspace === undefined) return { failure: "missing", detail: `${workspaceId} is not a workspace on ${hostName}` };
     if (workspace.me === null || host.me === null || host.me.id !== workspace.me) {
       return { failure: "no-name", detail: `no name chosen on ${hostName} yet` };
@@ -478,7 +478,8 @@ export class RemoteNotesService {
     const link = config?.links.find((candidate) => candidate.localWorkspaceId === localWorkspaceId);
     const host = link === undefined ? undefined : config?.hosts.find((candidate) => candidate.id === link.computerId);
     if (link === undefined || host === undefined) return null;
-    const workspace = this.deps.getSnapshot()?.workspaces.find((candidate) => candidate.host === host.name && candidate.id === link.cloudWorkspaceId);
+    const snapshot = this.deps.getSnapshot();
+    const workspace = snapshot?.workspaces.find((candidate) => sameHostIn(snapshot, candidate.host, host.name) && candidate.id === link.cloudWorkspaceId);
     if (workspace === undefined) return null;
     const notes = workspace.notes.items.filter(
       (note) => note.link === link.linkId && note.about !== null && (sessionIds === null || sessionIds.has(note.about)),

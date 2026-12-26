@@ -57,7 +57,7 @@ import {
 } from "../../shared/remote-relay.ts";
 import { hostKeyFingerprint, hostKeyLine } from "./line-pins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
-import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -79,6 +79,8 @@ export interface CloudSetupDeps {
   requestSidebarSync: () => void;
   /** 共享到它的关联已随之从 remote.json 删掉。不传 = 没有上传服务（测试） */
   onComputerRemoved?: (computerId: string) => void;
+  /** 改了名字：本机记着旧名字的东西（交接）据此改过来。不传 = 不管 */
+  onComputerRenamed?: (computerId: string, from: string, to: string) => void;
   /** 本机据此删掉它下面的会话缓存。不传 = 不管 */
   onWorkspaceRemoved?: (computerId: string, dir: string) => void;
   now?: () => number;
@@ -185,10 +187,11 @@ const PREFLIGHT = [
 ].join("; ");
 
 export class CloudSetupService {
-  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed">> & {
+  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onComputerRenamed" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed">> & {
     exec: SshExecutor;
     onProbed: (computerId: string, helperKnowsLines: boolean) => void;
     onComputerRemoved: (computerId: string) => void;
+    onComputerRenamed: (computerId: string, from: string, to: string) => void;
     onWorkspaceRemoved: (computerId: string, dir: string) => void;
     localKeys: () => Promise<readonly string[]>;
   };
@@ -202,6 +205,7 @@ export class CloudSetupService {
       exec: deps.exec ?? createSystemSshExecutor(),
       homeExec: deps.homeExec ?? deps.exec ?? createSystemSshExecutor(),
       onComputerRemoved: deps.onComputerRemoved ?? (() => undefined),
+      onComputerRenamed: deps.onComputerRenamed ?? (() => undefined),
       onWorkspaceRemoved: deps.onWorkspaceRemoved ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
       probeTtlMs: deps.probeTtlMs ?? PROBE_TTL_MS,
@@ -263,24 +267,29 @@ export class CloudSetupService {
       const name = draft.name.trim();
       if (config.hosts.some((host) => host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: null };
-      return { ...config, hosts: [...config.hosts, host] };
+      return withRename({ ...config, hosts: [...config.hosts, host] }, host.id, name);
     });
   }
 
-  update(update: CloudComputerUpdate): Promise<CloudSettings> {
+  async update(update: CloudComputerUpdate): Promise<CloudSettings> {
     this.probes.delete(update.id);
-    return this.mutate((config) => {
+    const renamed: { from: string; to: string }[] = [];
+    const settings = await this.mutate((config) => {
       const name = update.name.trim();
-      if (!config.hosts.some((host) => host.id === update.id)) throw new Error(`no linked computer with id ${update.id}`);
+      const before = config.hosts.find((host) => host.id === update.id);
+      if (before === undefined) throw new Error(`no linked computer with id ${update.id}`);
       if (config.hosts.some((host) => host.id !== update.id && host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
+      renamed.length = 0;
+      if (before.name !== name) renamed.push({ from: before.name, to: name });
+      const next = withRename(config, update.id, name);
       return {
-        ...config,
+        ...next,
         // claudePath 不在契约里（手写配置才有）：编辑时原样保留
-        hosts: config.hosts.map((host) =>
-          host.id === update.id ? { ...host, name, ssh: update.ssh, claudeConfigDir: update.claudeConfigDir } : host,
-        ),
+        hosts: next.hosts.map((host) => (host.id === update.id ? { ...host, ssh: update.ssh, claudeConfigDir: update.claudeConfigDir } : host)),
       };
     });
+    for (const { from, to } of renamed) this.deps.onComputerRenamed(update.id, from, to);
+    return settings;
   }
 
   /** 互联电脑上的副本保持最后一次同步的样子（「停止共享」才删副本）；还在等连上删副本的关联也一起丢掉 */
@@ -566,9 +575,9 @@ export class CloudSetupService {
     return result;
   }
 
-  /** 按名字（RemoteWorkspace.host）找这台；没有这台是 null */
+  /** 按名字（RemoteWorkspace.host，改名前的旧名也认）找这台；没有这台是 null */
   async probeByName(name: string): Promise<CloudProbe | null> {
-    const host = (await this.config()).hosts.find((candidate) => candidate.name === name);
+    const host = findRemoteHost(await this.config(), name);
     return host === undefined ? null : this.freshProbe(host);
   }
 
@@ -879,7 +888,7 @@ export class CloudSetupService {
 
   async removeWorkspace(args: CloudRemoveWorkspaceArgs): Promise<CloudWorkspaceResult> {
     const config = await this.config();
-    const host = config.hosts.find((candidate) => candidate.name === args.host || candidate.id === args.host);
+    const host = findRemoteHost(config, args.host);
     if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };
     try {
       await removeRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir });
@@ -893,7 +902,7 @@ export class CloudSetupService {
 
   async attachDir(args: CloudAttachDirArgs): Promise<CloudAttachDirResult> {
     const config = await this.config();
-    const host = config.hosts.find((candidate) => candidate.name === args.host || candidate.id === args.host);
+    const host = findRemoteHost(config, args.host);
     if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     try {
@@ -907,7 +916,7 @@ export class CloudSetupService {
 
   async detachDir(args: CloudAttachDirArgs): Promise<CloudAttachDirResult> {
     const config = await this.config();
-    const host = config.hosts.find((candidate) => candidate.name === args.host || candidate.id === args.host);
+    const host = findRemoteHost(config, args.host);
     if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };
     try {
       await detachRemoteDir(this.deps.exec, host.ssh, { workspaceId: args.workspaceId, dir: args.dir });

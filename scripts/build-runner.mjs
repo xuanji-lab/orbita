@@ -126,7 +126,14 @@ if (out === null || targets.length === 0 || targets.some((key) => !(key in TARGE
   process.exit(2);
 }
 for (const key of targets) {
-  const manifest = await buildOne(key, resolve(out));
+  let manifest;
+  try {
+    manifest = await buildOne(key, resolve(out));
+  } catch (error) {
+    // bun 的报错前面是长堆栈，只留最后几行
+    console.error(`The Orbita runner for ${key} could not be built: ${String(error instanceof Error ? error.message : error).split("\n").slice(-5).join("\n")}`);
+    process.exit(1);
+  }
   const { inputs: _inputs, ...summary } = manifest;
   console.log(JSON.stringify(summary));
 }

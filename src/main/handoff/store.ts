@@ -181,6 +181,19 @@ export class HandoffStore {
     return run;
   }
 
+  /** 互联电脑改了名：还记着旧名字的交接改成新名字。返回涉及的母会话 */
+  async renameHost(from: string, to: string): Promise<string[]> {
+    const parents = new Set<string>();
+    await this.update((records) =>
+      records.map((record) => {
+        if (record.host !== from) return record;
+        parents.add(record.parentId);
+        return { ...record, host: to };
+      }),
+    );
+    return [...parents];
+  }
+
   async patch(id: string, change: (record: HandoffRecord) => HandoffRecord): Promise<HandoffRecord | null> {
     let out: HandoffRecord | null = null;
     await this.update((records) =>

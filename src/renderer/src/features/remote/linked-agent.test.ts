@@ -5,9 +5,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
-import type { CloudProbe } from "../../../../shared/remote-setup.ts";
+import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { effectiveEnginePick, pickerProvidersOf } from "./remote-engine-pick.ts";
-import { accountOfSsh, CLAUDE_INSTALL_DONE, claudeCodeKnownOf, claudeInstallEnded, claudeInstallRemote, linkedPickerPlan, noteClaudeCode } from "./linked-agent.ts";
+import { accountOfSsh, CLAUDE_INSTALL_DONE, claudeCodeKnownOf, claudeInstallEnded, claudeInstallRemote, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
+import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine } from "./runner-install-store.ts";
 import { sshSessionCommand } from "./terminal-command.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
@@ -20,14 +21,14 @@ const keyed = {
   models: { declared: [{ id: "north-a" }] },
 } as ProviderDto;
 
-const reachable = (claudePath: string | null): CloudProbe => ({
+const reachable = (claudePath: string | null, os: CloudOs = "linux"): CloudProbe => ({
   reachable: true,
   me: null,
   people: [],
   home: "/home/orbita-1a2b3c4d",
   claudePath,
   python3: true,
-  os: "linux",
+  os,
   loginDirs: [],
   loginDir: null,
 });
@@ -73,8 +74,59 @@ describe("选模型菜单：Claude Code 只在那个账号用得了时列出", (
   test("RemoteChat 用这个口径，不再写死 claudeCodeUsable: true", () => {
     const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
     assert.match(chat, /const claudeCodeThere = useClaudeCodeThere\(target\.host, target\.isNew\);/);
-    assert.match(chat, /linkedPickerPlan\(\{ providers: pickerProvidersOf\(usable\), claudeCode: claudeCodeThere, engine: engineNow \}\)/);
+    assert.match(chat, /linkedPickerPlan\(\{ providers: pickerProvidersOf\(usable\), claudeCode: claudeCodeThere, engine: engineNow, runner: runnerThere \}\)/);
+    assert.match(chat, /const runnerThere = runnerKnownOf\(target\.host, supply\);/);
     assert.doesNotMatch(chat, /claudeCodeUsable: true/);
+  });
+});
+
+describe("选模型菜单：这个应用放不了执行器的电脑，我的服务不列", () => {
+  const bundled = { kind: "bundled" as const, targets: ["linux-arm64", "linux-x64"] };
+  test("打包的应用、连上看到是 macOS：我的服务不列，说一句为什么；Claude Code 照旧", () => {
+    noteClaudeCode("mac-box", reachable("/Users/team/.local/bin/claude", "macos"));
+    const runner = runnerKnownOf("mac-box", bundled);
+    assert.equal(runner, false);
+    const plan = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: true, engine: null, runner });
+    assert.deepEqual(plan.providerIds, []);
+    assert.equal(plan.withheld, "no-runner");
+    assert.equal(plan.claudeCode, true);
+    assert.equal(zh.remoteAgent.withheld["no-runner"]("mac-box").includes("mac-box"), true);
+    assert.equal(en.remoteAgent.withheld["no-runner"]("mac-box").includes("mac-box"), true);
+  });
+  test("Linux 的、从源码跑的、还没连上过的、应用还没回话的：照旧列着", () => {
+    noteClaudeCode("linux-box", reachable(null));
+    assert.equal(runnerKnownOf("linux-box", bundled), true);
+    noteClaudeCode("dev-mac", reachable(null, "macos"));
+    assert.equal(runnerKnownOf("dev-mac", { kind: "builds" }), true);
+    assert.equal(runnerKnownOf("never-seen", bundled), null);
+    assert.equal(runnerKnownOf("linux-box", null), null);
+    for (const runner of [true, null]) {
+      assert.deepEqual(linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: true, engine: null, runner }).providerIds, ["north"]);
+    }
+  });
+  test("坏了的安装（一份都没带）：连上的哪台都不列", () => {
+    assert.equal(runnerKnownOf("linux-box", { kind: "bundled", targets: [] }), false);
+  });
+});
+
+describe("本机备执行器那一行", () => {
+  test("备的时候出那一行；放好了、失败了不出", () => {
+    assert.equal(showsInstallLine({ phase: "local" }), true);
+    assert.equal(showsInstallLine({ phase: "preparing" }), true);
+    assert.equal(showsInstallLine({ phase: "ready" }), false);
+    assert.equal(showsInstallLine({ phase: "failed", failure: "build", detail: "" }), false);
+    assert.match(zh.remoteAgent.installing.local, /这台电脑上准备.*第一次可能要几分钟/);
+    assert.match(en.remoteAgent.installing.local, /on this computer.*first time can take a few minutes/);
+  });
+  test("从源码跑的实例里备不好、超时：那句话点名 bun run build:runner；打包的、别的失败不点", () => {
+    assert.equal(devBuildFailure("build", { kind: "builds" }), true);
+    assert.equal(devBuildFailure("build-timeout", { kind: "builds" }), true);
+    assert.equal(devBuildFailure("build", { kind: "bundled", targets: [] }), false);
+    assert.equal(devBuildFailure("upload", { kind: "builds" }), false);
+    assert.equal(devBuildFailure("build", null), false);
+    for (const words of [zh, en]) {
+      for (const sentence of Object.values(words.remoteAgent.installFailedDev)) assert.match(sentence(RUNNER_BUILD_COMMAND), /bun run build:runner/);
+    }
   });
 });
 

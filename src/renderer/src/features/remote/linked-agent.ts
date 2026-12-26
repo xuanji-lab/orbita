@@ -3,9 +3,9 @@
  * 设置页、加电脑那一串与链接会话的选模型菜单都按这里的口径说话。
  */
 import { createContext } from "react";
-import { parseSshAddress, type CloudProbe } from "../../../../shared/remote-setup.ts";
+import { parseSshAddress, type CloudOs, type CloudProbe } from "../../../../shared/remote-setup.ts";
 import { claudeCodeUsableOf } from "../../../../shared/remote-links.ts";
-import { remotePickerPlan, type PickerProvider, type RemoteEngineKind, type RemotePickerPlan } from "../../../../shared/remote-agent.ts";
+import { remotePickerPlan, runnerCoversOs, type PickerProvider, type RemoteEngineKind, type RemotePickerPlan, type RunnerSupply } from "../../../../shared/remote-agent.ts";
 
 /** 这台设备至少有一家能在互联电脑上跑的模型服务（ownModelRunsLinked）；设置页在最外层给出 */
 export const OwnModelContext = createContext(false);
@@ -18,18 +18,37 @@ export function accountOfSsh(ssh: string): string | null {
 
 /** 按电脑的名字（RemoteWorkspace.host）记最近一次连上时那个账号能不能用 Claude Code；这次运行里没连上过就不知道 */
 const claudeCodeByName = new Map<string, boolean>();
+/** 同一次连上时看到的系统 */
+const osByName = new Map<string, CloudOs>();
 
 export function noteClaudeCode(name: string, probe: CloudProbe): void {
-  if (probe.reachable) claudeCodeByName.set(name, claudeCodeUsableOf(probe));
+  if (!probe.reachable) return;
+  claudeCodeByName.set(name, claudeCodeUsableOf(probe));
+  osByName.set(name, probe.os);
 }
 
 export function claudeCodeKnownOf(name: string): boolean | null {
   return claudeCodeByName.get(name) ?? null;
 }
 
-/** 选模型菜单：确知用不了才不列 Claude Code；还不知道（连不上、没探过）照旧列着，发话时那边会说清楚 */
-export function linkedPickerPlan(input: { providers: readonly PickerProvider[]; claudeCode: boolean | null; engine: RemoteEngineKind | null }): RemotePickerPlan {
-  return remotePickerPlan({ providers: input.providers, claudeCodeUsable: input.claudeCode !== false, engine: input.engine });
+/** 这个应用能不能给这台放执行器；null = 还不知道（没连上过、系统看不出、应用还没回话） */
+export function runnerKnownOf(name: string, supply: RunnerSupply | null): boolean | null {
+  const os = osByName.get(name);
+  if (supply === null || os === undefined) return null;
+  return runnerCoversOs(supply, os);
+}
+
+/**
+ * 选模型菜单：确知用不了才不列 Claude Code；还不知道（连不上、没探过）照旧列着，发话时那边会说清楚。
+ * 执行器同理：确知这个应用放不上去才不列我的服务
+ */
+export function linkedPickerPlan(input: {
+  providers: readonly PickerProvider[];
+  claudeCode: boolean | null;
+  engine: RemoteEngineKind | null;
+  runner?: boolean | null;
+}): RemotePickerPlan {
+  return remotePickerPlan({ providers: input.providers, claudeCodeUsable: input.claudeCode !== false, engine: input.engine, runner: input.runner !== false });
 }
 
 /**
