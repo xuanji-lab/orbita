@@ -47,6 +47,17 @@ describe("聊天转交", () => {
     assert.equal(handoffAnchorOf([], false), null);
   });
 
+  test("聊天有工具活动：读文件那一步落定之后的那条回答是锚点，调用还没回来的那条不是", () => {
+    const call = (id: string, text: string, callId: string): TranscriptItem =>
+      ({ id, role: "assistant", content: [{ type: "text", text }, { type: "toolCall", toolCallId: callId, toolName: "read_pdf", input: { path: "/a.pdf" } }], timestamp: 0, status: "complete" }) as TranscriptItem;
+    const result = (id: string, callId: string): TranscriptItem =>
+      ({ id, role: "tool", toolCallId: callId, toolName: "read_pdf", input: { path: "/a.pdf" }, content: [{ type: "text", text: "p1" }], timestamp: 0, status: "complete", isError: false }) as TranscriptItem;
+    const settled = [user("u1", "读附件"), call("a1", "先读一下。", "c1"), result("t1", "c1"), said("a2", "第 3 节讲的是…")];
+    assert.equal(handoffAnchorOf(settled, false), "a2");
+    assert.equal(handoffAnchorOf([user("u1", "读附件"), call("a1", "先读一下。", "c1")], false), null);
+    assert.equal(handoffAnchorOf([user("u1", "读附件"), call("a1", "读完了，结论在下面。", "c1"), result("t1", "c1")], false), "a1", "与回答下面那一行同一个锚点");
+  });
+
   test("第一句是聊天的引用加补的那句；气泡里折回一个引用胶囊；没补就用兜底句", () => {
     const chat = { id: CHAT, title: "要不要换数据库" };
     const text = handoffPrompt(chat, "  先列出迁移要动的表 ", "接着做");

@@ -2,15 +2,15 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { SessionMeta } from "@shared/session";
 import type { Messages } from "../../messages-en.ts";
 import { expandTaskTokens, taskRefToken } from "../../../../shared/task-ref.ts";
-import { branchAnchorIds } from "./tool-results.ts";
+import { branchAnchorIds, indexToolResults } from "./tool-results.ts";
 
 /**
  * 转交挂在哪条回答后面：与回答下面那一行（复制 / 分支）同一个锚点，
- * 「已转交 · 打开」才画得到同一处。聊天没有工具，结果索引给空。
+ * 「已转交 · 打开」才画得到同一处。工具结果与回答下面那一行同一份索引：调用还没落定的那条回答不当锚点。
  * 还在回答（turnActive）或一条回答都没有 → null，此时不能转交。
  */
 export function handoffAnchorOf(transcript: readonly TranscriptItem[], turnActive: boolean): string | null {
-  return [...branchAnchorIds(transcript, new Map(), turnActive)].at(-1) ?? null;
+  return [...branchAnchorIds(transcript, indexToolResults(transcript), turnActive)].at(-1) ?? null;
 }
 
 /**

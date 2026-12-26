@@ -2,7 +2,7 @@ import { Fragment, useContext, useRef, useState, type ComponentProps } from "rea
 import { Icon, type IconName } from "./Icon";
 import { Menu, type MenuItem } from "./Menu";
 import { useT } from "../locale.ts";
-import { layoutRail, withGroupRules, type RailPlacement } from "./rail-groups.ts";
+import { chatRailItems, layoutRail, withGroupRules, type RailPlacement } from "./rail-groups.ts";
 import { FEATURE_ICON } from "./feature-icons.ts";
 import { FeaturesContext, panelSwitchedOff } from "../feature-switches.ts";
 import { featuresOff } from "@shared/settings";
@@ -91,8 +91,8 @@ export function RightRail(props: {
   intentAvailable: boolean;
   /** 编排面板入口：只在编排形态出现（单智能体的右栏一个像素都不变） */
   orchestraAvailable?: boolean;
-  /** 「这条会话」那一组（上下文 / 审查 / 文件 / 文档 / 演示 / 子会话）：聊天探索里没有，传 false */
-  sessionPanels?: boolean;
+  /** 聊天探索：右栏只留 CHAT_RAIL_IDS 里的入口（文件、文档、演示、内置浏览器、设置） */
+  chat?: boolean;
   /**
    * 自动化面板入口：running 是正在跑的自动化数，
    * 角标只在有运行时出现（没有「未读」这类计数——自动化的结果在面板里那条任务下面看）。
@@ -188,8 +188,8 @@ export function RightRail(props: {
           },
         ]),
   ];
-  const items: RailItem[] = [
-    ...(props.sessionPanels === false ? [] : sessionItems),
+  const all: RailItem[] = [
+    ...sessionItems,
     // 编排：这个工作区的全景（树状图 / 星系图 / 协作图），排在「智能体」组第一个
     ...(props.orchestraAvailable === true
       ? [
@@ -238,6 +238,7 @@ export function RightRail(props: {
     { id: "bell", group: "shelf", inMore: true, icon: FEATURE_ICON.bell, label: t.rail.bell(props.bell.count), lit: bellOpen, onSelect: openBell, badge: props.bell.count },
   ];
   const off = featuresOff({ features });
+  const items = props.chat === true ? chatRailItems(all) : all;
   const layout = layoutRail(items.filter((item) => !panelSwitchedOff(item.id, off)));
   const renderItem = (item: RailItem) => {
     const button = (
