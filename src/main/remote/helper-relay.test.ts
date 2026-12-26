@@ -116,7 +116,14 @@ with open(path + ".pub", "w") as handle:
     handle.write(public_line(int(read("seed", "3"))) + " " + args[args.index("-C") + 1] + "\\n")
 `;
 
-async function makeBench(fakes: { systemctl?: boolean } = {}): Promise<Bench> {
+/** 问本机 sshd 的那一次：记下参数，照 state 里写好的退出码与原话回 */
+const FAKE_SSH = `${FAKE_PREAMBLE}
+note("ssh")
+sys.stderr.write(read("ssh-stderr", "me@localhost: Permission denied (publickey).\\n"))
+sys.exit(int(read("ssh-exit", "255")))
+`;
+
+async function makeBench(fakes: { systemctl?: boolean; ssh?: boolean } = {}): Promise<Bench> {
   const root = await mkdtemp(join(tmpdir(), "orbita-relay-bench-"));
   roots.push(root);
   const bin = join(root, "bin");
@@ -134,6 +141,7 @@ async function makeBench(fakes: { systemctl?: boolean } = {}): Promise<Bench> {
   await install("loginctl", FAKE_LOGINCTL);
   await install("journalctl", FAKE_JOURNALCTL);
   if (fakes.systemctl !== false) await install("systemctl", FAKE_SYSTEMCTL);
+  if (fakes.ssh !== false) await install("ssh", FAKE_SSH);
   const rig = await makeTestRig({ PATH: bin, FAKE_STATE: state });
   const helperPath = await ensureHelper(rig.exec, "local");
   return { rig, home: rig.home, bin, state, helperPath };
@@ -484,3 +492,36 @@ describe("助手：常驻转发", () => {
   });
 });
 
+describe("助手：经中转站进来的收不收密码，在这台上问本机", () => {
+  test("问的是本机给的 sshd 端口；不读用户的 ssh 配置与 known_hosts、不认证；回退出码与原话", async () => {
+    await team();
+    await writeFile(join(current().state, "ssh-stderr"), "me@localhost: Permission denied (publickey,password).\n");
+    const data = await ok("relay-auth", { identityId: SAM, sshdPort: 2201 });
+    assert.deepEqual(data, { exit: 255, stderr: "me@localhost: Permission denied (publickey,password)." });
+    const ssh = (await calls()).filter((call) => call[0] === "ssh");
+    assert.equal(ssh.length, 1);
+    const args = ssh[0]?.slice(1) ?? [];
+    assert.deepEqual(args.slice(0, 2), ["-F", "/dev/null"]);
+    for (const option of ["BatchMode=yes", "PreferredAuthentications=none", "UserKnownHostsFile=/dev/null", "GlobalKnownHostsFile=/dev/null", "ControlPath=none"]) {
+      assert.ok(args.includes(option), option);
+    }
+    assert.deepEqual(args.slice(-4), ["-p", "2201", "localhost", "true"]);
+  });
+
+  test("原话很长时留最后那一截（Permission denied 在最后）", async () => {
+    await team();
+    await writeFile(join(current().state, "ssh-stderr"), `${"banner line\n".repeat(80)}me@localhost: Permission denied (publickey).\n`);
+    const data = await ok("relay-auth", { identityId: ALEX, sshdPort: 22 });
+    assert.match(String(data["stderr"]), /Permission denied \(publickey\)\.$/);
+  });
+
+  test("没起名字不问；端口不合格 invalid；没有 ssh 命令 failed", async () => {
+    assert.equal((await run("relay-auth", { identityId: ALEX, sshdPort: 22 })).reply.error?.code, "no-identity");
+    await team();
+    assert.equal((await run("relay-auth", { identityId: ALEX, sshdPort: 0 })).reply.error?.code, "invalid");
+    assert.equal((await run("relay-auth", { identityId: ALEX, sshdPort: "22" })).reply.error?.code, "invalid");
+    const bare = await makeBench({ ssh: false });
+    await team(bare);
+    assert.equal((await run("relay-auth", { identityId: ALEX, sshdPort: 22 }, bare)).reply.error?.code, "failed");
+  });
+});

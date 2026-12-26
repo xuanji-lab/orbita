@@ -63,6 +63,15 @@ export const CHAT_RAIL_IDS = ["files", "docs", "slides", "browser", "settings"] 
 /** 聊天里能开的右栏面板（浏览器是独立窗口，不占面板位） */
 export const CHAT_PANELS: ReadonlySet<string> = new Set(["files", "docs", "slides"]);
 
+/**
+ * 右栏还能开着哪块：聊天里只留名单内的；设置开着时，设置里的终端按钮开的终端也留着，回到聊天就收起。
+ * 不该开的收成 null
+ */
+export function chatPanelFor<T extends string>(panel: T | null, chatMode: boolean, settingsOpen: boolean): T | null {
+  if (!chatMode || panel === null || CHAT_PANELS.has(panel)) return panel;
+  return settingsOpen && panel === "terminal" ? panel : null;
+}
+
 export function chatRailItems<T extends { id: string }>(items: readonly T[]): T[] {
   return items.filter((item) => (CHAT_RAIL_IDS as readonly string[]).includes(item.id));
 }

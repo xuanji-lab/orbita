@@ -47,6 +47,7 @@ interface Calls {
   offered: string[];
   saved: CloudRelay[];
   ran: string[][];
+  loopback: [string, number][];
   installed: { id: string; target: RelayTunnelTarget }[];
 }
 
@@ -58,7 +59,7 @@ async function service(options: {
   ssh?: string;
 }): Promise<{ route: RouteService; calls: Calls; dir: string; deps: RouteServiceDeps }> {
   const dir = await mkdtemp(join(tmpdir(), "orbita-route-"));
-  const calls: Calls = { offered: [], saved: [], ran: [], installed: [] };
+  const calls: Calls = { offered: [], saved: [], ran: [], loopback: [], installed: [] };
   const deps: RouteServiceDeps = {
     computer: (id) => Promise.resolve(id === "gpubox" ? { ssh: options.ssh ?? "dev@100.64.0.10" } : null),
     fingerprints: () => Promise.resolve(options.own ?? OWN),
@@ -80,6 +81,11 @@ async function service(options: {
     installTunnel: (id, target) => {
       calls.installed.push({ id, target });
       return Promise.resolve({ ok: true, changed: true, tunnel: { state: "running", target, atBoot: true } });
+    },
+    loopbackAuth: (id, sshdPort) => {
+      calls.loopback.push([id, sshdPort]);
+      const run = options.run ?? { code: 255, stdout: "", stderr: "dev@localhost: Permission denied (publickey).", timedOut: false, spawnError: null };
+      return Promise.resolve(run.spawnError !== null ? { ok: false, detail: run.spawnError } : { ok: true, exit: run.code ?? 255, stderr: run.stderr });
     },
   };
   return { route: new RouteService(deps), calls, dir, deps };
@@ -146,7 +152,7 @@ describe("中转站「试一次」：每一种结果；只有对上了才存线�
     }
   });
 
-  test("还收密码登录：password-on，不读主机密钥、不存；问的是这台的地址", async () => {
+  test("还收密码登录：password-on，不读主机密钥、不存；问的是互联电脑上的本机 sshd", async () => {
     const { route, calls, dir } = await service({ run: { code: 255, stdout: "", stderr: "dev@100.64.0.10: Permission denied (publickey,password).", timedOut: false, spawnError: null } });
     try {
       await route.saveDraft("gpubox", { host: "relay.example.net", port: "2222", account: "tunnel" });
@@ -154,7 +160,8 @@ describe("中转站「试一次」：每一种结果；只有对上了才存线�
       assert.equal(result.outcome, "password-on");
       assert.deepEqual(calls.offered, []);
       assert.deepEqual(calls.saved, []);
-      assert.equal(calls.ran[0]?.at(-2), "dev@100.64.0.10");
+      assert.deepEqual(calls.loopback, [["gpubox", 22]]);
+      assert.deepEqual(calls.ran, []);
       assert.deepEqual(Object.keys(await route.drafts()), ["gpubox"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -188,12 +195,12 @@ describe("中转站「试一次」：每一种结果；只有对上了才存线�
 });
 
 describe("登录方式：经注入的执行器", () => {
-  test("问的是这台的地址；Permission denied 里的方式读出来", async () => {
-    const { route, calls, dir } = await service({ run: { code: 255, stdout: "", stderr: "dev@100.64.0.10: Permission denied (publickey,password).", timedOut: false, spawnError: null } });
+  test("经中转站进来的收不收密码：在互联电脑上问本机的 sshd（端口取这台地址里的），不从人这台问；Permission denied 里的方式读出来", async () => {
+    const { route, calls, dir } = await service({ ssh: "dev@100.64.0.10:2201", run: { code: 255, stdout: "", stderr: "dev@localhost: Permission denied (publickey,password).", timedOut: false, spawnError: null } });
     try {
       assert.deepEqual(await route.authMethods("gpubox"), { state: "on", methods: ["publickey", "password"] });
-      assert.equal(calls.ran[0]?.[0], "ssh");
-      assert.equal(calls.ran[0]?.at(-2), "dev@100.64.0.10");
+      assert.deepEqual(calls.loopback, [["gpubox", 2201]]);
+      assert.deepEqual(calls.ran, []);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -311,7 +318,7 @@ describe("Orbita 自己装常驻转发：密码登录是闸", () => {
       const result = await route.tunnelInstall("gpubox", RELAY, 2200);
       assert.equal(result.ok, true);
       assert.deepEqual(calls.installed, [{ id: "gpubox", target: { relay: RELAY, relaySshPort: 2200, sshdPort: 2201 } }]);
-      assert.equal(calls.ran.length, 1, "先问了一次登录方式");
+      assert.deepEqual(calls.loopback, [["gpubox", 2201]], "先在那台上问了一次本机的登录方式");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -328,14 +335,16 @@ describe("Orbita 自己装常驻转发：密码登录是闸", () => {
     }
   });
 
-  test("问不出来：password-unknown，也不装", async () => {
-    const { route, calls, dir } = await service({ run: denied("ssh: connect to host 100.64.0.10 port 22: Connection refused") });
-    try {
-      const result = await route.tunnelInstall("gpubox", RELAY, 22);
-      assert.equal(result.ok ? "ok" : result.failure, "password-unknown");
-      assert.deepEqual(calls.installed, []);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+  test("问不出来（本机 sshd 不应、那边的助手问不了）：password-unknown，也不装", async () => {
+    for (const run of [denied("ssh: connect to host localhost port 22: Connection refused"), { code: null, stdout: "", stderr: "", timedOut: false, spawnError: "unavailable: unknown command relay-auth" }]) {
+      const { route, calls, dir } = await service({ run });
+      try {
+        const result = await route.tunnelInstall("gpubox", RELAY, 22);
+        assert.equal(result.ok ? "ok" : result.failure, "password-unknown");
+        assert.deepEqual(calls.installed, []);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -345,6 +354,7 @@ describe("Orbita 自己装常驻转发：密码登录是闸", () => {
       const result = await route.tunnelInstall("nope", RELAY, 22);
       assert.equal(result.ok ? "ok" : result.failure, "not-found");
       assert.deepEqual(calls.ran, []);
+      assert.deepEqual(calls.loopback, []);
       assert.deepEqual(calls.installed, []);
     } finally {
       await rm(dir, { recursive: true, force: true });

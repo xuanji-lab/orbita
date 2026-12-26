@@ -78,7 +78,7 @@ import { useFocusShell } from "./features/focus/use-focus-shell.tsx";
 import { docPanelLayout } from "./features/doc-panel/doc-panel-width.ts";
 import { DocPaperContext, effectivePaper } from "./features/doc-panel/doc-paper.ts";
 import { RightRail, type RailEntry, type RightPanelKind } from "./shell/RightRail";
-import { CHAT_PANELS } from "./shell/rail-groups.ts";
+import { chatPanelFor } from "./shell/rail-groups.ts";
 import {
   composeEntry,
   forgetMissing,
@@ -687,10 +687,13 @@ export function App() {
     const workspace = session.workspaces.find((item) => item.id === target);
     if (workspace !== undefined) session.newTaskIn(workspace);
   }, [orchestrate, overlay, session]);
-  // 聊天探索只有文件、文档、演示三块面板：切进来时开着的别的那一块收起
+  // 聊天探索只有文件、文档、演示三块面板，设置里的终端按钮开的终端只陪着设置；收起终端时还没送进去的命令一起作废
   useEffect(() => {
-    if (chatMode && rightPanel !== null && !CHAT_PANELS.has(rightPanel)) setRightPanel(null);
-  }, [chatMode, rightPanel]);
+    const allowed = chatPanelFor(rightPanel, chatMode, overlay === "settings");
+    if (allowed === rightPanel) return;
+    if (rightPanel === "terminal") setPendingTerminalInput(null);
+    setRightPanel(allowed);
+  }, [chatMode, rightPanel, overlay]);
   // 切回单智能体时「编排」面板没有内容可画（它只属于编排形态）：收起右栏，不留一块空白框
   useEffect(() => {
     const allowed = panelForMode(rightPanel, orchestrate, switchedOff);

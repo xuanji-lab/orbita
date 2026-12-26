@@ -763,6 +763,7 @@ function registerRemoteSetupIpc(
           run: runLocal,
           draftsPath: relayDraftsPath,
           installTunnel: (id, target) => setup.relayTunnelInstall(id, target),
+          loopbackAuth: (id, sshdPort) => setup.relayLoopbackAuth(id, sshdPort),
         });
   ipcMain.handle(remoteSetupChannels.routeSet, async (_e, raw: unknown): Promise<CloudRouteSetResult> => {
     if (!isCloudRouteSetArgs(raw)) throw new Error("invalid route-set args");

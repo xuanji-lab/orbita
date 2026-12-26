@@ -5,13 +5,16 @@ import type { CloudProbe, CloudRelay, CloudRoute } from "../../../../shared/remo
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
-  authCheckCommand,
+  hostOfLogin,
   inviteAddressOf,
   inviteRouteNoteOf,
   isPrivateAddress,
   joinRouteSentenceOf,
   looksTailscale,
-  passwordOffCommands,
+  loopbackAuthCommand,
+  PASSWORD_OFF_FILE,
+  PASSWORD_OFF_PATH,
+  parseRelayLogin,
   relayFieldsOf,
   relayKeyCommand,
   relayTunnelCommand,
@@ -137,25 +140,54 @@ describe("线路此刻是什么、谁看到什么", () => {
 });
 
 describe("中转站那几格", () => {
-  const OK = { host: false, port: false, account: false, sshPort: false };
+  const OK = { host: false, port: false, account: false, sshPort: false, login: false };
   it("地址、端口、账号都合格才有中转站；填了不合格的标出来，空着的不算；中转站自己的 ssh 端口空着是 22", () => {
-    deepStrictEqual(relayFieldsOf({ host: " relay.example.net ", port: "2222", account: "tunnel" }), { relay, sshPort: 22, bad: OK });
-    deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort: " 2200 " }), { relay, sshPort: 2200, bad: OK });
-    deepStrictEqual(relayFieldsOf({ host: "", port: "", account: "", sshPort: "" }), { relay: null, sshPort: 22, bad: OK });
+    deepStrictEqual(relayFieldsOf({ host: " relay.example.net ", port: "2222", account: "tunnel" }), { relay, sshPort: 22, bad: OK, portRefused: null });
+    deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort: " 2200 " }), { relay, sshPort: 2200, bad: OK, portRefused: null });
+    deepStrictEqual(relayFieldsOf({ host: "", port: "", account: "", sshPort: "" }), { relay: null, sshPort: 22, bad: OK, portRefused: null });
     deepStrictEqual(relayFieldsOf({ host: "-oProxyCommand=x", port: "0", account: "Tunnel", sshPort: "0" }), {
       relay: null,
       sshPort: null,
-      bad: { host: true, port: true, account: true, sshPort: true },
+      bad: { host: true, port: true, account: true, sshPort: true, login: false },
+      portRefused: null,
     });
     for (const sshPort of ["65536", "22x", "-p", "2 2"]) deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort }).sshPort, null, sshPort);
+  });
+
+  it("转发端口和中转站自己的 ssh 端口相同、或在 1024 以下：标出来、说为什么、没有中转站", () => {
+    const at = (port: string, sshPort: string) => relayFieldsOf({ host: "relay.example.net", port, account: "tunnel", sshPort });
+    for (const [port, sshPort] of [["22", ""], ["2200", "2200"], ["2222", " 2222 "]] as const) {
+      const fields = at(port, sshPort);
+      strictEqual(fields.portRefused, "own", `${port}/${sshPort}`);
+      strictEqual(fields.bad.port, true);
+      strictEqual(fields.relay, null);
+    }
+    for (const port of ["80", "443", "1023"]) {
+      strictEqual(at(port, "2200").portRefused, "low", port);
+      strictEqual(at(port, "2200").relay, null);
+    }
+    strictEqual(at("1024", "").portRefused, null);
+    ok(at("1024", "").relay !== null);
+    strictEqual(at("2222", "x").portRefused, null);
+    strictEqual(zh.cloud.route.portRefused.own, "这个端口是中转站自己登录用的，换一个 1024 以上的。");
+    strictEqual(zh.cloud.route.portRefused.low, "转发用的端口要在 1024 以上。");
   });
 
   it("只有一格不合格也没有中转站（账号、地址、端口各试一次）", () => {
     for (const account of ["Tunnel", "t$(id)", "-l", "a b"]) deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account }).relay, null, account);
     for (const host of ["-relay.example.net", "relay.example.net;id"]) deepStrictEqual(relayFieldsOf({ host, port: "2222", account: "tunnel" }).relay, null, host);
     deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "70000", account: "tunnel" }).relay, null);
-    deepStrictEqual(relayFieldsOf({ host: "relay.example.net;rm", port: "65536", account: "a b" }).bad, { host: true, port: true, account: true, sshPort: false });
+    deepStrictEqual(relayFieldsOf({ host: "relay.example.net;rm", port: "65536", account: "a b" }).bad, { host: true, port: true, account: true, sshPort: false, login: false });
     deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222x", account: "tunnel" }).relay, null);
+  });
+
+  it("自己在中转站上的登录：账号@地址；地址同中转站地址的白名单；填了不合格的标出来", () => {
+    deepStrictEqual(parseRelayLogin(" alex.lin@relay.example.net "), { account: "alex.lin", host: "relay.example.net" });
+    for (const bad of ["relay.example.net", "@relay.example.net", "alex@", "alex@-oProxyCommand=x", "a b@relay", "al$(id)@relay", "-l@relay", "alex@relay;id"]) strictEqual(parseRelayLogin(bad), null, bad);
+    strictEqual(hostOfLogin("alex@relay.example.net"), "relay.example.net");
+    strictEqual(hostOfLogin("alex"), "");
+    strictEqual(relayFieldsOf({ host: "", port: "", account: "", login: "alex" }).bad.login, true);
+    strictEqual(relayFieldsOf({ host: "", port: "", account: "", login: "" }).bad.login, false);
   });
 
   it("这台的 sshd 端口：我自己的地址里写了就用它，否则 22", () => {
@@ -198,21 +230,17 @@ describe("给人复制的命令（整串比对）", () => {
     ok(!tailscaleStepsText(zh.cloud.route, "box", "dev@box;reboot").includes("reboot"));
   });
 
-  it("关掉密码登录：一份 drop-in，再检查、重载", () => {
-    deepStrictEqual(passwordOffCommands(), {
-      write: "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/00-orbita-no-password.conf >/dev/null",
-      reload: "sudo sshd -t && { sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd; }",
-    });
-    ok(bashParses(passwordOffCommands().write));
-    ok(bashParses(passwordOffCommands().reload));
+  it("关密码：一份排在最前的 drop-in，只对本机来的连接（经中转站进来的）关", () => {
+    strictEqual(PASSWORD_OFF_FILE, "Match Address 127.0.0.1,::1\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n");
+    strictEqual(PASSWORD_OFF_PATH, "/etc/ssh/sshd_config.d/00-orbita-no-password.conf");
   });
 
-  it("自己查密码登录：只问不登录；拼不进命令的地址不出", () => {
-    strictEqual(authCheckCommand("dev@gpubox:2201"), "ssh -p 2201 -o PreferredAuthentications=none -o BatchMode=yes -o ControlPath=none dev@gpubox");
-    strictEqual(authCheckCommand("192.168.1.20"), "ssh -o PreferredAuthentications=none -o BatchMode=yes -o ControlPath=none 192.168.1.20");
-    strictEqual(authCheckCommand("dev@-oProxyCommand=x"), null);
-    strictEqual(authCheckCommand("dev@-oProxy"), null);
-    strictEqual(authCheckCommand("-gpubox"), null);
+  it("查经中转站进来的收不收密码：在互联电脑上问本机，只问不登录，不读用户的 ssh 配置与 known_hosts", () => {
+    strictEqual(
+      loopbackAuthCommand(2201),
+      "ssh -F /dev/null -o PreferredAuthentications=none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=ERROR -p 2201 localhost true",
+    );
+    ok(bashParses(loopbackAuthCommand(22)));
   });
 
   it("转发用的钥匙：单独的文件、已有就不动、打印公钥", () => {
@@ -299,7 +327,7 @@ describe("试一次的几种结果（文案）", () => {
     strictEqual(r.mismatch("mac-mini"), "连上了，但对面不是它（主机指纹不一样）。");
     strictEqual(r.refused, "连接被拒绝。多半是转发没起来，或者中转站没允许外面连进来（GatewayPorts）。");
     strictEqual(r.timeout, "没有回应。多半是端口没放行（防火墙或云厂商的安全组），或者地址不对。");
-    strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：它现在只收密钥。");
+    strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：经中转站进来的登录它只收密钥。");
     strictEqual(zh.cloud.route.titleMember("studio"), "怎么连到 studio");
   });
 });

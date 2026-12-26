@@ -1,11 +1,12 @@
 import type { RelayKeyResult, RelayTunnelInstallResult, RelayTunnelReport, RelayTunnelStatusResult, RelayTunnelTarget } from "../../../../shared/remote-relay.ts";
 import { parseRelayPublicKey, sameRelayTarget } from "../../../../shared/remote-relay.ts";
-import { isRelayAccount, type CloudAuthMethods, type CloudOs, type CloudRelay, type CloudRelayDraft } from "../../../../shared/remote-setup.ts";
+import { isRelayAccount, type CloudAuthMethods, type CloudOs, type CloudRelay, type CloudRelayDraft, type CloudRelaySide } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { RelayTrial } from "./lines-panel.ts";
+import { passwordOffRemote, relayPrepareScript } from "./relay-prepare.ts";
 import {
-  authCheckCommand,
-  passwordOffCommands,
+  loopbackAuthCommand,
+  parseRelayLogin,
   relayFieldsOf,
   relayKeyCommand,
   relayKeyOptions,
@@ -38,7 +39,7 @@ export function relayOwnerRequest(m: Messages["cloud"]["relaySetup"], draft: Clo
   return m.ownerRequest(host, portText, account, relaySshdSnippet(account), `${relayKeyOptions(portText)} ${key}`);
 }
 
-export type RelayStepId = "password" | "key" | "message" | "reply" | "tunnel" | "line";
+export type RelayStepId = "password" | "key" | "side" | "message" | "reply" | "prepare" | "tunnel" | "line";
 
 export type RelaySetupMode = "auto" | "manual";
 
@@ -64,7 +65,7 @@ export interface RelaySetupFacts {
   key: RelayKeyFact;
   draft: CloudRelayDraft;
   /** 人做过的：消息复制了、回话填好了、手跑的转发跑了。只能靠这个知道，Orbita 看不见 */
-  copied: { message?: boolean; reply?: boolean; tunnel?: boolean };
+  copied: { message?: boolean; reply?: boolean; tunnel?: boolean; prepared?: boolean };
   /** 旧助手生不了钥匙：人在终端里生成后贴回来的那一行 */
   pastedKey?: string;
   tunnel: RelayTunnelFact;
@@ -75,13 +76,17 @@ export interface RelaySetupFacts {
 
 export type RelayNeed =
   | { kind: "wait" }
-  | { kind: "password-off"; write: string; reload: string }
-  | { kind: "password-check"; command: string | null; detail: string }
+  | { kind: "password-off"; command: string }
+  /** command 在互联电脑上跑 */
+  | { kind: "password-check"; command: string; detail: string }
   | { kind: "make-key" }
   | { kind: "key-failed"; failure: string; detail: string }
   | { kind: "choose"; bad: { port: boolean; account: boolean } }
   | { kind: "send-message"; text: string }
-  | { kind: "fill-reply"; bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean } }
+  | { kind: "fill-reply"; bad: RelayFieldsBad }
+  | { kind: "choose-side" }
+  /** script：几格都合格、钥匙也有了才有；same：转发用的账号就是人登录用的那个 */
+  | { kind: "prepare"; script: string | null; login: { account: string; host: string } | null; same: boolean; bad: RelayFieldsBad }
   | { kind: "install-tunnel" }
   | { kind: "tunnel-down"; detail: string }
   | { kind: "tunnel-failed"; failure: RelayTunnelFailure; detail: string }
@@ -92,6 +97,8 @@ export type RelayNeed =
   | { kind: "test-failed"; result: RelayTrial };
 
 export type RelayBlockReason = "password-on" | "password-unknown";
+
+type RelayFieldsBad = ReturnType<typeof relayFieldsOf>["bad"];
 
 export type RelayStepStatus =
   | { state: "done" }
@@ -128,15 +135,15 @@ function passwordBlock(auth: RelaySetupFacts["auth"]): { reason: RelayBlockReaso
   return null;
 }
 
-function passwordStep(facts: RelaySetupFacts): Draft {
+function passwordStep(facts: RelaySetupFacts, m: Messages["cloud"]): Draft {
   const { auth } = facts;
   const need: RelayNeed =
     auth.state === "checking"
       ? { kind: "wait" }
       : auth.state === "on"
-        ? { kind: "password-off", ...passwordOffCommands() }
+        ? { kind: "password-off", command: passwordOffRemote(m.passwordOff) }
         : auth.state === "unknown"
-          ? { kind: "password-check", command: authCheckCommand(facts.ssh), detail: auth.detail }
+          ? { kind: "password-check", command: loopbackAuthCommand(sshdPortOf(facts.ssh)), detail: auth.detail }
           : { kind: "wait" };
   return { id: "password", by: "person", done: auth.state === "off", need, blocked: null };
 }
@@ -216,30 +223,59 @@ function messageStep(facts: RelaySetupFacts, m: Messages["cloud"], replied: bool
   };
 }
 
-function autoSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): Draft[] {
+/** 没选过、但消息或回话做过（旧版存下的草稿、装着转发回来的）：就是请主人配的那条 */
+export function relaySideOf(draft: CloudRelayDraft): CloudRelaySide | null {
+  if (draft.side !== undefined) return draft.side;
+  return draft.marks?.sent === true || draft.marks?.replied === true ? "owner" : null;
+}
+
+/** 点开做完的那一步再来时也用它：不看这一步做没做完 */
+export function relayPrepareNeedOf(facts: RelaySetupFacts, m: Messages["cloud"]): Extract<RelayNeed, { kind: "prepare" }> {
   const fields = relayFieldsOf(facts.draft);
+  const login = parseRelayLogin(facts.draft.login ?? "");
+  const account = facts.draft.account.trim();
+  const same = login !== null && login.account === account;
+  const key = relayPublicKeyOf(facts);
+  const port = fields.bad.port || facts.draft.port.trim() === "" ? null : Number(facts.draft.port.trim());
+  const script = login === null || same || key === null || port === null || fields.sshPort === null ? null : relayPrepareScript({ account, port, sshPort: fields.sshPort, publicKey: key }, m.relayPrepare);
+  return { kind: "prepare", script, login, same, bad: fields.bad };
+}
+
+/** 中转站那头：先问谁来配，没选之前两条路的步骤都不列；请主人配是消息与回话两步，自己配是一步 */
+function relaySideSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): { steps: Draft[]; ready: boolean } {
+  const side = facts.draft.side ?? (facts.copied.message === true || facts.copied.reply === true ? "owner" : null);
+  const sideStep: Draft = { id: "side", by: "person", done: side !== null, need: { kind: "choose-side" }, blocked: null };
+  if (side === null) return { steps: [sideStep], ready: false };
+  if (side === "self") {
+    const need = relayPrepareNeedOf(facts, m);
+    const ready = target !== null && need.script !== null && facts.copied.prepared === true;
+    return { steps: [sideStep, { id: "prepare", by: "person", done: ready, need, blocked: null }], ready };
+  }
+  const replied = repliedOf(facts, target);
+  const reply: Draft = { id: "reply", by: "person", done: replied, need: { kind: "fill-reply", bad: relayFieldsOf(facts.draft).bad }, blocked: null };
+  return { steps: [sideStep, messageStep(facts, m, replied), reply], ready: replied };
+}
+
+function autoSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): Draft[] {
   const { key } = facts;
   const keyNeed: RelayNeed = key.state === "making" ? { kind: "wait" } : key.state === "failed" ? { kind: "key-failed", failure: key.failure, detail: key.detail } : { kind: "make-key" };
-  const replied = repliedOf(facts, target);
+  const relaySide = relaySideSteps(facts, m, target);
   return [
-    passwordStep(facts),
+    passwordStep(facts, m),
     { id: "key", by: "orbita", done: key.state === "made", need: keyNeed, blocked: null },
-    messageStep(facts, m, replied),
-    { id: "reply", by: "person", done: replied, need: { kind: "fill-reply", bad: fields.bad }, blocked: null },
-    autoTunnelStep(facts, replied ? target : null),
+    ...relaySide.steps,
+    autoTunnelStep(facts, relaySide.ready ? target : null),
     lineStep(facts),
   ];
 }
 
 function manualSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): Draft[] {
   const fields = relayFieldsOf(facts.draft);
-  const replied = repliedOf(facts, target);
   const tunnelNeed = target === null ? null : byHandTunnel(target.relay, target, facts.os, true);
   return [
-    passwordStep(facts),
+    passwordStep(facts, m),
     { id: "key", by: "person", done: relayPublicKeyOf(facts) !== null, need: { kind: "paste-key", command: relayKeyCommand() }, blocked: null },
-    messageStep(facts, m, replied),
-    { id: "reply", by: "person", done: replied, need: { kind: "fill-reply", bad: fields.bad }, blocked: null },
+    ...relaySideSteps(facts, m, target).steps,
     {
       id: "tunnel",
       by: "person",

@@ -6196,18 +6196,20 @@ export const en = {
       tsStepCommandJoin: ": ",
       runHere: "Run on this computer",
       runTheirs: "Your teammate runs this on their computer",
-      passwordOff: (_computer: string) => "Orbita checked: it only accepts keys now.",
-      passwordOn: (_computer: string) => "It still accepts password login.",
-      passwordUnknown: (_computer: string) => "Orbita couldn't tell whether it accepts password login.",
-      field: { host: "Address", port: "The port opened for us", account: "Account", sshPort: "The relay's own ssh port" },
-      fieldPlaceholder: { host: "relay's domain or address", port: "e.g. 2222", account: "forwarding account", sshPort: "empty = 22" },
+      passwordOff: (_computer: string) => "Orbita checked: logins through the relay take keys only.",
+      passwordOn: (_computer: string) => "Logins through the relay still take passwords.",
+      passwordUnknown: (_computer: string) => "Orbita couldn't tell whether logins through the relay take passwords.",
+      field: { host: "Address", port: "The port opened for us", account: "Account", sshPort: "The relay's own ssh port", login: "Your existing login" },
+      fieldPlaceholder: { host: "relay's domain or address", port: "e.g. 2222", account: "forwarding account", sshPort: "empty = 22", login: "you@relay.example.com" },
       fieldBad: {
         host: "Only letters, digits, dots and hyphens; not starting with a hyphen.",
         port: "A number from 1 to 65535.",
         sshPort: "A number from 1 to 65535; leave it empty for 22.",
         account: "Lowercase letters, digits, _ and -, starting with a letter or _.",
+        login: "Write it as account@address.",
       },
-      tryBlocked: "Turn off password login first (step 1).",
+      portRefused: { own: "This is the relay's own login port; pick one from 1024 up.", low: "The forwarding port must be 1024 or higher." },
+      tryBlocked: "First make relay logins take keys only (step 1), then try.",
       result: {
         match: (_computer: string, address: string) => `It works, and it's the right machine on the other end. From now on invitations say ${address}; teammates have nothing to do.`,
         mismatch: (_computer: string) => "Connected, but the other end isn't this machine (its host fingerprint is different).",
@@ -6230,6 +6232,30 @@ export const en = {
       joinRelay: (_computer: string) => "It uses a relay, so there's nothing to install on your side. If it can't connect, the problem is most likely at the relay; please tell the person who invited you.",
       joinTailscale: (_computer: string) => "It uses Tailscale. Do these 3 steps first, then click Try again:",
       joinDirect: (_computer: string) => "It has to be on the same network as you to connect.",
+    },
+    relayPrepare: {
+      done: "Orbita: the relay side is ready. Back in Orbita, press Done.",
+      failed: {
+        root: "Orbita: stopped, your account on the relay can't use sudo. Ask the relay's owner to give the account a password, or to let it use sudo without one.",
+        same: "Orbita: stopped, the forwarding account is the account you logged in with.",
+        taken: (account: string) => `Orbita: stopped, an account named ${account} already exists and wasn't made by Orbita. Pick another forwarding account name.`,
+        account: "Orbita: stopped, creating the forwarding account failed.",
+        key: "Orbita: stopped, adding the key failed.",
+        sshd: "Orbita: stopped, changing the ssh settings failed.",
+        test: "Orbita: stopped, the changed ssh settings failed sshd -t and were put back.",
+        reload: "Orbita: stopped, reloading ssh failed.",
+        firewall: "Orbita: stopped, opening the port in ufw failed.",
+        scope: "Orbita: this server's ssh can't limit the rule to the forwarding account, so nothing was changed.",
+      },
+    },
+    passwordOff: {
+      done: "Orbita: logins through the relay take keys only now. Back in Orbita, press Check again.",
+      failed: {
+        write: "Orbita: stopped, writing the ssh settings failed. Nothing was changed.",
+        test: "Orbita: stopped, the changed ssh settings failed the check and were put back.",
+        scope: "Orbita: this computer's ssh can't turn off passwords for relay logins alone, so nothing was changed.",
+        reload: "Orbita: stopped, reloading ssh failed.",
+      },
     },
     relaySetup: {
       ownerRequest: (host: string | null, port: string, account: string, snippet: string, keyLine: string) =>
@@ -6261,15 +6287,17 @@ export const en = {
     relaySteps: {
       label: (computer: string) => `Add a relay to ${computer}`,
       name: {
-        password: "Password login off",
+        password: "Keys only via the relay",
         key: "Forwarding key",
         message: "Message for the relay's owner",
         reply: "What the owner sent back",
         tunnel: "Always-on forwarding",
         line: "Try the line",
+        side: "Who sets up the relay?",
+        prepare: "Set up the relay",
       },
       need: {
-        password: "Needs it to accept keys only",
+        password: "Needs relay logins to take keys only",
         key: (computer: string) => `Orbita makes it on ${computer}`,
         keyByHand: "Needs one key you make in the terminal",
         message: "Needs you to forward one message",
@@ -6277,13 +6305,15 @@ export const en = {
         tunnel: (computer: string) => `Orbita installs it on ${computer}`,
         tunnelByHand: "Needs one command run in the terminal",
         line: "Orbita connects once through the relay",
+        side: "Needs your choice",
+        prepare: "Needs you to log in once in the terminal",
       },
       blocked: {
-        "password-on": "Waits for password login to be off",
-        "password-unknown": "Waits until Orbita can tell about password login",
+        "password-on": "Waits until relay logins take keys only",
+        "password-unknown": "Waits until Orbita can tell about relay logins",
       },
       fact: {
-        password: "Password login is off",
+        password: "Relay logins take keys only",
         key: "In ~/.ssh/orbita_relay",
         keyPasted: "Pasted from ~/.ssh/orbita_relay.pub",
         message: (account: string, port: string) => `Account ${account}, port ${port}`,
@@ -6291,13 +6321,15 @@ export const en = {
         tunnelBoot: "Running, starts at boot",
         tunnel: "Running",
         tunnelByHand: "You ran it",
+        side: { self: "You do", owner: "Its owner does" },
+        prepare: (host: string, port: string) => `${host}:${port}`,
       },
       busy: { checking: "Checking…", key: "Making…", tunnel: "Installing…", line: "Trying…" },
       say: {
         passwordOn: (computer: string) =>
-          `${computer} still accepts password login. Once the relay is open its port faces the whole internet, so turn it off first: do it in the terminal, where sudo asks for your password.`,
+          `In the terminal, turn off password logins through the relay on ${computer}; logins on the local network and over Tailscale are not affected.`,
         passwordUnknown: (computer: string) =>
-          `Orbita can't tell whether ${computer} accepts password login. Check it in the terminal: if the last brackets list password or keyboard-interactive, it is still on.`,
+          `Orbita can't tell whether ${computer} takes passwords for logins through the relay. Check on ${computer} in the terminal: if the last brackets list password or keyboard-interactive, it still does.`,
         keyMaking: (computer: string) => `Orbita is making a key on ${computer} that is only used for forwarding. Your other keys are not touched.`,
         keyByHand: (computer: string) =>
           `The helper on ${computer} is older, so this step is yours: run this in the terminal, then paste the public key line it prints here. Your other keys are not touched.`,
@@ -6318,6 +6350,11 @@ export const en = {
           `The helper on ${computer} is older, so this step is yours: run this in the terminal. It installs forwarding on ${computer} that starts at boot and reconnects. Press Done when it has run.`,
         line: (computer: string, at: string) => `Orbita connects once through ${at} and checks that ${computer} answers; if it does, the line is added.`,
         manualLine: "You can try the line now.",
+        prepare: "Run one command with your existing login (it needs sudo); it creates a new account that only forwards.",
+        sameAccount: "The new forwarding account can't be your existing login: that would lock you out of your own account.",
+        unreachable: (port: string) =>
+          `Orbita can't reach port ${port} on the relay. Most likely the hosting provider's own firewall (security group) blocks it, and only the relay's owner can open that. Send them this:`,
+        firewallAsk: (host: string, port: string) => `Please allow inbound TCP ${port} to ${host} in the hosting provider's firewall (security group).`,
       },
       unsupported: {
         "not-linux": "it isn't Linux",
@@ -6334,8 +6371,8 @@ export const en = {
         invalid: "a value isn't valid",
         failed: "it didn't work",
         conflict: "~/.ssh/orbita_relay.pub is there without its private key, and Orbita won't overwrite it",
-        "password-on": "it still accepts password login",
-        "password-unknown": "Orbita can't tell whether it accepts password login",
+        "password-on": "it still takes passwords for logins through the relay",
+        "password-unknown": "Orbita can't tell whether it takes passwords for logins through the relay",
         "no-key": "the forwarding key isn't there yet",
       },
       action: {
@@ -6348,7 +6385,13 @@ export const en = {
         install: "Install and connect",
         done: "Done",
         test: "Try it",
+        sideSelf: "Me",
+        sideOwner: "Whoever runs it",
+        copyAsk: "Copy this",
+        showScript: "Show the command",
+        hideScript: "Hide the command",
       },
+      prepareField: { account: "New forwarding account name", port: "Public forwarding port" },
     },
     // 会话保留天数（Claude Code 的 cleanupPeriodDays）：卡上的提示
     retention: {

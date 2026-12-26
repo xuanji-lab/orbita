@@ -83,4 +83,16 @@ describe("线路的值：会拼进命令，一律白名单", () => {
     deepStrictEqual(copyCloudRelayDraft(extra), { ...base, marks: { sent: true, ranTunnel: true }, pastedKey: key });
     deepStrictEqual(copyCloudRelayDraft({ host: "a", port: "1", account: "t", marks: {} }), base);
   });
+
+  it("草稿里中转站谁来配、自己的登录、配好了的记号：可以没有；有就得合格；拷贝时带上", () => {
+    const base = { host: "a", port: "1", account: "t", sshPort: "" };
+    for (const side of ["owner", "self"]) strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, side } }), true);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, side: "both" } }), false);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, login: "me@relay" } }), true);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, login: 7 } }), false);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, login: "x".repeat(301) } }), false);
+    strictEqual(isCloudRelayDraftArgs({ computerId: "gpubox", draft: { ...base, marks: { prepared: "yes" } } }), false);
+    const draft = { ...base, side: "self" as const, login: "me@relay", marks: { prepared: true, sent: false } };
+    deepStrictEqual(copyCloudRelayDraft(draft), { ...base, side: "self", login: "me@relay", marks: { prepared: true } });
+  });
 });

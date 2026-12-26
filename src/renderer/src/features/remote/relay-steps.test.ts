@@ -14,6 +14,7 @@ import { lineRowsOf } from "./lines-panel.ts";
 import { relayDraftWithSuggestions, relaySetupPlan, type RelaySetupPlan } from "./relay-setup.ts";
 import {
   EMPTY_RELAY_DRAFT,
+  chooseRelaySide,
   editRelayDraft,
   failureWords,
   installDue,
@@ -26,6 +27,7 @@ import {
   relayRightOf,
   relayRowsOf,
   relayTunnelRemote,
+  relayUnreachable,
   removeAskOf,
   replacedLineOf,
   resumeDraft,
@@ -45,7 +47,7 @@ function page(change: Partial<RelayPageState> = {}): RelayPageState {
   return {
     auth: { state: "off", methods: ["publickey"] },
     key: { state: "made", publicKey: KEY },
-    draft: relayDraftWithSuggestions(EMPTY_RELAY_DRAFT),
+    draft: { ...relayDraftWithSuggestions(EMPTY_RELAY_DRAFT), side: "owner" },
     tunnel: { state: "unknown" },
     line: { state: "idle" },
     ...change,
@@ -72,11 +74,10 @@ const sent = (draft: CloudRelayDraft, marks: CloudRelayDraft["marks"]): CloudRel
 
 describe("轮到哪一行、每行右边写什么（页面喂进去的事实）", () => {
   it("刚打开：在查密码登录，下面每一行写它要什么", () => {
-    deepStrictEqual(shown(page({ auth: { state: "checking" }, key: { state: "unknown" } })), [
+    deepStrictEqual(shown(page({ auth: { state: "checking" }, key: { state: "unknown" }, draft: relayDraftWithSuggestions(EMPTY_RELAY_DRAFT) })), [
       "password:current Checking…",
       "key:todo Orbita makes it on lab-pc",
-      "message:todo Needs you to forward one message",
-      "reply:todo Needs the address and port the owner sends back",
+      "side:todo Needs your choice",
       "tunnel:todo Orbita installs it on lab-pc",
       "line:todo Orbita connects once through the relay",
     ]);
@@ -87,14 +88,15 @@ describe("轮到哪一行、每行右边写什么（页面喂进去的事实）"
     deepStrictEqual(shown(on), [
       "password:current",
       "key:done In ~/.ssh/orbita_relay",
+      "side:done Its owner does",
       "message:done Account orbita, port 2222",
       "reply:done relay.example.net:2222",
-      "tunnel:todo Waits for password login to be off",
-      "line:todo Waits for password login to be off",
+      "tunnel:todo Waits until relay logins take keys only",
+      "line:todo Waits until relay logins take keys only",
     ]);
     const stillOn = { ...on, auth: { state: "on" as const, methods: ["password"] } };
     strictEqual(planOf(stillOn).current, "password");
-    ok(shown(stillOn).includes("tunnel:todo Waits for password login to be off"));
+    ok(shown(stillOn).includes("tunnel:todo Waits until relay logins take keys only"));
     strictEqual(planOf({ ...on, auth: { state: "off", methods: ["publickey"] } }).current, "tunnel");
   });
 
@@ -103,26 +105,26 @@ describe("轮到哪一行、每行右边写什么（页面喂进去的事实）"
     const plan = planOf(unknown);
     strictEqual(plan.current, "password");
     strictEqual(keyCallDue(plan, false), false);
-    ok(shown(unknown).includes("tunnel:todo Waits until Orbita can tell about password login"));
+    ok(shown(unknown).includes("tunnel:todo Waits until Orbita can tell about relay logins"));
   });
 
   it("一路走下去：钥匙在生成、消息、回话、装转发（在装）、试一次（在试）", () => {
     strictEqual(shown(page({ key: { state: "making" } }))[1], "key:current Making…");
-    strictEqual(shown(page())[2], "message:current");
-    strictEqual(shown(page({ draft: sent(FILLED, { sent: true }) }))[3], "reply:current");
-    strictEqual(shown(page({ draft: sent(FILLED, { sent: true, replied: true }) }))[4], "tunnel:current");
-    strictEqual(shown(page({ draft: sent(FILLED, { sent: true, replied: true }), tunnel: { state: "working" } }))[4], "tunnel:current Installing…");
+    strictEqual(shown(page())[3], "message:current");
+    strictEqual(shown(page({ draft: sent(FILLED, { sent: true }) }))[4], "reply:current");
+    strictEqual(shown(page({ draft: sent(FILLED, { sent: true, replied: true }) }))[5], "tunnel:current");
+    strictEqual(shown(page({ draft: sent(FILLED, { sent: true, replied: true }), tunnel: { state: "working" } }))[5], "tunnel:current Installing…");
     const running = page({ draft: sent(FILLED, { sent: true, replied: true }), tunnel: { state: "report", tunnel: RUNNING } });
-    deepStrictEqual(shown(running).slice(4), ["tunnel:done Running, starts at boot", "line:current"]);
-    strictEqual(shown({ ...running, line: { state: "busy" } })[5], "line:current Trying…");
+    deepStrictEqual(shown(running).slice(5), ["tunnel:done Running, starts at boot", "line:current"]);
+    strictEqual(shown({ ...running, line: { state: "busy" } })[6], "line:current Trying…");
   });
 
   it("失败的那一行方块是红的：钥匙没生成、转发没连上、试一次没对上", () => {
     strictEqual(shown(page({ key: { state: "failed", failure: "offline", detail: "x" } }))[1], "key:current!");
     const filled = sent(FILLED, { sent: true, replied: true });
-    strictEqual(shown(page({ draft: filled, tunnel: { state: "report", tunnel: { state: "not-connected", target: TARGET, atBoot: true, detail: "denied" } } }))[4], "tunnel:current!");
+    strictEqual(shown(page({ draft: filled, tunnel: { state: "report", tunnel: { state: "not-connected", target: TARGET, atBoot: true, detail: "denied" } } }))[5], "tunnel:current!");
     const tried = page({ draft: filled, tunnel: { state: "report", tunnel: RUNNING }, line: { state: "done", result: { outcome: "refused", detail: "x" } } });
-    strictEqual(shown(tried)[5], "line:current!");
+    strictEqual(shown(tried)[6], "line:current!");
   });
 
   it("做完的消息与回话能点开再来：点开的那一行展开，原来轮到的先收着；别的做完的点不开", () => {
@@ -130,11 +132,11 @@ describe("轮到哪一行、每行右边写什么（页面喂进去的事实）"
     const plan = planOf(state);
     deepStrictEqual(
       relayRowsOf(plan, null).map((row) => `${row.id}:${row.reopenable ? "reopen" : "-"}`),
-      ["password:-", "key:-", "message:reopen", "reply:reopen", "tunnel:-", "line:-"],
+      ["password:-", "key:-", "side:reopen", "message:reopen", "reply:reopen", "tunnel:-", "line:-"],
     );
     deepStrictEqual(
       relayRowsOf(plan, "message").map((row) => `${row.id}:${row.state}`),
-      ["password:done", "key:done", "message:current", "reply:done", "tunnel:todo", "line:todo"],
+      ["password:done", "key:done", "side:done", "message:current", "reply:done", "tunnel:todo", "line:todo"],
     );
     deepStrictEqual(
       relayRowsOf(plan, "key").map((row) => row.state),
@@ -164,8 +166,8 @@ describe("填的与做过的存下来，回来接着走", () => {
   it("账号、端口先填建议值；在消息那一步改账号端口，发过的消息作废；在回话那一步改，消息不用重发", () => {
     deepStrictEqual(relayDraftWithSuggestions(EMPTY_RELAY_DRAFT), { host: "", port: "2222", account: "orbita", sshPort: "" });
     const done = sent(FILLED, { sent: true, replied: true, ranTunnel: true });
-    deepStrictEqual(editRelayDraft(done, "port", "2300", "message").marks, { sent: false, replied: false, ranTunnel: false });
-    deepStrictEqual(editRelayDraft(done, "host", "relay2.example.net", "reply"), { ...FILLED, host: "relay2.example.net", marks: { sent: true, replied: false, ranTunnel: false } });
+    deepStrictEqual(editRelayDraft(done, "port", "2300", "message").marks, { sent: false, replied: false, ranTunnel: false, prepared: false });
+    deepStrictEqual(editRelayDraft(done, "host", "relay2.example.net", "reply"), { ...FILLED, host: "relay2.example.net", marks: { sent: true, replied: false, ranTunnel: false, prepared: false } });
     deepStrictEqual(markRelayDraft(FILLED, "sent").marks, { sent: true });
   });
 
@@ -179,7 +181,7 @@ describe("填的与做过的存下来，回来接着走", () => {
 
   it("那边已经装着转发（别的管理员、本机草稿没了）：回话填回来，消息与回话都算做过，停在下一步", () => {
     const resumed = resumeDraft(relayDraftWithSuggestions(EMPTY_RELAY_DRAFT), RUNNING, []);
-    deepStrictEqual(resumed, { ...FILLED, marks: { sent: true, replied: true } });
+    deepStrictEqual(resumed, { ...FILLED, marks: { sent: true, replied: true, prepared: true } });
     const state = page({ draft: resumed, tunnel: { state: "report", tunnel: RUNNING } });
     strictEqual(planOf(state).current, "line");
     const withPort = resumeDraft(EMPTY_RELAY_DRAFT, { state: "not-connected", target: { ...TARGET, relaySshPort: 2200 }, atBoot: true, detail: "x" }, []);
@@ -194,7 +196,7 @@ describe("填的与做过的存下来，回来接着走", () => {
     deepStrictEqual(resumeDraft(other, RUNNING, []), other);
     deepStrictEqual(resumeDraft(base, { state: "absent" }, []), base);
     deepStrictEqual(resumeDraft(base, null, []), base);
-    deepStrictEqual(resumeDraft(FILLED, RUNNING, []).marks, { sent: true, replied: true });
+    deepStrictEqual(resumeDraft(FILLED, RUNNING, []).marks, { sent: true, replied: true, prepared: true });
   });
 
   it("打开时问装着的转发：旧助手不认得就是手动；问不到当作还不知道", () => {
@@ -221,13 +223,13 @@ describe("常驻转发：一个按钮，按两下也只装一次", () => {
     const typed = page({ draft: sent(FILLED, { sent: true }), tunnel: { state: "report", tunnel: RUNNING } });
     const plan = planOf(typed);
     strictEqual(plan.current, "reply");
-    strictEqual(plan.steps[4]?.status.state, "not-yet");
+    strictEqual(plan.steps[5]?.status.state, "not-yet");
     strictEqual(installDue(plan, false), false);
-    strictEqual(shown(typed)[4], "tunnel:todo Orbita installs it on lab-pc");
+    strictEqual(shown(typed)[5], "tunnel:todo Orbita installs it on lab-pc");
   });
   it("在跑但开机不会自己起：右边只说在跑", () => {
     const noBoot = page({ draft: sent(FILLED, { sent: true, replied: true }), tunnel: { state: "report", tunnel: { ...RUNNING, atBoot: false } } });
-    strictEqual(shown(noBoot)[4], "tunnel:done Running");
+    strictEqual(shown(noBoot)[5], "tunnel:done Running");
   });
   it("还没填好回话、还收密码：不装", () => {
     strictEqual(installDue(planOf(page()), false), false);
@@ -251,15 +253,16 @@ describe("手动那几步（旧助手、装不了）", () => {
   const manual = page({ key: { state: "unavailable" } });
   it("同样六行；钥匙要人贴回来；贴回来之后照常往下，右边写贴回来的", () => {
     deepStrictEqual(shown(manual), [
-      "password:done Password login is off",
+      "password:done Relay logins take keys only",
       "key:current",
+      "side:done Its owner does",
       "message:todo Needs you to forward one message",
       "reply:todo Needs the address and port the owner sends back",
       "tunnel:todo Needs one command run in the terminal",
       "line:todo Orbita connects once through the relay",
     ]);
     const pasted = { ...manual, draft: { ...manual.draft, pastedKey: KEY } };
-    deepStrictEqual(shown(pasted).slice(1, 3), ["key:done Pasted from ~/.ssh/orbita_relay.pub", "message:current"]);
+    deepStrictEqual(shown(pasted).slice(1, 4), ["key:done Pasted from ~/.ssh/orbita_relay.pub", "side:done Its owner does", "message:current"]);
   });
 
   it("回话填好了、只收钥匙：随时能试；在查、还收密码、回话没填好、已经轮到试一次时不另给", () => {
@@ -275,7 +278,7 @@ describe("手动那几步（旧助手、装不了）", () => {
     strictEqual(planOf(ran).current, "line");
     strictEqual(manualTestShown(planOf(ran), relayFactsOf(ran, COMPUTER, "linux")), false);
     strictEqual(manualTestShown(planOf(page({ draft: sent(FILLED, { sent: true, replied: true }) })), relayFactsOf(page(), COMPUTER, "linux")), false);
-    strictEqual(shown(ran)[4], "tunnel:done You ran it");
+    strictEqual(shown(ran)[5], "tunnel:done You ran it");
   });
 
   it("交给终端的转发命令是一行，写出来的服务文件与手抄的那份字节相同；装不了的那种只是那一行 ssh", () => {
@@ -408,5 +411,86 @@ describe("问璇玑带过去的", () => {
     strictEqual(failureWords("offline", "lab-pc", w), "can't reach lab-pc");
     strictEqual(failureWords("conflict", "lab-pc", w), w.failure.conflict);
     strictEqual(failureWords("something-new", "lab-pc", w), w.failure.failed);
+  });
+});
+
+describe("中转站那头自己配：填的、选的存下来，换一边不丢", () => {
+  const SELF: CloudRelayDraft = { ...FILLED, side: "self", login: "alex@relay.example.net", host: "relay.example.net" };
+
+  it("改自己的登录：地址跟着换；配好了的记号作废", () => {
+    const edited = editRelayDraft({ ...SELF, marks: { prepared: true } }, "login", "alex@relay2.example.net", "prepare");
+    strictEqual(edited.host, "relay2.example.net");
+    strictEqual(edited.marks?.prepared, false);
+    strictEqual(editRelayDraft(SELF, "login", "alex", "prepare").host, "");
+    strictEqual(editRelayDraft({ ...SELF, marks: { prepared: true } }, "port", "2300", "prepare").marks?.prepared, false);
+  });
+
+  it("换一边再换回来：填过的、做过的都在；选自己配时地址取自己的登录", () => {
+    const owner = chooseRelaySide({ ...SELF, marks: { prepared: true, sent: true } }, "owner");
+    deepStrictEqual(owner, { ...SELF, side: "owner", marks: { prepared: true, sent: true } });
+    const back = chooseRelaySide(owner, "self");
+    deepStrictEqual(back, { ...SELF, marks: { prepared: true, sent: true } });
+    strictEqual(chooseRelaySide({ ...FILLED, host: "old.example.net", login: "alex@relay.example.net" }, "self").host, "relay.example.net");
+    strictEqual(chooseRelaySide({ ...FILLED, host: "old.example.net", login: "" }, "self").host, "old.example.net");
+    strictEqual(planOf(page({ draft: owner })).current, "reply");
+    strictEqual(planOf(page({ draft: back })).current, "tunnel");
+  });
+
+  it("存盘再读回来（重启走这一份）：选的一边、登录、配好了都在，页面停在原来那一步", () => {
+    const typed = markRelayDraft(SELF, "prepared");
+    const restored = copyCloudRelayDraft(JSON.parse(JSON.stringify(copyCloudRelayDraft(typed))) as CloudRelayDraft);
+    deepStrictEqual(restored, { ...SELF, marks: { prepared: true } });
+    strictEqual(planOf(page({ draft: restored })).current, "tunnel");
+    strictEqual(planOf(page({ draft: { ...SELF } })).current, "prepare");
+  });
+
+  it("那边装着转发、本机草稿是自己配：配好了也算做过，停在试一次", () => {
+    const resumed = resumeDraft(SELF, RUNNING, []);
+    strictEqual(resumed.side, "self");
+    strictEqual(resumed.marks?.prepared, true);
+    strictEqual(planOf(page({ draft: resumed, tunnel: { state: "report", tunnel: RUNNING } })).current, "line");
+  });
+
+  it("每行右边：选了哪一边、配到哪里；没选时写要你选；做完的问题与配好了都能点开再来", () => {
+    const fresh = shown(page({ draft: relayDraftWithSuggestions(EMPTY_RELAY_DRAFT), key: { state: "making" } }));
+    strictEqual(fresh[2], "side:todo Needs your choice");
+    const ready = page({ draft: markRelayDraft(SELF, "prepared") });
+    deepStrictEqual(shown(ready).slice(2, 5), ["side:done You do", "prepare:done relay.example.net:2222", "tunnel:current"]);
+    strictEqual(shown(page({ draft: SELF }))[3], "prepare:current");
+    strictEqual(shown(page({ draft: { ...SELF, side: "self", login: "" } }))[3], "prepare:current");
+    const plan = planOf(ready);
+    deepStrictEqual(
+      relayRowsOf(plan, null).map((row) => `${row.id}:${row.reopenable ? "reopen" : "-"}`),
+      ["password:-", "key:-", "side:reopen", "prepare:reopen", "tunnel:-", "line:-"],
+    );
+    deepStrictEqual(
+      relayRowsOf(plan, "side").map((row) => `${row.id}:${row.state}`),
+      ["password:done", "key:done", "side:current", "prepare:done", "tunnel:todo", "line:todo"],
+    );
+    strictEqual(zh.cloud.relaySteps.fact.side.self, "你自己配");
+    strictEqual(zh.cloud.relaySteps.fact.side.owner, "中转站的主人配");
+  });
+
+  it("旧助手（手动）也是同一个问题、同一步", () => {
+    const manual = page({ key: { state: "unavailable" }, draft: { ...SELF, pastedKey: KEY } });
+    deepStrictEqual(planOf(manual).steps.map((step) => step.id), ["password", "key", "side", "prepare", "tunnel", "line"]);
+    const ready = { ...manual, draft: { ...manual.draft, marks: { prepared: true } } };
+    strictEqual(manualTestShown(planOf(ready), relayFactsOf(ready, COMPUTER, "linux")), true);
+  });
+});
+
+describe("试一次连不上那个端口", () => {
+  it("没有回应才算（多半是云厂商的防火墙）；被拒、找不到名字不算", () => {
+    strictEqual(relayUnreachable({ outcome: "timeout", detail: "x" }), true);
+    strictEqual(relayUnreachable({ outcome: "line", failure: "timeout" }), true);
+    strictEqual(relayUnreachable({ outcome: "refused", detail: "x" }), false);
+    strictEqual(relayUnreachable({ outcome: "not-found", detail: "x" }), false);
+    strictEqual(relayUnreachable({ outcome: "line", failure: "duplicate" }), false);
+  });
+
+  it("给中转站主人的那一句：只说放行 TCP 端口（中英）", () => {
+    strictEqual(zh.cloud.relaySteps.say.firewallAsk("relay.example.net", "2222"), "请在云厂商的防火墙（安全组）里为 relay.example.net 放行 TCP 2222 端口的入站连接。");
+    strictEqual(en.cloud.relaySteps.say.firewallAsk("relay.example.net", "2222"), "Please allow inbound TCP 2222 to relay.example.net in the hosting provider's firewall (security group).");
+    ok(zh.cloud.relaySteps.say.unreachable("2222").includes("云厂商"));
   });
 });

@@ -88,7 +88,28 @@ interface RelayFields {
   /** 空着是 22；填了不合格是 null（常驻转发的命令不出） */
   sshPort: number | null;
   /** 空着的不算 */
-  bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean };
+  bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean; login: boolean };
+  /** 端口是个数、但转发用不了它 */
+  portRefused: RelayPortRefusal | null;
+}
+
+const LOGIN_ACCOUNT = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
+
+/** 人自己在中转站上登录用的「账号@地址」；地址同中转站地址的白名单 */
+export function parseRelayLogin(text: string): { account: string; host: string } | null {
+  const trimmed = text.trim();
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0) return null;
+  const account = trimmed.slice(0, at);
+  const host = trimmed.slice(at + 1);
+  return LOGIN_ACCOUNT.test(account) && isRelayHost(host) ? { account, host } : null;
+}
+
+/** 「账号@」后面那一截就是中转站的地址：后面几步都用它，不用再填一次 */
+export function hostOfLogin(text: string): string {
+  const trimmed = text.trim();
+  const at = trimmed.lastIndexOf("@");
+  return at < 0 ? "" : trimmed.slice(at + 1);
 }
 
 function portOf(text: string): number | null {
@@ -98,19 +119,29 @@ function portOf(text: string): number | null {
   return port >= 1 && port <= 65535 ? port : null;
 }
 
+export type RelayPortRefusal = "own" | "low";
+
+/** 转发账号不是 root，绑不了 1024 以下；和中转站自己的 ssh 端口相同就撞上它的 sshd */
+export function relayPortRefusal(port: number, sshPort: number | null): RelayPortRefusal | null {
+  if (sshPort !== null && port === sshPort) return "own";
+  return port < 1024 ? "low" : null;
+}
+
 export function relayFieldsOf(draft: CloudRelayDraft): RelayFields {
   const host = draft.host.trim();
   const account = draft.account.trim();
   const port = portOf(draft.port);
   const sshPortText = (draft.sshPort ?? "").trim();
   const sshPort = sshPortText === "" ? 22 : portOf(sshPortText);
+  const portRefused = port === null ? null : relayPortRefusal(port, sshPort);
   const bad = {
     host: host !== "" && !isRelayHost(host),
-    port: draft.port.trim() !== "" && port === null,
+    port: (draft.port.trim() !== "" && port === null) || portRefused !== null,
     account: account !== "" && !isRelayAccount(account),
     sshPort: sshPort === null,
+    login: (draft.login ?? "").trim() !== "" && parseRelayLogin(draft.login ?? "") === null,
   };
-  return { relay: isRelayHost(host) && port !== null && isRelayAccount(account) ? { host, port, account } : null, sshPort, bad };
+  return { relay: isRelayHost(host) && port !== null && portRefused === null && isRelayAccount(account) ? { host, port, account } : null, sshPort, bad, portRefused };
 }
 
 export function sshdPortOf(ownSsh: string): number {
@@ -140,23 +171,23 @@ export function tailscaleStepsText(m: RouteMessages, computer: string, address: 
   return [m.memberTailscale(computer), ...steps.map((step, index) => `${String(index + 1)}. ${step}`)].join("\n");
 }
 
-const DROP_IN = "/etc/ssh/sshd_config.d/00-orbita-no-password.conf";
-
 /** drop-in 要排在最前：sshd 取第一次出现的值 */
-export function passwordOffCommands(): { write: string; reload: string } {
-  return {
-    write: `printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | sudo tee ${DROP_IN} >/dev/null`,
-    reload: "sudo sshd -t && { sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd; }",
-  };
-}
+export const PASSWORD_OFF_PATH = "/etc/ssh/sshd_config.d/00-orbita-no-password.conf";
 
-/** 只问不登录 */
-export function authCheckCommand(ownSsh: string): string | null {
-  const parsed = commandAddress(ownSsh);
-  if (parsed === null) return null;
-  const target = parsed.user === null ? parsed.host : `${parsed.user}@${parsed.host}`;
-  const port = parsed.port === null ? "" : ` -p ${String(parsed.port)}`;
-  return `ssh${port} -o PreferredAuthentications=none -o BatchMode=yes -o ControlPath=none ${target}`;
+/**
+ * 经中转站进来的连接，sshd 看到的来源是本机（转发连的是 localhost），所以只对本机来的连接关密码；
+ * 局域网、Tailscale、直接连的照旧。Match 写在 Include 进来的文件里，到文件末尾就结束
+ */
+export const PASSWORD_OFF_FILE = ["Match Address 127.0.0.1,::1", "    PasswordAuthentication no", "    KbdInteractiveAuthentication no"].join("\n") + "\n";
+
+/** 在互联电脑上跑：从本机问本机的 sshd，只问登录方式不登录，不读不写 ssh 配置与 known_hosts（同助手的 relay-auth） */
+export function loopbackAuthCommand(sshdPort: number): string {
+  return [
+    "ssh -F /dev/null",
+    "-o PreferredAuthentications=none -o BatchMode=yes",
+    "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=ERROR",
+    `-p ${String(sshdPort)} localhost true`,
+  ].join(" ");
 }
 
 const RELAY_KEY = "~/.ssh/orbita_relay";
