@@ -155,6 +155,50 @@ describe("附加文件夹：添加与拿掉（F1、F2）", () => {
     });
   });
 
+  test("至多 32 个：第 33 个被拒（invalid），名单不变", async () => {
+    await withRig(async (rig) => {
+      const ws = await prepare(rig);
+      const reg = await registry(rig);
+      const entry = reg.workspaces.find((w) => w["id"] === ws.id);
+      assert.ok(entry !== undefined);
+      const dirs = await Promise.all(Array.from({ length: 32 }, (_, i) => folder(rig, "many", `d${String(i)}`)));
+      entry["attached"] = dirs.map((dir) => ({ dir, addedBy: { id: ME }, addedAt: 1 }));
+      await writeFile(join(rig.home, ".orbita-shared", "workspaces.json"), JSON.stringify(reg));
+      await refusedWith(attachRemoteDir(rig.exec, "local", { workspaceId: ws.id, dir: await folder(rig, "one-more"), identityId: ME }), "invalid");
+      assert.equal((await attachedOf(rig, ws.id)).length, 32);
+    });
+  });
+
+  test("经软链换一条路径拿掉同一个文件夹：那一条照样拿掉", async () => {
+    await withRig(async (rig) => {
+      const ws = await prepare(rig);
+      const data = await folder(rig, "data");
+      await attachRemoteDir(rig.exec, "local", { workspaceId: ws.id, dir: data, identityId: ME });
+      const viaLink = join(rig.root, "data-link");
+      await symlink(data, viaLink);
+      assert.equal(await detachRemoteDir(rig.exec, "local", { workspaceId: ws.id, dir: viaLink }), true);
+      assert.deepEqual(await attachedOf(rig, ws.id), []);
+    });
+  });
+
+  test("文件里同一个文件夹记了两遍（老文件或手改的）：只列一次", async () => {
+    await withRig(async (rig) => {
+      const ws = await prepare(rig);
+      const data = await folder(rig, "data");
+      const reg = await registry(rig);
+      const entry = reg.workspaces.find((w) => w["id"] === ws.id);
+      assert.ok(entry !== undefined);
+      entry["attached"] = [
+        { dir: data, addedBy: { id: ME }, addedAt: 1 },
+        { dir: data, addedBy: { id: SAM }, addedAt: 2 },
+      ];
+      await writeFile(join(rig.home, ".orbita-shared", "workspaces.json"), JSON.stringify(reg));
+      const rows = await attachedOf(rig, ws.id);
+      assert.deepEqual(rows.map((row) => row.dir), [data]);
+      assert.equal(rows[0]?.addedBy?.id, ME);
+    });
+  });
+
   test("两个人同时加、同时拿：谁的改动都不丢", async () => {
     await withRig(async (rig) => {
       const ws = await prepare(rig);

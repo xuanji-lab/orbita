@@ -1,8 +1,12 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { HelperCallError, HelperTransportError } from "./helper-client.ts";
-import { parseHelperAttached } from "./source.ts";
-import { attachFailure } from "./setup-service.ts";
+import { parseHelperAttached, syncRemote } from "./source.ts";
+import { attachFailure, CloudSetupService } from "./setup-service.ts";
+import type { RemoteConfig } from "./config.ts";
+import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
+import { helperRequestOf, makeTestRig } from "./test-rig.ts";
 import { remoteFixture, RemoteSetupFixture } from "./fixture.ts";
 
 describe("parseHelperAttached：助手回的附加文件夹过一遍形状", () => {
@@ -75,5 +79,59 @@ describe("fixture：生成模型有两个附加文件夹，一个不在了，两
     assert.ok(!inside.ok && inside.failure === "main-folder");
     assert.deepEqual(setup.detachDir({ ...ref, dir: "/home/shared/paper" }), { ok: true });
     assert.ok(!after().includes("/home/shared/paper"));
+  });
+});
+
+describe("快照里的附加时刻换到本机钟", () => {
+  test("互联电脑的钟快 1 小时：addedAt 减掉钟差；没记的 0 保持 0", async () => {
+    const NOW = 1_800_000_000_000;
+    const CLOUD_NOW = NOW + 3_600_000;
+    const me = { id: "a".repeat(32), name: "Alex" };
+    const exec = (request: SshExecRequest): Promise<SshExecResult> => {
+      const ok = (data: unknown): SshExecResult => ({ code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null });
+      if (helperRequestOf(request)?.cmd === "list") {
+        return Promise.resolve(
+          ok({
+            me,
+            now: CLOUD_NOW,
+            workspaces: [
+              {
+                id: "ws-0123456789ab",
+                dir: "/srv/proj",
+                name: "proj",
+                missing: false,
+                sessions: [],
+                attached: [
+                  { dir: "/srv/data", addedBy: me, addedAt: CLOUD_NOW - 60_000 },
+                  { dir: "/srv/old", addedBy: null, addedAt: 0 },
+                ],
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(ok(null));
+    };
+    const config: RemoteConfig = { hosts: [{ id: "gpubox", name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null, claudePath: null, me }], links: [] };
+    const snapshot = await syncRemote(exec, { config, now: NOW, previous: null });
+    const attached = snapshot.workspaces[0]?.attached ?? [];
+    assert.equal(attached[0]?.addedAt, NOW - 60_000);
+    assert.equal(attached[1]?.addedAt, 0);
+  });
+});
+
+describe("CloudSetupService.attachDir：本机还没在这台上起名", () => {
+  test("回 no-name，不发 ssh 去问助手", async () => {
+    const rig = await makeTestRig();
+    try {
+      const setup = new CloudSetupService({ configPath: join(rig.root, "config", "remote.json"), exec: rig.exec, requestSidebarSync: () => undefined });
+      await setup.add({ name: "gpubox", ssh: "local", claudeConfigDir: null });
+      const before = rig.calls();
+      const result = await setup.attachDir({ host: "gpubox", workspaceId: "ws-0123456789ab", dir: "/srv/data" });
+      assert.deepEqual(result.ok ? null : result.failure, "no-name");
+      assert.equal(rig.calls(), before);
+    } finally {
+      await rig.cleanup();
+    }
   });
 });
