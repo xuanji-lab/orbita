@@ -5347,6 +5347,10 @@ export const zh: Messages = {
     refGone: (title: string) => `「${title}」现在打不开：还没同步过来，或主人收回了。`,
     refOpenTip: (title: string) => `打开「${title}」（只读）`,
   },
+  inviteInComposer: {
+    line: "这是一份互联邀请，要贴在 设置 › 互联 › 粘贴邀请码 里。",
+    go: "去设置里贴",
+  },
   shareScope: {
     label: "队友能打开什么",
     opens: (title: string) => `发送后队友也能打开「${title}」`,

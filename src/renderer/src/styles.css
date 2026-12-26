@@ -7199,6 +7199,10 @@ html {
   flex: 0 0 auto;
   margin-inline-start: 0;
 }
+/* 输入框里认出邀请的那一句（InviteComposerLine）：说的是去哪里贴，整句要读得全，折行不截断 */
+[data-invite-line] .share-scope-text {
+  white-space: normal;
+}
 /* 副本里一条打不开的引用，点了说为什么（MarkdownBlock 的 TaskRefChip） */
 .bubble-chip-why {
   margin-inline-start: var(--space-1);
