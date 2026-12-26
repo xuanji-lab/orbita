@@ -118,6 +118,7 @@ import {
   type CloudSetMarkResult,
   type CloudPendingAddition,
   type CloudProbe,
+  type CloudComputer,
   type CloudSettings,
   type CloudWorkspaceResult,
   type CloudAuthMethods,
@@ -129,6 +130,7 @@ import {
   type CloudInviteRedeemResult,
   type CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
+import type { CloudTeams } from "../../shared/remote-team.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import { generatePersonKey, personPublicKeys } from "./ssh-identity.ts";
 import { HostKeyService } from "./host-key.ts";
@@ -201,6 +203,15 @@ export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtur
   return null;
 }
 
+/** 智能体看到的那几台：名单、探测（fresh = 现探一次，否则用最近一次的）、团队、侧栏快照 */
+export interface LinkedSource {
+  computers: () => Promise<CloudComputer[]>;
+  probe: (id: string, fresh: boolean) => Promise<CloudProbe | null>;
+  teams: () => Promise<CloudTeams | null>;
+  snapshot: () => RemoteSnapshot | null;
+  fixture: boolean;
+}
+
 export function registerRemoteIpc(
   scene: RemoteFixtureScene | null,
   service: RemoteService,
@@ -226,6 +237,8 @@ export function registerRemoteIpc(
   /** fixture 开着、没有设置服务时是 null */
   lines: LinesService | null;
   me: MeNames;
+  /** 本机智能体在互联电脑上动手时读的那几样（fixture 开着是合成数据） */
+  linked: LinkedSource;
 } {
   // 只给原型截「读取中」用，真实数据源不读它
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
@@ -359,7 +372,24 @@ export function registerRemoteIpc(
       dropTeamInvite: () => inviteKeys.dropTeamKey(),
     });
   }
-  registerRemoteTeamIpc(setupFixture === null ? team : null, setupFixture === null ? null : new TeamFixture(setupFixture.get().computers, broadcastTeams));
+  const teamFixture = setupFixture === null ? null : new TeamFixture(setupFixture.get().computers, broadcastTeams);
+  registerRemoteTeamIpc(setupFixture === null ? team : null, teamFixture);
+  const linked: LinkedSource =
+    setupFixture !== null && scene !== null
+      ? {
+          computers: async () => setupFixture.get().computers,
+          probe: async (id) => setupFixture.probe({ id }),
+          teams: async () => teamFixture?.list() ?? null,
+          snapshot: () => remoteFixture(scene, Date.now()),
+          fixture: true,
+        }
+      : {
+          computers: async () => (setup === null ? [] : (await setup.get()).computers),
+          probe: async (id, fresh) => (setup === null ? null : fresh ? setup.probe({ id, automatic: true }) : setup.cachedProbe(id)),
+          teams: async () => (team === null ? null : team.list().catch(() => null)),
+          snapshot: () => service.currentSnapshot,
+          fixture: false,
+        };
   registerRemoteNotesIpc(notesFixture, service, notes);
   registerRemotePicturesIpc(scene, pictures);
   const carryRemote: CarryRemote =
@@ -390,10 +420,10 @@ export function registerRemoteIpc(
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
     const probe = (host: string): Promise<CloudProbe | null> => (setup === null ? Promise.resolve(null) : setup.probeByName(host));
-    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat, probe }), cloudLinks, carryRemote, lines, me };
+    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat, probe }), cloudLinks, carryRemote, lines, me, linked };
   }
   const handoffCloud = fixtureHandoffCloud(scene, chatFixture, (host) => setupFixture?.probeByName(host) ?? null);
-  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud, cloudLinks, carryRemote, lines, me };
+  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud, cloudLinks, carryRemote, lines, me, linked };
 }
 
 const OUTPUTS_OFF = "shared workspace outputs not available";

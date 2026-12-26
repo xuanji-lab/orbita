@@ -6,6 +6,8 @@
  * authorized_keys 与中转站的转发钥匙 orbita_relay（没有才生成，从不覆盖）：加公钥只追加；邀请码的临时钥那一行只能跑登记命令，用掉、撤回、过期就删；
  * 移除一个人只删只记在他名下的钥的行。改写时其余行逐字节不动、先留备份。不读私钥；
  * 不碰 ~/.claude 里除 sessions 外的任何文件。各台主机的家目录可以不同：远端路径都在这里展开 ~，客户端从不传家目录。
+ * 例外是 agent-run / agent-read / agent-write：本机智能体以这个账号的身份动手，命令原样交给 /bin/sh -c（不经拼接），
+ * 读写拒掉助手自己的数据、Claude Code 的会话记录与 ~/.ssh。
  */
 
 /** 改它 = 改哈希 = 服务器上多一个新文件，旧的留着不碍事 */
@@ -3688,6 +3690,294 @@ def cmd_tree_read(args):
         "offset": offset,
         "now": now_ms(),
     }
+
+
+# 本机智能体经「互联」直接动手（agent-run / agent-read / agent-write）：以这个账号的身份、非交互。
+# 助手自己的数据（~/.orbita-shared）、Claude Code 的会话记录（~/.claude*/projects）与 ~/.ssh 不经这几件读写：
+# 队友的会话对别人只读，读它们走 transcript / mirror-transcript；团队的钥匙由名册管
+AGENT_RUN_MAX_TIMEOUT = 600
+AGENT_RUN_KEEP = 32768
+AGENT_COMMAND_MAX = 65536
+AGENT_READ_MAX = 262144
+AGENT_WRITE_MAX = 1048576
+AGENT_SNIFF = 8192
+
+
+def agent_protected(real, home):
+    home_real = os.path.realpath(home)
+    if not inside(real, home_real) or real == home_real:
+        return False
+    parts = os.path.relpath(real, home_real).split(os.sep)
+    first = parts[0]
+    if first in (".orbita-shared", ".ssh"):
+        return True
+    return first.startswith(".claude") and len(parts) >= 2 and parts[1] == "projects"
+
+
+def agent_path(raw, home):
+    if not isinstance(raw, str) or raw == "" or "\x00" in raw or len(raw) > 4096:
+        raise HelperError("invalid", "path must be a non-empty string")
+    if raw == "~" or raw.startswith("~/"):
+        raw = home + raw[1:]
+    if not os.path.isabs(raw):
+        raise HelperError("invalid", "path must be absolute or start with ~/")
+    return os.path.normpath(raw)
+
+
+def agent_existing_real(path):
+    # 写一份还不存在的文件：按最近一个已存在的上级判它最终落在哪
+    current = path
+    tail = []
+    while not os.path.lexists(current):
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        tail.insert(0, os.path.basename(current))
+        current = parent
+    real = os.path.realpath(current)
+    return os.path.join(real, *tail) if tail else real
+
+
+def agent_workspace_dirs(home):
+    dirs = []
+    for entry in read_workspaces(home):
+        dirs.append(os.path.realpath(entry["dir"]))
+        for item in entry["attached"]:
+            dirs.append(os.path.realpath(item["dir"]))
+    return dirs
+
+
+def agent_cwd(home, raw):
+    if raw is None or raw == "":
+        return home
+    if not isinstance(raw, str):
+        raise HelperError("invalid", "cwd must be a string")
+    named = [w for w in read_workspaces(home) if w["name"] == raw]
+    if len(named) == 1:
+        target = named[0]["dir"]
+    elif len(named) > 1:
+        raise HelperError("ambiguous", "more than one shared workspace is called that; give its folder instead")
+    else:
+        target = agent_path(raw, home)
+    real = os.path.realpath(target)
+    if agent_protected(real, home):
+        raise HelperError("protected", "that folder holds Orbita's own records or the account's keys; commands do not run there")
+    if not os.path.isdir(real):
+        raise HelperError("not-found", "no such folder: " + raw)
+    return real
+
+
+class AgentStream:
+    def __init__(self):
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.total = 0
+
+    def add(self, chunk):
+        self.total += len(chunk)
+        room = AGENT_RUN_KEEP - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk:
+            self.tail += chunk
+            if len(self.tail) > AGENT_RUN_KEEP:
+                del self.tail[: len(self.tail) - AGENT_RUN_KEEP]
+
+    def out(self):
+        return {
+            "head": base64.b64encode(bytes(self.head)).decode("ascii"),
+            "tail": base64.b64encode(bytes(self.tail)).decode("ascii"),
+            "total": self.total,
+        }
+
+
+def agent_env(home):
+    env = dict(os.environ)
+    local_bin = os.path.join(home, ".local", "bin")
+    parts = [p for p in path_with_system_dirs(env.get("PATH", "/usr/bin:/bin")).split(os.pathsep) if p]
+    if local_bin not in parts:
+        parts.insert(0, local_bin)
+    env["PATH"] = os.pathsep.join(parts)
+    for name in ("SUDO_ASKPASS", "SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY"):
+        env.pop(name, None)
+    env.update({
+        "TERM": "dumb",
+        "PAGER": "cat",
+        "GIT_PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+        "DEBIAN_FRONTEND": "noninteractive",
+        "SSH_ASKPASS_REQUIRE": "never",
+        "CI": "1",
+    })
+    return env
+
+
+def agent_killpg(proc, sig):
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def cmd_agent_run(args):
+    home = os.path.expanduser("~")
+    command = args.get("command")
+    timeout = args.get("timeout")
+    if not isinstance(command, str) or command.strip() == "" or "\x00" in command or len(command.encode("utf-8")) > AGENT_COMMAND_MAX:
+        raise HelperError("invalid", "command must be a non-empty string under " + str(AGENT_COMMAND_MAX) + " bytes")
+    if not is_count(timeout) or timeout < 1 or timeout > AGENT_RUN_MAX_TIMEOUT:
+        raise HelperError("invalid", "timeout must be 1.." + str(AGENT_RUN_MAX_TIMEOUT) + " seconds")
+    cwd = agent_cwd(home, args.get("cwd"))
+    started = time.monotonic()
+    try:
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=agent_env(home),
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise HelperError("spawn-failed", type(error).__name__ + ": " + str(error)[:200])
+    streams = {proc.stdout.fileno(): AgentStream(), proc.stderr.fileno(): AgentStream()}
+    names = {proc.stdout.fileno(): "stdout", proc.stderr.fileno(): "stderr"}
+    open_fds = set(streams)
+    deadline = started + timeout
+    timed_out = False
+    exited_at = None
+    while open_fds:
+        now = time.monotonic()
+        if exited_at is None and proc.poll() is not None:
+            exited_at = now
+        # 命令退了，后台留下的子进程还拿着管道：再等两秒就收
+        if exited_at is not None and now - exited_at > 2:
+            break
+        if exited_at is None and now >= deadline:
+            timed_out = True
+            break
+        ready, _w, _x = select.select(list(open_fds), [], [], 0.2)
+        for fd in ready:
+            chunk = os.read(fd, 65536)
+            if chunk:
+                streams[fd].add(chunk)
+            else:
+                open_fds.discard(fd)
+    if timed_out:
+        agent_killpg(proc, signal.SIGTERM)
+        try:
+            proc.wait(3)
+        except subprocess.TimeoutExpired:
+            agent_killpg(proc, signal.SIGKILL)
+    else:
+        agent_killpg(proc, signal.SIGKILL)
+    try:
+        code = proc.wait(5)
+    except subprocess.TimeoutExpired:
+        code = None
+    for pipe in (proc.stdout, proc.stderr):
+        try:
+            pipe.close()
+        except OSError:
+            pass
+    out = {names[fd]: stream.out() for fd, stream in streams.items()}
+    out.update({
+        "exit": None if timed_out else code,
+        "timedOut": timed_out,
+        "ms": int((time.monotonic() - started) * 1000),
+        "cwd": cwd,
+    })
+    return out
+
+
+def cmd_agent_read(args):
+    home = os.path.expanduser("~")
+    path = agent_path(args.get("path"), home)
+    real = os.path.realpath(path)
+    if agent_protected(real, home):
+        raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise HelperError("not-found", "no such file")
+    except PermissionError:
+        raise HelperError("permission", "permission denied")
+    except OSError as error:
+        raise HelperError("not-file", type(error).__name__)
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise HelperError("not-file", "that is a folder")
+        if not stat.S_ISREG(st.st_mode):
+            raise HelperError("not-file", "not a regular file")
+        data = os.pread(fd, min(AGENT_READ_MAX, st.st_size), 0)
+    finally:
+        os.close(fd)
+    sniff = data[:AGENT_SNIFF]
+    binary = b"\x00" in sniff
+    if not binary:
+        try:
+            sniff.decode("utf-8")
+        except UnicodeDecodeError as error:
+            binary = error.start < len(sniff) - 4
+    return {
+        "path": real,
+        "size": st.st_size,
+        "binary": binary,
+        "data": "" if binary else base64.b64encode(data).decode("ascii"),
+    }
+
+
+def cmd_agent_write(args, body):
+    home = os.path.expanduser("~")
+    path = agent_path(args.get("path"), home)
+    if len(body) > AGENT_WRITE_MAX:
+        raise HelperError("too-large", "content over " + str(AGENT_WRITE_MAX) + " bytes")
+    target = agent_existing_real(path)
+    if agent_protected(target, home):
+        raise HelperError("protected", "that place holds Orbita's own records or the account's keys; it is never written through this tool")
+    roots = [os.path.realpath(home)] + agent_workspace_dirs(home)
+    if not any(inside(target, root) for root in roots):
+        raise HelperError("outside", "writes go only inside this account's home folder or a shared workspace")
+    if os.path.isdir(target):
+        raise HelperError("not-file", "that is a folder")
+    parent = os.path.dirname(target)
+    created = not os.path.exists(target)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except PermissionError:
+        raise HelperError("permission", "permission denied creating the folder")
+    except OSError as error:
+        raise HelperError("unwritable", type(error).__name__)
+    if not created:
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+    else:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    temp = os.path.join(parent, "." + os.path.basename(target) + "." + uuid.uuid4().hex[:8] + ".tmp")
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            write_all(fd, body)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.chmod(temp, mode)
+        os.replace(temp, target)
+    except PermissionError:
+        raise HelperError("permission", "permission denied")
+    except OSError as error:
+        raise HelperError("unwritable", type(error).__name__)
+    finally:
+        if os.path.exists(temp):
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+    return {"path": target, "bytes": len(body), "created": created}
 
 
 CLAUDE_CANDIDATES_REL = [os.path.join(".local", "bin", "claude"), os.path.join(".claude", "local", "claude")]
@@ -7439,6 +7729,8 @@ def main():
         "runner-state": cmd_runner_state,
         "runner-commit": cmd_runner_commit,
         "agent-start": cmd_agent_start,
+        "agent-run": cmd_agent_run,
+        "agent-read": cmd_agent_read,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
@@ -7455,6 +7747,9 @@ def main():
         if len(body) > MIRROR_MAX_STDIN:
             emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
         commands["mirror-file-put"] = lambda put_args: cmd_mirror_file_put(put_args, body)
+    if cmd == "agent-write":
+        content = sys.stdin.buffer.read(AGENT_WRITE_MAX + 1)
+        commands["agent-write"] = lambda write_args: cmd_agent_write(write_args, content)
     handler = commands.get(cmd)
     if handler is None:
         emit_fail("unknown-command", "unknown cmd: " + clean_str(cmd, 40))

@@ -451,6 +451,11 @@ export class CloudSetupService {
     return { ok: true, settings: await this.rosterChanged(host.id, people), people, keys };
   }
 
+  /** 这次运行里最近一次探到的（不论多久以前、连没连上）；没探过是 null。智能体动手前看一眼用，不发 ssh */
+  cachedProbe(id: string): CloudProbe | null {
+    return this.probes.get(id)?.result ?? null;
+  }
+
   /** 人手点的走 patientExecutor（人在等着看结论）；automatic 那一次 8 秒等连上、不重试，关着机的那台很快就说连不上 */
   async probe(args: CloudProbeArgs): Promise<CloudProbe> {
     const exec = args.automatic === true ? this.deps.exec : patientExecutor(this.deps.exec, this.deps.now);
