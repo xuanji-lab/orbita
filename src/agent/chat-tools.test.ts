@@ -423,7 +423,7 @@ describe("runtime 里聊天一轮的接线（C3 / C4 / C6）", () => {
     const text = squash(await source);
     assert.match(text, /const chatTools = chatFolders === null \? null : chatSessionTools\(\{/);
     assert.match(text, /const chatTools = chatFolders === null \? null : chatSessionTools\(\{[^}]*featuresOff, \}\);/);
-    assert.match(text, /const customTools = chatTools !== null \? chatTools\.customTools : \[/);
+    assert.match(text, /const customTools = chatTools !== null \? chatTools\.customTools : linkedTools !== null \? linkedTools : \[/);
     assert.match(text, /\.\.\.\(chatTools !== null \? \{ tools: chatTools\.tools \} : \{\}\)/);
   });
 

@@ -2551,6 +2551,8 @@ export function App() {
                 }}
                 notes={remoteChatNotes(remoteChat)}
                 comments={commentsOf(remoteChat, "main")}
+                starredModels={settings.starredModels ?? []}
+                onToggleStarModel={toggleStarModel}
               />
               </RemoteFileOpenContext.Provider>
             ) : (

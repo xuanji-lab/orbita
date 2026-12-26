@@ -336,6 +336,7 @@ import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { scopeChipAction } from "./scope-chip.ts";
 import { RemoteAuthorsContext } from "../remote/remote-authors-context.ts";
+import { RemoteAgentLineContext } from "../remote/remote-agent-line.ts";
 import { authorLabelOf, isPartialRecordId, remoteTargetOfCloudCard, type RemoteChatTarget } from "../remote/remote-chat.ts";
 import type { RemoteAuthor } from "@shared/remote-sessions";
 import { ModelAvatar } from "../settings/ModelAvatar";
@@ -4934,11 +4935,13 @@ function TurnRollupLine(props: {
  * Claude Code 的记录不带服务商（orbita:unassigned），头像第三级落在 Claude 的标上
  */
 function ReplyModelLine(props: { model: ReplyModel; name: string }) {
-  const provider = props.model.provider === UNASSIGNED_PROVIDER_ID || props.model.provider === "unknown" ? "claude" : props.model.provider;
+  const agent = useContext(RemoteAgentLineContext);
+  const provider =
+    agent?.kind ?? (props.model.provider === UNASSIGNED_PROVIDER_ID || props.model.provider === "unknown" ? "claude" : props.model.provider);
   return (
     <div className="reply-model-line" data-model={props.model.id}>
-      <ModelAvatar modelId={props.model.id} provider={{ kindId: provider, label: props.name }} size={20} />
-      <span className="reply-model-name">{props.name}</span>
+      <ModelAvatar modelId={props.model.id} provider={{ kindId: provider, label: agent?.providerName ?? props.name }} size={20} />
+      <span className="reply-model-name">{agent === null ? props.name : `${props.name} · ${agent.service}`}</span>
     </div>
   );
 }

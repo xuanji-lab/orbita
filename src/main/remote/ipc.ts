@@ -1075,6 +1075,10 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
     const readOnly = fixture.readOnlyReason(raw);
     if (readOnly !== null) return { started: false, failure: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
+    if (raw.agent !== undefined) {
+      const host = raw.host;
+      return fixture.sendAgent(raw, (state) => broadcastRunnerInstall({ host, state }));
+    }
     return fixture.send(raw);
   });
   ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {
