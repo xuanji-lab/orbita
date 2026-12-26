@@ -35,6 +35,8 @@ import {
   type CloudProbeArgs,
   type CloudPublicKey,
   type CloudRemoveWorkspaceArgs,
+  type CloudAttachDirArgs,
+  type CloudAttachDirResult,
   type CloudSetNameArgs,
   type CloudSettings,
   type CloudWorkspaceResult,
@@ -104,6 +106,9 @@ export const remoteSetupApi = {
   addWorkspace: (args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> => ipcRenderer.invoke(remoteSetupChannels.addWorkspace, args),
   removeWorkspace: (args: CloudRemoveWorkspaceArgs): Promise<CloudWorkspaceResult> =>
     ipcRenderer.invoke(remoteSetupChannels.removeWorkspace, args),
+  /** 全队一份；拿掉只动名单，文件夹本身不动 */
+  attachDir: (args: CloudAttachDirArgs): Promise<CloudAttachDirResult> => ipcRenderer.invoke(remoteSetupChannels.attachDir, args),
+  detachDir: (args: CloudAttachDirArgs): Promise<CloudAttachDirResult> => ipcRenderer.invoke(remoteSetupChannels.detachDir, args),
   linkWorkspace: (args: CloudLinkArgs): Promise<CloudLinkResult> => ipcRenderer.invoke(remoteSetupChannels.linkWorkspace, args),
   /** 连不上时记着，连上再删 */
   unlinkWorkspace: (args: CloudUnlinkArgs): Promise<CloudUnlinkResult> => ipcRenderer.invoke(remoteSetupChannels.unlinkWorkspace, args),

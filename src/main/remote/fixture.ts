@@ -37,6 +37,8 @@ import type {
   CloudProbe,
   CloudProbeArgs,
   CloudRemoveWorkspaceArgs,
+  CloudAttachDirArgs,
+  CloudAttachDirResult,
   CloudRemovePersonArgs,
   CloudRemovePersonResult,
   CloudOs,
@@ -102,6 +104,7 @@ import type { TurnOutcome } from "./turns.ts";
 import type { MeHost, MeRename } from "./me-names.ts";
 import { offlineWorkspace } from "./source.ts";
 import type {
+  RemoteAttachedDir,
   RemoteAuthor,
   RemoteOmitted,
   RemoteOtherSession,
@@ -618,8 +621,10 @@ export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSna
       .filter((w) => !FIXTURE_REMOVED.has(`${w.host}\u0000${w.dir}`)),
     ...FIXTURE_ADDED.map((w) => ({ ...w, connection: { status: "online" as const, syncedAt: (w.host === HOST ? since : null) ?? now - 2_000 } })),
   ].map((w) => {
+    const attached = fixtureAttachedOf(w.host, w.id);
     const filled: RemoteWorkspace = {
       ...w,
+      ...(attached === undefined ? {} : { attached }),
       me: meOn(w.host),
       sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author) })),
       notes: notesOf(scene, w.host, w.dir, now),
@@ -1097,6 +1102,37 @@ export class RemoteNotesFixture {
 
 const FIXTURE_ADDED: RemoteWorkspace[] = [];
 const FIXTURE_REMOVED = new Set<string>();
+
+interface FixtureAttached {
+  dir: string;
+  by: RemoteAuthor | null;
+  at: number;
+}
+
+/** 生成模型：Sam 加的数据集文件夹还在，Kai 加的旧检查点文件夹已经被人挪走了 */
+const FIXTURE_ATTACHED = new Map<string, FixtureAttached[]>([
+  [
+    fixtureWorkspaceId(HOST, GENERATIVE),
+    [
+      { dir: "/home/shared/datasets/cifar10", by: SAM, at: Date.now() - 3 * DAY },
+      { dir: "/home/shared/checkpoints-2025", by: KAI, at: Date.now() - 12 * DAY },
+    ],
+  ],
+]);
+
+/** 合成的「互联电脑上已经不在了」的文件夹 */
+const FIXTURE_MISSING_DIRS = new Set(["/home/shared/checkpoints-2025"]);
+
+function fixtureAttachedOf(host: string, workspaceId: string): RemoteAttachedDir[] | undefined {
+  // 太旧的助手不认识附加文件夹：键缺席
+  if (host === OLD_HELPER_HOST) return undefined;
+  return (FIXTURE_ATTACHED.get(workspaceId) ?? []).map((entry) => ({
+    dir: entry.dir,
+    addedBy: resolveAuthor(host, entry.by),
+    addedAt: entry.at,
+    ...(FIXTURE_MISSING_DIRS.has(entry.dir) ? { problem: "missing" as const } : {}),
+  }));
+}
 
 function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
   if (scene === "full") {
@@ -2904,6 +2940,8 @@ export class RemoteSetupFixture {
     else if (path === `${HOME}/datasets`) names = Array.from({ length: 320 }, (_, i) => `run-${String(i + 1).padStart(3, "0")}`);
     else if (path === "/") names = ["home", "opt", "srv", "tmp"];
     else if (path === "/home") names = ["dev", "sam"];
+    else if (path === "/home/shared") names = ["checkpoints", "datasets", "game-dev", "generative-models", "orbita", "paper"];
+    else if (path === "/home/shared/datasets") names = ["celeba-64", "cifar10", "imagenet-subset"];
     else names = ["src", "results", "figs"];
     const truncated = names.length > 200;
     const dirs = names.slice(0, 200).map((name) => {
@@ -2924,6 +2962,34 @@ export class RemoteSetupFixture {
     }
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
     FIXTURE_ADDED.push({ id: fixtureWorkspaceId(host, args.dir), host, dir: args.dir, name: args.name.trim(), me: meOn(host), connection: { status: "online", syncedAt: Date.now() }, sessions: [], notes: NO_NOTES });
+    return { ok: true };
+  }
+
+  attachDir(args: CloudAttachDirArgs): CloudAttachDirResult {
+    const now = Date.now();
+    const workspace = remoteFixture(this.scene, now).workspaces.find((w) => w.host === args.host && w.id === args.workspaceId);
+    if (workspace === undefined) return { ok: false, failure: "not-found", detail: "no workspace with this id" };
+    if (fixtureHostOffline(this.scene, args.host, now)) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT };
+    if (workspace.attached === undefined) return { ok: false, failure: "unavailable", detail: "unknown cmd: workspace-attach" };
+    const me = meOn(args.host);
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
+    const dir = args.dir.length > 1 ? args.dir.replace(/\/+$/, "") : args.dir;
+    if (dir === workspace.dir || dir.startsWith(`${workspace.dir}/`)) return { ok: false, failure: "main-folder", detail: dir };
+    const list = FIXTURE_ATTACHED.get(workspace.id) ?? [];
+    if (list.some((entry) => entry.dir === dir)) return { ok: false, failure: "duplicate", detail: dir };
+    FIXTURE_ATTACHED.set(workspace.id, [...list, { dir, by: { id: me, name: "" }, at: now }]);
+    return { ok: true };
+  }
+
+  detachDir(args: CloudAttachDirArgs): CloudAttachDirResult {
+    const now = Date.now();
+    const workspace = remoteFixture(this.scene, now).workspaces.find((w) => w.host === args.host && w.id === args.workspaceId);
+    if (workspace === undefined) return { ok: false, failure: "not-found", detail: "no workspace with this id" };
+    if (fixtureHostOffline(this.scene, args.host, now)) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT };
+    FIXTURE_ATTACHED.set(
+      workspace.id,
+      (FIXTURE_ATTACHED.get(workspace.id) ?? []).filter((entry) => entry.dir !== args.dir),
+    );
     return { ok: true };
   }
 

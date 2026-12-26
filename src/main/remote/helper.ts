@@ -51,6 +51,7 @@ MAX_TRANSCRIPT_READ = 2097152
 MAX_TRANSCRIPT_LINE = 12582912
 MAX_TURNS_RETURNED = 200
 MAX_DIRS_LISTED = 200
+MAX_ATTACHED = 32
 # stdin 第一行（请求 JSON）的上限：提示词上限 65536 字符，utf-8 加 JSON 转义也远小于此
 MAX_REQUEST_LINE = 1048576
 TURN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
@@ -831,8 +832,74 @@ def read_workspaces(home):
         if directory in seen_dirs:
             continue
         seen_dirs.add(directory)
-        workspaces.append({"id": ws_id, "dir": directory, "name": name})
+        workspaces.append({"id": ws_id, "dir": directory, "name": name, "attached": attached_of(entry)})
     return workspaces
+
+
+# 老助手的 workspace-add / workspace-remove 读写原样条目（read_entries_raw），不认识的 "attached" 原样留着，
+# 所以老客户端登记、移除别的工作区不会抹掉它；老助手开回合不看它，只是不给 --add-dir。
+def attached_of(entry):
+    raw = entry.get("attached") if isinstance(entry, dict) else None
+    out = []
+    seen = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        directory = clean_str(item.get("dir"), 512)
+        if not directory.startswith("/") or "\x00" in directory or directory in seen:
+            continue
+        seen.add(directory)
+        by = item.get("addedBy")
+        by_id = by.get("id") if isinstance(by, dict) else None
+        at = item.get("addedAt")
+        out.append({
+            "dir": directory,
+            "addedBy": by_id if isinstance(by_id, str) and PERSON_ID_RE.match(by_id) is not None else None,
+            "addedAt": at if isinstance(at, int) and not isinstance(at, bool) and at > 0 else 0,
+        })
+        if len(out) >= MAX_ATTACHED:
+            break
+    return out
+
+
+def attached_problem(path):
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return "missing"
+    except NotADirectoryError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    if not stat.S_ISDIR(st.st_mode):
+        return "not-directory"
+    if not os.access(path, os.R_OK | os.X_OK):
+        return "unreadable"
+    return None
+
+
+def attach_refusal(main_real, candidate_real, attached_reals):
+    # 别的工作区的主文件夹、包含本工作区的上级文件夹故意不拒
+    if inside(candidate_real, main_real):
+        return "main-folder"
+    if candidate_real in attached_reals:
+        return "duplicate"
+    if len(attached_reals) >= MAX_ATTACHED:
+        return "invalid"
+    return None
+
+
+def dirs_for_run(main_real, cwd_real, attached):
+    # 坏的跳过而不报错：一个文件夹不在了不该挡住整个回合
+    out = []
+    if cwd_real != main_real and attached_problem(main_real) is None:
+        out.append(main_real)
+    for item in attached:
+        real = os.path.realpath(item["dir"])
+        if real in out or inside(real, cwd_real) or attached_problem(real) is not None:
+            continue
+        out.append(real)
+    return out
 
 
 def ledger_owner_ids(home, people):
@@ -1168,6 +1235,7 @@ def cmd_list(args):
                 "name": entry["name"],
                 "missing": not os.path.isdir(entry["dir"]),
                 "sessions": sessions,
+                "attached": [attached_view(item, names) for item in entry["attached"]],
             }
         )
     # now 是互联电脑的钟：客户端据此判断主人在不在线、换算多久前同步
@@ -1181,6 +1249,14 @@ def cmd_list(args):
     return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud,
             "people": with_picture_marks(people_list(people), marks),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
+
+
+def attached_view(item, names):
+    view = {"dir": item["dir"], "addedBy": me_of(names, item["addedBy"]), "addedAt": item["addedAt"]}
+    problem = attached_problem(item["dir"])
+    if problem is not None:
+        view["problem"] = problem
+    return view
 
 
 def read_entries_raw(home, stem):
@@ -1269,6 +1345,77 @@ def cmd_workspace_remove(args):
     return mutate_entries(os.path.expanduser("~"), "workspaces", mutate)
 
 
+ATTACH_REFUSALS = {
+    "main-folder": "this folder is the workspace's own folder or inside it",
+    "duplicate": "this folder is already attached",
+    "invalid": "too many attached folders (at most " + str(MAX_ATTACHED) + ")",
+}
+
+
+def require_attach_args(args):
+    ws_id = clean_str(args.get("workspaceId"), 40)
+    directory = clean_str(args.get("dir"), 512)
+    if WS_ID_RE.match(ws_id) is None:
+        raise HelperError("invalid", "workspaceId must be ws- followed by 12 lowercase hex characters")
+    if not directory.startswith("/") or "\x00" in directory:
+        raise HelperError("invalid", "dir must be an absolute path")
+    return ws_id, directory
+
+
+def raw_workspace(entries, ws_id):
+    for entry in entries:
+        if isinstance(entry, dict) and clean_str(entry.get("id"), 40) == ws_id:
+            return entry
+    raise HelperError("not-found", "no workspace with this id")
+
+
+def cmd_workspace_attach(args):
+    ws_id, directory = require_attach_args(args)
+    real = os.path.realpath(directory)
+    problem = attached_problem(real)
+    if problem is not None:
+        raise HelperError(problem, problem + ": " + directory[:120])
+    home = os.path.expanduser("~")
+    by = require_identity(home, args)
+
+    def mutate(entries):
+        target = raw_workspace(entries, ws_id)
+        main_real = os.path.realpath(clean_str(target.get("dir"), 512))
+        reals = [os.path.realpath(item["dir"]) for item in attached_of(target)]
+        refusal = attach_refusal(main_real, real, reals)
+        if refusal is not None:
+            raise HelperError(refusal, ATTACH_REFUSALS[refusal])
+        item = {"dir": real, "addedBy": by, "addedAt": now_ms()}
+        raw = target.get("attached")
+        target["attached"] = (raw if isinstance(raw, list) else []) + [item]
+        return entries, {"dir": real, "addedAt": item["addedAt"]}
+
+    return mutate_entries(home, "workspaces", mutate)
+
+
+def cmd_workspace_detach(args):
+    # 已经不在名单里不报错：两个人同时拿掉同一个都算成
+    ws_id, directory = require_attach_args(args)
+    real = os.path.realpath(directory)
+
+    def matches(item):
+        if not isinstance(item, dict):
+            return False
+        existing = clean_str(item.get("dir"), 512)
+        return existing != "" and (existing == directory or os.path.realpath(existing) == real)
+
+    def mutate(entries):
+        target = raw_workspace(entries, ws_id)
+        raw = target.get("attached")
+        items = raw if isinstance(raw, list) else []
+        kept = [item for item in items if not matches(item)]
+        if len(kept) != len(items):
+            target["attached"] = kept
+        return entries, {"removed": len(kept) != len(items)}
+
+    return mutate_entries(os.path.expanduser("~"), "workspaces", mutate)
+
+
 def cmd_dirs(args):
     home = os.path.expanduser("~")
     path = clean_str(args.get("path"), 512) if args.get("path") is not None else home
@@ -1330,10 +1477,14 @@ def cmd_start(args):
         raise HelperError("invalid", "directory does not exist: " + directory[:120])
     home = os.path.expanduser("~")
     # 目录必须等于某个已登记的共享工作区或在其之下，不能只验存在（不然任何路径都能被起回合）；用 realpath 比
-    registered = [entry["dir"] for entry in read_workspaces(home)]
-    if workspace_of(real, registered) is None:
+    workspaces = read_workspaces(home)
+    registered = [entry["dir"] for entry in workspaces]
+    home_dir = workspace_of(real, registered)
+    if home_dir is None:
         raise HelperError("unknown-workspace", "dir is not inside any registered workspace")
     directory = real
+    owning = next(entry for entry in workspaces if entry["dir"] == home_dir)
+    add_dirs = dirs_for_run(os.path.realpath(home_dir), real, owning["attached"])
     if not is_uuid(sid):
         raise HelperError("invalid", "sessionId must be a UUID")
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
@@ -1388,6 +1539,7 @@ def cmd_start(args):
         "claudeConfigDir": claude_config_dir,
         "by": by,
         "startedAt": int(time.time() * 1000),
+        "addDirs": add_dirs,
     }
     if via is not None:
         payload["via"] = via
@@ -1469,6 +1621,10 @@ def cmd_run(payload_path, lock_fd_text):
             argv += ["--model", payload["model"]]
         if payload.get("effort") in EFFORTS:
             argv += ["--effort", payload["effort"]]
+        add_dirs = payload.get("addDirs")
+        for extra in add_dirs if isinstance(add_dirs, list) else []:
+            if isinstance(extra, str) and extra.startswith("/") and "\x00" not in extra:
+                argv += ["--add-dir", extra]
         env = dict(os.environ)
         env["PATH"] = path_with_system_dirs(env.get("PATH", ""))
         if payload.get("claudeConfigDir"):
@@ -3294,7 +3450,8 @@ def inside(path, root):
 
 
 def produced_files(home, sid, workspace_dir):
-    registered = [entry["dir"] for entry in read_workspaces(home)]
+    workspaces = read_workspaces(home)
+    registered = [entry["dir"] for entry in workspaces]
     if workspace_dir not in registered:
         raise HelperError("unknown-workspace", "not a registered workspace")
     path, cwd = find_session_file(home, sid, registered)
@@ -3302,7 +3459,11 @@ def produced_files(home, sid, workspace_dir):
         raise HelperError("not-found", "no transcript file for this session")
     if workspace_of(cwd, registered) != workspace_dir:
         raise HelperError("not-found", "session is not in this workspace")
-    root_real = os.path.realpath(workspace_dir)
+    # 按现在的名单算：拿掉之后那里写过的文件也不再给读
+    owning = next(entry for entry in workspaces if entry["dir"] == workspace_dir)
+    roots = [(workspace_dir, os.path.realpath(workspace_dir))]
+    for item in owning["attached"]:
+        roots.append((item["dir"], os.path.realpath(item["dir"])))
     out = []
     for target in written_paths(path):
         if len(out) >= MIRROR_FILES_MAX:
@@ -3310,7 +3471,8 @@ def produced_files(home, sid, workspace_dir):
         if not os.path.isabs(target) or ".." in target.split(os.sep) or "\x00" in target:
             continue
         norm = os.path.normpath(target)
-        if not inside(norm, workspace_dir):
+        root = next((pair for pair in roots if inside(norm, pair[0])), None)
+        if root is None:
             continue
         try:
             st = os.lstat(norm)
@@ -3318,7 +3480,7 @@ def produced_files(home, sid, workspace_dir):
             continue
         if not stat.S_ISREG(st.st_mode):
             continue
-        if not inside(os.path.realpath(norm), root_real):
+        if not inside(os.path.realpath(norm), root[1]):
             continue
         out.append({
             "id": hashlib.sha256(norm.encode("utf-8", "surrogateescape")).hexdigest()[:16],
@@ -5326,6 +5488,8 @@ def main():
         "list": cmd_list,
         "workspace-add": cmd_workspace_add,
         "workspace-remove": cmd_workspace_remove,
+        "workspace-attach": cmd_workspace_attach,
+        "workspace-detach": cmd_workspace_detach,
         "dirs": cmd_dirs,
         "probe": cmd_probe,
         "start": cmd_start,

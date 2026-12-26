@@ -235,6 +235,35 @@ export interface CloudRemoveWorkspaceArgs {
   dir: string;
 }
 
+/**
+ * 给一个共享工作区添加 / 拿掉一个附加文件夹（全队一份）。host = 快照里的互联电脑名（或本机记着的 id），
+ * workspaceId = 快照里工作区的 id。拿掉只动名单，文件夹本身不动；已经不在名单里也算成功
+ */
+export interface CloudAttachDirArgs {
+  host: string;
+  workspaceId: string;
+  dir: string;
+}
+
+/**
+ * main-folder = 就是这个工作区的文件夹，或在它里面；duplicate = 已经附加过；
+ * missing / not-directory / unreadable = 互联电脑上这个文件夹不在、不是文件夹、读不了；
+ * unavailable = 这一端的助手不认识附加文件夹；其余同 CloudWorkspaceResult
+ */
+export type CloudAttachDirFailure =
+  | "main-folder"
+  | "duplicate"
+  | "missing"
+  | "not-directory"
+  | "unreadable"
+  | "offline"
+  | "invalid"
+  | "not-found"
+  | "no-name"
+  | "unavailable";
+
+export type CloudAttachDirResult = { ok: true } | { ok: false; failure: CloudAttachDirFailure; detail: string };
+
 /** 本机在这台上还没有身份就新建一个（客户端生成随机 id），有就改名。 */
 export interface CloudSetNameArgs {
   computerId: string;
@@ -382,6 +411,8 @@ export const remoteSetupChannels = {
   listDirs: "remote-setup:list-dirs",
   addWorkspace: "remote-setup:add-workspace",
   removeWorkspace: "remote-setup:remove-workspace",
+  attachDir: "remote-setup:attach-dir",
+  detachDir: "remote-setup:detach-dir",
   linkWorkspace: "remote-setup:link-workspace",
   unlinkWorkspace: "remote-setup:unlink-workspace",
   links: "remote-setup:links",
@@ -566,6 +597,17 @@ export function isCloudRemoveWorkspaceArgs(value: unknown): value is CloudRemove
   if (typeof value !== "object" || value === null) return false;
   const host: unknown = Reflect.get(value, "host");
   return typeof host === "string" && host !== "" && isPosixAbsPath(Reflect.get(value, "dir"));
+}
+
+export function isCloudAttachDirArgs(value: unknown): value is CloudAttachDirArgs {
+  if (typeof value !== "object" || value === null) return false;
+  const host: unknown = Reflect.get(value, "host");
+  return (
+    typeof host === "string" &&
+    host !== "" &&
+    isCloudWorkspaceId(Reflect.get(value, "workspaceId")) &&
+    isPosixAbsPath(Reflect.get(value, "dir"))
+  );
 }
 
 /** 去首尾空白后按字符数；与互联电脑上的助手同一条 */

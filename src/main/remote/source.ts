@@ -8,6 +8,8 @@
  */
 import { isLinkId, isReadableMirrorFormat } from "../../shared/cloud-mirror.ts";
 import type {
+  RemoteAttachedDir,
+  RemoteAttachedProblem,
   RemoteAuthor,
   RemoteOfflineReason,
   RemoteSessionState,
@@ -137,6 +139,34 @@ interface HelperWorkspace {
   missing: boolean;
   sessions: HelperSession[];
   mirrors: HelperMirror[];
+  /** 助手没回这个键（老助手）为 null */
+  attached: RemoteAttachedDir[] | null;
+}
+
+function attachedProblemOf(raw: unknown): RemoteAttachedProblem | null {
+  return raw === "missing" || raw === "not-directory" || raw === "unreadable" ? raw : null;
+}
+
+/** 时间是互联电脑的钟，换算由调用方做 */
+export function parseHelperAttached(raw: unknown): RemoteAttachedDir[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: RemoteAttachedDir[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const dir: unknown = Reflect.get(entry, "dir");
+    if (typeof dir !== "string" || !dir.startsWith("/") || dir.includes("\0") || seen.has(dir)) continue;
+    seen.add(dir);
+    const addedAt: unknown = Reflect.get(entry, "addedAt");
+    const problem = attachedProblemOf(Reflect.get(entry, "problem"));
+    out.push({
+      dir,
+      addedBy: parseAuthor(Reflect.get(entry, "addedBy")),
+      addedAt: typeof addedAt === "number" && Number.isFinite(addedAt) && addedAt > 0 ? addedAt : 0,
+      ...(problem === null ? {} : { problem }),
+    });
+  }
+  return out;
 }
 
 function parseHelperWorkspace(raw: unknown): HelperWorkspace | null {
@@ -159,7 +189,7 @@ function parseHelperWorkspace(raw: unknown): HelperWorkspace | null {
     const mirror = parseHelperMirror(entry);
     if (mirror !== null) mirrors.push(mirror);
   }
-  return { id, dir, name, missing: Reflect.get(raw, "missing") === true, sessions, mirrors };
+  return { id, dir, name, missing: Reflect.get(raw, "missing") === true, sessions, mirrors, attached: parseHelperAttached(Reflect.get(raw, "attached")) };
 }
 
 export interface RemoteSyncInput {
@@ -330,6 +360,9 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           dir: workspace.dir,
           name: workspace.name,
           ...(workspace.missing ? { missing: true as const } : {}),
+          ...(workspace.attached === null
+            ? {}
+            : { attached: workspace.attached.map((entry) => (entry.addedAt === 0 ? entry : { ...entry, addedAt: entry.addedAt - clock.skew })) }),
           me,
           connection: { status: "online", syncedAt: now },
           sessions,

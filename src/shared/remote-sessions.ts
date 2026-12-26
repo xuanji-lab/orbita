@@ -98,6 +98,27 @@ export interface RemoteWorkspace {
   sessions: RemoteSessionSummary[];
   /** 跟着同一次同步带回来，不另轮询；连不上时是上一次同步到的那份 */
   notes: RemoteWorkspaceNotes;
+  /**
+   * 附加文件夹：属于工作区、全队一份，谁加的都一样列。缺席 = 这一端的助手还不认识附加文件夹（老助手），
+   * 界面不显示、也不提供添加；空数组 = 认识、只是一个都没加
+   */
+  attached?: RemoteAttachedDir[];
+}
+
+/**
+ * 互联电脑上那个文件夹此刻的毛病：missing = 不在了；not-directory = 那里是个文件；unreadable = 互联电脑上的账号读不了它。
+ * 有毛病的只在自己那一行说，开回合时跳过它，别的文件夹照常给
+ */
+export type RemoteAttachedProblem = "missing" | "not-directory" | "unreadable";
+
+export interface RemoteAttachedDir {
+  /** 互联电脑上 realpath 过的绝对路径 */
+  dir: string;
+  /** 名册里查不到（或老条目没记）为 null */
+  addedBy: RemoteAuthor | null;
+  /** 互联电脑的钟；没记为 0 */
+  addedAt: number;
+  problem?: RemoteAttachedProblem;
 }
 
 export interface RemoteSnapshot {

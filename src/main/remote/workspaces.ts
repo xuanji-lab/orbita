@@ -92,3 +92,25 @@ export async function listRemoteDirs(
     truncated: Reflect.get(data, "truncated") === true,
   };
 }
+
+/** 被拒吃 HelperCallError，码见 attachFailure；unknown-command = 助手太旧 */
+export async function attachRemoteDir(
+  exec: SshExecutor,
+  target: string,
+  args: { workspaceId: string; dir: string; identityId: string },
+): Promise<void> {
+  const dir = requirePosixDir(args.dir, "dir");
+  const helperPath = await ensureHelper(exec, target);
+  await callHelper<unknown>(exec, target, helperPath, {
+    cmd: "workspace-attach",
+    args: { workspaceId: args.workspaceId, dir, identityId: args.identityId },
+  });
+}
+
+/** 已经不在名单里回 false，不报错 */
+export async function detachRemoteDir(exec: SshExecutor, target: string, args: { workspaceId: string; dir: string }): Promise<boolean> {
+  const dir = requirePosixDir(args.dir, "dir");
+  const helperPath = await ensureHelper(exec, target);
+  const data = await callHelper<unknown>(exec, target, helperPath, { cmd: "workspace-detach", args: { workspaceId: args.workspaceId, dir } });
+  return typeof data === "object" && data !== null && Reflect.get(data, "removed") === true;
+}

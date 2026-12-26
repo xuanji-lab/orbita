@@ -90,6 +90,8 @@ import {
   isCloudListDirsArgs,
   isCloudProbeArgs,
   isCloudRemoveWorkspaceArgs,
+  isCloudAttachDirArgs,
+  type CloudAttachDirResult,
   isCloudSetNameArgs,
   isCloudRelayDraftArgs,
   isCloudRelayTestArgs,
@@ -664,6 +666,18 @@ function registerRemoteSetupIpc(
     if (!isCloudRemoveWorkspaceArgs(raw)) throw new Error("invalid remove-workspace args");
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removeWorkspace(raw);
     return fixture.removeWorkspace(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.attachDir, async (_e, raw: unknown): Promise<CloudAttachDirResult> => {
+    if (!isCloudAttachDirArgs(raw)) throw new Error("invalid attach-dir args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.attachDir(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.attachDir(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.detachDir, async (_e, raw: unknown): Promise<CloudAttachDirResult> => {
+    if (!isCloudAttachDirArgs(raw)) throw new Error("invalid detach-dir args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.detachDir(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.detachDir(raw);
   });
   const links = async (): Promise<CloudLinkView[]> => (fixture !== null ? fixture.links() : mirror === null ? [] : mirror.links());
   ipcMain.handle(remoteSetupChannels.links, links);
