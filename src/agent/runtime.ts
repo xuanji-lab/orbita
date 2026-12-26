@@ -39,7 +39,8 @@ import { attachmentBlocks, composePromptText, splitEchoBlocks } from "../shared/
 import { buildRulesInventory } from "../shared/context-inventory.ts";
 import { abortCycle, killCycle, startCycle, type CycleSlot } from "./turn-cycle.ts";
 import { adaptSystemPrompt } from "./prompt-narration.ts";
-import { CHAT_NO_TOOLS, CHAT_SYSTEM_PROMPT } from "./chat-prompt.ts";
+import { chatSystemPrompt } from "./chat-prompt.ts";
+import { chatFoldersOf, chatSessionTools, createChatPathGate } from "./chat-tools.ts";
 import { ccBillingPatch } from "./cc-billing-patch.ts";
 import {
   attachMemoryBlocks,
@@ -958,6 +959,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
    */
   const computerUsePlan = computerUseTurnPlan(command.computerUse);
   const chat = command.chat === true;
+  const chatFolders = chat ? chatFoldersOf(command) : null;
+  const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd);
 
   // 工具闸门只剩抬超时、受保护路径与电脑使用预算（2026-11-16「只留放行」：没有档位判定、
   // 没有请示）。预算只在电脑使用工具组真的注册时挂上：关着时这些工具不存在，计数也无从谈起。
@@ -1057,6 +1060,10 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
           hidden: true,
           factory: (pi: PiExtensionApi) => {
             pi.on("tool_call", async (event) => {
+              if (chatGate !== null) {
+                const refused = await chatGate(event);
+                if (refused.block === true) return refused;
+              }
               const held = planGate(event);
               if (held !== null) return held;
               const result = gate(event);
@@ -1069,7 +1076,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
             // 开始跑，幂等由该函数自己兑底。
             pi.on("before_agent_start", (event) => {
               planOptions.state.stopping = false;
-              if (chat) return { systemPrompt: CHAT_SYSTEM_PROMPT };
+              if (chatFolders !== null) return { systemPrompt: chatSystemPrompt(chatFolders.own) };
               // 段装配抽成了纯函数（./system-prompt.ts）：「派出 / 删除子会话前后整份
               // 提示词逐字节相同」这类断言可以直接对着它测，指纹记账也吃同一份段名单。
               // 开轮目录清单同样逐轮重讲：工作区挂新目录、换工作区，下一轮就生效。
@@ -1383,7 +1390,13 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   }
   // 通道工具要读本会话的历史算用户的语言，而 session 在工具之后才创建：先留个槽，创建后填上
   let sessionForLang: AgentSession | undefined;
-  const customTools = chat ? [] : [
+  const chatTools = chatFolders === null ? null : chatSessionTools({
+    broker: requestBroker,
+    sessionId: command.sessionId,
+    folders: chatFolders,
+    attachedImages: () => [...new Set([...budget.refs.values(), ...budget.pendingRefs.values()])].reverse(),
+  });
+  const customTools = chatTools !== null ? chatTools.customTools : [
     ...mcpHub.toolsFor(mcpScope),
     // read_pdf 不过 broker：附件副本与工作区 PDF 都在 agent read 边界内，直读（./pdf-tools.ts）
     // cite_pdf 与 read_pdf 同台常驻（2026-11-22 PDF 引用转正）
@@ -1519,7 +1532,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     // 那是另一个应用的配置——这一刀收归己有的就是它
     thinkingLevel: command.thinkingLevel,
     ...(registeredTools.length > 0 ? { customTools: registeredTools } : {}),
-    ...(chat ? CHAT_NO_TOOLS : {}),
+    // 聊天的工具面是显式白名单：pi 的 tools 连自定义工具一起过滤，名单外的一个都到不了模型
+    ...(chatTools !== null ? { tools: chatTools.tools } : {}),
   });
   // 订阅车道改写的落点补全（cc-billing-stream.ts）：压缩 / 分支摘要绕过主循环的
   // before_provider_request，包一层 streamFunction 把改写给到每一条出站请求
