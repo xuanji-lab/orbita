@@ -4,6 +4,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { CloudTeams, TeamInvite } from "@shared/remote-team";
 import { api } from "../../api";
+import { orderedTeams } from "./team-view.ts";
 
 export type TeamSource = typeof api.remoteTeam;
 
@@ -14,7 +15,7 @@ let subscribed = false;
 const watchers = new Set<() => void>();
 
 function show(next: CloudTeams): void {
-  shown = next;
+  shown = orderedTeams(next);
   for (const watcher of watchers) watcher();
 }
 

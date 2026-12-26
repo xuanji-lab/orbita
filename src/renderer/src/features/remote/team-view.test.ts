@@ -11,12 +11,14 @@ import {
   memberStripOf,
   missedNamesOf,
   newWorkspaceStepOf,
+  orderedTeams,
   provisionalReachedOf,
   rolePickerOf,
   teamBlockOf,
   teamComputerWaiting,
   createTeamReady,
   teamInviteAsCloud,
+  teamWithdrawAsCloud,
   teamsPageOf,
 } from "./team-view.ts";
 
@@ -190,6 +192,18 @@ describe("团队的邀请交给邀请单子", () => {
     });
     deepStrictEqual(teamInviteAsCloud({ ok: false, failure: "unsupported", detail: "" }), { ok: false, failure: "unsupported", detail: "" });
     deepStrictEqual(teamInviteAsCloud({ ok: false, failure: "last-manager", detail: "d" }), { ok: false, failure: "invalid", detail: "d" });
+    for (const failure of ["offline", "not-allowed", "not-found"] as const) {
+      deepStrictEqual(teamInviteAsCloud({ ok: false, failure, detail: "d" }), { ok: false, failure, detail: "d" }, failure);
+      deepStrictEqual(teamWithdrawAsCloud({ ok: false, failure, detail: "d" }), { ok: false, failure, detail: "d" }, failure);
+    }
+  });
+});
+
+describe("团队的先后", () => {
+  it("有队友的在前、只有我一个的在后，各自按名字", () => {
+    const solo = (id: string, name: string): CloudTeam => team({ id, name, members: [member(ME, "Me", "manager")] });
+    const order = orderedTeams({ teams: [solo("tm-1", "edge-box"), team({ id: "tm-2", name: "Orbit Lab" }), solo("tm-3", "alpha"), team({ id: "tm-4", name: "Night Shift" })] });
+    deepStrictEqual(order.teams.map((each) => each.name), ["Night Shift", "Orbit Lab", "alpha", "edge-box"]);
   });
 });
 

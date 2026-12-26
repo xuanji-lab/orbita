@@ -89,6 +89,12 @@ export function inviteComputerOf(team: CloudTeam): TeamComputer | null {
   return team.computers.find((computer) => computer.localId !== null && teamComputerStatus(computer) === "online") ?? null;
 }
 
+/** 有队友的团队在前，只有我一个人的在后；各自按名字 */
+export function orderedTeams(teams: CloudTeams): CloudTeams {
+  const alone = (team: CloudTeam): number => (team.members.length > 1 ? 0 : 1);
+  return { teams: [...teams.teams].sort((a, b) => alone(a) - alone(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) };
+}
+
 /** 升级后还没连上过的团队，这台设备这会儿却连上了它的电脑：该同步一次，让它成为真的团队 */
 export function provisionalReachedOf(teams: CloudTeams, reachable: (localId: string) => boolean): string[] {
   return teams.teams.filter((team) => team.provisional === true && team.computers.some((computer) => computer.localId !== null && reachable(computer.localId))).map((team) => team.id);
