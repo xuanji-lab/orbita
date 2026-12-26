@@ -67,8 +67,11 @@ describe("设置 › 通用的「我」", () => {
     assert.ok(!group.includes("border-radius"));
   });
 
-  test("名字行同互联卡里的文本行：改了才出「保存」，Enter 存，Esc 退回", () => {
-    assert.ok(group.includes("{(dirty || busy) && ("));
+  test("名字行：框在前，「保存」一直在行尾，没改或不合法时按不下；Enter 存，Esc 退回", () => {
+    const row = group.slice(group.indexOf("function MeNameRow("), group.indexOf("function MePictureRow("));
+    assert.match(row, /<input[\s\S]*\/>\s*<PanelButton onClick=\{save\} disabled=\{!canSave \|\| busy\}>\s*\{t\.cloud\.cards\.action\.save\}\s*<\/PanelButton>\s*<\/span>/);
+    assert.ok(!row.includes("dirty || busy"), "不按改没改决定出不出现");
+    assert.ok(row.includes("const canSave = dirty && problem === null && draft.trim() !== saved;"));
     assert.match(group, /if \(isFieldSubmitKey\(event, "enter"\)\) \{\s*event\.preventDefault\(\);\s*save\(\);/);
     assert.match(group, /event\.key === "Escape" && !event\.nativeEvent\.isComposing && dirty\) \{\s*event\.preventDefault\(\);\s*setDraft\(saved\);/);
   });

@@ -26,7 +26,7 @@ export function MeGroup() {
   );
 }
 
-/** 同互联卡里的 InlineField：改了才出「保存」，Enter 存，Esc 退回 */
+/** 「保存」一直在行尾，名字改了且合法才按得下：按得下时这一行什么都不挪。Enter 存，Esc 退回 */
 function MeNameRow() {
   const t = useT();
   const words = t.settings.me;
@@ -79,12 +79,6 @@ function MeNameRow() {
       }
     >
       <span className="set-inline set-me-ctl">
-        {(dirty || busy) && (
-          <PanelButton onClick={save} disabled={!canSave || busy}>
-            {busy && <Icon name="loader-circle" size={13} spin />}
-            {t.cloud.cards.action.save}
-          </PanelButton>
-        )}
         <input
           className="text-field set-me-name"
           value={draft}
@@ -107,6 +101,9 @@ function MeNameRow() {
             }
           }}
         />
+        <PanelButton onClick={save} disabled={!canSave || busy}>
+          {t.cloud.cards.action.save}
+        </PanelButton>
       </span>
     </SettingRow>
   );
