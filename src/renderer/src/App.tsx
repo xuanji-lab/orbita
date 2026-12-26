@@ -2822,6 +2822,10 @@ export function App() {
                   currentWorkspaceId={session.workspaceId}
                   onMakeWithAgent={makePluginWithAgent}
                   onOpenBoard={(name) => openPlugin(name, true)}
+                  onOpenCloudSettings={() => {
+                    setSettingsTab("cloud");
+                    setOverlay("settings");
+                  }}
                   openRequest={pluginOpenRequest}
                   onOpenRequestHandled={handlePluginOpenHandled}
                   draft={shownDraft}

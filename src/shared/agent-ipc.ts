@@ -35,6 +35,7 @@ import type { LatexCompileRequest, LatexPackageOutcome, LatexRunOutcome } from "
 import type { OfficeAgentOutcome, OfficeAgentRequest } from "./office.ts";
 import type { DocxExportOutcome, DocxExportRequest } from "./docx-export.ts";
 import type { HandoffAction, HandoffOutcome } from "./handoff.ts";
+import type { LinkedAction, LinkedOutcome } from "./linked-computer.ts";
 import type {
   ChannelDelivery,
   ChannelKey,
@@ -891,6 +892,8 @@ export interface SubmitAgentInput extends AgentTurnContext {
   kind?: "chat";
   /** 只在开新会话的那一轮有意义：这条智能体会话是从哪条聊天转交出来的（建 meta 时落 meta.fromChat） */
   fromChat?: ChatHandoffSource;
+  /** 只在开新聊天的那一轮有意义：这段是「问璇玑」开的（建 meta 时落 meta.askOrbita）。之后的轮次只看 meta */
+  askOrbita?: true;
   /**
    * 输入框上方那几行里用户留着「开给队友」的本机会话 id（只有输入框发的带）。主进程按 openableOnSend 再判一次，
    * 过了的才记进这条会话的 meta.openedRefs；消息正文里引用标签的 share 只是给读者看的，上传侧从不据它开任何会话
@@ -1137,8 +1140,9 @@ export type AgentCommand =
       pluginTools?: boolean;
       featuresOff?: FeatureId[];
       /**
-       * read_others 的注册开关：主进程每轮现算——ORBITA_REMOTE_FIXTURE 开着，或 remote.json 里至少配了一台互联电脑，
-       * 才带 true。缺席 = 不注册（模型看不到这个工具，而不是调了再说「没配」）
+       * 「互联」这一组工具（read_others、交接、linked_*）的注册开关：主进程每轮现算——ORBITA_REMOTE_FIXTURE 开着，或 remote.json
+       * 里至少配了一台互联电脑，且能力页上的「互联」对这条会话的工作区开着，才带 true。缺席 = 不注册（模型看不到这些工具，而不是调了再说「没配」）。
+       * 聊天只认 linked_*，且只有「问璇玑」开的那段（meta.askOrbita）才可能带 true
        */
       cloudSessions?: boolean;
       /**
@@ -1299,7 +1303,7 @@ export type AgentCommand =
       answerPreferences?: AnswerPreferences;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
-      /** read_others 的注册开关，语义同 submit */
+      /** 「互联」这一组工具的注册开关，语义同 submit */
       cloudSessions?: boolean;
       featuresOff?: FeatureId[];
       /** 意图系统（实验），语义同 submit：开关开时主进程装配；缺席 = 走与 main 一致的路径 */
@@ -1374,7 +1378,7 @@ export type AgentCommand =
       planFirst?: boolean;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
-      /** read_others 的注册开关，语义同 submit */
+      /** 「互联」这一组工具的注册开关，语义同 submit */
       cloudSessions?: boolean;
       /** 聊天探索的压缩，语义同 submit（压缩本身不用工具；带上它是为了按聊天那份装配、不替聊天去连 MCP） */
       chat?: true;
@@ -1423,6 +1427,8 @@ export type AgentCommand =
   | ({ type: "readOthersResult"; requestId: string } & ReadOthersOutcome)
   /** 交给互联电脑：主进程对 handoffRequest 的回执（readOthersResult 同款 ok 双分支） */
   | ({ type: "handoffResult"; requestId: string } & HandoffOutcome)
+  /** 在互联电脑上动手：主进程对 linkedRequest 的回执（ok 双分支） */
+  | ({ type: "linkedResult"; requestId: string } & LinkedOutcome)
   /** 插件：主进程对 pluginInstallRequest 的回执（立即回，不等用户；ok 双分支） */
   | ({ type: "pluginInstallResult"; requestId: string } & PluginAgentInstallOutcome)
   /** 插件：主进程对 pluginPreviewRequest 的回执 */
@@ -1782,6 +1788,11 @@ export type AgentEvent =
    * 续同一条互联电脑会话不走这里：reply_subsession 带交接 id（同一条通道，见 main/channel/requests.ts）
    */
   | ({ type: "handoffRequest"; requestId: string; sessionId: string } & HandoffAction)
+  /**
+   * 在互联电脑上直接动手（linked_computers / linked_run / linked_read_file / linked_write_file，shared/linked-computer.ts）：
+   * **都在主进程**，经应用已经在用的那条 ssh 线路与执行器，以团队账号的身份
+   */
+  | ({ type: "linkedRequest"; requestId: string; sessionId: string } & LinkedAction)
   /**
    * 记忆系统：轮前召回的问答（readTaskRequest 同一条
    * requestId 边界）。agent 进程不碰 userData——存储在记忆服务进程，主进程转发。

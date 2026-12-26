@@ -39,6 +39,9 @@ import { readFile } from "node:fs/promises";
 import { applyMcpWrite, applyPreferenceWrite, applySkillWrite } from "./agent/write-requests.ts";
 import { applyReadTask } from "./session/read-task.ts";
 import { applyReadOthers, createMyCloudSessions } from "./remote/read-others.ts";
+import { computerFacts, LinkedComputersService } from "./remote/linked-computers.ts";
+import { LINK_WORDS_EN, LINK_WORDS_ZH } from "../shared/remote-link-words.ts";
+import { ownModelRunsLinked, pickerProviderOf } from "../shared/remote-agent.ts";
 import { registerImportIpc } from "./session/import-ipc.ts";
 import { CustomRootsStore, dirsOf, mergeCustomRoots } from "./session/import-custom-roots.ts";
 import { baseDir, DATA_ROOT_SPECS, findDataRoots, hasDirectory } from "./session/import-locate.ts";
@@ -816,6 +819,7 @@ void app.whenReady().then(async () => {
     carryRemote,
     lines: remoteLinesService,
     me: remoteMe,
+    linked: linkedSource,
   } = registerRemoteIpc(
     remoteScene,
     remoteService,
@@ -879,6 +883,21 @@ void app.whenReady().then(async () => {
   commentCarry = new CommentCarry({ store: localComments, remote: carryRemote, sessions: () => sessions.list(), meta: (id) => sessions.readMeta(id).catch(() => null) });
   registerLocalCommentIpc(localComments, commentCarry);
   const myCloudSessions = createMyCloudSessions(cloudSessions);
+  // 本机智能体在互联电脑上动手（linked_*）：经 routedExec（此刻的线路、同一份身份、同一条复用连接）；fixture 开着时不连任何电脑
+  const linkedComputers = new LinkedComputersService({
+    facts: async (fresh) => {
+      const [computers, teams, ownModel] = await Promise.all([
+        linkedSource.computers(),
+        linkedSource.teams(),
+        providers.list().then((list) => ownModelRunsLinked(list.map(pickerProviderOf)), () => false),
+      ]);
+      const snapshot = linkedSource.snapshot();
+      const probes = await Promise.all(computers.map((computer) => linkedSource.probe(computer.id, fresh).catch(() => null)));
+      return computers.map((computer, index) => computerFacts({ computer, probe: probes[index] ?? null, teams, snapshot, ownModel }));
+    },
+    exec: linkedSource.fixture ? null : routedExec,
+    words: async () => (effectiveLanguage((await settings.read()).language) === "zh" ? LINK_WORDS_ZH : LINK_WORDS_EN),
+  });
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，互联电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
   // 交给互联电脑（main/handoff/）：账在 <userData>/handoffs.json（fixture 用另一份，合成数据与真的不相混）；
@@ -1885,6 +1904,14 @@ void app.whenReady().then(async () => {
         .catch((cause: unknown) =>
           agentHost.answerHandoff(requestId, { ok: false, error: cause instanceof Error ? cause.message : String(cause) }),
         );
+      return;
+    }
+    if (event.type === "linkedRequest") {
+      const { type: _type, requestId, sessionId: _sessionId, ...action } = event;
+      void linkedComputers
+        .handle(action)
+        .then((outcome) => agentHost.answerLinked(requestId, outcome))
+        .catch((cause: unknown) => agentHost.answerLinked(requestId, { ok: false, error: cause instanceof Error ? cause.message : String(cause) }));
       return;
     }
     if (event.type === "readOthersRequest") {

@@ -19,7 +19,9 @@ import { currentStep, STEPS } from "./join-flow.ts";
 import { connectStepOf, nextStepOf, portHintOf, timeoutKindOf } from "./setup-guide.ts";
 import { osOf } from "./cloud-view.ts";
 import { routeOf } from "./route-guide.ts";
-import { accountOfSsh } from "./linked-agent.ts";
+import { accountOfSsh, CLAUDE_INSTALL_ONLY } from "./linked-agent.ts";
+import { brokenLinkSentence, type LinkWords } from "../../../../shared/remote-link-words.ts";
+import { LINKED_TOOL_NAMES } from "../../../../shared/linked-computer.ts";
 
 type AskMessages = Messages["cloud"]["ask"];
 
@@ -58,14 +60,8 @@ export function askFactsOf(
   const account = accountOfSsh(computer.ssh);
   const broken = links.links.find((link) => link.state === "broken");
   const reason = broken?.reason ?? null;
-  const sentence =
-    broken === undefined || reason === null || reason === "login-unknown"
-      ? null
-      : reason === "no-claude"
-        ? w.say.noClaude(computer.name, account)
-        : reason === "login-expired"
-          ? w.say.login(computer.name)
-          : rows.linkBroken[reason];
+  const words: LinkWords = { linkName: rows.linkName, linkState: rows.linkState, linkBroken: rows.linkBroken, todoNamed: rows.todo.named, noClaude: w.say.noClaude, login: w.say.login };
+  const sentence = reason === null ? null : brokenLinkSentence(reason, computer.name, account, words);
   const reached = probe !== undefined && probe.reachable ? probe : null;
   const lines = reached?.lines ?? computer.roster?.lines ?? [];
   const route = routeOf(computer, probe);
@@ -94,6 +90,18 @@ function factLines(b: Builder, t: Messages, facts: AskComputerFacts, indent: str
   if (facts.claudeMissing) {
     b.lines.push(`${indent}${a.label.offers}${a.offer.installClaude(facts.account)}`);
     b.lines.push(`${indent}${a.label.offers}${a.offer.ownModel(facts.ownModel)}`);
+  }
+}
+
+/** 卡尾：可以用 linked_* 自己查、自己修；要 sudo、密码、交互登录的给命令走终端；缺 Claude Code 的可以装、不登录 */
+function mayDoLines(b: Builder, t: Messages, computers: readonly AskListComputer[]): void {
+  const a = t.cloud.ask;
+  const w = t.cloud.cards.action;
+  const withFacts = computers.filter((entry) => entry.facts !== undefined);
+  if (withFacts.length === 0) return;
+  b.lines.push(`${a.label.mayDo}${a.mayDo(LINKED_TOOL_NAMES.filter((name) => name !== "linked_computers").join(a.listSep), [w.connectThere, w.loginThere, w.installClaude].join(a.listSep))}`);
+  for (const { computer, facts } of withFacts) {
+    if (facts?.claudeMissing === true) b.lines.push(`- ${a.mayInstall(computer.name, facts.account, CLAUDE_INSTALL_ONLY, w.installClaude, "linked_run")}`);
   }
 }
 
@@ -281,6 +289,7 @@ function listCard(t: Messages, state: Extract<AskPageState, { page: "list" }>): 
     lineBlock(b, t, state.lines.get(computer.id) ?? null, computer.ssh, "  ");
   }
   if (state.unfinished.length > 0) b.lines.push(`${a.label.unfinished}${state.unfinished.join(a.listSep)}`);
+  mayDoLines(b, t, state.computers);
   if (state.editing !== null) {
     const { editing } = state;
     b.lines.push(a.editing(editing.name));

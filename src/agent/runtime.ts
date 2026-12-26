@@ -102,6 +102,8 @@ import { createPreferenceTool, createStoreTools } from "./store-tools.ts";
 import { createMemoryTools, MEMORY_TOOL_NAMES } from "./memory-tools.ts";
 import { createReadOthersTool, createTaskTools } from "./task-tools.ts";
 import { createHandoffTools, HANDOFF_TOOL_NAMES } from "./handoff-tools.ts";
+import { createLinkedTools } from "./linked-tools.ts";
+import { LINKED_TOOL_NAMES } from "../shared/linked-computer.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
 import { createSandboxBrowserTools, SANDBOX_BROWSER_TOOL_NAMES } from "./sandbox-tools.ts";
@@ -779,7 +781,7 @@ function extraToolNames(
   subAgentTools: boolean,
   /** 电脑使用开着：这几件工具只在开着时注册，所以也只在开着时列给模型 */
   computerUse: boolean,
-  /** 配了互联电脑：read_others 只在这时注册 */
+  /** 配了互联电脑且能力页上「互联」开着：read_others、交接与 linked_* 只在这时注册 */
   cloudSessions: boolean,
   featuresOff: readonly FeatureId[],
 ): string[] {
@@ -790,7 +792,7 @@ function extraToolNames(
     "add_mcp_server",
     ...(role === "root" ? ["update_preferences"] : []),
     "read_task",
-    ...(cloudSessions ? ["read_others"] : []),
+    ...(cloudSessions ? ["read_others", ...LINKED_TOOL_NAMES] : []),
     // 交给互联电脑：配了互联电脑、且是根会话（子会话不能再往外交）
     ...(cloudSessions && role === "root" ? HANDOFF_TOOL_NAMES : []),
     ...(on("terminal") ? TERMINAL_TOOL_NAMES : []),
@@ -946,7 +948,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     "automationTools" in command && command.automationTools === true && role === "root" && featureOn("automation");
   // 插件工具：命令带 pluginTools 才注册 install_plugin / preview_plugin / list_plugins（子会话不装插件，只有根会话注册）
   const pluginTools = command.pluginTools === true && role === "root";
-  // read_others：主进程只在配了互联电脑（或开着 fixture）时带 cloudSessions。子会话同 read_task 一样能读
+  // 「互联」这一组（read_others、交接、linked_*）：主进程只在配了互联电脑（或开着 fixture）且能力开着时带 cloudSessions。
+  // 子会话同 read_task 一样能读，linked_* 也给（同一个注册点，不用另接线）；交接只给根会话
   const cloudSessions = command.cloudSessions === true;
   // 子智能体工具：主进程只在编排形态 + 有工作区 + 根会话时带 subAgentTools；这里再叠一道「只给根会话」
   const subAgentTools = "subAgentTools" in command && command.subAgentTools === true && role === "root";
@@ -962,7 +965,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   const chat = command.chat === true;
   const linked = "linked" in command && command.linked === true;
   const chatFolders = chat ? chatFoldersOf(command) : null;
-  const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd, featuresOff);
+  const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd, featuresOff, cloudSessions);
 
   // 工具闸门只剩抬超时、受保护路径与电脑使用预算（2026-11-16「只留放行」：没有档位判定、
   // 没有请示）。预算只在电脑使用工具组真的注册时挂上：关着时这些工具不存在，计数也无从谈起。
@@ -1078,7 +1081,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
             // 开始跑，幂等由该函数自己兑底。
             pi.on("before_agent_start", (event) => {
               planOptions.state.stopping = false;
-              if (chatFolders !== null) return { systemPrompt: chatSystemPrompt(chatFolders.own, featuresOff) };
+              if (chatFolders !== null) return { systemPrompt: chatSystemPrompt(chatFolders.own, featuresOff, cloudSessions) };
               // 段装配抽成了纯函数（./system-prompt.ts）：「派出 / 删除子会话前后整份
               // 提示词逐字节相同」这类断言可以直接对着它测，指纹记账也吃同一份段名单。
               // 开轮目录清单同样逐轮重讲：工作区挂新目录、换工作区，下一轮就生效。
@@ -1398,6 +1401,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     folders: chatFolders,
     attachedImages: () => [...new Set([...budget.refs.values(), ...budget.pendingRefs.values()])].reverse(),
     featuresOff,
+    linked: cloudSessions,
   });
   const linkedTools = linked ? [...createPlanTools(planOptions), ...createGoalTools({ branch: () => sessionManager.getBranch() })] : null;
   const customTools = chatTools !== null ? chatTools.customTools : linkedTools !== null ? linkedTools : [
@@ -1433,7 +1437,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
       : []),
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
     ...createTaskTools(requestBroker, command.sessionId),
-    ...(cloudSessions ? [createReadOthersTool(requestBroker, command.sessionId)] : []),
+    ...(cloudSessions ? [createReadOthersTool(requestBroker, command.sessionId), ...createLinkedTools(requestBroker, command.sessionId)] : []),
     // 交给互联电脑（./handoff-tools.ts）：同 read_others 只在配了互联电脑时注册，且只给根会话
     ...(cloudSessions && role === "root" ? createHandoffTools(requestBroker, command.sessionId) : []),
     ...(featureOn("browser") ? createBrowserTools(requestBroker, command.sessionId) : []),
@@ -2385,6 +2389,11 @@ async function handle(command: AgentCommand): Promise<void> {
   }
   if (command.type === "handoffResult") {
     // 交给互联电脑的回执：形状即契约（ok 双分支），原样结掉在途 promise
+    requestBroker.resolve(command.requestId, command);
+    return;
+  }
+  if (command.type === "linkedResult") {
+    // 在互联电脑上动手的回执：形状即契约（ok 双分支），原样结掉在途 promise
     requestBroker.resolve(command.requestId, command);
     return;
   }

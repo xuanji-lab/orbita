@@ -50,6 +50,11 @@ export interface StepVerbWords {
   handoff: string;
   checkHandoff: string;
   stopHandoff: string;
+  /** 在互联电脑上直接动手（linked_*）：列出、跑命令、读文件、写文件 */
+  listLinked: string;
+  linkedRun: string;
+  linkedRead: string;
+  linkedWrite: string;
   reply: string;
   /** 子会话报告给主会话：按 kind 说（done / question / failed / progress） */
   reportDone: string;
@@ -101,6 +106,10 @@ const VERB_OF_TOOL: Readonly<Record<string, keyof Omit<StepVerbWords, "mcp">>> =
   handoff_to_cloud: "handoff",
   check_handoff: "checkHandoff",
   stop_handoff: "stopHandoff",
+  linked_computers: "listLinked",
+  linked_run: "linkedRun",
+  linked_read_file: "linkedRead",
+  linked_write_file: "linkedWrite",
   reply_subsession: "reply",
   memory_search: "memorySearch",
   memory_revise: "memoryEdit",
@@ -168,6 +177,11 @@ export function stepVerb(
   const object = objectOf(toolName, record);
   if (key !== undefined) return { verb: words[key], object, raw: null };
   return { verb: words.other, object, raw: toolName };
+}
+
+/** linked_run 展开后顶上那一行：原样的命令（行上已经写了是哪台） */
+export function linkedCommandOf(input: unknown): string | null {
+  return typeof input === "object" && input !== null ? str((input as Record<string, unknown>)["command"]) : null;
 }
 
 function str(value: unknown): string | null {

@@ -1,3 +1,4 @@
+import { LINK_WORDS_ZH } from "../../shared/remote-link-words.ts";
 import type { Messages } from "./messages-en.ts";
 import type { CloudRouteKind } from "../../shared/remote-setup.ts";
 import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
@@ -2690,6 +2691,10 @@ export const zh: Messages = {
       handoff: "交给互联电脑",
       checkHandoff: "查交接",
       stopHandoff: "停交接",
+      listLinked: "列互联电脑",
+      linkedRun: "在互联电脑上跑命令",
+      linkedRead: "读互联电脑上的文件",
+      linkedWrite: "写互联电脑上的文件",
       reply: "回复了",
       reportDone: "报告给主会话",
       reportQuestion: "问了主会话",
@@ -2926,7 +2931,7 @@ export const zh: Messages = {
     thinking: "在想",
     stuck: "卡住了",
     toolLabel: (id) =>
-      ({ handoff_to_cloud: "交给互联电脑", check_handoff: "查交接", stop_handoff: "停交接", web_search: "搜网页", web_fetch: "抓网页", browser_navigate: "打开网页", browser_extract: "读网页", terminal_read: "读终端", terminal_execute: "终端执行", read_pdf: "读 PDF", read_docx: "读 Word", report_to_parent: "汇报", reply_subsession: "回复" })[id] ?? "工具",
+      ({ handoff_to_cloud: "交给互联电脑", linked_computers: "列互联电脑", linked_run: "在互联电脑上跑命令", linked_read_file: "读互联电脑上的文件", linked_write_file: "写互联电脑上的文件", check_handoff: "查交接", stop_handoff: "停交接", web_search: "搜网页", web_fetch: "抓网页", browser_navigate: "打开网页", browser_extract: "读网页", terminal_read: "读终端", terminal_execute: "终端执行", read_pdf: "读 PDF", read_docx: "读 Word", report_to_parent: "汇报", reply_subsession: "回复" })[id] ?? "工具",
     stuckTip: (minutes) => `同一个调用跑了 ${minutes} 分钟`,
     stoppedByYou: "你停止了它",
     idleLine: "这一轮停了，没有交回",
@@ -3233,6 +3238,14 @@ export const zh: Messages = {
     kvUpdatesValue: "不会自动更新，要换版本请自己替换",
     kvUpdatesBuiltin: "随 Orbita 自带，跟着 Orbita 更新",
     builtinNote: "这个插件是 Orbita 自带的：可以停用，不能卸载；内容随 Orbita 更新。",
+    linkedTitle: "互联电脑",
+    linkedHint: "智能体够得着的",
+    linkedTeam: (team) => `团队 ${team}`,
+    linkedNoTeam: "没有团队",
+    linkedOff: "已停用：这几件工具智能体一件都拿不到——不能列出、不能跑命令和读写文件、不能交接、不能读互联电脑上的会话。",
+    linkedNone: "还没有互联电脑，智能体拿不到这几件工具。在 设置 › 互联 里添加一台。",
+    linkedOpen: "打开 设置 › 互联",
+    linkedLoading: "正在读互联电脑…",
     workflowTitle: "工作流",
     workflowHint: "它一步步是怎么做事的",
     workflowSkill: "技能",
@@ -5405,7 +5418,12 @@ export const zh: Messages = {
         lineInUse: "这台设备正在用的线路：",
         failing: "没成立的一环：",
         offers: "卡上给的做法：",
+        mayDo: "你可以做的：",
       },
+      mayDo: (tools, terminal) =>
+        `这段对话里有 ${tools} 这几件工具的话，就用它们以团队账号的身份查这几台互联电脑，团队账号自己能修的就修，说清楚跑了什么。要 sudo、要密码、要交互登录的不要试：给出确切的命令，让这个人在 Orbita 的终端里自己跑（卡上「${terminal}」那几个按钮会打开它）。`,
+      mayInstall: (computer, account, command, button, tool) =>
+        `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}缺 Claude Code：你可以用 ${tool} 跑 \`${command}\` 把它装上（不用 sudo，装到 ~/.local/bin/claude）。不要经 ${tool} 打开 claude 或它的登录。装好后告诉这个人去登录：按卡上的「${button}」，或在 Orbita 的终端里运行 claude、输入 /login。`,
       source: { invitation: "一份邀请", legacy: "一份旧版邀请", address: "只有地址", command: "一行 ssh 命令" },
       role: { manager: "管理员", member: "成员" },
       offer: {
@@ -5460,26 +5478,15 @@ export const zh: Messages = {
     rows: {
       newName: "新的互联电脑",
       count: (ok) => `${ok}/5`,
-      linkName: { reachable: "连得上", host: "是这台", admitted: "它认识你", named: "你有名字", agent: "那边的智能体能用" },
-      linkState: { ok: "成立", broken: "现在不成立", todo: "还没做到" },
+      linkName: LINK_WORDS_ZH.linkName,
+      linkState: LINK_WORDS_ZH.linkState,
       linksLabel: (ok, parts) => `${ok}/5。${parts}`,
       linkPair: (name, state) => `${name}：${state}`,
       linkSeparator: "；",
       hostHow: { invitation: "指纹和邀请里的一致", manual: "你核对过指纹", known: "这台电脑以前记下过它" },
-      linkBroken: {
-        timeout: "连不上",
-        refused: "连不上",
-        "not-found": "找不到它",
-        unknown: "连不上",
-        "host-key": "还没认过它的主机密钥",
-        "host-key-changed": "主机密钥变了",
-        "no-key": "它不认识这台电脑的钥匙",
-        "no-python3": "那边没有 python3",
-        "no-claude": "那边没装 Claude Code",
-        "login-expired": "那边的 Claude Code 登录过期了",
-      },
+      linkBroken: LINK_WORDS_ZH.linkBroken,
       todo: {
-        named: "起个名字：队友在这台上看到的就是它。",
+        named: LINK_WORDS_ZH.todoNamed,
       },
       advice: {
         one: (kind, ms, loss) => `走${trail(kind)}：${ms}，${loss}。`,
@@ -5542,12 +5549,10 @@ export const zh: Messages = {
         code: "填邀请你的人给的邀请码。",
         codeBad: "这不像一个邀请码：照原样贴进来，大小写和连字符都不要紧。",
         install: (computer, what) => `${lead(computer)}上没有 ${what}。在终端里连上去把它装好，这里会自己接着走。`,
-        noClaude: (computer, account) =>
-          `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}里没有 Claude Code，你自己的登录下装的不算，团队账号要单独装一份。在终端里装好、登录，这里会自己接着走；也可以在 设置 › 模型服务 里配一家能在互联电脑上用的服务，会话就用你自己的模型跑。`,
+        noClaude: LINK_WORDS_ZH.noClaude,
         ownModel: (computer, account, why) =>
           `${account === null ? "这个账号" : `团队账号 ${account} `}在${trail(lead(computer))}上${why === "login" ? "的 Claude Code 登录过期了" : "没有 Claude Code（你自己的登录下装的不算）"}，这台设备上的会话会用你自己的模型服务跑，不用做什么。想用 Claude Code，就在终端里${why === "login" ? "登录" : "给这个账号装一份"}。`,
-        login: (computer) =>
-          `${lead(computer)}上的 Claude Code 还没登录，或者登录过期了。登录要在浏览器里点一下，只有你能做：在终端里打开它，输入 /login，照着走，这里会自己接着走。`,
+        login: LINK_WORDS_ZH.login,
       },
       action: {
         confirm: "确认",

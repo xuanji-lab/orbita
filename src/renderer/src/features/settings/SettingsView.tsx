@@ -253,6 +253,7 @@ export function SettingsView(props: {
           chrome="page"
           page={props.settings.pluginsPage}
           onPage={(pluginsPage) => props.onSettingsChange({ pluginsPage })}
+          onOpenCloudSettings={() => props.onTab("cloud")}
           {...props.plugins}
         />
       ) : props.tab === "memory" ? (

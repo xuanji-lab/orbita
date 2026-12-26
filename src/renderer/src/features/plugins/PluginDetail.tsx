@@ -37,6 +37,9 @@ import { conflictText, problemText } from "./plugin-text.ts";
 import { namedInstances } from "./mcp-row-display.ts";
 import { useMcpRows } from "./useMcpRows.ts";
 import { availabilityScopeOf, canRemoveMcpView, isBuiltinView, sourceKey, workspaceName } from "./plugin-view.ts";
+import { isInterconnectView, linkedAbilityState } from "./linked-ability.ts";
+import type { CloudComputer } from "@shared/remote-setup";
+import type { CloudTeams } from "@shared/remote-team";
 
 const DATE = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "2-digit", day: "2-digit" });
 
@@ -57,6 +60,8 @@ export function PluginDetail(props: {
   onChanged: () => Promise<void>;
   /** 卸载完成：回已装列表 */
   onUninstalled: () => void;
+  /** 「互联」那一条没有互联电脑时，指到 设置 › 互联；不给就只说一句、不画按钮 */
+  onOpenCloudSettings?: () => void;
 }) {
   const messages = useT();
   const t = messages.plugins;
@@ -217,6 +222,8 @@ export function PluginDetail(props: {
     ),
     { hint: t.abilitiesHint, placeholder: t.phAbilities },
   );
+
+  const linkedCard = isInterconnectView(view) && !draft ? <LinkedComputersCard view={view} onOpenCloudSettings={props.onOpenCloudSettings} /> : null;
 
   const hasIo = sectionFilled(view, "io");
   const io =
@@ -674,6 +681,7 @@ export function PluginDetail(props: {
         <>
           <div className="pl-cols">
             <div className="pl-col">
+              {linkedCard}
               {abilities}
               {io}
               {workflow}
@@ -689,6 +697,61 @@ export function PluginDetail(props: {
         </>
       )}
     </div>
+  );
+}
+
+/** 内置「互联」打开后的「互联电脑」一节：一台一行（名字 · 团队）；停用了、还没有互联电脑各说一句 */
+function LinkedComputersCard(props: { view: PluginView; onOpenCloudSettings: (() => void) | undefined }) {
+  const t = useT().plugins;
+  const [computers, setComputers] = useState<CloudComputer[] | null>(null);
+  const [teams, setTeams] = useState<CloudTeams | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void api.remoteSetup
+      .get()
+      .then((settings) => alive && setComputers(settings.computers))
+      .catch(() => alive && setComputers([]));
+    void api.remoteTeam
+      .list()
+      .then((list) => alive && setTeams(list))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const state = linkedAbilityState(props.view, computers, teams);
+  return (
+    <section className="pl-card" data-sec="linked">
+      <div className="pl-card-h">
+        <Icon name="server" size={13} strokeWidth={1.8} />
+        {t.linkedTitle}
+        <span className="hint">{t.linkedHint}</span>
+      </div>
+      {state.kind === "off" ? (
+        <span className="pl-muted">{t.linkedOff}</span>
+      ) : state.kind === "loading" ? (
+        <span className="pl-muted">{t.linkedLoading}</span>
+      ) : state.kind === "none" ? (
+        <div className="pl-form">
+          <span className="pl-muted">{t.linkedNone}</span>
+          {props.onOpenCloudSettings !== undefined && (
+            <button type="button" className="pl-btn" style={{ justifySelf: "start" }} onClick={props.onOpenCloudSettings}>
+              <Icon name="settings" size={13} strokeWidth={1.8} />
+              {t.linkedOpen}
+            </button>
+          )}
+        </div>
+      ) : (
+        <ul className="pl-list">
+          {state.rows.map((row) => (
+            <li key={row.id}>
+              <b>{row.name}</b>
+              <small> {row.team === null ? t.linkedNoTeam : t.linkedTeam(row.team)}</small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

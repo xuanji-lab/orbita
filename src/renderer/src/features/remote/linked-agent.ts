@@ -45,10 +45,13 @@ function posixWord(value: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** 只装、不打开：「问璇玑」的智能体经 linked_run 跑的就是这一段（登录要人在终端里自己来） */
+export const CLAUDE_INSTALL_ONLY = `curl -fsSL ${CLAUDE_INSTALL_URL} | bash`;
+
 export function claudeInstallRemote(configDir: string | null, home: string | null): string {
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
   const env = standard ? "" : `CLAUDE_CONFIG_DIR=${posixWord(configDir)} `;
-  return `curl -fsSL ${CLAUDE_INSTALL_URL} | bash && ${env}$HOME/.local/bin/claude; echo orbita-claude-install-$(echo done)`;
+  return `${CLAUDE_INSTALL_ONLY} && ${env}$HOME/.local/bin/claude; echo orbita-claude-install-$(echo done)`;
 }
 
 /** 终端输出里有一整行标记：那条命令跑完了 */

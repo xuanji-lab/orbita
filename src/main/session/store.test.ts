@@ -810,6 +810,17 @@ describe("SessionStore.branch", () => {
     assert.equal("kind" in (await store.prepareBranch(OTHER, "a2")).meta, false);
   });
 
+  test("prepareBranch：「问璇玑」那段聊天分出来的仍带标记；普通聊天分出来的不带", async () => {
+    await store.ensureSession(meta({ piSessionFile: PI_FILE, kind: "chat", askOrbita: true }));
+    await store.record(ID, item("u1", "user", "看看这台"));
+    await store.record(ID, item("a1", "assistant", "好"));
+    assert.equal((await store.prepareBranch(ID, "a1")).meta.askOrbita, true);
+    await store.ensureSession(meta({ id: OTHER, piSessionFile: PI_FILE, kind: "chat" }));
+    await store.record(OTHER, item("u2", "user", "随便聊聊"));
+    await store.record(OTHER, item("a2", "assistant", "好"));
+    assert.equal("askOrbita" in (await store.prepareBranch(OTHER, "a2")).meta, false);
+  });
+
   test("prepareBranch：meta.stats 聚合前缀用量，contextUsage 如实为 null（A-2）", async () => {
     await store.ensureSession(meta({ piSessionFile: PI_FILE }));
     const withUsage = (

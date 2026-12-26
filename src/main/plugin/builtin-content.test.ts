@@ -18,6 +18,7 @@ import { LAYOUT_GUIDE, LAYOUT_NAMES } from "../../shared/slides-layouts.ts";
 import { DEFAULT_THEME_ID, THEME_BLURBS, THEME_IDS } from "../../shared/slides-theme.ts";
 import { SLIDES_EXPORT_FORMATS } from "../../shared/slides-export.ts";
 import { TERMINAL_READ_DEFAULT_LIMIT, TERMINAL_READ_MAX_LIMIT } from "../../shared/terminal.ts";
+import { LINKED_TOOL_NAMES } from "../../shared/linked-computer.ts";
 import { createTerminalTools } from "../../agent/terminal-tools.ts";
 import {
   AUTOMATION_AGENT_DEFAULT_MAX_RUNS,
@@ -370,6 +371,30 @@ describe("内置插件 docs-slides", () => {
   });
 });
 
+describe("内置插件 interconnect（互联）", () => {
+  const INTERCONNECT = join(BUILTIN, "interconnect");
+
+  test("一条技能 interconnect；workflow 每步点名对得上；技能与说明点到的工具就是代码注册的那四件", async () => {
+    const scanned = await scanPlugin(INTERCONNECT, "interconnect");
+    assert.deepEqual(scanned.skills.map((skill) => skill.slug), ["interconnect"]);
+    for (const step of scanned.workflow) assert.notEqual(step.skillSlug, null, `workflow 步骤「${step.title}」点名的技能 ${step.skill} 对不上`);
+    const text = await readFile(join(INTERCONNECT, "skills", "interconnect", "SKILL.md"), "utf8");
+    const named = [...new Set([...text.matchAll(/`(linked_[a-z_]+)`/g)].map((match) => match[1]))].sort();
+    assert.deepEqual(named, [...LINKED_TOOL_NAMES].sort());
+    assert.match(scanned.skills[0]?.description ?? "", /BEFORE the first linked_\* call/);
+  });
+
+  test("技能里的红线：不 sudo、不要密码、命令给人在终端里跑；不经 linked_run 登录 Claude Code；不碰助手的数据", async () => {
+    const text = await readFile(join(INTERCONNECT, "skills", "interconnect", "SKILL.md"), "utf8");
+    assert.match(text, /no sudo/);
+    assert.match(text, /never gets a password/);
+    assert.match(text, /Orbita's terminal/);
+    assert.match(text, /Do \*\*not\*\* start `claude` or its login through `linked_run`/);
+    assert.match(text, /~\/\.orbita-shared/);
+    assert.ok(text.includes("curl -fsSL https://claude.ai/install.sh | bash"));
+  });
+});
+
 describe("内置插件 terminal", () => {
   test("一条技能 terminal；workflow 点名对得上；description 写明何时读、何时不用（模型靠它想起技能）", async () => {
     const scanned = await scanPlugin(TERMINAL, "terminal");
@@ -557,6 +582,7 @@ describe("内置插件与用户自己的同名技能（用真实资源跑 Plugin
         "browser/browser",
         "docs-slides/docs",
         "docs-slides/slides",
+        "interconnect/interconnect",
         "plugin-creator/board-style",
         "plugin-creator/find-existing",
         "plugin-creator/plugin-creator",

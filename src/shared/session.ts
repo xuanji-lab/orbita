@@ -547,6 +547,11 @@ export interface SessionMeta {
    */
   sharedTo?: ChatShare;
   /**
+   * 只对聊天有意义：设置 › 互联的「问璇玑」开的那一段（应用在开它时标上，不看内容）。它整个生命里都带「互联」那几件
+   * linked_* 工具（互联这项能力开着、配了互联电脑时），别的聊天一件都没有。缺席 = 普通聊天
+   */
+  askOrbita?: true;
+  /**
    * 上一次跑完时的用量快照（A1-Q1，2026-09-03 裁决）。
    * **null = 没有账本**（本字段之前存的会话，或还没跑过一轮）。
    *
@@ -875,6 +880,7 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
     ...(value["kind"] === "chat" ? { kind: "chat" as const } : null),
     ...(fromChat === null ? null : { fromChat }),
     ...(sharedTo === null ? null : { sharedTo }),
+    ...(value["kind"] === "chat" && value["askOrbita"] === true ? { askOrbita: true as const } : null),
     // 意图召回的会话级开关（实验功能 intent-system）：缺席 = 跟随设置里的
     // 新会话默认。只认布尔，坏值丢掉
     ...(value["intentEnabled"] === true || value["intentEnabled"] === false

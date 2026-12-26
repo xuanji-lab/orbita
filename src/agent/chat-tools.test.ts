@@ -34,6 +34,7 @@ import type { PiExtensionApi } from "./permission.ts";
 import { FEATURE_TOOL_NAMES } from "./feature-tools.ts";
 import { CHAT_PATH_POLICY } from "./chat-paths.ts";
 import { FEATURE_IDS, type FeatureId } from "../shared/settings.ts";
+import { LINKED_TOOL_NAMES } from "../shared/linked-computer.ts";
 
 let root = "";
 let folders: ChatFolders;
@@ -203,7 +204,24 @@ describe("名单（C6）", () => {
   });
 
   test("名单里每个工具都在路径策略表里登记了读写面，表里也没有名单外的工具", () => {
-    assert.deepEqual(Object.keys(CHAT_PATH_POLICY).sort(), [...CHAT_TOOL_NAMES].sort());
+    assert.deepEqual(Object.keys(CHAT_PATH_POLICY).sort(), [...CHAT_TOOL_NAMES, ...LINKED_TOOL_NAMES].sort());
+  });
+
+  test("「互联」开着（linked）：linked_* 进名单、注册、过路径闸（它们碰的是那台电脑的盘，不是本机的）；关着时一件都没有", async () => {
+    const on = chatSessionTools({ broker: new RequestBroker(() => undefined), sessionId: "chat-1", folders, attachedImages: () => [], featuresOff: [], linked: true });
+    const off = chatSessionTools({ broker: new RequestBroker(() => undefined), sessionId: "chat-1", folders, attachedImages: () => [], featuresOff: [] });
+    for (const name of LINKED_TOOL_NAMES) {
+      assert.ok(on.tools.includes(name), `开着时白名单该有 ${name}`);
+      assert.ok(on.customTools.some((tool) => tool.name === name), `开着时该注册 ${name}`);
+      assert.ok(!off.tools.includes(name), `关着时白名单不该有 ${name}`);
+      assert.ok(!off.customTools.some((tool) => tool.name === name), `关着时不该注册 ${name}`);
+    }
+    assert.deepEqual(chatToolNames([], true), [...CHAT_TOOL_NAMES, ...LINKED_TOOL_NAMES]);
+    assert.ok(!on.tools.includes("read_others") && !on.tools.some((name) => (HANDOFF_TOOL_NAMES as readonly string[]).includes(name)));
+    const linkedGate = createChatPathGate(folders, own, [], true);
+    assert.equal((await linkedGate({ toolCallId: "1", toolName: "linked_write_file", input: { computer: "gpu-box", path: "/etc/x", content: "x" } })).block, undefined);
+    assert.equal((await linkedGate({ toolCallId: "2", toolName: "linked_run", input: { computer: "gpu-box", command: "ls" } })).block, undefined);
+    assert.equal((await createChatPathGate(folders, own, [])({ toolCallId: "3", toolName: "linked_run", input: { computer: "gpu-box", command: "ls" } })).block, true);
   });
 
   test("chatSessionTools 带着关着的卡：注册的自定义工具与交给 pi 的白名单各自都拿掉它们", () => {
@@ -405,7 +423,7 @@ describe("runtime 里聊天一轮的接线（C3 / C4 / C6）", () => {
   test("聊天一轮按命令算出自己的文件夹，路径闸照它建", async () => {
     const text = squash(await source);
     assert.match(text, /const chatFolders = chat \? chatFoldersOf\(command\) : null;/);
-    assert.match(text, /const chatGate = chatFolders === null \? null : createChatPathGate\(chatFolders, command\.cwd, featuresOff\);/);
+    assert.match(text, /const chatGate = chatFolders === null \? null : createChatPathGate\(chatFolders, command\.cwd, featuresOff, cloudSessions\);/);
   });
 
   test("tool_call 先过路径闸，拦下就原样返回，之后才轮到计划闸与权限闸", async () => {
@@ -422,13 +440,13 @@ describe("runtime 里聊天一轮的接线（C3 / C4 / C6）", () => {
   test("聊天的工具面只有白名单：自定义工具换成聊天那一套，pi 的 tools 收紧到名单", async () => {
     const text = squash(await source);
     assert.match(text, /const chatTools = chatFolders === null \? null : chatSessionTools\(\{/);
-    assert.match(text, /const chatTools = chatFolders === null \? null : chatSessionTools\(\{[^}]*featuresOff, \}\);/);
+    assert.match(text, /const chatTools = chatFolders === null \? null : chatSessionTools\(\{[^}]*featuresOff,\s+linked: cloudSessions, \}\);/);
     assert.match(text, /const customTools = chatTools !== null \? chatTools\.customTools : linkedTools !== null \? linkedTools : \[/);
     assert.match(text, /\.\.\.\(chatTools !== null \? \{ tools: chatTools\.tools \} : \{\}\)/);
   });
 
   test("聊天的系统提示整段换成聊天那份，带上自己的文件夹", async () => {
     const text = squash(await source);
-    assert.match(text, /if \(chatFolders !== null\) return \{ systemPrompt: chatSystemPrompt\(chatFolders\.own, featuresOff\) \};/);
+    assert.match(text, /if \(chatFolders !== null\) return \{ systemPrompt: chatSystemPrompt\(chatFolders\.own, featuresOff, cloudSessions\) \};/);
   });
 });

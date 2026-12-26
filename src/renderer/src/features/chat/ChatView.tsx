@@ -209,6 +209,7 @@ import {
   processHeadline,
   processRows,
   stepVerb,
+  linkedCommandOf,
   outsideFailure,
   THUMBS_SHOWN,
   allOutputs,
@@ -1140,6 +1141,8 @@ function ChatViewBody(props: {
   bareHeader?: boolean;
   /** 聊天探索的首页：只有输入框，发出去开一条聊天。看着的是一条聊天时不传也按聊天画：不出工作区芯片、意图与「先不共享」开关、上下文入口 */
   chat?: boolean;
+  /** 和 chat 一起传：这段新聊天是「问璇玑」开的，首轮带上标记（它从此有 linked_*） */
+  askOrbita?: boolean;
   /** 对话页输入框正上方的一张小表（聊天的「转交给智能体」），与回退确认栏同位 */
   footerSheet?: ReactNode;
   /** 转交记号：挂在哪条回答后面 → 从那里转交出去的任务；点「打开」去那条任务 */
@@ -2129,7 +2132,7 @@ function ChatViewBody(props: {
         if (homeActive && props.orchestrate !== true) startLeave();
         setMainRebuilt(false);
         if (entry !== undefined) submitEntry(entry.choice);
-        else if (chat && homeActive) session.sendInto({ id: null, kind: "chat" });
+        else if (chat && homeActive) session.sendInto({ id: null, kind: "chat", ...(props.askOrbita === true ? { askOrbita: true as const } : {}) });
         else session.send();
       }}
       onStop={session.stop}
@@ -6204,7 +6207,12 @@ function StepBody(props: { call: ToolCallUnit; result: ToolTranscriptItem; think
   const images = result.content.filter((block): block is Extract<(typeof result.content)[number], { type: "image" }> => block.type === "image");
   const text =
     images.length > 0 ? result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n") : toolResultText(result, t);
-  const command = call.toolName === "bash" || call.toolName === "powershell" ? toolCallSummary(call.toolName, call.input) : null;
+  const command =
+    call.toolName === "bash" || call.toolName === "powershell"
+      ? toolCallSummary(call.toolName, call.input)
+      : call.toolName === "linked_run"
+        ? linkedCommandOf(call.input)
+        : null;
   return (
     <div className="proc-step-body">
       {props.thinking.length > 0 && (
@@ -6819,7 +6827,14 @@ function toolIcon(toolName: string): IconName {
     case "read_task":
       return "book-open";
     case "read_others":
+    case "linked_computers":
       return "server";
+    case "linked_run":
+      return "terminal";
+    case "linked_read_file":
+      return "file-text";
+    case "linked_write_file":
+      return "pencil-line";
     // 受管浏览器：导航与读取都是「在网上」，截图单独一个相机形状不值得——同一枚地球
     case "browser_navigate":
     case "browser_observe":

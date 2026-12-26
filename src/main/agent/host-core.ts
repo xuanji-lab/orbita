@@ -6,6 +6,7 @@
  */
 import type { SubAgentToolOutcome } from "../../shared/sub-agent.ts";
 import type { HandoffOutcome } from "../../shared/handoff.ts";
+import type { LinkedOutcome } from "../../shared/linked-computer.ts";
 import type {
   AgentCommand,
   AgentEvent,
@@ -530,6 +531,15 @@ export class AgentHostCore {
       type: "handoffResult",
       requestId,
       ...(result.ok ? { ok: true as const, card: result.card, text: result.text } : { ok: false as const, error: result.error }),
+    } satisfies AgentCommand);
+  }
+
+  /** 在互联电脑上动手（linkedRequest）的回执。同 answerReadTask 的理由：不 ensure、发完即回。 */
+  answerLinked(requestId: string, result: LinkedOutcome): void {
+    this.child?.postMessage({
+      type: "linkedResult",
+      requestId,
+      ...(result.ok ? { ok: true as const, text: result.text } : { ok: false as const, error: result.error }),
     } satisfies AgentCommand);
   }
 

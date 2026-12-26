@@ -40,6 +40,9 @@ import { readMcpConfigFile } from "../mcp/store.ts";
 import type { PluginAssembly, PluginStore } from "../plugin/store.ts";
 import { invokedPluginOf } from "../plugin/invoked.ts";
 import { builtinPluginsOff } from "../../shared/plugin.ts";
+import { INTERCONNECT_PLUGIN } from "../../shared/linked-computer.ts";
+import { askOrbitaMark, isAskOrbitaChat } from "./ask-orbita-chat.ts";
+import { interconnectToolsOn } from "./interconnect-switch.ts";
 import type { SkillStore } from "../skill/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { getIntentEdges, getIntentHealth } from "./intent-lab-client.ts";
@@ -209,7 +212,7 @@ export function registerAgentIpc(
    * 对这条会话生效的插件内容。装配本身读不动不拦开轮：记日志、这一轮没有插件（同「一台坏的 MCP 不该把会话堵死」）。
    */
   const readPluginAssembly = async (workspaceId: string | null): Promise<PluginAssembly> => {
-    const empty: PluginAssembly = { skillDirs: [], skills: [], mcpServers: {} };
+    const empty: PluginAssembly = { skillDirs: [], skills: [], mcpServers: {}, plugins: [] };
     try {
       return await plugins.assemble(await scopeOf(workspaceId), builtinPluginsOff(await readFeaturesOff()));
     } catch (error: unknown) {
@@ -242,11 +245,12 @@ export function registerAgentIpc(
   /** 开轮要带的两样「能力」：skill 目录（用户的在前、插件的在后）与 MCP 配置。三条开轮路径共用。 */
   const readCapabilities = async (
     workspaceId: string | null,
-  ): Promise<{ skillsDirs: string[]; mcpServers: Record<string, McpServer> }> => {
+  ): Promise<{ skillsDirs: string[]; mcpServers: Record<string, McpServer>; interconnect: boolean }> => {
     const assembly = await readPluginAssembly(workspaceId);
     return {
       skillsDirs: [...skillDirs(workspaceId), ...assembly.skillDirs],
       mcpServers: await readMcpServers(workspaceId, assembly.mcpServers),
+      interconnect: assembly.plugins.includes(INTERCONNECT_PLUGIN),
     };
   };
 
@@ -308,7 +312,10 @@ export function registerAgentIpc(
 
   /** 「先给我看计划」偏好同样每轮现读：改了下一轮即生效；缺席 = 关 */
   const readPlanFirst = async (): Promise<boolean> => (await settings.read()).planFirst === true;
-  /** 问不出来（读 remote.json 出错）就当没配：不注册比注册一个只会报错的工具好 */
+  /**
+   * 问不出来（读 remote.json 出错）就当没配：不注册比注册一个只会报错的工具好。
+   * 开轮处再叠能力页上「互联」对这条会话的工作区开没开（capabilities.interconnect）：关着时这一组工具一件都不注册
+   */
   const readCloudSessions = (): Promise<boolean> => cloudSessions().catch(() => false);
 
   const readFeaturesOff = async (): Promise<FeatureId[]> => featuresOff(await settings.read());
@@ -434,8 +441,15 @@ export function registerAgentIpc(
     attachmentsPath: attachmentDirOf,
   };
 
+  /** 聊天里只有「问璇玑」开的那段带 linked_*，另外仍要互联这项能力开着、配了互联电脑 */
+  const readAskOrbitaLinked = async (input: { sessionId: string; kind?: "chat"; askOrbita?: true }): Promise<boolean> => {
+    const meta = await sessions.readMeta(input.sessionId).catch(() => null);
+    if (!isAskOrbitaChat(meta, input)) return false;
+    return interconnectToolsOn((await readCapabilities(null)).interconnect, await readCloudSessions());
+  };
+
   /**
-   * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 互联 / 电脑使用。工具面是 runtime 里聊天的白名单
+   * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 电脑使用；互联只有「问璇玑」那段的 linked_*。工具面是 runtime 里聊天的白名单
    * （读用户给的、写进工作台、内置浏览器，设置 › 功能里关着的那几组不给）；cwd 换成这条聊天的工作台，相对路径与 ls / find 的缺省都落在它里面。
    * pending：这一轮刚附上的文件（还没进转录），按原位置引用的那些也要读得到。
    */
@@ -459,7 +473,7 @@ export function registerAgentIpc(
       computerUse: { ...(await readComputerUse()), enabled: false },
       planFirst: false,
       pluginTools: false,
-      cloudSessions: false,
+      cloudSessions: await readAskOrbitaLinked(input),
       featuresOff: await readFeaturesOff(),
     });
     return { ...fields, cwd: workbench };
@@ -576,6 +590,7 @@ export function registerAgentIpc(
       // 载荷只认 true（别的值当没开，与没开关的旧界面一样）
       ...(input.keepLocal === true ? { keepLocal: true as const } : {}),
       ...(chat ? { kind: "chat" as const } : {}),
+      ...askOrbitaMark(input),
       ...(fromChat === null ? {} : { fromChat }),
       createdAt: now,
       updatedAt: now,
@@ -717,7 +732,7 @@ export function registerAgentIpc(
         gitAttribution: await readGitAttribution(),
         attributionLanguage: await readAttributionLanguage(),
         workspaceName: await workspaceNameOf(input.workspaceId),
-        planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: await readCloudSessions(), featuresOff: await readFeaturesOff(),
+        planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: interconnectToolsOn(capabilities.interconnect, await readCloudSessions()), featuresOff: await readFeaturesOff(),
         computerUse: await readComputerUse(),
       }),
     });
@@ -774,7 +789,7 @@ export function registerAgentIpc(
     await beginMemoryTurn(input.sessionId, text);
     const automationTools = await readAutomationTools(input.sessionId);
     const capabilities = await readCapabilities(input.workspaceId);
-    const piSessionFile = await host.interrupt({ type: "interrupt", text, sessionMemory: true, ...(automationTools ? { automationTools: true } : {}), ...(await readSubAgentEnv(input)), ...(await sentImages(input)), ...(await sentFileRefs(input)), ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}), ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}), ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}), ...(await readAnswerPreferences(input.workspaceId)), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId, input.autoCompact), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: await readCloudSessions(), featuresOff: await readFeaturesOff() }) });
+    const piSessionFile = await host.interrupt({ type: "interrupt", text, sessionMemory: true, ...(automationTools ? { automationTools: true } : {}), ...(await readSubAgentEnv(input)), ...(await sentImages(input)), ...(await sentFileRefs(input)), ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}), ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}), ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}), ...(await readAnswerPreferences(input.workspaceId)), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId, input.autoCompact), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: interconnectToolsOn(capabilities.interconnect, await readCloudSessions()), featuresOff: await readFeaturesOff() }) });
     await settleFirstTurn(input, piSessionFile);
   }
   ipcMain.handle(ipcChannels.agentCompact, async (_e, input: CompactAgentInput): Promise<void> => {
@@ -789,7 +804,7 @@ export function registerAgentIpc(
       return;
     }
     const capabilities = await readCapabilities(input.workspaceId);
-    const piSessionFile = await host.compact({ type: "compact", ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: await readCloudSessions(), featuresOff: await readFeaturesOff() }) });
+    const piSessionFile = await host.compact({ type: "compact", ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: interconnectToolsOn(capabilities.interconnect, await readCloudSessions()), featuresOff: await readFeaturesOff() }) });
     if (piSessionFile !== null) await sessions.setPiSessionFile(input.sessionId, piSessionFile);
   });
 

@@ -794,8 +794,11 @@ describe("内置插件（随应用带，默认对所有工作区启用，可停�
     assert.deepEqual(view?.scope, { kind: "off" });
     assert.deepEqual(view?.placement, { kind: "global" });
     assert.deepEqual((await reread.assemble(null)).skills, []);
+    // 生效的插件名单（开轮按它判「互联」这类内置能力开没开）：停用的不在
+    assert.deepEqual((await reread.assemble(null)).plugins, []);
     await reread.setScope("plugin-creator", { kind: "global" });
     assert.equal((await withBuiltin.assemble(null)).skills.length, 1);
+    assert.deepEqual((await withBuiltin.assemble(null)).plugins, ["plugin-creator"]);
   });
 
   test("不可卸载：抛错、记录与目录原样", async () => {

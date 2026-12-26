@@ -57,6 +57,11 @@ export const CHAT_PATH_POLICY: Record<string, (input: Record<string, unknown>, c
   edit_docx: (input) => [write(input["path"])],
   show_image: (input) => (Array.isArray(input["paths"]) ? input["paths"] : [undefined]).map(read),
   copy_file: (input) => [read(input["from"]), write(input["to"])],
+  // 在互联电脑上动手：路径都是那台电脑上的，不碰本机的盘
+  linked_computers: () => [],
+  linked_run: () => [],
+  linked_read_file: () => [],
+  linked_write_file: () => [],
   read_office: (input) => [read(input["path"])],
   edit_office: (input) => [write(input["path"])],
   doc_open: (input) => [write(input["path"])],
