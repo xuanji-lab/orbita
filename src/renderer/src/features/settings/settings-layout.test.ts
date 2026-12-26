@@ -258,7 +258,7 @@ describe("设置页一栏 / 两栏的切换点", () => {
 
 /**
  * 路径 + 按钮的行（数据目录、下载位置）：路径让位——单行、从左截、悬停看全路径；按钮与路径同一行；
- * 控件列最多占行的一半（减去一半列间距），说明不比控件窄，除非路径已经全露出来。
+ * 说明先让：名字与说明这一列下限 200px（别的行 150px），控件列取剩下的全部，路径只在说明保不住 200px 时才截。
  */
 describe("路径行：路径让位，说明不被挤成窄条", () => {
   it("两条路径行都挂 set-path-row，路径带 title 看全路径", () => {
@@ -271,11 +271,15 @@ describe("路径行：路径让位，说明不被挤成窄条", () => {
     }
   });
 
-  it("控件列 fit-content 到行宽一半减半个列间距：说明与控件对半，路径够短时不截", () => {
+  it("名字与说明列下限 200px、控件列 auto：说明先让到 200，再不够才截路径", () => {
     const body = ruleBody(settingsCss, ".set-row.set-path-row");
-    const columns = /grid-template-columns:\s*minmax\(150px,\s*1fr\)\s+fit-content\(calc\(50% - (var\(--space-\d\))\)\);/.exec(body);
+    const columns = /grid-template-columns:\s*minmax\((\d+)px,\s*1fr\)\s+minmax\(0,\s*auto\);/.exec(body);
     assert.ok(columns, ".set-path-row 的列定义变了");
-    assert.equal(px(columns[1] ?? "") * 2, px(declOf(ruleBody(settingsCss, ".set-row"), "gap")));
+    assert.equal(Number(columns[1]), 200);
+    assert.doesNotMatch(body, /fit-content|%/);
+    const base = /grid-template-columns:\s*minmax\((\d+)px,/.exec(ruleBody(settingsCss, ".set-row"));
+    assert.ok(Number(columns[1]) > Number(base?.[1]), "路径行的说明下限要高于普通行");
+    assert.equal([...settingsCss.matchAll(/minmax\(200px/g)].length, 1, "200 只写在一处");
   });
 
   it("按钮不折到路径下面；路径单行、可收到 0、溢出出省略号", () => {
@@ -285,5 +289,6 @@ describe("路径行：路径让位，说明不被挤成窄条", () => {
     assert.match(path, /overflow:\s*hidden;/);
     assert.match(path, /white-space:\s*nowrap;/);
     assert.match(path, /text-overflow:\s*ellipsis;/);
+    assert.doesNotMatch(path, /max-width/, "路径自己不再设宽度上限：截不截只由行里给说明留下 200px 之后的余量决定");
   });
 });

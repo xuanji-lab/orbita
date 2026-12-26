@@ -1978,7 +1978,7 @@ function ClearBrowserDataRow(props: { onCleared: () => void }) {
 
 /**
  * Data 组的唯一一行：数据目录的绝对路径 + Reveal。路径是全页唯一可能很长的控件，
- * 控件列最多占行的一半（`.set-path-row`），再窄就从左截路径（`.data-dir-path`）。
+ * 说明先让到 200px（`.set-path-row`），再窄就从左截路径（`.data-dir-path`）。
  */
 function DataDirectoryRow() {
   const t = useT();
