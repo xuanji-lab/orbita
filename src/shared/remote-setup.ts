@@ -1178,13 +1178,23 @@ export interface CloudRelayDraft {
   marks?: CloudRelayDraftMarks;
   /** 那边的助手旧、生不了钥匙时，人在终端里生成后贴回来的公钥行 */
   pastedKey?: string;
+  /** 中转站那头谁来配：owner = 请中转站的主人配，self = 人自己在中转站上有能 sudo 的账号。没选过的没有 */
+  side?: CloudRelaySide;
+  /** side = self 时人在中转站上登录用的「账号@地址」，原样 */
+  login?: string;
 }
 
+export type CloudRelaySide = "owner" | "self";
+
+/** prepared：人说中转站那头已经照 Orbita 给的命令配好了（side = self） */
 export interface CloudRelayDraftMarks {
   sent?: boolean;
   replied?: boolean;
   ranTunnel?: boolean;
+  prepared?: boolean;
 }
+
+const RELAY_DRAFT_MARKS = ["sent", "replied", "ranTunnel", "prepared"] as const;
 
 export type CloudRelayDrafts = Record<string, CloudRelayDraft>;
 
@@ -1197,7 +1207,7 @@ const RELAY_DRAFT_FIELD_MAX = 300;
 
 function isRelayDraftMarks(value: unknown): value is CloudRelayDraftMarks {
   if (typeof value !== "object" || value === null) return false;
-  return ["sent", "replied", "ranTunnel"].every((key) => {
+  return RELAY_DRAFT_MARKS.every((key) => {
     const mark: unknown = Reflect.get(value, key);
     return mark === undefined || typeof mark === "boolean";
   });
@@ -1209,16 +1219,20 @@ export function isCloudRelayDraft(value: unknown): value is CloudRelayDraft {
   const sshPort: unknown = Reflect.get(value, "sshPort");
   const marks: unknown = Reflect.get(value, "marks");
   const pastedKey: unknown = Reflect.get(value, "pastedKey");
+  const side: unknown = Reflect.get(value, "side");
+  const login: unknown = Reflect.get(value, "login");
   return (
     ["host", "port", "account"].every((key) => fieldOk(Reflect.get(value, key))) &&
     (sshPort === undefined || fieldOk(sshPort)) &&
     (marks === undefined || isRelayDraftMarks(marks)) &&
-    (pastedKey === undefined || isCanonicalPublicKey(pastedKey))
+    (pastedKey === undefined || isCanonicalPublicKey(pastedKey)) &&
+    (side === undefined || side === "owner" || side === "self") &&
+    (login === undefined || fieldOk(login))
   );
 }
 
 export function copyCloudRelayDraft(draft: CloudRelayDraft): CloudRelayDraft {
-  const set = (["sent", "replied", "ranTunnel"] as const).filter((key) => draft.marks?.[key] === true);
+  const set = RELAY_DRAFT_MARKS.filter((key) => draft.marks?.[key] === true);
   const marks: CloudRelayDraftMarks = Object.fromEntries(set.map((key) => [key, true]));
   return {
     host: draft.host,
@@ -1227,6 +1241,8 @@ export function copyCloudRelayDraft(draft: CloudRelayDraft): CloudRelayDraft {
     sshPort: draft.sshPort ?? "",
     ...(set.length === 0 ? {} : { marks }),
     ...(draft.pastedKey === undefined ? {} : { pastedKey: draft.pastedKey }),
+    ...(draft.side === undefined ? {} : { side: draft.side }),
+    ...(draft.login === undefined ? {} : { login: draft.login }),
   };
 }
 
