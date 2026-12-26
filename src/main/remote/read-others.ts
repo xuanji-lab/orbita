@@ -95,6 +95,7 @@ export function createFixtureCloudSessionsReader(scene: RemoteFixtureScene, chat
         hosts: [...new Set(snapshot.workspaces.map((workspace) => workspace.host))],
         failures: new Map(),
         fixture: true,
+        ...(snapshot.renamed === undefined ? {} : { renamed: snapshot.renamed }),
       });
     },
     read: (ref) => Promise.resolve(chat.read(ref, undefined)),

@@ -618,9 +618,12 @@ function registerRemoteSetupIpc(
     if (!isCloudComputerDraft(raw)) throw new Error("invalid linked computer draft");
     return fixture !== null ? fixture.add(raw) : real().add(raw);
   });
-  ipcMain.handle(remoteSetupChannels.update, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
+  ipcMain.handle(remoteSetupChannels.update, (event, raw: unknown): CloudSettings | Promise<CloudSettings> => {
     if (!isCloudComputerUpdate(raw)) throw new Error("invalid linked computer update");
-    return fixture !== null ? fixture.update(raw) : real().update(raw);
+    if (fixture === null) return real().update(raw);
+    const settings = fixture.update(raw);
+    if (scene !== null && !event.sender.isDestroyed()) event.sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
+    return settings;
   });
   ipcMain.handle(remoteSetupChannels.remove, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
     if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");

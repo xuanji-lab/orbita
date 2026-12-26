@@ -6,7 +6,7 @@ import { currentHostName, type RemoteSessionRef, type RemoteWorkspace } from "..
 import type { CloudProbe } from "../../shared/remote-setup.ts";
 import { claudeCodeUsableOf } from "../../shared/remote-links.ts";
 import type { RemoteChatService } from "../remote/chat-service.ts";
-import { remoteFixture, type RemoteChatFixture, type RemoteFixtureScene } from "../remote/fixture.ts";
+import { fixtureCurrentName, remoteFixture, type RemoteChatFixture, type RemoteFixtureScene } from "../remote/fixture.ts";
 import type { HandoffCloud, LinkedClaudeCode } from "./service.ts";
 
 /** 同选模型菜单的口径（claudeCodeUsableOf）；连不上的探测不下结论 */
@@ -51,7 +51,7 @@ export function fixtureHandoffCloud(scene: RemoteFixtureScene, chat: RemoteChatF
     fixture: true,
     workspaces: () => Promise.resolve(remoteFixture(scene, Date.now()).workspaces),
     claudeCode: (host) => Promise.resolve(linkedClaudeCodeOf(probe(host))),
-    currentHost: (host) => Promise.resolve(host),
+    currentHost: (host) => Promise.resolve(fixtureCurrentName(host)),
     send: (ref, args) => {
       if (!known(ref)) return Promise.resolve({ started: false, failure: "unknown-workspace", detail: `${ref.host}:${ref.dir}` });
       if (chat.readOnlyReason(ref) !== null) return Promise.resolve({ started: false, failure: "read-only", detail: NOT_MINE });
