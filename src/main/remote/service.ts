@@ -317,6 +317,7 @@ function contentKey(snapshot: RemoteSnapshot): string {
       reason: workspace.connection.status === "offline" ? workspace.connection.reason : null,
       sessions: workspace.sessions,
       notes: workspace.notes,
+      attached: workspace.attached ?? null,
     })),
   });
 }

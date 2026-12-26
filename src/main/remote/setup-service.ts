@@ -28,6 +28,8 @@ import type {
   CloudRetention,
   CloudRetentionDays,
   CloudRemoveWorkspaceArgs,
+  CloudAttachDirArgs,
+  CloudAttachDirResult,
   CloudKeyRemoval,
   CloudMember,
   CloudRemovePersonArgs,
@@ -60,7 +62,7 @@ import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from 
 import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
 import { parseMembers, RosterStore } from "./roster-cache.ts";
-import { addRemoteWorkspace, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
+import { addRemoteWorkspace, attachRemoteDir, detachRemoteDir, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
 
 export type LoginResolution =
   /** claudeConfigDir = null：用互联电脑上 claude 的默认登录（~/.claude），不设 CLAUDE_CONFIG_DIR */
@@ -857,6 +859,55 @@ export class CloudSetupService {
     this.deps.requestSidebarSync();
     return { ok: true };
   }
+
+  async attachDir(args: CloudAttachDirArgs): Promise<CloudAttachDirResult> {
+    const config = await this.config();
+    const host = config.hosts.find((candidate) => candidate.name === args.host || candidate.id === args.host);
+    if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    try {
+      await attachRemoteDir(this.deps.exec, host.ssh, { workspaceId: args.workspaceId, dir: args.dir, identityId: host.me.id });
+    } catch (error) {
+      return attachFailure(error);
+    }
+    this.deps.requestSidebarSync();
+    return { ok: true };
+  }
+
+  async detachDir(args: CloudAttachDirArgs): Promise<CloudAttachDirResult> {
+    const config = await this.config();
+    const host = config.hosts.find((candidate) => candidate.name === args.host || candidate.id === args.host);
+    if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };
+    try {
+      await detachRemoteDir(this.deps.exec, host.ssh, { workspaceId: args.workspaceId, dir: args.dir });
+    } catch (error) {
+      return attachFailure(error);
+    }
+    this.deps.requestSidebarSync();
+    return { ok: true };
+  }
+}
+
+/** 助手的拒绝码原样成界面的失败码；unknown-command = 这一端的助手不认识附加文件夹 */
+export function attachFailure(error: unknown): Extract<CloudAttachDirResult, { ok: false }> {
+  if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+  if (error instanceof HelperCallError) {
+    const code = error.code;
+    if (code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
+    if (code === "unknown-command") return { ok: false, failure: "unavailable", detail: error.message };
+    if (
+      code === "main-folder" ||
+      code === "duplicate" ||
+      code === "missing" ||
+      code === "not-directory" ||
+      code === "unreadable" ||
+      code === "invalid" ||
+      code === "not-found"
+    ) {
+      return { ok: false, failure: code, detail: error.message };
+    }
+  }
+  return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }
 
 function rosterFailure(error: unknown): { ok: false; failure: "last-manager" | "not-found" | "no-name" | "not-manager" | "offline" | "invalid"; detail: string } {

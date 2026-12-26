@@ -92,3 +92,29 @@ export async function listRemoteDirs(
     truncated: Reflect.get(data, "truncated") === true,
   };
 }
+
+/**
+ * 给共享工作区附加一个文件夹（全队一份）。助手在互联电脑上 realpath 之后再比、再存；被拒吃 HelperCallError：
+ * main-folder / duplicate / missing / not-directory / unreadable / invalid（满了）/ not-found（工作区不在名单里）/
+ * no-identity（还没起名）/ unknown-command（助手太旧）
+ */
+export async function attachRemoteDir(
+  exec: SshExecutor,
+  target: string,
+  args: { workspaceId: string; dir: string; identityId: string },
+): Promise<void> {
+  const dir = requirePosixDir(args.dir, "dir");
+  const helperPath = await ensureHelper(exec, target);
+  await callHelper<unknown>(exec, target, helperPath, {
+    cmd: "workspace-attach",
+    args: { workspaceId: args.workspaceId, dir, identityId: args.identityId },
+  });
+}
+
+/** 只动名单；已经不在名单里回 false（不报错）。工作区不在名单里吃 HelperCallError("not-found") */
+export async function detachRemoteDir(exec: SshExecutor, target: string, args: { workspaceId: string; dir: string }): Promise<boolean> {
+  const dir = requirePosixDir(args.dir, "dir");
+  const helperPath = await ensureHelper(exec, target);
+  const data = await callHelper<unknown>(exec, target, helperPath, { cmd: "workspace-detach", args: { workspaceId: args.workspaceId, dir } });
+  return typeof data === "object" && data !== null && Reflect.get(data, "removed") === true;
+}

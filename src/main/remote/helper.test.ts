@@ -327,6 +327,7 @@ describe("helper list", () => {
         name: "大目录",
         missing: false,
         mirrors: [],
+        attached: [],
         sessions: [
           {
             id: SID_B,
@@ -344,6 +345,7 @@ describe("helper list", () => {
         name: "嵌套",
         missing: false,
         mirrors: [],
+        attached: [],
         sessions: [
           {
             id: SID_A,
@@ -355,7 +357,7 @@ describe("helper list", () => {
           },
         ],
       },
-      { id: "ws-c", dir: join(root, "gone"), name: "没了的目录", missing: true, sessions: [], mirrors: [] },
+      { id: "ws-c", dir: join(root, "gone"), name: "没了的目录", missing: true, sessions: [], mirrors: [], attached: [] },
     ]);
   });
 
