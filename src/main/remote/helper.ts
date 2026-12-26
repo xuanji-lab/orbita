@@ -1226,7 +1226,7 @@ def cmd_list(args):
                 bucket = by_dir[info["dir"]]
                 if len(bucket) < MAX_SESSIONS_PER_WORKSPACE:
                     bucket.append(info)
-    for info in agent_list(home, now, authors, dirs):
+    for info in agent_list(home, now, authors, dirs, agent_sids):
         if len(by_dir[info["dir"]]) < MAX_SESSIONS_PER_WORKSPACE:
             by_dir[info["dir"]].append(info)
     result = []
@@ -7010,7 +7010,7 @@ def agent_session_file(home, sid, registered_dirs):
     return log, info["dir"]
 
 
-def agent_list(home, now, authors, dirs):
+def agent_list(home, now, authors, dirs, agent_sids=frozenset()):
     root = os.path.join(shared_dir(home), "agent")
     try:
         names = sorted(os.listdir(root))
@@ -7046,6 +7046,8 @@ def agent_list(home, now, authors, dirs):
         agent = info.get("agent")
         if isinstance(agent, dict):
             item["agent"] = agent
+        if sid in agent_sids:
+            item["byAgent"] = True
         out.append(item)
     return out
 
@@ -7174,7 +7176,8 @@ def cmd_agent_start(args):
     existing = agent_session_info(home, sid)
     if existing is None and session_used(home, sid, ""):
         raise HelperError("engine", "this session is run by Claude Code; it cannot continue with your own model")
-    require_owner(home, sid, by["id"], existing is None)
+    via = "agent" if args.get("via") == "agent" else None
+    require_owner(home, sid, by["id"], existing is None, via)
     sdir = agent_dir(home, sid)
     runs = os.path.join(shared_dir(home), "runs", sid)
     locks = os.path.join(shared_dir(home), "locks")
@@ -7206,9 +7209,10 @@ def cmd_agent_start(args):
         with os.fdopen(open_private(log, True), "a", encoding="utf-8") as handle:
             handle.write(json.dumps(AGENT_LOG_HEADER) + "\n")
     started = now_ms()
-    write_private_json(os.path.join(runs, turn_id + ".json"), {
-        "sessionId": sid, "turnId": turn_id, "dir": real, "title": prompt[:80], "by": by, "startedAt": started, "runner": runner,
-    })
+    run_info = {"sessionId": sid, "turnId": turn_id, "dir": real, "title": prompt[:80], "by": by, "startedAt": started, "runner": runner}
+    if via is not None:
+        run_info["via"] = via
+    write_private_json(os.path.join(runs, turn_id + ".json"), run_info)
     turn = {
         "sessionId": sid, "turnId": turn_id, "text": prompt, "cwd": real,
         "attached": dirs_for_run(os.path.realpath(home_dir), real, owning["attached"]),
@@ -7276,8 +7280,11 @@ def cmd_run_agent(lock_fd_text, read_fd_text, sid, turn_id):
         return 2
     events = os.path.join(runs, turn_id + ".ndjson")
     started = time.time()
-    append_ledger(home, {"t": int(started * 1000), "sessionId": sid, "turnId": turn_id, "kind": "start", "by": info["by"],
-                         "cwd": info["dir"], "title": info["title"]})
+    start_record = {"t": int(started * 1000), "sessionId": sid, "turnId": turn_id, "kind": "start", "by": info["by"],
+                    "cwd": info["dir"], "title": info["title"]}
+    if info.get("via") == "agent":
+        start_record["via"] = "agent"
+    append_ledger(home, start_record)
     stopping = {"flag": False}
     error_message = None
     code = None
@@ -7292,11 +7299,13 @@ def cmd_run_agent(lock_fd_text, read_fd_text, sid, turn_id):
         def on_term(_signum, _frame):
             stopping["flag"] = True
         signal.signal(signal.SIGTERM, on_term)
-        os.close(open_private(os.path.join(runs, turn_id + ".started"), False))
+        # agent-start 一见 .started 就回：事件文件与 pid 文件得先在，紧接着来的 tail 才不会把「模型还没开口」当成「没起来 / 已结束」
+        os.close(open_private(events, True))
         write_private_json(os.path.join(runs, turn_id + ".pid"), {
             "pid": os.getpid(), "pgid": os.getpgid(0), "runnerPid": proc.pid, "turnId": turn_id, "by": info["by"],
             "startedAt": info["startedAt"], "runner": info["runner"],
         })
+        os.close(open_private(os.path.join(runs, turn_id + ".started"), False))
         while True:
             try:
                 code = proc.wait()

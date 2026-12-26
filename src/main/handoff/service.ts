@@ -13,13 +13,18 @@ import type { ChannelEvent } from "../../shared/agent-ipc.ts";
 import { channelStatus, type ChannelMessage } from "../../shared/channel.ts";
 import {
   HANDOFF_MAX_OPEN,
+  HANDOFF_PICKS_MAX,
+  isHandoffEnginePicks,
   type HandoffAction,
+  type HandoffEnginePick,
   type HandoffCard,
   type HandoffEvent,
   type HandoffOutcome,
   type HandoffPendingReport,
   type HandoffView,
 } from "../../shared/handoff.ts";
+import type { ProviderDto } from "../../shared/provider.ts";
+import { pickerProviderOf, runnableProviderIds, type RemoteAgentChoice } from "../../shared/remote-agent.ts";
 import { isReplyLang, type ReplyLang } from "../../shared/reply-language.ts";
 import {
   isRemoteEffort,
@@ -33,17 +38,29 @@ import {
   type RemoteWorkspace,
 } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import { clampThinkingLevel, type ThinkingLevel } from "../../shared/thinking.ts";
 import type { ChannelStore } from "../channel/store.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
 import type { HandoffRecord, HandoffStore } from "./store.ts";
 
+/**
+ * 这个账号在那台互联电脑上的 Claude Code：usable（登录看不出来也算，同选模型菜单）；missing = 没装或登录过期；
+ * no-python3 = 那边连 Orbita 的助手都跑不了，哪种引擎都起不来
+ */
+export type LinkedClaudeCode = "usable" | "missing" | "no-python3";
+
 export interface HandoffCloud {
   fixture: boolean;
   /** 各台互联电脑上的共享工作区（快照新鲜就用快照）；null = 这台 Orbita 没配互联电脑 */
   workspaces(): Promise<readonly RemoteWorkspace[] | null>;
-  send(ref: RemoteSessionRef, args: { isNew: boolean; text: string; model?: string; effort?: RemoteEffort }): Promise<RemoteSendResult>;
+  /** host 是 RemoteWorkspace.host；null = 不知道（连不上、没配），照旧走 Claude Code，发话时那边会说清楚 */
+  claudeCode(host: string): Promise<LinkedClaudeCode | null>;
+  send(
+    ref: RemoteSessionRef,
+    args: { isNew: boolean; text: string; model?: string; effort?: RemoteEffort; agent?: RemoteAgentChoice },
+  ): Promise<RemoteSendResult>;
   stop(ref: RemoteSessionRef, turnId: string): Promise<RemoteStopResult>;
   outcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome>;
 }
@@ -55,6 +72,8 @@ export interface HandoffDeps {
   sessions: { readMeta(id: string): Promise<SessionMeta | null>; recordPath(id: string): string };
   broadcastChannel(event: ChannelEvent): void;
   broadcast(event: HandoffEvent): void;
+  /** 这台设备的模型服务，按模型菜单的顺序；缺席 = 交接只认 Claude Code */
+  providers?: () => Promise<readonly ProviderDto[]>;
   onRunning?: () => void;
   now?: () => number;
   newId?: () => string;
@@ -165,6 +184,55 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
 
 const OPEN_STATES = new Set(["running", "blocked"]);
 
+/** 新开的链接会话的默认档（同 renderer 的 effectiveEnginePick） */
+const DEFAULT_THINKING: ThinkingLevel = "medium";
+
+export interface OwnModelPick {
+  choice: RemoteAgentChoice;
+  providerName: string;
+}
+
+/**
+ * Claude Code 用不了时用我的哪家服务：发起会话自己正用的那家（能带去互联电脑的话）→ 输入框给这台电脑这个工作区记着的那家 →
+ * 菜单里第一家能跑的的第一个型号。思考档夹进那个型号的支持集
+ */
+export function pickOwnModel(input: {
+  providers: readonly ProviderDto[];
+  parent: Pick<SessionMeta, "providerId" | "modelId" | "thinkingLevel">;
+  remembered: RemoteAgentChoice | null;
+}): OwnModelPick | null {
+  const runnable = new Set(runnableProviderIds(input.providers.map(pickerProviderOf)));
+  const candidate = (providerId: string, modelId: string | undefined, thinking: ThinkingLevel): OwnModelPick | null => {
+    if (!runnable.has(providerId)) return null;
+    const provider = input.providers.find((each) => each.id === providerId);
+    const model = modelId === undefined ? provider?.models.declared[0] : provider?.models.declared.find((each) => each.id === modelId);
+    if (provider === undefined || model === undefined) return null;
+    return { choice: { providerId, modelId: model.id, thinkingLevel: clampThinkingLevel(thinking, model.thinkingLevels) }, providerName: provider.displayName };
+  };
+  const own = candidate(input.parent.providerId, input.parent.modelId, input.parent.thinkingLevel);
+  if (own !== null) return own;
+  const remembered = input.remembered;
+  if (remembered !== null) {
+    const picked = candidate(remembered.providerId, remembered.modelId, remembered.thinkingLevel);
+    if (picked !== null) return picked;
+  }
+  for (const provider of input.providers) {
+    const first = candidate(provider.id, undefined, DEFAULT_THINKING);
+    if (first !== null) return first;
+  }
+  return null;
+}
+
+type EngineDecision = { ok: true; agent: OwnModelPick | null } | { ok: false; error: string };
+
+const pickKey = (host: string, dir: string): string => JSON.stringify([host, dir]);
+
+/** 坏的那几条单独丢掉：整份拒掉的话，localStorage 里一条坏键就让所有记着的选择都失效 */
+export function validEnginePicks(raw: unknown): HandoffEnginePick[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, HANDOFF_PICKS_MAX).filter((entry: unknown): entry is HandoffEnginePick => isHandoffEnginePicks([entry]));
+}
+
 export class HandoffService {
   private readonly deps: HandoffDeps;
   private readonly now: () => number;
@@ -173,6 +241,7 @@ export class HandoffService {
   /** 一次只做一件事（看守的一轮、工具、面板）：两件并发会把同一轮的交回造两遍 */
   private chain: Promise<unknown> = Promise.resolve();
   private readonly hostBackoff = new Map<string, { failures: number; nextAt: number }>();
+  private picks = new Map<string, RemoteAgentChoice>();
 
   constructor(deps: HandoffDeps) {
     this.deps = deps;
@@ -196,6 +265,32 @@ export class HandoffService {
       case "stop":
         return this.serial(() => this.stopNow(sessionId, action.handoffId, "agent"));
     }
+  }
+
+  /** renderer 报来的整份，换掉上一份 */
+  notePicks(picks: readonly HandoffEnginePick[]): void {
+    this.picks = new Map(picks.map((pick) => [pickKey(pick.host, pick.dir), pick.choice]));
+  }
+
+  /** Claude Code 能用（或不知道）就是它；不能用时换我自己的服务；都不行就说缺什么 */
+  private async engineFor(parent: SessionMeta, workspace: RemoteWorkspace): Promise<EngineDecision> {
+    const listProviders = this.deps.providers;
+    if (listProviders === undefined) return { ok: true, agent: null };
+    const claudeCode = await this.deps.cloud.claudeCode(workspace.host);
+    if (claudeCode === null || claudeCode === "usable") return { ok: true, agent: null };
+    if (claudeCode === "no-python3") {
+      return { ok: false, error: `Nothing was started: the linked computer ${quoted(workspace.host)} has no python3, so neither Claude Code nor the user's own model service can run there — tell the user.` };
+    }
+    const agent = pickOwnModel({ providers: await listProviders(), parent, remembered: this.picks.get(pickKey(workspace.host, workspace.dir)) ?? null });
+    if (agent === null) {
+      return {
+        ok: false,
+        error:
+          `Nothing was started: Claude Code can't be used for this account on ${quoted(workspace.host)}, and none of the user's model services can run there ` +
+          "(one that is turned on, signs in with an API key rather than a subscription, and does not point at this computer) — tell the user to set up one of the two.",
+      };
+    }
+    return { ok: true, agent };
   }
 
   /** reply_subsession / channel:speak 据此改走 reply */
@@ -234,12 +329,6 @@ export class HandoffService {
     const brief = action.brief.trim();
     if (title === "") return { ok: false, error: '"title" must not be empty.' };
     if (brief === "") return { ok: false, error: '"brief" must not be empty.' };
-    if (action.model !== undefined && !isRemoteModel(action.model)) {
-      return { ok: false, error: `"model" ${quoted(action.model)} is not a Claude Code model name (an alias like opus / sonnet, or a full model id). Omit it to use the linked computer's default.` };
-    }
-    if (action.effort !== undefined && !isRemoteEffort(action.effort)) {
-      return { ok: false, error: `"effort" must be one of ${REMOTE_EFFORTS.join(", ")}. Omit it to use the linked computer's default.` };
-    }
     const records = await this.deps.store.list();
     const open = records.filter((record) => record.parentId === parentId && OPEN_STATES.has(record.state));
     if (open.length >= HANDOFF_MAX_OPEN) {
@@ -257,13 +346,27 @@ export class HandoffService {
     if (utf8Bytes(prompt) > REMOTE_PROMPT_MAX_BYTES) {
       return { ok: false, error: `The brief is too long: with the hand-off header it is ${utf8Bytes(prompt)} bytes, over the ${REMOTE_PROMPT_MAX_BYTES}-byte limit. Shorten it (point to files instead of pasting them).` };
     }
+    const engine = await this.engineFor(parent, workspace);
+    if (!engine.ok) return engine;
+    const agent = engine.agent;
+    if (agent === null && action.model !== undefined && !isRemoteModel(action.model)) {
+      return { ok: false, error: `"model" ${quoted(action.model)} is not a Claude Code model name (an alias like opus / sonnet, or a full model id). Omit it to use the linked computer's default.` };
+    }
+    if (agent === null && action.effort !== undefined && !isRemoteEffort(action.effort)) {
+      return { ok: false, error: `"effort" must be one of ${REMOTE_EFFORTS.join(", ")}. Omit it to use the linked computer's default.` };
+    }
     const ref: RemoteSessionRef = { host: workspace.host, dir: workspace.dir, sessionId: this.newId() };
-    const sent = await this.deps.cloud.send(ref, {
-      isNew: true,
-      text: prompt,
-      ...(action.model === undefined ? {} : { model: action.model }),
-      ...(action.effort === undefined ? {} : { effort: action.effort }),
-    });
+    const sent = await this.deps.cloud.send(
+      ref,
+      agent !== null
+        ? { isNew: true, text: prompt, agent: agent.choice }
+        : {
+            isNew: true,
+            text: prompt,
+            ...(action.model === undefined ? {} : { model: action.model }),
+            ...(action.effort === undefined || !isRemoteEffort(action.effort) ? {} : { effort: action.effort }),
+          },
+    );
     if (!sent.started) return { ok: false, error: sendRefusal(sent, workspace.host, workspace.dir) };
     const now = this.now();
     const record: HandoffRecord = {
@@ -279,6 +382,7 @@ export class HandoffService {
       state: "running",
       checkedAt: now,
       unreachableSince: null,
+      ...(agent === null ? {} : { agent }),
       ...(this.deps.cloud.fixture ? { fixture: true as const } : {}),
     };
     await this.deps.store.update((list) => [...list, record]);
@@ -287,12 +391,14 @@ export class HandoffService {
     this.deps.broadcastChannel({ type: "status", parentId, childId: record.id, status: channelStatus([task]) });
     await this.announce(parentId);
     this.deps.onRunning?.();
+    const ignored = agent !== null && (action.model !== undefined || action.effort !== undefined);
     return {
       ok: true,
       card: cardOf(record),
       text:
         `Handed off to the linked computer ${quoted(workspace.host)}, shared workspace ${quoted(workspace.name)} (${quoted(workspace.dir)}): ` +
         `a new cloud session (${ref.sessionId}) started there with your brief, signed as the user and marked as started by their agent. Hand-off id: ${record.id}. ` +
+        (agent === null ? "" : `${ownModelSentence(agent)}${ignored ? " The model / effort parameters apply only to Claude Code and were ignored." : ""} `) +
         "It keeps running on the linked computer even if this app quits or the computer sleeps. Its result (done / a question / failed) arrives later as a " +
         `<channel from="child"> block from this id — do not poll or wait for it; end this turn unless you have unrelated work. ` +
         "To answer its question or give it more work in the same cloud session, call reply_subsession with the hand-off id; check_handoff shows its state, stop_handoff stops it.",
@@ -307,6 +413,7 @@ export class HandoffService {
     const record = (await this.deps.store.get(handoffId)) ?? found.record;
     const lines = [
       `Hand-off ${quoted(record.title)} (id ${record.id}) on the linked computer ${quoted(record.host)}, shared workspace ${quoted(record.workspaceName)} (${quoted(record.dir)}), cloud session ${record.sessionId}.`,
+      ...(record.agent === undefined ? [] : [`It runs on the user's own model service ${quoted(record.agent.providerName)} with model ${quoted(record.agent.choice.modelId)}, not Claude Code.`]),
       `Started ${iso(record.createdAt)}. State: ${stateSentence(record)}`,
     ];
     if (record.unreachableSince !== null) {
@@ -395,7 +502,8 @@ export class HandoffService {
     if (utf8Bytes(prompt) > REMOTE_PROMPT_MAX_BYTES) {
       return { ok: false, error: `The message is too long (${utf8Bytes(prompt)} bytes with the header; the limit is ${REMOTE_PROMPT_MAX_BYTES}).` };
     }
-    const sent = await this.deps.cloud.send(refOf(record), { isNew: false, text: prompt });
+    // 引擎在起的时候定下，续一轮不换：我的服务那条接着用同一家同一个型号（那家不在了就照 provider 失败说）
+    const sent = await this.deps.cloud.send(refOf(record), { isNew: false, text: prompt, ...(record.agent === undefined ? {} : { agent: record.agent.choice }) });
     if (!sent.started) return { ok: false, error: sendRefusal(sent, record.host, record.dir) };
     const now = this.now();
     const message: ChannelMessage = {
@@ -505,7 +613,7 @@ export class HandoffService {
     const base = { id: this.newId(), from: "child" as const, author: "model" as const, delivery: "followUp" as const, createdAt: at };
     if (outcome.failure !== null || finalText === undefined) {
       const failure = outcome.failure ?? { code: "failed" as const, detail: "the turn ended without a final answer (it may have crashed or been killed)" };
-      const reason = failure.code === "auth" ? "Claude Code on the linked computer is not logged in (its login expired)" : "the worker's turn failed";
+      const reason = failure.code !== "auth" ? "the worker's turn failed" : authReason(record);
       next = { ...current, state: "failed", failure: { code: failure.code, detail: failure.detail.slice(0, 300) }, checkedAt: at, unreachableSince: null, ...(finalText === undefined ? {} : { finalText }) };
       message = {
         ...base,
@@ -652,8 +760,22 @@ function toView(record: HandoffRecord): HandoffView {
     ...(lastLine === undefined || lastLine === "" ? {} : { lastLine }),
     checkedAt: record.checkedAt,
     unreachableSince: record.unreachableSince,
+    ...(record.agent === undefined ? {} : { agent: { providerName: record.agent.providerName, modelId: record.agent.choice.modelId } }),
     ...(record.fixture === true ? { fixture: true as const } : {}),
   };
+}
+
+function authReason(record: HandoffRecord): string {
+  return record.agent === undefined
+    ? "Claude Code on the linked computer is not logged in (its login expired)"
+    : `the model service ${quoted(record.agent.providerName)} refused the request (its API key may be wrong or expired)`;
+}
+
+function ownModelSentence(agent: OwnModelPick): string {
+  return (
+    `Claude Code can't be used for this account there, so the worker runs on the user's own model service ${quoted(agent.providerName)} ` +
+    `with model ${quoted(agent.choice.modelId)} (thinking ${agent.choice.thinkingLevel}); it has only file, shell and search tools, no web, browser or MCP.`
+  );
 }
 
 function stateSentence(record: HandoffRecord): string {
@@ -665,7 +787,7 @@ function stateSentence(record: HandoffRecord): string {
     case "blocked":
       return "blocked, waiting for an answer (continue it with reply_subsession).";
     case "failed":
-      return `failed (${record.failure?.code === "auth" ? "Claude Code on the linked computer is not logged in" : "the turn failed"}${record.failure === undefined ? "" : `: ${record.failure.detail}`}).`;
+      return `failed (${record.failure?.code === "auth" ? authReason(record) : "the turn failed"}${record.failure === undefined ? "" : `: ${record.failure.detail}`}).`;
     case "stopped":
       return `stopped by ${record.stoppedBy === "user" ? "the user" : "you"}.`;
   }

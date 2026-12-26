@@ -4,7 +4,8 @@
  * 两份都同步追加：进程在哪一刻被杀，已写下的都是完整的行，读者按字节偏移续读不重不漏。
  *
  * 事件文件与互联电脑上 Claude Code 的 stream-json 同形（stream_event 的 message_start / content_block_delta，
- * 最后一行 result），助手现成的跟随代码不必为它另写一套。
+ * 最后一行 result），助手现成的跟随代码不必为它另写一套。正常结束时 result 同 Claude Code 一样是最后一条回答的正文：
+ * 交接只读这一轮事件文件的尾巴来取 worker 的答复。
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -28,8 +29,13 @@ export function streamLinesOf(event: AgentEvent): string[] {
   return [];
 }
 
-export function resultLine(failure: string | null): string {
-  return JSON.stringify({ type: "result", is_error: failure !== null, result: failure ?? "" });
+export function resultLine(failure: string | null, finalText = ""): string {
+  return JSON.stringify({ type: "result", is_error: failure !== null, result: failure ?? finalText });
+}
+
+function assistantText(record: SessionRecord): string | null {
+  if (record.role !== "assistant") return null;
+  return record.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
 }
 
 /** 开轮命令：工具面由 linked 收成白名单，功能组全关（提示词里不讲用不了的东西） */
@@ -69,7 +75,12 @@ export const LINKED_SETTLE_MS = 150;
 export function createLinkedSink(input: Pick<RunnerTurnInput, "sessionId" | "logPath" | "eventsPath">): LinkedSink {
   mkdirSync(dirname(input.logPath), { recursive: true, mode: 0o700 });
   mkdirSync(dirname(input.eventsPath), { recursive: true, mode: 0o700 });
-  const appendLog = (record: SessionRecord): void => appendFileSync(input.logPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  let finalText = "";
+  const appendLog = (record: SessionRecord): void => {
+    appendFileSync(input.logPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+    const text = assistantText(record);
+    if (text !== null && text.trim() !== "") finalText = text;
+  };
   const appendEvent = (line: string): void => appendFileSync(input.eventsPath, `${line}\n`, { mode: 0o600 });
   const record = createSessionRecorder({
     record: async (_id, item) => appendLog(item),
@@ -94,7 +105,7 @@ export function createLinkedSink(input: Pick<RunnerTurnInput, "sessionId" | "log
       if (finished) return failure;
       finished = true;
       if (extraFailure !== undefined && failure === null) failure = extraFailure;
-      appendEvent(resultLine(failure));
+      appendEvent(resultLine(failure, finalText));
       return failure;
     },
   };

@@ -550,17 +550,27 @@ export class CloudSetupService {
     return { result, removed: identityId !== null && Reflect.get(data, "removed") === true };
   }
 
+  /** 还新鲜、连上过的探测直接用，不然现探一次（不写名册、不改名字：只为读出那边的情形） */
+  private async freshProbe(host: RemoteHostConfig): Promise<CloudProbe> {
+    const cached = this.probes.get(host.id);
+    if (cached !== undefined && cached.key === this.probeKey(host) && this.deps.now() - cached.at < this.deps.probeTtlMs && cached.result.reachable) {
+      return cached.result;
+    }
+    const result = (await this.probeTarget(this.deps.exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null)).result;
+    this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
+    return result;
+  }
+
+  /** 按名字（RemoteWorkspace.host）找这台；没有这台是 null */
+  async probeByName(name: string): Promise<CloudProbe | null> {
+    const host = (await this.config()).hosts.find((candidate) => candidate.name === name);
+    return host === undefined ? null : this.freshProbe(host);
+  }
+
   /** 互联电脑默认目录（家目录下 .claude）回 null：不设 CLAUDE_CONFIG_DIR，设了会改变 .claude.json 的位置。 */
   async resolveLoginDir(host: RemoteHostConfig): Promise<LoginResolution> {
     if (host.claudeConfigDir !== null) return { ok: true, claudeConfigDir: host.claudeConfigDir };
-    const cached = this.probes.get(host.id);
-    let result: CloudProbe;
-    if (cached !== undefined && cached.key === this.probeKey(host) && this.deps.now() - cached.at < this.deps.probeTtlMs && cached.result.reachable) {
-      result = cached.result;
-    } else {
-      result = (await this.probeTarget(this.deps.exec, host.ssh, null, host.claudePath, host.me?.id ?? null)).result;
-      this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
-    }
+    const result = await this.freshProbe(host);
     if (!result.reachable) return { ok: false, failure: "offline", detail: `${result.reason}: ${result.detail}` };
     // 只有「候选都明确过期」才拒；一个候选都没有 = 看不出，用 claude 的默认登录照样起回合
     if (result.loginDir === null) {

@@ -44,6 +44,7 @@ import {
   elapsedText,
   FOLDED_GROUPS,
   groupPanelRows,
+  handoffEngineLabel,
   handoffRowState,
   handoffSecondLine,
   nextTickIn,
@@ -279,6 +280,8 @@ interface PanelRow {
   title: string;
   /** 交给互联电脑的那条（本机子会话没有） */
   cloud: HandoffView | null;
+  /** 交接跑在我自己的服务上时的「型号 · 我的服务」；别的是空串 */
+  engine: string;
   state: PanelRowState;
   line: PanelSecondLine;
   /** 通道最后一条消息的时间（没有往来 = 建立时间）：行尾「N 分钟前」与组内排序 */
@@ -356,6 +359,7 @@ function SubSessionList(props: {
       parentId: meta.parentId ?? "",
       title: meta.title,
       cloud: null,
+      engine: "",
       state,
       line,
       lastAt: last !== undefined ? last.createdAt : meta.createdAt,
@@ -365,13 +369,15 @@ function SubSessionList(props: {
   });
   // 交给互联电脑的：状态与第二行按交接的账（主进程推来的整份），同组同排
   for (const view of handoffs) {
+    const engine = handoffEngineLabel(view, modelName, t);
     rows.push({
       key: view.id,
       parentId: view.parentId,
       title: view.title,
       cloud: view,
+      engine,
       state: handoffRowState(view),
-      line: handoffSecondLine(view, t, (at) => relativeTime(at, t)),
+      line: handoffSecondLine(view, t, (at) => relativeTime(at, t), engine),
       lastAt: view.checkedAt ?? view.createdAt,
       since: null,
       model: "",
@@ -493,7 +499,11 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
               <span
                 className="ssp-place"
                 data-cloud={cloud === null ? undefined : "true"}
-                title={cloud === null ? t.subSessions.handoff.localTip : t.subSessions.handoff.cloudTip(cloud.host, cloud.workspaceName)}
+                title={
+                  cloud === null
+                    ? t.subSessions.handoff.localTip
+                    : `${t.subSessions.handoff.cloudTip(cloud.host, cloud.workspaceName)}${row.engine === "" ? "" : `\n${row.engine}`}`
+                }
               >
                 <Icon name={cloud === null ? "monitor" : "server"} size={11} strokeWidth={1.8} />
                 {/* 互联电脑只写主机名：服务器图标与 accent 色已经在说「互联电脑」，整句在悬停里（窄栏里写全会被省略成「互联电…」） */}

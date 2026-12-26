@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { ProviderDto } from "@shared/provider";
 import { remotePickerPlan } from "../../../../shared/remote-agent.ts";
-import { effectiveEnginePick, pickerProvidersOf, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
+import { effectiveEnginePick, pickerProvidersOf, storedAgentPicks, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
 
 function memory(): { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void } {
   const map = new Map<string, string>();
@@ -78,5 +78,21 @@ describe("引擎与模型的选择", () => {
     assert.deepEqual(storedEnginePick("box", "/w", storage), { kind: "claude-code" });
     storage.setItem("orbita.remote-engine.v1", JSON.stringify({ [JSON.stringify(["box", "/w"])]: { providerId: "north", modelId: "x y", thinkingLevel: "loud" } }));
     assert.equal(storedEnginePick("box", "/w", storage), null);
+  });
+});
+
+describe("报给主进程的那份（交接挑服务用）", () => {
+  test("只报记成我的服务的，带上是哪台电脑哪个工作区；记成 Claude Code 的、坏的不报", () => {
+    const storage = memory();
+    const choice = { providerId: "north", modelId: "north-b", thinkingLevel: "high" as const };
+    storeEnginePick("gpubox", "/srv/paper", { kind: "orbita", choice }, storage);
+    storeEnginePick("labbox", "/data/sim", { kind: "claude-code" }, storage);
+    assert.deepEqual(storedAgentPicks(storage), [{ host: "gpubox", dir: "/srv/paper", choice }]);
+    storage.setItem(
+      "orbita.remote-engine.v1",
+      JSON.stringify({ "not json": choice, [JSON.stringify(["", "/x"])]: choice, [JSON.stringify(["h", ""])]: choice, [JSON.stringify(["h"])]: choice, [JSON.stringify(["h", "/ok"])]: choice }),
+    );
+    assert.deepEqual(storedAgentPicks(storage), [{ host: "h", dir: "/ok", choice }]);
+    assert.deepEqual(storedAgentPicks(null), []);
   });
 });

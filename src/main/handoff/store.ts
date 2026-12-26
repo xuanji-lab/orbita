@@ -7,6 +7,7 @@ import { writeJsonAtomic } from "../atomic-write.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { parseChannelMessage, type ChannelMessage } from "../../shared/channel.ts";
 import type { HandoffFailureCode, HandoffState } from "../../shared/handoff.ts";
+import { isRemoteAgentChoice, type RemoteAgentChoice } from "../../shared/remote-agent.ts";
 
 export interface HandoffRecord {
   id: string;
@@ -34,6 +35,11 @@ export interface HandoffRecord {
    * 或发起会话已归档（结果留在账本里，不开轮）
    */
   report?: { message: ChannelMessage; consumed: boolean };
+  /**
+   * 用这个人自己的哪家服务跑的（只有 id、型号、思考档与显示名，密钥每一轮现取）；缺席 = Claude Code。
+   * 老版本读到不认识的键整条照用、写回时丢掉它，之后按 Claude Code 续，互联电脑那边以 engine 失败拒掉
+   */
+  agent?: { choice: RemoteAgentChoice; providerName: string };
   fixture?: true;
 }
 
@@ -95,6 +101,10 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
   const reportMessage = typeof reportRaw === "object" && reportRaw !== null ? parseChannelMessage(Reflect.get(reportRaw, "message")) : null;
   const stoppedBy = raw["stoppedBy"] === "user" || raw["stoppedBy"] === "agent" ? raw["stoppedBy"] : undefined;
   const finalText = str(raw, "finalText");
+  const agentRaw = raw["agent"];
+  const agentChoice: unknown = typeof agentRaw === "object" && agentRaw !== null ? Reflect.get(agentRaw, "choice") : null;
+  const providerName: unknown = typeof agentRaw === "object" && agentRaw !== null ? Reflect.get(agentRaw, "providerName") : null;
+  const agent = isRemoteAgentChoice(agentChoice) && typeof providerName === "string" ? { choice: { providerId: agentChoice.providerId, modelId: agentChoice.modelId, thinkingLevel: agentChoice.thinkingLevel }, providerName } : undefined;
   return {
     id,
     parentId,
@@ -115,6 +125,7 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
     ...(reportMessage === null
       ? {}
       : { report: { message: reportMessage, consumed: typeof reportRaw === "object" && reportRaw !== null && Reflect.get(reportRaw, "consumed") === true } }),
+    ...(agent === undefined ? {} : { agent }),
     ...(raw["fixture"] === true ? { fixture: true as const } : {}),
   };
 }

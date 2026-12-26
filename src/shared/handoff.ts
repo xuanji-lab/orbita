@@ -3,6 +3,7 @@
  * 第一条是 parent 侧的简报（task），交回是 child 侧的 done / question / failed，续一轮是 parent 侧的 reply。
  */
 import type { ChannelMessage } from "./channel.ts";
+import { isRemoteAgentChoice, type RemoteAgentChoice } from "./remote-agent.ts";
 
 /** 一条发起会话同时没交回的交接上限（在跑 + 卡住等回答的都算） */
 export const HANDOFF_MAX_OPEN = 3;
@@ -41,8 +42,15 @@ export interface HandoffView {
   checkedAt: number | null;
   /** 从这一刻起一直连不上（问到了就清掉）；null = 连得上 / 还没问过 */
   unreachableSince: number | null;
+  /** 用这个人自己的模型服务跑的（互联电脑上的这个账号用不了 Claude Code）；缺席 = Claude Code。只有名字与型号 */
+  agent?: HandoffAgentLabel;
   /** 开发用合成数据（ORBITA_REMOTE_FIXTURE） */
   fixture?: true;
+}
+
+export interface HandoffAgentLabel {
+  providerName: string;
+  modelId: string;
 }
 
 /**
@@ -72,7 +80,34 @@ export const handoffChannels = {
   stop: "handoff:stop",
   pending: "handoff:pending",
   event: "handoff:event",
+  picks: "handoff:engine-picks",
 } as const;
+
+/**
+ * 链接会话的输入框记着的「这台互联电脑 + 这个共享工作区用我的哪家服务」（renderer 的 localStorage 是真值）：
+ * renderer 起来时与每次改选后整份报给主进程，交接挑服务时按它。只有 id 与档位，没有密钥
+ */
+export interface HandoffEnginePick {
+  host: string;
+  dir: string;
+  choice: RemoteAgentChoice;
+}
+
+export const HANDOFF_PICKS_MAX = 100;
+
+export function isHandoffEnginePicks(value: unknown): value is HandoffEnginePick[] {
+  if (!Array.isArray(value) || value.length > HANDOFF_PICKS_MAX) return false;
+  return value.every((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const host: unknown = Reflect.get(entry, "host");
+    const dir: unknown = Reflect.get(entry, "dir");
+    return (
+      typeof host === "string" && host !== "" && host.length <= 256 &&
+      typeof dir === "string" && dir !== "" && dir.length <= 4096 &&
+      isRemoteAgentChoice(Reflect.get(entry, "choice"))
+    );
+  });
+}
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 

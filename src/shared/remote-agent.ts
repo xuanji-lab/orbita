@@ -8,6 +8,7 @@
  * 一条会话的引擎在开它时定下，之后不换：Claude Code 开的只接着用 Claude Code，用自己模型开的只接着用自己的模型。
  * 密钥随每一轮经 ssh 的标准输入交给那一轮的进程，只在它的内存里；助手从不把它写进文件、命令行或环境。
  */
+import type { ProviderDto } from "./provider.ts";
 import { isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 
 /** 执行器的协议与构建版本。改了回合文件的布局或输入的形状就 +1 */
@@ -200,6 +201,25 @@ export interface RemotePickerPlan {
   lockedTo: RemoteEngineKind | null;
 }
 
+/** 本机菜单的同一个口径：开着、配好了钥匙（或不要钥匙）、声明了模型。选模型菜单与交接挑服务共用 */
+export function pickerProviderOf(provider: ProviderDto): PickerProvider {
+  return {
+    id: provider.id,
+    scheme: provider.auth.scheme,
+    baseUrl: provider.endpoint.baseUrl,
+    enabled: provider.disabled !== true,
+    usable:
+      provider.models.declared.length > 0 &&
+      (provider.auth.scheme === "api_key"
+        ? provider.auth.hasSecret
+        : provider.auth.scheme === "oauth"
+          ? provider.auth.loggedIn
+          : provider.auth.scheme === "env"
+            ? provider.auth.envKeys.length > 0
+            : true),
+  };
+}
+
 /** 地址的主机是本机回环：在互联电脑上它指的是互联电脑自己，不是我这台 */
 export function isLoopbackUrl(url: string): boolean {
   let host: string;
@@ -225,6 +245,11 @@ function splitPickerProviders(providers: readonly PickerProvider[]): { runnable:
     else runnable.push(provider.id);
   }
   return { runnable, subscription, local };
+}
+
+/** 能在互联电脑上跑的那几家，按传进来的顺序（= 菜单的顺序） */
+export function runnableProviderIds(providers: readonly PickerProvider[]): string[] {
+  return splitPickerProviders(providers).runnable;
 }
 
 /** 这台设备上至少有一家服务能在互联电脑上跑：与选模型菜单同一个口径 */

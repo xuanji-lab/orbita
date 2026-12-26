@@ -618,6 +618,25 @@ function routeExec(routes: Record<string, TestRig>): (request: SshExecRequest) =
   };
 }
 
+describe("交接挑引擎时按名字探那台（probeByName）", () => {
+  test("按名字找到那台、探一次，新鲜的结果直接用不再连；没有这台是 null", async () => {
+    const rig = await makeRig();
+    try {
+      await rig.setup.add({ name: "团队电脑", ssh: "local", claudeConfigDir: null });
+      const first = await rig.setup.probeByName("团队电脑");
+      assert.ok(first?.reachable === true && first.python3, JSON.stringify(first));
+      const calls = rig.rig.calls();
+      const again = await rig.setup.probeByName("团队电脑");
+      assert.deepEqual(again, first);
+      assert.equal(rig.rig.calls(), calls);
+      assert.equal(await rig.setup.probeByName("不存在"), null);
+      assert.equal(rig.rig.calls(), calls);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
 describe("我在每台互联电脑上的名字（起名 / 改名 / 认领）", () => {
   test("第一次连上：没有身份；起名后本机记下随机 id 与名字，名册里有我；两台互联电脑各起各的名、id 互不相干", async () => {
     const boxA = await makeTestRig();

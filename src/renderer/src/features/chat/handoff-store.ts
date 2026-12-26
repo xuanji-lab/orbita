@@ -2,6 +2,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { HandoffView } from "@shared/handoff";
 import { api } from "../../api";
+import { storedAgentPicks } from "../remote/remote-engine-pick.ts";
 
 const byParent = new Map<string, readonly HandoffView[]>();
 /** 投递信封里写子的名字用：交接没有本机 SessionMeta */
@@ -45,6 +46,11 @@ export const handoffStore = {
   },
   titleOf: (id: string): string | undefined => titles.get(id),
 };
+
+/** 链接会话输入框记着的服务整份报给主进程：起来时一次，改选后一次 */
+export function reportEnginePicks(): void {
+  void api.handoff.notePicks(storedAgentPicks()).catch(() => undefined);
+}
 
 export function useHandoffs(parentId: string | null): readonly HandoffView[] {
   useEffect(() => {

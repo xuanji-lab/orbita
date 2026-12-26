@@ -14,13 +14,16 @@ import {
   parseRunnerFileName,
   parseRunnerTurnInput,
   ownModelRunsLinked,
+  pickerProviderOf,
   remotePickerPlan,
+  runnableProviderIds,
   runnerFileName,
   runnersToRemove,
   runnerTargetOfUname,
   AGENT_LOG_HEADER,
   type PickerProvider,
 } from "./remote-agent.ts";
+import type { ProviderDto } from "./provider.ts";
 import { isRemoteSendArgs } from "./remote-sessions.ts";
 
 const SHA = "a".repeat(64);
@@ -148,6 +151,25 @@ describe("remotePickerPlan：链接会话的模型菜单列什么", () => {
     strictEqual(ownModelRunsLinked([p("sub", "oauth"), p("local", "none", "http://127.0.0.1:11434/v1"), p("off", "api_key", undefined, { enabled: false }), p("nokey", "api_key", undefined, { usable: false })]), false);
     strictEqual(ownModelRunsLinked([]), false);
     strictEqual(ownModelRunsLinked([p("env", "env")]), true);
+  });
+  it("runnableProviderIds：同 ownModelRunsLinked 的口径，按传进来的顺序", () => {
+    deepStrictEqual(runnableProviderIds(providers), ["keyed", "from-env"]);
+    deepStrictEqual(runnableProviderIds([p("b", "env"), p("a", "api_key")]), ["b", "a"]);
+  });
+  it("pickerProviderOf：没钥匙、没声明模型、关着的不算配好", () => {
+    const dto = (auth: ProviderDto["auth"], extra: Partial<ProviderDto> = {}): ProviderDto => ({
+      id: "x",
+      displayName: "X",
+      endpoint: { baseUrl: "https://api.example.test/v1", api: "openai-completions" },
+      auth,
+      models: { declared: [{ id: "m" }] },
+      ...extra,
+    });
+    const keyed = dto({ scheme: "api_key", hasSecret: true, masked: null });
+    deepStrictEqual(pickerProviderOf(keyed), { id: "x", scheme: "api_key", baseUrl: "https://api.example.test/v1", enabled: true, usable: true });
+    strictEqual(pickerProviderOf(dto({ scheme: "api_key", hasSecret: false, masked: null })).usable, false);
+    strictEqual(pickerProviderOf({ ...keyed, models: { declared: [] } }).usable, false);
+    strictEqual(pickerProviderOf({ ...keyed, disabled: true }).enabled, false);
   });
   it("回环地址", () => {
     for (const url of ["http://localhost:1/v1", "http://127.0.0.1", "http://127.9.9.9:80", "http://[::1]:8080", "http://0.0.0.0", "http://api.localhost"]) ok(isLoopbackUrl(url), url);

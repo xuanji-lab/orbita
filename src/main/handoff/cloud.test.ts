@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteWorkspace } from "../../shared/remote-sessions.ts";
-import { realHandoffCloud } from "./cloud.ts";
+import type { CloudProbe } from "../../shared/remote-setup.ts";
+import { linkedClaudeCodeOf, realHandoffCloud } from "./cloud.ts";
 
 const REF = { host: "gpubox", dir: "/srv/shared/paper", sessionId: "11111111-2222-4333-8444-555555555555" };
 
@@ -32,17 +33,20 @@ describe("realHandoffCloud", () => {
           return Promise.resolve({ state: "running" });
         },
       },
+      probe: () => Promise.resolve(null),
     });
     assert.equal(cloud.fixture, false);
     assert.equal(await cloud.workspaces(), workspaces);
     await cloud.send(REF, { isNew: true, text: "简报", model: "opus", effort: "high" });
     await cloud.send(REF, { isNew: false, text: "续" });
+    await cloud.send(REF, { isNew: true, text: "我的服务", agent: CHOICE });
     await cloud.stop(REF, "0123456789ab");
     await cloud.outcome(REF, "0123456789ab");
-    assert.deepEqual(log, ["listing", "listing", "send", "listing", "send", "listing", "stop", "listing", "outcome"]);
+    assert.deepEqual(log, ["listing", "listing", "send", "listing", "send", "listing", "send", "listing", "stop", "listing", "outcome"]);
     assert.deepEqual(calls, [
       { ...REF, isNew: true, text: "简报", model: "opus", effort: "high", byAgent: true },
       { ...REF, isNew: false, text: "续", byAgent: true },
+      { ...REF, isNew: true, text: "我的服务", agent: CHOICE, byAgent: true },
       { ...REF, turnId: "0123456789ab" },
       { ref: REF, turnId: "0123456789ab" },
     ]);
@@ -52,7 +56,55 @@ describe("realHandoffCloud", () => {
     const cloud = realHandoffCloud({
       listing: () => Promise.resolve(null),
       chat: { send: () => Promise.reject(new Error("x")), stop: () => Promise.reject(new Error("x")), turnOutcome: () => Promise.reject(new Error("x")) },
+      probe: () => Promise.resolve(null),
     });
     assert.equal(await cloud.workspaces(), null);
+    assert.equal(await cloud.claudeCode("gpubox"), null);
+  });
+
+  it("claudeCode：按名字探那台，口径同选模型菜单；连不上不下结论", async () => {
+    const asked: string[] = [];
+    const probes = new Map<string, CloudProbe>([
+      ["ok", reachable({})],
+      ["unknown-login", reachable({ loginDir: null, loginDirs: [] })],
+      ["none", reachable({ claudePath: null })],
+      ["expired", reachable({ loginDir: { dir: "/home/dev/.claude", state: "expired", expiresAt: 1 } })],
+      ["bare", reachable({ python3: false })],
+      ["down", { reachable: false, reason: "timeout", detail: "ssh: connect timed out" }],
+    ]);
+    const cloud = realHandoffCloud({
+      listing: () => Promise.resolve(null),
+      chat: { send: () => Promise.reject(new Error("x")), stop: () => Promise.reject(new Error("x")), turnOutcome: () => Promise.reject(new Error("x")) },
+      probe: (host) => {
+        asked.push(host);
+        return Promise.resolve(probes.get(host) ?? null);
+      },
+    });
+    assert.equal(await cloud.claudeCode("ok"), "usable");
+    assert.equal(await cloud.claudeCode("unknown-login"), "usable");
+    assert.equal(await cloud.claudeCode("none"), "missing");
+    assert.equal(await cloud.claudeCode("expired"), "missing");
+    assert.equal(await cloud.claudeCode("bare"), "no-python3");
+    assert.equal(await cloud.claudeCode("down"), null);
+    assert.equal(await cloud.claudeCode("gone"), null);
+    assert.deepEqual(asked, ["ok", "unknown-login", "none", "expired", "bare", "down", "gone"]);
+    assert.equal(linkedClaudeCodeOf(null), null);
   });
 });
+
+const CHOICE = { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "medium" as const };
+
+function reachable(patch: Partial<Extract<CloudProbe, { reachable: true }>>): CloudProbe {
+  return {
+    reachable: true,
+    me: null,
+    people: [],
+    home: "/home/dev",
+    claudePath: "/home/dev/.local/bin/claude",
+    python3: true,
+    os: "linux",
+    loginDirs: [{ dir: "/home/dev/.claude", state: "usable", expiresAt: null }],
+    loginDir: { dir: "/home/dev/.claude", state: "usable", expiresAt: null },
+    ...patch,
+  };
+}

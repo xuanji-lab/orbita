@@ -56,7 +56,7 @@ import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, t
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
 import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
 import { linkedDrag, taskDrag } from "./shell/ref-drop.ts";
-import { handoffStore, useHandoffs } from "./features/chat/handoff-store.ts";
+import { handoffStore, reportEnginePicks, useHandoffs } from "./features/chat/handoff-store.ts";
 import type { HandoffView } from "@shared/handoff";
 import { TeammatesPanel, type TeammatesMemory, type TeammatesTarget } from "./features/remote/TeammatesPanel.tsx";
 import { matesNotesAboutEntry, matesOpenTarget, type MatesEntry } from "./features/remote/teammates.ts";
@@ -585,6 +585,7 @@ export function App() {
    */
   const tRef = useRef(t);
   tRef.current = t;
+  useEffect(() => reportEnginePicks(), []);
   useEffect(
     () =>
       api.handoff.onEvent((event) => {

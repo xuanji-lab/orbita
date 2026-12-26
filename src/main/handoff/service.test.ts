@@ -6,11 +6,13 @@ import { join } from "node:path";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
 import { composeChannelPrompt, type ChannelMessage } from "../../shared/channel.ts";
 import type { HandoffEvent } from "../../shared/handoff.ts";
+import type { ProviderDto } from "../../shared/provider.ts";
+import type { RemoteAgentChoice } from "../../shared/remote-agent.ts";
 import type { RemoteSendResult, RemoteSessionRef, RemoteStopResult, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { ChannelStore } from "../channel/store.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
-import { HandoffService, type HandoffCloud } from "./service.ts";
+import { HandoffService, pickOwnModel, validEnginePicks, type HandoffCloud, type LinkedClaudeCode } from "./service.ts";
 
 const NOTICE_MS = 24 * 60 * 60_000;
 import { HandoffStore } from "./store.ts";
@@ -55,7 +57,9 @@ function workspace(host: string, dir: string, name: string): RemoteWorkspace {
 class FakeCloud implements HandoffCloud {
   fixture = false;
   list: RemoteWorkspace[] | null = [workspace("gpubox", "/srv/shared/paper", "论文"), workspace("labbox", "/data/sim", "仿真")];
-  sent: { ref: RemoteSessionRef; isNew: boolean; text: string; model?: string; effort?: string }[] = [];
+  sent: { ref: RemoteSessionRef; isNew: boolean; text: string; model?: string; effort?: string; agent?: RemoteAgentChoice }[] = [];
+  claude: LinkedClaudeCode | null = "usable";
+  claudeAsked: string[] = [];
   stopped: { ref: RemoteSessionRef; turnId: string }[] = [];
   outcomes = new Map<string, TurnOutcome>();
   asked: string[] = [];
@@ -67,7 +71,11 @@ class FakeCloud implements HandoffCloud {
   workspaces(): Promise<readonly RemoteWorkspace[] | null> {
     return Promise.resolve(this.list);
   }
-  send(ref: RemoteSessionRef, args: { isNew: boolean; text: string; model?: string; effort?: string }): Promise<RemoteSendResult> {
+  claudeCode(host: string): Promise<LinkedClaudeCode | null> {
+    this.claudeAsked.push(host);
+    return Promise.resolve(this.claude);
+  }
+  send(ref: RemoteSessionRef, args: { isNew: boolean; text: string; model?: string; effort?: string; agent?: RemoteAgentChoice }): Promise<RemoteSendResult> {
     this.sent.push({ ref, ...args });
     if (this.nextSend !== null) {
       const result = this.nextSend;
@@ -96,6 +104,7 @@ let channelEvents: ChannelEvent[];
 let events: HandoffEvent[];
 let clock: number;
 let ids: number;
+let providerList: ProviderDto[];
 
 function service(): HandoffService {
   return new HandoffService({
@@ -108,6 +117,7 @@ function service(): HandoffService {
     },
     broadcastChannel: (event) => channelEvents.push(event),
     broadcast: (event) => events.push(event),
+    providers: () => Promise.resolve(providerList),
     now: () => clock,
     newId: () => {
       ids += 1;
@@ -136,6 +146,7 @@ beforeEach(async () => {
   events = [];
   clock = 1_000_000;
   ids = 0;
+  providerList = [];
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -624,5 +635,200 @@ describe("验收补的几处（2026-12-21）", () => {
       }
     }
     assert.deepEqual(cloud.sent, []);
+  });
+});
+
+function provider(id: string, patch: Partial<ProviderDto> = {}): ProviderDto {
+  return {
+    id,
+    displayName: id.toUpperCase(),
+    endpoint: { baseUrl: `https://${id}.example.test/v1`, api: "openai-completions" },
+    auth: { scheme: "api_key", hasSecret: true, masked: "sk-…abcd" },
+    models: { declared: [{ id: `${id}-chat` }, { id: `${id}-reasoner`, thinkingLevels: ["low", "high"] }] },
+    ...patch,
+  };
+}
+
+const SUBSCRIPTION = provider("sub", { auth: { scheme: "oauth", loggedIn: true, account: null } });
+const LOCAL = provider("local", { endpoint: { baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions" }, auth: { scheme: "none" } });
+const OFF = provider("off", { disabled: true });
+const NO_KEY = provider("nokey", { auth: { scheme: "api_key", hasSecret: false, masked: null } });
+
+describe("Claude Code 用不了时用这个人自己的服务", () => {
+  it("Claude Code 能用：照旧 Claude Code，model / effort 原样带，不看我的服务；不知道（连不上）也照旧", async () => {
+    providerList = [provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "deepseek", modelId: "deepseek-chat" }));
+    const svc = service();
+    const ok = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b", model: "opus", effort: "high" });
+    assert.equal(ok.ok, true);
+    assert.equal(cloud.sent[0]?.agent, undefined);
+    assert.equal(cloud.sent[0]?.model, "opus");
+    assert.deepEqual(cloud.claudeAsked, ["gpubox"]);
+    cloud.claude = null;
+    await startOne(svc, "二");
+    assert.equal(cloud.sent[1]?.agent, undefined);
+    assert.equal((await svc.views(PARENT)).every((view) => view.agent === undefined), true);
+  });
+
+  it("Claude Code 缺了、发起会话用的那家能带去：起在那家同一个型号上，思考档夹进型号的支持集；model / effort 不用并说一句", async () => {
+    cloud.claude = "missing";
+    providerList = [provider("kimi"), provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "deepseek", modelId: "deepseek-reasoner", thinkingLevel: "medium" }));
+    const svc = service();
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "跑消融", brief: "b", model: "opus", effort: "turbo" });
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+    assert.deepEqual(cloud.sent[0]?.agent, { providerId: "deepseek", modelId: "deepseek-reasoner", thinkingLevel: "high" });
+    assert.equal(cloud.sent[0]?.model, undefined);
+    assert.equal(cloud.sent[0]?.effort, undefined);
+    assert.ok(cloud.sent[0]?.text.startsWith("[Task handed over by an Orbita agent]"));
+    if (outcome.ok) {
+      assert.match(outcome.text, /own model service "DEEPSEEK" with model "deepseek-reasoner"/);
+      assert.match(outcome.text, /model \/ effort parameters apply only to Claude Code and were ignored/);
+      assert.match(outcome.text, /signed as the user and marked as started by their agent/);
+    }
+    const views = await svc.views(PARENT);
+    assert.deepEqual(views[0]?.agent, { providerName: "DEEPSEEK", modelId: "deepseek-reasoner" });
+    const reloaded = await service().views(PARENT);
+    assert.deepEqual(reloaded[0]?.agent, { providerName: "DEEPSEEK", modelId: "deepseek-reasoner" });
+  });
+
+  it("发起会话那家带不去（订阅登录）：用输入框给这台电脑这个工作区记着的那家；别的工作区记着的不算", async () => {
+    cloud.claude = "missing";
+    providerList = [SUBSCRIPTION, provider("kimi"), provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "sub", modelId: "sub-chat" }));
+    const svc = service();
+    svc.notePicks([
+      { host: "labbox", dir: "/data/sim", choice: { providerId: "kimi", modelId: "kimi-chat", thinkingLevel: "low" } },
+      { host: "gpubox", dir: "/srv/shared/paper", choice: { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" } },
+    ]);
+    await startOne(svc);
+    assert.deepEqual(cloud.sent[0]?.agent, { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" });
+    svc.notePicks([{ host: "labbox", dir: "/data/sim", choice: { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" } }]);
+    await startOne(svc, "二");
+    assert.deepEqual(cloud.sent[1]?.agent, { providerId: "kimi", modelId: "kimi-chat", thinkingLevel: "medium" });
+  });
+
+  it("同一台电脑上别的工作区记着的也不算：按「电脑 + 工作区」认", async () => {
+    cloud.claude = "missing";
+    cloud.list = [workspace("gpubox", "/srv/shared/paper", "论文"), workspace("gpubox", "/srv/shared/other", "别的")];
+    providerList = [provider("kimi"), provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "gone", modelId: "x" }));
+    const svc = service();
+    svc.notePicks([{ host: "gpubox", dir: "/srv/shared/other", choice: { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" } }]);
+    await startOne(svc);
+    assert.deepEqual(cloud.sent[0]?.agent, { providerId: "kimi", modelId: "kimi-chat", thinkingLevel: "medium" });
+  });
+
+  it("跑在我的服务上时，不是 Claude Code 型号名的 model、不认识的 effort 都不拒，只说一句没用上", async () => {
+    cloud.claude = "missing";
+    providerList = [provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "deepseek", modelId: "deepseek-chat" }));
+    const svc = service();
+    for (const extra of [{ model: "deepseek chat (my own)" }, { effort: "turbo" }, { model: "deepseek chat (my own)", effort: "turbo" }]) {
+      const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b", ...extra });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      if (outcome.ok) assert.match(outcome.text, /model \/ effort parameters apply only to Claude Code and were ignored/);
+    }
+    assert.ok(cloud.sent.every((sent) => sent.model === undefined && sent.effort === undefined && sent.agent?.providerId === "deepseek"));
+    cloud.claude = "usable";
+    const refused = await svc.handle(OTHER_PARENT, { action: "start", workspace: "论文", title: "t", brief: "b", model: "deepseek chat (my own)" });
+    assert.equal(refused.ok, false, "on Claude Code the same model name is still refused");
+  });
+
+  it("validEnginePicks：坏的那条单独丢掉，好的照收；不是数组当空", () => {
+    const choice = { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" };
+    const good = { host: "gpubox", dir: "/srv/shared/paper", choice };
+    assert.deepEqual(validEnginePicks([{ host: "gpubox", dir: "", choice }, good, { host: "h", dir: "/d", choice: "claude-code" }, null]), [good]);
+    assert.deepEqual(validEnginePicks({ entries: [good] }), []);
+  });
+
+  it("都没有：菜单顺序里第一家能跑的（跳过订阅、指着本机、关着、没钥匙的）的第一个型号", () => {
+    const parent = { providerId: "gone", modelId: "x", thinkingLevel: "high" as const };
+    const picked = pickOwnModel({ providers: [SUBSCRIPTION, LOCAL, OFF, NO_KEY, provider("kimi"), provider("deepseek")], parent, remembered: null });
+    assert.deepEqual(picked, { choice: { providerId: "kimi", modelId: "kimi-chat", thinkingLevel: "medium" }, providerName: "KIMI" });
+    const stale = pickOwnModel({ providers: [provider("kimi")], parent, remembered: { providerId: "kimi", modelId: "removed", thinkingLevel: "low" } });
+    assert.equal(stale?.choice.modelId, "kimi-chat");
+    assert.equal(pickOwnModel({ providers: [SUBSCRIPTION, LOCAL, OFF, NO_KEY], parent, remembered: null }), null);
+  });
+
+  it("Claude Code 缺了、我的服务一家都带不去：什么都不起，一句话说缺什么", async () => {
+    cloud.claude = "missing";
+    providerList = [SUBSCRIPTION, LOCAL];
+    const svc = service();
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+    if (!outcome.ok) {
+      assert.match(outcome.error, /^Nothing was started: Claude Code can't be used for this account on "gpubox", and none of the user's model services can run there/);
+      assert.equal(outcome.error.split(". ").length, 1);
+    }
+    assert.equal(cloud.sent.length, 0);
+    assert.deepEqual(await svc.views(PARENT), []);
+    cloud.claude = "no-python3";
+    providerList = [provider("deepseek")];
+    const bare = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(bare.ok, false);
+    if (!bare.ok) assert.match(bare.error, /no python3/);
+    assert.equal(cloud.sent.length, 0);
+  });
+
+  it("续一轮不换引擎：我的服务起的接着用同一家同一个型号（发起会话后来换了也不变）；Claude Code 起的接着 Claude Code", async () => {
+    cloud.claude = "missing";
+    providerList = [provider("deepseek"), provider("kimi")];
+    metas.set(PARENT, meta(PARENT, { providerId: "deepseek", modelId: "deepseek-chat" }));
+    const svc = service();
+    const own = await startOne(svc, "我的服务");
+    cloud.claude = "usable";
+    const claude = await startOne(svc, "Claude Code");
+    metas.set(PARENT, meta(PARENT, { providerId: "kimi", modelId: "kimi-chat" }));
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "要哪份？\nORBITA-STATUS: blocked — v1 还是 v2？" });
+    cloud.outcomes.set("turn-2", { state: "ended", failure: null, finalText: "要哪份？\nORBITA-STATUS: blocked — v1 还是 v2？" });
+    await svc.checkAll(false);
+    cloud.claude = "missing";
+    assert.equal((await svc.reply(PARENT, own, "v2", "model")).ok, true);
+    assert.equal((await svc.reply(PARENT, claude, "v2", "model")).ok, true);
+    assert.deepEqual(cloud.sent[2]?.agent, { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "medium" });
+    assert.equal(cloud.sent[2]?.ref.sessionId, cloud.sent[0]?.ref.sessionId);
+    assert.equal(cloud.sent[3]?.agent, undefined);
+    assert.equal(cloud.sent[3]?.ref.sessionId, cloud.sent[1]?.ref.sessionId);
+    cloud.nextSend = { started: false, failure: "engine", detail: "this session is run by Claude Code" };
+    cloud.outcomes.set("turn-3", { state: "ended", failure: null, finalText: "好\nORBITA-STATUS: done" });
+    await svc.checkAll(false);
+    const mismatch = await svc.reply(PARENT, own, "再来", "model");
+    assert.equal(mismatch.ok, false);
+    if (!mismatch.ok) assert.match(mismatch.error, /different engine/);
+  });
+
+  it("执行器放不上：照 runner 失败说，什么都没记下、通道里没有这一条", async () => {
+    cloud.claude = "missing";
+    providerList = [provider("deepseek")];
+    cloud.nextSend = { started: false, failure: "runner", detail: "upload: connection reset", install: "upload" };
+    const svc = service();
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+    if (!outcome.ok) assert.match(outcome.error, /The Orbita runner could not be put on the linked computer "gpubox".*Nothing was started/);
+    assert.deepEqual(await svc.views(PARENT), []);
+    assert.equal(channelEvents.length, 0);
+  });
+
+  it("查、停两种引擎都一样；我的服务那条登录类失败说的是服务的钥匙，不说 Claude Code", async () => {
+    cloud.claude = "missing";
+    providerList = [provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "deepseek", modelId: "deepseek-chat" }));
+    const svc = service();
+    const id = await startOne(svc);
+    const status = await svc.handle(PARENT, { action: "status", handoffId: id });
+    assert.equal(status.ok, true);
+    if (status.ok) assert.match(status.text, /own model service "DEEPSEEK" with model "deepseek-chat", not Claude Code/);
+    assert.deepEqual(cloud.asked, ["turn-1"]);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: { code: "auth", detail: "401 invalid api key" }, finalText: null });
+    await svc.checkAll(false);
+    const failed = reports()[0];
+    assert.equal(failed?.message.kind, "failed");
+    assert.match(failed?.message.text ?? "", /model service "DEEPSEEK" refused the request/);
+    assert.doesNotMatch(failed?.message.text ?? "", /Claude Code/);
+    const second = await startOne(svc, "二");
+    const stopped = await svc.handle(PARENT, { action: "stop", handoffId: second });
+    assert.equal(stopped.ok, true);
+    assert.deepEqual(cloud.stopped.map((entry) => entry.turnId), ["turn-2"]);
   });
 });

@@ -1080,7 +1080,7 @@ export class RemoteChatService {
     if (engine !== null && this.summaryOf(args) !== undefined && engine !== wanted) {
       return { started: false, failure: "engine", detail: `this session is run by ${engine === "orbita" ? "Orbita with its owner's own model" : "Claude Code"}` };
     }
-    if (args.agent !== undefined) return this.sendAgent(args, args.agent, resolved.host, me.id);
+    if (args.agent !== undefined) return this.sendAgent(args, args.agent, resolved.host, me.id, args.byAgent === true);
     // 一个可用的登录目录都没有就不起回合：没带登录目录的裸跑曾清空过凭据文件
     let claudeConfigDir = resolved.host.claudeConfigDir;
     if (claudeConfigDir === null && this.deps.resolveLoginDir !== undefined) {
@@ -1147,6 +1147,7 @@ export class RemoteChatService {
     choice: RemoteAgentChoice,
     host: RemoteHostConfig,
     identityId: string,
+    byAgent: boolean,
   ): Promise<RemoteSendResult> {
     const resolver = this.deps.resolveAgentProvider;
     if (resolver === undefined) return { started: false, failure: "provider", detail: "no model services on this computer" };
@@ -1170,6 +1171,7 @@ export class RemoteChatService {
           modelId: choice.modelId,
           thinkingLevel: choice.thinkingLevel,
           identityId,
+          ...(byAgent ? { via: "agent" as const } : {}),
         });
         if (!result.started) return { started: false, busy: result.busy };
         this.afterTurnChanged();
