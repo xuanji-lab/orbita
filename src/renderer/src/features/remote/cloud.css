@@ -198,12 +198,6 @@
 .cloud-key-again {
   justify-self: start;
 }
-.cloud-key-paste {
-  height: auto;
-  min-height: 4.5em;
-  padding: var(--space-1-5) var(--space-2-5);
-  resize: vertical;
-}
 /* 邀请中：头像那一格是个空着的方块，与头像同大，左边对齐 */
 .cloud-invite-mark {
   display: inline-grid;
@@ -696,35 +690,24 @@ button.cl-card {
 .cl-switch {
   padding-top: var(--space-2);
 }
-.cl-invite,
-.cl-invite-confirm {
+.cl-invite {
   display: grid;
   gap: var(--space-2);
   min-width: 0;
-}
-.cl-invite {
   padding-top: var(--space-2);
 }
 /* 两排按钮挨着时拉开到 12px：聚焦环外还剩 8px */
 .cl-invite > .cl-step-actions + .cl-step-actions {
   margin-top: var(--space-1);
 }
-/* 窄了折行时「复制这段话」与「关闭」不拆开，先挪上去的是旧版那颗 */
-.cl-invite-main {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  min-width: 0;
-}
-/* 一把公钥折成几行就有几行高，框里不滚 */
-.cloud-page .cl-card .cl-invite > .cloud-key-paste {
-  height: auto;
-  min-height: calc(3lh + 2 * var(--space-1-5));
-  field-sizing: content;
-  resize: none;
-  overflow: hidden;
+/* 要转给队友的那段话：一个框，和下面的按钮隔开 */
+.cl-invite-text {
+  margin: var(--space-1) 0 var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  user-select: text;
+  cursor: text;
 }
 
 /* 卡里不再套一张卡：命令、原话这些放在卡里时没有框也没有底色 */

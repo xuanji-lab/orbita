@@ -1,20 +1,11 @@
-import type { CloudAuthorizeKeyResult, CloudInvite, CloudInviteCreateResult, CloudInviteWithdrawResult } from "@shared/remote-setup";
+import type { CloudInvite, CloudInviteCreateResult, CloudInviteWithdrawResult } from "@shared/remote-setup";
 import { invitesAfterUnsentWithdraw, unsentInviteOf } from "./cloud-view.ts";
 
 export type InviteCode = { s: "making" } | { s: "ok"; code: string } | { s: "none"; why: "unsupported" | "failed" };
 
-export type InviteKeyState = "empty" | "valid" | "bad" | "private";
-
-export type InviteOutcome = "added" | "already" | "offline" | "invalid" | "not-found";
-
 export interface InviteBlockFacts {
   code: InviteCode;
   fingerprintsRead: boolean;
-  pasteOpen: boolean;
-  key: InviteKeyState;
-  confirming: boolean;
-  busy: boolean;
-  outcome: InviteOutcome | null;
   /** 邀请里的线路是 Tailscale：队友要先做的那几步可以就地展开 */
   tailscaleNote: boolean;
   stepsOpen: boolean;
@@ -24,39 +15,20 @@ export type InviteSay = "reading" | "making" | "key" | "unsupported" | "failed";
 
 export interface InviteBlockView {
   say: InviteSay;
-  /** 消息与「复制这段话」 */
+  /** 框起来的那段话与「复制这段话」：只在码开好时有，没有码的那段话队友拿去也进不来 */
   message: boolean;
-  /** 旧版 Orbita 那条路的按钮：show = 按下去露出贴公钥的框，hide = 收起 */
-  pasteToggle: "show" | "hide" | null;
-  paste: boolean;
-  /** 「加上这把公钥」：null = 不出现 */
-  add: { enabled: boolean } | null;
-  confirm: { busy: boolean } | null;
-  outcome: InviteOutcome | null;
   /** Tailscale 那几步：shown = 正文里摆出来；toggle = 按钮现在是「看步骤」还是「收起步骤」 */
   steps: { shown: boolean; toggle: "show" | "hide" } | null;
 }
 
 export function inviteBlockOf(facts: InviteBlockFacts): InviteBlockView {
-  const waiting = !facts.fingerprintsRead || facts.code.s === "making";
   const say: InviteSay = !facts.fingerprintsRead ? "reading" : facts.code.s === "making" ? "making" : facts.code.s === "ok" ? "key" : facts.code.why;
-  // 带码时没人会发回公钥：框收在按钮后面；不带码时队友一定会发回公钥，框直接摆出来
-  const paste = !waiting && (facts.code.s === "none" || facts.pasteOpen);
-  const confirming = paste && facts.confirming && facts.key === "valid";
+  const message = facts.fingerprintsRead && facts.code.s === "ok";
   return {
     say,
-    message: !waiting,
-    pasteToggle: !waiting && facts.code.s === "ok" ? (facts.pasteOpen ? "hide" : "show") : null,
-    paste,
-    add: paste && !confirming ? { enabled: facts.key === "valid" } : null,
-    confirm: confirming ? { busy: facts.busy } : null,
-    outcome: paste ? facts.outcome : null,
-    steps: !waiting && facts.tailscaleNote ? { shown: facts.stepsOpen, toggle: facts.stepsOpen ? "hide" : "show" } : null,
+    message,
+    steps: message && facts.tailscaleNote ? { shown: facts.stepsOpen, toggle: facts.stepsOpen ? "hide" : "show" } : null,
   };
-}
-
-export function inviteOutcomeOf(result: CloudAuthorizeKeyResult): InviteOutcome {
-  return result.ok ? (result.added ? "added" : "already") : result.failure;
 }
 
 export interface InviteOpeningDeps {
