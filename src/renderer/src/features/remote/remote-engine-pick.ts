@@ -4,7 +4,8 @@
  * 已经开了的会话引擎定死：Claude Code 的会话只能是 Claude Code；Orbita 的会话只能在我的服务之间换。
  */
 import type { ProviderDto } from "@shared/provider";
-import { isRemoteAgentChoice, type PickerProvider, type RemoteAgentChoice, type RemoteAgentInfo, type RemotePickerPlan } from "../../../../shared/remote-agent.ts";
+import type { HandoffEnginePick } from "../../../../shared/handoff.ts";
+import { isRemoteAgentChoice, pickerProviderOf, type PickerProvider, type RemoteAgentChoice, type RemoteAgentInfo, type RemotePickerPlan } from "../../../../shared/remote-agent.ts";
 import type { ThinkingLevel } from "../../../../shared/thinking.ts";
 import type { ChoiceStorage } from "./remote-choice.ts";
 
@@ -58,21 +59,25 @@ export function storeEnginePick(host: string, dir: string, pick: RemoteEnginePic
 
 /** 本机菜单的同一个口径：开着、配好了钥匙（或不要钥匙）、声明了模型 */
 export function pickerProvidersOf(providers: readonly ProviderDto[]): PickerProvider[] {
-  return providers.map((provider) => ({
-    id: provider.id,
-    scheme: provider.auth.scheme,
-    baseUrl: provider.endpoint.baseUrl,
-    enabled: provider.disabled !== true,
-    usable:
-      provider.models.declared.length > 0 &&
-      (provider.auth.scheme === "api_key"
-        ? provider.auth.hasSecret
-        : provider.auth.scheme === "oauth"
-          ? provider.auth.loggedIn
-          : provider.auth.scheme === "env"
-            ? provider.auth.envKeys.length > 0
-            : true),
-  }));
+  return providers.map(pickerProviderOf);
+}
+
+/** 记着的「我的服务」那些（记成 Claude Code 的不算）：报给主进程，交接挑服务时用 */
+export function storedAgentPicks(storage: ChoiceStorage | null = browserStorage()): HandoffEnginePick[] {
+  const out: HandoffEnginePick[] = [];
+  for (const [key, raw] of Object.entries(readAll(storage))) {
+    if (!isRemoteAgentChoice(raw)) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(key);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed)) continue;
+    const [host, dir]: unknown[] = parsed;
+    if (typeof host === "string" && host !== "" && typeof dir === "string" && dir !== "") out.push({ host, dir, choice: raw });
+  }
+  return out;
 }
 
 function firstModel(providers: readonly ProviderDto[], ids: readonly string[], thinking: ThinkingLevel): RemoteAgentChoice | null {

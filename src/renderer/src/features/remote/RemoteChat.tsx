@@ -64,6 +64,7 @@ import { modelChipParts, ModelPickerMenu } from "../settings/model-menu";
 import { declaredThinkingLevels, modelPreferenceById } from "../settings/providers-view-model.ts";
 import { effectiveEnginePick, pickerProvidersOf, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
 import { showsInstallLine, useRunnerInstall } from "./runner-install-store.ts";
+import { reportEnginePicks } from "../chat/handoff-store.ts";
 import { RemoteAgentLineContext, type RemoteAgentLine } from "./remote-agent-line.ts";
 import "../settings/providers-view.css";
 
@@ -144,6 +145,7 @@ export function RemoteChat(props: {
   });
   const choosePick = (next: RemoteEnginePick): void => {
     storeEnginePick(target.host, target.dir, next);
+    reportEnginePicks();
     setStoredPick(next);
     setSessionPick(next);
   };

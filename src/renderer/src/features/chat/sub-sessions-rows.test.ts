@@ -8,6 +8,7 @@ import {
   elapsedText,
   groupPanelRows,
   handoffRowState,
+  handoffEngineLabel,
   handoffSecondLine,
   nextTickIn,
   panelGroupOf,
@@ -284,5 +285,19 @@ describe("交给互联电脑的那些（交接）", () => {
     strictEqual(handoffSecondLine({ ...view, state: "stopped", stoppedBy: "user" }, zh, when).text, zh.subSessions.stoppedByYou);
     // 交回了的不再说连不上：结果已经在手里
     strictEqual(handoffSecondLine({ ...view, state: "done", lastLine: "做完了", unreachableSince: 2000 }, zh, when).text, "做完了");
+  });
+
+  it("我自己的服务跑的：在跑时第二行是「在哪台上跑 · 型号 · 我的服务」；交回了照旧写结果；钥匙类失败不说成 Claude Code 登录失效", () => {
+    const own = { ...view, agent: { providerName: "DeepSeek", modelId: "deepseek-chat" } };
+    const names = (id: string): string => (id === "deepseek-chat" ? "DeepSeek Chat" : "");
+    strictEqual(handoffEngineLabel(own, names, zh), "DeepSeek Chat · 我的服务");
+    strictEqual(handoffEngineLabel(own, names, en), "DeepSeek Chat · my service");
+    strictEqual(handoffEngineLabel({ agent: { providerName: "X", modelId: "raw-id" } }, names, zh), "raw-id · 我的服务");
+    strictEqual(handoffEngineLabel({}, names, zh), "");
+    strictEqual(handoffSecondLine(own, zh, when, "DeepSeek Chat · 我的服务").text, "在 gpubox 上跑 · DeepSeek Chat · 我的服务");
+    strictEqual(handoffSecondLine(own, en, when, "DeepSeek Chat · my service").text, `${en.subSessions.handoff.runningOn("gpubox")} · DeepSeek Chat · my service`);
+    strictEqual(handoffSecondLine(view, zh, when).text, "在 gpubox 上跑");
+    strictEqual(handoffSecondLine({ ...own, state: "done", lastLine: "做完了" }, zh, when, "DeepSeek Chat · 我的服务").text, "做完了");
+    strictEqual(handoffSecondLine({ ...own, state: "failed", failure: { code: "auth", detail: "401 invalid api key" } }, zh, when).text, "gpubox 上这一轮失败了");
   });
 });

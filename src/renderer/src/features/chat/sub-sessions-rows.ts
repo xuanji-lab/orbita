@@ -389,11 +389,22 @@ export function handoffRowState(view: Pick<HandoffView, "state">): PanelRowState
   }
 }
 
+/**
+ * 我自己的服务跑的那条是哪个引擎：「型号 · 我的服务」（同链接会话的模型行）；Claude Code 跑的是空串。
+ * 写在在跑时的第二行与地点的悬停里，不占第一行：窄栏里第一行放不下，标题与它会一起被省略掉
+ */
+export function handoffEngineLabel(view: Pick<HandoffView, "agent">, modelName: (modelId: string) => string, t: Messages): string {
+  if (view.agent === undefined) return "";
+  const name = modelName(view.agent.modelId);
+  return `${name === "" ? view.agent.modelId : name} · ${t.remoteAgent.myService}`;
+}
+
 /** 交接行的第二行。`when` 把时刻写成「5 分钟前」（relativeTime；组件给，这里不碰界面时钟） */
 export function handoffSecondLine(
-  view: Pick<HandoffView, "state" | "host" | "lastLine" | "failure" | "stoppedBy" | "checkedAt" | "unreachableSince">,
+  view: Pick<HandoffView, "state" | "host" | "lastLine" | "failure" | "stoppedBy" | "checkedAt" | "unreachableSince" | "agent">,
   t: Messages,
   when: (at: number) => string,
+  engine = "",
 ): PanelSecondLine {
   const line = (text: string, tone: PanelSecondLine["tone"]): PanelSecondLine => ({ text, lead: null, since: null, mono: false, tone });
   const words = t.subSessions.handoff;
@@ -403,14 +414,15 @@ export function handoffSecondLine(
   }
   switch (view.state) {
     case "running":
-      return line(words.runningOn(view.host), "default");
+      return line(engine === "" ? words.runningOn(view.host) : `${words.runningOn(view.host)} · ${engine}`, "default");
     case "blocked":
       return line(view.lastLine ?? t.subSessions.rowStatus.waiting, "default");
     case "done":
       return line(view.lastLine ?? t.subSessions.rowStatus.done, "quiet");
     case "failed":
       // 分类是主信号；互联电脑上的原文（多半是英文）进行的悬停提示，不替换可读原因（同 channelEndText）
-      return line(view.failure?.code === "auth" ? words.failedAuth(view.host) : words.failed(view.host), "danger");
+      // 登录失效那一句说的是 Claude Code；我的服务那条的钥匙问题在悬停的原文里
+      return line(view.failure?.code === "auth" && view.agent === undefined ? words.failedAuth(view.host) : words.failed(view.host), "danger");
     default:
       return line(view.stoppedBy === "agent" ? words.stoppedByAgent : t.subSessions.stoppedByYou, "quiet");
   }
