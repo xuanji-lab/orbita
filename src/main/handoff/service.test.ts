@@ -739,6 +739,21 @@ describe("Claude Code 用不了时用这个人自己的服务", () => {
     assert.equal(records[0]?.host, "gpu-2");
   });
 
+  it("同一个工作区旧名字、现在的名字下各记着一家：现在名字下那家赢", async () => {
+    cloud.claude = "missing";
+    cloud.renamed = { gpubox: "gpu-2" };
+    cloud.list = [workspace("gpu-2", "/srv/shared/paper", "论文")];
+    providerList = [provider("kimi"), provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "gone", modelId: "x" }));
+    const svc = service();
+    svc.notePicks([
+      { host: "gpubox", dir: "/srv/shared/paper", choice: { providerId: "kimi", modelId: "kimi-chat", thinkingLevel: "low" } },
+      { host: "gpu-2", dir: "/srv/shared/paper", choice: { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" } },
+    ]);
+    await startOne(svc);
+    assert.deepEqual(cloud.sent[0]?.agent, { providerId: "deepseek", modelId: "deepseek-chat", thinkingLevel: "off" });
+  });
+
   it("跑在我的服务上时，不是 Claude Code 型号名的 model、不认识的 effort 都不拒，只说一句没用上", async () => {
     cloud.claude = "missing";
     providerList = [provider("deepseek")];

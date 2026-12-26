@@ -2,13 +2,15 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { RemoteSnapshot, RemoteWorkspace } from "../../../../shared/remote-sessions.ts";
-import { followRenamedTarget } from "./follow-rename.ts";
+import { marginOn, rememberMargin } from "./comments.ts";
+import { followRenamedTarget, migrateRenamedStores } from "./follow-rename.ts";
 import { linkedSessionsOf, linkedTargetOf } from "./linked-sessions.ts";
 import { remoteChoiceOf, renameChoiceHosts, setRemoteChoice } from "./remote-choice.ts";
 import { hostGone } from "./remote-chat.ts";
 import { remoteDraftOf, renameDraftHosts, setRemoteDraft } from "./remote-draft.ts";
 import { echoOf, renameEchoHosts, setEchoOf } from "./remote-echo.ts";
 import { renameEngineHosts, storedEnginePick, storeEnginePick } from "./remote-engine-pick.ts";
+import { renamedEntries } from "./renamed-keys.ts";
 
 const OLD = "old-box";
 const NEW = "lab";
@@ -66,6 +68,50 @@ describe("改名之后：本机记着的跟到新名字", () => {
     const other = { host: "other", dir: "/w" };
     assert.equal(followRenamedTarget(renamed, other), other);
     assert.equal(followRenamedTarget(undefined, target), target);
+  });
+});
+
+describe("改名之后：一次搬完本机记着的五份", () => {
+  test("草稿、引擎、模型与思考档、评论栏开合、发出去的那句都到新名字下；再搬一次什么都不写", () => {
+    const items = new Map<string, string>();
+    let writes = 0;
+    const storage = {
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        writes += 1;
+        items.set(key, value);
+      },
+    };
+    const global = globalThis as { localStorage?: unknown };
+    const before = global.localStorage;
+    global.localStorage = storage;
+    try {
+      const draft = { host: OLD, dir: "/w", sessionId: SID, isNew: false };
+      setRemoteDraft(draft, "写了一半");
+      storeEnginePick(OLD, "/w", pick);
+      setRemoteChoice(OLD, "/w", { model: "opus", effort: "high" });
+      rememberMargin(`cloud:${OLD}/ws-1/${SID}`, true);
+      setEchoOf({ host: OLD, dir: "/w2", sessionId: SID }, { turnId: "0123456789ab", text: "搬过去的那句", sentAt: 1, seenRunning: false } as Parameters<typeof setEchoOf>[1]);
+      writes = 0;
+      migrateRenamedStores(renamed);
+      assert.equal(remoteDraftOf({ ...draft, host: NEW }), "写了一半");
+      assert.deepEqual(storedEnginePick(NEW, "/w"), pick);
+      assert.deepEqual(remoteChoiceOf(NEW, "/w"), { model: "opus", effort: "high" });
+      assert.equal(marginOn(`cloud:${NEW}/ws-1/${SID}`, false), true);
+      assert.equal(echoOf({ host: NEW, dir: "/w2", sessionId: SID })?.text, "搬过去的那句");
+      assert.ok(writes > 0);
+      writes = 0;
+      migrateRenamedStores(renamed);
+      assert.equal(writes, 0);
+    } finally {
+      global.localStorage = before;
+    }
+  });
+
+  test("没有要换的键：回 null（调用方不写盘）", () => {
+    assert.equal(renamedEntries({ [JSON.stringify(["other", "/w"])]: 1, "not-json": 2 }, renamed), null);
+    assert.equal(renamedEntries({}, renamed), null);
+    assert.deepEqual(renamedEntries({ [JSON.stringify([OLD, "/w"])]: 1 }, renamed), { [JSON.stringify([NEW, "/w"])]: 1 });
   });
 });
 

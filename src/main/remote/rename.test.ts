@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessions.ts";
+import { currentCloudRef, type RemoteSnapshot, type RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import { findRemoteHost, parseRemoteConfig, renamedOf, serializeRemoteConfig, withRename, FORMER_NAMES_KEEP, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { HandoffStore } from "../handoff/store.ts";
@@ -174,6 +174,66 @@ describe("改名之后，改名前开着的照样能用", () => {
     } finally {
       await r.rig.cleanup();
     }
+  });
+});
+
+describe("改名之后，快照已换成新名字时按旧名字找这条会话", () => {
+  const OTHER_ID = testPersonId("b");
+  const run = async (author: string, agent: boolean): Promise<{ result: Awaited<ReturnType<RemoteChatService["send"]>>; calls: number }> => {
+    let calls = 0;
+    const config: RemoteConfig = { hosts: [host({ formerNames: [OLD], me: { id: ME_ID, name: "Alex" } })], links: [] };
+    const snapshot: RemoteSnapshot = {
+      renamed: { [OLD]: NEW },
+      workspaces: [
+        {
+          id: "ws-000000000001",
+          host: NEW,
+          dir: "/w",
+          name: "w",
+          me: ME_ID,
+          connection: { status: "online", syncedAt: 1 },
+          sessions: [{ host: NEW, dir: "/w", id: SID, title: "t", author: { id: author, name: "x" }, state: "idle", lastActiveAt: 1 }],
+          notes: NO_NOTES,
+        },
+      ],
+    };
+    const chat = new RemoteChatService({
+      exec: () => {
+        calls += 1;
+        return Promise.resolve({ code: 1, stdout: "", stderr: "no", timedOut: false, spawnError: null });
+      },
+      loadConfig: () => Promise.resolve(config),
+      getSnapshot: () => snapshot,
+      requestSidebarSync: () => undefined,
+      resolveLoginDir: () => Promise.resolve({ ok: true, claudeConfigDir: null }),
+    });
+    const result = await chat.send({
+      host: OLD,
+      dir: "/w",
+      sessionId: SID,
+      isNew: false,
+      text: "接着说",
+      ...(agent ? { agent: { providerId: "north", modelId: "north-a", thinkingLevel: "off" as const } } : {}),
+    });
+    return { result, calls };
+  };
+
+  test("用我的服务接着改名前开的一条 Claude Code 会话：认出是 Claude Code 跑的，说引擎不对，不去那台电脑", async () => {
+    const { result, calls } = await run(ME_ID, true);
+    assert.equal(!result.started && "failure" in result ? result.failure : null, "engine");
+    assert.equal(calls, 0);
+  });
+
+  test("改名前打开的队友的会话：认出不是我的，只读，不去那台电脑", async () => {
+    const { result, calls } = await run(OTHER_ID, false);
+    assert.equal(!result.started && "failure" in result ? result.failure : null, "read-only");
+    assert.equal(calls, 0);
+  });
+
+  test("cloud: 引用里一个旧名字是另一个的前缀（到 / 为止）：按长的那个换", () => {
+    const renamed = { lab: "first", "lab/gpu": "second" };
+    assert.equal(currentCloudRef(renamed, `cloud:lab/gpu/ws-1/${SID}`), `cloud:second/ws-1/${SID}`);
+    assert.equal(currentCloudRef(renamed, `cloud:lab/ws-1/${SID}`), `cloud:first/ws-1/${SID}`);
   });
 });
 

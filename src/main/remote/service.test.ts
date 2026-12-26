@@ -201,6 +201,21 @@ describe("RemoteService", () => {
     service.stop();
   });
 
+  test("设置里改过名：快照用现在的名字、带 renamed；没改过名的不带", async () => {
+    const host = CONFIG.hosts[0];
+    assert.ok(host !== undefined);
+    const renamedConfig: RemoteConfig = { hosts: [{ ...host, name: "gpu-2", formerNames: ["gpubox"] }], links: [] };
+    const renamedService = makeService({ config: renamedConfig });
+    const after = await renamedService.list();
+    assert.deepEqual(after?.renamed, { gpubox: "gpu-2" });
+    assert.equal(after?.workspaces[0]?.host, "gpu-2");
+    renamedService.stop();
+    const plain = makeService({});
+    const snapshot = await plain.list();
+    assert.ok(snapshot !== null && !("renamed" in snapshot));
+    plain.stop();
+  });
+
   test("内容长时间没变：按心跳间隔补推一次（刷新「上次同步」显示）", async () => {
     const service = makeService({ intervalMs: 20, heartbeatMs: 70 });
     const sub = makeSubscriber();

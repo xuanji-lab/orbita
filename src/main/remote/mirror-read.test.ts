@@ -784,6 +784,32 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
     await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "follows after resume");
   });
 
+  test("开着的视图在电脑改名之后照样跟：快照换成新名字、带 renamed 时按旧名字打开的那个视图也接上", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const config: RemoteConfig = { hosts: [host("cloud-t", READER, "Alex Lin")], links: [] };
+    const reader = await makeReader(config, 600_000);
+    assert.ok(reader.snapshot !== null && !("renamed" in reader.snapshot));
+    const ref = refOf(reader.snapshot, S1);
+    const pushes = await open(reader, ref);
+    await waitFor(async () => reader.chat.followState(ref) === "live", WITHIN, "follow live");
+
+    await h.store.relocate(S1, WS_PRIVATE, "/repo/private");
+    await waitFor(async () => last(pushes)?.ok === false, WITHIN, "open view told");
+    await reader.refresh();
+    config.hosts = config.hosts.map((entry) => ({ ...entry, name: "Lab box 2", formerNames: [BOX] }));
+    await h.store.relocate(S1, WS_SHARED, "/repo/game");
+    await h.store.record(S1, userItem("改名后写的"));
+    await settled(linkId, S1);
+    await reader.refresh();
+    assert.deepEqual(reader.snapshot?.renamed, { [BOX]: "Lab box 2" });
+    assert.equal(refOf(reader.snapshot, S1).host, "Lab box 2");
+    await waitFor(async () => resumedAfterMissing(pushes), WITHIN, "view resumed");
+    await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "equal to owner");
+  });
+
   test("关联目录在互联电脑上被删、主人下一次同步按同一个关联 id 重建：视图中间说「不再共享」，之后自己接上", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
