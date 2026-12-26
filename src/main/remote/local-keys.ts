@@ -19,9 +19,12 @@ const DEFAULT_PUBLIC_KEYS = ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub", "id
 const MAX_BYTES = 16 * 1024;
 
 export async function readLocalPublicKeys(home: string): Promise<CloudPublicKey[]> {
-  const dir = join(home, ".ssh");
+  return readPublicKeysIn(join(home, ".ssh"), DEFAULT_PUBLIC_KEYS);
+}
+
+export async function readPublicKeysIn(dir: string, files: readonly string[]): Promise<CloudPublicKey[]> {
   const keys: CloudPublicKey[] = [];
-  for (const file of DEFAULT_PUBLIC_KEYS) {
+  for (const file of files) {
     const text = await readPlainFile(join(dir, file));
     if (text === null) continue;
     const parsed = parsePublicKey(text);
@@ -64,14 +67,18 @@ async function present(path: string): Promise<boolean> {
 }
 
 export async function generateLocalKey(home: string, run: LocalRunner = runLocal): Promise<CloudGenerateKeyResult> {
-  const dir = join(home, ".ssh");
+  return generateKeyIn(join(home, ".ssh"), run, []);
+}
+
+/** extraArgs 接在 ssh-keygen 的参数后面（如 -C 注释） */
+export async function generateKeyIn(dir: string, run: LocalRunner, extraArgs: readonly string[]): Promise<CloudGenerateKeyResult> {
   const privatePath = join(dir, "id_ed25519");
   const publicPath = `${privatePath}.pub`;
   if ((await present(privatePath)) || (await present(publicPath))) {
     return { ok: false, failure: "exists", detail: `${privatePath} already exists` };
   }
   try {
-    // 只在 ~/.ssh 不在时新建（700）；已经在的不改它的权限
+    // 只在目录不在时新建（700）；已经在的不改它的权限
     await mkdir(dir, { recursive: true, mode: 0o700 });
   } catch (error) {
     return { ok: false, failure: "failed", detail: error instanceof Error ? error.message : String(error) };
@@ -84,7 +91,7 @@ export async function generateLocalKey(home: string, run: LocalRunner = runLocal
   }
   try {
     const fresh = join(work, "id_ed25519");
-    const made = await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", fresh], 60_000);
+    const made = await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", fresh, ...extraArgs], 60_000);
     if (made.code !== 0) {
       return { ok: false, failure: "failed", detail: (made.spawnError ?? made.stderr).trim().slice(0, 300) || `exit ${String(made.code)}` };
     }
@@ -108,6 +115,6 @@ export async function generateLocalKey(home: string, run: LocalRunner = runLocal
   } finally {
     await rm(work, { recursive: true, force: true });
   }
-  const key = (await readLocalPublicKeys(home)).find((candidate) => candidate.file === "id_ed25519.pub");
+  const key = (await readPublicKeysIn(dir, ["id_ed25519.pub"]))[0];
   return key === undefined ? { ok: false, failure: "failed", detail: `${publicPath} is not a readable public key` } : { ok: true, key };
 }

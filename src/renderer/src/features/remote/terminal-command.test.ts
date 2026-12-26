@@ -1,10 +1,12 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { parsePublicKey } from "../../../../shared/remote-setup.ts";
 import { authorizeKeyCommand } from "./setup-guide.ts";
-import { claudeLoginRemote, passwordKeyCommand, quoteArg, shellKindOf, sshSessionCommand } from "./terminal-command.ts";
+import { relayPrepareCommand } from "./relay-prepare.ts";
+import { teamAccountCommand } from "./team-account.ts";
+import { claudeLoginRemote, passwordKeyCommand, quoteArg, setTerminalOwnKey, shellKindOf, sshSessionCommand } from "./terminal-command.ts";
 
 function field(bytes: Buffer): Buffer {
   const length = Buffer.alloc(4);
@@ -100,5 +102,42 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(sshSessionCommand("dev@host", "cmd", 'echo "x"'), null);
     strictEqual(sshSessionCommand("dev@host", "cmd", "100% of 50%"), null);
     strictEqual(sshSessionCommand("dev@host", "cmd", "echo x"), 'ssh -t -- dev@host "echo x"');
+  });
+});
+
+describe("开发版自己一把钥匙：交给终端的 ssh 也只用它", () => {
+  const key = "/Users/b/Library/Application Support/orbita-dev-b/ssh/id_ed25519";
+  const identity = ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"];
+  afterEach(() => setTerminalOwnKey(null));
+
+  it("输密码加公钥、连上去：身份那一段在目标之前，带空格的路径是一个参数", () => {
+    setTerminalOwnKey(key);
+    const pub = edLine();
+    const parsed = parsePublicKey(pub);
+    ok(parsed.ok);
+    const password = passwordKeyCommand("dev@10.0.0.5:2201", pub, "posix");
+    ok(password !== null);
+    deepStrictEqual(posixArgs(password), [...identity, "-p", "2201", "--", "dev@10.0.0.5", authorizeKeyCommand(parsed)]);
+    const session = sshSessionCommand("dev@host", "posix", "claude");
+    ok(session !== null);
+    deepStrictEqual(posixArgs(session), ["-t", ...identity, "--", "dev@host", "claude"]);
+    strictEqual(sshSessionCommand("dev@host", "powershell"), `ssh -t -i '${key}' -o IdentitiesOnly=yes -o IdentityAgent=none -- dev@host`);
+    strictEqual(sshSessionCommand("dev@host", "cmd"), `ssh -t -i "${key}" -o IdentitiesOnly=yes -o IdentityAgent=none -- dev@host`);
+  });
+
+  it("团队账号脚本与中转站准备经同一处，也带上", () => {
+    setTerminalOwnKey(key);
+    const team = teamAccountCommand({ user: "root", host: "box", port: null }, "true", "posix");
+    ok(team !== null);
+    deepStrictEqual(posixArgs(team).slice(0, 7), ["-t", ...identity]);
+    const relay = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 2200, "true", "posix");
+    ok(relay !== null);
+    deepStrictEqual(posixArgs(relay).slice(0, 7), ["-t", ...identity]);
+  });
+
+  it("设回 null：与从没设过一字不差", () => {
+    setTerminalOwnKey(key);
+    setTerminalOwnKey(null);
+    strictEqual(sshSessionCommand("dev@host:2201", "posix"), "ssh -t -p 2201 -- dev@host");
   });
 });

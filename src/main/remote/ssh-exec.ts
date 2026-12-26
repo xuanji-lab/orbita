@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { RemoteOfflineReason } from "../../shared/remote-sessions.ts";
 import { parseSshAddress, sshLogin, type CloudUnreachable } from "../../shared/remote-setup.ts";
+import { ownSshKeyPath, sshIdentityArgs } from "./ssh-identity.ts";
 
 export interface SshExecRequest {
   /** 如 100.64.0.10、dev@host 或 dev@host:2201；spawn 前由 sshTargetArgs 拆端口 */
@@ -61,7 +62,7 @@ export function buildSshArgs(target: string, controlPath: string | null, connect
     args.push("-o", "ControlMaster=auto", "-o", `ControlPath=${controlPath}`, "-o", "ControlPersist=60");
   }
   // "--" 之后是目标：目标以 - 开头也不会被当选项
-  args.push(...sshTargetArgs(target));
+  args.push(...sshIdentityArgs(), ...sshTargetArgs(target));
   return args;
 }
 
@@ -155,9 +156,13 @@ export function patientExecutor(exec: SshExecutor, now: () => number = () => Dat
 /**
  * unix socket 路径上限 macOS 104 / Linux 108 字符、OpenSSH 还要加临时后缀，所以目录短、文件名是目标的哈希。
  * 哈希的是整个地址（含端口）：只差端口的两台各用各的连接。目录 0700——socket 能被别人用就等于 ssh 身份借出去了。
+ * 用自己一把钥匙的实例连同那把钥匙一起哈希：同一账户下另一个实例开好的连接是另一个人的身份。
  */
-export function controlSocketPath(target: string, baseDir: string): string {
-  const hash = createHash("sha256").update(target).digest("hex").slice(0, 16);
+export function controlSocketPath(target: string, baseDir: string, ownKey: string | null = ownSshKeyPath()): string {
+  const hash = createHash("sha256")
+    .update(ownKey === null ? target : `${target}\n${ownKey}`)
+    .digest("hex")
+    .slice(0, 16);
   return join(baseDir, `cm-${hash}`);
 }
 

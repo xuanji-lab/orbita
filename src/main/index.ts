@@ -72,6 +72,7 @@ import {
 import { IntentIngestTracker } from "./agent/intent-ingest.ts";
 import { postIntentIngest, postIntentInvalidate } from "./agent/intent-lab-client.ts";
 import { effectiveIntentSettings } from "../shared/settings.ts";
+import { OWN_SSH_KEY_ARG } from "../shared/remote-ssh-identity.ts";
 import { broadcastChannelEvent, broadcastClosureNotices, registerChannelIpc } from "./channel/ipc.ts";
 import { HandoffStore } from "./handoff/store.ts";
 import { HandoffService } from "./handoff/service.ts";
@@ -177,7 +178,7 @@ import { mirrorComments, observeKept, startFixtureKept } from "./comments/kept-w
 import { PersonPictureStore } from "./remote/pictures.ts";
 import type { MeNames } from "./remote/me-names.ts";
 import { ViewCache } from "./remote/view-cache.ts";
-import { readLocalPublicKeys } from "./remote/local-keys.ts";
+import { ownKeyPathFor, ownSshKeyPath, personPublicKeys, setOwnSshKey } from "./remote/ssh-identity.ts";
 import { MirrorService } from "./remote/mirror.ts";
 import { localOutputs } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
@@ -275,6 +276,7 @@ const devDirs = devDataDirs({
 });
 // 显式给了 `--user-data-dir`（CDP 验收用隔离目录的惯例）就听它的：不然这里会把隔离目录盖回 orbita-dev
 if (devDirs !== null && !app.commandLine.hasSwitch("user-data-dir")) app.setPath("userData", devDirs.userData);
+setOwnSshKey(ownKeyPathFor({ packaged: app.isPackaged, env: process.env, userData: app.getPath("userData") }));
 
 /*
  * 假麦克风（只给开发版的无人验收用）：夜里没人点系统的麦克风授权框，也不许替用户改系统设置，
@@ -475,11 +477,16 @@ function createMainWindow(
  * WebContentsView 里，不加载任何 preload（browser/sandbox.ts）。
  */
 function rendererPreferences(theme: ThemePreference, language: Language | undefined): WebPreferences {
+  const ownKey = ownSshKeyPath();
   return {
     ...SECURITY_INVARIANTS,
     preload: join(__dirname, "../preload/index.js"),
     // 语言同理（`--orbita-language=`，preload 的 readInitialLanguage）：没选过就不传
-    additionalArguments: [`--orbita-theme=${theme}`, ...(language === undefined ? [] : [`--orbita-language=${language}`])],
+    additionalArguments: [
+      `--orbita-theme=${theme}`,
+      ...(language === undefined ? [] : [`--orbita-language=${language}`]),
+      ...(ownKey === null ? [] : [`${OWN_SSH_KEY_ARG}${ownKey}`]),
+    ],
   };
 }
 
@@ -723,7 +730,7 @@ void app.whenReady().then(async () => {
     // 本机记着的每台互联电脑的名册（roster-cache.ts）：连不上时设置页照样列成员与管理员；fixture 不走这里
     rosterPath: join(configDir, "remote-roster.json"),
     // 起名 / 认领 / 探测时报给助手的本机公钥（ssh 默认身份的 *.pub，与添加引导里列的同一份）：记在我名下，移除我时据此删钥
-    localKeys: async () => (await readLocalPublicKeys(homedir())).map((key) => key.line),
+    localKeys: async () => (await personPublicKeys()).map((key) => key.line),
     exec: routedExec,
     homeExec: createSystemSshExecutor(),
     requestSidebarSync: () => {
@@ -836,7 +843,7 @@ void app.whenReady().then(async () => {
           configPath: join(configDir, "remote.json"),
           exec: routedExec,
           storePath: join(configDir, "remote-teams.json"),
-          localKeys: async () => (await readLocalPublicKeys(homedir())).map((key) => key.line),
+          localKeys: async () => (await personPublicKeys()).map((key) => key.line),
           rosters: () => cloudSetup.rosterPeople(),
           requestSidebarSync: () => void remoteService.sync(),
           removeHost: async (id) => void (await cloudSetup.remove(id)),

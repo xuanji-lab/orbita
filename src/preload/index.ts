@@ -51,6 +51,7 @@ import { rightPanelMemoryApi } from "./api/right-panel-memory.ts";
 import { windowApi } from "./api/window.ts";
 import { workspaceApi } from "./api/workspace.ts";
 import { readInitialLanguage, readInitialTheme } from "./initial-theme.ts";
+import { readOwnSshKeyArg } from "../shared/remote-ssh-identity.ts";
 
 const api = {
   agent: agentApi,
@@ -115,6 +116,8 @@ const api = {
   initialTheme: readInitialTheme(process.argv),
   /** 冷启动第一帧的语言偏好（`--orbita-language=`），同 initialTheme；没选过语言是 null */
   initialLanguage: readInitialLanguage(process.argv),
+  /** 开发版 ORBITA_DEV_OWN_KEY=1 时这个实例自己那把私钥的路径（`--orbita-own-ssh-key=`），否则 null；同 initialTheme 是同步常量 */
+  ownSshKey: readOwnSshKeyArg(process.argv),
 } as const;
 
 export type OrbitaApi = typeof api;

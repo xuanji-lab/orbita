@@ -21,6 +21,7 @@ import {
 import { writeJsonAtomic } from "../atomic-write.ts";
 import type { OfferedHostKey } from "./host-key.ts";
 import type { LocalRunner } from "./local-run.ts";
+import { sshIdentityArgs } from "./ssh-identity.ts";
 import { PATIENT_CONNECT_TIMEOUT_S, sshTargetArgs } from "./ssh-exec.ts";
 
 /** 问登录方式的那一次 ssh：不认证、不复用别的连接、不转发；主机密钥照用户平时的 known_hosts 严格查 */
@@ -35,7 +36,7 @@ export function authMethodsArgs(target: string): string[] {
     "ForwardAgent=no",
     "PermitLocalCommand=no",
   ];
-  return [...options.flatMap((option) => ["-o", option]), "-T", ...sshTargetArgs(target), "true"];
+  return [...options.flatMap((option) => ["-o", option]), "-T", ...sshIdentityArgs(), ...sshTargetArgs(target), "true"];
 }
 
 /**
