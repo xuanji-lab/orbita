@@ -1805,7 +1805,6 @@ export function App() {
   }, [session, t]);
   /** 抽屉选择器要排除的：主槽正看着的那条（它已经在中间了） */
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
-  useEffect(() => setDrawerReading(null), [mainSessionId, remoteChat?.host, remoteChat?.dir, remoteChat?.sessionId]);
   const [panelClaim, setPanelClaim] = useState(NO_PANEL_CLAIM);
   const mainKey = `${mainSessionId ?? ""}\n${remoteChat?.host ?? ""}\n${remoteChat?.dir ?? ""}\n${remoteChat?.sessionId ?? ""}`;
   const claimNow = nextPanelClaim(panelClaim, shownPanel, mainKey, drawerReading);

@@ -75,6 +75,11 @@ for (const panel of ["review", "files"] as const satisfies readonly ClaimablePan
       assert.equal(nextPanelClaim(before, panel, "another-session", sam).claim, null);
     });
 
+    test("主对话区刚换了会话、右栏前面仍是那条标签：这时点就借它；换会话之前借着的照样结束", () => {
+      assert.equal(claimOf(walk([["drawer", sam], ["main", "another-session"], [panel, sam]]), panel), sam);
+      assert.equal(walk([["drawer", sam], [panel, sam], ["main", "another-session"]]).claim, null);
+    });
+
     test("「看本机的…」立刻结束借期，面板不变；没借时原样返回", () => {
       const released = releasePanelClaim(walk([["drawer", sam], [panel, sam]]));
       assert.equal(released.claim, null);
