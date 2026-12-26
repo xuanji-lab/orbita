@@ -145,6 +145,8 @@ import { PAPER_CHAT_WIDTH_RANGE } from "@shared/settings";
 import { TerminalPanel } from "./features/terminal/TerminalPanel";
 import { RunInTerminalContext, type TerminalInput } from "./features/terminal/terminal-input.ts";
 import { ReviewPanel } from "./features/review/ReviewPanel";
+import { RemoteReviewPanel } from "./features/review/RemoteReviewPanel";
+import { NO_REVIEW_CLAIM, nextReviewClaim, releaseReviewClaim, reviewPanelTargetOf, showsBackToLocal } from "./features/review/remote-review-panel.ts";
 import { DocsPanel } from "./features/doc-panel/DocsPanel";
 import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
 import { liveFileOpen, onOpenPanelRequest, onOpenPluginBoardRequest, onOpenProgressRequest, requestOpenPanel } from "./shell/open-panel.ts";
@@ -1456,6 +1458,7 @@ export function App() {
   };
   /** 右栏里开着读的别人的会话（辅助对话的标签，排在停靠的后面）：只活在这次运行里 */
   const [readings, setReadings] = useState<RemoteReading[]>([]);
+  const [drawerReading, setDrawerReading] = useState<RemoteChatTarget | null>(null);
   /**
    * 打开一条互联电脑上的会话（侧栏、同伴页、read_others 的卡、气泡里的胶囊、交接都走这里）：
    * 我的在主对话区；别人的开在右栏的标签里，主对话区（连同输入框里的草稿）原样不动
@@ -1780,6 +1783,19 @@ export function App() {
   }, [session, t]);
   /** 抽屉选择器要排除的：主槽正看着的那条（它已经在中间了） */
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
+  useEffect(() => setDrawerReading(null), [mainSessionId, remoteChat?.host, remoteChat?.dir, remoteChat?.sessionId]);
+  const [reviewClaim, setReviewClaim] = useState(NO_REVIEW_CLAIM);
+  const mainKey = `${mainSessionId ?? ""}\n${remoteChat?.host ?? ""}\n${remoteChat?.dir ?? ""}\n${remoteChat?.sessionId ?? ""}`;
+  const claimNow = nextReviewClaim(reviewClaim, shownPanel, mainKey, drawerReading);
+  if (claimNow !== reviewClaim) setReviewClaim(claimNow);
+  const reviewTarget = reviewPanelTargetOf(remoteChat, claimNow.claim);
+  const backToLocal = showsBackToLocal(remoteChat, mainSessionId, claimNow.claim);
+  const reviewSessionState =
+    reviewTarget.kind !== "remote" || remoteSnapshot === null || remoteSnapshot === "loading"
+      ? null
+      : (remoteSnapshot.workspaces
+          .find((w) => w.host === reviewTarget.target.host && w.dir === reviewTarget.target.dir)
+          ?.sessions.find((entry) => entry.id === reviewTarget.target.sessionId)?.state ?? null);
   /** 「这条任务」头一行的在跑 / 等你：与侧栏状态饼同一个推导（runStateOf，含子会话），所以要 meta */
   const mainMeta = mainSessionId === null ? undefined : session.sessions.find((meta) => meta.id === mainSessionId);
   /** 右栏只读视图里的引用卡放进哪：主区此刻是一条能写的本机对话才收 */
@@ -2603,7 +2619,14 @@ export function App() {
                   （不会把上一条会话停的那一层原样带过去）；淡入动画仍只跟面板种类走。
                   文件 / 终端 / 辅助对话不重挂（它们的状态本就全局共用或另有清理） */}
               <Fragment key={hasSubLayer(shownPanel) ? `${railCtx.owner ?? ""}#${railCtx.epoch}` : "-"}>
-              {shownPanel === "files" && remoteFolderWorkspace !== null ? (
+              {shownPanel === "review" && reviewTarget.kind === "remote" ? (
+                <RemoteReviewPanel
+                  key={`${reviewTarget.target.host}:${reviewTarget.target.dir}`}
+                  target={reviewTarget.target}
+                  sessionState={reviewSessionState}
+                  {...(backToLocal ? { onShowLocal: () => setReviewClaim(releaseReviewClaim) } : {})}
+                />
+              ) : shownPanel === "files" && remoteFolderWorkspace !== null ? (
                 // 本地工作区的附加文件夹住在文件面板里：互联电脑上的共享工作区也放在这个位置
                 <RemoteFolders workspace={remoteFolderWorkspace} onChanged={() => void api.remote.list().then(setRemoteSnapshot)} />
               ) : remoteChat !== null &&
@@ -2704,6 +2727,7 @@ export function App() {
                   }}
                   onOpenLinkedSession={openLinkedSession}
                   commentsOf={(target) => commentsOf(target, "panel")}
+                  onReadingShown={setDrawerReading}
                   onDockedChange={(list) =>
                     changeDocked(
                       // 没发过首条消息的新任务占位不是 task，不落盘——重启后从选择卡重新开

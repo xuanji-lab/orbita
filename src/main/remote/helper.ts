@@ -5466,6 +5466,453 @@ def cmd_enrol(invite_id, stream):
     return mutate_entries(home, "invites", mutate)
 
 
+# 「审查改动」：共享工作区主文件夹与附加文件夹的 git 状态、单个文件的改动，只读。
+# 仓库是放它的人的，它的配置可以指定要跑的程序：git 只按参数数组起、不经 shell；不拿锁（--no-optional-locks），
+# 不跑外部 diff / textconv / fsmonitor / 过滤器 / 钩子 / 分页器，不进子模块（那里是另一份配置），不问凭据。
+# 每份输出有上限，整次调用有时限：超时说超时，不当成「没有改动」。
+REVIEW_MAX_FILES = 500
+REVIEW_LIST_MAX_BYTES = 4194304
+# 与 shared/review.ts 的 REVIEW_DIFF_MAX_BYTES 同一个数：超过它的改动应用那边也不画
+REVIEW_DIFF_MAX_BYTES = 1048576
+REVIEW_COUNT_MAX_BYTES = 1048576
+REVIEW_COUNT_BUDGET = 8388608
+REVIEW_SNIFF_BYTES = 8000
+REVIEW_TIME_MAX_MS = 20000
+REVIEW_STDERR_MAX = 4096
+REVIEW_GIT_CONFIG = [
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.pager=cat",
+    "-c", "core.quotepath=false",
+    "-c", "core.untrackedCache=false",
+    "-c", "diff.external=",
+    "-c", "color.ui=false",
+    "-c", "status.relativePaths=true",
+    "-c", "credential.helper=",
+]
+
+
+class ReviewTimeout(Exception):
+    pass
+
+
+class ReviewNoGit(Exception):
+    pass
+
+
+def review_env():
+    # 远端 shell 里带着的 GIT_DIR / GIT_EXTERNAL_DIFF / GIT_CONFIG_PARAMETERS 之类一律不带过去
+    env = {}
+    for key, value in os.environ.items():
+        if key.startswith("GIT_") or key in ("PAGER", "LESS", "EDITOR", "VISUAL"):
+            continue
+        env[key] = value
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_LITERAL_PATHSPECS"] = "1"
+    env["GIT_PAGER"] = "cat"
+    env["PAGER"] = "cat"
+    env["LC_ALL"] = "C"
+    return env
+
+
+def review_kill(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def review_git(argv, cwd, deadline, limit, extra=()):
+    if deadline - time.monotonic() <= 0:
+        raise ReviewTimeout()
+    command = ["git", "--no-pager", "--no-optional-locks"] + REVIEW_GIT_CONFIG + list(extra) + list(argv)
+    try:
+        proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=review_env(), close_fds=True, start_new_session=True)
+    except FileNotFoundError as error:
+        if error.filename not in (None, "git"):
+            raise
+        raise ReviewNoGit()
+    out = bytearray()
+    err = bytearray()
+    out_fd = proc.stdout.fileno()
+    err_fd = proc.stderr.fileno()
+    pending = [out_fd, err_fd]
+    truncated = False
+    try:
+        while pending:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ReviewTimeout()
+            ready, _, _ = select.select(pending, [], [], left)
+            for fd in ready:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    pending.remove(fd)
+                    continue
+                if fd == out_fd:
+                    if len(out) + len(chunk) > limit:
+                        out.extend(chunk[:limit - len(out)])
+                        truncated = True
+                        pending = []
+                        break
+                    out.extend(chunk)
+                elif len(err) < REVIEW_STDERR_MAX:
+                    err.extend(chunk[:REVIEW_STDERR_MAX - len(err)])
+        if truncated:
+            review_kill(proc)
+            return None, bytes(out), bytes(err), True
+        try:
+            code = proc.wait(timeout=max(0.05, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise ReviewTimeout()
+        return code, bytes(out), bytes(err), False
+    finally:
+        if proc.poll() is None:
+            review_kill(proc)
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+def review_message(err):
+    text = err.decode("utf-8", "replace").strip()
+    return text.splitlines()[0][:300] if text else ""
+
+
+def review_failed(code, err):
+    message = review_message(err)
+    if "dubious ownership" in message or "safe.directory" in message:
+        return {"kind": "error", "code": "unsafe", "message": message}
+    if "nknown option" in message:
+        return {"kind": "error", "code": "old-git", "message": message}
+    return {"kind": "error", "code": "failed", "message": message or ("git exited with code " + str(code))}
+
+
+def review_filter_overrides(cwd, deadline):
+    # 过滤器（clean / smudge / process，git-lfs 也是一种）在 status / diff 比内容时会被跑：把这个仓库配置里点名的每一个都改成空
+    code, out, err, truncated = review_git(["config", "--null", "--name-only", "--get-regexp", "^filter\\."], cwd, deadline, 65536)
+    if truncated:
+        raise HelperError("failed", "too many filter drivers in this repository's configuration")
+    if code not in (0, 1):
+        return None, review_failed(code, err)
+    names = set()
+    for raw in out.split(b"\0"):
+        key = raw.decode("utf-8", "surrogateescape").strip()
+        if not key.startswith("filter.") or key.count(".") < 2:
+            continue
+        name = key[len("filter."):key.rindex(".")]
+        if "=" in name or "\n" in name:
+            return None, {"kind": "error", "code": "failed", "message": "a filter driver name this panel cannot neutralise"}
+        names.add(name)
+    extra = []
+    for name in sorted(names):
+        for field in ("clean", "smudge", "process"):
+            extra += ["-c", "filter." + name + "." + field + "="]
+        extra += ["-c", "filter." + name + ".required=false"]
+    return extra, None
+
+
+def review_prepare(real, deadline):
+    code, out, err, _truncated = review_git(["rev-parse", "--is-inside-work-tree", "--show-prefix"], real, deadline, 65536)
+    lines = out.split(b"\n")
+    if code != 0 or lines[0].strip() != b"true":
+        failed = review_failed(code, err)
+        if failed["code"] in ("unsafe", "old-git"):
+            return None, failed
+        return None, {"kind": "not-repo"}
+    prefix = review_decode(lines[1]) if len(lines) > 1 else ""
+    extra, failed = review_filter_overrides(real, deadline)
+    if failed is not None:
+        return None, failed
+    code, _out, _err, _truncated = review_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], real, deadline, 4096, extra)
+    if code == 0:
+        return {"base": "HEAD", "extra": extra, "prefix": prefix}, None
+    # 还没有提交：对着空树比（--stdin 读空输入，不写对象、不碰过滤器；sha1 / sha256 仓库各得各的空树）
+    code, out, err, _truncated = review_git(["hash-object", "-t", "tree", "--stdin"], real, deadline, 4096, extra)
+    if code != 0:
+        return None, review_failed(code, err)
+    return {"base": out.strip().decode("ascii", "replace"), "extra": extra, "prefix": prefix}, None
+
+
+def review_decode(raw):
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def review_parse_status(data, prefix):
+    # porcelain 的路径总是相对仓库根（不看 status.relativePaths），换成相对这个文件夹；不在它里面的不要
+    def local(raw):
+        path = review_decode(raw)
+        return path[len(prefix):] if path.startswith(prefix) else None
+
+    entries = []
+    parts = data.split(b"\0")
+    index = 0
+    while index < len(parts):
+        record = parts[index]
+        index += 1
+        if not record:
+            continue
+        tag = record[:1]
+        if tag == b"1":
+            fields = record.split(b" ", 8)
+            if len(fields) < 9:
+                continue
+            entries.append({"type": "1", "xy": fields[1].decode("ascii", "replace"), "path": local(fields[8])})
+        elif tag == b"2":
+            fields = record.split(b" ", 9)
+            if len(fields) < 10 or index >= len(parts):
+                continue
+            origin = parts[index]
+            index += 1
+            entry = {"type": "2", "xy": fields[1].decode("ascii", "replace"), "path": local(fields[9])}
+            if local(origin):
+                entry["from"] = local(origin)
+            entries.append(entry)
+        elif tag == b"u":
+            fields = record.split(b" ", 10)
+            if len(fields) < 11:
+                continue
+            entries.append({"type": "u", "xy": fields[1].decode("ascii", "replace"), "path": local(fields[10])})
+        elif tag == b"?" and len(record) > 2:
+            entries.append({"type": "?", "xy": "??", "path": local(record[2:])})
+    return [entry for entry in entries if entry["path"]]
+
+
+def review_parse_numstat(data):
+    # numstat -z 的改名记录是「增\t删\t」后跟原路径与新路径两段（各以 NUL 结尾）
+    stats = {}
+    parts = data.split(b"\0")
+    index = 0
+    while index < len(parts):
+        record = parts[index]
+        index += 1
+        if not record:
+            continue
+        fields = record.split(b"\t", 2)
+        if len(fields) != 3:
+            continue
+        added, removed, path = fields
+        if path == b"":
+            if index + 1 >= len(parts):
+                break
+            path = parts[index + 1]
+            index += 2
+        binary = added == b"-" or removed == b"-"
+        try:
+            counts = (0, 0) if binary else (int(added), int(removed))
+        except ValueError:
+            continue
+        stats[review_decode(path)] = {"added": counts[0], "removed": counts[1], "binary": binary}
+    return stats
+
+
+def review_sniff(fd):
+    head = os.pread(fd, REVIEW_SNIFF_BYTES, 0)
+    return b"\0" in head
+
+
+def review_untracked_stat(real, path, budget):
+    full = os.path.join(real, path)
+    try:
+        st = os.lstat(full)
+    except OSError:
+        return {"added": 0, "removed": 0, "binary": False, "linesUnknown": True}
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            target = os.readlink(full)
+        except OSError:
+            target = ""
+        return {"added": 0, "removed": 0, "binary": False, "symlink": target[:300]}
+    fd, _problem = open_regular(full)
+    if fd is None:
+        return {"added": 0, "removed": 0, "binary": False, "linesUnknown": True}
+    try:
+        size = os.fstat(fd).st_size
+        if size > REVIEW_COUNT_MAX_BYTES or size > budget[0]:
+            return {"added": 0, "removed": 0, "binary": review_sniff(fd), "linesUnknown": True}
+        data = os.pread(fd, size, 0)
+        budget[0] -= len(data)
+    except OSError:
+        return {"added": 0, "removed": 0, "binary": False, "linesUnknown": True}
+    finally:
+        os.close(fd)
+    if b"\0" in data[:REVIEW_SNIFF_BYTES]:
+        return {"added": 0, "removed": 0, "binary": True}
+    lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+    return {"added": lines, "removed": 0, "binary": False}
+
+
+def review_folder_state(directory, deadline, budget):
+    real = os.path.realpath(directory)
+    if attached_problem(real) is not None:
+        return {"kind": "missing"}
+    repo, failed = review_prepare(real, deadline)
+    if failed is not None:
+        return failed
+    base = repo["base"]
+    extra = repo["extra"]
+    code, out, err, truncated = review_git(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", "."], real, deadline, REVIEW_LIST_MAX_BYTES, extra)
+    if not truncated and code != 0:
+        return review_failed(code, err)
+    if truncated:
+        out = out[:out.rfind(b"\0") + 1]
+    entries = review_parse_status(out, repo["prefix"])
+    total = len(entries)
+    entries = entries[:REVIEW_MAX_FILES]
+    code, numstat, err, numstat_cut = review_git(["diff", base, "--numstat", "-z", "-M", "--relative", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-color", "--", "."], real, deadline, REVIEW_LIST_MAX_BYTES, extra)
+    if not numstat_cut and code != 0:
+        return review_failed(code, err)
+    stats = review_parse_numstat(numstat[:numstat.rfind(b"\0") + 1] if numstat_cut else numstat)
+    files = []
+    for entry in entries:
+        if entry["type"] == "?":
+            entry.update(review_untracked_stat(real, entry["path"], budget))
+        else:
+            found = stats.get(entry["path"])
+            if found is None:
+                entry.update({"added": 0, "removed": 0, "binary": False, "linesUnknown": True})
+            else:
+                entry.update(found)
+        files.append(entry)
+    return {"kind": "ok", "files": files, "total": total, "truncated": truncated or total > len(files)}
+
+
+def review_workspace(args):
+    directory = args.get("dir")
+    if not isinstance(directory, str) or not os.path.isabs(directory):
+        raise HelperError("invalid", "dir must be an absolute path")
+    entry = next((item for item in read_workspaces(os.path.expanduser("~")) if item["dir"] == directory), None)
+    if entry is None:
+        raise HelperError("unknown-workspace", "not a registered workspace")
+    return entry
+
+
+def review_deadline(args):
+    raw = args.get("timeoutMs")
+    budget = raw if isinstance(raw, int) and not isinstance(raw, bool) and 0 < raw <= REVIEW_TIME_MAX_MS else REVIEW_TIME_MAX_MS
+    return time.monotonic() + budget / 1000.0
+
+
+def cmd_review_state(args):
+    workspace = review_workspace(args)
+    deadline = review_deadline(args)
+    budget = [REVIEW_COUNT_BUDGET]
+    folders = [(workspace["dir"], True)] + [(item["dir"], False) for item in workspace["attached"]]
+    out = []
+    for directory, main in folders:
+        try:
+            state = review_folder_state(directory, deadline, budget)
+        except ReviewNoGit:
+            state = {"kind": "no-git"}
+        except ReviewTimeout:
+            state = {"kind": "timeout"}
+        except OSError as error:
+            state = {"kind": "error", "code": "failed", "message": type(error).__name__ + ": " + str(error)[:200]}
+        out.append({"dir": directory, "main": main, "state": state})
+    return {"folders": out, "maxFiles": REVIEW_MAX_FILES, "timeLimitMs": REVIEW_TIME_MAX_MS}
+
+
+def review_relative(raw):
+    if not isinstance(raw, str) or raw == "" or "\0" in raw or os.path.isabs(raw):
+        raise HelperError("invalid", "path must be relative to the folder")
+    norm = os.path.normpath(raw)
+    if norm in (".", "..") or norm.startswith("../"):
+        raise HelperError("forbidden", "path is outside the folder")
+    return norm
+
+
+def review_inside(real, path):
+    parent = os.path.realpath(os.path.join(real, os.path.dirname(path)))
+    if not inside(parent, real):
+        raise HelperError("forbidden", "path resolves outside the folder")
+
+
+def review_untracked_patch(real, path):
+    full = os.path.join(real, path)
+    try:
+        st = os.lstat(full)
+    except OSError:
+        return {"diff": None, "binary": False}
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            target = os.readlink(full)
+        except OSError:
+            target = ""
+        return {"diff": None, "binary": False, "symlink": target[:300]}
+    fd, _problem = open_regular(full)
+    if fd is None:
+        return {"diff": None, "binary": False}
+    try:
+        size = os.fstat(fd).st_size
+        if size > REVIEW_DIFF_MAX_BYTES:
+            return {"diff": None, "binary": True} if review_sniff(fd) else {"diff": None, "binary": False, "tooLarge": True}
+        data = os.pread(fd, size, 0)
+    finally:
+        os.close(fd)
+    if b"\0" in data[:REVIEW_SNIFF_BYTES]:
+        return {"diff": None, "binary": True}
+    text = data.decode("utf-8", "replace")
+    lines = text.split("\n")
+    ends_open = text != "" and not text.endswith("\n")
+    if text.endswith("\n"):
+        lines.pop()
+    shown = path.replace("\n", " ")
+    head = ["diff --git a/" + shown + " b/" + shown, "new file mode 100644", "--- /dev/null", "+++ b/" + shown]
+    if text == "":
+        return {"diff": "\n".join(head) + "\n", "binary": False}
+    body = ["@@ -0,0 +1," + str(len(lines)) + " @@"] + ["+" + line for line in lines]
+    if ends_open:
+        body.append("\\ No newline at end of file")
+    return {"diff": "\n".join(head + body) + "\n", "binary": False}
+
+
+def cmd_review_diff(args):
+    workspace = review_workspace(args)
+    folder = args.get("folder")
+    if folder not in [workspace["dir"]] + [item["dir"] for item in workspace["attached"]]:
+        raise HelperError("forbidden", "folder is neither this workspace's main folder nor one of its attached folders")
+    path = review_relative(args.get("path"))
+    origin = review_relative(args.get("from")) if args.get("from") is not None else None
+    real = os.path.realpath(folder)
+    if attached_problem(real) is not None:
+        raise HelperError("not-found", "folder is gone")
+    review_inside(real, path)
+    if origin is not None:
+        review_inside(real, origin)
+    deadline = review_deadline(args)
+    try:
+        repo, failed = review_prepare(real, deadline)
+        if failed is not None:
+            return {"diff": None, "binary": False, "failed": failed}
+        base = repo["base"]
+        extra = repo["extra"]
+        pathspec = ([origin] if origin is not None else []) + [path]
+        code, out, err, truncated = review_git(["diff", base, "-M", "--relative", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--"] + pathspec, real, deadline, REVIEW_DIFF_MAX_BYTES, extra)
+        if truncated:
+            return {"diff": None, "binary": False, "tooLarge": True}
+        if code != 0:
+            return {"diff": None, "binary": False, "failed": review_failed(code, err)}
+        if out.strip() == b"":
+            code, listed, err, _truncated = review_git(["ls-files", "-z", "--", path], real, deadline, 4096, extra)
+            if code != 0:
+                return {"diff": None, "binary": False, "failed": review_failed(code, err)}
+            if listed == b"":
+                return review_untracked_patch(real, path)
+            return {"diff": None, "binary": False}
+    except ReviewNoGit:
+        return {"diff": None, "binary": False, "failed": {"kind": "no-git"}}
+    except ReviewTimeout:
+        return {"diff": None, "binary": False, "failed": {"kind": "timeout"}}
+    head = out.split(b"\n@@", 1)[0]
+    if b"\nBinary files " in b"\n" + head or b"\nGIT binary patch" in b"\n" + head:
+        return {"diff": None, "binary": True}
+    return {"diff": out.decode("utf-8", "replace"), "binary": False}
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--enrol":
         # authorized_keys 里临时钥那一行的固定命令（argv 只有本助手写进去的 id）；stdin 是一行公钥，回一行 JSON
@@ -5557,6 +6004,8 @@ def main():
         "relay-auth": cmd_relay_auth,
         "invite-create": cmd_invite_create,
         "invite-withdraw": cmd_invite_withdraw,
+        "review-state": cmd_review_state,
+        "review-diff": cmd_review_diff,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)

@@ -77,6 +77,7 @@ export function Drawer(props: {
   onOpenLinkedSession: (ref: string) => void;
   /** 右栏里读的那条会话上的意见与「引用到对话」 */
   commentsOf: (target: RemoteChatTarget) => CommentsBinding | null;
+  onReadingShown?: (target: RemoteChatTarget | null) => void;
 }) {
   const t = useT();
   const allTabs: DockedTab[] = [...props.docked, ...props.readings.map((reading) => reading.key)];
@@ -176,6 +177,11 @@ export function Drawer(props: {
   // 激活的是落盘会话时，改名作用在抽屉槽正开着的那条——标签刚切换、槽还没
   // 换过来的那一帧不摆，免得改到上一条会话头上
   const reading = readingOf(activeTab);
+  const shownReading = showPicker ? null : (reading?.target ?? null);
+  const onReadingShown = props.onReadingShown;
+  useEffect(() => {
+    onReadingShown?.(shownReading);
+  }, [shownReading, onReadingShown]);
   const realTab = activeTab !== null && activeTab !== NEW_TASK_TAB && reading === null ? activeTab : null;
   const activeMeta = realTab === null ? null : findMeta(props.engine, realTab);
   const readingCap = reading === null ? null : { ...remoteCapsuleOf(reading.target, t), icon: remoteKindIcon(reading.target) ?? "user" };

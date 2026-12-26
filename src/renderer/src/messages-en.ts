@@ -6,6 +6,7 @@ import type { PanelUsageKey } from "../../shared/panel-usage.ts";
 import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import type { AutomationIntervalUnit } from "../../shared/automation.ts";
 import type { CloudRouteKind } from "../../shared/remote-setup.ts";
+import type { RemoteReviewKind } from "../../shared/remote-review.ts";
 import { enRevealLabel, enTrashName, type FileManagerKind } from "./file-manager.ts";
 import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 /**
@@ -206,6 +207,29 @@ export const en = {
         : `This change is over the ${REVIEW_DIFF_MAX_BYTES / (1024 * 1024)} MB limit, so the panel doesn't build a diff for it.`,
     /** 「改动太大」的出口之一：在文件面板里打开这个文件 */
     openInFilesPanel: "Open in the Files panel",
+  },
+
+  remoteReview: {
+    readOnly: (workspace: string, host: string) => `Changes in “${workspace}” on ${host}. Read-only.`,
+    kind: (kind: RemoteReviewKind): string =>
+      kind === "added" ? "Added" : kind === "deleted" ? "Deleted" : kind === "renamed" ? "Renamed" : kind === "untracked" ? "Untracked" : "Modified",
+    renamedFrom: (from: string) => `Renamed from ${from}`,
+    noChangesHint: (host: string) => `This workspace on ${host} matches its latest commit.`,
+    truncated: (shown: number, total: number) => `Showing the first ${shown} of ${total} files.`,
+    notRepo: (workspace: string) => `“${workspace}” is not a Git repository, so there are no changes to show.`,
+    noGit: (host: string) => `Git is not installed on ${host}, so changes can't be read.`,
+    timeout: (host: string, seconds: number) => `The repository is too large: ${host} didn't answer within ${seconds} seconds. Try Refresh later.`,
+    missing: (host: string) => `This folder is no longer on ${host}.`,
+    unsafe: (host: string) => `Git on ${host} won't read this repository because it belongs to another account.`,
+    oldGit: (host: string) => `Git on ${host} is too old to read changes.`,
+    failed: "Changes couldn't be read.",
+    oldHelper: (host: string) => `The Orbita helper on ${host} is too old to read changes; everything else keeps working. It updates the next time Orbita connects.`,
+    showLocal: "Show this computer's changes",
+    offline: (host: string) => `Can't reach ${host}.`,
+    offlineStale: (host: string) => `Can't reach ${host}; showing what was last seen.`,
+    unreadable: (host: string) => `${host} sent back something this version can't read.`,
+    binary: "Binary file; no diff is shown here.",
+    unchanged: "This file has no changes any more.",
   },
 
   /** 思考档的显示名：英文沿用 shared 的词（含模型家族专属叫法，如 claude 的 Extra） */
