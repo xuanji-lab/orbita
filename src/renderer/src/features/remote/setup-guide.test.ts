@@ -16,7 +16,6 @@ import {
   defaultComputerName,
   existingComputerOf,
   hostKeyStepOf,
-  keySummary,
   copyText,
   isServerHost,
   portHintOf,
@@ -331,14 +330,6 @@ describe("地址带端口（2026-12-24）", () => {
     strictEqual(portHintOf("dev@gpubox:2201", "no-key", ""), null);
     strictEqual(portHintOf("dev@gpubox", "refused", ""), null);
     strictEqual(portHintOf("dev@gpubox:22", "refused", ""), null);
-  });
-});
-
-describe("邀请同事：确认里写明的类型与注释", () => {
-  it("ED25519 带注释、RSA 不带注释", () => {
-    deepStrictEqual(keySummary(valid(edLine("sam@laptop"))), { type: "ED25519", comment: "sam@laptop" });
-    deepStrictEqual(keySummary(valid(edLine("Sam Lee laptop"))), { type: "ED25519", comment: "Sam Lee laptop" });
-    deepStrictEqual(keySummary(valid(edLine())), { type: "ED25519", comment: null });
   });
 });
 

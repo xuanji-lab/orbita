@@ -2220,7 +2220,8 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     },
     {
       computer: { id: "studio", name: "studio", ssh: "dev@studio", claudeConfigDir: null, me: null, roster: null },
-      probe: okProbe("studio", [good("/home/dev/.claude", 30)]),
+      // 这个账号下没装 Claude Code（人自己的登录下装的不算）
+      probe: okProbe("studio", [], { claudePath: null }),
     },
     {
       computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null, me: null, roster: null },

@@ -5720,9 +5720,21 @@ export const en = {
         relay: "Relay: ",
         relayMissing: "Not filled in yet: ",
         trial: "Test: ",
+        os: "System: ",
+        team: "Team: ",
+        account: "Team account: ",
+        lineInUse: "Line this device uses: ",
+        failing: "Link not in place: ",
+        offers: "What the card offers: ",
       },
       source: { invitation: "an invitation", legacy: "an older invitation", address: "just an address", command: "an ssh command" },
       role: { manager: "manager", member: "member" },
+      offer: {
+        installClaude: (account: string | null) =>
+          `"Install Claude Code in the terminal": in Orbita's terminal, ssh in as ${account === null ? "this account" : `the team account ${account}`}, run the official Claude Code install script (no sudo), then open it and sign in in the same terminal. A Claude Code installed under another login doesn't count for this account.`,
+        ownModel: (has: boolean) =>
+          `Sessions here can also run without Claude Code, on this person's own provider; this device ${has ? "already has one that works on linked computers, so that link already counts as in place" : "has none that works on linked computers yet; one can be set up in Settings › Providers"}.`,
+      },
       hidden: { code: "[invite code left out]", privateKey: "[private key left out]", publicKey: "[public key left out]", keyPath: "[key file path left out]", address: "[other address left out]" },
       line: {
         kind: { direct: "Direct", tailscale: "Tailscale", relay: "Relay" },
@@ -5824,7 +5836,7 @@ export const en = {
         host: "first contact: check the host fingerprint",
         admitted: "needs the server's password, or an invite code",
         named: "needs your name, the one teammates see there",
-        agent: "needs python3 and a signed-in Claude Code",
+        agent: "needs python3, plus a signed-in Claude Code or your own model service",
       },
       fact: {
         reachable: (login: string, port: number) => `${login}, port ${String(port)}`,
@@ -5833,6 +5845,7 @@ export const en = {
         admittedCode: "public key added with an invite code",
         agent: "python3 and Claude Code are there, signed in",
         agentUnknown: "python3 and Claude Code are there; can't tell whether it's signed in",
+        agentOwnModel: "No usable Claude Code for this account; sessions run on your own model",
       },
       busy: {
         connecting: (ssh: string) => `Connecting to ${ssh}…`,
@@ -5855,6 +5868,10 @@ export const en = {
         code: "Enter the invite code you were given.",
         codeBad: "That doesn't look like an invite code: paste it as it is; case and dashes don't matter.",
         install: (computer: string, what: string) => `${what} isn't on ${computer}. Connect in the terminal and install it; this continues by itself.`,
+        noClaude: (computer: string, account: string | null) =>
+          `${account === null ? "This account" : `The team account ${account}`} on ${computer} has no Claude Code; one installed under your own login there doesn't count, the team account needs its own. Install it in the terminal and sign in, and this continues by itself. Or set up a provider that works on linked computers in Settings › Providers, and sessions run on your own model.`,
+        ownModel: (computer: string, account: string | null, why: "claude" | "login") =>
+          `${account === null ? "This account" : `The team account ${account}`} on ${computer} ${why === "login" ? "has an expired Claude Code sign-in" : "has no Claude Code (one under your own login doesn't count)"}, so sessions from this device run on your own provider; nothing to do. To use Claude Code, ${why === "login" ? "sign in" : "install it for this account"} in the terminal.`,
         login: (computer: string) =>
           `Claude Code on ${computer} isn't signed in, or its login expired. Signing in needs a click in a browser that only you can do: open it in the terminal, type /login and follow along; this continues by itself.`,
       },
@@ -5865,12 +5882,14 @@ export const en = {
         copyCommand: "Copy command",
         connectThere: "Connect in the terminal",
         loginThere: "Sign in in the terminal",
+        installClaude: "Install Claude Code in the terminal",
         save: "Save",
         remove: "Remove",
       },
       codeLabel: "Invite code",
       lastSeen: (ago: string) => `Last connected ${ago}`,
       neverSeen: "No record of the last connection yet",
+      ownModelRow: "Sessions run on your own model",
       removeComputer: "Remove this computer",
       removeComputerDesc: "Only removes it from this device; sessions on it and your teammates are not affected.",
       removePending: "Stop adding it",
@@ -5980,8 +5999,7 @@ export const en = {
     hideDetail: "Hide",
     showCommand: "Show the whole command",
     hideCommand: "Hide the command",
-    nameLabel: "Name",
-    sshPlaceholder: "host, user@host or user@host:port",
+    nameLabel: "Computer name",
     sshInvalid: "Host or user@host, optionally followed by :port, no spaces or special characters.",
     // 地址带端口（2026-12-24）：端口写坏了、IPv6 带端口各说一句；连不上时补一句核对端口
     sshPortInvalid: "The port must be a number from 1 to 65535, as in user@host:2201.",
@@ -6055,16 +6073,6 @@ export const en = {
       stepAccount: "Create a dedicated account for sharing instead of using your own: everyone who gets this login can read everything that account can read.",
       stepClaude: (account: string) => `Switch to ${account}, install Claude Code there following its official instructions, then run claude once and log in.`,
       stepKey: (account: string) => `Add each teammate's public key: paste it below, then run the command on the server as ${account}.`,
-      keyPlaceholder: "ssh-ed25519 AAAA… name@laptop",
-      keyProblem: {
-        "private-key": "This is a private key. Never send it or paste it anywhere; ask your teammate for the line in their public key file instead. The box has been cleared.",
-        "multi-line": "Paste one public key at a time, as a single line.",
-        "unknown-type": "This doesn't look like an SSH public key. It's one line starting with the key type, such as ssh-ed25519 or ssh-rsa.",
-        "bad-body": "The key part is incomplete or damaged. Copy the whole line again.",
-        "too-long": "Too long to be a public key.",
-        "control-char": "This line has invisible control characters in it. Copy the whole line again.",
-      },
-      commentDropped: "The label at the end of the key had characters that aren't safe in a command, so it was left out. The key itself is unchanged.",
       reach: "Their computers must be able to reach the server, for example on the same network, over a VPN, or through a mesh network such as Tailscale.",
       stepRetention: (defaultDays: number, days: number) =>
         `Claude Code deletes sessions older than ${defaultDays} days by default, including your team's sessions on this server. Set this account's retention to ${days} days so they stay readable much longer:`,
@@ -6151,6 +6159,8 @@ export const en = {
     address: "Address",
     // What the linked computer runs (tooltip on the row's icon, a line in the status card)
     osLabel: "System",
+    teamAccountLabel: "Team account",
+    accountLabel: "Account",
     os: { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "Unknown system" },
     status: {
       ok: "Status: all good",
@@ -6264,22 +6274,8 @@ export const en = {
       making: "Making the invitation…",
       codeKey: (computer: string) => `Forward this message to your teammate to paste into Orbita. For 24 hours it is a key to ${computer}, and it works once.`,
       noCode: {
-        unsupported: "This linked computer can't make one-time invitations yet, so the message has no invite code: forward it, and paste below the public key your teammate sends back.",
-        failed: "Couldn't make an invite code, so the message has none: forward it, and paste below the public key your teammate sends back.",
-      },
-      pasteShow: "Paste a key from an older Orbita",
-      pasteHide: "Hide the key field",
-      pasteLabel: "The public key your teammate sent back",
-      add: "Add this key",
-      confirmWho: (computer: string, home: string) => `Whoever holds this key will be able to log in to ${computer} and see everything under the account ${home}.`,
-      confirmKey: (type: string, comment: string | null) => (comment === null ? `The key is ${type}, with no label.` : `The key is ${type}, labelled ${comment}.`),
-      confirm: "Add it",
-      added: "Added. Ask your teammate to connect again in Orbita.",
-      already: (_computer: string) => "This public key is already there; nothing was added.",
-      failed: {
-        offline: (_computer: string) => "Couldn't reach it; nothing was added.",
-        invalid: (_computer: string) => "It couldn't add this public key.",
-        "not-found": (_computer: string) => "It is no longer set up.",
+        unsupported: "The Orbita helper on this linked computer can't make invite codes yet; invite again after it is updated.",
+        failed: "Couldn't make an invite code; close this and open it again.",
       },
       close: "Close",
     },
@@ -6510,6 +6506,7 @@ export const en = {
     },
     teamAccount: {
       question: "Which account does the team use on this computer?",
+      explain: "The team gets its own account on this computer, separate from your own login; the team's files live in that account's home folder.",
       choice: { new: "Make a new one", existing: "Use one already made" },
       hint: {
         new: "Needs a login of yours on that computer that can use sudo. Orbita makes the team its own account there.",
@@ -6604,6 +6601,10 @@ export const en = {
     cancel: "Cancel",
     noComputer: "This team has no computer yet.",
     addComputer: "Add computer",
+    rename: "Rename",
+    renameLabel: "Team name",
+    renameSave: "Save",
+    renameFailed: (name: string, offline: boolean) => `${offline ? "None of the team's computers can be reached, so the" : "The"} name was not changed; the team is still called ${name}.`,
     invite: "Invite teammates",
     inviteNone: "None of the team's computers can be reached right now. Invite once one is back.",
     inviteMessage: (
@@ -6620,7 +6621,7 @@ export const en = {
         "",
         inviteBlockEn(computer, ssh, fingerprints, route, code, others),
       ].join("\n"),
-    inviteKey: (team: string) => `Forward this message to your teammate to paste into Orbita. For 24 hours it is a key to ${team}, and it works once.`,
+    inviteKey: (team: string) => `Forward this message to your teammate to paste under Settings › Interconnect › Paste invite code in Orbita. For 24 hours it is a key to ${team}, and it works once.`,
     inviteMissed: (computers: string) => `The code did not reach ${computers}; your teammate gets it once Orbita reaches it again.`,
     members: (n: number) => (n === 1 ? "1 person in the team" : `${n} people in the team`),
     more: (n: number) => `+${n}`,

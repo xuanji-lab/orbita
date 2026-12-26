@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import "../settings/providers-view.css";
 import "../settings/card-wall.css";
 import "./cloud.css";
@@ -13,7 +13,7 @@ import { isUnclaimedEscape } from "../../shell/escape-key.ts";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { relativeTime } from "../../shell/relative-time.ts";
-import { WallGroupHead } from "../settings/WallToolbar";
+import { WallButton, WallGroupHead, WallToolbar } from "../settings/WallToolbar";
 import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -39,13 +39,19 @@ import {
 } from "./cloud-view.ts";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
-import { AddressHint, Disclosure, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
+import { Disclosure, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
-import { NO_LINES, type AskPageState } from "./ask-orbita.ts";
-import { addressKey, addressSaveOf, bySeen, keyAfterMove, linksLabelOf, loginChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
+import { askFactsOf, NO_LINES, type AskPageState } from "./ask-orbita.ts";
+import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
 import { rowAvatarOf } from "./os-mark.ts";
 import { OsMark } from "./OsMark.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
+import { ownModelRunsLinked } from "../../../../shared/remote-agent.ts";
+import type { ProviderDto } from "@shared/provider";
+import { pickerProvidersOf } from "./remote-engine-pick.ts";
+import { accountOfSsh, noteClaudeCode, OwnModelContext } from "./linked-agent.ts";
+import { InstallClaudeButton, TerminalButton } from "./JoinCloudComputer.tsx";
+import { claudeLoginRemote, sshSessionCommand } from "./terminal-command.ts";
 import { ErrorActions } from "./ErrorActions.tsx";
 import { useLineCheck } from "./LineMeasure.tsx";
 import { LinesPanel } from "./LinesPanel.tsx";
@@ -55,6 +61,7 @@ import { StepList, StepActions, StepSay } from "./StepList.tsx";
 import { agentTeachOf, closedLineOf, closedLineText, stepRightOf, stepRowsOf, type ClosedLine } from "./step-rows.ts";
 import { cardTabOf, type CardTab } from "./card-wall.ts";
 import { TeamBlock } from "./TeamBlock.tsx";
+import { clearGroup, closeIn, forgetCard, isOpenAnywhere, keepLive, openIn, openOf, PROVISIONAL_GROUP, START_GROUP, UNFINISHED_GROUP, type OpenCards } from "./open-cards.ts";
 import { teamSource, useTeams } from "./team-source.ts";
 import { forgetPendingTeam, pendingTeamOf, resumeTeamOf } from "./pending-team.ts";
 import { onInvitationHandoff, takeHandedInvitation } from "./invite-handoff.ts";
@@ -103,7 +110,7 @@ type TeamDone = { teamId: string; computerId: string | null; localId: string | n
 
 type CardRemoval = { kind: "team"; teamId: string; computerId: string } | { kind: "local" } | null;
 
-export function CloudSettingsView(props: { now?: number }) {
+export function CloudSettingsView(props: { now?: number; providers?: readonly ProviderDto[] }) {
   const t = useT();
   const [settings, setSettings] = useState<CloudSettings | null>(null);
   const [probes, setProbes] = useState<ReadonlyMap<string, CloudProbe>>(new Map());
@@ -112,7 +119,7 @@ export function CloudSettingsView(props: { now?: number }) {
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
   const [pending, setPending] = useState<CloudPendingAddition[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<OpenCards>({});
   const focusBack = useRef<string | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const [moved, setMoved] = useState<ReadonlyMap<string, string>>(new Map());
@@ -124,6 +131,7 @@ export function CloudSettingsView(props: { now?: number }) {
   const [creating, setCreating] = useState(false);
   const teams = useTeams();
   const now = props.now ?? Date.now();
+  const ownModel = ownModelRunsLinked(pickerProvidersOf(props.providers ?? []));
   const synced = useRef(new Set<string>());
   useEffect(() => {
     if (teams === null) return;
@@ -142,6 +150,7 @@ export function CloudSettingsView(props: { now?: number }) {
       void api.remoteSetup
         .probe({ id: computer.id, automatic })
         .then((probe) => {
+          noteClaudeCode(computer.name, probe);
           setProbes((current) => new Map(current).set(computer.id, probe));
           if (probe.reachable) setLastReachable((current) => new Map(current).set(computer.id, probe));
         })
@@ -174,16 +183,35 @@ export function CloudSettingsView(props: { now?: number }) {
   // 名册被清过的那台起名是必需的：探测一说没有我、又没有别的开着，那一张就自己点开
   const needing = settings === null ? [] : finishedComputers(settings.computers).filter((c) => needsName(probes.get(c.id)));
   const needingKey = needing.map((c) => c.id).join(",");
+  const groupOfComputer = (id: string): string => {
+    const found = teams === null ? null : teamOfLocalComputer(teams, id);
+    return found === null ? UNFINISHED_GROUP : found.team.provisional === true ? PROVISIONAL_GROUP : found.team.id;
+  };
   useEffect(() => {
     const first = needing[0];
     if (first === undefined) return;
-    setOpen((current) => current ?? keyOf({ kind: "saved", computer: first }));
+    const group = groupOfComputer(first.id);
+    setOpen((current) => (openOf(current, group) === null ? openIn(current, group, keyOf({ kind: "saved", computer: first })) : current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needingKey]);
 
+  const liveKeys =
+    settings === null
+      ? null
+      : [
+          ...finishedComputers(settings.computers).map((computer) => keyOf({ kind: "saved", computer })),
+          ...unfinishedRows(settings.computers, pending).map((row) => keyOf(row.kind === "pending" ? { kind: "pending", addition: row.addition } : { kind: "unnamed", computer: row.computer })),
+          ...(adding === null ? [] : [NEW_KEY]),
+        ].join("\n");
+  useEffect(() => {
+    if (liveKeys === null) return;
+    const live = new Set(liveKeys.split("\n"));
+    setOpen((current) => keepLive(current, live));
+  }, [liveKeys]);
+
   useEffect(() => {
     const back = focusBack.current;
-    if (open !== null || back === null) return;
+    if (back === null || isOpenAnywhere(open, back)) return;
     focusBack.current = null;
     const target = Array.from(pageRef.current?.querySelectorAll<HTMLElement>("[data-focus-key]") ?? []).find((each) => each.dataset.focusKey === back);
     if (target !== undefined) {
@@ -201,7 +229,7 @@ export function CloudSettingsView(props: { now?: number }) {
       setCreating(false);
       setAdding((current) => ({ serial: (current?.serial ?? 0) + 1, teamId: null, initialText: text }));
       setAddingSsh(null);
-      setOpen(NEW_KEY);
+      setOpen((current) => openIn(forgetCard(current, NEW_KEY), START_GROUP, NEW_KEY));
     };
     take();
     return onInvitationHandoff(take);
@@ -220,7 +248,7 @@ export function CloudSettingsView(props: { now?: number }) {
     focusBack.current = `${ADD_KEY}:${done.teamId}`;
     setAdding(null);
     setAddingSsh(null);
-    setOpen(null);
+    setOpen((current) => forgetCard(clearGroup(current, done.teamId), NEW_KEY));
     requestAnimationFrame(() => pageRef.current?.querySelector(`[data-team="${done.teamId}"]`)?.scrollIntoView({ block: "start" }));
   };
   const actions: CardActions = {
@@ -235,24 +263,24 @@ export function CloudSettingsView(props: { now?: number }) {
   seen.current = withSeen(seen.current, listed.map(keyOf));
   const subjects = bySeen(listed, keyOf, seen.current);
   const linksOf = (subject: CardSubject): ComputerLinks => {
-    if (subject.kind === "pending") return computerLinks({ kind: "pending", addition: subject.addition, probe: null });
-    if (subject.kind === "new") return computerLinks({ kind: "pending", addition: { ssh: "", name: "", fingerprints: [], verified: null }, probe: null });
+    if (subject.kind === "pending") return computerLinks({ kind: "pending", addition: subject.addition, probe: null }, { ownModel });
+    if (subject.kind === "new") return computerLinks({ kind: "pending", addition: { ssh: "", name: "", fingerprints: [], verified: null }, probe: null }, { ownModel });
     const { computer } = subject;
-    return computerLinks({ kind: "saved", computer, probe: probes.get(computer.id) ?? null, lastReachable: lastReachable.get(computer.id) ?? null });
+    return computerLinks({ kind: "saved", computer, probe: probes.get(computer.id) ?? null, lastReachable: lastReachable.get(computer.id) ?? null }, { ownModel });
   };
   const openAdd = (teamId: string | null): void => {
     setCreating(false);
     setAdding((current) => ({ serial: (current?.serial ?? 0) + 1, teamId }));
     setAddingSsh(null);
-    setOpen(NEW_KEY);
+    setOpen((current) => openIn(forgetCard(current, NEW_KEY), teamId ?? START_GROUP, NEW_KEY));
   };
-  const close = (key: string): void => {
+  const close = (group: string, key: string): void => {
     if (key === NEW_KEY) {
       focusBack.current = adding?.teamId === null ? PASTE_KEY : `${ADD_KEY}:${adding?.teamId ?? ""}`;
       setAdding(null);
       setAddingSsh(null);
     } else focusBack.current = key;
-    setOpen((current) => (current === key ? null : current));
+    setOpen((current) => closeIn(current, group, key));
   };
   const removalOf = (computer: CloudComputer): CardRemoval => {
     const found = teamOfLocalComputer(teams, computer.id);
@@ -266,7 +294,7 @@ export function CloudSettingsView(props: { now?: number }) {
     const key = keyOf(subject);
     const computer = subject.kind === "saved" || subject.kind === "unnamed" ? subject.computer : null;
     const resume = resumeTeamOf(subject.kind === "pending" ? pendingTeamOf(subject.addition.ssh) : null, teamIds);
-    const item: WallItem = {
+    const item = (group: string): WallItem => ({
       key,
       node: (
         <ComputerCard
@@ -275,24 +303,26 @@ export function CloudSettingsView(props: { now?: number }) {
           probe={computer === null ? undefined : probes.get(computer.id)}
           checking={computer !== null && checking.has(computer.id)}
           links={linksOf(subject)}
-          open={open === key}
-          onOpen={() => setOpen(key)}
-          onClose={() => close(key)}
+          open={openOf(open, group) === key}
+          onOpen={() => setOpen((current) => openIn(current, group, key))}
+          onClose={() => close(group, key)}
           settings={settings}
           now={now}
           actions={actions}
           removal={computer === null ? { kind: "local" } : removalOf(computer)}
+          teamName={computer === null ? null : (teamOfLocalComputer(teams, computer.id)?.team.name ?? null)}
           onMoved={onMoved}
           team={resume.team}
           teamJoin={resume.teamJoin}
           onTeamDone={teamDone}
         />
       ),
-    };
-    return { item, localId: computer?.id ?? null, teamId: resume.team?.id ?? null };
+    });
+    return { key, item, localId: computer?.id ?? null, teamId: resume.team?.id ?? null };
   });
+  const newGroup = adding === null ? null : (adding.teamId ?? START_GROUP);
   const newCard: WallItem | null =
-    adding === null
+    adding === null || newGroup === null
       ? null
       : {
           key: NEW_KEY,
@@ -306,9 +336,9 @@ export function CloudSettingsView(props: { now?: number }) {
               heldLinks={heldComputer === undefined || heldComputer.me === null ? null : linksOf({ kind: "saved", computer: heldComputer })}
               checking={heldComputer !== undefined && checking.has(heldComputer.id)}
               links={linksOf({ kind: "new" })}
-              open={open === NEW_KEY}
-              onOpen={() => setOpen(NEW_KEY)}
-              onClose={() => close(NEW_KEY)}
+              open={openOf(open, newGroup) === NEW_KEY}
+              onOpen={() => setOpen((current) => openIn(current, newGroup, NEW_KEY))}
+              onClose={() => close(newGroup, NEW_KEY)}
               onTarget={onAddingTarget}
               team={adding.teamId === null ? null : { id: adding.teamId }}
               initialText={adding.initialText}
@@ -321,21 +351,21 @@ export function CloudSettingsView(props: { now?: number }) {
           ),
         };
   const placed = new Set<string>();
-  const itemsOf = (team: CloudTeam): WallItem[] =>
+  const itemsOf = (team: CloudTeam, group: string): WallItem[] =>
     team.computers.map((computer): WallItem => {
       const card = teamComputerWaiting(computer) ? undefined : cards.find((each) => each.localId === computer.localId);
       if (card === undefined) return { key: `team:${computer.id}`, node: <WaitingCard name={computer.name} say={t.team.contact[teamComputerStatus(computer)]} /> };
-      placed.add(card.item.key);
-      return card.item;
+      placed.add(card.key);
+      return card.item(group);
     });
   const provisional = teams.teams.filter((team) => team.provisional === true);
-  const provisionalItems = provisional.flatMap(itemsOf);
+  const provisionalItems = provisional.flatMap((team) => itemsOf(team, PROVISIONAL_GROUP));
   const blocks = teams.teams.filter((team) => team.provisional !== true).map((team) => {
-    const items = itemsOf(team);
+    const items = itemsOf(team, team.id);
     for (const card of cards) {
-      if (card.teamId !== team.id || placed.has(card.item.key)) continue;
-      placed.add(card.item.key);
-      items.push(card.item);
+      if (card.teamId !== team.id || placed.has(card.key)) continue;
+      placed.add(card.key);
+      items.push(card.item(team.id));
     }
     const here = newCard !== null && adding?.teamId === team.id;
     if (here) items.push(newCard);
@@ -348,99 +378,96 @@ export function CloudSettingsView(props: { now?: number }) {
       <TeamBlock
         key={team.id}
         team={team}
-        wall={items.length === 0 ? null : <CardWall items={items} openKey={open} label={team.name} />}
+        wall={items.length === 0 ? null : <CardWall items={items} openKey={openOf(open, team.id)} label={team.name} />}
         adding={here}
         inviteTarget={inviteLocal !== undefined && inviteProbe !== undefined && inviteProbe.reachable ? { computer: inviteLocal, probe: inviteProbe } : null}
         pictureHost={pictureHost}
         now={now}
         onAddComputer={() => openAdd(team.id)}
         onRoute={() => {
-          if (firstKey !== null) setOpen(firstKey);
+          if (firstKey !== null) setOpen((current) => openIn(current, team.id, firstKey));
         }}
       />
     );
   });
-  const loose = cards.filter((each) => !placed.has(each.item.key)).map((each) => each.item);
+  const loose = cards.filter((each) => !placed.has(each.key)).map((each) => each.item(UNFINISHED_GROUP));
+  const startBusy = creating || (newCard !== null && adding?.teamId === null);
   return (
+    <OwnModelContext.Provider value={ownModel}>
     <div className="wall-page cloud-page" ref={pageRef}>
       <div className="wall">
-        <section className="pv-wall-group">
-          <WallGroupHead title={t.cloud.title} />
-          <p className="cl-lead">{t.cloud.intro}</p>
-          {api.ownSshKey !== null && (
-            <p className="cl-lead cl-own-key" data-own-key>
-              <Icon name="key" size={14} />
-              {t.cloud.ownKey}
-            </p>
-          )}
-        </section>
+        <WallToolbar label={t.cloud.title}>
+          <span className="cl-toolbar-end">
+            <WallButton
+              icon="plus"
+              label={t.team.create}
+              pressed={creating}
+              data={{ "data-focus-key": CREATE_KEY }}
+              onClick={() => {
+                if (creating) return;
+                if (adding !== null) close(newGroup ?? START_GROUP, NEW_KEY);
+                setCreating(true);
+              }}
+            />
+            <WallButton
+              icon="clipboard"
+              label={t.team.paste}
+              pressed={newCard !== null && adding?.teamId === null}
+              data={{ "data-focus-key": PASTE_KEY }}
+              onClick={() => {
+                if (adding !== null && adding.teamId === null) return;
+                openAdd(null);
+              }}
+            />
+          </span>
+        </WallToolbar>
+        <p className="cl-lead">{t.cloud.intro}</p>
+        {api.ownSshKey !== null && (
+          <p className="cl-lead cl-own-key" data-own-key>
+            <Icon name="key" size={14} />
+            {t.cloud.ownKey}
+          </p>
+        )}
+        {teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{t.team.none}</p>}
+        {creating && (
+          <section className="pv-wall-group cl-start" data-team="start">
+            <WallGroupHead title={t.team.create} />
+            <CreateTeam
+              onCancel={() => {
+                focusBack.current = CREATE_KEY;
+                setCreating(false);
+              }}
+              onCreated={(teamId) => openAdd(teamId)}
+            />
+          </section>
+        )}
+        {newCard !== null && adding?.teamId === null && (
+          <section className="pv-wall-group cl-start" data-team="start">
+            <WallGroupHead title={t.team.paste} />
+            <CardWall items={[newCard]} openKey={openOf(open, START_GROUP)} label={t.team.paste} />
+          </section>
+        )}
         {blocks}
         {provisionalItems.length > 0 && (
-          <section className="cl-team" data-team="provisional" aria-label={t.team.provisional}>
-            <h4 className="cl-team-name cloud-title">{t.team.provisional}</h4>
-            <CardWall items={provisionalItems} openKey={open} label={t.team.provisional} />
+          <section className="pv-wall-group cl-team" data-team="provisional" aria-label={t.team.provisional}>
+            <WallGroupHead title={t.team.provisional} />
+            <CardWall items={provisionalItems} openKey={openOf(open, PROVISIONAL_GROUP)} label={t.team.provisional} />
           </section>
         )}
         {loose.length > 0 && (
-          <section className="cl-team" data-team="unfinished" aria-label={t.team.unfinished}>
-            <h4 className="cl-team-name cloud-title">{t.team.unfinished}</h4>
-            <CardWall items={loose} openKey={open} label={t.team.unfinished} />
+          <section className="pv-wall-group cl-team" data-team="unfinished" aria-label={t.team.unfinished}>
+            <WallGroupHead title={t.team.unfinished} />
+            <CardWall items={loose} openKey={openOf(open, UNFINISHED_GROUP)} label={t.team.unfinished} />
           </section>
         )}
-        <TeamStart
-          none={teamsPageOf(teams) === "none"}
-          creating={creating}
-          joining={newCard !== null && adding?.teamId === null ? <CardWall items={[newCard]} openKey={open} label={t.team.paste} /> : null}
-          onCreate={() => {
-            if (adding !== null) close(NEW_KEY);
-            setCreating(true);
-          }}
-          onCancelCreate={() => {
-            focusBack.current = CREATE_KEY;
-            setCreating(false);
-          }}
-          onCreated={(teamId) => openAdd(teamId)}
-          onPaste={() => openAdd(null)}
-        />
       </div>
     </div>
+    </OwnModelContext.Provider>
   );
 }
 
 const CREATE_KEY = "team-create";
 const PASTE_KEY = "team-paste";
-
-/** 没有团队时一句话与两个按钮；有团队时两个按钮在最后一块之后 */
-function TeamStart(props: {
-  none: boolean;
-  creating: boolean;
-  joining: React.ReactNode;
-  onCreate: () => void;
-  onCancelCreate: () => void;
-  onCreated: (teamId: string) => void;
-  onPaste: () => void;
-}) {
-  const t = useT();
-  const w = t.team;
-  const busy = props.creating || props.joining !== null;
-  return (
-    <section className="cl-team cl-team-start" data-team="start">
-      {props.none && <p className="cl-team-say">{w.none}</p>}
-      {!busy && (
-        <div className="cl-team-end">
-          <button type="button" className="pv-btn line" data-focus-key={CREATE_KEY} onClick={props.onCreate}>
-            {w.create}
-          </button>
-          <button type="button" className="pv-btn line" data-focus-key={PASTE_KEY} onClick={props.onPaste}>
-            {w.paste}
-          </button>
-        </div>
-      )}
-      {props.creating && <CreateTeam onCancel={props.onCancelCreate} onCreated={props.onCreated} />}
-      {props.joining}
-    </section>
-  );
-}
 
 /** 只问团队叫什么；「我」还没有名字时多问一句我在团队里叫什么 */
 function CreateTeam(props: { onCancel: () => void; onCreated: (teamId: string) => void }) {
@@ -588,6 +615,8 @@ function ComputerCard(props: {
   now: number;
   actions: CardActions;
   removal: CardRemoval;
+  /** 这台所在的团队；不在团队里是 null */
+  teamName?: string | null;
   held?: CloudComputer;
   heldLinks?: ComputerLinks | null;
   onTarget?: (target: { ssh: string; name: string } | null) => void;
@@ -710,7 +739,7 @@ function ComputerCard(props: {
       }}
     >
       <div className="cl-card-head">
-        <button type="button" ref={headRef} className="cl-card-head-main" aria-expanded onClick={props.onClose}>
+        <div className="cl-card-head-main">
           <SystemMark os={avatar} />
           <span className="pv-vcard-text cl-card-text">
             <span className="pv-vcard-name" data-placeholder={shownName.placeholder || undefined}>
@@ -719,8 +748,8 @@ function ComputerCard(props: {
             {stateLine}
           </span>
           <Squares links={headLinks} />
-        </button>
-        <button type="button" className="pv-btn line cl-icon-btn" data-collapse aria-label={w.collapse} title={w.collapse} onClick={props.onClose}>
+        </div>
+        <button type="button" ref={headRef} className="pv-btn line cl-icon-btn" data-collapse aria-expanded aria-label={w.collapse} title={w.collapse} onClick={props.onClose}>
           <Icon name="chevron-up" size={14} strokeWidth={1.8} />
         </button>
       </div>
@@ -765,6 +794,7 @@ function ComputerCard(props: {
           onInUse={setMeasured}
           onMeasuring={setComparing}
           removal={removal}
+          teamName={props.teamName ?? null}
           onRemove={remove}
         />
       )}
@@ -838,6 +868,7 @@ function SavedBody(props: {
   onInUse: (result: LineCheckDone) => void;
   onMeasuring: (measuring: boolean) => void;
   removal: CardRemoval;
+  teamName: string | null;
   onRemove: () => Promise<void>;
 }) {
   const t = useT();
@@ -845,6 +876,7 @@ function SavedBody(props: {
   const w = t.cloud.cards;
   const { computer, probe, links, actions } = props;
   const me = useMeProfile();
+  const ownModel = useContext(OwnModelContext);
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const [tab, setTab] = useState<CardTab>(cardTabOf(props.opened));
   const [asked, setAsked] = useState(props.opened === "line");
@@ -854,7 +886,14 @@ function SavedBody(props: {
   const view = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
   const snapshot = (): AskPageState => ({
     page: "list",
-    computers: [{ computer, probe, status: statusLineOf(statusFactOf(probe), view.viewer, view.managerNames, computer.ssh, computer.name, t) }],
+    computers: [
+      {
+        computer,
+        probe,
+        status: statusLineOf(statusFactOf(probe), view.viewer, view.managerNames, computer.ssh, computer.name, t),
+        facts: askFactsOf({ computer, probe, links, teamName: props.teamName, ownModel }, t),
+      },
+    ],
     unfinished: [],
     loadError: null,
     editing: null,
@@ -868,7 +907,7 @@ function SavedBody(props: {
       name: rows.linkName[row.id],
       state: row.state,
       broken: false,
-      right: stepRightOf(row, { ssh: computer.ssh, verified: null, codeUsed: false, name: null, loginUnknown: false }, null, w, rows),
+      right: stepRightOf(row, { ssh: computer.ssh, verified: null, codeUsed: false, name: null, loginUnknown: false, ownModel: links.links[4]?.ownModel === true }, null, w, rows),
     }));
     return (
       <div className="cl-body">
@@ -884,6 +923,9 @@ function SavedBody(props: {
   const reason = broken !== undefined && broken.state === "broken" ? broken.reason : null;
   const unreachable = probe !== undefined && !probe.reachable ? probe : null;
   const teach = agentTeachOf(reason);
+  const reached = probe !== undefined && probe.reachable && probe.python3 ? probe : null;
+  const claudeThere = reached?.claudePath ?? null;
+  const ownModelWhy = links.links[4]?.ownModel === true && reached !== null ? (claudeThere === null ? "claude" : "login") : null;
   const seenAt = membersOf(probe, computer)?.staleSince ?? null;
   const tabNames: Record<CardTab, string> = { lines: rows.line, details: rows.details };
   const pick = (next: CardTab): void => {
@@ -903,7 +945,7 @@ function SavedBody(props: {
                 </span>
               </span>
               <div className="cl-row-under">
-                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} snapshot={snapshot} />
+                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} onRecheck={reprobe} />
               </div>
             </div>
           ) : (
@@ -943,6 +985,28 @@ function SavedBody(props: {
           )}
         </div>
       )}
+      {reason === null && ownModelWhy !== null && reached !== null && (
+        <div className="cl-problem" data-reason="own-model">
+          <div className="cl-row cl-problem-row">
+            <span className="cl-row-text">
+              <span className="cl-row-name">{w.ownModelRow}</span>
+            </span>
+            <div className="cl-row-under">
+              <StepSay>{w.say.ownModel(computer.name, accountOfSsh(computer.ssh), ownModelWhy)}</StepSay>
+              <StepActions>
+                {claudeThere === null ? (
+                  <InstallClaudeButton ssh={computer.ssh} configDir={computer.claudeConfigDir} home={reached.home} onEnded={reprobe} />
+                ) : (
+                  <TerminalButton
+                    label={w.action.loginThere}
+                    build={(shell) => sshSessionCommand(computer.ssh, shell, claudeLoginRemote(claudeThere, reached.loginDir?.dir ?? reached.loginDirs[0]?.dir ?? null, reached.home))}
+                  />
+                )}
+              </StepActions>
+            </div>
+          </div>
+        </div>
+      )}
       <div
         className="cl-tabs"
         role="tablist"
@@ -977,7 +1041,19 @@ function SavedBody(props: {
         {tab === "lines" && (
           <LinesPanel computer={computer} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
         )}
-        {tab === "details" && <DetailsPanel computer={computer} probe={probe} viewer={view.viewer} now={props.now} settings={props.settings} actions={actions} removal={props.removal} onRemove={props.onRemove} />}
+        {tab === "details" && (
+          <DetailsPanel
+            computer={computer}
+            probe={probe}
+            viewer={view.viewer}
+            now={props.now}
+            settings={props.settings}
+            actions={actions}
+            removal={props.removal}
+            teamName={props.teamName}
+            onRemove={props.onRemove}
+          />
+        )}
       </div>
     </>
   );
@@ -1008,6 +1084,7 @@ function DetailsPanel(props: {
   settings: CloudSettings;
   actions: CardActions;
   removal: CardRemoval;
+  teamName: string | null;
   onRemove: () => Promise<void>;
 }) {
   const t = useT();
@@ -1020,12 +1097,17 @@ function DetailsPanel(props: {
   const login = reachable !== null && reachable.python3 && reachable.claudePath !== null ? loginStateOf(reachable) : null;
   const choices = reachable !== null && reachable.python3 ? loginChoicesOf(reachable.loginDirs) : null;
   const saved = (next: CloudSettings, reprobe: boolean): void => actions.apply(next, reprobe ? [computer.id] : []);
+  const account = accountOfSsh(computer.ssh);
+  const shown = detailRowsOf({ account, os, login: reachable !== null && login !== null, retention: retention !== null, removal: props.removal !== null });
   return (
     <div className="cl-details">
       <NameField computer={computer} onSaved={(next) => saved(next, false)} />
-      <AddressField computer={computer} onSaved={(next) => saved(next, true)} />
-      {os !== "unknown" && <DetailRow label={t.cloud.osLabel} row="os" value={<span className="cloud-secondary">{t.cloud.os[os]}</span>} />}
-      {reachable !== null && login !== null && (
+      {shown.includes("account") && account !== null && (
+        <DetailRow label={props.teamName === null ? t.cloud.accountLabel : t.cloud.teamAccountLabel} row="account" value={<span className="cloud-secondary">{account}</span>} />
+      )}
+      <DetailRow label={t.cloud.address} row="address" value={<span className="cloud-secondary">{computer.ssh}</span>} />
+      {shown.includes("os") && <DetailRow label={t.cloud.osLabel} row="os" value={<span className="cloud-secondary">{t.cloud.os[os]}</span>} />}
+      {shown.includes("login") && reachable !== null && login !== null && (
         <DetailRow
           label={t.cloud.login}
           row="login"
@@ -1049,7 +1131,7 @@ function DetailsPanel(props: {
           }
         />
       )}
-      {retention !== null && (
+      {shown.includes("retention") && retention !== null && (
         <DetailRow
           label={t.cloud.retention.label}
           row="retention"
@@ -1070,7 +1152,8 @@ function DetailsPanel(props: {
           }
         />
       )}
-      {props.removal !== null &&
+      {shown.includes("remove") &&
+        props.removal !== null &&
         (props.removal.kind === "team" ? (
           <RemoveRow label={t.team.removeComputer} description={t.team.removeComputerDesc} ask={t.team.removeComputerAsk(computer.name)} name={computer.name} pending={false} onRemove={props.onRemove} />
         ) : (
@@ -1170,70 +1253,6 @@ function NameField(props: { computer: CloudComputer; onSaved: (next: CloudSettin
           <span className="cloud-field-hint" data-bad role="alert">
             {t.cloud.nameInvalid}
           </span>
-        ) : null
-      }
-    />
-  );
-}
-
-/** 先连一次再存：存下一个连不上的地址，整张卡就坏了 */
-function AddressField(props: { computer: CloudComputer; onSaved: (next: CloudSettings) => void }) {
-  const t = useT();
-  const { computer } = props;
-  const [draft, setDraft] = useState(computer.ssh);
-  const [connecting, setConnecting] = useState(false);
-  const [failed, setFailed] = useState<Extract<CloudProbe, { reachable: false }> | null>(null);
-  const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
-  useLayoutEffect(() => setDraft(computer.ssh), [computer.ssh]);
-  const state = addressSaveOf(draft, computer.ssh, addressProblemOf(draft), connecting);
-  const save = (): void => {
-    if (!state.enabled) return;
-    const next = { name: computer.name, ssh: draft.trim(), claudeConfigDir: computer.claudeConfigDir };
-    setConnecting(true);
-    setFailed(null);
-    void api.remoteSetup
-      .probe({ draft: next })
-      .then(async (probe) => {
-        if (!probe.reachable) {
-          setFailed(probe);
-          return;
-        }
-        props.onSaved(await api.remoteSetup.update({ id: computer.id, ...next }));
-      })
-      .finally(() => setConnecting(false));
-  };
-  return (
-    <InlineField
-      label={t.cloud.address}
-      row="address"
-      value={computer.ssh}
-      draft={draft}
-      onDraft={(next) => {
-        setDraft(next);
-        setFailed(null);
-      }}
-      canSave={state.enabled}
-      busy={connecting}
-      onSave={save}
-      invalid={state.problem !== null}
-      placeholder={t.cloud.sshPlaceholder}
-      under={
-        state.problem !== null ? (
-          <AddressHint problem={state.problem} invalid={t.cloud.sshInvalid} />
-        ) : failed !== null ? (
-          <Unreachable
-            reason={failed.reason}
-            detail={failed.detail}
-            ssh={draft.trim()}
-            computer={computer.name}
-            onRetry={save}
-            busy={connecting}
-            confirmed={confirmed}
-            onConfirmed={(recheck) => {
-              setConfirmed({ ssh: draft.trim(), recheck });
-              save();
-            }}
-          />
         ) : null
       }
     />

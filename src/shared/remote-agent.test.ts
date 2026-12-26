@@ -13,6 +13,7 @@ import {
   parseRemoteAgentInfo,
   parseRunnerFileName,
   parseRunnerTurnInput,
+  ownModelRunsLinked,
   remotePickerPlan,
   runnerFileName,
   runnersToRemove,
@@ -141,6 +142,12 @@ describe("remotePickerPlan：链接会话的模型菜单列什么", () => {
   it("我的模型开的会话只给我的模型；Claude Code 本来能用才说一句", () => {
     deepStrictEqual(remotePickerPlan({ providers, claudeCodeUsable: true, engine: "orbita" }), { claudeCode: false, providerIds: ["keyed", "from-env"], withheld: "both", lockedTo: "orbita" });
     strictEqual(remotePickerPlan({ providers, claudeCodeUsable: false, engine: "orbita" }).lockedTo, null);
+  });
+  it("ownModelRunsLinked：与菜单同一个口径，订阅、回环、关着、没配好的都不算", () => {
+    strictEqual(ownModelRunsLinked(providers), true);
+    strictEqual(ownModelRunsLinked([p("sub", "oauth"), p("local", "none", "http://127.0.0.1:11434/v1"), p("off", "api_key", undefined, { enabled: false }), p("nokey", "api_key", undefined, { usable: false })]), false);
+    strictEqual(ownModelRunsLinked([]), false);
+    strictEqual(ownModelRunsLinked([p("env", "env")]), true);
   });
   it("回环地址", () => {
     for (const url of ["http://localhost:1/v1", "http://127.0.0.1", "http://127.9.9.9:80", "http://[::1]:8080", "http://0.0.0.0", "http://api.localhost"]) ok(isLoopbackUrl(url), url);

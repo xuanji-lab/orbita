@@ -4,73 +4,30 @@ import { describe, it } from "node:test";
 import type { CloudInvite, CloudInviteCreateResult, CloudInviteWithdrawResult } from "@shared/remote-setup";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { inviteBlockOf, inviteOpening, inviteOutcomeOf, type InviteBlockFacts, type InviteCode, type InviteOpeningDeps } from "./invite-block.ts";
+import { inviteBlockOf, inviteOpening, type InviteBlockFacts, type InviteCode, type InviteOpeningDeps } from "./invite-block.ts";
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
-const base: InviteBlockFacts = { code: { s: "ok", code: "C" }, fingerprintsRead: true, pasteOpen: false, key: "empty", confirming: false, busy: false, outcome: null, tailscaleNote: false, stepsOpen: false };
+const base: InviteBlockFacts = { code: { s: "ok", code: "C" }, fingerprintsRead: true, tailscaleNote: false, stepsOpen: false };
 const of = (patch: Partial<InviteBlockFacts>) => inviteBlockOf({ ...base, ...patch });
 
 describe("邀请块：每种情形摆哪几行、哪几个按钮", () => {
-  it("正在读指纹 / 正在生成：只有那一句和「关闭」，没有消息、没有贴公钥", () => {
-    deepStrictEqual(of({ fingerprintsRead: false, code: { s: "making" } }), { say: "reading", message: false, pasteToggle: null, paste: false, add: null, confirm: null, outcome: null, steps: null });
-    deepStrictEqual(of({ code: { s: "making" } }), { say: "making", message: false, pasteToggle: null, paste: false, add: null, confirm: null, outcome: null, steps: null });
+  it("正在读指纹 / 正在生成：只有那一句和「关闭」，没有消息", () => {
+    deepStrictEqual(of({ fingerprintsRead: false, code: { s: "making" } }), { say: "reading", message: false, steps: null });
+    deepStrictEqual(of({ code: { s: "making" } }), { say: "making", message: false, steps: null });
     strictEqual(of({ fingerprintsRead: false }).say, "reading");
     strictEqual(of({ fingerprintsRead: false }).message, false);
-    strictEqual(of({ fingerprintsRead: false, code: { s: "none", why: "unsupported" } }).paste, false);
   });
 
-  it("码开好了：说钥匙的那一句、消息与复制；贴公钥收在按钮后面", () => {
-    deepStrictEqual(of({}), { say: "key", message: true, pasteToggle: "show", paste: false, add: null, confirm: null, outcome: null, steps: null });
-  });
-
-  it("旧版那条路：按一下露出框，按钮改成收起；收起后框和结果都不在了", () => {
-    const opened = of({ pasteOpen: true });
-    strictEqual(opened.pasteToggle, "hide");
-    strictEqual(opened.paste, true);
-    deepStrictEqual(opened.add, { enabled: false });
-    strictEqual(of({ pasteOpen: false, outcome: "added" }).outcome, null);
-    strictEqual(of({ pasteOpen: false, key: "valid", confirming: true }).confirm, null);
+  it("码开好了：说钥匙的那一句、框起来的消息与复制", () => {
+    deepStrictEqual(of({}), { say: "key", message: true, steps: null });
   });
 
   for (const why of ["unsupported", "failed"] as const) {
-    it(`没有码（${why}）：那一句换成为什么，框不用按就在，没有旧版按钮`, () => {
-      const view = of({ code: { s: "none", why } });
-      strictEqual(view.say, why);
-      strictEqual(view.message, true);
-      strictEqual(view.pasteToggle, null);
-      strictEqual(view.paste, true);
-      deepStrictEqual(view.add, { enabled: false });
+    it(`没有码（${why}）：那一句换成为什么，没有消息也没有复制（没有码的消息队友进不来）`, () => {
+      deepStrictEqual(of({ code: { s: "none", why } }), { say: why, message: false, steps: null });
     });
   }
-
-  it("贴进合格的公钥才能按「加上这把公钥」；不合格、私钥、空都按不了", () => {
-    deepStrictEqual(of({ pasteOpen: true, key: "valid" }).add, { enabled: true });
-    for (const key of ["empty", "bad", "private"] as const) deepStrictEqual(of({ pasteOpen: true, key }).add, { enabled: false });
-  });
-
-  it("确认那一步：只在公钥合格时出现，取代「加上这把公钥」；忙时两个按钮都按不了", () => {
-    deepStrictEqual(of({ pasteOpen: true, key: "valid", confirming: true }).confirm, { busy: false });
-    strictEqual(of({ pasteOpen: true, key: "valid", confirming: true }).add, null);
-    deepStrictEqual(of({ pasteOpen: true, key: "valid", confirming: true, busy: true }).confirm, { busy: true });
-    strictEqual(of({ pasteOpen: true, key: "bad", confirming: true }).confirm, null);
-    deepStrictEqual(of({ pasteOpen: true, key: "bad", confirming: true }).add, { enabled: false });
-  });
-
-  for (const outcome of ["added", "already", "offline", "invalid", "not-found"] as const) {
-    it(`结果「${outcome}」照原样说出来，框和按钮还在`, () => {
-      const view = of({ code: { s: "none", why: "unsupported" }, outcome });
-      strictEqual(view.outcome, outcome);
-      deepStrictEqual(view.add, { enabled: false });
-    });
-  }
-
-  it("加公钥的结果对到那几句", () => {
-    strictEqual(inviteOutcomeOf({ ok: true, added: true }), "added");
-    strictEqual(inviteOutcomeOf({ ok: true, added: false }), "already");
-    strictEqual(inviteOutcomeOf({ ok: false, failure: "offline", detail: "" }), "offline");
-    strictEqual(inviteOutcomeOf({ ok: false, failure: "not-found", detail: "" }), "not-found");
-  });
 });
 
 const INVITE: CloudInvite = { id: "a".repeat(32), expiresAt: 1 };
@@ -113,8 +70,8 @@ describe("邀请块：Tailscale 那几步就地展开", () => {
     deepStrictEqual(of({ tailscaleNote: true, stepsOpen: true }).steps, { shown: true, toggle: "hide" });
   });
 
-  it("没码的块里一样能展开；消息还没出来时连说明一起不出现", () => {
-    deepStrictEqual(of({ tailscaleNote: true, stepsOpen: true, code: { s: "none", why: "unsupported" } }).steps, { shown: true, toggle: "hide" });
+  it("没有码、消息还没出来时连说明一起不出现", () => {
+    strictEqual(of({ tailscaleNote: true, stepsOpen: true, code: { s: "none", why: "unsupported" } }).steps, null);
     strictEqual(of({ tailscaleNote: true, code: { s: "making" } }).steps, null);
     strictEqual(of({ tailscaleNote: true, fingerprintsRead: false }).steps, null);
   });
@@ -246,46 +203,41 @@ describe("邀请块：卡的语言", () => {
     doesNotMatch(sheet, /cloud-title|\.title\(|accent|Disclosure|chevron-|<Note\b|triangle-alert|cloud-mono|CopyBox/);
   });
 
-  it("消息与加中转站那段话同一种元素：cl-step-say relay-text，不套框", () => {
-    match(sheet, /<p className="cl-step-say relay-text" data-invite-message onCopy=\{markCopied\}>/);
-    match(read("./RelaySteps.tsx"), /<p className="cl-step-say relay-text" data-relay-message>/);
+  it("要转的那段话是一个框：说明在框外上面，框里能选中，不用等宽", () => {
+    match(sheet, /<p className="cl-step-say relay-text cl-invite-text" data-invite-message onCopy=\{markCopied\}>/);
+    ok(sheet.indexOf("ref={sayRef}") < sheet.indexOf("data-invite-message"));
+    match(css, /\.cl-invite-text \{[^}]*padding: var\(--space-3\);[^}]*border: 1px solid var\(--color-border-default\);/s);
+    match(css, /\.cl-invite-text \{[^}]*user-select: text;/s);
+    doesNotMatch(css, /\.cl-invite-text \{[^}]*font-family/s);
   });
 
-  it("「复制这段话」与加中转站同一个词、同一个按钮，放在消息下面；主排是 旧版 · 复制 · 关闭，关闭在最右", () => {
+  it("框下面只有两个按钮：复制这段话、关闭，关闭在最右；贴公钥那条路没了", () => {
     const message = sheet.indexOf("data-invite-message");
-    const toggle = sheet.indexOf("data-paste-toggle");
     const copy = sheet.indexOf("<CopyAction text={message} label={t.cloud.relaySteps.action.copyMessage}");
     const close = sheet.indexOf("data-invite-close");
-    ok(message > 0 && toggle > message && copy > toggle && close > copy);
-    const group = sheet.indexOf('<span className="cl-invite-main">');
-    ok(group > toggle && group < copy && sheet.indexOf("</span>", close) > close);
-    match(read("./cloud.css"), /\.cl-invite-main \{[^}]*gap: var\(--space-3\);/);
-    match(read("./RelaySteps.tsx"), /<CopyAction text=\{text\} label=\{w\.action\.copyMessage\}/);
-    ok(!read("./RelaySteps.tsx").includes("function CopyAction"));
-  });
-
-  it("确认那一排：确认在前，取消在最右", () => {
-    const confirm = sheet.indexOf("data-invite-confirm");
-    const cancel = sheet.indexOf("{t.cloud.cancel}");
-    ok(confirm > 0 && cancel > confirm);
+    ok(message > 0 && copy > message && close > copy);
+    doesNotMatch(sheet, /data-paste-toggle|textarea|authorizeKey|parsePublicKey|cl-invite-main|data-invite-confirm|data-invite-add/);
+    const tail = sheet.slice(message, sheet.indexOf("function InviteRouteLine"));
+    strictEqual((tail.match(/<button /g) ?? []).length, 1);
+    strictEqual((tail.match(/<CopyAction /g) ?? []).length, 1);
   });
 
   it("按钮都是 pv-btn line，都放在 StepActions 里", () => {
     const buttons = [...sheet.matchAll(/<button type="button" className="([^"]+)"/g)].map((m) => m[1]);
-    ok(buttons.length >= 6);
+    ok(buttons.length >= 3);
     for (const name of buttons) strictEqual(name, "pv-btn line");
-    strictEqual((sheet.match(/<StepActions>/g) ?? []).length, 5);
+    strictEqual((sheet.match(/<StepActions>/g) ?? []).length, 3);
   });
 
   it("滚进眼前用 revealScrollOf，没有第二条滚动规则", () => {
     match(sheet, /revealScrollOf\(spanOf\(scroller\), \{ top: block\.getBoundingClientRect\(\)\.top, bottom: spanOf\(say\)\.bottom \}, last === null \? null : spanOf\(last\)\)/);
-    match(sheet, /\}, \[view\.message, view\.paste, view\.confirm !== null, view\.outcome, view\.steps\?\.shown\]\);/);
+    match(sheet, /\}, \[view\.message, view\.steps\?\.shown\]\);/);
     doesNotMatch(sheet, /scrollIntoView|scrollTo\(/);
   });
 
   it("关上后焦点回到「邀请队友」", () => {
     const settings = read("./TeamBlock.tsx");
-    match(settings, /data-invite ref=\{inviteButton\}/);
+    match(settings, /buttonRef=\{inviteButton\}\s+data=\{\{ "data-invite": true \}\}/);
     match(settings, /refocus\.current = true;\s*setInviting\(false\);/);
     match(settings, /inviteButton\.current\?\.focus\(\)/);
   });
@@ -293,18 +245,17 @@ describe("邀请块：卡的语言", () => {
   it("旧块的样式删干净了", () => {
     doesNotMatch(css, /\.cloud-editor|\.cloud-confirm|\.route-invite|\.route-fact-link|\.cloud-invite-message/);
     doesNotMatch(sheet, /cloud-editor|cloud-invite|cloud-field"|route-invite/);
+    doesNotMatch(css, /cloud-key-paste|cl-invite-main|cl-invite-confirm/);
     match(css, /\.cl-invite > \.cl-step-actions \+ \.cl-step-actions \{\s*margin-top: var\(--space-1\);/);
   });
 });
 
 describe("邀请块：文案", () => {
-  it("标题和「把这段话发给队友：」这类标签没了，旧版那条路是一个动作", () => {
+  it("标题、标签和贴公钥那一套字都没了", () => {
     for (const table of [zh, en]) {
-      for (const gone of ["title", "messageLabel", "oldOrbita"]) ok(!(gone in table.cloud.invite), gone);
-      notStrictEqual(table.cloud.invite.pasteShow, table.cloud.invite.pasteHide);
+      for (const gone of ["title", "messageLabel", "oldOrbita", "pasteShow", "pasteHide", "pasteLabel", "add", "confirmWho", "confirmKey", "confirm", "added", "already", "failed"]) ok(!(gone in table.cloud.invite), gone);
+      for (const gone of ["keyPlaceholder", "keyProblem", "commentDropped"]) ok(!(gone in table.cloud.guide), gone);
     }
-    strictEqual(zh.cloud.invite.pasteShow, "贴旧版 Orbita 发回的公钥");
-    strictEqual(en.cloud.invite.pasteShow, "Paste a key from an older Orbita");
   });
 
   it("开头那一句：转给队友、贴进 Orbita、24 小时内是钥匙、只能用一次", () => {
@@ -312,15 +263,23 @@ describe("邀请块：文案", () => {
     strictEqual(en.cloud.invite.codeKey("gpubox"), "Forward this message to your teammate to paste into Orbita. For 24 hours it is a key to gpubox, and it works once.");
   });
 
-  it("没有码时那一句仍是一句话", () => {
-    for (const table of [zh, en]) for (const text of Object.values(table.cloud.invite.noCode)) strictEqual(text.split(/[。.](?=.)/).length, 1, text);
+  it("团队邀请那一句说清贴在哪里：设置 › 互联 › 粘贴邀请码；框里第一行也写这个地方，但不再重复 24 小时", () => {
+    strictEqual(zh.team.inviteKey("Orbit Lab"), "把这段话转给队友，让对方在 Orbita 的 设置 › 互联 › 粘贴邀请码 里贴进去。24 小时内它就是加入「Orbit Lab」的钥匙，只能用一次。");
+    strictEqual(en.team.inviteKey("Orbit Lab"), "Forward this message to your teammate to paste under Settings › Interconnect › Paste invite code in Orbita. For 24 hours it is a key to Orbit Lab, and it works once.");
+    for (const [table, place] of [[zh, "设置 › 互联 › 粘贴邀请码"], [en, "Settings › Interconnect › Paste invite code"]] as const) {
+      const first = table.team.inviteMessage("Orbit Lab", "gpubox", "u@gpubox", [], null, "c".repeat(32), []).split("\n")[0] ?? "";
+      ok(first.includes(place), first);
+      ok(first.includes("Orbit Lab"), first);
+      doesNotMatch(table.team.inviteMessage("Orbit Lab", "gpubox", "u@gpubox", [], null, "c".repeat(32), []), /24/);
+    }
   });
 
-  it("确认的两句是句子，说出电脑名", () => {
-    strictEqual(zh.cloud.invite.confirmKey("ssh-ed25519", null), "要加的是一把 ssh-ed25519 公钥，没有备注。");
-    strictEqual(zh.cloud.invite.confirmKey("ssh-ed25519", "kai@laptop"), "要加的是一把 ssh-ed25519 公钥，备注是 kai@laptop。");
-    strictEqual(en.cloud.invite.confirmKey("ssh-ed25519", null), "The key is ssh-ed25519, with no label.");
-    match(zh.cloud.invite.confirmWho("gpubox", "/home/dev"), /登录 gpubox，看到 \/home\/dev/);
-    match(en.cloud.invite.confirmWho("gpubox", "/home/dev"), /log in to gpubox and see everything under the account \/home\/dev/);
+  it("没有码时那一句仍是一句话，也不再叫人贴公钥", () => {
+    for (const table of [zh, en]) {
+      for (const text of Object.values(table.cloud.invite.noCode)) {
+        strictEqual(text.split(/[。.](?=.)/).length, 1, text);
+        doesNotMatch(text, /公钥|public key/);
+      }
+    }
   });
 });

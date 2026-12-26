@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CloudComputer, CloudInviteCreateResult, CloudInviteWithdrawResult, CloudProbe } from "@shared/remote-setup";
-import type { CloudTeam, TeamFailure, TeamMemberRow, TeamRole } from "@shared/remote-team";
+import { TEAM_NAME_MAX, type CloudTeam, type TeamFailure, type TeamMemberRow, type TeamRole } from "@shared/remote-team";
 import { Icon } from "../../shell/Icon";
+import { WallButton, WallGroupHead } from "../settings/WallToolbar";
 import { useT } from "../../locale.ts";
 import { InviteSheet } from "./InviteSheet.tsx";
 import { PersonAvatar } from "./PersonAvatar.tsx";
@@ -9,8 +10,10 @@ import { pictureOf } from "./person-picture-urls.ts";
 import { usePersonPictures } from "./usePersonPictures.ts";
 import { routeOf } from "./route-guide.ts";
 import { StepActions, StepSay } from "./StepList.tsx";
-import { showInvites, teamSource } from "./team-source.ts";
-import { failureNeedsSync, hoursLeftOf, memberActionsOf, memberLinesOf, memberStripOf, missedNamesOf, rolePickerOf, teamBlockOf, teamInviteAsCloud, teamWithdrawAsCloud } from "./team-view.ts";
+import { showInvites, showTeams, teamSource } from "./team-source.ts";
+import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
+import { isUnclaimedEscape } from "../../shell/escape-key.ts";
+import { failureNeedsSync, hoursLeftOf, memberActionsOf, memberLinesOf, memberStripOf, missedNamesOf, rolePickerOf, saveTeamName, teamBlockOf, teamInviteAsCloud, teamRenameReady, teamWithdrawAsCloud } from "./team-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -41,6 +44,14 @@ export function TeamBlock(props: {
   const [inviting, setInviting] = useState(false);
   const [missed, setMissed] = useState<string[]>([]);
   const inviteButton = useRef<HTMLButtonElement>(null);
+  const [renaming, setRenaming] = useState(false);
+  const renameButton = useRef<HTMLButtonElement>(null);
+  const refocusRename = useRef(false);
+  useEffect(() => {
+    if (renaming || !refocusRename.current) return;
+    refocusRename.current = false;
+    renameButton.current?.focus();
+  }, [renaming]);
   const refocus = useRef(false);
   useEffect(() => {
     if (inviting || !refocus.current) return;
@@ -71,27 +82,67 @@ export function TeamBlock(props: {
       }),
   };
   return (
-    <section className="cl-team" data-team={team.id} aria-label={team.name}>
-      <h4 className="cl-team-name cloud-title">{team.name}</h4>
-      {(team.members.length > 0 || view.invite) && (
+    <section className="pv-wall-group cl-team" data-team={team.id} aria-label={team.name}>
+      {renaming ? (
+        <TeamRename
+          team={team}
+          onDone={() => {
+            refocusRename.current = true;
+            setRenaming(false);
+          }}
+        />
+      ) : (
+        <WallGroupHead
+          title={team.name}
+          end={
+            (view.rename || view.invite || view.addComputer) && (
+              <>
+                {view.rename && <WallButton icon="pencil-line" label={w.rename} buttonRef={renameButton} data={{ "data-rename": true }} onClick={() => setRenaming(true)} />}
+                {view.invite && (
+                  <WallButton
+                    icon="user"
+                    label={w.invite}
+                    pressed={inviting}
+                    buttonRef={inviteButton}
+                    data={{ "data-invite": true }}
+                    onClick={() => {
+                      if (inviting) {
+                        setInviting(false);
+                        return;
+                      }
+                      setMissed([]);
+                      setInviting(true);
+                    }}
+                  />
+                )}
+                {view.addComputer && (
+                  <WallButton
+                    icon="server"
+                    label={w.addComputer}
+                    pressed={props.adding}
+                    data={{ "data-add-computer": true, "data-focus-key": `add:${team.id}` }}
+                    onClick={() => {
+                      if (!props.adding) props.onAddComputer();
+                    }}
+                  />
+                )}
+              </>
+            )
+          }
+        />
+      )}
+      {team.members.length > 0 && (
         <div className="cl-team-members" data-row="members">
-          {team.members.length > 0 && (
-            <button type="button" className="cl-team-strip" aria-expanded={open} aria-label={w.members(team.members.length)} onClick={() => setOpen((was) => !was)}>
-              {strip.shown.map((member) => (
-                <span key={member.id} className="cl-team-person-chip">
-                  <PersonAvatar name={member.name} size={20} picture={pictureFor(member.id)} />
-                  <span className="cl-team-chip-name">{member.name}</span>
-                </span>
-              ))}
-              {strip.more > 0 && <span className="cloud-secondary">{w.more(strip.more)}</span>}
-              <Icon name={open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
-            </button>
-          )}
-          {view.invite && !inviting && (
-            <button type="button" className="pv-btn line" data-invite ref={inviteButton} onClick={() => { setMissed([]); setInviting(true); }}>
-              {w.invite}
-            </button>
-          )}
+          <button type="button" className="cl-team-strip" aria-expanded={open} aria-label={w.members(team.members.length)} onClick={() => setOpen((was) => !was)}>
+            {strip.shown.map((member) => (
+              <span key={member.id} className="cl-team-person-chip">
+                <PersonAvatar name={member.name} size={20} picture={pictureFor(member.id)} />
+                <span className="cl-team-chip-name">{member.name}</span>
+              </span>
+            ))}
+            {strip.more > 0 && <span className="cloud-secondary">{w.more(strip.more)}</span>}
+            <Icon name={open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
+          </button>
         </div>
       )}
       {open && <MemberList team={team} pictureFor={pictureFor} now={props.now} showInvites={view.invite} />}
@@ -136,14 +187,68 @@ export function TeamBlock(props: {
       ))}
       {view.noComputer && !props.adding && <p className="cl-team-say">{w.noComputer}</p>}
       {props.wall}
-      {view.addComputer && !props.adding && (
-        <div className="cl-team-end">
-          <button type="button" className="pv-btn line" data-add-computer data-focus-key={`add:${team.id}`} onClick={props.onAddComputer}>
-            {w.addComputer}
-          </button>
-        </div>
-      )}
     </section>
+  );
+}
+
+/** 组头那一行换成输入框：回车存、Esc 取消；没存成就在旁边说一句，名字还是原来的 */
+function TeamRename(props: { team: CloudTeam; onDone: () => void }) {
+  const w = useT().team;
+  const { team } = props;
+  const [draft, setDraft] = useState(team.name);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    inputRef.current?.select();
+  }, []);
+  const ready = teamRenameReady(draft, team.name) && !busy;
+  const save = (): void => {
+    if (!ready) return;
+    setBusy(true);
+    setProblem(null);
+    void saveTeamName(teamSource, team.id, draft, team.name)
+      .then((outcome) => {
+        if (outcome === null) return;
+        if (outcome.ok) {
+          showTeams(outcome.teams);
+          props.onDone();
+          return;
+        }
+        setProblem(w.renameFailed(team.name, outcome.offline));
+      })
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="cl-team-rename" data-row="rename">
+      <div className="wall-heading-row">
+        <input
+          ref={inputRef}
+          className="pv-input cl-team-rename-input"
+          value={draft}
+          maxLength={TEAM_NAME_MAX}
+          aria-label={w.renameLabel}
+          aria-invalid={problem !== null || undefined}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (isFieldSubmitKey(event, "enter")) save();
+            else if (isUnclaimedEscape(event.nativeEvent)) {
+              event.preventDefault();
+              props.onDone();
+            }
+          }}
+        />
+        <span className="wall-heading-end">
+          <WallButton icon="x" label={w.cancel} disabled={busy} onClick={props.onDone} />
+          <WallButton icon="check" label={w.renameSave} disabled={!ready} data={{ "data-role": "save" }} onClick={save} />
+        </span>
+      </div>
+      {problem !== null && (
+        <span className="cloud-field-hint" data-bad role="alert">
+          {problem}
+        </span>
+      )}
+    </div>
   );
 }
 

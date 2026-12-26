@@ -40,16 +40,25 @@ describe("卡片墙：一次只开一张，关上焦点回到那张卡", () => {
   it("和模型服务、实验功能同一种墙：wall-page > wall，组头用 WallGroupHead，不再有左边的标签栏", () => {
     match(source, /className="wall-page cloud-page"/);
     match(source, /<div className="wall">/);
-    match(source, /<WallGroupHead title=\{t\.cloud\.title\} \/>/);
+    match(source, /<WallToolbar label=\{t\.cloud\.title\}>/);
+    ok(source.indexOf("<WallToolbar") < source.indexOf('<p className="cl-lead">'), "工具栏在最上面，和别的墙页一样");
+    match(read("./TeamBlock.tsx"), /<WallGroupHead\s+title=\{team\.name\}/);
     doesNotMatch(source, /SettingGroup|set-page/);
     doesNotMatch(read("../settings/SettingsView.tsx"), /<div className="scroll"[^>]*>\s*<CloudSettingsView \/>/);
+  });
+  it("组头右端的槽：不传就还是原来那一个 h3，别的墙页不受影响", () => {
+    const head = read("../settings/WallToolbar.tsx");
+    const fn = head.slice(head.indexOf("export function WallGroupHead("), head.indexOf("export function", head.indexOf("export function WallGroupHead(") + 10));
+    match(fn, /if \(props\.end === undefined \|\| props\.end === null \|\| props\.end === false\) return heading;/);
+    match(fn, /<span className="wall-heading-end">\{props\.end\}<\/span>/);
   });
   it("卡片墙的列与模型服务同一条规则：不在 cloud.css 里另定 grid-template-columns", () => {
     doesNotMatch(read("./cloud.css"), /grid-template-columns/);
   });
-  it("开着哪张只有一个值；点开另一张就换成它", () => {
-    match(source, /const \[open, setOpen\] = useState<string \| null>\(null\)/);
-    match(source, /onOpen=\{\(\) => setOpen\(key\)\}/);
+  it("每一组各记着开着哪张；在一组里点开另一张就换成它", () => {
+    match(source, /const \[open, setOpen\] = useState<OpenCards>\(\{\}\)/);
+    match(source, /onOpen=\{\(\) => setOpen\(\(current\) => openIn\(current, group, key\)\)\}/);
+    match(source, /openKey=\{openOf\(open, team\.id\)\}/);
   });
   it("关上时记下是哪张，画完把焦点放回那张收起的卡", () => {
     match(source, /focusBack\.current = key/);

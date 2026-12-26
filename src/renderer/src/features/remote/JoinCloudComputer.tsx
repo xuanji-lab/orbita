@@ -43,7 +43,7 @@ import { autoLineStart } from "./line-runs.ts";
 import { askShownOf, joinActionOf, joinFinishedOf } from "./computer-row.ts";
 import { joinRouteSentenceOf } from "./route-guide.ts";
 import { CopyButton, TailscaleSteps } from "./RouteGuide.tsx";
-import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
+import { computerLinks, type ComputerLinks, type LinkOptions } from "../../../../shared/remote-links.ts";
 import { adviceOf, eventsOfResults, joinStep, measureStep, NO_JOIN, NO_MEASURE, type JoinRun, type MeasureRun } from "./line-progress.ts";
 import { followRun } from "./progress-run.ts";
 import { ErrorActions } from "./ErrorActions.tsx";
@@ -51,6 +51,7 @@ import { admitOfferOf, agentTeachOf, stepRightOf, stepRowsOf, type StepFacts } f
 import { StepActions, StepList, StepSay, type StepItem } from "./StepList.tsx";
 import { passwordKeyCommand, shellKindOf, sshSessionCommand, claudeLoginRemote, type ShellKind } from "./terminal-command.ts";
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
+import { accountOfSsh, claudeInstallEnded, claudeInstallRemote, OwnModelContext } from "./linked-agent.ts";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
@@ -71,16 +72,16 @@ export interface JoinedComputer {
   recheck: () => void;
 }
 
-export function linksOfProgress(progress: JoinProgress, attempted: string | null): ComputerLinks | null {
+export function linksOfProgress(progress: JoinProgress, attempted: string | null, options: LinkOptions = {}): ComputerLinks | null {
   const record = pendingRecordOf(progress);
-  if (record !== null) return computerLinks({ kind: "pending", addition: record, probe: progress.outcome });
+  if (record !== null) return computerLinks({ kind: "pending", addition: record, probe: progress.outcome }, options);
   if (progress.target !== null) {
     const { target } = progress;
     const addition: CloudPendingAddition = { ssh: target.ssh, name: target.name, fingerprints: [...target.fingerprints], verified: progress.verified };
-    return computerLinks({ kind: "pending", addition, probe: progress.outcome });
+    return computerLinks({ kind: "pending", addition, probe: progress.outcome }, options);
   }
   if (attempted === null || progress.outcome === null) return null;
-  return computerLinks({ kind: "pending", addition: { ssh: attempted, name: attempted, fingerprints: [], verified: null }, probe: progress.outcome });
+  return computerLinks({ kind: "pending", addition: { ssh: attempted, name: attempted, fingerprints: [], verified: null }, probe: progress.outcome }, options);
 }
 
 export function JoinRow(props: {
@@ -108,6 +109,7 @@ export function JoinRow(props: {
   const m = t.cloud.join;
   const rows = t.cloud.rows;
   const me = useMeProfile();
+  const ownModel = useContext(OwnModelContext);
   const [text, setText] = useState(props.initialText);
   const read = useMemo(() => readInvitation(text), [text]);
   const [progress, setProgress] = useState<JoinProgress>(() => (props.resume === null ? startProgress() : resumeProgress(props.resume)));
@@ -490,7 +492,7 @@ export function JoinRow(props: {
     invite: target?.invite !== undefined,
     measuring,
   });
-  const links = props.joined?.links ?? linksOfProgress(progress, attempted);
+  const links = props.joined?.links ?? linksOfProgress(progress, attempted, { ownModel });
   const shownSsh = target?.ssh ?? attempted;
 
   const targetSsh = target?.ssh ?? null;
@@ -683,6 +685,7 @@ export function JoinRow(props: {
     codeUsed: codeRun && links?.links[2]?.state === "ok",
     name: props.joined?.name ?? null,
     loginUnknown: links?.links[4]?.reason === "login-unknown",
+    ownModel: links?.links[4]?.ownModel === true,
   };
   const items: StepItem[] = stepRowsOf(refused ? shownLinks : links).map((row) => ({
     id: row.id,
@@ -744,7 +747,20 @@ export function JoinRow(props: {
     if (otherTeam || (path === "team-join" && teamNote !== null)) return null;
     if (teamStage !== null && teamStage.kind !== "steps") return teamBody();
     if (teachShown && teach !== null && teachProbe !== null && shownSsh !== null) {
-      return <AgentTeachStep teach={teach} probe={teachProbe} ssh={shownSsh} computer={props.joined?.name === undefined ? (target?.name ?? shownSsh) : (target?.name ?? shownSsh)} snapshot={snapshot} />;
+      return (
+        <AgentTeachStep
+          teach={teach}
+          probe={teachProbe}
+          ssh={shownSsh}
+          computer={target?.name ?? shownSsh}
+          configDir={null}
+          snapshot={snapshot}
+          onRecheck={() => {
+            if (recheckAgent !== null) recheckAgent();
+            else if (progressRef.current.target !== null) run(progressRef.current.target, false);
+          }}
+        />
+      );
     }
     if (action === "connect" || action === "connect-again") {
       const find = (
@@ -989,14 +1005,23 @@ function JoinRouteNote(props: { read: Extract<InvitationRead, { kind: "ok" }> })
 }
 
 /** 不在主窗口里就没有右栏终端，只能复制 */
-export function TerminalButton(props: { label: string; build: (shell: ShellKind) => string | null; primary?: boolean }) {
+export function TerminalButton(props: { label: string; build: (shell: ShellKind) => string | null; primary?: boolean; onRun?: () => void }) {
   const t = useT();
   const runIn = useContext(RunInTerminalContext);
   const local = props.build(shellKindOf("", api.platform));
   if (local === null) return null;
   if (runIn === null) return <CopyButton text={local} label={t.cloud.cards.action.copyCommand} />;
   return (
-    <button type="button" className="pv-btn line" data-focus={props.primary || undefined} data-terminal-run onClick={() => runIn((shell) => props.build(shellKindOf(shell, api.platform)) ?? "")}>
+    <button
+      type="button"
+      className="pv-btn line"
+      data-focus={props.primary || undefined}
+      data-terminal-run
+      onClick={() => {
+        runIn((shell) => props.build(shellKindOf(shell, api.platform)) ?? "");
+        props.onRun?.();
+      }}
+    >
       <Icon name={FEATURE_ICON.terminal} size={14} strokeWidth={1.8} />
       {props.label}
     </button>
@@ -1092,18 +1117,61 @@ function CodeField(props: { busy: boolean; problem: string | null; onUse: (code:
   );
 }
 
-export function AgentTeachStep(props: { teach: NonNullable<ReturnType<typeof agentTeachOf>>; probe: Reachable; ssh: string; computer: string; snapshot: () => AskPageState }) {
+/** 终端输出只留尾巴：认的是最后那一行标记 */
+const INSTALL_TAIL = 16 * 1024;
+
+/** 在团队账号下装 Claude Code 再打开它登录；那条命令跑完（终端里出现标记）卡就自己再查一次 */
+export function InstallClaudeButton(props: { ssh: string; configDir: string | null; home: string | null; onEnded: () => void; primary?: boolean }) {
+  const t = useT();
+  const [armed, setArmed] = useState(0);
+  const ended = useRef(props.onEnded);
+  ended.current = props.onEnded;
+  useEffect(() => {
+    if (armed === 0) return;
+    let output = "";
+    let done = false;
+    return api.terminal.onEvent((event) => {
+      if (done || event.type !== "output") return;
+      output = (output + event.event.data).slice(-INSTALL_TAIL);
+      if (!claudeInstallEnded(output)) return;
+      done = true;
+      ended.current();
+    });
+  }, [armed]);
+  return (
+    <TerminalButton
+      label={t.cloud.cards.action.installClaude}
+      build={(shell) => sshSessionCommand(props.ssh, shell, claudeInstallRemote(props.configDir, props.home))}
+      primary={props.primary}
+      onRun={() => setArmed((n) => n + 1)}
+    />
+  );
+}
+
+export function AgentTeachStep(props: {
+  teach: NonNullable<ReturnType<typeof agentTeachOf>>;
+  probe: Reachable;
+  ssh: string;
+  computer: string;
+  configDir: string | null;
+  snapshot: () => AskPageState;
+  onRecheck: () => void;
+}) {
   const t = useT();
   const w = t.cloud.cards;
   const { teach, probe } = props;
   const claude = probe.claudePath;
   const loginDir = probe.loginDir?.dir ?? probe.loginDirs[0]?.dir ?? null;
+  const noClaude = teach.kind === "install" && teach.missing === "claude";
+  const say = teach.kind === "login" ? w.say.login(props.computer) : noClaude ? w.say.noClaude(props.computer, accountOfSsh(props.ssh)) : w.say.install(props.computer, "python3");
   return (
     <>
-      <StepSay bad>{teach.kind === "login" ? w.say.login(props.computer) : w.say.install(props.computer, teach.missing === "python3" ? "python3" : "Claude Code")}</StepSay>
+      <StepSay bad>{say}</StepSay>
       <ErrorActions retry={null} snapshot={props.snapshot}>
         {teach.kind === "login" && claude !== null ? (
           <TerminalButton label={w.action.loginThere} build={(shell) => sshSessionCommand(props.ssh, shell, claudeLoginRemote(claude, loginDir, probe.home))} primary />
+        ) : noClaude ? (
+          <InstallClaudeButton ssh={props.ssh} configDir={props.configDir} home={probe.home} onEnded={props.onRecheck} primary />
         ) : (
           <TerminalButton label={w.action.connectThere} build={(shell) => sshSessionCommand(props.ssh, shell)} primary />
         )}

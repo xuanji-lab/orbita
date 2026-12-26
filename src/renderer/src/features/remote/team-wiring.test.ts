@@ -10,18 +10,22 @@ const sidebar = read("../../shell/Sidebar.tsx");
 const between = (source: string, from: string, to: string): string => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
 
 describe("团队块（读源码）", () => {
-  it("名字、成员条、邀请在成员条右端，只看 teamBlockOf 给不给", () => {
-    ok(block.includes('<h4 className="cl-team-name cloud-title">'));
-    ok(block.includes('className="cl-team-members"'));
-    const members = between(block, 'className="cl-team-members"', "</div>");
-    ok(members.indexOf("cl-team-strip") < members.indexOf("data-invite"), "邀请在成员条后面");
-    ok(members.includes("view.invite &&"), "能不能邀请看 view.invite");
+  it("团队是一组：组头用 WallGroupHead，邀请队友和加电脑在组头右端，只看 teamBlockOf 给不给", () => {
+    ok(block.includes('<section className="pv-wall-group cl-team"'));
+    const head = between(block, "<WallGroupHead", "\n      )}\n      {team.members.length > 0");
+    ok(head.length < 3000, "组头那一段找到了尾");
+    ok(head.includes("title={team.name}"));
+    ok(head.includes("view.invite && (") && head.includes("label={w.invite}"), "能不能邀请看 view.invite");
+    ok(head.includes("view.addComputer && (") && head.includes("label={w.addComputer}"), "加电脑只给管理员");
+    ok(head.indexOf("label={w.invite}") < head.indexOf("label={w.addComputer}"));
   });
 
-  it("加电脑：管理员才有，在最后一台电脑后面右对齐；没电脑时一句话", () => {
-    const tail = block.slice(block.indexOf("{props.wall}"));
-    ok(tail.includes("view.addComputer && !props.adding"));
-    ok(tail.includes('<div className="cl-team-end">'));
+  it("成员条那一行没有按钮；卡墙下面什么都不挂；没电脑时一句话留在组里", () => {
+    const members = between(block, 'className="cl-team-members"', "</div>");
+    ok(members.includes("cl-team-strip"));
+    ok(!members.includes("data-invite") && !members.includes("WallButton"));
+    const tail = block.slice(block.indexOf("{props.wall}"), block.indexOf("</section>", block.indexOf("{props.wall}")));
+    strictEqual(tail.trim(), "{props.wall}");
     ok(block.includes("view.noComputer && !props.adding && <p className=\"cl-team-say\">{w.noComputer}</p>"));
   });
 
@@ -83,7 +87,7 @@ describe("团队块（读源码）", () => {
     ok(row.includes('setPendingTeam(markSsh, { kind: "join" })'));
     ok(row.includes("resumedPathOf(addPathOf(props.team, pastedCode), props.teamJoin === true)"));
     ok(page.includes('resumeTeamOf(subject.kind === "pending" ? pendingTeamOf(subject.addition.ssh) : null, teamIds)'));
-    ok(page.includes("if (card.teamId !== team.id || placed.has(card.item.key)) continue;"));
+    ok(page.includes("if (card.teamId !== team.id || placed.has(card.key)) continue;"));
   });
 
   it("团队里用已经建好的账号：只要那个账号的登录，不提邀请", () => {
@@ -104,12 +108,15 @@ describe("团队块（读源码）", () => {
     ok(sheet.includes("{missed !== null && <StepSay>{missed}</StepSay>}"));
   });
 
-  it("页面：每个团队一块；没有团队时一句话加「新建团队」「粘贴邀请码」", () => {
+  it("页面：「新建团队」「粘贴邀请码」不论几个团队都在顶上的工具栏里；最后一个团队下面没有页面级的东西", () => {
     ok(page.includes("<TeamBlock"));
-    ok(page.includes('none={teamsPageOf(teams) === "none"}'));
-    const start = between(page, "function TeamStart(", "function CreateTeam(");
-    ok(start.includes("{props.none && <p className=\"cl-team-say\">{w.none}</p>}"));
-    ok(start.includes("{w.create}") && start.includes("{w.paste}"));
+    const bar = between(page, "<WallToolbar label={t.cloud.title}>", "</WallToolbar>");
+    ok(bar.includes("label={t.team.create}") && bar.includes("label={t.team.paste}"));
+    ok(!bar.includes("teamsPageOf"), "按钮不看有没有团队");
+    ok(page.includes('{teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{t.team.none}</p>}'));
+    ok(!page.includes("function TeamStart("));
+    const after = page.slice(page.indexOf("{blocks}"), page.indexOf("</OwnModelContext.Provider>"));
+    ok(!after.includes("WallButton") && !after.includes("CreateTeam") && !after.includes("START_GROUP"), "新建、粘贴那一组在团队前面");
   });
 });
 

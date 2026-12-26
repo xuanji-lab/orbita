@@ -6,7 +6,7 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
   addressKey,
-  addressSaveOf,
+  detailRowsOf,
   askShownOf,
   bySeen,
   joinActionOf,
@@ -24,7 +24,6 @@ import {
   type JoinActionInput,
 } from "./computer-row.ts";
 import { isCloudComputerName } from "../../../../shared/remote-setup.ts";
-import { addressProblemOf } from "./setup-guide.ts";
 import { rowAvatarOf } from "./os-mark.ts";
 import { LINK_IDS, type ComputerLinks, type LinkState } from "../../../../shared/remote-links.ts";
 
@@ -169,7 +168,7 @@ describe("没加完的那台换了地址，行的 key 不变", () => {
     const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
     ok(page.includes("const keyOf = (subject: CardSubject): string => keyAfterMove(moved, cardKey(subject));"));
     ok(page.includes("const key = keyOf(subject);"));
-    ok(page.includes("open={open === key}"));
+    ok(page.includes("open={openOf(open, group) === key}"));
     ok(page.includes("onMoved={props.onMoved}"));
   });
 });
@@ -251,15 +250,22 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
     deepStrictEqual(nameSaveOf("x".repeat(41), "gpubox", isCloudComputerName), { enabled: false, invalid: true });
   });
 
-  it("地址：不像地址点不了并说为什么；空着、和现在一样、正在连点不了", () => {
-    const at = (draft: string, connecting = false) => addressSaveOf(draft, "dev@gpubox", addressProblemOf(draft), connecting);
-    deepStrictEqual(at("dev@gpubox-2"), { enabled: true, problem: null });
-    deepStrictEqual(at("dev@gpubox-2", true), { enabled: false, problem: null });
-    deepStrictEqual(at("dev@gpubox"), { enabled: false, problem: null });
-    deepStrictEqual(at(""), { enabled: false, problem: null });
-    strictEqual(at("dev@gpu box").enabled, false);
-    ok(at("dev@gpu box").problem !== null);
-    ok(at("dev@gpubox:99999").problem !== null);
+  it("详情：名字、团队账号、地址在最前；账号看不出就不出那一行；系统未知、没有登录、保留、移除各自才出", () => {
+    deepStrictEqual(detailRowsOf({ account: "orbita-1a2b3c4d", os: "linux", login: true, retention: true, removal: true }), ["name", "account", "address", "os", "login", "retention", "remove"]);
+    deepStrictEqual(detailRowsOf({ account: null, os: "unknown", login: false, retention: false, removal: false }), ["name", "address"]);
+    deepStrictEqual(detailRowsOf({ account: "dev", os: "macos", login: false, retention: false, removal: false }), ["name", "account", "address", "os"]);
+  });
+
+  it("详情里只有名字能改：团队账号和地址是只读的字，没有输入框", () => {
+    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const panel = page.slice(page.indexOf("function DetailsPanel("), page.indexOf("/** 没改过时 Esc 不在这里吞掉"));
+    ok(panel.includes("<NameField computer={computer}"));
+    ok(!panel.includes("AddressField"));
+    ok(/row="account" value=\{<span className="cloud-secondary">\{account\}<\/span>\}/.test(panel));
+    ok(/row="address" value=\{<span className="cloud-secondary">\{computer\.ssh\}<\/span>\}/.test(panel));
+    ok(!page.includes("function AddressField("));
+    strictEqual(zh.cloud.teamAccountLabel, "团队账号");
+    strictEqual(en.cloud.teamAccountLabel, "Team account");
   });
 
   it("登录目录：一个或没有时不给下拉；几个时「自动」在最前，后面每一个照原样", () => {
@@ -275,7 +281,7 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
     ok(!page.includes("CloudEditor"));
     ok(!page.includes("sshField") && !page.includes("t.cloud.advanced") && !page.includes("t.cloud.test}"));
     ok(!page.includes("pv-btn accent"));
-    ok(/\.probe\(\{ draft: next \}\)\s*\.then\(async \(probe\) => \{\s*if \(!probe\.reachable\) \{\s*setFailed\(probe\);\s*return;\s*\}\s*props\.onSaved\(await api\.remoteSetup\.update\(\{ id: computer\.id, \.\.\.next \}\)\);/.test(page));
+    ok(!page.includes(".probe({ draft:"), "详情里不再改地址，也就不为改地址去连");
     const field = page.slice(page.indexOf("function InlineField("), page.indexOf("function NameField("));
     ok(/if \(isFieldSubmitKey\(event, "enter"\)\) \{\s*event\.preventDefault\(\);\s*if \(props\.canSave && !props\.busy\) props\.onSave\(\);/.test(field));
     ok(/else if \(event\.key === "Escape" && !event\.nativeEvent\.isComposing && dirty\) \{\s*event\.preventDefault\(\);\s*props\.onDraft\(props\.value\);/.test(field));

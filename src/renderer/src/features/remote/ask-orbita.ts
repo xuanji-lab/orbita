@@ -6,7 +6,8 @@
  * 地址只给页面自己显示的那一个；原话里别的 IP 字面量也换成占位。
  */
 import type { CloudAuthMethods, CloudComputer, CloudProbe, CloudRelayTestResult, CloudRoute, CloudRouteKind, CloudUnreachable } from "../../../../shared/remote-setup.ts";
-import { parseSshAddress } from "../../../../shared/remote-setup.ts";
+import { parseSshAddress, sameSshAddress, type CloudOs } from "../../../../shared/remote-setup.ts";
+import type { ComputerLinks, LinkId } from "../../../../shared/remote-links.ts";
 import type { LineCheckArgs, LineCheckDone, LineLast } from "../../../../shared/remote-line.ts";
 import { canonicalHost, parseIPv6 } from "../../../../shared/remote-line.ts";
 import type { TextQuote } from "../../../../shared/quote.ts";
@@ -16,6 +17,9 @@ import type { InvitationRead } from "../../../../shared/invitation.ts";
 import type { JoinProgress, StepId } from "./join-flow.ts";
 import { currentStep, STEPS } from "./join-flow.ts";
 import { connectStepOf, nextStepOf, portHintOf, timeoutKindOf } from "./setup-guide.ts";
+import { osOf } from "./cloud-view.ts";
+import { routeOf } from "./route-guide.ts";
+import { accountOfSsh } from "./linked-agent.ts";
 
 type AskMessages = Messages["cloud"]["ask"];
 
@@ -27,6 +31,70 @@ export interface AskListComputer {
   probe: CloudProbe | undefined;
   /** 卡头那一行（cloud-view.ts statusLineOf），页面上是什么就是什么 */
   status: string;
+  /** 卡上看得到的那几样：系统、团队与团队账号、没成立的那一环、正在用的线路、缺 Claude Code 时卡上给的做法 */
+  facts?: AskComputerFacts;
+}
+
+export interface AskComputerFacts {
+  os: CloudOs;
+  team: string | null;
+  account: string | null;
+  failing: { link: LinkId; sentence: string } | null;
+  line: { kind: CloudRouteKind | null; address: string };
+  /** 这个账号下没有 Claude Code（卡上给「在终端里装 Claude Code」） */
+  claudeMissing: boolean;
+  /** 这台设备有能在互联电脑上跑的模型服务 */
+  ownModel: boolean;
+}
+
+/** 句子与卡上说的同一句 */
+export function askFactsOf(
+  input: { computer: CloudComputer; probe: CloudProbe | undefined; links: ComputerLinks; teamName: string | null; ownModel: boolean },
+  t: Messages,
+): AskComputerFacts {
+  const { computer, probe, links } = input;
+  const rows = t.cloud.rows;
+  const w = t.cloud.cards;
+  const account = accountOfSsh(computer.ssh);
+  const broken = links.links.find((link) => link.state === "broken");
+  const reason = broken?.reason ?? null;
+  const sentence =
+    broken === undefined || reason === null || reason === "login-unknown"
+      ? null
+      : reason === "no-claude"
+        ? w.say.noClaude(computer.name, account)
+        : reason === "login-expired"
+          ? w.say.login(computer.name)
+          : rows.linkBroken[reason];
+  const reached = probe !== undefined && probe.reachable ? probe : null;
+  const lines = reached?.lines ?? computer.roster?.lines ?? [];
+  const route = routeOf(computer, probe);
+  const kind = lines.find((line) => sameSshAddress(line.address, computer.ssh))?.kind ?? (route !== null && sameSshAddress(route.address, computer.ssh) ? route.kind : null);
+  return {
+    os: osOf(computer, probe),
+    team: input.teamName,
+    account,
+    failing: broken === undefined || sentence === null ? null : { link: broken.id, sentence },
+    line: { kind, address: computer.ssh },
+    claudeMissing: reached !== null && reached.python3 && reached.claudePath === null,
+    ownModel: input.ownModel,
+  };
+}
+
+function factLines(b: Builder, t: Messages, facts: AskComputerFacts, indent: string): void {
+  const a = t.cloud.ask;
+  b.lines.push(`${indent}${a.label.os}${t.cloud.os[facts.os]}`);
+  if (facts.team !== null) b.lines.push(`${indent}${a.label.team}${facts.team}`);
+  if (facts.account !== null) b.lines.push(`${indent}${a.label.account}${facts.account}`);
+  b.lines.push(`${indent}${a.label.lineInUse}${facts.line.kind === null ? "" : `${a.line.kind[facts.line.kind]}${a.sep}`}${facts.line.address}`);
+  if (facts.failing !== null) {
+    b.hasError = true;
+    b.lines.push(`${indent}${a.label.failing}${t.cloud.rows.linkName[facts.failing.link]}${a.sep}${facts.failing.sentence}`);
+  }
+  if (facts.claudeMissing) {
+    b.lines.push(`${indent}${a.label.offers}${a.offer.installClaude(facts.account)}`);
+    b.lines.push(`${indent}${a.label.offers}${a.offer.ownModel(facts.ownModel)}`);
+  }
 }
 
 export interface AskEditing {
@@ -199,9 +267,10 @@ function listCard(t: Messages, state: Extract<AskPageState, { page: "list" }>): 
   if (state.loadError !== null) errorBlock(b, t, state.loadError, "", { addresses: [], secrets: [] });
   if (state.computers.length === 0) b.lines.push(a.noComputers);
   else b.lines.push(a.label.computers(state.computers.length));
-  for (const { computer, probe, status } of state.computers) {
+  for (const { computer, probe, status, facts } of state.computers) {
     b.lines.push(`- ${computer.name}${a.sep}${a.label.address}${computer.ssh}${a.sep}${status}`);
     const keep = { addresses: [computer.ssh], secrets: [] };
+    if (facts !== undefined) factLines(b, t, facts, "  ");
     if (probe !== undefined && !probe.reachable) {
       b.hasError = true;
       verbatim(b, a, probe.detail, keep, "  ");

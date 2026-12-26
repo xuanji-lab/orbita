@@ -1,4 +1,4 @@
-import type { CloudProbe } from "../../../../shared/remote-setup.ts";
+import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { InviteEnd } from "./ask-orbita.ts";
 import type { StepId } from "./join-flow.ts";
@@ -133,10 +133,21 @@ export function nameSaveOf(draft: string, current: string, valid: (name: string)
   return { enabled: !invalid && draft.trim() !== current, invalid };
 }
 
-/** 地址那一行的「保存」：先连一次，连上了才存；不像地址、和现在的一样、正在连都点不了 */
-export function addressSaveOf<P>(draft: string, current: string, problem: P | null, connecting: boolean): { enabled: boolean; problem: P | null } {
-  const blank = draft.trim() === "";
-  return { enabled: !blank && problem === null && draft.trim() !== current && !connecting, problem: blank ? null : problem };
+/**
+ * 详情里摆哪几行。只有名字能就地改；账号与地址只读：手改地址能把这台指到同一台电脑上的另一个账号，
+ * 线路由「线路」那一页管
+ */
+export type DetailRowId = "name" | "account" | "address" | "os" | "login" | "retention" | "remove";
+
+export function detailRowsOf(input: { account: string | null; os: CloudOs; login: boolean; retention: boolean; removal: boolean }): DetailRowId[] {
+  const rows: DetailRowId[] = ["name"];
+  if (input.account !== null) rows.push("account");
+  rows.push("address");
+  if (input.os !== "unknown") rows.push("os");
+  if (input.login) rows.push("login");
+  if (input.retention) rows.push("retention");
+  if (input.removal) rows.push("remove");
+  return rows;
 }
 
 /** 「Claude Code 登录」行尾的下拉：只有一个登录目录时没有；有就是「自动」加每一个目录 */

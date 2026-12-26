@@ -34,6 +34,7 @@ export function StepList(props: { items: readonly StepItem[]; current: ReactNode
             {item.onReopen !== undefined && item.state === "done" ? (
               <button type="button" className="cl-step-row cl-step-reopen" onClick={item.onReopen}>
                 {head}
+                <Icon name="chevron-down" size={14} strokeWidth={1.8} />
               </button>
             ) : (
               <div className="cl-step-row">{head}</div>

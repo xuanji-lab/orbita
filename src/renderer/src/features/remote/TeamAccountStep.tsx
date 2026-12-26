@@ -32,6 +32,7 @@ export function TeamAccountQuestion(props: { notLinux: boolean; confirmed: TeamA
   return (
     <div className="team-account" data-team-account={props.confirmed ?? "none"}>
       <StepSay>{w.question}</StepSay>
+      <StepSay>{w.explain}</StepSay>
       <div className="cl-name-pick">
         {choices.map((choice) => (
           <button key={choice} type="button" className="pv-btn line cl-name-pick-name" aria-pressed={shown === choice} data-team-choice={choice} onClick={() => setPicked(choice)}>

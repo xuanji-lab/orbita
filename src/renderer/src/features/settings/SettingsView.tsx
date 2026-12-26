@@ -275,7 +275,7 @@ export function SettingsView(props: {
       ) : props.tab === "experimental" ? (
         <ExperimentalSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "cloud" ? (
-        <CloudSettingsView />
+        <CloudSettingsView providers={props.providers} />
       ) : props.tab === "providers" ? (
         // 模型服务铺满内容面：卡片墙 / 详情页自己内部滚动
         <ProvidersView

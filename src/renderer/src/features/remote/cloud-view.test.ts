@@ -269,7 +269,8 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
     const field = source.slice(source.indexOf("function InlineField("), source.indexOf("function NameField("));
     ok(field.includes('<button type="button" className="pv-btn line" data-role="save"'));
     ok(field.includes('className="pv-input cl-field"'));
-    for (const used of ["<NameField ", "<AddressField "]) ok(source.includes(used), used);
+    ok(source.includes("<NameField "));
+    ok(!source.includes("<AddressField "), "地址只读：线路由「线路」那一页管");
     ok(!source.includes("<MeField "), "名字跟着团队，不按电脑改");
     ok(source.includes('<button type="button" className="pv-btn line" data-remove onClick={() => setArmed(true)}>'));
     ok(source.includes('className="pv-btn danger-solid"'));
@@ -280,8 +281,8 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
 describe("互联设置各页：按钮看起来就是按钮", () => {
   const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx", "TeamBlock.tsx"];
   const FRAMED = new Set(["line", "accent", "danger-solid"]);
-  /** 收起的卡（整张是一个按钮）、点开那张卡的卡头、标签、做完可点回去的步骤行、团队的成员条、⋯ */
-  const ALLOWED = new Set(["cl-card", "cl-card-head-main", "cl-tab", "cl-step-reopen", "cl-team-strip", "cl-more"]);
+  /** 收起的卡（整张是一个按钮）、分段键的一段、做完可点回去的步骤行、团队的成员条、⋯ */
+  const ALLOWED = new Set(["cl-card", "cl-tab", "cl-step-reopen", "cl-team-strip", "cl-more"]);
 
   /** 从 from 起读一个 JSX 属性值或整个开标签：花括号里的 > 不算结束 */
   function readUntil(source: string, from: number, stop: (ch: string) => boolean): string {
@@ -329,7 +330,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
     deepStrictEqual(bare, []);
   });
 
-  /** SelectButton 是设置页的下拉触发键（settings/SettingControls.tsx），画出来就是一个 <button> */
+  /** SelectButton 是设置页的下拉触发键（settings/SettingControls.tsx），WallButton 是卡片墙页工具栏和组头的键（settings/WallToolbar.tsx），画出来都是带框的 <button> */
   it("点击只挂在 <button> 上：不拿 div / span / li 当按钮", () => {
     const misuse: string[] = [];
     for (const file of pages) {
@@ -337,7 +338,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
       for (const m of source.matchAll(/\sonClick=/g)) {
         const before = source.slice(0, m.index ?? 0);
         const tag = /<([A-Za-z][\w.]*)\b[^<]*$/.exec(before)?.[1];
-        if (tag !== "button" && tag !== "SelectButton") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
+        if (tag !== "button" && tag !== "SelectButton" && tag !== "WallButton") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
       }
     }
     deepStrictEqual(misuse, []);
@@ -345,10 +346,10 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
 
   it("收起的卡与点开那张的卡头里只有系统记号、字和格子：没有别的按钮、三角、图标上的点", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    for (const head of ['className="pv-vcard cl-card" data-row', 'className="cl-card-head-main"']) {
+    for (const [head, end] of [['className="pv-vcard cl-card" data-row', "</button>"], ['<div className="cl-card-head-main">', "</div>"]] as const) {
       const at = source.indexOf(head);
       ok(at > 0, head);
-      const inside = source.slice(at, source.indexOf("</button>", at));
+      const inside = source.slice(at + head.length, source.indexOf(end, at));
       const tags = [...inside.matchAll(/<([A-Za-z][\w.]*)/g)].map((m) => m[1]);
       deepStrictEqual([...new Set(tags)].sort(), ["Squares", "SystemMark", "span"], head);
       ok(inside.includes("{stateLine}"), head);
@@ -358,6 +359,58 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
     ok(mark.includes('<span className="pv-logo-tile cl-mark" data-pending aria-hidden="true" />'));
     ok(mark.includes("<OsMark os={os.os} size={22} label={t.cloud.os[os.os]} />"));
   });;
+
+  it("点开那张的卡头不是按钮：收起只有右上角那个带框的键，焦点落在它上面", () => {
+    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    doesNotMatch(source, /<button[^>]*className="cl-card-head-main"/);
+    ok(source.includes('<button type="button" ref={headRef} className="pv-btn line cl-icon-btn" data-collapse aria-expanded'));
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const head = css.slice(css.indexOf(".cl-card-head-main {"), css.indexOf("}", css.indexOf(".cl-card-head-main {")));
+    doesNotMatch(head, /cursor: pointer/);
+  });
+
+  it("系统记号只是一块底色，不是一个框", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const mark = css.slice(css.indexOf(".pv-logo-tile.cl-mark {"), css.indexOf("}", css.indexOf(".pv-logo-tile.cl-mark {")));
+    ok(mark.includes("border-color: transparent"));
+    ok(mark.includes("background: var(--color-bg-muted)"));
+    doesNotMatch(css, /\.cl-mark\[data-pending\]/);
+  });
+
+  it("详情 / 线路是一个带框的分段键，选中的那段铺底", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const tabs = css.slice(css.indexOf(".cl-tabs {"), css.indexOf("}", css.indexOf(".cl-tabs {")));
+    ok(tabs.includes("border: 1px solid var(--color-border-default)"));
+    const on = css.slice(css.indexOf('.cl-tab[aria-selected="true"] {'), css.indexOf("}", css.indexOf('.cl-tab[aria-selected="true"] {')));
+    ok(on.includes("background: var(--color-bg-active)"));
+    ok(css.includes(".cl-tab:hover {\n  background: var(--option-hover-bg);"));
+  });
+
+  it("成员条带框、贴着内容，右端有三角", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const strip = css.slice(css.indexOf(".cl-team-strip {"), css.indexOf("}", css.indexOf(".cl-team-strip {")));
+    ok(strip.includes("border: 1px solid var(--color-border-default)"));
+    ok(strip.includes("flex: 0 1 auto"));
+    doesNotMatch(strip, /margin-left/);
+    const block = readFileSync(new URL("./TeamBlock.tsx", import.meta.url), "utf8");
+    ok(block.includes('<Icon name={open ? "chevron-up" : "chevron-down"}'));
+  });
+
+  it("还在等的那台不能点：虚线框、不跟悬停", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const waiting = css.slice(css.indexOf(".pv-cards.large .cl-card-waiting {"), css.indexOf("}", css.indexOf(".pv-cards.large .cl-card-waiting {")));
+    ok(waiting.includes("border-style: dashed"));
+    ok(waiting.includes("cursor: default"));
+    ok(css.includes(".pv-cards.large .cl-card-waiting:hover {\n  border-color: var(--color-border-subtle);\n  box-shadow: none;"));
+  });
+
+  it("做完可以点回去的那一步：右端一个三角，悬停铺底", () => {
+    const list = readFileSync(new URL("./StepList.tsx", import.meta.url), "utf8");
+    const reopen = list.slice(list.indexOf('className="cl-step-row cl-step-reopen"'), list.indexOf("</button>", list.indexOf('className="cl-step-row cl-step-reopen"')));
+    ok(reopen.includes('<Icon name="chevron-down"'));
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    ok(css.includes(".cl-step-reopen:hover {\n  background: var(--option-hover-bg);"));
+  });
 
   it("用户点名的几个：填邀请码时的取消、「显示指纹」、展开键都带框", () => {
     const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");

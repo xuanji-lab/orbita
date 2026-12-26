@@ -52,7 +52,9 @@ import { initialRemoteDraft, setRemoteDraft } from "./remote-draft.ts";
 import { useTranscriptComments } from "./TranscriptComments.tsx";
 import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
 import { CommentStatusCard } from "./CommentStatusCard.tsx";
-import { installPercent, remotePickerPlan, type RemoteAgentInfo, type RemotePickerPlan, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
+import { installPercent, type RemoteAgentInfo, type RemotePickerPlan, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
+import { linkedPickerPlan } from "./linked-agent.ts";
+import { useClaudeCodeThere } from "./useClaudeCodeThere.ts";
 import { modelThinkingLevels } from "../../../../shared/model-defaults.ts";
 import { THINKING_LEVELS } from "../../../../shared/thinking.ts";
 import type { ProviderDto } from "@shared/provider";
@@ -127,7 +129,8 @@ export function RemoteChat(props: {
   useEffect(() => setStartedAgent(undefined), [target.host, target.dir, target.sessionId]);
   const sessionAgent = target.agent ?? startedAgent;
   const engineNow = target.isNew ? null : sessionAgent !== undefined ? "orbita" : "claude-code";
-  const plan = useMemo(() => remotePickerPlan({ providers: pickerProvidersOf(usable), claudeCodeUsable: true, engine: engineNow }), [usable, engineNow]);
+  const claudeCodeThere = useClaudeCodeThere(target.host, target.isNew);
+  const plan = useMemo(() => linkedPickerPlan({ providers: pickerProvidersOf(usable), claudeCode: claudeCodeThere, engine: engineNow }), [usable, claudeCodeThere, engineNow]);
   const [storedPick, setStoredPick] = useState(() => storedEnginePick(target.host, target.dir));
   useEffect(() => setStoredPick(storedEnginePick(target.host, target.dir)), [target.host, target.dir]);
   // 已开的会话默认用它自己的模型；在这条会话里换过的只管这条

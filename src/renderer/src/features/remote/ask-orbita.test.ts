@@ -8,6 +8,7 @@ import { zh } from "../../messages-zh.ts";
 import {
   askAvailability,
   askCardOf,
+  askFactsOf,
   askLineQueries,
   askQuoteOf,
   askRowOf,
@@ -18,6 +19,7 @@ import {
   type AskPageState,
 } from "./ask-orbita.ts";
 import { createAskReporter } from "./ask-orbita-report.ts";
+import { computerLinks } from "../../../../shared/remote-links.ts";
 import { startProgress, type JoinProgress } from "./join-flow.ts";
 import type { InvitationRead } from "../../../../shared/invitation.ts";
 
@@ -371,5 +373,59 @@ describe("页面登记读取函数", () => {
     strictEqual(reporter.read()?.page, "add");
     reporter.clear(add);
     strictEqual(reporter.read(), null);
+  });
+});
+
+describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得到的", () => {
+  const team = computer({ ssh: "orbita-1a2b3c4d@gpu-lab", claudeConfigDir: null });
+  const noClaude: CloudProbe = { ...reachable, home: "/home/orbita-1a2b3c4d", claudePath: null, route: { kind: "direct", address: "orbita-1a2b3c4d@gpu-lab" } };
+  const cardOf = (probe: CloudProbe, ownModel: boolean, t = zh): string => {
+    const links = computerLinks({ kind: "saved", computer: team, probe }, { ownModel });
+    const facts = askFactsOf({ computer: team, probe, links, teamName: "北塔", ownModel }, t);
+    return askCardOf({ page: "list", computers: [{ computer: team, probe, status: "状态", facts }], unfinished: [], loadError: null, editing: null, lines: NO_LINES }, t).text;
+  };
+
+  it("缺 Claude Code、这台设备没有自己的服务：系统、团队、团队账号、线路、没成立的那一环与卡上那一句、两种做法", () => {
+    const text = cardOf(noClaude, false);
+    ok(text.includes("  系统：Linux"), text);
+    ok(text.includes("  团队：北塔"));
+    ok(text.includes("  团队账号：orbita-1a2b3c4d"));
+    ok(text.includes("  这台设备正在用的线路：直接连 · orbita-1a2b3c4d@gpu-lab"), text);
+    ok(text.includes(`  没成立的一环：那边的智能体能用 · ${zh.cloud.cards.say.noClaude("gpu-lab", "orbita-1a2b3c4d")}`), text);
+    ok(text.includes(`  卡上给的做法：${zh.cloud.ask.offer.installClaude("orbita-1a2b3c4d")}`));
+    ok(text.includes(`  卡上给的做法：${zh.cloud.ask.offer.ownModel(false)}`));
+    ok(text.includes("「在终端里装 Claude Code」"));
+    ok(text.includes("还没有能在互联电脑上用的服务"));
+    strictEqual(askCardOf({ page: "list", computers: [{ computer: team, probe: noClaude, status: "", facts: askFactsOf({ computer: team, probe: noClaude, links: computerLinks({ kind: "saved", computer: team, probe: noClaude }), teamName: null, ownModel: false }, zh) }], unfinished: [], loadError: null, editing: null, lines: NO_LINES }, zh).hasError, true);
+  });
+
+  it("这次没连上：不知道有没有 Claude Code，报告里不说缺、不给装的做法", () => {
+    const offline: CloudProbe = { reachable: false, reason: "timeout", detail: "" };
+    const links = computerLinks({ kind: "saved", computer: team, probe: offline }, { ownModel: false });
+    strictEqual(askFactsOf({ computer: team, probe: offline, links, teamName: "北塔", ownModel: false }, zh).claudeMissing, false);
+    strictEqual(askFactsOf({ computer: team, probe: undefined, links, teamName: "北塔", ownModel: false }, zh).claudeMissing, false);
+    const text = cardOf(offline, false);
+    ok(!text.includes(zh.cloud.ask.offer.installClaude("orbita-1a2b3c4d")), text);
+  });
+
+  it("有自己的服务：那一环成立，不算出错，仍说卡上有两种做法、服务已经有了", () => {
+    const text = cardOf(noClaude, true);
+    ok(!text.includes("没成立的一环"), text);
+    ok(text.includes(zh.cloud.ask.offer.ownModel(true)));
+    ok(text.includes("已经有"));
+  });
+
+  it("macOS 就说 macOS；Claude Code 好好的不说做法", () => {
+    const text = cardOf({ ...reachable, os: "macos", loginDirs: [] }, false);
+    ok(text.includes("  系统：macOS"));
+    ok(!text.includes("卡上给的做法"));
+    ok(!text.includes("没成立的一环"));
+  });
+
+  it("英文", () => {
+    const text = cardOf(noClaude, false, en);
+    ok(text.includes("System: Linux"), text);
+    ok(text.includes("Team account: orbita-1a2b3c4d"));
+    ok(text.includes('"Install Claude Code in the terminal"'));
   });
 });

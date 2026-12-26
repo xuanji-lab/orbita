@@ -1,7 +1,10 @@
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import type { CloudTeam, TeamComputer, TeamContact, TeamMember } from "../../../../shared/remote-team.ts";
+import type { CloudTeam, CloudTeams, TeamComputer, TeamContact, TeamMember, TeamResult } from "../../../../shared/remote-team.ts";
 import { teamMemberRows } from "../../../../shared/remote-team.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
 import {
   failureNeedsSync,
   hoursLeftOf,
@@ -14,7 +17,9 @@ import {
   orderedTeams,
   provisionalReachedOf,
   rolePickerOf,
+  saveTeamName,
   teamBlockOf,
+  teamRenameReady,
   teamComputerWaiting,
   createTeamReady,
   teamInviteAsCloud,
@@ -86,6 +91,80 @@ describe("团队块上有什么", () => {
     const view = teamBlockOf(team({ removals: [{ personId: KAI, name: "Kai", removedAt: 5, pending: [LAB] }] }));
     deepStrictEqual(view.pending, [{ personId: KAI, name: "Kai", computers: ["labbox"] }]);
     deepStrictEqual(teamBlockOf(team({ removals: [{ personId: KAI, name: "Kai", removedAt: 5, pending: ["pc-00000000000f"] }] })).pending, []);
+  });
+});
+
+describe("改团队名", () => {
+  it("只有管理员有改名的键；可以邀请的人、成员、升级后还没连上过的都没有", () => {
+    strictEqual(teamBlockOf(team()).rename, true);
+    strictEqual(teamBlockOf(team({ me: ZHOU })).rename, false);
+    strictEqual(teamBlockOf(team({ me: SAM })).rename, false);
+    strictEqual(teamBlockOf(team({ provisional: true })).rename, false);
+    strictEqual(teamBlockOf(team({ computers: [] })).rename, true);
+  });
+
+  it("升级后还没同步过的团队：我是管理员也没有改名键", () => {
+    strictEqual(team({ provisional: true }).members.find((each) => each.id === ME)?.role, "manager");
+    strictEqual(teamBlockOf(team({ provisional: true })).rename, false);
+    const source = readFileSync(new URL("./team-view.ts", import.meta.url), "utf8");
+    ok(source.includes("rename: powers.mayManage && team.provisional !== true,"), "改名自己也挡住还没同步的团队，不只靠 teamPowers");
+  });
+
+  it("空的、全是空白的、和原来一样的不存", () => {
+    strictEqual(teamRenameReady("", "Lab"), false);
+    strictEqual(teamRenameReady("   ", "Lab"), false);
+    strictEqual(teamRenameReady("Lab", "Lab"), false);
+    strictEqual(teamRenameReady(" Lab ", "Lab"), false);
+    strictEqual(teamRenameReady("x".repeat(41), "Lab"), false);
+    strictEqual(teamRenameReady(" Night Shift ", "Lab"), true);
+  });
+
+  it("不该存的名字根本不去问那边", async () => {
+    const calls: unknown[] = [];
+    const source = { rename: (args: { teamId: string; name: string }): Promise<TeamResult> => (calls.push(args), Promise.resolve({ ok: true, teams: { teams: [] } })) };
+    strictEqual(await saveTeamName(source, "tm-1", "   ", "Lab"), null);
+    deepStrictEqual(calls, []);
+  });
+
+  it("存成了：去掉两头空白再送，回来的整份团队直接换上", async () => {
+    const teams: CloudTeams = { teams: [team({ name: "Night Shift" })] };
+    const calls: { teamId: string; name: string }[] = [];
+    const source = { rename: (args: { teamId: string; name: string }): Promise<TeamResult> => (calls.push(args), Promise.resolve({ ok: true, teams })) };
+    deepStrictEqual(await saveTeamName(source, "tm-1", "  Night Shift ", "Lab"), { ok: true, teams });
+    deepStrictEqual(calls, [{ teamId: "tm-1", name: "Night Shift" }]);
+  });
+
+  it("没存成（那边拒了、连不上、抛错）：报没成，不给新名字，名字还是原来的", async () => {
+    const refused = { rename: (): Promise<TeamResult> => Promise.resolve({ ok: false, failure: "not-manager", detail: "x" }) };
+    deepStrictEqual(await saveTeamName(refused, "tm-1", "New", "Lab"), { ok: false, offline: false });
+    const offline = { rename: (): Promise<TeamResult> => Promise.resolve({ ok: false, failure: "offline", detail: "x" }) };
+    deepStrictEqual(await saveTeamName(offline, "tm-1", "New", "Lab"), { ok: false, offline: true });
+    const thrown = { rename: (): Promise<TeamResult> => Promise.reject(new Error("boom")) };
+    deepStrictEqual(await saveTeamName(thrown, "tm-1", "New", "Lab"), { ok: false, offline: false });
+  });
+
+  it("没存成那一句是一句话，说名字还是原来那个", () => {
+    for (const offline of [false, true]) {
+      strictEqual(zh.team.renameFailed("Lab", offline).split(/。(?=.)/).length, 1);
+      ok(zh.team.renameFailed("Lab", offline).includes("还是叫「Lab」"));
+      ok(en.team.renameFailed("Lab", offline).endsWith("still called Lab."));
+    }
+  });
+
+  it("组头：管理员看到改名键，改名时整行换成输入框、取消、保存，没存成的那句在旁边；存成了直接换上整份团队", () => {
+    const block = readFileSync(new URL("./TeamBlock.tsx", import.meta.url), "utf8");
+    ok(block.includes('{view.rename && <WallButton icon="pencil-line" label={w.rename}'));
+    const rename = block.slice(block.indexOf("function TeamRename("), block.indexOf("type Asking"));
+    ok(rename.includes("showTeams(outcome.teams);"));
+    ok(rename.includes("setProblem(w.renameFailed(team.name, outcome.offline));"));
+    ok(rename.includes('role="alert"'));
+    ok(rename.includes("disabled={!ready}"));
+    ok(!rename.includes("setDraft(team.name)"), "没存成不清掉人打的字");
+  });
+
+  it("详情里那一行叫「电脑名字」，只改这台电脑", () => {
+    strictEqual(zh.cloud.nameLabel, "电脑名字");
+    strictEqual(en.cloud.nameLabel, "Computer name");
   });
 });
 

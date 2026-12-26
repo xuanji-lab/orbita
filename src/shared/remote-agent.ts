@@ -213,21 +213,32 @@ export function isLoopbackUrl(url: string): boolean {
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
+/** 订阅登录与指着本机回环的服务在互联电脑上用不了，其余开着、配好了的都能 */
+function splitPickerProviders(providers: readonly PickerProvider[]): { runnable: string[]; subscription: boolean; local: boolean } {
+  let subscription = false;
+  let local = false;
+  const runnable: string[] = [];
+  for (const provider of providers) {
+    if (!provider.enabled || !provider.usable) continue;
+    if (provider.scheme === "oauth") subscription = true;
+    else if (isLoopbackUrl(provider.baseUrl)) local = true;
+    else runnable.push(provider.id);
+  }
+  return { runnable, subscription, local };
+}
+
+/** 这台设备上至少有一家服务能在互联电脑上跑：与选模型菜单同一个口径 */
+export function ownModelRunsLinked(providers: readonly PickerProvider[]): boolean {
+  return splitPickerProviders(providers).runnable.length > 0;
+}
+
 export function remotePickerPlan(input: {
   providers: readonly PickerProvider[];
   claudeCodeUsable: boolean;
   /** null = 新开的，两种都能选 */
   engine: RemoteEngineKind | null;
 }): RemotePickerPlan {
-  const live = input.providers.filter((provider) => provider.enabled && provider.usable);
-  let subscription = false;
-  let local = false;
-  const runnable: string[] = [];
-  for (const provider of live) {
-    if (provider.scheme === "oauth") subscription = true;
-    else if (isLoopbackUrl(provider.baseUrl)) local = true;
-    else runnable.push(provider.id);
-  }
+  const { runnable, subscription, local } = splitPickerProviders(input.providers);
   const withheld = subscription && local ? "both" : subscription ? "subscription" : local ? "local" : null;
   if (input.engine === "claude-code") {
     return { claudeCode: true, providerIds: [], withheld: null, lockedTo: runnable.length > 0 ? "claude-code" : null };

@@ -40,7 +40,7 @@ test("几种互联电脑：管理员、成员（登录过期）、可以邀请�
   const studio = reachable(fixture.probe({ id: "studio" }));
   assert.equal(studio.me?.name, "Alex Lin");
   assert.deepEqual(marks(studio.people), ["Alex Lin 可以邀请", "jordan", "Sam Lee 管理员"]);
-  assert.equal(studio.loginDir?.state, "usable");
+  assert.equal(studio.claudePath, null);
 
   const labbox = reachable(fixture.probe({ id: "labbox" }));
   assert.equal(labbox.me, null);

@@ -15,6 +15,7 @@ import {
   type TeamInviteWithdrawResult,
   type TeamMember,
   type TeamMemberRow,
+  type TeamResult,
   type TeamRole,
 } from "../../../../shared/remote-team.ts";
 
@@ -39,6 +40,8 @@ export interface TeamBlockView {
   noComputer: boolean;
   removeComputer: "team" | "local" | null;
   pending: PendingLine[];
+  /** 管理员才能改团队名；升级后还没连上过的团队先不改 */
+  rename: boolean;
 }
 
 export function teamBlockOf(team: CloudTeam): TeamBlockView {
@@ -49,7 +52,26 @@ export function teamBlockOf(team: CloudTeam): TeamBlockView {
     noComputer: team.computers.length === 0,
     removeComputer: team.provisional === true ? "local" : powers.mayManage ? "team" : null,
     pending: pendingRemovals(team).map((removal) => ({ personId: removal.personId, name: removal.name, computers: removal.computers.map((computer) => computer.name) })),
+    rename: powers.mayManage && team.provisional !== true,
   };
+}
+
+/** 改团队名：空的、全是空白的、太长的、和原来一样的都不存 */
+export function teamRenameReady(draft: string, current: string): boolean {
+  return isTeamName(draft) && draft.trim() !== current;
+}
+
+export type TeamRenameOutcome = { ok: true; teams: CloudTeams } | { ok: false; offline: boolean };
+
+/** 存团队名；没存成（那边拒了、连不上、抛错）就报一句，名字留着原来的 */
+export async function saveTeamName(source: { rename: (args: { teamId: string; name: string }) => Promise<TeamResult> }, teamId: string, draft: string, current: string): Promise<TeamRenameOutcome | null> {
+  if (!teamRenameReady(draft, current)) return null;
+  try {
+    const result = await source.rename({ teamId, name: draft.trim() });
+    return result.ok ? { ok: true, teams: result.teams } : { ok: false, offline: result.failure === "offline" };
+  } catch {
+    return { ok: false, offline: false };
+  }
 }
 
 export const MEMBER_STRIP_MAX = 5;
