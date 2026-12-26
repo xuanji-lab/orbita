@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { computerLinks, type LinkSubject } from "./remote-links.ts";
+import { claudeCodeUsableOf, computerLinks, type LinkOptions, type LinkSubject } from "./remote-links.ts";
 import type { CloudComputer, CloudLoginDir, CloudPendingAddition, CloudProbe, CloudUnreachable } from "./remote-setup.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
@@ -25,10 +25,10 @@ function pending(over: Partial<CloudPendingAddition> = {}): CloudPendingAddition
 }
 
 /** 五格写成一行：o = ok，x = broken，. = todo；后面跟着各格的 reason */
-function row(subject: LinkSubject): string {
-  const result = computerLinks(subject);
+function row(subject: LinkSubject, options?: LinkOptions): string {
+  const result = computerLinks(subject, options);
   const marks = result.links.map((link) => (link.state === "ok" ? "o" : link.state === "broken" ? "x" : ".")).join("");
-  const reasons = result.links.map((link) => link.reason ?? "-").join(" ");
+  const reasons = result.links.map((link) => (link.ownModel === true ? "own-model" : (link.reason ?? "-"))).join(" ");
   return `${marks} ${reasons} first=${String(result.firstNotOk)} ok=${String(result.okCount)}`;
 }
 
@@ -138,5 +138,48 @@ describe("五个环节：还没加完的", () => {
     assert.equal(row(half(pending({ verified: "known" }), reachable({ me: null }))), "ooo.. - - - - - first=3 ok=3");
     assert.equal(row(half(pending({ verified: "known" }), reachable({ me: null, python3: false }))), "ooo.x - - - - no-python3 first=3 ok=3");
     assert.equal(row(half(pending(), reachable({ me: null, claudePath: null }))), "ooo.x - - - - no-claude first=3 ok=3");
+  });
+});
+
+describe("那边的智能体：这台设备有能在互联电脑上跑的模型服务", () => {
+  const own = { ownModel: true };
+  const expired: CloudLoginDir = { dir: "/home/dev/.claude", state: "expired", expiresAt: 1 };
+
+  test("这个账号没装 Claude Code：有我自己的模型就是绿的，带 own-model；没有的人照样红", () => {
+    assert.equal(row(saved(reachable({ claudePath: null })), own), "ooooo - - - - own-model first=null ok=5");
+    assert.equal(row(saved(reachable({ claudePath: null })), { ownModel: false }), "oooox - - - - no-claude first=4 ok=4");
+    assert.equal(row(saved(reachable({ claudePath: null }))), "oooox - - - - no-claude first=4 ok=4");
+  });
+
+  test("Claude Code 登录过期：有我自己的模型也算能用", () => {
+    assert.equal(row(saved(reachable({ loginDirs: [expired], loginDir: expired })), own), "ooooo - - - - own-model first=null ok=5");
+  });
+
+  test("没有 python3：我的模型也跑不了，照样红", () => {
+    assert.equal(row(saved(reachable({ python3: false })), own), "oooox - - - - no-python3 first=4 ok=4");
+  });
+
+  test("Claude Code 本来就能用：不说 own-model", () => {
+    assert.equal(row(saved(reachable()), own), "ooooo - - - - - first=null ok=5");
+    const unknown: CloudLoginDir = { dir: "/home/dev/.claude", state: "unknown", expiresAt: null };
+    assert.equal(row(saved(reachable({ loginDirs: [unknown], loginDir: unknown })), own), "ooooo - - - - login-unknown first=null ok=5");
+  });
+
+  test("连不上时按上次连上的算，也认我的模型", () => {
+    assert.equal(row(saved(down("timeout"), {}, reachable({ claudePath: null })), own), "xoooo timeout - - - own-model first=0 ok=4");
+  });
+
+  test("还没加完的：没装 Claude Code、有我的模型时不标红，等起名后再算", () => {
+    const half: LinkSubject = { kind: "pending", addition: pending(), probe: reachable({ me: null, claudePath: null }) };
+    assert.equal(row(half, own), "ooo.. - - - - - first=3 ok=3");
+    assert.equal(row(half), "ooo.x - - - - no-claude first=3 ok=3");
+  });
+
+  test("claudeCodeUsableOf：只看 Claude Code 本身，不看我的模型", () => {
+    assert.equal(claudeCodeUsableOf(reachable()), true);
+    assert.equal(claudeCodeUsableOf(reachable({ loginDirs: [], loginDir: null })), true);
+    assert.equal(claudeCodeUsableOf(reachable({ claudePath: null })), false);
+    assert.equal(claudeCodeUsableOf(reachable({ loginDirs: [expired], loginDir: expired })), false);
+    assert.equal(claudeCodeUsableOf(reachable({ python3: false })), false);
   });
 });
