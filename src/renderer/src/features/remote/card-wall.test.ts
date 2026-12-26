@@ -150,6 +150,16 @@ describe("轮到的那一步后来长高、换成下一步：照点开的规矩�
     deepStrictEqual(run([{ kind: "open", step: "name", height: 220 }, { kind: "grow", step: "name", height: 120 }]), [true, true]);
   });
 
+  it("同一步长了几个像素、长了一行字（框下冒出一句报错）：没自己滚过就滚；不到 1px 不滚", () => {
+    for (const grown of [3, 20, 26]) {
+      deepStrictEqual(revealOnEvent({ step: "name", height: 263, hand: false }, { kind: "grow", step: "name", height: 263 + grown }).reveal, true, String(grown));
+      deepStrictEqual(revealOnEvent({ step: "name", height: 263, hand: false }, { kind: "grow", step: "name", height: 263 - grown }).reveal, true, `-${String(grown)}`);
+    }
+    strictEqual(revealOnEvent({ step: "name", height: 263, hand: false }, { kind: "grow", step: "name", height: 264 }).reveal, true);
+    strictEqual(revealOnEvent({ step: "name", height: 263, hand: false }, { kind: "grow", step: "name", height: 263.9 }).reveal, false);
+    strictEqual(revealOnEvent({ step: "name", height: 263, hand: false }, { kind: "grow", step: "name", height: 262.2 }).reveal, false);
+  });
+
   it("高度没变（重量、悬停、打字）不滚；差不到 1px 也算没变", () => {
     deepStrictEqual(run([{ kind: "open", step: "name", height: 220 }, { kind: "grow", step: "name", height: 220 }, { kind: "grow", step: "name", height: 220.6 }]), [true, false, false]);
   });

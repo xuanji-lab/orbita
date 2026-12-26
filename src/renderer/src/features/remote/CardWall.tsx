@@ -159,7 +159,6 @@ export function CardWall(props: { items: readonly WallItem[]; openKey: string | 
     };
   }, [props.openKey]);
 
-  // 轮到的那一步后来才长出内容（量完线路、出了名单、报了错）或换成下一步：照点开时的规矩再滚一次；人自己滚过就不拽回去
   useLayoutEffect(() => {
     const list = listRef.current;
     const openKey = props.openKey;
