@@ -4202,10 +4202,16 @@ button.ssp-group-toggle:hover {
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
 }
+/* 放不下时先缩上层的段、最后缩文件名，都以省略号收尾，不在字中间截断、不顶到右边的大小时间 */
 .file-preview-crumb-seg {
-  flex: none;
+  flex: 0 100 auto;
+  min-width: 1ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .file-preview-crumb-seg.cur {
+  flex-shrink: 1;
+  min-width: 3ch;
   color: var(--color-text-secondary);
 }
 .file-preview-crumb-sep {
@@ -7124,6 +7130,18 @@ html {
   font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
   cursor: default;
+}
+/* 互联电脑上的会话：文件在工作区或附加文件夹里的，点了在文件面板里打开 */
+.chat-foreign-file[data-opens="true"] {
+  background: transparent;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+.chat-foreign-file[data-opens="true"]:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
 }
 /* 轮尾文件账卡展开后的一行：这些文件在那台机器上（外来记录） */
 .ftc-foreign {

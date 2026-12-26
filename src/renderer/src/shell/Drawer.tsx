@@ -10,6 +10,7 @@ import { QuoteMarginHost } from "../features/remote/TranscriptComments.tsx";
 import type { CommentsBinding } from "../features/remote/comment-sources.ts";
 import { remoteCapsuleOf, remoteKindIcon, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
+import { RemoteFileOpenContext, type RemoteFileOpener } from "../features/remote/remote-file-open.ts";
 import { linkedDrag, taskDrag } from "./ref-drop.ts";
 import { sessionKindOf } from "./session-kind.ts";
 import type { ChatSession, SessionEngine } from "../features/chat/useChatSession";
@@ -77,6 +78,8 @@ export function Drawer(props: {
   onOpenLinkedSession: (ref: string) => void;
   /** 右栏里读的那条会话上的意见与「引用到对话」 */
   commentsOf: (target: RemoteChatTarget) => CommentsBinding | null;
+  /** 读着的那条会话里提到的文件在文件面板里打开；null = 这条会话的文件看不了 */
+  fileOpenerOf?: (target: RemoteChatTarget) => RemoteFileOpener | null;
   onReadingShown?: (target: RemoteChatTarget | null) => void;
 }) {
   const t = useT();
@@ -232,13 +235,15 @@ export function Drawer(props: {
             onBack={activeTab === null ? null : () => setPicking(false)}
           />
         ) : reading !== null ? (
-          <RemoteReader
-            key={reading.key}
-            base={props.view}
-            target={reading.target}
-            onOpenCloudSettings={props.onOpenCloudSettings}
-            comments={props.commentsOf(reading.target)}
-          />
+          <RemoteFileOpenContext.Provider value={props.fileOpenerOf?.(reading.target) ?? null}>
+            <RemoteReader
+              key={reading.key}
+              base={props.view}
+              target={reading.target}
+              onOpenCloudSettings={props.onOpenCloudSettings}
+              comments={props.commentsOf(reading.target)}
+            />
+          </RemoteFileOpenContext.Provider>
         ) : (
           // 辅助对话 = 主会话同一个 ChatView：标题头、消息列、输入卡全部同构（Q5/v9）。
           // 还没发过首条消息的新任务用极简首页——欢迎界面是主会话的仪式（wafo 2026-09-12）

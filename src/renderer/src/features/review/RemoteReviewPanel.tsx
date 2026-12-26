@@ -24,10 +24,10 @@ import {
   remoteKindLetter,
   remoteReviewView,
   remoteRowKey,
-  remoteTurnEnded,
   type RemoteReviewSection,
   type RemoteReviewTarget,
 } from "./remote-review-panel.ts";
+import { remoteTurnEnded } from "../remote/panel-claim.ts";
 import "./remote-review.css";
 
 const memory = new RemoteReviewMemory();

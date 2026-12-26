@@ -58,16 +58,11 @@ export function attachFailureText(failure: CloudAttachDirFailure, computer: stri
 
 export type ShownWorkspace = RemoteWorkspace & { attached: RemoteAttachedDir[] };
 
-/** attached 缺席 = 老助手；镜像会话跑在主人自己的电脑上，附加文件夹与它无关 */
-export function showsAttached(workspace: RemoteWorkspace | null, mirror: boolean): workspace is ShownWorkspace {
-  return workspace !== null && !mirror && workspace.attached !== undefined;
-}
-
-export function shownWorkspaceOf(
+/** 在互联电脑上跑的会话所在的共享工作区（镜像会话没有：它跑在主人自己的电脑上）；attached 缺席照样给，那是老助手 */
+export function cloudWorkspaceOf(
   snapshot: RemoteSnapshot | null | "loading",
   target: { host: string; dir: string; mirror?: unknown } | null,
-): ShownWorkspace | null {
-  if (target === null || snapshot === null || snapshot === "loading") return null;
-  const workspace = snapshot.workspaces.find((w) => w.host === target.host && w.dir === target.dir) ?? null;
-  return showsAttached(workspace, target.mirror !== undefined) ? workspace : null;
+): RemoteWorkspace | null {
+  if (target === null || target.mirror !== undefined || snapshot === null || snapshot === "loading") return null;
+  return snapshot.workspaces.find((w) => w.host === target.host && w.dir === target.dir) ?? null;
 }

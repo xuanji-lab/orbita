@@ -3536,6 +3536,148 @@ def cmd_file_read(args):
     return {"data": base64.b64encode(data).decode("ascii"), "size": st.st_size, "sha256": None, "mtime": int(st.st_mtime * 1000), "offset": offset}
 
 
+# 共享工作区的文件树（读的一侧）：根 = 名单里这个工作区的主文件夹 + 它的附加文件夹（原样路径）。
+# 请求里的 root 必须是其中之一、path 字面上在 root 里；realpath 之后必须落在某个根的 realpath 里——经软链跑到根外的不给。
+# 列一个文件夹 = 一次调用，名字、类型、大小、时刻一起回；排序（点开头的在后、文件夹在前、名字不分大小写）在这里做，分批才稳。
+# 名字不是 UTF-8 的照列（坏字节换成替换符），标 nameOk=false，界面不拿它拼路径。只读普通文件；套接字、设备、管道列成 other。
+TREE_LIST_MAX = 2000
+TREE_SCAN_MAX = 50000
+
+
+def tree_roots(home, args):
+    workspace_dir = args.get("dir")
+    if not isinstance(workspace_dir, str) or not os.path.isabs(workspace_dir):
+        raise HelperError("invalid", "dir must be an absolute path")
+    entry = next((w for w in read_workspaces(home) if w["dir"] == workspace_dir), None)
+    if entry is None:
+        raise HelperError("unknown-workspace", "not a registered workspace")
+    return [workspace_dir] + [item["dir"] for item in entry["attached"]]
+
+
+def tree_target(args):
+    roots = tree_roots(os.path.expanduser("~"), args)
+    root = args.get("root")
+    path = args.get("path")
+    if not isinstance(root, str) or root not in roots:
+        raise HelperError("forbidden", "root is neither the main folder nor an attached folder of this workspace")
+    if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
+        raise HelperError("invalid", "path must be an absolute path")
+    norm = os.path.normpath(path)
+    if not inside(norm, os.path.normpath(root)):
+        raise HelperError("forbidden", "path is not inside its root")
+    reals = [os.path.realpath(item) for item in roots]
+    real = os.path.realpath(norm)
+    if not any(inside(real, item) for item in reals):
+        raise HelperError("forbidden", "path leads outside the workspace folders")
+    return real, reals
+
+
+def tree_name(name):
+    try:
+        name.encode("utf-8")
+        return name, True
+    except UnicodeEncodeError:
+        return os.fsencode(name).decode("utf-8", "replace"), False
+
+
+def tree_entry(directory, name, reals):
+    shown, name_ok = tree_name(name)
+    full = os.path.join(directory, name)
+    try:
+        st = os.lstat(full)
+    except OSError:
+        return None
+    out = {"name": shown, "nameOk": name_ok, "mtime": int(st.st_mtime * 1000)}
+    if stat.S_ISLNK(st.st_mode):
+        target = os.path.realpath(full)
+        try:
+            tst = os.stat(target) if any(inside(target, item) for item in reals) else None
+        except OSError:
+            tst = None
+        if tst is not None and stat.S_ISDIR(tst.st_mode):
+            out.update({"kind": "directory", "link": True})
+        elif tst is not None and stat.S_ISREG(tst.st_mode):
+            out.update({"kind": "file", "link": True, "size": tst.st_size, "mtime": int(tst.st_mtime * 1000)})
+        else:
+            out["kind"] = "symlink"
+    elif stat.S_ISDIR(st.st_mode):
+        out["kind"] = "directory"
+    elif stat.S_ISREG(st.st_mode):
+        out.update({"kind": "file", "size": st.st_size})
+    else:
+        out["kind"] = "other"
+    return out
+
+
+def cmd_tree_list(args):
+    real, reals = tree_target(args)
+    offset = args.get("offset", 0)
+    limit = args.get("limit", 200)
+    if not is_count(offset) or not is_count(limit) or limit < 1 or limit > TREE_LIST_MAX:
+        raise HelperError("invalid", "offset / limit out of range (limit 1.." + str(TREE_LIST_MAX) + ")")
+    try:
+        it = os.scandir(real)
+    except FileNotFoundError:
+        raise HelperError("not-found", "folder does not exist")
+    except NotADirectoryError:
+        raise HelperError("not-directory", "not a folder")
+    except PermissionError:
+        raise HelperError("permission", "permission denied")
+    except OSError as error:
+        raise HelperError("unreadable", type(error).__name__)
+    names = []
+    truncated = False
+    with it:
+        for entry in it:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            names.append((entry.name.startswith("."), not is_dir, entry.name.casefold(), entry.name))
+            if len(names) >= TREE_SCAN_MAX:
+                truncated = True
+                break
+    names.sort()
+    entries = []
+    for item in names[offset:offset + limit]:
+        shown = tree_entry(real, item[3], reals)
+        if shown is not None:
+            entries.append(shown)
+    return {"entries": entries, "offset": offset, "total": len(names), "truncated": truncated, "now": now_ms()}
+
+
+def cmd_tree_read(args):
+    # length 为 0 = 只问大小与时刻（预览缓存判断那份还新不新）
+    real, _reals = tree_target(args)
+    offset = args.get("offset")
+    length = args.get("length")
+    if not is_count(offset) or not is_count(length) or length > MIRROR_FILE_CHUNK:
+        raise HelperError("invalid", "offset / length out of range (length at most " + str(MIRROR_FILE_CHUNK) + ")")
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise HelperError("not-found", "file is gone")
+    except PermissionError:
+        raise HelperError("permission", "permission denied")
+    except OSError as error:
+        raise HelperError("not-file", type(error).__name__)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise HelperError("not-file", "not a regular file")
+        data = os.pread(fd, min(length, max(0, st.st_size - offset)), offset) if length > 0 else b""
+    finally:
+        os.close(fd)
+    return {
+        "data": base64.b64encode(data).decode("ascii"),
+        "size": st.st_size,
+        "mtime": int(st.st_mtime * 1000),
+        "sig": "%d:%d:%d:%d" % (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns),
+        "offset": offset,
+        "now": now_ms(),
+    }
+
+
 CLAUDE_CANDIDATES_REL = [os.path.join(".local", "bin", "claude"), os.path.join(".claude", "local", "claude")]
 # macOS 上 ssh 起的非交互 shell 的 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，Homebrew 装的不在上面：排在 Linux 原有的找法之后
 SYSTEM_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]
@@ -5984,6 +6126,8 @@ def main():
         "mirror-files-set": cmd_mirror_files_set,
         "files": cmd_files,
         "file-read": cmd_file_read,
+        "tree-list": cmd_tree_list,
+        "tree-read": cmd_tree_read,
         "note-post": cmd_note_post,
         "note-mark": cmd_note_mark,
         "note-retract": cmd_note_retract,

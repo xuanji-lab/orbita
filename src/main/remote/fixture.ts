@@ -1942,7 +1942,7 @@ export class RemoteChatFixture {
       if (next === undefined) {
         // Sam Lee 那条一直跑，截图要它在跑
         if (state.turn.by?.id === ME.id) {
-          state.records.push(assistantText(`${ref.sessionId.slice(0, 8)}-done-${state.records.length}`, "这一轮做完了。结果已写进 results/，需要我接着做什么？", Date.now()));
+          state.records.push(assistantText(`${ref.sessionId.slice(0, 8)}-done-${state.records.length}`, `这一轮做完了。结果已写进 [summary.xlsx](${ref.dir}/results/summary.xlsx)，需要我接着做什么？`, Date.now()));
           state.turn = null;
           state.partial = null;
           emit();

@@ -29,8 +29,10 @@ import { pathTail } from "./path.ts";
  *   结尾那摞的「预览」要打得开（2026-11-23 用户：「我想看子会话交回的文件，但是不让我预览」）。
  * - peer：同一工作区里别的会话（含它们的子会话）的工作台。只在面板的白名单里（fs:roots 不回它），
  *   「整个工作区」列表里的文件点开预览要过得了白名单；agent 侧的根清单没有它。
+ * - remote：互联电脑上的文件取到这台电脑的预览缓存（shared/remote-files.ts 的 preview）。同样只在面板的白名单里，
+ *   盘上是只读的：预览通道读得到，写的通道写不进去。
  */
-export type FileRootKind = "session" | "workspace" | "attached" | "attachments" | "cited" | "subsession" | "peer";
+export type FileRootKind = "session" | "workspace" | "attached" | "attachments" | "cited" | "subsession" | "peer" | "remote";
 
 export interface FileRoot {
   kind: FileRootKind;

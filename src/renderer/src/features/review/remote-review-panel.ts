@@ -1,5 +1,4 @@
 import { REMOTE_REVIEW_TIME_LIMIT_MS, type RemoteReviewFailure, type RemoteReviewFolder, type RemoteReviewFolderState, type RemoteReviewKind, type RemoteReviewListResult } from "../../../../shared/remote-review.ts";
-import type { RemoteSessionState } from "../../../../shared/remote-sessions.ts";
 import type { ReviewDiff } from "../../../../shared/review.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { RemoteChatTarget } from "../remote/remote-chat.ts";
@@ -20,45 +19,12 @@ function remoteOf(chat: RemoteChatTarget): RemoteReviewTarget {
 
 /**
  * 主对话区是互联电脑上的会话时永远看它（副本的文件在主人那台电脑上，照旧说明）。
- * 队友的会话只活在右栏的标签里：从那条标签直接点到审查改动，才借它的工作区（claim），见 nextReviewClaim。
+ * 队友的会话只活在右栏的标签里：从那条标签直接点到审查改动，才借它的工作区（claim），见 remote/panel-claim.ts。
  */
 export function reviewPanelTargetOf(main: RemoteChatTarget | null, claim: RemoteChatTarget | null): ReviewPanelTarget {
   if (main !== null) return main.mirror === undefined ? { kind: "remote", target: remoteOf(main) } : { kind: "mirror", chat: main };
   if (claim !== null && claim.mirror === undefined) return { kind: "remote", target: remoteOf(claim) };
   return { kind: "local" };
-}
-
-export interface ReviewClaimState {
-  panel: string | null;
-  main: string;
-  claim: RemoteChatTarget | null;
-}
-
-export const NO_REVIEW_CLAIM: ReviewClaimState = { panel: null, main: "", claim: null };
-
-/**
- * 队友的标签借走审查改动，只在「右栏前面是那条标签 → 直接点审查改动」这一步发生，且只持续到审查改动不再是显示的面板
- * （换别的面板、收起右栏）或主对话区换了会话；之后审查改动回到主对话区的。否则本机面板（含摘抄、记忆）会一直够不着。
- * 什么都没变时原样返回同一个对象，调用方据此决定要不要 setState。
- */
-export function nextReviewClaim(state: ReviewClaimState, panel: string | null, main: string, front: RemoteChatTarget | null): ReviewClaimState {
-  if (state.panel === panel && state.main === main) return state;
-  if (state.main !== main) return { panel, main, claim: null };
-  if (panel !== "review") return { panel, main, claim: null };
-  if (state.panel === "drawer" && front !== null && front.mirror === undefined) return { panel, main, claim: front };
-  return { panel, main, claim: null };
-}
-
-export function releaseReviewClaim(state: ReviewClaimState): ReviewClaimState {
-  return state.claim === null ? state : { ...state, claim: null };
-}
-
-export function showsBackToLocal(main: RemoteChatTarget | null, mainSessionId: string | null, claim: RemoteChatTarget | null): boolean {
-  return main === null && mainSessionId !== null && claim !== null && claim.mirror === undefined;
-}
-
-export function remoteTurnEnded(previous: RemoteSessionState | null, next: RemoteSessionState | null): boolean {
-  return (previous === "running" || previous === "waiting") && (next === "idle" || next === "failed");
 }
 
 export type RemoteReviewControl = "refresh" | "expand" | "copy-path";

@@ -45,6 +45,7 @@ import { remotePicturesApi } from "./api/remote-pictures.ts";
 import { meProfileApi } from "./api/me-profile.ts";
 import { remoteOutputsApi } from "./api/remote-outputs.ts";
 import { remoteReviewApi } from "./api/remote-review.ts";
+import { remoteFilesApi } from "./api/remote-files.ts";
 import { rightPanelMemoryApi } from "./api/right-panel-memory.ts";
 import { windowApi } from "./api/window.ts";
 import { workspaceApi } from "./api/workspace.ts";
@@ -96,6 +97,7 @@ const api = {
   meProfile: meProfileApi,
   remoteOutputs: remoteOutputsApi,
   remoteReview: remoteReviewApi,
+  remoteFiles: remoteFilesApi,
   rightPanelMemory: rightPanelMemoryApi,
   /**
    * 宿主平台。**不是 IPC 通道**，是个同步常量——渲染层需要它，因为

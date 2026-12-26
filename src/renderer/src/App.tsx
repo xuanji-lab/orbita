@@ -46,8 +46,11 @@ import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { remoteSessionKindOf, remoteStaysOnMode } from "./shell/session-kind.ts";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
-import { RemoteFolders } from "./features/remote/RemoteFolders.tsx";
-import { shownWorkspaceOf } from "./features/remote/attached-dirs.ts";
+import { RemoteFilesPanel, type RemoteOpenRequest } from "./features/remote/RemoteFilesPanel.tsx";
+import { cloudWorkspaceOf } from "./features/remote/attached-dirs.ts";
+import { RemoteFileOpenContext, type RemoteFileOpener } from "./features/remote/remote-file-open.ts";
+import { rootOfPath } from "./features/remote/remote-tree-view.ts";
+import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackToLocal, startPanelClaim, type ClaimablePanel, type ClaimStart } from "./features/remote/panel-claim.ts";
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
 import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
@@ -146,7 +149,7 @@ import { TerminalPanel } from "./features/terminal/TerminalPanel";
 import { RunInTerminalContext, type TerminalInput } from "./features/terminal/terminal-input.ts";
 import { ReviewPanel } from "./features/review/ReviewPanel";
 import { RemoteReviewPanel } from "./features/review/RemoteReviewPanel";
-import { NO_REVIEW_CLAIM, nextReviewClaim, releaseReviewClaim, reviewPanelTargetOf, showsBackToLocal } from "./features/review/remote-review-panel.ts";
+import { reviewPanelTargetOf } from "./features/review/remote-review-panel.ts";
 import { DocsPanel } from "./features/doc-panel/DocsPanel";
 import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
 import { liveFileOpen, onOpenPanelRequest, onOpenPluginBoardRequest, onOpenProgressRequest, requestOpenPanel } from "./shell/open-panel.ts";
@@ -205,6 +208,20 @@ export function App() {
   const [chatStatusOn] = useChatStatusFlag();
   /** 右侧分屏面板开哪个；两个面板互斥，同一时刻至多一个 */
   const [rightPanel, setRightPanelRaw] = useState<RightPanelKind | null>(null);
+  /** 右栏前面那条读着的会话（Drawer 的 onReadingShown 报上来）：审查改动、文件借给它的那一条见 panelClaim */
+  const [drawerReading, setDrawerReading] = useState<RemoteChatTarget | null>(null);
+  const drawerReadingNow = useRef(drawerReading);
+  drawerReadingNow.current = drawerReading;
+  // 好些入口把 setRightPanel 记在空依赖的 useCallback 里，要读当下的面板
+  const rightPanelNow = useRef(rightPanel);
+  rightPanelNow.current = rightPanel;
+  /** 人按下审查改动 / 文件那一刻的局面（每次渲染末尾更新）：借期只从这里开始，见 startPanelClaim */
+  const claimStartNow = useRef<Omit<ClaimStart, "front">>({ shown: null, main: "", mainLinked: false });
+  const [panelClaim, setPanelClaim] = useState(NO_PANEL_CLAIM);
+  const startClaim = useCallback((panel: ClaimablePanel, front: RemoteChatTarget | null): void => {
+    const at = { ...claimStartNow.current, front };
+    setPanelClaim((state) => startPanelClaim(state, panel, at));
+  }, []);
   /**
    * 右栏切换（含收起）的唯一入口。**离开「文件」面板 = FilesPanel 卸载 = 打开着的
    * docx 编辑器卸载**：先把待存改动落盘；失败就**不切**（评审 2a：「打字后点审查改动」
@@ -213,8 +230,9 @@ export function App() {
    */
   const setRightPanel = useCallback(
     (next: RightPanelKind | null | ((current: RightPanelKind | null) => RightPanelKind | null)): void => {
-      const target = typeof next === "function" ? next(rightPanel) : next;
-      if (target === "files" || target === rightPanel) {
+      const current = rightPanelNow.current;
+      const target = typeof next === "function" ? next(current) : next;
+      if (target === "files" || target === current) {
         setRightPanelRaw(target);
         return;
       }
@@ -222,7 +240,7 @@ export function App() {
         if (outcome.ok) setRightPanelRaw(target);
       });
     },
-    [rightPanel],
+    [],
   );
 
   /** 星系设计面板（原型）在设计哪个工作区：DIY 键定它，主槽换工作区时跟过去（design.ts 的 designerFollow） */
@@ -522,7 +540,22 @@ export function App() {
    * 主对话区开着的远程会话与留言的接头：它在哪个共享工作区（按 host + dir 在当下的快照里找——侧栏点开、
    * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条
    */
-  const remoteFolderWorkspace = shownWorkspaceOf(remoteSnapshot, remoteChat);
+  const [remoteFileOpen, setRemoteFileOpen] = useState<RemoteOpenRequest | null>(null);
+  const remoteOpenToken = useRef(0);
+  const remoteFileOpenerOf = (target: RemoteChatTarget): RemoteFileOpener | null => {
+    const workspace = cloudWorkspaceOf(remoteSnapshot, target);
+    if (workspace === null || workspace.attached === undefined) return null;
+    const roots = [workspace.dir, ...workspace.attached.filter((entry) => entry.problem === undefined).map((entry) => entry.dir)];
+    return {
+      canOpen: (path) => rootOfPath(path, roots) !== null,
+      open: (path) => {
+        remoteOpenToken.current += 1;
+        setRemoteFileOpen({ path, token: remoteOpenToken.current });
+        startClaim("files", target);
+        setRightPanel("files");
+      },
+    };
+  };
   const remoteChatNotes = (target: RemoteChatTarget) => {
     const workspace =
       remoteSnapshot === null || remoteSnapshot === "loading"
@@ -1458,7 +1491,6 @@ export function App() {
   };
   /** 右栏里开着读的别人的会话（辅助对话的标签，排在停靠的后面）：只活在这次运行里 */
   const [readings, setReadings] = useState<RemoteReading[]>([]);
-  const [drawerReading, setDrawerReading] = useState<RemoteChatTarget | null>(null);
   /**
    * 打开一条互联电脑上的会话（侧栏、同伴页、read_others 的卡、气泡里的胶囊、交接都走这里）：
    * 我的在主对话区；别人的开在右栏的标签里，主对话区（连同输入框里的草稿）原样不动
@@ -1599,7 +1631,13 @@ export function App() {
   /** 右侧三个图标共用**一个面板位**（2026-09-12 裁决）：同一时刻至多展开一个，
    *  "drawer" 即辅助对话——三个菜单在同一个壳里只是三种内容。
    *  「文档」「演示文稿」各是一个面板（同一套挑选 / 新建画面，见 DocsPanel）：点一下只是把它亮起来，不替用户开文件、不新建文件。 */
-  const handlePanel = useCallback((next: RightPanelKind | null) => setRightPanel(next), []);
+  const handlePanel = useCallback(
+    (next: RightPanelKind | null) => {
+      if (next === "files" || next === "review") startClaim(next, drawerReadingNow.current);
+      setRightPanel(next);
+    },
+    [startClaim],
+  );
   /** 侧栏工作区行的画笔键：开 / 收星系设计面板，或换成另一个工作区（规则在 design.ts，带测试） */
   const toggleGalaxyDesigner = useCallback(
     (workspaceId: string) => {
@@ -1783,13 +1821,17 @@ export function App() {
   }, [session, t]);
   /** 抽屉选择器要排除的：主槽正看着的那条（它已经在中间了） */
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
-  useEffect(() => setDrawerReading(null), [mainSessionId, remoteChat?.host, remoteChat?.dir, remoteChat?.sessionId]);
-  const [reviewClaim, setReviewClaim] = useState(NO_REVIEW_CLAIM);
   const mainKey = `${mainSessionId ?? ""}\n${remoteChat?.host ?? ""}\n${remoteChat?.dir ?? ""}\n${remoteChat?.sessionId ?? ""}`;
-  const claimNow = nextReviewClaim(reviewClaim, shownPanel, mainKey, drawerReading);
-  if (claimNow !== reviewClaim) setReviewClaim(claimNow);
-  const reviewTarget = reviewPanelTargetOf(remoteChat, claimNow.claim);
-  const backToLocal = showsBackToLocal(remoteChat, mainSessionId, claimNow.claim);
+  claimStartNow.current = { shown: shownPanel, main: mainKey, mainLinked: remoteChat !== null };
+  const claimNow = nextPanelClaim(panelClaim, shownPanel, mainKey);
+  if (claimNow !== panelClaim) setPanelClaim(claimNow);
+  const reviewClaim = claimOf(claimNow, "review");
+  const reviewTarget = reviewPanelTargetOf(remoteChat, reviewClaim);
+  const reviewBackToLocal = showsBackToLocal(remoteChat, mainSessionId, reviewClaim);
+  const filesClaim = claimOf(claimNow, "files");
+  const filesTarget = remoteChat ?? filesClaim;
+  const remoteFilesWorkspace = cloudWorkspaceOf(remoteSnapshot, filesTarget);
+  const filesBackToLocal = showsBackToLocal(remoteChat, mainSessionId, filesClaim);
   const reviewSessionState =
     reviewTarget.kind !== "remote" || remoteSnapshot === null || remoteSnapshot === "loading"
       ? null
@@ -2497,6 +2539,7 @@ export function App() {
               </AskOrbitaActionsContext.Provider>
               </AskOrbitaContext.Provider>
             ) : remoteChat !== null ? (
+              <RemoteFileOpenContext.Provider value={remoteFileOpenerOf(remoteChat)}>
               <RemoteChat
                 key={`${remoteChat.host}:${remoteChat.dir}:${remoteChat.sessionId}`}
                 base={session}
@@ -2509,6 +2552,7 @@ export function App() {
                 notes={remoteChatNotes(remoteChat)}
                 comments={commentsOf(remoteChat, "main")}
               />
+              </RemoteFileOpenContext.Provider>
             ) : (
               <LocalComments
                 meta={mainMeta}
@@ -2624,11 +2668,20 @@ export function App() {
                   key={`${reviewTarget.target.host}:${reviewTarget.target.dir}`}
                   target={reviewTarget.target}
                   sessionState={reviewSessionState}
-                  {...(backToLocal ? { onShowLocal: () => setReviewClaim(releaseReviewClaim) } : {})}
+                  {...(reviewBackToLocal ? { onShowLocal: () => setPanelClaim(releasePanelClaim) } : {})}
                 />
-              ) : shownPanel === "files" && remoteFolderWorkspace !== null ? (
-                // 本地工作区的附加文件夹住在文件面板里：互联电脑上的共享工作区也放在这个位置
-                <RemoteFolders workspace={remoteFolderWorkspace} onChanged={() => void api.remote.list().then(setRemoteSnapshot)} />
+              ) : shownPanel === "files" && remoteFilesWorkspace !== null && filesTarget !== null ? (
+                // 互联电脑上的会话：文件面板是那个共享工作区的文件（主文件夹 + 附加文件夹），附加 / 移除也在这里
+                <RemoteFilesPanel
+                  key={`${remoteFilesWorkspace.host}:${remoteFilesWorkspace.dir}`}
+                  workspace={remoteFilesWorkspace}
+                  sessionState={remoteFilesWorkspace.sessions.find((item) => item.id === filesTarget.sessionId)?.state ?? null}
+                  teammate={filesTarget.notMine !== undefined}
+                  onShowLocal={filesBackToLocal ? () => setPanelClaim(releasePanelClaim) : null}
+                  openRequest={remoteFileOpen}
+                  onOpenHandled={() => setRemoteFileOpen(null)}
+                  onChanged={() => void api.remote.list().then(setRemoteSnapshot)}
+                />
               ) : remoteChat !== null &&
               (shownPanel === "files" || shownPanel === "review" || shownPanel === "context" || shownPanel === "docs" || shownPanel === "slides") ? (
                 // 文档 / 幻灯片面板同理：读的是本机会话的文件（远程会话里点开的产物也会请求它们），这里不给看
@@ -2727,6 +2780,7 @@ export function App() {
                   }}
                   onOpenLinkedSession={openLinkedSession}
                   commentsOf={(target) => commentsOf(target, "panel")}
+                  fileOpenerOf={remoteFileOpenerOf}
                   onReadingShown={setDrawerReading}
                   onDockedChange={(list) =>
                     changeDocked(

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { OpenExitButton } from "../files/PreviewChrome";
 import { Icon } from "../../shell/Icon";
 import { SplitHandle } from "../../shell/SplitHandle";
 import { clampPptxPagesWidth } from "../../shell/split-limits.ts";
@@ -264,10 +265,7 @@ export function PptxView(props: {
           {deck !== null && <span className="pptx-count">{deck.slideCount}</span>}
         </span>
         <div className="pptx-toolbar-actions">
-          <PanelButton onClick={props.onOpenDefault}>
-            <Icon name="external-link" size={14} />
-            {t.files.openDefault}
-          </PanelButton>
+          <OpenExitButton onOpenDefault={props.onOpenDefault} inToolbar />
         </div>
       </div>
       {canRender && (
@@ -312,10 +310,7 @@ export function PptxView(props: {
 function OpenDefaultButton(props: { onClick: () => void }) {
   const t = useT();
   return (
-    <PanelButton onClick={props.onClick}>
-      <Icon name="external-link" size={14} />
-      {t.files.openDefault}
-    </PanelButton>
+    <OpenExitButton onOpenDefault={props.onClick} />
   );
 }
 

@@ -7,6 +7,7 @@ import { pathParts } from "./path-parts.ts";
 import { RevertPreviewContext } from "./revert-preview.ts";
 import { useForeignTranscript } from "./foreign-transcript.tsx";
 import { foreignWhere } from "./foreign-where.ts";
+import { useRemoteFileOpen } from "../remote/remote-file-open.ts";
 
 /**
  * 轮尾卡片家族 —— 每轮 assistant 结束后插在对话流的文件账（FileTurnRecord）与
@@ -75,6 +76,9 @@ export function FileTurnCard(props: {
   if (changes.length === 0) return null;
   const review = foreign === null ? props.onOpenFile : undefined;
   const where = foreign === null ? null : foreignWhere(foreign, t);
+  // 互联电脑上的会话：工作区和附加文件夹里的文件在文件面板里打开（审查面板接不上时）
+  const opener = useRemoteFileOpen();
+  const remoteOpen = foreign?.kind === "cloud" && review === undefined ? opener : null;
   return (
     <div className="file-turn-card" data-previewing={previewing || undefined}>
       <div className="ftc-head">
@@ -120,14 +124,15 @@ export function FileTurnCard(props: {
           <div className="ftc-list">
             {changes.map((change) => {
               const parts = pathParts(change.path, props.cwd);
+              const opens = remoteOpen !== null && remoteOpen.canOpen(change.path);
               return (
                 <button
                   key={change.path}
                   type="button"
                   className="ftc-row"
-                  title={where === null ? undefined : t.remoteMirror.fileTip(change.path, where)}
-                  disabled={review === undefined}
-                  onClick={() => review?.(change.path)}
+                  title={opens ? t.remoteFiles.refTip(change.path) : where === null ? undefined : t.remoteMirror.fileTip(change.path, where)}
+                  disabled={review === undefined && !opens}
+                  onClick={() => (opens ? remoteOpen?.open(change.path) : review?.(change.path))}
                 >
                   <FileTypeIcon name={parts.name} size={16} />
                   <span className="ftc-name">{parts.name}</span>
@@ -139,7 +144,7 @@ export function FileTurnCard(props: {
               );
             })}
           </div>
-          {where !== null && (
+          {where !== null && remoteOpen === null && (
             <div className="ftc-foreign">
               <Icon name="monitor" size={12} strokeWidth={1.8} />
               {t.remoteMirror.filesNote(where)}
