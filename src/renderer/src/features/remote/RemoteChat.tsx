@@ -102,6 +102,9 @@ export function RemoteChat(props: {
     setRemoteDraft({ host: target.host, dir: target.dir, sessionId: target.sessionId, isNew: target.isNew }, draft);
   }, [target.host, target.dir, target.sessionId, target.isNew, draft]);
   const [sending, setSending] = useState(false);
+  // 用自己的模型发出的那句：执行器还在往互联电脑上放时就画成气泡；没发出去也留着，重发就是它
+  const [outgoing, setOutgoing] = useState<{ text: string; at: number } | null>(null);
+  useEffect(() => setOutgoing(null), [target.host, target.dir, target.sessionId]);
   const [problem, setProblem] = useState<ActionProblem | null>(null);
   /** 换一个值就重订阅，订阅即推一份全量 */
   const [watchNonce, setWatchNonce] = useState(0);
@@ -206,10 +209,14 @@ export function RemoteChat(props: {
   const turn = composerState.kind === "mine" || composerState.kind === "read-only" ? composerState.turn : null;
 
   const send = (): void => {
-    const text = draft.trim();
+    const text = draft.trim() === "" ? (outgoing?.text ?? "") : draft.trim();
     if (text === "" || sending || pick === null) return;
     setSending(true);
     setProblem(null);
+    if (pick.kind === "orbita") {
+      setOutgoing({ text, at: Date.now() });
+      setDraft("");
+    }
     void api.remote
       .send({ ...ref, isNew: target.isNew, text, ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choice)) })
       .then((result) => {
@@ -217,7 +224,8 @@ export function RemoteChat(props: {
           noteSentChoice(ref, result.turnId, choice);
           // 画到互联电脑的记录里有了它为止，不先消失再出现
           setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
-          setDraft("");
+          setOutgoing(null);
+          if (pick.kind !== "orbita") setDraft("");
           if (target.isNew && pick.kind === "orbita") {
             setStartedAgent(agentInfoOf(pick.choice.providerId, pick.choice.modelId, usable));
             setSessionPick(pick);
@@ -254,8 +262,15 @@ export function RemoteChat(props: {
   const split = useMemo(() => splitRecords(data.records), [data.records]);
   // 还没落进记录的那句排在正在写的回复之前，真记录落下来就在同一个位置换成它
   const transcript = useMemo(
-    () => transcriptWithPartial(itemsWithEcho(split.items, echo, echoNow), shown.partial, shown.turn?.startedAt ?? null),
-    [split.items, echo, echoNow, shown.partial, shown.turn],
+    () =>
+      transcriptWithPartial(
+        echo === null && outgoing !== null
+          ? itemsWithEcho(split.items, startEcho(data, { turnId: "outgoing", text: outgoing.text }, outgoing.at), "pending")
+          : itemsWithEcho(split.items, echo, echoNow),
+        shown.partial,
+        shown.turn?.startedAt ?? null,
+      ),
+    [split.items, echo, echoNow, outgoing, data, shown.partial, shown.turn],
   );
   const session = useMemo(
     () => remoteSession(props.base, target, transcript, split, turn !== null || sending, data.loading, draft, setDraft),
@@ -311,7 +326,7 @@ export function RemoteChat(props: {
       <>
       {refused && <Notice icon="info">{t.remoteChat.refuseRef(target.host)}</Notice>}
       {choosable && pick === null && <Notice icon="info">{t.remoteAgent.noService}</Notice>}
-      {choosable && pick?.kind === "orbita" && data.records.length === 0 && echo === null && (
+      {choosable && pick?.kind === "orbita" && data.records.length === 0 && echo === null && outgoing === null && (
         <Notice icon="info">{t.remoteAgent.toolsNote(target.host)}</Notice>
       )}
       <InstallLine host={target.host} state={install} />
