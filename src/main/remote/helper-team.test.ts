@@ -4,7 +4,7 @@
  */
 import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
@@ -333,5 +333,86 @@ describe("助手：把一台电脑移出团队", () => {
     assert.equal(failure(await run(b, "team-put", { identityId: ALEX, team: dropped })), "dropped");
     assert.deepEqual(await roster(b), before);
     assert.equal(failure(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "drop", computerId: dropped.self } })), "invalid");
+  });
+});
+
+const SAM_SECOND_KEY = ed25519(4);
+
+describe("助手：合并的细节", () => {
+  test("同一个人两边都有、各记了一把钥（Sam 第二台设备的钥记在 B 上）：合起来两台的 authorized_keys 都有两把", async () => {
+    const { a, b } = await twoComputers();
+    await writeAuthorized(b, `${await authorized(b)}${SAM_SECOND_KEY} sam-laptop\n`);
+    const onB = team(await run(b, "team-get", { identityId: SAM, keys: [SAM_SECOND_KEY] }));
+    const onA = team(await run(a, "team-put", { identityId: ALEX, team: onB }));
+    assert.deepEqual([...(onA.members.find((m) => m.id === SAM)?.keys ?? [])].sort(), [SAM_KEY, SAM_SECOND_KEY].sort());
+    ok(await run(b, "team-put", { identityId: ALEX, team: onA }));
+    for (const at of [a, b]) for (const key of [SAM_KEY, SAM_SECOND_KEY]) assert.equal((await authorized(at)).includes(key), true);
+  });
+
+  test("一边去掉了的电脑，另一份还列着它：合并后也不回来", async () => {
+    const { a, record } = await twoComputers();
+    ok(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "drop", computerId: "pc-00000000000b" } }));
+    const merged = team(await run(a, "team-put", { identityId: ALEX, team: record }));
+    assert.deepEqual(merged.computers.map((c) => c.name.v), ["gpubox"]);
+  });
+
+  test("时钟也合并：B 收到 A 的改动后再改同一项，带回 A 时是接着改、不算冲突", async () => {
+    const { a, b } = await twoComputers();
+    const onA = team(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "role", personId: SAM, role: "inviter" } }));
+    ok(await run(b, "team-put", { identityId: ALEX, team: onA }));
+    const onB = team(await run(b, "team-edit", { identityId: ALEX, edit: { kind: "role", personId: SAM, role: "manager" } }));
+    const merged = team(await run(a, "team-put", { identityId: ALEX, team: onB }));
+    assert.equal(roleOf(merged, SAM), "manager");
+    assert.deepEqual(merged.conflicts, []);
+  });
+
+  test("两台分开时各撤了对方那位管理员：合起来补上最早的那位，记进 conflicts", async () => {
+    const { a, b } = await twoComputers();
+    ok(await run(b, "team-put", { identityId: ALEX, team: team(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "role", personId: SAM, role: "manager" } })) }));
+    ok(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "role", personId: SAM, role: "member" } }));
+    const onB = team(await run(b, "team-edit", { identityId: SAM, edit: { kind: "role", personId: ALEX, role: "member" } }));
+    const merged = team(await run(a, "team-put", { identityId: ALEX, team: onB }));
+    assert.deepEqual([roleOf(merged, ALEX), roleOf(merged, SAM)], ["manager", "member"]);
+    assert.deepEqual(merged.conflicts.map((c) => [c.person, c.field, c.kept, c.lost]), [[ALEX, "role", "manager", "member"]]);
+  });
+});
+
+describe("助手：移除的细节", () => {
+  test("两个人记着同一把钥，移除其中一个：那一行原样留着", async () => {
+    const { a } = await twoComputers();
+    ok(await run(a, "team-get", { identityId: ZHOU, keys: [SAM_KEY] }));
+    ok(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "remove", personId: ZHOU } }));
+    const keys = await authorized(a);
+    assert.equal(keys.includes(ZHOU_KEY), false);
+    assert.equal(keys.includes(`${SAM_KEY} sam\n`), true);
+  });
+
+  test("这台的 authorized_keys 改不了：钥匙没删掉，这台留在 pending 里", async () => {
+    const { a, b } = await twoComputers();
+    const removed = team(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "remove", personId: SAM } }));
+    const ssh = join(b.rig.home, ".ssh");
+    await chmod(ssh, 0o500);
+    try {
+      const onB = team(await run(b, "team-put", { identityId: ALEX, team: removed }));
+      assert.equal((await authorized(b)).includes(SAM_KEY), true);
+      assert.deepEqual(onB.removed.find((r) => r.id === SAM)?.pending, ["pc-00000000000b"]);
+    } finally {
+      await chmod(ssh, 0o700);
+    }
+  });
+
+  test("不在团队里的人：team-put、team-edit 都拒", async () => {
+    const { a, record } = await twoComputers();
+    assert.equal(failure(await run(a, "team-put", { identityId: JO, team: record })), "no-identity");
+    assert.equal(failure(await run(a, "team-edit", { identityId: JO, edit: { kind: "rename", name: "x" } })), "no-identity");
+    assert.equal(team(await run(a, "team-get", {})).name.v, "gpubox");
+  });
+
+  test("移除只差 B 没删完，把 B 移出团队：这次移除算删完了", async () => {
+    const { a } = await twoComputers();
+    const removed = team(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "remove", personId: SAM } }));
+    assert.deepEqual(removed.removed.find((r) => r.id === SAM)?.pending, ["pc-00000000000b"]);
+    const dropped = team(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "drop", computerId: "pc-00000000000b" } }));
+    assert.deepEqual(dropped.removed.find((r) => r.id === SAM)?.pending, []);
   });
 });
