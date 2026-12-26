@@ -5853,13 +5853,14 @@ export const zh: Messages = {
       passwordOff: () => "Orbita 查过了：经中转站进来的登录它只收密钥。",
       passwordOn: () => "经中转站进来的登录它还收密码。",
       passwordUnknown: () => "Orbita 没查出经中转站进来的登录它收不收密码。",
-      field: { host: "地址", port: "给我们开的端口", account: "账号", sshPort: "中转站自己的 ssh 端口" },
-      fieldPlaceholder: { host: "中转站的域名或地址", port: "比如 2222", account: "转发用的账号名", sshPort: "不填就是 22" },
+      field: { host: "地址", port: "给我们开的端口", account: "账号", sshPort: "中转站自己的 ssh 端口", login: "你在中转站上的登录" },
+      fieldPlaceholder: { host: "中转站的域名或地址", port: "比如 2222", account: "转发用的账号名", sshPort: "不填就是 22", login: "账号@地址" },
       fieldBad: {
         host: "只能有字母、数字、点和连字符，不以连字符开头。",
         port: "1 到 65535 之间的数。",
         sshPort: "1 到 65535 之间的数；不填就是 22。",
         account: "小写字母、数字、_ 和 -，以字母或 _ 开头。",
+        login: "写成 账号@地址。",
       },
       tryBlocked: "先让中转站来的登录只认钥匙（第 1 步）再试。",
       result: {
@@ -5884,6 +5885,20 @@ export const zh: Messages = {
       joinRelay: () => "它走中转站，你这边不用装东西。连不上多半是中转站那头的问题，请告诉邀请你的人。",
       joinTailscale: () => "它走 Tailscale。先做完这 3 步，再点「再试一次」：",
       joinDirect: () => "它要在同一个网里才能连。",
+    },
+    relayPrepare: {
+      done: "Orbita：中转站这头配好了。回到 Orbita 点「做好了」。",
+      failed: {
+        root: "Orbita：没配完，sudo 没有拿到管理员权限。",
+        same: "Orbita：没配完，转发用的账号就是你登录用的账号。",
+        taken: (account) => `Orbita：没配完，已经有一个叫 ${account} 的账号，而且能登录。换一个转发用的账号名。`,
+        account: "Orbita：没配完，建转发用的账号没成。",
+        key: "Orbita：没配完，放钥匙没成。",
+        sshd: "Orbita：没配完，改 ssh 配置没成。",
+        test: "Orbita：没配完，改过的 ssh 配置没通过检查，已经改回去了。",
+        reload: "Orbita：没配完，重新加载 ssh 没成。",
+        firewall: "Orbita：没配完，在 ufw 里放行端口没成。",
+      },
     },
     relaySetup: {
       ownerRequest: (host, port, account, snippet, keyLine) =>
@@ -5921,6 +5936,8 @@ export const zh: Messages = {
         reply: "他回给你的",
         tunnel: "常驻转发",
         line: "试一次这条线路",
+        side: "中转站谁来配",
+        prepare: "配好中转站",
       },
       need: {
         password: "要它对中转站来的登录只认钥匙",
@@ -5931,6 +5948,8 @@ export const zh: Messages = {
         tunnel: (computer) => `Orbita 在${spaced(computer)}上装好`,
         tunnelByHand: "要你在终端里跑一条命令",
         line: "Orbita 经中转站连一次",
+        side: "要你选一个",
+        prepare: "要你在终端里登录一次",
       },
       blocked: {
         "password-on": "等中转站来的不再收密码",
@@ -5945,6 +5964,8 @@ export const zh: Messages = {
         tunnelBoot: "在跑，开机自己起",
         tunnel: "在跑",
         tunnelByHand: "你跑过了",
+        side: { self: "你自己配", owner: "中转站的主人配" },
+        prepare: (host, port) => `${host}:${port}`,
       },
       busy: { checking: "正在查…", key: "正在生成…", tunnel: "正在装…", line: "正在试…" },
       say: {
@@ -5970,6 +5991,11 @@ export const zh: Messages = {
         tunnelByHand: (computer) => `${lead(computer)}上的助手是旧版，这一步要你来：在终端里运行这条，它在${spaced(computer)}上装一个开机就起、断了会重连的转发。跑完了点「做好了」。`,
         line: (computer, at) => `Orbita 经${spaced(at)}连一次，看对面是不是${trail(computer)}；对上了就加成一条线路。`,
         manualLine: "现在就可以试这条线路。",
+        side: "中转站你自己能登录上去，还是别人管着？",
+        prepare: "填上你在中转站上的登录，Orbita 给出一条命令：在终端里用你的账号登录上去，用 sudo 建好转发用的账号、放好钥匙、改好 ssh 配置；sudo 会在那里问你的密码。",
+        sameAccount: "转发用的账号不能是你登录用的那个：那样你自己的账号就登录不上去了。",
+        unreachable: (port) => `连不上中转站的 ${port} 端口。多半是云厂商那一层防火墙（安全组）没放行，那一层只有中转站的主人能开。把这句话发给他：`,
+        firewallAsk: (host, port) => `请在云厂商的防火墙（安全组）里为 ${host} 放行 TCP ${port} 端口的入站连接。`,
       },
       unsupported: {
         "not-linux": "它不是 Linux",
@@ -6000,7 +6026,13 @@ export const zh: Messages = {
         install: "装上并连上",
         done: "做好了",
         test: "试一次",
+        sideSelf: "我能登录，有 sudo",
+        sideOwner: "别人管着",
+        copyAsk: "复制这句话",
+        showScript: "看命令",
+        hideScript: "收起命令",
       },
+      prepareField: { account: "转发用的账号", port: "转发用的端口" },
     },
     retention: {
       label: "会话保留",

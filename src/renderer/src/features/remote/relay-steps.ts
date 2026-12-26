@@ -1,13 +1,13 @@
 import type { LineEditResult, LinesView } from "../../../../shared/remote-line.ts";
 import type { RelayTunnelReport, RelayTunnelStatusResult, RelayTunnelTarget } from "../../../../shared/remote-relay.ts";
 import { relayTunnelUnit, sameRelayTarget } from "../../../../shared/remote-relay.ts";
-import type { CloudComputer, CloudProbe, CloudRelay, CloudRelayDraft, CloudRelayDraftMarks, CloudRoute } from "../../../../shared/remote-setup.ts";
+import type { CloudComputer, CloudProbe, CloudRelay, CloudRelayDraft, CloudRelayDraftMarks, CloudRelaySide, CloudRoute } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { AskPageState, AskRelay } from "./ask-orbita.ts";
 import type { CloudViewer } from "./cloud-view.ts";
 import { relayTrialOf, type RelayTrial } from "./lines-panel.ts";
-import type { RelayKeyFact, RelaySetupFacts, RelaySetupPlan, RelayStep, RelayStepId, RelayTunnelFact, RelayTunnelFailure } from "./relay-setup.ts";
-import { relayFieldsOf, relayTunnelCommand, routeOf } from "./route-guide.ts";
+import { relaySideOf, type RelayKeyFact, type RelaySetupFacts, type RelaySetupPlan, type RelayStep, type RelayStepId, type RelayTunnelFact, type RelayTunnelFailure } from "./relay-setup.ts";
+import { hostOfLogin, parseRelayLogin, relayFieldsOf, relayTunnelCommand, routeOf } from "./route-guide.ts";
 import type { StepState } from "./step-rows.ts";
 import { quoteArg } from "./terminal-command.ts";
 
@@ -29,7 +29,7 @@ export function relayFactsOf(state: RelayPageState, computer: Pick<CloudComputer
     auth: state.auth,
     key: state.key,
     draft: state.draft,
-    copied: { message: marks.sent === true, reply: marks.replied === true, tunnel: marks.ranTunnel === true },
+    copied: { message: marks.sent === true, reply: marks.replied === true, tunnel: marks.ranTunnel === true, prepared: marks.prepared === true },
     ...(state.draft.pastedKey === undefined ? {} : { pastedKey: state.draft.pastedKey }),
     tunnel: state.tunnel,
     line: state.line,
@@ -102,18 +102,24 @@ export function resumeDraft(draft: CloudRelayDraft, report: RelayTunnelReport | 
   const fields = relayFieldsOf(draft);
   const same = fields.relay !== null && fields.sshPort !== null && sameRelayTarget({ relay: fields.relay, relaySshPort: fields.sshPort, sshdPort: target.sshdPort }, target);
   if (draft.host.trim() !== "" && !same) return draft;
-  return { ...filled, marks: { ...draft.marks, sent: true, replied: true } };
+  return { ...filled, marks: { ...draft.marks, sent: true, replied: true, prepared: true } };
 }
 
-export type RelayField = "host" | "port" | "account" | "sshPort";
+export type RelayField = "host" | "port" | "account" | "sshPort" | "login";
 
 /**
  * 改一格作废哪些：在消息那一步改账号或端口，发出去的那段话就不对了；在回话那一步改，消息不用重发，
- * 但「填好了」和手跑过的转发都要重来
+ * 但「填好了」和手跑过的转发都要重来；中转站那头配好了也要重配。改自己的登录，地址跟着换
  */
-export function editRelayDraft(draft: CloudRelayDraft, field: RelayField, value: string, where: "message" | "reply"): CloudRelayDraft {
-  const marks: CloudRelayDraftMarks = { ...draft.marks, replied: false, ranTunnel: false, ...(where === "message" ? { sent: false } : {}) };
-  return { ...draft, [field]: value, marks };
+export function editRelayDraft(draft: CloudRelayDraft, field: RelayField, value: string, where: "message" | "reply" | "prepare"): CloudRelayDraft {
+  const marks: CloudRelayDraftMarks = { ...draft.marks, replied: false, ranTunnel: false, prepared: false, ...(where === "message" ? { sent: false } : {}) };
+  return { ...draft, [field]: value, ...(field === "login" ? { host: hostOfLogin(value) } : {}), marks };
+}
+
+/** 换一边不丢填过的；人自己配时地址取自己的登录 */
+export function chooseRelaySide(draft: CloudRelayDraft, side: CloudRelaySide): CloudRelayDraft {
+  const host = side === "self" && parseRelayLogin(draft.login ?? "") !== null ? hostOfLogin(draft.login ?? "") : draft.host;
+  return { ...draft, side, host };
 }
 
 export function markRelayDraft(draft: CloudRelayDraft, mark: keyof CloudRelayDraftMarks): CloudRelayDraft {
@@ -127,11 +133,13 @@ export interface RelayRow {
   reopenable: boolean;
 }
 
+const REOPENABLE: ReadonlySet<RelayStepId> = new Set<RelayStepId>(["side", "message", "reply", "prepare"]);
+
 /** 挡着不算坏：只收密码时方块不红，那是人还没做，不是做坏了 */
 export function relayRowsOf(plan: RelaySetupPlan, reopened: RelayStepId | null): RelayRow[] {
-  const open = (reopened === "message" || reopened === "reply") && plan.current !== null && plan.steps.some((step) => step.id === reopened && step.status.state === "done") ? reopened : null;
+  const open = reopened !== null && REOPENABLE.has(reopened) && plan.current !== null && plan.steps.some((step) => step.id === reopened && step.status.state === "done") ? reopened : null;
   return plan.steps.map((step): RelayRow => {
-    const reopenable = (step.id === "message" || step.id === "reply") && step.status.state === "done" && plan.current !== null;
+    const reopenable = REOPENABLE.has(step.id) && step.status.state === "done" && plan.current !== null;
     if (open !== null) {
       if (step.id === open) return { id: step.id, state: "current", broken: false, reopenable: false };
       if (step.status.state === "current") return { id: step.id, state: "todo", broken: false, reopenable: false };
@@ -172,6 +180,14 @@ export function relayRightOf(step: RelayStep, row: RelayRow, ctx: RightContext, 
       return fields.relay === null ? "" : w.fact.reply(fields.relay.host, String(fields.relay.port));
     }
     if (step.id === "tunnel") return tunnelFact(ctx, w);
+    if (step.id === "side") {
+      const side = relaySideOf(ctx.draft);
+      return side === null ? "" : w.fact.side[side];
+    }
+    if (step.id === "prepare") {
+      const fields = relayFieldsOf(ctx.draft);
+      return fields.relay === null ? "" : w.fact.prepare(fields.relay.host, String(fields.relay.port));
+    }
     return "";
   }
   if (step.status.state === "blocked") return w.blocked[step.status.reason];
@@ -189,7 +205,7 @@ export function relayRightOf(step: RelayStep, row: RelayRow, ctx: RightContext, 
 
 export function manualTestShown(plan: RelaySetupPlan, facts: RelaySetupFacts): boolean {
   if (plan.mode !== "manual" || !plan.canTest || plan.current === "line" || facts.auth.state !== "off") return false;
-  return plan.steps.find((step) => step.id === "reply")?.status.state === "done";
+  return plan.steps.find((step) => step.id === "reply" || step.id === "prepare")?.status.state === "done";
 }
 
 /** 交给终端、经 ssh 在互联电脑上跑的那一段只能是一行（cmd 里包不住换行）：服务文件用 printf 一行一行写，字节同手抄的那份 */
@@ -210,6 +226,11 @@ export function relayTunnelRemote(target: RelayTunnelTarget, systemd: boolean): 
 export function tunnelSystemdOf(plan: RelaySetupPlan, facts: RelaySetupFacts): boolean {
   if (plan.mode !== "manual" || facts.os !== "linux") return false;
   return !(facts.tunnel.state === "report" && facts.tunnel.tunnel.state === "unsupported");
+}
+
+/** 连不上那个端口（没有回应）：多半是云厂商那层防火墙，人自己够不着 */
+export function relayUnreachable(result: RelayTrial): boolean {
+  return result.outcome === "timeout" || (result.outcome === "line" && result.failure === "timeout");
 }
 
 /** 更新的助手可能报来不认得的说法，按「没成功」说 */

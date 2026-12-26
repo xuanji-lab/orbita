@@ -88,7 +88,26 @@ interface RelayFields {
   /** 空着是 22；填了不合格是 null（常驻转发的命令不出） */
   sshPort: number | null;
   /** 空着的不算 */
-  bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean };
+  bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean; login: boolean };
+}
+
+const LOGIN_ACCOUNT = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
+
+/** 人自己在中转站上登录用的「账号@地址」；地址同中转站地址的白名单 */
+export function parseRelayLogin(text: string): { account: string; host: string } | null {
+  const trimmed = text.trim();
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0) return null;
+  const account = trimmed.slice(0, at);
+  const host = trimmed.slice(at + 1);
+  return LOGIN_ACCOUNT.test(account) && isRelayHost(host) ? { account, host } : null;
+}
+
+/** 「账号@」后面那一截就是中转站的地址：后面几步都用它，不用再填一次 */
+export function hostOfLogin(text: string): string {
+  const trimmed = text.trim();
+  const at = trimmed.lastIndexOf("@");
+  return at < 0 ? "" : trimmed.slice(at + 1);
 }
 
 function portOf(text: string): number | null {
@@ -109,6 +128,7 @@ export function relayFieldsOf(draft: CloudRelayDraft): RelayFields {
     port: draft.port.trim() !== "" && port === null,
     account: account !== "" && !isRelayAccount(account),
     sshPort: sshPort === null,
+    login: (draft.login ?? "").trim() !== "" && parseRelayLogin(draft.login ?? "") === null,
   };
   return { relay: isRelayHost(host) && port !== null && isRelayAccount(account) ? { host, port, account } : null, sshPort, bad };
 }

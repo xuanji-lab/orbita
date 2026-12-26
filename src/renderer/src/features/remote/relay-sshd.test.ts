@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { PASSWORD_OFF_FILE } from "./route-guide.ts";
+import { PASSWORD_OFF_FILE, relaySshdSnippet } from "./route-guide.ts";
 
 /**
  * 只让 sshd 读配置（sshd -T -f 临时文件 -C 假想的连接），不起服务、不连任何地方、不碰 /etc/ssh。
@@ -20,13 +20,14 @@ after(() => {
 });
 
 /** dropIns 放进 Include 的目录；main 是 Include 之后的那几行（Subsystem 在 Match 里不许出现，能看出 Match 有没有在文件末尾结束） */
-function bench(dropIns: Record<string, string>, main: string[]): string {
+function bench(dropIns: Record<string, string>, main: string[], include = true): string {
   const root = mkdtempSync(join(tmpdir(), "orbita-sshd-"));
   roots.push(root);
   mkdirSync(join(root, "sshd_config.d"));
   for (const [name, text] of Object.entries(dropIns)) writeFileSync(join(root, "sshd_config.d", name), text);
   spawnSync(KEYGEN ?? "", ["-q", "-t", "ed25519", "-N", "", "-f", join(root, "hostkey")]);
-  writeFileSync(join(root, "sshd_config"), [`Include ${join(root, "sshd_config.d")}/*.conf`, `HostKey ${join(root, "hostkey")}`, ...main, ""].join("\n"));
+  const head = include ? [`Include ${join(root, "sshd_config.d")}/*.conf`] : [];
+  writeFileSync(join(root, "sshd_config"), [...head, `HostKey ${join(root, "hostkey")}`, ...main, ""].join("\n"));
   return join(root, "sshd_config");
 }
 
@@ -63,5 +64,24 @@ describe("sshd 真读一遍：关密码那份文件只管本机来的连接", { 
   it("旧版写的整台关的那份：本机来的也不收，所以这一步算已经做好", () => {
     const config = bench({ "00-orbita-no-password.conf": "PasswordAuthentication no\nKbdInteractiveAuthentication no\n" }, ["PasswordAuthentication yes", "Subsystem sftp internal-sftp"]);
     strictEqual(passwords(config, "127.0.0.1"), "no/no");
+  });
+});
+
+describe("sshd 真读一遍：中转站上那段 Match User 只管转发用的账号", { skip }, () => {
+  const forwarding = (config: string, user: string): string => {
+    const seen = effective(config, `addr=203.0.113.9,user=${user},host=client,laddr=10.0.0.2,lport=22`);
+    return ["allowtcpforwarding", "gatewayports", "permittty", "x11forwarding", "allowagentforwarding", "forcecommand"].map((key) => `${key}=${seen[key] ?? "?"}`).join(" ");
+  };
+
+  it("单独一份 drop-in：转发用的账号只能转发；别的账号（包括 sudo 进来的人）照服务器原来的", () => {
+    const config = bench({ "orbita-relay-orbita.conf": `${relaySshdSnippet("orbita")}\n` }, ["Subsystem sftp internal-sftp"]);
+    strictEqual(forwarding(config, "orbita"), "allowtcpforwarding=remote gatewayports=yes permittty=no x11forwarding=no allowagentforwarding=no forcecommand=/bin/false");
+    strictEqual(forwarding(config, "alex"), "allowtcpforwarding=yes gatewayports=no permittty=yes x11forwarding=no allowagentforwarding=yes forcecommand=none");
+  });
+
+  it("不 Include 那个目录、追加在 sshd_config 末尾：同样", () => {
+    const config = bench({}, ["Subsystem sftp internal-sftp", "", "# orbita relay: orbita", relaySshdSnippet("orbita")], false);
+    strictEqual(forwarding(config, "orbita").split(" ")[0], "allowtcpforwarding=remote");
+    strictEqual(forwarding(config, "alex").split(" ")[0], "allowtcpforwarding=yes");
   });
 });

@@ -2,7 +2,7 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LinesView } from "@shared/remote-line";
 import { parseRelayPublicKey } from "@shared/remote-relay";
-import type { CloudComputer, CloudProbe, CloudRelayDraft, CloudRoute } from "@shared/remote-setup";
+import type { CloudComputer, CloudProbe, CloudRelayDraft, CloudRelaySide, CloudRoute } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
@@ -18,8 +18,10 @@ import {
   relayDraftWithSuggestions,
   relayKeyFact,
   relayOwnerRequest,
+  relayPrepareNeedOf,
   relayPublicKeyOf,
   relaySetupPlan,
+  relaySideOf,
   relayTunnelFact,
   type RelayNeed,
   type RelaySetupPlan,
@@ -27,6 +29,7 @@ import {
 } from "./relay-setup.ts";
 import {
   EMPTY_RELAY_DRAFT,
+  chooseRelaySide,
   editRelayDraft,
   failureWords,
   installDue,
@@ -39,6 +42,7 @@ import {
   relayRightOf,
   relayRowsOf,
   relayTunnelRemote,
+  relayUnreachable,
   replacedLineOf,
   resumeDraft,
   tunnelFactOfStatus,
@@ -46,6 +50,7 @@ import {
   type RelayField,
   type RelayPageState,
 } from "./relay-steps.ts";
+import { relayPrepareCommand } from "./relay-prepare.ts";
 import { relayFieldsOf } from "./route-guide.ts";
 import { copyText } from "./setup-guide.ts";
 import { CopyAction, StepActions, StepList, StepSay, type StepItem } from "./StepList.tsx";
@@ -84,6 +89,7 @@ export function RelaySteps(props: {
   const { computer, probe } = props;
   const [state, setState] = useState<RelayPageState | null>(null);
   const [reopened, setReopened] = useState<RelayStepId | null>(null);
+  const [scriptShown, setScriptShown] = useState(false);
   const keyStarted = useRef(false);
   const installing = useRef(false);
   const saved = useRef<string>("");
@@ -151,11 +157,11 @@ export function RelaySteps(props: {
 
   if (state === null || facts === null || plan === null) return null;
 
-  const mark = (what: "sent" | "replied" | "ranTunnel"): void => {
+  const mark = (what: "sent" | "replied" | "ranTunnel" | "prepared"): void => {
     setReopened(null);
     update((s) => ({ ...s, draft: markRelayDraft(s.draft, what) }));
   };
-  const edit = (field: RelayField, value: string, where: "message" | "reply"): void =>
+  const edit = (field: RelayField, value: string, where: "message" | "reply" | "prepare"): void =>
     update((s) => ({ ...s, draft: editRelayDraft(s.draft, field, value, where), line: s.line.state === "busy" ? s.line : { state: "idle" } }));
   const install = (): void => {
     const target = plan.target;
@@ -200,11 +206,12 @@ export function RelaySteps(props: {
     return need !== undefined && need.state === "current" && need.need.kind === "choose" ? need.need.bad : { port: false, account: false };
   })();
 
-  const field = (key: RelayField, where: "message" | "reply", focus = false): ReactNode => {
-    const bad = fields.bad[key] || (where === "message" && (key === "port" || key === "account") && messageBad[key]);
+  const field = (key: RelayField, where: "message" | "reply" | "prepare", focus = false, refused: string | null = null): ReactNode => {
+    const bad = fields.bad[key] || (where === "message" && (key === "port" || key === "account") && messageBad[key]) || refused !== null;
+    const label = where === "prepare" && (key === "account" || key === "port") ? w.prepareField[key] : r.field[key];
     return (
       <label key={key} className="cloud-field relay-field" data-field={key}>
-        <span className="cloud-secondary">{r.field[key]}</span>
+        <span className="cloud-secondary">{label}</span>
         <input
           className="pv-input"
           value={state.draft[key] ?? ""}
@@ -222,7 +229,7 @@ export function RelaySteps(props: {
         />
         {bad && (
           <span className="cloud-field-hint" data-bad role="status">
-            {r.fieldBad[key]}
+            {refused ?? r.fieldBad[key]}
           </span>
         )}
       </label>
@@ -271,6 +278,51 @@ export function RelaySteps(props: {
       </StepActions>
     </>
   );
+
+  const sideContent = (): ReactNode => (
+    <SidePicker
+      key={relaySideOf(state.draft) ?? "none"}
+      question={w.say.side}
+      initial={relaySideOf(state.draft)}
+      w={w}
+      confirm={t.cloud.cards.action.confirm}
+      onConfirm={(side) => {
+        setReopened(null);
+        update((s) => ({ ...s, draft: chooseRelaySide(s.draft, side) }));
+      }}
+    />
+  );
+
+  const prepareContent = (): ReactNode => {
+    const need = relayPrepareNeedOf(facts, t.cloud);
+    const { script, login } = need;
+    const sshPort = fields.sshPort;
+    const build = (shell: ShellKind): string | null => (script === null || login === null || sshPort === null ? null : relayPrepareCommand(login, sshPort, script, shell));
+    const command = build("posix");
+    return (
+      <>
+        <StepSay>{w.say.prepare}</StepSay>
+        <div className="relay-fields" data-fields="prepare">
+          {field("login", "prepare", (state.draft.login ?? "").trim() === "")}
+          {field("sshPort", "prepare")}
+          {field("port", "prepare")}
+          {field("account", "prepare", false, need.same ? w.say.sameAccount : null)}
+        </div>
+        {script !== null && scriptShown && <CommandText text={script} />}
+        <StepActions>
+          {command !== null && (
+            <button type="button" className="pv-btn line" data-relay-action="script" aria-expanded={scriptShown} onClick={() => setScriptShown((shown) => !shown)}>
+              {scriptShown ? w.action.hideScript : w.action.showScript}
+            </button>
+          )}
+          {command !== null && <TerminalButton label={w.action.runInTerminal} build={build} primary />}
+          <button type="button" className="pv-btn line" data-relay-action="prepared" disabled={command === null} onClick={() => mark("prepared")}>
+            {w.action.done}
+          </button>
+        </StepActions>
+      </>
+    );
+  };
 
   const busy = (say: string, label: string): ReactNode => (
     <>
@@ -384,6 +436,21 @@ export function RelaySteps(props: {
     if (need.kind === "test-failed") {
       const result = need.result;
       const detail = result.outcome === "failed" || result.outcome === "save-failed" ? result.detail : "";
+      const port = fields.relay === null ? null : String(fields.relay.port);
+      if (relayUnreachable(result) && port !== null) {
+        const ask = w.say.firewallAsk(host, port);
+        return (
+          <>
+            <StepSay bad>{w.say.unreachable(port)}</StepSay>
+            <p className="cl-step-say relay-text" data-relay-ask>
+              {ask}
+            </p>
+            <ErrorActions retry={{ label: t.cloud.rows.retry, busy: false, onRetry: test }} snapshot={snapshot}>
+              <CopyAction text={ask} label={w.action.copyAsk} onCopied={() => undefined} />
+            </ErrorActions>
+          </>
+        );
+      }
       return (
         <>
           <StepSay bad>{trialText(result, computer.name, host, t)}</StepSay>
@@ -423,13 +490,17 @@ export function RelaySteps(props: {
   const open = rows.find((row) => row.state === "current")?.id ?? null;
   const openStatus = plan.steps.find((step) => step.id === open)?.status;
   const current =
-    open === "message"
-      ? messageContent()
-      : open === "reply"
-        ? replyContent()
-        : open !== null && openStatus !== undefined && openStatus.state === "current"
-          ? needContent(open, openStatus.need)
-          : null;
+    open === "side"
+      ? sideContent()
+      : open === "message"
+        ? messageContent()
+        : open === "reply"
+          ? replyContent()
+          : open === "prepare"
+            ? prepareContent()
+            : open !== null && openStatus !== undefined && openStatus.state === "current"
+              ? needContent(open, openStatus.need)
+              : null;
 
   return (
     <div className="relay-steps" data-mode={plan.mode}>
@@ -440,6 +511,37 @@ export function RelaySteps(props: {
         </button>
       </StepActions>
     </div>
+  );
+}
+
+/** 一个问题，选项在下面靠左，确定钉在右端、一开始就在，选了才能按 */
+function SidePicker(props: { question: string; initial: CloudRelaySide | null; w: Words; confirm: string; onConfirm: (side: CloudRelaySide) => void }) {
+  const [picked, setPicked] = useState<CloudRelaySide | null>(props.initial);
+  const choices: { side: CloudRelaySide; label: string }[] = [
+    { side: "self", label: props.w.action.sideSelf },
+    { side: "owner", label: props.w.action.sideOwner },
+  ];
+  return (
+    <>
+      <StepSay>{props.question}</StepSay>
+      <div className="cl-name-pick">
+        {choices.map((choice) => (
+          <button
+            key={choice.side}
+            type="button"
+            className="pv-btn line cl-name-pick-name"
+            aria-pressed={picked === choice.side}
+            data-relay-side={choice.side}
+            onClick={() => setPicked(choice.side)}
+          >
+            <span className="cl-name-pick-text">{choice.label}</span>
+          </button>
+        ))}
+        <button type="button" className="pv-btn line cl-name-pick-confirm" data-relay-action="side-confirm" disabled={picked === null} onClick={() => picked !== null && props.onConfirm(picked)}>
+          {props.confirm}
+        </button>
+      </div>
+    </>
   );
 }
 

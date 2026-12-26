@@ -5,6 +5,7 @@ import type { CloudProbe, CloudRelay, CloudRoute } from "../../../../shared/remo
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
+  hostOfLogin,
   inviteAddressOf,
   inviteRouteNoteOf,
   isPrivateAddress,
@@ -12,6 +13,7 @@ import {
   looksTailscale,
   loopbackAuthCommand,
   PASSWORD_OFF_FILE,
+  parseRelayLogin,
   passwordOffCommands,
   relayFieldsOf,
   relayKeyCommand,
@@ -138,7 +140,7 @@ describe("线路此刻是什么、谁看到什么", () => {
 });
 
 describe("中转站那几格", () => {
-  const OK = { host: false, port: false, account: false, sshPort: false };
+  const OK = { host: false, port: false, account: false, sshPort: false, login: false };
   it("地址、端口、账号都合格才有中转站；填了不合格的标出来，空着的不算；中转站自己的 ssh 端口空着是 22", () => {
     deepStrictEqual(relayFieldsOf({ host: " relay.example.net ", port: "2222", account: "tunnel" }), { relay, sshPort: 22, bad: OK });
     deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort: " 2200 " }), { relay, sshPort: 2200, bad: OK });
@@ -146,7 +148,7 @@ describe("中转站那几格", () => {
     deepStrictEqual(relayFieldsOf({ host: "-oProxyCommand=x", port: "0", account: "Tunnel", sshPort: "0" }), {
       relay: null,
       sshPort: null,
-      bad: { host: true, port: true, account: true, sshPort: true },
+      bad: { host: true, port: true, account: true, sshPort: true, login: false },
     });
     for (const sshPort of ["65536", "22x", "-p", "2 2"]) deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort }).sshPort, null, sshPort);
   });
@@ -155,8 +157,17 @@ describe("中转站那几格", () => {
     for (const account of ["Tunnel", "t$(id)", "-l", "a b"]) deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account }).relay, null, account);
     for (const host of ["-relay.example.net", "relay.example.net;id"]) deepStrictEqual(relayFieldsOf({ host, port: "2222", account: "tunnel" }).relay, null, host);
     deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "70000", account: "tunnel" }).relay, null);
-    deepStrictEqual(relayFieldsOf({ host: "relay.example.net;rm", port: "65536", account: "a b" }).bad, { host: true, port: true, account: true, sshPort: false });
+    deepStrictEqual(relayFieldsOf({ host: "relay.example.net;rm", port: "65536", account: "a b" }).bad, { host: true, port: true, account: true, sshPort: false, login: false });
     deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222x", account: "tunnel" }).relay, null);
+  });
+
+  it("自己在中转站上的登录：账号@地址；地址同中转站地址的白名单；填了不合格的标出来", () => {
+    deepStrictEqual(parseRelayLogin(" alex.lin@relay.example.net "), { account: "alex.lin", host: "relay.example.net" });
+    for (const bad of ["relay.example.net", "@relay.example.net", "alex@", "alex@-oProxyCommand=x", "a b@relay", "al$(id)@relay", "-l@relay", "alex@relay;id"]) strictEqual(parseRelayLogin(bad), null, bad);
+    strictEqual(hostOfLogin("alex@relay.example.net"), "relay.example.net");
+    strictEqual(hostOfLogin("alex"), "");
+    strictEqual(relayFieldsOf({ host: "", port: "", account: "", login: "alex" }).bad.login, true);
+    strictEqual(relayFieldsOf({ host: "", port: "", account: "", login: "" }).bad.login, false);
   });
 
   it("这台的 sshd 端口：我自己的地址里写了就用它，否则 22", () => {

@@ -9,6 +9,7 @@ import {
   relayDraftWithSuggestions,
   relayKeyFact,
   relayOwnerRequest,
+  relayPrepareNeedOf,
   relaySetupPlan,
   relayTunnelFact,
   type RelaySetupFacts,
@@ -18,7 +19,7 @@ import {
 import { loopbackAuthCommand, relayKeyCommand, relayTunnelCommand, relayTunnelFull } from "./route-guide.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
-const DRAFT: CloudRelayDraft = { host: "relay.example.net", port: "2222", account: "tunnel", sshPort: "" };
+const DRAFT: CloudRelayDraft = { host: "relay.example.net", port: "2222", account: "tunnel", sshPort: "", side: "owner" };
 const TARGET: RelayTunnelTarget = { relay: { host: "relay.example.net", port: 2222, account: "tunnel" }, relaySshPort: 22, sshdPort: 22 };
 
 function facts(change: Partial<RelaySetupFacts> = {}): RelaySetupFacts {
@@ -100,6 +101,7 @@ describe("步骤：Orbita 自己装", () => {
       [
         ["password", "person"],
         ["key", "orbita"],
+        ["side", "person"],
         ["message", "person"],
         ["reply", "person"],
         ["tunnel", "orbita"],
@@ -109,9 +111,9 @@ describe("步骤：Orbita 自己装", () => {
   });
 
   it("一路走下去：每次只有一步是当前的", () => {
-    const empty = { host: "", port: "", account: "", sshPort: "" };
+    const empty = { host: "", port: "", account: "", sshPort: "", side: "owner" as const };
     const p0 = plan({ auth: { state: "checking" }, key: { state: "unknown" }, draft: empty, copied: {} });
-    deepStrictEqual(states(p0), ["password:current", "key:not-yet", "message:not-yet", "reply:not-yet", "tunnel:not-yet", "line:not-yet"]);
+    deepStrictEqual(states(p0), ["password:current", "key:not-yet", "side:done", "message:not-yet", "reply:not-yet", "tunnel:not-yet", "line:not-yet"]);
     deepStrictEqual(need(p0, "password"), { kind: "wait" });
     const p1 = plan({ key: { state: "unknown" }, draft: empty, copied: {} });
     strictEqual(p1.current, "key");
@@ -145,13 +147,13 @@ describe("步骤：Orbita 自己装", () => {
     const p = plan({ draft: { ...DRAFT, host: "-bad", sshPort: "x" }, copied: {} });
     deepStrictEqual(need(p, "message").kind, "send-message");
     const replied = plan({ draft: { ...DRAFT, host: "-bad", sshPort: "x" }, copied: { message: true } });
-    deepStrictEqual(need(replied, "reply"), { kind: "fill-reply", bad: { host: true, port: false, account: false, sshPort: true } });
+    deepStrictEqual(need(replied, "reply"), { kind: "fill-reply", bad: { host: true, port: false, account: false, sshPort: true, login: false } });
   });
 
   it("回话要人说填好了才算：地址一个字母也合格，敲着的时候这一步不收起来", () => {
     const typing = plan({ draft: { ...DRAFT, host: "r" }, copied: { message: true } });
     strictEqual(typing.current, "reply");
-    deepStrictEqual(need(typing, "reply"), { kind: "fill-reply", bad: { host: false, port: false, account: false, sshPort: false } });
+    deepStrictEqual(need(typing, "reply"), { kind: "fill-reply", bad: { host: false, port: false, account: false, sshPort: false, login: false } });
     strictEqual(plan({ draft: { ...DRAFT, host: "r" }, copied: { message: true, reply: true } }).current, "tunnel");
     strictEqual(plan({ draft: { ...DRAFT, host: "-bad" }, copied: { message: true, reply: true } }).current, "reply");
   });
@@ -225,6 +227,7 @@ describe("步骤：旧助手退回到给人复制命令", () => {
       [
         ["password", "person"],
         ["key", "person"],
+        ["side", "person"],
         ["message", "person"],
         ["reply", "person"],
         ["tunnel", "person"],
@@ -295,5 +298,80 @@ describe("关密码那一步的话：关的是谁的", () => {
     strictEqual(zh.cloud.relaySteps.fact.password, "中转站来的已不收密码");
     strictEqual(en.cloud.relaySteps.name.password, "Keys only via the relay");
     strictEqual(en.cloud.relaySteps.fact.password, "Relay logins take keys only");
+  });
+});
+
+describe("中转站那头谁来配", () => {
+  const SELF: CloudRelayDraft = { host: "relay.example.net", port: "2222", account: "tunnel", sshPort: "", side: "self", login: "alex@relay.example.net" };
+
+  it("没选过：钥匙之后先问这一句；请主人配的两步排在后面还没开始", () => {
+    const p = plan({ draft: { ...DRAFT, side: undefined }, copied: {} });
+    deepStrictEqual(states(p), ["password:done", "key:done", "side:current", "message:not-yet", "reply:not-yet", "tunnel:not-yet", "line:not-yet"]);
+    deepStrictEqual(need(p, "side"), { kind: "choose-side" });
+  });
+
+  it("旧草稿（没有 side、消息或回话做过）：当作请主人配，不再问", () => {
+    strictEqual(plan({ draft: { ...DRAFT, side: undefined }, copied: { message: true } }).current, "reply");
+    strictEqual(plan({ draft: { ...DRAFT, side: undefined } }).current, "tunnel");
+  });
+
+  it("自己配：消息与回话两步换成一步；那一步给出一段要 sudo 跑的、带转发钥匙的命令", () => {
+    const p = plan({ draft: SELF, copied: {} });
+    deepStrictEqual(
+      p.steps.map((step) => [step.id, step.by]),
+      [
+        ["password", "person"],
+        ["key", "orbita"],
+        ["side", "person"],
+        ["prepare", "person"],
+        ["tunnel", "orbita"],
+        ["line", "orbita"],
+      ],
+    );
+    const prepare = need(p, "prepare");
+    ok(prepare.kind === "prepare" && prepare.script !== null && prepare.script.includes(`permitlisten="2222" ${KEY}`));
+    ok(prepare.kind === "prepare" && prepare.script.includes("ACCOUNT=tunnel"));
+    deepStrictEqual(prepare.kind === "prepare" ? prepare.login : null, { account: "alex", host: "relay.example.net" });
+  });
+
+  it("转发用的账号就是自己登录用的：当场说，不给命令", () => {
+    const prepare = need(plan({ draft: { ...SELF, login: "tunnel@relay.example.net" }, copied: {} }), "prepare");
+    ok(prepare.kind === "prepare" && prepare.same && prepare.script === null);
+    const other = need(plan({ draft: SELF, copied: {} }), "prepare");
+    ok(other.kind === "prepare" && !other.same);
+  });
+
+  it("缺了什么就不给命令：登录写错、钥匙还没有、端口或中转站 ssh 端口不合格", () => {
+    for (const draft of [
+      { ...SELF, login: "" },
+      { ...SELF, login: "relay.example.net" },
+      { ...SELF, port: "70000" },
+      { ...SELF, account: "Bad" },
+      { ...SELF, sshPort: "x" },
+    ]) {
+      const prepare = need(plan({ draft, copied: {} }), "prepare");
+      ok(prepare.kind === "prepare" && prepare.script === null, JSON.stringify(draft));
+    }
+    const noKey = plan({ draft: SELF, copied: {}, key: { state: "unavailable" } });
+    const keyFirst = noKey.steps.find((step) => step.id === "key")?.status;
+    strictEqual(keyFirst?.state, "current");
+  });
+
+  it("人说配好了：常驻转发与试一次照旧，用的是登录里的地址与填的端口、账号、ssh 端口；没说之前不装", () => {
+    strictEqual(plan({ draft: SELF, copied: {} }).steps.find((step) => step.id === "tunnel")?.status.state, "not-yet");
+    const ready = plan({ draft: { ...SELF, sshPort: "2200" }, copied: { prepared: true } });
+    strictEqual(ready.current, "tunnel");
+    deepStrictEqual(need(ready, "tunnel"), { kind: "install-tunnel" });
+    deepStrictEqual(ready.target, { ...TARGET, relaySshPort: 2200 });
+    const installed = plan({ draft: SELF, copied: { prepared: true }, tunnel: { state: "report", tunnel: { state: "running", target: TARGET, atBoot: true } } });
+    strictEqual(installed.current, "line");
+    strictEqual(plan({ draft: { ...SELF, login: "tunnel@relay.example.net" }, copied: { prepared: true } }).current, "prepare");
+  });
+
+  it("点开已经配好的那一步再来：命令照样给（不看这一步做没做完）", () => {
+    const done = facts({ draft: SELF, copied: { prepared: true } });
+    strictEqual(relaySetupPlan(done, en.cloud).steps.find((step) => step.id === "prepare")?.status.state, "done");
+    const again = relayPrepareNeedOf(done, en.cloud);
+    ok(again.script !== null && again.script.includes("ACCOUNT=tunnel"));
   });
 });

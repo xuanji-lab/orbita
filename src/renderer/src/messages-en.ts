@@ -6199,13 +6199,14 @@ export const en = {
       passwordOff: (_computer: string) => "Orbita checked: logins through the relay take keys only.",
       passwordOn: (_computer: string) => "Logins through the relay still take passwords.",
       passwordUnknown: (_computer: string) => "Orbita couldn't tell whether logins through the relay take passwords.",
-      field: { host: "Address", port: "The port opened for us", account: "Account", sshPort: "The relay's own ssh port" },
-      fieldPlaceholder: { host: "relay's domain or address", port: "e.g. 2222", account: "forwarding account", sshPort: "empty = 22" },
+      field: { host: "Address", port: "The port opened for us", account: "Account", sshPort: "The relay's own ssh port", login: "Your login on the relay" },
+      fieldPlaceholder: { host: "relay's domain or address", port: "e.g. 2222", account: "forwarding account", sshPort: "empty = 22", login: "you@relay.example.com" },
       fieldBad: {
         host: "Only letters, digits, dots and hyphens; not starting with a hyphen.",
         port: "A number from 1 to 65535.",
         sshPort: "A number from 1 to 65535; leave it empty for 22.",
         account: "Lowercase letters, digits, _ and -, starting with a letter or _.",
+        login: "Write it as account@address.",
       },
       tryBlocked: "First make relay logins take keys only (step 1), then try.",
       result: {
@@ -6230,6 +6231,20 @@ export const en = {
       joinRelay: (_computer: string) => "It uses a relay, so there's nothing to install on your side. If it can't connect, the problem is most likely at the relay; please tell the person who invited you.",
       joinTailscale: (_computer: string) => "It uses Tailscale. Do these 3 steps first, then click Try again:",
       joinDirect: (_computer: string) => "It has to be on the same network as you to connect.",
+    },
+    relayPrepare: {
+      done: "Orbita: the relay side is ready. Back in Orbita, press Done.",
+      failed: {
+        root: "Orbita: stopped, sudo didn't give root.",
+        same: "Orbita: stopped, the forwarding account is the account you logged in with.",
+        taken: (account: string) => `Orbita: stopped, an account named ${account} already exists and can log in. Pick another forwarding account name.`,
+        account: "Orbita: stopped, creating the forwarding account failed.",
+        key: "Orbita: stopped, adding the key failed.",
+        sshd: "Orbita: stopped, changing the ssh settings failed.",
+        test: "Orbita: stopped, the changed ssh settings failed sshd -t and were put back.",
+        reload: "Orbita: stopped, reloading ssh failed.",
+        firewall: "Orbita: stopped, opening the port in ufw failed.",
+      },
     },
     relaySetup: {
       ownerRequest: (host: string | null, port: string, account: string, snippet: string, keyLine: string) =>
@@ -6267,6 +6282,8 @@ export const en = {
         reply: "What the owner sent back",
         tunnel: "Always-on forwarding",
         line: "Try the line",
+        side: "Who sets up the relay",
+        prepare: "Set up the relay",
       },
       need: {
         password: "Needs relay logins to take keys only",
@@ -6277,6 +6294,8 @@ export const en = {
         tunnel: (computer: string) => `Orbita installs it on ${computer}`,
         tunnelByHand: "Needs one command run in the terminal",
         line: "Orbita connects once through the relay",
+        side: "Needs your choice",
+        prepare: "Needs you to log in once in the terminal",
       },
       blocked: {
         "password-on": "Waits until relay logins take keys only",
@@ -6291,6 +6310,8 @@ export const en = {
         tunnelBoot: "Running, starts at boot",
         tunnel: "Running",
         tunnelByHand: "You ran it",
+        side: { self: "You do", owner: "Its owner does" },
+        prepare: (host: string, port: string) => `${host}:${port}`,
       },
       busy: { checking: "Checking…", key: "Making…", tunnel: "Installing…", line: "Trying…" },
       say: {
@@ -6318,6 +6339,13 @@ export const en = {
           `The helper on ${computer} is older, so this step is yours: run this in the terminal. It installs forwarding on ${computer} that starts at boot and reconnects. Press Done when it has run.`,
         line: (computer: string, at: string) => `Orbita connects once through ${at} and checks that ${computer} answers; if it does, the line is added.`,
         manualLine: "You can try the line now.",
+        side: "Can you log in to the relay yourself, or does someone else run it?",
+        prepare:
+          "Fill in your login on the relay and Orbita gives you one command: in the terminal it logs in with your account and, with sudo, creates the forwarding account, adds the key and updates the ssh settings; sudo asks for your password there.",
+        sameAccount: "The forwarding account can't be the one you log in with: that would lock you out of your own account.",
+        unreachable: (port: string) =>
+          `Orbita can't reach port ${port} on the relay. Most likely the hosting provider's own firewall (security group) blocks it, and only the relay's owner can open that. Send them this:`,
+        firewallAsk: (host: string, port: string) => `Please allow inbound TCP ${port} to ${host} in the hosting provider's firewall (security group).`,
       },
       unsupported: {
         "not-linux": "it isn't Linux",
@@ -6348,7 +6376,13 @@ export const en = {
         install: "Install and connect",
         done: "Done",
         test: "Try it",
+        sideSelf: "I can log in with sudo",
+        sideOwner: "Someone else runs it",
+        copyAsk: "Copy this",
+        showScript: "Show the command",
+        hideScript: "Hide the command",
       },
+      prepareField: { account: "Forwarding account", port: "Port to forward" },
     },
     // 会话保留天数（Claude Code 的 cleanupPeriodDays）：卡上的提示
     retention: {
