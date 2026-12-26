@@ -5172,7 +5172,7 @@ export const zh: Messages = {
     mainMissing: "工作区自己的文件夹已经不在了。",
     skipped: (problem) => `${problem}回来之前，会话会跳过它。`,
     empty: "还没有附加文件夹。",
-    team: "全队共用：在这个工作区开的会话，这里列的每个文件夹都能读写，队友的也一样。",
+    team: "全队共用，会话都能读写这些文件夹。",
     chooseMain: "工作区自己的文件夹",
     chooseInsideMain: "在工作区的文件夹里面",
     chooseAttached: "已经附加了",

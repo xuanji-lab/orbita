@@ -1,6 +1,6 @@
 /*
  * 文件面板里的共享工作区文件夹（RemoteFolders）：组头同本地文件面板（PanelGroupHead），行是两三行字的平铺行，
- * 不画框、不铺底、不跟悬停变色（只有「移除」是按钮）。路径整串折行，不截断——窄栏里截掉的往往正是唯一有信息量的那段。
+ * 不画框、不铺底、不跟悬停变色（只有「移除」是按钮）。谁加的跟在名字后面，路径单独一行，太长从左截。
  */
 .remote-folders {
   padding: 0 var(--space-2) var(--space-4);
@@ -26,22 +26,49 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+.remote-folder-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
 .remote-folder-name {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: var(--font-size-base);
   color: var(--color-text-primary);
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.remote-folder-line,
+.remote-folder-who,
+.remote-folder-path,
 .remote-folder-problem {
   font-size: var(--font-size-sm);
   color: var(--color-text-tertiary);
-  overflow-wrap: anywhere;
+}
+.remote-folder-who {
+  flex: 0 0 auto;
+  max-width: 50%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* 截断落在左边：路径的尾段才是名字。内层是 LTR 的隔离段，不然开头的 / 会被搬到行尾 */
+.remote-folder-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+.remote-folder-path-inner {
+  unicode-bidi: isolate;
+  direction: ltr;
 }
 .remote-folder-problem {
   color: var(--color-warning);
-}
-.remote-folder-who {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .remote-folder-row .file-detach-btn:disabled {
   cursor: default;

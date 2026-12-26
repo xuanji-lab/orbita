@@ -14,10 +14,7 @@ import "./folders.css";
 
 type Pending = { kind: "attach"; dir: string } | { kind: "detach"; dir: string } | null;
 
-/**
- * 打开着互联电脑上的一条会话时，文件面板的位置上列这个共享工作区的文件夹：工作区自己的、附加的（全队一份，谁加的写在行上）。
- * 同本地工作区：附加在页头的「+」，拿掉在每一行。浏览文件这一版还没有，最下面照旧说一句。
- */
+/** 放在文件面板的位置、页头「+」附加、行上移除：与本地工作区的附加文件夹同一个地方、同一种做法 */
 export function RemoteFolders(props: { workspace: ShownWorkspace; onChanged: () => void }) {
   const t = useT();
   const { workspace } = props;
@@ -54,7 +51,7 @@ export function RemoteFolders(props: { workspace: ShownWorkspace; onChanged: () 
       .finally(() => setPending(null));
   };
 
-  // Menu 把 onOpenChange 放进 effect 依赖：给一个稳定的回调，实际处理走 ref 里最新的那份（同侧栏的新建共享工作区）
+  // Menu 把 onOpenChange 放进 effect 依赖：回调换了会把菜单拨回第一步，所以给稳定的那个
   const openChangeRef = useRef<(open: boolean) => void>(() => undefined);
   openChangeRef.current = (open: boolean): void => {
     if (!open) {
@@ -161,15 +158,12 @@ function FolderRow(props: { name: string; path: string; who?: string; problem: s
     <div className="remote-folder-row" data-problem={props.problem === null ? undefined : "true"}>
       <Icon name={props.problem === null ? "folder" : "triangle-alert"} size={14} strokeWidth={1.8} className="remote-folder-glyph" />
       <div className="remote-folder-text">
-        <span className="remote-folder-name">{props.name}</span>
-        <span className="remote-folder-line">
-          {props.path}
-          {props.who !== undefined && (
-            <>
-              {" · "}
-              <span className="remote-folder-who">{props.who}</span>
-            </>
-          )}
+        <span className="remote-folder-head">
+          <span className="remote-folder-name" title={props.name}>{props.name}</span>
+          {props.who !== undefined && <span className="remote-folder-who" title={props.who}>{props.who}</span>}
+        </span>
+        <span className="remote-folder-path" title={props.path}>
+          <span className="remote-folder-path-inner">{props.path}</span>
         </span>
         {props.problem !== null && <span className="remote-folder-problem">{props.problem}</span>}
       </div>

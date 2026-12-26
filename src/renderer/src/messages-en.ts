@@ -5480,7 +5480,7 @@ export const en = {
     mainMissing: "The workspace's own folder is no longer there.",
     skipped: (problem: string) => `${problem} Sessions skip it until it's back.`,
     empty: "No attached folders yet.",
-    team: "Shared with teammates: sessions started in this workspace can read and write every folder listed here.",
+    team: "Shared with the team. Sessions can read and write these folders.",
     chooseMain: "this workspace's folder",
     chooseInsideMain: "inside this workspace's folder",
     chooseAttached: "already attached",
