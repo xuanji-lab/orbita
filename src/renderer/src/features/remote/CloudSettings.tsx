@@ -723,7 +723,7 @@ function ComputerCard(props: {
       }}
     >
       <div className="cl-card-head">
-        <button type="button" ref={headRef} className="cl-card-head-main" aria-expanded onClick={props.onClose}>
+        <div className="cl-card-head-main">
           <SystemMark os={avatar} />
           <span className="pv-vcard-text cl-card-text">
             <span className="pv-vcard-name" data-placeholder={shownName.placeholder || undefined}>
@@ -732,8 +732,8 @@ function ComputerCard(props: {
             {stateLine}
           </span>
           <Squares links={headLinks} />
-        </button>
-        <button type="button" className="pv-btn line cl-icon-btn" data-collapse aria-label={w.collapse} title={w.collapse} onClick={props.onClose}>
+        </div>
+        <button type="button" ref={headRef} className="pv-btn line cl-icon-btn" data-collapse aria-expanded aria-label={w.collapse} title={w.collapse} onClick={props.onClose}>
           <Icon name="chevron-up" size={14} strokeWidth={1.8} />
         </button>
       </div>

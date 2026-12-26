@@ -253,12 +253,11 @@ button.cl-card {
   font-weight: var(--weight-regular);
   color: var(--color-text-secondary);
 }
-.cl-mark {
+/* 系统记号是卡里的一块底色，不是一个能按的框 */
+.pv-logo-tile.cl-mark {
+  border-color: transparent;
+  background: var(--color-bg-muted);
   color: var(--color-text-primary);
-}
-.cl-mark[data-pending] {
-  border-style: dashed;
-  background: transparent;
 }
 .cl-os-mark {
   display: inline-grid;
@@ -324,18 +323,6 @@ button.cl-card {
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cl-card-head-main:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 .cl-card-head-main > .cl-card-text {
   flex: 1;
@@ -348,33 +335,39 @@ button.cl-card {
   color: var(--color-text-secondary);
 }
 
+/* 详情 / 线路：一个带框的分段键，选中的那段铺底 */
 .cl-tabs {
-  display: flex;
+  display: inline-flex;
   flex: none;
-  gap: var(--space-4);
-  box-shadow: inset 0 -1px 0 var(--color-border-subtle);
+  align-self: flex-start;
+  gap: var(--space-0-5);
+  margin-bottom: var(--space-1);
+  padding: var(--space-0-5);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
 }
 .cl-tab {
-  height: var(--control-height-sm);
-  padding: 0;
+  height: calc(var(--control-height-sm) - 6px);
+  padding: 0 var(--space-3);
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
   cursor: pointer;
+  transition: var(--transition-hover);
 }
 .cl-tab:hover {
+  background: var(--option-hover-bg);
   color: var(--color-text-primary);
 }
 .cl-tab[aria-selected="true"] {
-  box-shadow: inset 0 -1px 0 var(--color-text-primary);
+  background: var(--color-bg-active);
   color: var(--color-text-primary);
-  font-weight: var(--weight-semibold);
 }
 .cl-tab:focus-visible {
   outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
+  outline-offset: 1px;
 }
 
 .cl-body {
@@ -520,12 +513,22 @@ button.cl-card {
 .cl-step[data-state="todo"] .cl-step-name {
   color: var(--color-text-secondary);
 }
+/* 做完的那一步可以点回去：右端一个三角，悬停铺底；底向两边让出内边距，字仍对齐别的步骤 */
 .cl-step-reopen {
-  cursor: pointer;
+  width: calc(100% + 2 * var(--space-2));
+  margin: 0 calc(0px - var(--space-2));
+  padding: 0 var(--space-2);
   border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: var(--transition-hover);
 }
-.cl-step-reopen:hover .cl-step-name {
-  color: var(--color-text-primary);
+.cl-step-reopen:hover {
+  background: var(--option-hover-bg);
+}
+.cl-step-reopen > .orbita-icon {
+  flex: none;
+  margin-left: auto;
+  color: var(--color-text-secondary);
 }
 .cl-step-reopen:focus-visible {
   outline: 2px solid var(--color-accent);
@@ -736,7 +739,7 @@ button.cl-card {
   margin: 0;
   overflow-wrap: anywhere;
 }
-/* 成员行：头像与名字在左，邀请在右端；悬停底向左让出一个内边距，字仍对齐团队名 */
+/* 成员条是一个带框的按钮：点开看全部成员 */
 .cl-team-members {
   display: flex;
   align-items: center;
@@ -745,15 +748,14 @@ button.cl-card {
 }
 .cl-team-strip {
   display: flex;
-  flex: 1;
+  flex: 0 1 auto;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5) var(--space-3);
   min-width: 0;
   min-height: var(--control-height-sm);
-  margin-left: calc(0px - var(--space-2));
   padding: var(--space-1) var(--space-2);
-  border: 0;
+  border: 1px solid var(--color-border-default);
   border-radius: var(--radius-md);
   background: transparent;
   color: inherit;
@@ -832,8 +834,10 @@ button.cl-card {
 .cl-team-create > .cl-step-actions > .pv-input {
   flex: 1 1 180px;
 }
-/* 这台设备上还没有的那台：不能点，所以不跟悬停 */
+/* 这台设备上还没有的那台：不能点，所以虚线框、不跟悬停 */
 .pv-cards.large .cl-card-waiting {
+  border-style: dashed;
+  background: transparent;
   cursor: default;
 }
 .pv-cards.large .cl-card-waiting:hover {
