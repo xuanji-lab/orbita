@@ -56,6 +56,7 @@ describe("「问璇玑」的位置：只在出了错、停在那里时，终端�
 
   it("带过去的卡是点开的这一台：列表页那张卡里只有这一台", () => {
     const saved = read("./CloudSettings.tsx");
-    ok(/computers: \[\{ computer, probe, status: statusLineOf\(/.test(saved));
+    ok(/computers: \[\s*\{\s*computer,\s*probe,\s*status: statusLineOf\(/.test(saved));
+    ok(/facts: askFactsOf\(\{ computer, probe, links, teamName: props\.teamName, ownModel \}, t\),/.test(saved));
   });
 });

@@ -5399,9 +5399,21 @@ export const zh: Messages = {
         relay: "中转站：",
         relayMissing: "还没填：",
         trial: "试连：",
+        os: "系统：",
+        team: "团队：",
+        account: "团队账号：",
+        lineInUse: "这台设备正在用的线路：",
+        failing: "没成立的一环：",
+        offers: "卡上给的做法：",
       },
       source: { invitation: "一份邀请", legacy: "一份旧版邀请", address: "只有地址", command: "一行 ssh 命令" },
       role: { manager: "管理员", member: "成员" },
+      offer: {
+        installClaude: (account) =>
+          `「在终端里装 Claude Code」：在 Orbita 的终端里以${account === null ? "这个账号" : `团队账号 ${account} `}ssh 上去，跑 Claude Code 的官方安装脚本（不用 sudo），装好后直接打开它，在同一个终端里登录。别的登录下装的 Claude Code 对这个账号不算。`,
+        ownModel: (has) =>
+          `这里的会话也可以不用 Claude Code，用这个人自己的模型服务跑；这台设备上${has ? "已经有" : "还没有"}能在互联电脑上用的服务${has ? "，所以那一环已经算成立" : "，可以在 设置 › 模型服务 里配一家"}。`,
+      },
       hidden: { code: "[邀请码已略去]", privateKey: "[私钥已略去]", publicKey: "[公钥已略去]", keyPath: "[钥匙文件路径已略去]", address: "[别的地址已略去]" },
       line: {
         kind: { direct: "直接连", tailscale: "Tailscale", relay: "中转站" },
@@ -5502,7 +5514,7 @@ export const zh: Messages = {
         host: "第一次连要核对主机指纹",
         admitted: "要服务器的密码，或一个邀请码",
         named: "要起个名字，队友在这台上看到的就是它",
-        agent: "要有 python3 和登录过的 Claude Code",
+        agent: "要有 python3，再加上登录过的 Claude Code 或你自己的模型服务",
       },
       fact: {
         reachable: (login, port) => `${login}，端口 ${String(port)}`,
@@ -5511,6 +5523,7 @@ export const zh: Messages = {
         admittedCode: "用邀请码加上了公钥",
         agent: "python3 和 Claude Code 都在，登录过",
         agentUnknown: "python3 和 Claude Code 都在，看不出登录了没有",
+        agentOwnModel: "这个账号没有能用的 Claude Code，会话用你自己的模型跑",
       },
       busy: {
         connecting: (ssh) => `正在连 ${ssh}…`,
@@ -5529,6 +5542,10 @@ export const zh: Messages = {
         code: "填邀请你的人给的邀请码。",
         codeBad: "这不像一个邀请码：照原样贴进来，大小写和连字符都不要紧。",
         install: (computer, what) => `${lead(computer)}上没有 ${what}。在终端里连上去把它装好，这里会自己接着走。`,
+        noClaude: (computer, account) =>
+          `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}里没有 Claude Code，你自己的登录下装的不算，团队账号要单独装一份。在终端里装好、登录，这里会自己接着走；也可以在 设置 › 模型服务 里配一家能在互联电脑上用的服务，会话就用你自己的模型跑。`,
+        ownModel: (computer, account, why) =>
+          `${account === null ? "这个账号" : `团队账号 ${account} `}在${trail(computer)}上${why === "login" ? "的 Claude Code 登录过期了" : "没有 Claude Code（你自己的登录下装的不算）"}，这台设备上的会话会用你自己的模型服务跑，不用做什么。想用 Claude Code，就在终端里${why === "login" ? "登录" : "给这个账号装一份"}。`,
         login: (computer) =>
           `${lead(computer)}上的 Claude Code 还没登录，或者登录过期了。登录要在浏览器里点一下，只有你能做：在终端里打开它，输入 /login，照着走，这里会自己接着走。`,
       },
@@ -5539,12 +5556,14 @@ export const zh: Messages = {
         copyCommand: "复制命令",
         connectThere: "在终端里连上去",
         loginThere: "在终端里登录",
+        installClaude: "在终端里装 Claude Code",
         save: "保存",
         remove: "移除",
       },
       codeLabel: "邀请码",
       lastSeen: (ago) => `上次连上是${ago}`,
       neverSeen: "还没记下上次连上的时间",
+      ownModelRow: "会话用你自己的模型跑",
       removeComputer: "移除这台电脑",
       removeComputerDesc: "只从这台设备上去掉，它上面的会话和队友都不受影响。",
       removePending: "不再接着加它",
@@ -5651,7 +5670,6 @@ export const zh: Messages = {
     showCommand: "展开整条命令",
     hideCommand: "收起命令",
     nameLabel: "名字",
-    sshPlaceholder: "主机 或 用户@主机（可带端口，如 :2201）",
     sshInvalid: "写成「主机」或「用户@主机」，可以在后面加端口（如 :2201），不能有空格和特殊字符。",
     sshPortInvalid: "端口要是 1 到 65535 之间的数字，写在地址末尾的冒号后面，比如 :2201。",
     sshIpv6Port: "带端口的 IPv6 地址暂时还不支持。去掉方括号和端口、只写 IPv6 地址，就用默认端口 22。",
@@ -5803,6 +5821,8 @@ export const zh: Messages = {
     address: "地址",
     // 互联电脑跑的系统（列表行上的图标的提示、状态卡里的一行）；还没连上过、看不出来的是「系统未知」
     osLabel: "系统",
+    teamAccountLabel: "团队账号",
+    accountLabel: "账号",
     os: { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "鸿蒙", unknown: "系统未知" },
     status: {
       ok: "状态：一切正常",
@@ -6130,6 +6150,7 @@ export const zh: Messages = {
     },
     teamAccount: {
       question: "这个团队在这台电脑上用哪个账号？",
+      explain: "团队在这台电脑上有一个自己的账号，和你自己的登录分开；团队的文件都放在这个账号的家目录里。",
       choice: { new: "新建一个", existing: "用已经建好的" },
       hint: {
         new: "要你自己在那台电脑上有一个能用 sudo 的登录。Orbita 给团队在那里建一个自己的账号。",

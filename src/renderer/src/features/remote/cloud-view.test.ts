@@ -269,7 +269,8 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
     const field = source.slice(source.indexOf("function InlineField("), source.indexOf("function NameField("));
     ok(field.includes('<button type="button" className="pv-btn line" data-role="save"'));
     ok(field.includes('className="pv-input cl-field"'));
-    for (const used of ["<NameField ", "<AddressField "]) ok(source.includes(used), used);
+    ok(source.includes("<NameField "));
+    ok(!source.includes("<AddressField "), "地址只读：线路由「线路」那一页管");
     ok(!source.includes("<MeField "), "名字跟着团队，不按电脑改");
     ok(source.includes('<button type="button" className="pv-btn line" data-remove onClick={() => setArmed(true)}>'));
     ok(source.includes('className="pv-btn danger-solid"'));

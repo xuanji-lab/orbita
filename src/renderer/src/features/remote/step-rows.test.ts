@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { LINK_IDS, type ComputerLinks, type LinkReason, type LinkState } from "../../../../shared/remote-links.ts";
+import { computerLinks, LINK_IDS, type ComputerLinks, type LinkReason, type LinkState } from "../../../../shared/remote-links.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { admitOfferOf, agentTeachOf, closedLineOf, closedLineText, stepFactOf, stepRightOf, stepRowsOf, type StepFacts } from "./step-rows.ts";
@@ -70,7 +71,7 @@ describe("五行步骤：从一开始就都摆着", () => {
     strictEqual(stepRightOf({ id: "reachable", state: "current", reason: "not-found" }, FACTS, null, w, rows), rows.linkBroken["not-found"]);
     deepStrictEqual(
       LINK_IDS.map((id) => stepRightOf({ id, state: "todo", reason: null }, FACTS, null, w, rows)),
-      ["要服务器的地址", "第一次连要核对主机指纹", "要服务器的密码，或一个邀请码", "要起个名字，队友在这台上看到的就是它", "要有 python3 和登录过的 Claude Code"],
+      ["要服务器的地址", "第一次连要核对主机指纹", "要服务器的密码，或一个邀请码", "要起个名字，队友在这台上看到的就是它", "要有 python3，再加上登录过的 Claude Code 或你自己的模型服务"],
     );
   });
 });
@@ -118,5 +119,47 @@ describe("收起的卡上那一行", () => {
     const unnamed = links(["ok", "ok", "ok", "todo", "ok"]);
     strictEqual(text(closedLineOf({ links: unnamed, saved: true, checking: false, people: 2, line: null })), w.needsName);
     strictEqual(text(closedLineOf({ links: links(["ok", "ok", "ok", "ok", "todo"]), saved: true, checking: true, people: 2, line: null })), w.checking);
+  });
+});
+
+describe("那边的智能体靠我自己的模型成立", () => {
+  const reachable = {
+    reachable: true as const,
+    me: { id: "a".repeat(32), name: "林夕" },
+    people: [],
+    home: "/home/orbita-1a2b3c4d",
+    claudePath: null,
+    python3: true,
+    os: "linux" as const,
+    loginDirs: [],
+    loginDir: null,
+  };
+  const computer = { id: "labbox", name: "labbox", ssh: "orbita-1a2b3c4d@labbox", claudeConfigDir: null, me: reachable.me, roster: null };
+
+  it("五格都绿，右边那一句说会话用我自己的模型；收起的卡不是「还没加完」也不是坏了", () => {
+    const own = computerLinks({ kind: "saved", computer, probe: reachable }, { ownModel: true });
+    strictEqual(own.okCount, 5);
+    const agent = stepRowsOf(own)[4] ?? { id: "agent" as const, state: "done" as const, reason: null };
+    strictEqual(stepRightOf(agent, { ...FACTS, ownModel: own.links[4]?.ownModel === true }, null, w, rows), "这个账号没有能用的 Claude Code，会话用你自己的模型跑");
+    deepStrictEqual(closedLineOf({ saved: true, checking: false, people: null, line: null, links: own }), { kind: "working", people: null, line: null });
+    strictEqual(stepFactOf("agent", { ...FACTS, ownModel: true }, en.cloud.cards, en.cloud.rows), "No usable Claude Code for this account; sessions run on your own model");
+  });
+
+  it("没有自己的服务：照旧说那边没装 Claude Code", () => {
+    const none = computerLinks({ kind: "saved", computer, probe: reachable });
+    deepStrictEqual(closedLineOf({ saved: true, checking: false, people: null, line: null, links: none }), { kind: "broken", reason: "no-claude" });
+    strictEqual(closedLineText({ kind: "broken", reason: "no-claude" }, w, rows, zh.cloud.peopleCount), "那边没装 Claude Code");
+  });
+
+  it("加电脑那一串与设置页按同一个口径算：都把这台设备有没有自己的服务传进去", () => {
+    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    strictEqual(join.includes("const ownModel = useContext(OwnModelContext);"), true);
+    strictEqual(join.includes("linksOfProgress(progress, attempted, { ownModel })"), true);
+    strictEqual(join.includes("ownModel: links?.links[4]?.ownModel === true,"), true);
+    strictEqual(page.includes("const ownModel = ownModelRunsLinked(pickerProvidersOf(props.providers ?? []));"), true);
+    strictEqual((page.match(/\{ ownModel \}\)/g) ?? []).length, 3);
+    strictEqual(page.includes("<OwnModelContext.Provider value={ownModel}>"), true);
+    strictEqual(readFileSync(new URL("../settings/SettingsView.tsx", import.meta.url), "utf8").includes("<CloudSettingsView providers={props.providers} />"), true);
   });
 });

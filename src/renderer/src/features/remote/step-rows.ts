@@ -40,6 +40,8 @@ export interface StepFacts {
   codeUsed: boolean;
   name: string | null;
   loginUnknown: boolean;
+  /** 智能体那一环是靠这台设备自己的模型服务成立的 */
+  ownModel?: boolean;
 }
 
 export function stepFactOf(id: LinkId, facts: StepFacts, w: CardMessages, rows: RowMessages): string {
@@ -51,6 +53,7 @@ export function stepFactOf(id: LinkId, facts: StepFacts, w: CardMessages, rows: 
   if (id === "host") return facts.verified === null ? w.fact.host : rows.hostHow[facts.verified];
   if (id === "admitted") return facts.codeUsed ? w.fact.admittedCode : w.fact.admitted;
   if (id === "named") return facts.name ?? "";
+  if (facts.ownModel === true) return w.fact.agentOwnModel;
   return facts.loginUnknown ? w.fact.agentUnknown : w.fact.agent;
 }
 
