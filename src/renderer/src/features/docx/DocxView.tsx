@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { OpenExitButton } from "../files/PreviewChrome";
 import type { Command } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { DocxEditor, type DocxEditorRef } from "@stll/folio-react";
@@ -120,6 +121,8 @@ export function DocxView(props: {
   reloadToken: number;
   /** 把锚点写成一条引用放进输入框（agent 据此调 edit_docx） */
   onQuote?: (quote: TextQuote) => void;
+  /** 只看不改（互联电脑上的文件的预览副本）：没有工具条、不能输入、从不写盘 */
+  readOnly?: boolean;
 }) {
   const t = useT();
   const { request } = props;
@@ -191,10 +194,7 @@ export function DocxView(props: {
       <div className="file-preview-empty">
         <Icon name="file-text" size={24} style={{ color: "var(--color-text-tertiary)" }} />
         <PanelLine>{t.docx.tooLarge(formatBytes(state.size), formatBytes(state.limit))}</PanelLine>
-        <PanelButton onClick={openDefault}>
-          <Icon name="external-link" size={14} />
-          {t.files.openDefault}
-        </PanelButton>
+        <OpenExitButton onOpenDefault={openDefault} />
       </div>
     );
   }
@@ -204,10 +204,7 @@ export function DocxView(props: {
         <Icon name="file-text" size={24} style={{ color: "var(--color-text-tertiary)" }} />
         <PanelLine>{t.docx.invalid[state.reason]}</PanelLine>
         {state.reason !== "missing" && (
-          <PanelButton onClick={openDefault}>
-            <Icon name="external-link" size={14} />
-            {t.files.openDefault}
-          </PanelButton>
+          <OpenExitButton onOpenDefault={openDefault} />
         )}
       </div>
     );
@@ -225,10 +222,7 @@ export function DocxView(props: {
         <Icon name="file-text" size={24} style={{ color: "var(--color-text-tertiary)" }} />
         <PanelLine>{t.docx.oversizeEstimate(estimate, DOCX_MAX_PAGES)}</PanelLine>
         <PanelButton onClick={() => setForced(true)}>{t.docx.openAnyway}</PanelButton>
-        <PanelButton onClick={openDefault}>
-          <Icon name="external-link" size={14} />
-          {t.files.openDefault}
-        </PanelButton>
+        <OpenExitButton onOpenDefault={openDefault} />
       </div>
     );
   }
@@ -239,6 +233,7 @@ export function DocxView(props: {
       request={request}
       opened={state}
       {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
+      readOnly={props.readOnly === true}
       onReload={() => setAttempt((n) => n + 1)}
     />
   );
@@ -324,6 +319,7 @@ function DocxSurface(props: {
     author: string;
   };
   onQuote?: (quote: TextQuote) => void;
+  readOnly: boolean;
   onReload: () => void;
 }) {
   const t = useT();
@@ -461,6 +457,8 @@ function DocxSurface(props: {
   const engineFallbackRef = useRef(false);
   const timerRef = useRef<number | null>(null);
   const oversizeRef = useRef(false);
+  const readOnlyRef = useRef(props.readOnly);
+  readOnlyRef.current = props.readOnly;
   const conflictRef = useRef(false);
   /** 最新一版保存 / flush：键盘监听、定时器与登记表都经过它们，闭包不会读到旧的 state */
   const saveRef = useRef<(kind: "auto" | "manual") => void>(() => undefined);
@@ -966,7 +964,7 @@ function DocxSurface(props: {
       if (ref === null) return { ok: true };
       if (!hasUnsaved()) return { ok: true };
       if (conflictRef.current) return { ok: false, reason: "conflict" };
-      if (oversizeRef.current) return { ok: false, reason: "failed" };
+      if (oversizeRef.current || readOnlyRef.current) return { ok: false, reason: "failed" };
       /*
        * 「撤销回到磁盘上的那一份」这条捷径**只在最后一次写盘成功时才可信**。
        * 写盘失败之后引擎也会说 hasPendingChanges=false（它在交给宿主之前就提交了
@@ -1265,7 +1263,7 @@ function DocxSurface(props: {
          * 实测「applied 有回执、文档里没有标记」，而 agent 的修订只能走这条路。
          * 并发打字的防护换在写入那一刻：锚点按偏移 + 引文重新校验，命中不了就拒绝写入。
          */
-        readOnly={oversize}
+        readOnly={oversize || props.readOnly}
         author={docxAuthor}
         comments={controlComments ? comments : undefined}
         onCommentsChange={onCommentsChange}
@@ -1396,6 +1394,7 @@ function DocxSurface(props: {
 
   return (
     <div className="docx-view" ref={rootRef} data-oversize={oversize ? "" : undefined}>
+      {!props.readOnly && (
       <div className="docx-bar">
         <DocxStyleMenu
           choices={styleChoices}
@@ -1523,6 +1522,7 @@ function DocxSurface(props: {
           onClick={() => saveRef.current("manual")}
         />
       </div>
+      )}
 
       {commentDraft !== null && (
         <div className="docx-comment-compose">

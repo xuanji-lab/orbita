@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OpenExitButton } from "../files/PreviewChrome";
 import { Icon } from "../../shell/Icon";
 import { Chip } from "../../shell/Chip";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
@@ -64,9 +65,12 @@ export function XlsxView(props: {
   onOpenDefault: () => void;
   /** 点单元格出的标注进输入框（Office 渲染视图里；缺席 = 只显示、不引用） */
   onQuote?: (quote: TextQuote) => void;
+  /** 只看不改（互联电脑上的文件的预览副本）：能选格、不能输入，没有公式栏 */
+  readOnly?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
+  const lock = props.readOnly === true;
   // Office 渲染（OfficeCLI）可用时就默认渲染视图；不可用 / 点了渲染却失败 → 数据网格
   const office = useOfficeStatus();
   const canRender = office?.available === true;
@@ -115,7 +119,7 @@ export function XlsxView(props: {
   // 首屏给一个落点（A1）：没有选区的话方向键与「直接键入」都没有作用对象
   useEffect(() => {
     if (activeSheet === null || editRef.current.active !== null) return;
-    if (!editableSheet(activeSheet)) return;
+    if (lock || !editableSheet(activeSheet)) return;
     setEdit({ ...editRef.current, active: { row: 0, col: 0 } });
   }, [activeSheet, setEdit]);
 
@@ -316,10 +320,7 @@ export function XlsxView(props: {
           </div>
         )}
         <div className="xlsx-toolbar-actions row-trailing">
-          <PanelButton onClick={props.onOpenDefault}>
-            <Icon name="external-link" size={14} />
-            {t.files.openDefault}
-          </PanelButton>
+          <OpenExitButton onOpenDefault={props.onOpenDefault} />
         </div>
       </div>
       {/*
@@ -385,6 +386,7 @@ export function XlsxView(props: {
         </div>
       ) : (
         <>
+          {!lock && (
           <XlsxFormulaBar
             sheet={data.sheet}
             edit={edit}
@@ -397,23 +399,24 @@ export function XlsxView(props: {
             onCommit={(next) => commitActive(next)}
             onCancel={() => applyEdit(cancelEdit)}
           />
+          )}
           <XlsxGrid
             sheet={data.sheet}
             edit={edit}
             onSelect={(row, col) => applyEdit((current) => selectCell(current, row, col))}
-            onBegin={(row, col) => {
+            onBegin={lock ? noop : (row, col) => {
               applyEdit((current) => {
                 const cell = data.sheet.rows[row]?.[col] ?? null;
                 return beginEdit(current, row, col, cellRawText(pendingAt(current, row, col), cell));
               });
             }}
-            onCommit={(next) => commitActive(next)}
+            onCommit={lock ? noop : (next) => commitActive(next)}
             onCancel={() => applyEdit(cancelEdit)}
-            onDraft={(text) => applyEdit((current) => updateDraft(current, text))}
+            onDraft={lock ? noop : (text) => applyEdit((current) => updateDraft(current, text))}
             onMove={(direction) =>
               applyEdit((current) => moveSelection(current, direction, gridBounds(data.sheet)))
             }
-            onBeginActive={() => {
+            onBeginActive={lock ? noop : () => {
               applyEdit((current) => {
                 const activeCell = current.active;
                 if (activeCell === null) return current;
@@ -426,14 +429,14 @@ export function XlsxView(props: {
                 );
               });
             }}
-            onTypeFirst={(char) => {
+            onTypeFirst={lock ? noop : (char) => {
               applyEdit((current) => {
                 const activeCell = current.active;
                 if (activeCell === null) return current;
                 return beginEdit(current, activeCell.row, activeCell.col, char);
               });
             }}
-            onSave={save}
+            onSave={lock ? noop : save}
           />
           {notice !== null && (
             <XlsxNotice
@@ -469,8 +472,9 @@ export function XlsxView(props: {
             saveEnabled={canSave(edit, saving)}
             formulaNote={uncachedInSheet || edit.pending.some((item) => item.formula)}
             externallyChanged={externallyChanged}
-            onSave={save}
+            onSave={lock ? noop : save}
             onUndoAll={undoAll}
+            readOnly={lock}
           />
         </>
       )}
@@ -483,6 +487,8 @@ export function XlsxView(props: {
 function editableSheet(sheet: XlsxSheet): boolean {
   return sheet.rows.length > 0 && (sheet.rows[0]?.length ?? 0) > 0;
 }
+
+const noop = (): void => undefined;
 
 /** 网格的边界（0-based 上界交给 moveSelection / commitEdit 夹住） */
 function gridBounds(sheet: XlsxSheet): { rows: number; cols: number } {
@@ -561,10 +567,7 @@ function XlsxError(props: { message: string }) {
 function OpenDefaultButton(props: { onClick: () => void }) {
   const t = useT();
   return (
-    <PanelButton onClick={props.onClick}>
-      <Icon name="external-link" size={14} />
-      {t.files.openDefault}
-    </PanelButton>
+    <OpenExitButton onOpenDefault={props.onClick} />
   );
 }
 
@@ -1053,6 +1056,8 @@ function XlsxFooter(props: {
   externallyChanged: boolean;
   onSave: () => void;
   onUndoAll: () => void;
+  /** 只看不改：没有撤销 / 保存 */
+  readOnly: boolean;
 }) {
   const t = useT();
   const shownRows = props.sheet.rows.length;
@@ -1096,6 +1101,7 @@ function XlsxFooter(props: {
           {t.files.xlsxExternalChange}
         </span>
       )}
+      {!props.readOnly && (
       <span className="xlsx-footer-actions row-trailing">
         <PanelButton onClick={props.onUndoAll} disabled={props.unsaved === 0 || props.saving}>
           <Icon name="undo-2" size={13} />
@@ -1112,6 +1118,7 @@ function XlsxFooter(props: {
           {t.files.xlsxSave}
         </button>
       </span>
+      )}
     </div>
   );
 }

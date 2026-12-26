@@ -14,7 +14,7 @@ import {
 import { formatSize } from "./tree-view";
 import { truncatedNotice, WINDOW_OVERSCAN } from "./preview-view";
 import { WindowedText } from "./WindowedText";
-import { EmptyPreview, PreviewNotice } from "./PreviewChrome";
+import { EmptyPreview, OpenExitButton, PreviewNotice } from "./PreviewChrome";
 import { useRowHeight } from "./useRowHeight.ts";
 import { useScrollHeightLimit } from "./useScrollHeightLimit.ts";
 import {
@@ -343,10 +343,7 @@ export function RangeTextPreview(props: {
       <div className="file-preview-error">
         <PanelLine danger>{index.message}</PanelLine>
         <PanelButton onClick={() => setAttempt((n) => n + 1)}>{t.common.retry}</PanelButton>
-        <PanelButton onClick={props.onOpenDefault}>
-          <Icon name="external-link" size={14} />
-          {t.files.openDefault}
-        </PanelButton>
+        <OpenExitButton onOpenDefault={props.onOpenDefault} />
       </div>
     );
   }
@@ -368,7 +365,7 @@ export function RangeTextPreview(props: {
             truncatedNotice(PREVIEW_TEXT_LIMIT, props.size, t),
             t.files.rangeLongLine(formatSize(PREVIEW_MAX_LINE_BYTES), formatSize(PREVIEW_TEXT_LIMIT)),
           ]}
-          actions={[{ label: t.files.openDefault, icon: "external-link", onClick: props.onOpenDefault }]}
+          actions={[{ label: t.files.openDefault, icon: "external-link", onClick: props.onOpenDefault, openDefault: true }]}
         />
         <WindowedText text={index.headText} scroller={props.scroller} resetKey={props.resetKey} />
       </>
@@ -404,7 +401,7 @@ export function RangeTextPreview(props: {
           { label: t.files.rangeJumpHead, onClick: () => jump("head") },
           { label: t.files.rangeJumpMiddle, onClick: () => jump("middle") },
           { label: t.files.rangeJumpTail, onClick: () => jump("tail") },
-          { label: t.files.openDefault, icon: "external-link", onClick: props.onOpenDefault },
+          { label: t.files.openDefault, icon: "external-link", onClick: props.onOpenDefault, openDefault: true },
         ]}
       />
       {/* 高度容器撑出全文的滚动长度；行块整体 translateY 到这一窗的起点 */}

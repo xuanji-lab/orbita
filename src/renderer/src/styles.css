@@ -7125,6 +7125,18 @@ html {
   overflow-wrap: anywhere;
   cursor: default;
 }
+/* 互联电脑上的会话：文件在工作区或附加文件夹里的，点了在文件面板里打开 */
+.chat-foreign-file[data-opens="true"] {
+  background: transparent;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+.chat-foreign-file[data-opens="true"]:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
 /* 轮尾文件账卡展开后的一行：这些文件在那台机器上（外来记录） */
 .ftc-foreign {
   display: flex;

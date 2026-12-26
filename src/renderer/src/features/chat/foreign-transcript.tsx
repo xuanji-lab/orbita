@@ -7,6 +7,7 @@ import { createContext, useContext } from "react";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import { foreignWhere, missingImagesText, type ForeignTranscript } from "./foreign-where.ts";
+import { useRemoteFileOpen } from "../remote/remote-file-open.ts";
 
 export const ForeignTranscriptContext = createContext<ForeignTranscript | null>(null);
 
@@ -18,6 +19,16 @@ export function ForeignFileRef(props: { foreign: ForeignTranscript; path: string
   const t = useT();
   const where = foreignWhere(props.foreign, t);
   const name = props.path.split(/[\\/]/).filter((part) => part !== "").pop() ?? props.path;
+  // 互联电脑上的会话：文件在工作区或附加文件夹里，就在文件面板里打开（只看、能下载）
+  const opener = useRemoteFileOpen();
+  if (props.foreign.kind === "cloud" && opener !== null && opener.canOpen(props.path)) {
+    return (
+      <button type="button" className="chat-foreign-file" data-opens="true" title={t.remoteFiles.refTip(props.path)} onClick={() => opener.open(props.path)}>
+        <Icon name={props.icon === "image" ? "image" : "file"} size={12} strokeWidth={1.8} />
+        {t.remoteFiles.ref(name, where)}
+      </button>
+    );
+  }
   return (
     <span className="chat-foreign-file" title={t.remoteMirror.fileTip(props.path, where)}>
       <Icon name={props.icon === "image" ? "image-off" : "monitor"} size={12} strokeWidth={1.8} />

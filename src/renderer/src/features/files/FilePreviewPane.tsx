@@ -14,7 +14,7 @@ import { TexEditorPane, type EditorCollabView, type TexEditorHandle } from "./Te
 import { largeTextNotice, textPreviewMode, textRenderKind, truncatedNotice } from "./preview-view";
 import { WindowedText } from "./WindowedText";
 import { RangeTextPreview } from "./RangeTextPreview";
-import { EmptyPreview, PreviewNotice } from "./PreviewChrome";
+import { EmptyPreview, OpenExitButton, PreviewExitContext, PreviewNotice } from "./PreviewChrome";
 import { DOC_MAX_BYTES } from "@shared/doc";
 import {
   EDITOR_WRITE_LIMIT,
@@ -155,19 +155,26 @@ export function FilePreviewPane(props: {
   pptxPagesWidth?: number;
   /** 页列表拖动结束落盘（与另三条拆分同一个 settings 通道） */
   onPptxPagesWidth?: (width: number) => void;
+  /**
+   * 互联电脑上的文件：root/path 指向本机的只读预览副本。只看不改——没有编辑、没有引用、
+   * 没有复制路径（那是副本的路径）；面包屑用互联电脑上的路径，出口是「下载」
+   */
+  remote?: { crumbs: readonly string[]; onDownload: () => void };
 }) {
   const t = useT();
   const { sessionId, workspaceId, root, path } = props;
   const extraWorkspaceId = props.extraWorkspaceId ?? null;
   const extra = extraWorkspaceId === null ? {} : { extraWorkspaceId };
   const sentImage = props.sentImage;
+  const remote = props.remote ?? null;
+  const onQuote = remote === null ? props.onQuote : undefined;
   // 附图走 session.attachment，不会是 PDF
   const pdf = sentImage === undefined && isPdfFile(path);
   /**
    * .tex 走编辑器（PR4）：只读预览换成 CodeMirror；仍要等 fs:read 回一份完整的文本
    * （截断到 2 MB 的文件不编辑——写回会丢后半截）。二进制 / 图片不会走到这里。
    */
-  const editableLatex = sentImage === undefined && isEditableLatexFile(path);
+  const editableLatex = sentImage === undefined && remote === null && isEditableLatexFile(path);
   const [pdfReload, setPdfReload] = useState(0);
   // 音视频走播放器（流式读，不过 fs:read）；附图不是媒体文件
   const mediaKind = sentImage === undefined ? mediaKindOf(path) : null;
@@ -185,7 +192,7 @@ export function FilePreviewPane(props: {
   const name = sentImage?.name ?? fileTabName(path);
   // 面包屑从所在的根开始（绝对路径放不下时截掉的总是末尾的文件名）；完整路径进 tooltip
   const segments =
-    sentImage === undefined ? crumbSegmentsFromRoot(root, props.rootLabel, path) : [name];
+    remote !== null ? remote.crumbs : sentImage === undefined ? crumbSegmentsFromRoot(root, props.rootLabel, path) : [name];
   const previewMode = sentImage === undefined ? textPreviewMode(name) : "plain";
   const { state, refreshing, refresh } = usePreviewData(
     sentImage === undefined && mediaKind === null,
@@ -272,6 +279,7 @@ export function FilePreviewPane(props: {
   // 这里不再画「渲染 / 源码 / 编辑」那一排
   const asDocument =
     sentImage === undefined &&
+    remote === null &&
     DOC_FILE.test(name) &&
     state.status === "ready" &&
     state.data.kind === "text" &&
@@ -289,6 +297,7 @@ export function FilePreviewPane(props: {
   // 编辑：只给读得出文本的 .md（小到能整份读进来的）；新建的空文档也要能进，所以不看 text 是否为空
   const canEdit =
     sentImage === undefined &&
+    remote === null &&
     !asDocument &&
     previewMode === "markdown" &&
     state.status === "ready" &&
@@ -353,7 +362,13 @@ export function FilePreviewPane(props: {
 
   /** 头部右端的动作键：常规头部的行尾；论文工作台（compact）里浮在这一栏右上角 */
   const headerActions =
-    sentImage === undefined ? (
+    remote !== null ? (
+      <div className="file-preview-actions">
+        <PanelIconButton title={t.remoteFiles.download} onClick={remote.onDownload}>
+          <Icon name="download" size={16} strokeWidth={1.8} />
+        </PanelIconButton>
+      </div>
+    ) : sentImage === undefined ? (
       <div className="file-preview-actions">
         {webPage && (
           <PanelIconButton title={browserOn ? t.files.openInBrowser : t.files.openInSystemBrowser} onClick={openInBrowser}>
@@ -399,7 +414,7 @@ export function FilePreviewPane(props: {
         {/* 面包屑：从所在的根开始的路径分段 + chevron 分隔；太长时在自身容器里
             **从左边裁**（保住末尾的文件段，激活标签上始终有文件名），完整绝对路径
             在本容器的 title 里；meta 在容器外不受挤 */}
-        <div className="file-preview-crumb" ref={crumbRef} title={path}>
+        <div className="file-preview-crumb" ref={crumbRef} title={remote === null ? path : remote.crumbs.join("/")}>
           {segments.map((segment, index) => (
             <Fragment key={`${index}:${segment}`}>
               {index > 0 && (
@@ -452,6 +467,7 @@ export function FilePreviewPane(props: {
           )}
         </div>
       )}
+      <PreviewExitContext.Provider value={remote === null ? null : { label: t.remoteFiles.download, icon: "download", run: remote.onDownload }}>
       <div
         className="file-preview-body"
         data-kind={
@@ -483,7 +499,7 @@ export function FilePreviewPane(props: {
             {...(props.onOpenTarget === undefined
               ? {}
               : { onOpenFile: (target: { root: string; path: string }) => props.onOpenTarget?.(target.root, target.path) })}
-            {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
+            {...(onQuote === undefined ? {} : { onQuote })}
           />
         ) : editing ? (
           <DocEditPane
@@ -491,13 +507,14 @@ export function FilePreviewPane(props: {
             workspaceId={workspaceId}
             path={path}
             onClose={() => pickMode("rendered")}
-            {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
+            {...(onQuote === undefined ? {} : { onQuote })}
           />
         ) : docx ? (
           <DocxView
             request={{ sessionId, workspaceId, ...extra, root, dir: path }}
             reloadToken={docxReload}
-            {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
+            readOnly={remote !== null}
+            {...(onQuote === undefined ? {} : { onQuote })}
           />
         ) : mediaKind !== null ? (
           <MediaView
@@ -514,7 +531,7 @@ export function FilePreviewPane(props: {
             reloadToken={pdfReload + (props.pdfReloadToken ?? 0)}
             syncJump={props.syncJump ?? null}
             {...(props.onLocatePdf === undefined ? {} : { onLocate: props.onLocatePdf })}
-            onQuote={props.onPdfQuote}
+            onQuote={remote === null ? props.onPdfQuote : undefined}
             pdfAnnotations={props.pdfPreview === true ? (props.pdfAnnotations ?? null) : null}
             {...(pdfToolbarActions === null ? {} : { toolbarEnd: pdfToolbarActions })}
           />
@@ -549,8 +566,9 @@ export function FilePreviewPane(props: {
             key={path}
             request={{ sessionId, workspaceId, ...extra, root, dir: path }}
             reloadToken={xlsxReload}
+            readOnly={remote !== null}
             onOpenDefault={openDefault}
-            {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
+            {...(onQuote === undefined ? {} : { onQuote })}
           />
         ) : pptx ? (
           <PptxView
@@ -561,7 +579,7 @@ export function FilePreviewPane(props: {
             onOpenDefault={openDefault}
             {...(props.pptxPagesWidth === undefined ? {} : { pagesWidth: props.pptxPagesWidth })}
             {...(props.onPptxPagesWidth === undefined ? {} : { onPagesWidthCommit: props.onPptxPagesWidth })}
-            {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
+            {...(onQuote === undefined ? {} : { onQuote })}
           />
         ) : legacyPpt ? (
           <LegacyPptPreview onOpenDefault={openDefault} />
@@ -606,6 +624,7 @@ export function FilePreviewPane(props: {
           </div>
         ) : null}
       </div>
+      </PreviewExitContext.Provider>
     </div>
   );
 }
@@ -854,7 +873,7 @@ function TextBody(props: {
     notice === null ? null : (
       <PreviewNotice
         messages={[notice]}
-        actions={[{ label: t.files.openDefault, icon: "external-link", onClick: props.onOpenDefault }]}
+        actions={[{ label: t.files.openDefault, icon: "external-link", onClick: props.onOpenDefault, openDefault: true }]}
       />
     );
   if (kind === "windowed") {
@@ -916,10 +935,7 @@ function LegacyXlsPreview(props: { onOpenDefault: () => void }) {
     <div className="file-preview-empty">
       <Icon name="file-spreadsheet" size={24} style={{ color: "var(--color-text-tertiary)" }} />
       <PanelLine>{t.files.xlsUnsupported}</PanelLine>
-      <PanelButton onClick={props.onOpenDefault}>
-        <Icon name="external-link" size={14} />
-        {t.files.openDefault}
-      </PanelButton>
+      <OpenExitButton onOpenDefault={props.onOpenDefault} />
     </div>
   );
 }
@@ -934,10 +950,7 @@ function LegacyPptPreview(props: { onOpenDefault: () => void }) {
     <div className="file-preview-empty">
       <Icon name="presentation" size={24} style={{ color: "var(--color-text-tertiary)" }} />
       <PanelLine>{t.files.pptUnsupported}</PanelLine>
-      <PanelButton onClick={props.onOpenDefault}>
-        <Icon name="external-link" size={14} />
-        {t.files.openDefault}
-      </PanelButton>
+      <OpenExitButton onOpenDefault={props.onOpenDefault} />
     </div>
   );
 }

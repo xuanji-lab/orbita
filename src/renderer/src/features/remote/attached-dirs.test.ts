@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { attachBlockText, attachChoiceOf, attachedRowView, attachFailureText, folderName, shownWorkspaceOf } from "./attached-dirs.ts";
+import { attachBlockText, attachChoiceOf, attachedRowView, attachFailureText, cloudWorkspaceOf, folderName } from "./attached-dirs.ts";
 import { cloudFolderItems, childDir, parentDir } from "./cloud-folder-menu.ts";
 
 const SAM = { id: "b".repeat(32), name: "Sam Lee" };
@@ -82,20 +82,17 @@ describe("attachFailureText：每个失败码一句，互联电脑的名字写�
   });
 });
 
-describe("shownWorkspaceOf：文件面板什么时候列附加文件夹", () => {
+describe("cloudWorkspaceOf：文件面板看哪个共享工作区", () => {
   const snapshot: RemoteSnapshot = { workspaces: [workspace(), workspace({ id: "ws-111111111111", dir: "/home/shared/old", attached: undefined })] };
-  test("互联电脑上的会话、助手认识附加文件夹：列；老助手（attached 缺席）、镜像会话、没开会话、快照没到：不列", () => {
-    assert.equal(shownWorkspaceOf(snapshot, { host: "gpubox", dir: "/home/shared/gen" })?.id, "ws-0123456789ab");
-    assert.equal(shownWorkspaceOf(snapshot, { host: "gpubox", dir: "/home/shared/old" }), null);
-    assert.equal(shownWorkspaceOf(snapshot, { host: "gpubox", dir: "/home/shared/gen", mirror: { owner: "Sam" } }), null);
-    assert.equal(shownWorkspaceOf(snapshot, { host: "other", dir: "/home/shared/gen" }), null);
-    assert.equal(shownWorkspaceOf(snapshot, null), null);
-    assert.equal(shownWorkspaceOf("loading", { host: "gpubox", dir: "/home/shared/gen" }), null);
-    assert.equal(shownWorkspaceOf(null, { host: "gpubox", dir: "/home/shared/gen" }), null);
-  });
-  test("空数组照样列（认识、只是还没加）", () => {
-    const empty: RemoteSnapshot = { workspaces: [workspace({ attached: [] })] };
-    assert.deepEqual(shownWorkspaceOf(empty, { host: "gpubox", dir: "/home/shared/gen" })?.attached, []);
+  test("互联电脑上的会话：给它的工作区（老助手的也给，面板说一句）；镜像会话、没开会话、快照没到、找不到：null", () => {
+    assert.equal(cloudWorkspaceOf(snapshot, { host: "gpubox", dir: "/home/shared/gen" })?.id, "ws-0123456789ab");
+    assert.equal(cloudWorkspaceOf(snapshot, { host: "gpubox", dir: "/home/shared/old" })?.attached, undefined);
+    assert.equal(cloudWorkspaceOf(snapshot, { host: "gpubox", dir: "/home/shared/old" })?.id, "ws-111111111111");
+    assert.equal(cloudWorkspaceOf(snapshot, { host: "gpubox", dir: "/home/shared/gen", mirror: { owner: "Sam" } }), null);
+    assert.equal(cloudWorkspaceOf(snapshot, { host: "other", dir: "/home/shared/gen" }), null);
+    assert.equal(cloudWorkspaceOf(snapshot, null), null);
+    assert.equal(cloudWorkspaceOf("loading", { host: "gpubox", dir: "/home/shared/gen" }), null);
+    assert.equal(cloudWorkspaceOf(null, { host: "gpubox", dir: "/home/shared/gen" }), null);
   });
 });
 

@@ -7,7 +7,7 @@ import { useLocale, useT } from "../../locale.ts";
 import { failMessage } from "../../fail-message.ts";
 import type { FileListRequest, FileMediaUrl, MediaKind } from "@shared/files";
 import { formatSize } from "./tree-view";
-import { EmptyPreview } from "./PreviewChrome";
+import { EmptyPreview, OpenExitButton } from "./PreviewChrome";
 import {
   SEEK_STEP_SECONDS,
   formatClock,
@@ -75,10 +75,7 @@ export function MediaView(props: {
       <div className="file-preview-empty">
         <Icon name={props.kind === "video" ? "file-video-2" : "file-audio-2"} size={24} style={{ color: "var(--color-text-tertiary)" }} />
         <PanelLine danger>{state.message}</PanelLine>
-        <PanelButton onClick={props.onOpenDefault}>
-          <Icon name="external-link" size={14} />
-          {t.files.openDefault}
-        </PanelButton>
+        <OpenExitButton onOpenDefault={props.onOpenDefault} />
       </div>
     );
   }

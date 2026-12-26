@@ -773,7 +773,7 @@ export function RemoteLocalPanelNote(props: {
   }
   return (
     <div style={{ padding: "var(--space-3)" }}>
-      <PanelEmpty icon="server" hint={t.remoteChat.localPanelHint(props.host)}>
+      <PanelEmpty icon="server" hint={props.kind === "files" ? undefined : t.remoteChat.localPanelHint(props.host)}>
         {t.remoteChat.localPanel(props.host, what)}
       </PanelEmpty>
     </div>
