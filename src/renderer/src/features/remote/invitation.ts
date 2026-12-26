@@ -8,7 +8,7 @@
  * 「另一条线路：」同样先读走。它排在指纹之后、邀请码之前；旧版的标签只认行首的「线路：」，
  * 这一行在旧版眼里是一句别的话，断开的是已经读完的那一块，旧版照第一条地址加入。
  */
-import { decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode } from "../../../../shared/invite-code.ts";
+import { decodeInviteCode, encodeInviteCode, INVITE_CODE_CHARS, normalizeInviteCode, TEAM_INVITE_CODE_CHARS } from "../../../../shared/invite-code.ts";
 import {
   isHostFingerprint,
   parseSshAddress,
@@ -297,11 +297,13 @@ function codeFrom(lines: readonly string[], start: number, first: string): { cod
       if (head === undefined) return { code: null, used: at - start + 1 };
       text += head;
       const normalized = normalizeInviteCode(text);
-      if (normalized.length === INVITE_CODE_CHARS) {
+      if (normalized.length === INVITE_CODE_CHARS || normalized.length === TEAM_INVITE_CODE_CHARS) {
         const decoded = decodeInviteCode(normalized);
-        return { code: decoded === null ? null : encodeInviteCode(decoded), used: at - start + 1 };
+        // 团队的码更长：读到 40 个字符解不出来、后面还连着码的字符，接着读
+        if (decoded !== null || normalized.length === TEAM_INVITE_CODE_CHARS || head !== word) return { code: decoded === null ? null : encodeInviteCode(decoded), used: at - start + 1 };
+        continue;
       }
-      if (normalized.length > INVITE_CODE_CHARS || head !== word) return { code: null, used: at - start + 1 };
+      if (normalized.length > TEAM_INVITE_CODE_CHARS || head !== word) return { code: null, used: at - start + 1 };
     }
   }
   return { code: null, used: 1 };

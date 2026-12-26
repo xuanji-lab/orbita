@@ -6,7 +6,7 @@
  * 私钥、秘密都不进日志与报错：这里抛出去的话只说出了什么事，不带内容。
  */
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { decodeInviteCode, encodeInviteCode, INVITE_SECRET_BYTES } from "../../shared/invite-code.ts";
 import { parseSshAddress, type CloudInviteHoldResult } from "../../shared/remote-setup.ts";
@@ -69,10 +69,10 @@ export function inviteKeyPair(secret: Uint8Array): InviteKeyPair {
 }
 
 /** 邀请方：现生成一份秘密，回公钥与码的编法（码要等助手回了到期时刻才编得出来） */
-export function freshInviteSecret(): { publicLine: string; codeFor: (expiresAt: number) => string } {
+export function freshInviteSecret(): { publicLine: string; codeFor: (expiresAt: number, team?: string) => string } {
   const secret = new Uint8Array(randomBytes(INVITE_SECRET_BYTES));
   const { publicLine } = inviteKeyPair(secret);
-  return { publicLine, codeFor: (expiresAt) => encodeInviteCode({ secret, expiresAt }) };
+  return { publicLine, codeFor: (expiresAt, team) => encodeInviteCode({ secret, expiresAt, ...(team === undefined ? {} : { team }) }) };
 }
 
 /** 端口 22 与不写算同一个，同 sameSshAddress */
@@ -84,6 +84,8 @@ function addressKey(ssh: string): string | null {
 }
 
 const KEY_FILE = /^[0-9a-f]{32}\.key$/;
+const TEAM_KEY_FILE = "team-invite.key";
+const TEAM_META_FILE = "team-invite.json";
 
 export class InviteKeyStore {
   private readonly dir: string;
@@ -122,10 +124,55 @@ export class InviteKeyStore {
         await rm(temp, { force: true });
         throw error;
       }
+      if (decoded.team !== undefined) await this.holdForTeam(privateFile, decoded.expiresAt);
     } catch (error) {
       return { ok: false, failure: "failed", detail: `could not store the invitation key: ${errorCode(error)}` };
     }
     return { ok: true, expiresAt: decoded.expiresAt };
+  }
+
+  /**
+   * 团队的码：同一把临时钥还要用在团队的其他电脑上（加入时那台登记完就删了按地址存的那份），另存一份到加入流程走完。
+   * 一次只有一份：再贴一份团队的码就换掉
+   */
+  private async holdForTeam(privateFile: string, expiresAt: number): Promise<void> {
+    const path = join(this.dir, TEAM_KEY_FILE);
+    const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+    const handle = await open(temp, "wx", 0o600);
+    try {
+      await handle.writeFile(privateFile, "utf8");
+      await handle.chmod(0o600);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, path);
+    const metaTemp = `${join(this.dir, TEAM_META_FILE)}.${randomBytes(6).toString("hex")}.tmp`;
+    const meta = await open(metaTemp, "wx", 0o600);
+    try {
+      await meta.writeFile(JSON.stringify({ expiresAt }), "utf8");
+    } finally {
+      await meta.close();
+    }
+    await rename(metaTemp, join(this.dir, TEAM_META_FILE));
+  }
+
+  /** 过期了当没有 */
+  async teamKey(now: number): Promise<{ path: string; expiresAt: number } | null> {
+    try {
+      const meta: unknown = JSON.parse(await readFile(join(this.dir, TEAM_META_FILE), "utf8"));
+      const expiresAt = typeof meta === "object" && meta !== null ? Reflect.get(meta, "expiresAt") : null;
+      const path = join(this.dir, TEAM_KEY_FILE);
+      if (typeof expiresAt !== "number" || expiresAt <= now || !(await stat(path)).isFile()) return null;
+      return { path, expiresAt };
+    } catch {
+      return null;
+    }
+  }
+
+  async dropTeamKey(): Promise<void> {
+    await rm(join(this.dir, TEAM_KEY_FILE), { force: true });
+    await rm(join(this.dir, TEAM_META_FILE), { force: true });
   }
 
   async pathIfHeld(ssh: string): Promise<string | null> {
@@ -163,6 +210,7 @@ export class InviteKeyStore {
     } catch {
       return;
     }
+    if ((await this.teamKey(Date.now())) === null) await this.dropTeamKey();
     const wanted = new Set(keep.map((ssh) => this.fileOf(ssh)).filter((path): path is string => path !== null));
     for (const name of names) {
       const path = join(this.dir, name);
