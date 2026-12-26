@@ -926,7 +926,7 @@ export class SessionStore {
         stats: aggregatePrefixUsage(prefix),
         // 留在本地**要继承**：分支带着原会话的前缀，原会话不给人看，分支一落盘就上传等于把它传出去了
         ...(meta.keepLocal === true ? { keepLocal: true as const } : {}),
-        // 从聊天分出来的还是聊天：同样不给工具、只在聊天形态里列
+        // 从聊天分出来的还是聊天：同样只有聊天那份工具、只在聊天形态里列（工作台在下面一并复制）
         ...(meta.kind === "chat" ? { kind: "chat" as const } : {}),
         createdAt: now,
         updatedAt: now,

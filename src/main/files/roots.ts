@@ -13,6 +13,7 @@ import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
+import { chatFoldersOf } from "../agent/chat-folders.ts";
 
 export async function resolveFileRoots(
   workspaces: WorkspaceStore,
@@ -24,6 +25,27 @@ export async function resolveFileRoots(
   // sessionId null = 会话 id 还没铸（新任务没发首条消息）：没有工作台可列，不出 session 根
   const sessionRoot: FileRoot | null =
     req.sessionId === null ? null : await sessionFileRoot(sessions, req.sessionId);
+
+  // 聊天只看得到自己的文件夹：没有 Home、没有 Home 挂的目录。附件副本与按原位置附上的文件只为白名单（预览点得开），不进树
+  const chat = req.sessionId === null ? null : await chatFoldersOf(sessions, req.sessionId);
+  if (req.sessionId !== null && chat !== null && sessionRoot !== null) {
+    const whitelist: FileRoot[] = await Promise.all(
+      chat.readable.map(async (path): Promise<FileRoot> => ({
+        kind: "attachments",
+        label: fileRootLabel("attachments", path, "", ""),
+        path,
+        exists: await pathExists(path),
+      })),
+    );
+    const cited = await sessions.citedPdfPaths(req.sessionId);
+    return [
+      sessionRoot,
+      ...whitelist,
+      ...(await Promise.all(
+        cited.map(async (path): Promise<FileRoot> => ({ kind: "cited", label: fileRootLabel("cited", path, "", ""), path, exists: await citedFileExists(path) })),
+      )),
+    ];
+  }
 
   // workspace 根：workspaceId null = Home 会话；指到已删的工作区也退 Home——
   // 会话落到 TASKS 是既有语义（resolveTurnDirectories 同款处理），根清单不该

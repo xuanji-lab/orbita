@@ -11,6 +11,7 @@
  *   4 + 8 = 12 MiB，装得下一条最大的行。
  * - 附件原图、快照正文、通道账本从不上传：上传侧只读 sessions/<id>.jsonl。
  */
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const IMAGE_OMITTED = "not-synced";
 
@@ -73,6 +74,36 @@ function redactOtherSessions(record: Record<string, unknown>): Record<string, un
   return record;
 }
 
+/**
+ * 聊天里读用户附上的文件的工具：结果是那份文件的内容（正文、表格、搜到的行），文件本身从不离开这台电脑，
+ * 它的内容也不跟着副本上去——结果只留摆位与状态，入参照传（读副本的人看得到读了哪个文件）。读聊天自己文件夹里的不在此列：
+ * 那是模型写的，本来就跟着产出上去。folder 不知道（老调用方）就一律拿掉。
+ */
+const CHAT_READ_TOOLS: ReadonlySet<string> = new Set(["read", "read_pdf", "cite_pdf", "read_docx", "read_office", "grep", "find", "ls"]);
+export const ATTACHED_FILE_OMITTED = "attached-file";
+
+function readsOutside(record: Record<string, unknown>, folder: string | null): boolean {
+  const input = record["input"];
+  if (folder === null || typeof input !== "object" || input === null) return true;
+  const fields = input as Record<string, unknown>;
+  const paths = [fields["path"], fields["source"], ...(Array.isArray(fields["paths"]) ? fields["paths"] : [])].filter(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
+  return paths.some((path) => {
+    const absolute = isAbsolute(path) ? resolve(path) : resolve(folder, path);
+    const rel = relative(folder, absolute);
+    return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  });
+}
+
+function redactAttachedReads(record: Record<string, unknown>, folder: string | null): Record<string, unknown> {
+  if (record["role"] !== "tool" || typeof record["toolName"] !== "string" || !CHAT_READ_TOOLS.has(record["toolName"])) return record;
+  if (!readsOutside(record, folder)) return record;
+  const kept: Record<string, unknown> = {};
+  for (const key of OTHER_SESSION_KEPT) if (record[key] !== undefined) kept[key] = record[key];
+  return { ...kept, input: record["input"] ?? {}, content: [], omitted: ATTACHED_FILE_OMITTED };
+}
+
 const MIRROR_MAX_LINE_BYTES = 8 * 1024 * 1024;
 const PLACEHOLDER_KEYS = ["id", "role", "timestamp", "toolCallId", "toolName"] as const;
 
@@ -103,8 +134,8 @@ function scrub(value: unknown, depth: number): boolean {
   return Object.keys(record).every((key) => scrub(record[key], depth + 1));
 }
 
-/** null = 这一行不传。 */
-export function mirrorLine(line: string): string | null {
+/** null = 这一行不传。chat：这条是聊天，folder 是它自己的文件夹（读附上的文件的结果不传） */
+export function mirrorLine(line: string, chat?: { folder: string | null }): string | null {
   if (line.trim() === "") return null;
   let parsed: unknown;
   try {
@@ -114,7 +145,8 @@ export function mirrorLine(line: string): string | null {
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   if ((parsed as { role?: unknown }).role === "intent-recall") return null;
-  const record = redactOtherSessions(parsed as Record<string, unknown>);
+  const redacted = redactOtherSessions(parsed as Record<string, unknown>);
+  const record = chat === undefined ? redacted : redactAttachedReads(redacted, chat.folder);
   if (!scrub(record, 0)) return null;
   const out = `${JSON.stringify(record)}\n`;
   // 先按 UTF-16 长度粗筛（一个码元至多 3 字节），绝大多数行不用真去量字节

@@ -179,3 +179,40 @@ test("交给互联电脑的工具（handoff_to_cloud / check_handoff / stop_hand
   });
   assert.equal(mirrorLine(call), `${call}\n`);
 });
+
+test("聊天：读附上的文件的结果不传（文件内容不离开这台电脑），入参照传；读自己文件夹里的、写的、浏览器的照传", () => {
+  const folder = "/data/workbenches/chat-1";
+  const tool = (toolName: string, input: Record<string, unknown>, text: string) =>
+    JSON.stringify({ id: "t1", role: "tool", toolCallId: "c1", toolName, input, content: [{ type: "text", text }], details: { pages: 3 }, timestamp: 3000, status: "complete", isError: false });
+  for (const [name, input] of [
+    ["read_pdf", { path: "/data/sessions/chat-1.attachments/u1/paper.pdf" }],
+    ["read_docx", { path: "/Users/me/Documents/contract.docx" }],
+    ["read_office", { path: "../sessions/chat-1.attachments/u1/sheet.xlsx" }],
+    ["read", { path: "/Users/me/papers/notes.md" }],
+    ["grep", { pattern: "x", path: "/Users/me/papers" }],
+    ["cite_pdf", { path: "/Users/me/papers/a.pdf", quotes: [] }],
+  ] as const) {
+    const out = JSON.parse(mirrorLine(tool(name, input, "SECRET BODY"), { folder }) ?? "null") as Record<string, unknown>;
+    assert.deepEqual(out["content"], [], name);
+    assert.equal(out["omitted"], "attached-file", name);
+    assert.equal(out["details"], undefined, name);
+    assert.deepEqual(out["input"], input, name);
+  }
+  for (const [name, input] of [
+    ["read", { path: `${folder}/summary.md` }],
+    ["read", { path: "summary.md" }],
+    ["ls", {}],
+    ["write", { path: "/Users/me/x.md", content: "x" }],
+    ["browser_extract", {}],
+  ] as const) {
+    const out = JSON.parse(mirrorLine(tool(name, input, "BODY"), { folder }) ?? "null") as Record<string, unknown>;
+    assert.equal(out["omitted"], undefined, name);
+  }
+  const unknownFolder = JSON.parse(mirrorLine(tool("read", { path: "summary.md" }, "BODY"), { folder: null }) ?? "null") as Record<string, unknown>;
+  assert.equal(unknownFolder["omitted"], "attached-file");
+});
+
+test("对照：智能体会话读文件的结果照传", () => {
+  const line = JSON.stringify({ id: "t1", role: "tool", toolCallId: "c1", toolName: "read_pdf", input: { path: "/Users/me/p.pdf" }, content: [{ type: "text", text: "BODY" }], timestamp: 3000, status: "complete", isError: false });
+  assert.equal(mirrorLine(line), `${line}\n`);
+});

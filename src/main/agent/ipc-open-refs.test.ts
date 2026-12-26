@@ -9,6 +9,9 @@ import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { ipcChannels, type SubmitAgentInput } from "../../shared/agent-ipc.ts";
 import { DEFAULT_SETTINGS } from "../../shared/settings.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 mock.module("electron", {
@@ -56,9 +59,11 @@ const providers = {
   resolveApiKey: async () => "sk-test",
   resolveEnvKey: async () => null,
 } as unknown as Params[1];
+const workbenches = mkdtempSync(join(tmpdir(), "open-refs-"));
+test.after(() => rmSync(workbenches, { recursive: true, force: true }));
 const sessions = {
   readMeta: async () => ({ id: WRITING, kind: "chat" }),
-  workbenchPath: (id: string) => `/nowhere/${id}.workbench`,
+  workbenchPath: (id: string) => join(workbenches, id),
   needsAutoTitle: async () => false,
 } as unknown as Params[2];
 const settings = { read: async () => DEFAULT_SETTINGS } as unknown as Params[12];

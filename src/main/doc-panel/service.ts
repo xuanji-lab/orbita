@@ -14,7 +14,7 @@
  */
 import { createHash } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { access, constants, open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { access, constants, mkdir, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import {
   DOC_LIST_DEPTH,
@@ -142,10 +142,20 @@ async function writeDocAt(real: string, req: DocWriteRequest): Promise<DocWriteR
   return { ok: true, hash: hashText(text), modifiedAt: stats.mtimeMs };
 }
 
-/** 新建：工作区根下，重名加序号（`未命名文档 2.md`）。根不存在不建，报出来 */
+/**
+ * 文档与演示文稿的家：工作区根；没有工作区根的（聊天只有自己的文件夹）落在会话根里。
+ * 会话根（工作台）不预建，新建时才建；工作区根不存在不建，报出来。
+ */
+function docHome(roots: readonly FileRoot[]): FileRoot | undefined {
+  return roots.find((candidate) => candidate.kind === "workspace" && candidate.exists) ??
+    (roots.some((candidate) => candidate.kind === "workspace") ? undefined : roots.find((candidate) => candidate.kind === "session"));
+}
+
+/** 新建：家目录下，重名加序号（`未命名文档 2.md`） */
 export async function createDoc(roots: readonly FileRoot[], req: DocCreateRequest): Promise<DocCreated> {
-  const root = roots.find((candidate) => candidate.kind === "workspace" && candidate.exists);
+  const root = docHome(roots);
   if (root === undefined) throw new Error("工作区目录不存在，无处新建文档");
+  if (root.kind === "session") await mkdir(root.path, { recursive: true });
   const base = req.kind === "slides" ? NEW_DECK_NAME : NEW_DOC_NAME;
   const ext = req.kind === "slides" ? ".slides.json" : ".md";
   for (let n = 1; n < 1000; n += 1) {
@@ -210,8 +220,8 @@ const KIND_BATCH = 32;
  * 列表里一份演示文稿都没有）。判类型要读 .md 的文件头，所以按批读、读到 limit+1 份同类就停（多出的那一份只用来回答 `more`）。
  */
 export async function listDocs(roots: readonly FileRoot[], options: ListDocsOptions = {}): Promise<DocListing> {
-  const root = roots.find((candidate) => candidate.kind === "workspace" && candidate.exists);
-  if (root === undefined) return { root: null, entries: [], more: false, rememberedExists: false };
+  const root = docHome(roots);
+  if (root === undefined || !root.exists) return { root: null, entries: [], more: false, rememberedExists: false };
   const limit = Math.max(0, options.limit ?? DOC_LIST_LIMIT);
   const found: { path: string; modifiedAt: number }[] = [];
   let budget = LIST_DIR_BUDGET;

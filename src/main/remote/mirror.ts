@@ -51,6 +51,8 @@ interface MirrorSessionSource {
   recordPath(id: string): string;
   /** null = 不在或读不出来；内存索引里没有时用它确认，不拿「索引里没有」当证据 */
   readMeta(id: string): Promise<SessionMeta | null>;
+  /** 聊天自己的文件夹（工作台）：读它里面的结果照传，读附上的文件的结果不传。缺席 = 聊天里读文件的结果一律不传 */
+  workbenchPath?(id: string): string;
 }
 
 /** openOnSend 写 meta 用 */
@@ -318,13 +320,13 @@ async function readLines(handle: FileHandle, position: number, size: number, lim
   return Buffer.alloc(0);
 }
 
-function transformLines(raw: Buffer): Buffer {
+function transformLines(raw: Buffer, chat?: { folder: string | null }): Buffer {
   const out: string[] = [];
   let start = 0;
   for (;;) {
     const end = raw.indexOf(0x0a, start);
     if (end < 0) break;
-    const line = mirrorLine(raw.toString("utf8", start, end));
+    const line = mirrorLine(raw.toString("utf8", start, end), chat);
     if (line !== null) out.push(line);
     start = end + 1;
   }
@@ -1180,7 +1182,7 @@ export class MirrorService {
       const end = from + raw.length;
       const head = await readAt(handle, 0, Math.min(ANCHOR_WINDOW, end));
       const tail = await readAt(handle, Math.max(0, end - ANCHOR_WINDOW), Math.min(ANCHOR_WINDOW, end));
-      const data = transformLines(raw);
+      const data = transformLines(raw, this.chatOf(id, meta));
       const item: PushItem = {
         sessionId: id,
         op: "append",
@@ -1232,6 +1234,15 @@ export class MirrorService {
     return this.stageStep(rt, id, meta, staging);
   }
 
+  private chatOf(id: string, meta: SessionMeta): { folder: string | null } | undefined {
+    if (meta.kind !== "chat") return undefined;
+    try {
+      return { folder: this.deps.sessions.workbenchPath?.(id) ?? null };
+    } catch {
+      return { folder: null };
+    }
+  }
+
   private async stageStep(rt: LinkRuntime, id: string, meta: SessionMeta, staging: Staging): Promise<Step> {
     const raw = staging.offset < staging.size ? await readLines(staging.handle, staging.offset, staging.size, this.deps.tuning.pushBytes / 2) : Buffer.alloc(0);
     if (raw.length === 0 && staging.started) {
@@ -1256,7 +1267,7 @@ export class MirrorService {
         discard: async () => undefined,
       };
     }
-    const data = transformLines(raw);
+    const data = transformLines(raw, this.chatOf(id, meta));
     const item: PushItem = {
       sessionId: id,
       op: "stage",
