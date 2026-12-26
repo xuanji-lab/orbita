@@ -372,6 +372,17 @@ describe("中转站那头谁来配", () => {
     strictEqual(plan({ draft: { ...SELF, login: "tunnel@relay.example.net" }, copied: { prepared: true } }).current, "prepare");
   });
 
+  it("转发端口撞上中转站自己的 ssh 端口、或在 1024 以下：两条路都不出命令", () => {
+    for (const [port, sshPort] of [["22", ""], ["2200", "2200"], ["80", ""]] as const) {
+      const self = relayPrepareNeedOf(facts({ draft: { ...SELF, port, sshPort } }), en.cloud);
+      strictEqual(self.script, null, `${port}/${sshPort}`);
+      strictEqual(self.bad.port, true);
+      const owner = plan({ draft: { ...DRAFT, port, sshPort }, copied: {} });
+      deepStrictEqual(need(owner, "message"), { kind: "choose", bad: { port: true, account: false } }, `${port}/${sshPort}`);
+      strictEqual(plan({ draft: { ...DRAFT, port, sshPort }, copied: { message: true, reply: true } }).target, null);
+    }
+  });
+
   it("点开已经配好的那一步再来：命令照样给（不看这一步做没做完）", () => {
     const done = facts({ draft: SELF, copied: { prepared: true } });
     strictEqual(relaySetupPlan(done, en.cloud).steps.find((step) => step.id === "prepare")?.status.state, "done");

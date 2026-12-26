@@ -89,6 +89,8 @@ interface RelayFields {
   sshPort: number | null;
   /** 空着的不算 */
   bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean; login: boolean };
+  /** 端口是个数、但转发用不了它 */
+  portRefused: RelayPortRefusal | null;
 }
 
 const LOGIN_ACCOUNT = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
@@ -117,20 +119,29 @@ function portOf(text: string): number | null {
   return port >= 1 && port <= 65535 ? port : null;
 }
 
+export type RelayPortRefusal = "own" | "low";
+
+/** 转发账号不是 root，绑不了 1024 以下；和中转站自己的 ssh 端口相同就撞上它的 sshd */
+export function relayPortRefusal(port: number, sshPort: number | null): RelayPortRefusal | null {
+  if (sshPort !== null && port === sshPort) return "own";
+  return port < 1024 ? "low" : null;
+}
+
 export function relayFieldsOf(draft: CloudRelayDraft): RelayFields {
   const host = draft.host.trim();
   const account = draft.account.trim();
   const port = portOf(draft.port);
   const sshPortText = (draft.sshPort ?? "").trim();
   const sshPort = sshPortText === "" ? 22 : portOf(sshPortText);
+  const portRefused = port === null ? null : relayPortRefusal(port, sshPort);
   const bad = {
     host: host !== "" && !isRelayHost(host),
-    port: draft.port.trim() !== "" && port === null,
+    port: (draft.port.trim() !== "" && port === null) || portRefused !== null,
     account: account !== "" && !isRelayAccount(account),
     sshPort: sshPort === null,
     login: (draft.login ?? "").trim() !== "" && parseRelayLogin(draft.login ?? "") === null,
   };
-  return { relay: isRelayHost(host) && port !== null && isRelayAccount(account) ? { host, port, account } : null, sshPort, bad };
+  return { relay: isRelayHost(host) && port !== null && portRefused === null && isRelayAccount(account) ? { host, port, account } : null, sshPort, bad, portRefused };
 }
 
 export function sshdPortOf(ownSsh: string): number {

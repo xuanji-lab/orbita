@@ -6208,6 +6208,7 @@ export const en = {
         account: "Lowercase letters, digits, _ and -, starting with a letter or _.",
         login: "Write it as account@address.",
       },
+      portRefused: { own: "This is the relay's own login port; pick one from 1024 up.", low: "The forwarding port must be 1024 or higher." },
       tryBlocked: "First make relay logins take keys only (step 1), then try.",
       result: {
         match: (_computer: string, address: string) => `It works, and it's the right machine on the other end. From now on invitations say ${address}; teammates have nothing to do.`,

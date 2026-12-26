@@ -142,15 +142,35 @@ describe("线路此刻是什么、谁看到什么", () => {
 describe("中转站那几格", () => {
   const OK = { host: false, port: false, account: false, sshPort: false, login: false };
   it("地址、端口、账号都合格才有中转站；填了不合格的标出来，空着的不算；中转站自己的 ssh 端口空着是 22", () => {
-    deepStrictEqual(relayFieldsOf({ host: " relay.example.net ", port: "2222", account: "tunnel" }), { relay, sshPort: 22, bad: OK });
-    deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort: " 2200 " }), { relay, sshPort: 2200, bad: OK });
-    deepStrictEqual(relayFieldsOf({ host: "", port: "", account: "", sshPort: "" }), { relay: null, sshPort: 22, bad: OK });
+    deepStrictEqual(relayFieldsOf({ host: " relay.example.net ", port: "2222", account: "tunnel" }), { relay, sshPort: 22, bad: OK, portRefused: null });
+    deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort: " 2200 " }), { relay, sshPort: 2200, bad: OK, portRefused: null });
+    deepStrictEqual(relayFieldsOf({ host: "", port: "", account: "", sshPort: "" }), { relay: null, sshPort: 22, bad: OK, portRefused: null });
     deepStrictEqual(relayFieldsOf({ host: "-oProxyCommand=x", port: "0", account: "Tunnel", sshPort: "0" }), {
       relay: null,
       sshPort: null,
       bad: { host: true, port: true, account: true, sshPort: true, login: false },
+      portRefused: null,
     });
     for (const sshPort of ["65536", "22x", "-p", "2 2"]) deepStrictEqual(relayFieldsOf({ host: "relay.example.net", port: "2222", account: "tunnel", sshPort }).sshPort, null, sshPort);
+  });
+
+  it("转发端口和中转站自己的 ssh 端口相同、或在 1024 以下：标出来、说为什么、没有中转站", () => {
+    const at = (port: string, sshPort: string) => relayFieldsOf({ host: "relay.example.net", port, account: "tunnel", sshPort });
+    for (const [port, sshPort] of [["22", ""], ["2200", "2200"], ["2222", " 2222 "]] as const) {
+      const fields = at(port, sshPort);
+      strictEqual(fields.portRefused, "own", `${port}/${sshPort}`);
+      strictEqual(fields.bad.port, true);
+      strictEqual(fields.relay, null);
+    }
+    for (const port of ["80", "443", "1023"]) {
+      strictEqual(at(port, "2200").portRefused, "low", port);
+      strictEqual(at(port, "2200").relay, null);
+    }
+    strictEqual(at("1024", "").portRefused, null);
+    ok(at("1024", "").relay !== null);
+    strictEqual(at("2222", "x").portRefused, null);
+    strictEqual(zh.cloud.route.portRefused.own, "这个端口是中转站自己登录用的，换一个 1024 以上的。");
+    strictEqual(zh.cloud.route.portRefused.low, "转发用的端口要在 1024 以上。");
   });
 
   it("只有一格不合格也没有中转站（账号、地址、端口各试一次）", () => {

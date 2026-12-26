@@ -4,7 +4,7 @@
  */
 import { isRelayAccount, isRelayPort, parsePublicKey } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
-import { PASSWORD_OFF_FILE, PASSWORD_OFF_PATH, relayKeyOptions, relaySshdSnippet } from "./route-guide.ts";
+import { PASSWORD_OFF_FILE, PASSWORD_OFF_PATH, relayKeyOptions, relayPortRefusal, relaySshdSnippet } from "./route-guide.ts";
 import { quoteArg, sshSessionCommand, type ShellKind } from "./terminal-command.ts";
 
 type PrepareWords = Messages["cloud"]["relayPrepare"];
@@ -17,6 +17,8 @@ function sh(value: string): string {
 export interface RelayPrepareInput {
   account: string;
   port: number;
+  /** 中转站自己的 ssh 端口：转发端口不能和它相同 */
+  sshPort: number;
   publicKey: string;
 }
 
@@ -34,7 +36,7 @@ const RELAY_ACCOUNT_MARK = "Orbita relay";
  */
 export function relayPrepareScript(input: RelayPrepareInput, words: PrepareWords): string | null {
   const key = parsePublicKey(input.publicKey);
-  if (!isRelayAccount(input.account) || !isRelayPort(input.port) || !key.ok) return null;
+  if (!isRelayAccount(input.account) || !isRelayPort(input.port) || relayPortRefusal(input.port, input.sshPort) !== null || !key.ok) return null;
   const port = String(input.port);
   const keyLine = `${relayKeyOptions(port)} ${key.line}`;
   const blob = key.line.split(" ").slice(0, 2).join(" ");

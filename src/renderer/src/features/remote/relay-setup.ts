@@ -237,8 +237,8 @@ export function relayPrepareNeedOf(facts: RelaySetupFacts, m: Messages["cloud"])
   const same = login !== null && login.account === account;
   const key = relayPublicKeyOf(facts);
   const port = fields.bad.port || facts.draft.port.trim() === "" ? null : Number(facts.draft.port.trim());
-  const script = login === null || same || key === null || port === null ? null : relayPrepareScript({ account, port, publicKey: key }, m.relayPrepare);
-  return { kind: "prepare", script: fields.sshPort === null ? null : script, login, same, bad: fields.bad };
+  const script = login === null || same || key === null || port === null || fields.sshPort === null ? null : relayPrepareScript({ account, port, sshPort: fields.sshPort, publicKey: key }, m.relayPrepare);
+  return { kind: "prepare", script, login, same, bad: fields.bad };
 }
 
 /** 中转站那头：先问谁来配，没选之前两条路的步骤都不列；请主人配是消息与回话两步，自己配是一步 */

@@ -14,7 +14,7 @@ const BLOB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFB
 const W = en.cloud.relayPrepare;
 
 function script(account = "orbita", port = 2222, words = W): string {
-  const text = relayPrepareScript({ account, port, publicKey: KEY }, words);
+  const text = relayPrepareScript({ account, port, sshPort: 22, publicKey: KEY }, words);
   ok(text !== null);
   return text;
 }
@@ -169,10 +169,12 @@ describe("在中转站上配转发的那一段：拼出来的样子", () => {
     ok(text.includes(`BLOB='${BLOB}'`));
     ok(text.includes(`BLOCK='${relaySshdSnippet("orbita")}'`));
     ok(text.includes("DROP=/etc/ssh/sshd_config.d/orbita-relay-orbita.conf"));
-    for (const account of ["Orbita", "o'b", "a b", "$(id)", "-l", ""]) strictEqual(relayPrepareScript({ account, port: 2222, publicKey: KEY }, W), null, account);
-    for (const port of [0, 65536, 22.5]) strictEqual(relayPrepareScript({ account: "orbita", port, publicKey: KEY }, W), null, String(port));
-    strictEqual(relayPrepareScript({ account: "orbita", port: 2222, publicKey: "-----BEGIN OPENSSH PRIVATE KEY-----" }, W), null);
-    const hostile = relayPrepareScript({ account: "orbita", port: 2222, publicKey: `${BLOB} x' ; reboot` }, W);
+    for (const account of ["Orbita", "o'b", "a b", "$(id)", "-l", ""]) strictEqual(relayPrepareScript({ account, port: 2222, sshPort: 22, publicKey: KEY }, W), null, account);
+    for (const port of [0, 65536, 22.5]) strictEqual(relayPrepareScript({ account: "orbita", port, sshPort: 22, publicKey: KEY }, W), null, String(port));
+    for (const [port, sshPort] of [[22, 22], [2200, 2200], [80, 2200], [1023, 22]] as const) strictEqual(relayPrepareScript({ account: "orbita", port, sshPort, publicKey: KEY }, W), null, `${String(port)}/${String(sshPort)}`);
+    ok(relayPrepareScript({ account: "orbita", port: 1024, sshPort: 22, publicKey: KEY }, W) !== null);
+    strictEqual(relayPrepareScript({ account: "orbita", port: 2222, sshPort: 22, publicKey: "-----BEGIN OPENSSH PRIVATE KEY-----" }, W), null);
+    const hostile = relayPrepareScript({ account: "orbita", port: 2222, sshPort: 22, publicKey: `${BLOB} x' ; reboot` }, W);
     ok(hostile !== null && !hostile.includes("reboot") && hostile.includes(`KEYLINE='restrict,port-forwarding,permitlisten="2222" ${BLOB}'`));
   });
 

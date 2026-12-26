@@ -5862,6 +5862,7 @@ export const zh: Messages = {
         account: "小写字母、数字、_ 和 -，以字母或 _ 开头。",
         login: "写成 账号@地址。",
       },
+      portRefused: { own: "这个端口是中转站自己登录用的，换一个 1024 以上的。", low: "转发用的端口要在 1024 以上。" },
       tryBlocked: "先让中转站来的登录只认钥匙（第 1 步）再试。",
       result: {
         match: (_computer, address) => `通了，对面就是它。之后的邀请会写 ${address}，队友那边 0 步。`,

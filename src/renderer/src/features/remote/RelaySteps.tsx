@@ -229,7 +229,7 @@ export function RelaySteps(props: {
         />
         {bad && (
           <span className="cloud-field-hint" data-bad role="status">
-            {refused ?? r.fieldBad[key]}
+            {refused ?? (key === "port" && fields.portRefused !== null ? r.portRefused[fields.portRefused] : r.fieldBad[key])}
           </span>
         )}
       </label>
