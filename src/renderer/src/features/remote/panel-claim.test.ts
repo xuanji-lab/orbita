@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteChatTarget } from "./remote-chat.ts";
 import { reviewPanelTargetOf } from "../review/remote-review-panel.ts";
-import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, remoteTurnEnded, showsBackToLocal, type ClaimablePanel, type PanelClaimState } from "./panel-claim.ts";
+import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, remoteTurnEnded, showsBackToLocal, startPanelClaim, type ClaimablePanel, type ClaimStart, type PanelClaimState } from "./panel-claim.ts";
 
 const chat = (over: Partial<RemoteChatTarget> = {}): RemoteChatTarget => ({
   host: "gpubox",
@@ -21,83 +21,110 @@ const kai = chat({ sessionId: "44444444-4444-4444-8444-444444444444", notMine: {
 const samMirror = chat({ sessionId: "33333333-3333-4333-8333-333333333333", mirror: { linkId: "lk-0123456789abcdef", owner: "Sam", mine: false, readable: true, ownerOnline: true, syncedAt: 1 } });
 const LOCAL = "local-session";
 
-type Step = readonly [string | null, RemoteChatTarget | null] | "release" | readonly ["main", string];
+/**
+ * 一步一步走：show = 面板因为别的原因换了（按会话记着的、程序打开的、收起）；press = 人在右栏点了审查改动或文件；
+ * front = 右栏前面那条换了；main = 主对话区换了会话（linked = 换成互联电脑上的会话）；release = 按了「看本机的…」
+ */
+type Step =
+  | readonly ["show", string | null]
+  | readonly ["press", ClaimablePanel]
+  | readonly ["front", RemoteChatTarget | null]
+  | readonly ["main", string, boolean?]
+  | "release";
 
 function walk(steps: readonly Step[]): PanelClaimState {
   let state: PanelClaimState = NO_PANEL_CLAIM;
   let main = LOCAL;
+  let linked = false;
   let panel: string | null = null;
+  let front: RemoteChatTarget | null = null;
+  const render = (): void => {
+    state = nextPanelClaim(state, panel, main);
+  };
   for (const step of steps) {
     if (step === "release") state = releasePanelClaim(state);
+    else if (step[0] === "show") panel = step[1];
+    else if (step[0] === "front") front = step[1];
     else if (step[0] === "main") {
-      main = step[1] as string;
-      state = nextPanelClaim(state, panel, main, null);
+      main = step[1];
+      linked = step[2] === true;
     } else {
-      panel = step[0];
-      state = nextPanelClaim(state, panel, main, step[1] as RemoteChatTarget | null);
+      state = startPanelClaim(state, step[1], { shown: panel, main, mainLinked: linked, front });
+      panel = step[1];
     }
+    render();
   }
   return state;
 }
+
+describe("startPanelClaim：只有人的动作才开始借", () => {
+  const at = (over: Partial<ClaimStart> = {}): ClaimStart => ({ shown: "drawer", main: LOCAL, mainLinked: false, front: sam, ...over });
+  test("右栏显示着、前面是队友的会话、主对话区不是互联会话：借，记着面板与那条会话", () => {
+    for (const panel of ["review", "files"] as const) {
+      assert.deepEqual(startPanelClaim(NO_PANEL_CLAIM, panel, at()), { panel: "drawer", main: LOCAL, claim: { panel, target: sam } });
+    }
+  });
+  test("前面是副本、没有前面那条、显示的不是右栏、主对话区是互联会话：不借，原样返回", () => {
+    for (const refused of [at({ front: samMirror }), at({ front: null }), at({ shown: "terminal" }), at({ shown: null }), at({ mainLinked: true })]) {
+      assert.equal(startPanelClaim(NO_PANEL_CLAIM, "files", refused), NO_PANEL_CLAIM);
+    }
+  });
+});
 
 for (const panel of ["review", "files"] as const satisfies readonly ClaimablePanel[]) {
   const other: ClaimablePanel = panel === "review" ? "files" : "review";
 
   describe(`队友的标签借走「${panel}」`, () => {
-    test("从队友的标签直接点：借走，记着是哪块面板、哪条会话", () => {
-      const state = walk([[panel, null], ["drawer", sam], [panel, sam]]);
+    test("从队友的标签按下：借走，记着是哪块面板、哪条会话", () => {
+      const state = walk([["show", "drawer"], ["front", sam], ["press", panel]]);
       assert.deepEqual(state.claim, { panel, target: sam });
       assert.equal(claimOf(state, panel), sam);
       assert.equal(claimOf(state, other), null);
     });
 
-    test("换到别的面板（包括另一块能借的）、收起右栏、主对话区换会话：借期结束", () => {
-      for (const end of [[other, null], ["teammates", null], [null, null], ["main", "another-session"]] as const) {
-        const state = walk([["drawer", sam], [panel, sam], end, ...(end[0] === "main" ? [] : [[panel, sam] as const])]);
-        assert.equal(state.claim, null, String(end[0]));
-        assert.equal(claimOf(state, panel), null);
+    test("换到别的面板（包括另一块能借的）、收起右栏、主对话区换会话、按「看本机的…」：借期结束", () => {
+      const claimed: Step[] = [["show", "drawer"], ["front", sam], ["press", panel]];
+      for (const end of [["show", other], ["show", "teammates"], ["show", null], ["main", "another-session"], "release"] as const) {
+        assert.equal(walk([...claimed, end]).claim, null, String(end));
       }
-    });
-
-    test("面板一直显示着：借期持续，同一个对象；回到标签再点：重新借，换了标签借的是新那条", () => {
-      const same = walk([["drawer", sam], [panel, sam]]);
-      assert.equal(nextPanelClaim(same, panel, LOCAL, null), same);
-      assert.equal(nextPanelClaim(same, panel, LOCAL, kai), same);
-      assert.equal(claimOf(walk([["drawer", sam], [panel, sam], ["teammates", null], ["drawer", sam], [panel, sam]]), panel), sam);
-      assert.equal(claimOf(walk([["drawer", sam], [panel, sam], ["drawer", kai], [panel, kai]]), panel), kai);
-    });
-
-    test("不是从标签直接点来的、标签前面是选择器、那条是副本、同一步主对话区也换了：不借", () => {
-      assert.equal(walk([["teammates", null], [panel, sam]]).claim, null);
-      assert.equal(walk([["drawer", null], [panel, null]]).claim, null);
-      assert.equal(walk([["drawer", samMirror], [panel, samMirror]]).claim, null);
-      const before = walk([["drawer", sam]]);
-      assert.equal(nextPanelClaim(before, panel, "another-session", sam).claim, null);
-    });
-
-    test("主对话区刚换了会话、右栏前面仍是那条标签：这时点就借它；换会话之前借着的照样结束", () => {
-      assert.equal(claimOf(walk([["drawer", sam], ["main", "another-session"], [panel, sam]]), panel), sam);
-      assert.equal(walk([["drawer", sam], [panel, sam], ["main", "another-session"]]).claim, null);
-    });
-
-    test("「看本机的…」立刻结束借期，面板不变；没借时原样返回", () => {
-      const released = releasePanelClaim(walk([["drawer", sam], [panel, sam]]));
-      assert.equal(released.claim, null);
+      assert.equal(walk([...claimed, ["show", "drawer"], ["show", panel]]).claim, null, "回到面板但没按：不借");
+      const released = walk([...claimed, "release"]);
       assert.equal(released.panel, panel);
       assert.equal(releasePanelClaim(released), released);
+    });
+
+    test("面板一直显示着：借期持续、同一个对象；回到标签再按：重新借，换了标签借的是新那条", () => {
+      const same = walk([["show", "drawer"], ["front", sam], ["press", panel]]);
+      assert.equal(nextPanelClaim(same, panel, LOCAL), same);
+      assert.equal(claimOf(walk([["show", "drawer"], ["front", sam], ["press", panel], ["show", "drawer"], ["press", panel]]), panel), sam);
+      assert.equal(claimOf(walk([["show", "drawer"], ["front", sam], ["press", panel], ["show", "drawer"], ["front", kai], ["press", panel]]), panel), kai);
+    });
+
+    test("主对话区换到另一条本机会话、右栏仍是那条标签：这时按就借它", () => {
+      assert.equal(claimOf(walk([["show", "drawer"], ["front", sam], ["main", "session-a"], ["press", panel]]), panel), sam);
+    });
+
+    test("主对话区换到另一条本机会话、那条会话记着的面板就是它：本机的，不借", () => {
+      assert.equal(walk([["show", "drawer"], ["front", sam], ["main", "session-a"], ["show", panel]]).claim, null);
+      assert.equal(walk([["show", "drawer"], ["front", sam], ["main", "session-a"]]).claim, null);
+    });
+
+    test("借着时换到别的会话再换回来：借期随换会话结束，不会自己回来", () => {
+      const back = walk([["show", "drawer"], ["front", sam], ["press", panel], ["main", "session-b"], ["show", "drawer"], ["main", LOCAL], ["show", panel]]);
+      assert.equal(back.claim, null);
+    });
+
+    test("前面是副本、没有前面那条、主对话区是互联会话：按了也不借", () => {
+      assert.equal(walk([["show", "drawer"], ["front", samMirror], ["press", panel]]).claim, null);
+      assert.equal(walk([["show", "drawer"], ["press", panel]]).claim, null);
+      assert.equal(walk([["show", "drawer"], ["front", sam], ["main", "linked", true], ["press", panel]]).claim, null);
     });
   });
 }
 
-describe("别的面板借不走", () => {
-  test("从标签点到终端、文档：不借", () => {
-    for (const panel of ["terminal", "docs", "drawer"]) assert.equal(walk([["drawer", sam], [panel, sam]]).claim, null, panel);
-  });
-});
-
 describe("主对话区的互联会话永远赢", () => {
   test("审查改动：主对话区是我的互联会话时看它，不看借着的", () => {
-    const state = walk([["drawer", sam], ["review", sam]]);
+    const state = walk([["show", "drawer"], ["front", sam], ["press", "review"]]);
     assert.equal(reviewPanelTargetOf(chat(), claimOf(state, "review")).kind, "remote");
     assert.deepEqual(reviewPanelTargetOf(null, claimOf(state, "review")), {
       kind: "remote",

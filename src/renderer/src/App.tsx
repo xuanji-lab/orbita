@@ -50,7 +50,7 @@ import { RemoteFilesPanel, type RemoteOpenRequest } from "./features/remote/Remo
 import { cloudWorkspaceOf } from "./features/remote/attached-dirs.ts";
 import { RemoteFileOpenContext, type RemoteFileOpener } from "./features/remote/remote-file-open.ts";
 import { rootOfPath } from "./features/remote/remote-tree-view.ts";
-import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackToLocal } from "./features/remote/panel-claim.ts";
+import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackToLocal, startPanelClaim, type ClaimablePanel, type ClaimStart } from "./features/remote/panel-claim.ts";
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
 import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
@@ -210,9 +210,18 @@ export function App() {
   const [rightPanel, setRightPanelRaw] = useState<RightPanelKind | null>(null);
   /** 右栏前面那条读着的会话（Drawer 的 onReadingShown 报上来）：审查改动、文件借给它的那一条见 panelClaim */
   const [drawerReading, setDrawerReading] = useState<RemoteChatTarget | null>(null);
+  const drawerReadingNow = useRef(drawerReading);
+  drawerReadingNow.current = drawerReading;
   // 好些入口把 setRightPanel 记在空依赖的 useCallback 里，要读当下的面板
   const rightPanelNow = useRef(rightPanel);
   rightPanelNow.current = rightPanel;
+  /** 人按下审查改动 / 文件那一刻的局面（每次渲染末尾更新）：借期只从这里开始，见 startPanelClaim */
+  const claimStartNow = useRef<Omit<ClaimStart, "front">>({ shown: null, main: "", mainLinked: false });
+  const [panelClaim, setPanelClaim] = useState(NO_PANEL_CLAIM);
+  const startClaim = useCallback((panel: ClaimablePanel, front: RemoteChatTarget | null): void => {
+    const at = { ...claimStartNow.current, front };
+    setPanelClaim((state) => startPanelClaim(state, panel, at));
+  }, []);
   /**
    * 右栏切换（含收起）的唯一入口。**离开「文件」面板 = FilesPanel 卸载 = 打开着的
    * docx 编辑器卸载**：先把待存改动落盘；失败就**不切**（评审 2a：「打字后点审查改动」
@@ -542,6 +551,7 @@ export function App() {
       open: (path) => {
         remoteOpenToken.current += 1;
         setRemoteFileOpen({ path, token: remoteOpenToken.current });
+        startClaim("files", target);
         setRightPanel("files");
       },
     };
@@ -1621,7 +1631,13 @@ export function App() {
   /** 右侧三个图标共用**一个面板位**（2026-09-12 裁决）：同一时刻至多展开一个，
    *  "drawer" 即辅助对话——三个菜单在同一个壳里只是三种内容。
    *  「文档」「演示文稿」各是一个面板（同一套挑选 / 新建画面，见 DocsPanel）：点一下只是把它亮起来，不替用户开文件、不新建文件。 */
-  const handlePanel = useCallback((next: RightPanelKind | null) => setRightPanel(next), []);
+  const handlePanel = useCallback(
+    (next: RightPanelKind | null) => {
+      if (next === "files" || next === "review") startClaim(next, drawerReadingNow.current);
+      setRightPanel(next);
+    },
+    [startClaim],
+  );
   /** 侧栏工作区行的画笔键：开 / 收星系设计面板，或换成另一个工作区（规则在 design.ts，带测试） */
   const toggleGalaxyDesigner = useCallback(
     (workspaceId: string) => {
@@ -1805,9 +1821,9 @@ export function App() {
   }, [session, t]);
   /** 抽屉选择器要排除的：主槽正看着的那条（它已经在中间了） */
   const mainSessionId = session.sessionId ?? session.opened?.id ?? null;
-  const [panelClaim, setPanelClaim] = useState(NO_PANEL_CLAIM);
   const mainKey = `${mainSessionId ?? ""}\n${remoteChat?.host ?? ""}\n${remoteChat?.dir ?? ""}\n${remoteChat?.sessionId ?? ""}`;
-  const claimNow = nextPanelClaim(panelClaim, shownPanel, mainKey, drawerReading);
+  claimStartNow.current = { shown: shownPanel, main: mainKey, mainLinked: remoteChat !== null };
+  const claimNow = nextPanelClaim(panelClaim, shownPanel, mainKey);
   if (claimNow !== panelClaim) setPanelClaim(claimNow);
   const reviewClaim = claimOf(claimNow, "review");
   const reviewTarget = reviewPanelTargetOf(remoteChat, reviewClaim);
