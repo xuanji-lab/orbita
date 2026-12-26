@@ -1,7 +1,7 @@
-import { deepStrictEqual, match, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { cardTabOf, flipOf, openCellOf, revealScrollOf, rowSpanOf, resizedOf, WALL_MIN_COLUMN, wallColumnsFor, wallMotionMs, WALL_MOTION_MS } from "./card-wall.ts";
+import { cardTabOf, flipOf, openCellOf, revealOnEvent, revealScrollOf, rowSpanOf, resizedOf, scrollKeyIsHand, WALL_MIN_COLUMN, wallColumnsFor, wallMotionMs, WALL_MOTION_MS, type RevealEvent, type RevealMemory } from "./card-wall.ts";
 
 describe("卡片墙：点开的那张就地变大", () => {
   it("几列只看墙多宽：1022 四列、662 两列、362 一列；量不出当一列", () => {
@@ -123,5 +123,79 @@ describe("墙重排后点开的卡还在眼前", () => {
   it("卡头跑到视野上面（窗口变宽、卡往上挪）：往上滚到卡头露出来", () => {
     strictEqual(revealScrollOf(view, { top: -400, bottom: -350 }, { top: -300, bottom: -100 }), -512);
     strictEqual(revealScrollOf(view, { top: 90, bottom: 140 }, null), -22);
+  });
+});
+
+describe("轮到的那一步后来长高、换成下一步：照点开的规矩再滚；人自己滚过就不拽回去", () => {
+  const fresh: RevealMemory = { step: null, height: 0, hand: false };
+  const run = (events: RevealEvent[]): boolean[] => {
+    let memory = fresh;
+    return events.map((event) => {
+      const next = revealOnEvent(memory, event);
+      memory = next.memory;
+      return next.reveal;
+    });
+  };
+
+  it("点开就滚一次（同重排后的规矩），人滚过的记号清掉", () => {
+    deepStrictEqual(revealOnEvent({ step: "name", height: 40, hand: true }, { kind: "open", step: "name", height: 40 }), { memory: { step: "name", height: 40, hand: false }, reveal: true });
+    deepStrictEqual(revealOnEvent(fresh, { kind: "open", step: null, height: 0 }).reveal, true);
+  });
+
+  it("同一步长高（量完线路、名单出来）：再滚", () => {
+    deepStrictEqual(run([{ kind: "open", step: "name", height: 40 }, { kind: "grow", step: "name", height: 220 }]), [true, true]);
+  });
+
+  it("变矮也照规矩看一眼（报错的那句没了）", () => {
+    deepStrictEqual(run([{ kind: "open", step: "name", height: 220 }, { kind: "grow", step: "name", height: 120 }]), [true, true]);
+  });
+
+  it("高度没变（重量、悬停、打字）不滚；差不到 1px 也算没变", () => {
+    deepStrictEqual(run([{ kind: "open", step: "name", height: 220 }, { kind: "grow", step: "name", height: 220 }, { kind: "grow", step: "name", height: 220.6 }]), [true, false, false]);
+  });
+
+  it("人自己滚过以后，同一步再长高不拽回去；记号一直留着", () => {
+    deepStrictEqual(
+      run([{ kind: "open", step: "name", height: 40 }, { kind: "hand" }, { kind: "grow", step: "name", height: 220 }, { kind: "grow", step: "name", height: 260 }]),
+      [true, false, false, false],
+    );
+  });
+
+  it("换成下一步：滚，人滚过的记号清掉，之后长高又照常滚", () => {
+    deepStrictEqual(
+      run([{ kind: "open", step: "name", height: 40 }, { kind: "hand" }, { kind: "grow", step: "agent", height: 80 }, { kind: "grow", step: "agent", height: 160 }]),
+      [true, false, true, true],
+    );
+  });
+
+  it("没有轮到的步骤（配好的卡、换页签、步骤收起）：不滚；之后又出现步骤（加中转站）算换了一步", () => {
+    deepStrictEqual(
+      run([{ kind: "open", step: null, height: 0 }, { kind: "grow", step: null, height: 0 }, { kind: "grow", step: "password", height: 90 }, { kind: "grow", step: null, height: 0 }]),
+      [true, false, true, false],
+    );
+    deepStrictEqual(revealOnEvent({ step: "x", height: 50, hand: false }, { kind: "grow", step: null, height: 0 }).memory, { step: null, height: 0, hand: false });
+  });
+
+  it("人自己滚只记下，不滚，别的不动", () => {
+    deepStrictEqual(revealOnEvent({ step: "name", height: 40, hand: false }, { kind: "hand" }), { memory: { step: "name", height: 40, hand: true }, reveal: false });
+  });
+
+  it("哪些按键算人自己滚：翻页、首尾、上下、空格；框里打字、按钮上按空格不算", () => {
+    for (const key of ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]) strictEqual(scrollKeyIsHand(key, "other"), true, key);
+    for (const key of ["PageDown", "ArrowDown", " ", "End"]) strictEqual(scrollKeyIsHand(key, "editable"), false, key);
+    strictEqual(scrollKeyIsHand(" ", "button"), false);
+    strictEqual(scrollKeyIsHand("ArrowDown", "button"), true);
+    for (const key of ["Enter", "Tab", "ArrowLeft", "a", "Escape"]) strictEqual(scrollKeyIsHand(key, "other"), false, key);
+  });
+
+  it("墙里接上：一个 effect 看轮到的那一步，滚的量只由 revealScrollOf 定；人自己滚的几种都接上了", () => {
+    const wall = readFileSync(new URL("./CardWall.tsx", import.meta.url), "utf8");
+    match(wall, /apply\(\{ kind: opened \? "grow" : "open", \.\.\.currentStepOf\(list, openKey\) \}\)/);
+    match(wall, /if \(next\.reveal\) revealOpenCard\(list, openKey\);/);
+    for (const event of ['"wheel", hand', '"touchmove", hand', '"pointerdown", onPointer']) ok(wall.includes(`scroller.addEventListener(${event}`), event);
+    match(wall, /if \(event\.target === scroller\) hand\(\);/);
+    match(wall, /window\.addEventListener\("keydown", onKey, true\)/);
+    strictEqual(wall.match(/revealScrollOf\(/g)?.length, 1);
+    match(wall, /attributeFilter: \["aria-current"\]/);
   });
 });
