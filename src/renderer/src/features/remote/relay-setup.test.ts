@@ -15,7 +15,7 @@ import {
   type RelaySetupPlan,
   type RelayStepId,
 } from "./relay-setup.ts";
-import { relayKeyCommand, relayTunnelCommand, relayTunnelFull } from "./route-guide.ts";
+import { loopbackAuthCommand, relayKeyCommand, relayTunnelCommand, relayTunnelFull } from "./route-guide.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
 const DRAFT: CloudRelayDraft = { host: "relay.example.net", port: "2222", account: "tunnel", sshPort: "" };
@@ -165,10 +165,12 @@ describe("步骤：Orbita 自己装", () => {
     strictEqual(p.canTest, false);
   });
 
-  it("问不出来：给手查的命令；转发挡着（password-unknown），试连不挡", () => {
+  it("问不出来：给手查的命令（在互联电脑上问本机、端口是它的 sshd 端口）；转发挡着（password-unknown），试连不挡", () => {
     const p = plan({ auth: { state: "unknown", detail: "Connection closed" } });
     const first = need(p, "password");
-    ok(first.kind === "password-check" && first.command !== null && first.command.includes("PreferredAuthentications=none"));
+    deepStrictEqual(first, { kind: "password-check", command: loopbackAuthCommand(22), detail: "Connection closed" });
+    const other = need(plan({ auth: { state: "unknown", detail: "x" }, ssh: "dev@192.168.1.20:2201" }), "password");
+    ok(other.kind === "password-check" && other.command.endsWith("-p 2201 localhost true"));
     deepStrictEqual(p.steps.find((step) => step.id === "tunnel")?.status, { state: "blocked", reason: "password-unknown", detail: "Connection closed" });
     strictEqual(p.canTest, true);
   });
@@ -280,5 +282,18 @@ describe("手装的与 Orbita 装的是同一个服务", () => {
       strictEqual(body, relayTunnelUnit({ relay: TARGET.relay, relaySshPort, sshdPort }));
       ok(full.includes("cat > ~/.config/systemd/user/orbita-relay.service"));
     }
+  });
+});
+
+describe("关密码那一步的话：关的是谁的", () => {
+  it("只关经中转站进来的；局域网与 Tailscale 照旧；名字与做完后的那一句跟着变（中英）", () => {
+    const zhSay = zh.cloud.relaySteps.say.passwordOn("lab-pc");
+    ok(zhSay.includes("只关经中转站进来的") && zhSay.includes("局域网和 Tailscale 里的登录照旧") && zhSay.includes("sudo"), zhSay);
+    const enSay = en.cloud.relaySteps.say.passwordOn("lab-pc");
+    ok(enSay.includes("only logins through the relay") && enSay.includes("local network or over Tailscale stay as they are"), enSay);
+    strictEqual(zh.cloud.relaySteps.name.password, "中转站来的只认钥匙");
+    strictEqual(zh.cloud.relaySteps.fact.password, "中转站来的已不收密码");
+    strictEqual(en.cloud.relaySteps.name.password, "Keys only via the relay");
+    strictEqual(en.cloud.relaySteps.fact.password, "Relay logins take keys only");
   });
 });

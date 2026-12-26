@@ -6196,9 +6196,9 @@ export const en = {
       tsStepCommandJoin: ": ",
       runHere: "Run on this computer",
       runTheirs: "Your teammate runs this on their computer",
-      passwordOff: (_computer: string) => "Orbita checked: it only accepts keys now.",
-      passwordOn: (_computer: string) => "It still accepts password login.",
-      passwordUnknown: (_computer: string) => "Orbita couldn't tell whether it accepts password login.",
+      passwordOff: (_computer: string) => "Orbita checked: logins through the relay take keys only.",
+      passwordOn: (_computer: string) => "Logins through the relay still take passwords.",
+      passwordUnknown: (_computer: string) => "Orbita couldn't tell whether logins through the relay take passwords.",
       field: { host: "Address", port: "The port opened for us", account: "Account", sshPort: "The relay's own ssh port" },
       fieldPlaceholder: { host: "relay's domain or address", port: "e.g. 2222", account: "forwarding account", sshPort: "empty = 22" },
       fieldBad: {
@@ -6207,7 +6207,7 @@ export const en = {
         sshPort: "A number from 1 to 65535; leave it empty for 22.",
         account: "Lowercase letters, digits, _ and -, starting with a letter or _.",
       },
-      tryBlocked: "Turn off password login first (step 1).",
+      tryBlocked: "First make relay logins take keys only (step 1), then try.",
       result: {
         match: (_computer: string, address: string) => `It works, and it's the right machine on the other end. From now on invitations say ${address}; teammates have nothing to do.`,
         mismatch: (_computer: string) => "Connected, but the other end isn't this machine (its host fingerprint is different).",
@@ -6261,7 +6261,7 @@ export const en = {
     relaySteps: {
       label: (computer: string) => `Add a relay to ${computer}`,
       name: {
-        password: "Password login off",
+        password: "Keys only via the relay",
         key: "Forwarding key",
         message: "Message for the relay's owner",
         reply: "What the owner sent back",
@@ -6269,7 +6269,7 @@ export const en = {
         line: "Try the line",
       },
       need: {
-        password: "Needs it to accept keys only",
+        password: "Needs relay logins to take keys only",
         key: (computer: string) => `Orbita makes it on ${computer}`,
         keyByHand: "Needs one key you make in the terminal",
         message: "Needs you to forward one message",
@@ -6279,11 +6279,11 @@ export const en = {
         line: "Orbita connects once through the relay",
       },
       blocked: {
-        "password-on": "Waits for password login to be off",
-        "password-unknown": "Waits until Orbita can tell about password login",
+        "password-on": "Waits until relay logins take keys only",
+        "password-unknown": "Waits until Orbita can tell about relay logins",
       },
       fact: {
-        password: "Password login is off",
+        password: "Relay logins take keys only",
         key: "In ~/.ssh/orbita_relay",
         keyPasted: "Pasted from ~/.ssh/orbita_relay.pub",
         message: (account: string, port: string) => `Account ${account}, port ${port}`,
@@ -6295,9 +6295,9 @@ export const en = {
       busy: { checking: "Checking…", key: "Making…", tunnel: "Installing…", line: "Trying…" },
       say: {
         passwordOn: (computer: string) =>
-          `${computer} still accepts password login. Once the relay is open its port faces the whole internet, so turn it off first: do it in the terminal, where sudo asks for your password.`,
+          `${computer} still takes passwords for logins that come through the relay, and the relay puts this port on the open internet, so turn that off in the terminal first: only logins through the relay are affected, logins on your local network or over Tailscale stay as they are. sudo asks for your password there.`,
         passwordUnknown: (computer: string) =>
-          `Orbita can't tell whether ${computer} accepts password login. Check it in the terminal: if the last brackets list password or keyboard-interactive, it is still on.`,
+          `Orbita can't tell whether ${computer} takes passwords for logins through the relay. Check on ${computer} in the terminal: if the last brackets list password or keyboard-interactive, it still does.`,
         keyMaking: (computer: string) => `Orbita is making a key on ${computer} that is only used for forwarding. Your other keys are not touched.`,
         keyByHand: (computer: string) =>
           `The helper on ${computer} is older, so this step is yours: run this in the terminal, then paste the public key line it prints here. Your other keys are not touched.`,
@@ -6334,8 +6334,8 @@ export const en = {
         invalid: "a value isn't valid",
         failed: "it didn't work",
         conflict: "~/.ssh/orbita_relay.pub is there without its private key, and Orbita won't overwrite it",
-        "password-on": "it still accepts password login",
-        "password-unknown": "Orbita can't tell whether it accepts password login",
+        "password-on": "it still takes passwords for logins through the relay",
+        "password-unknown": "Orbita can't tell whether it takes passwords for logins through the relay",
         "no-key": "the forwarding key isn't there yet",
       },
       action: {

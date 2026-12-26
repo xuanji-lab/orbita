@@ -89,12 +89,12 @@ describe("轮到哪一行、每行右边写什么（页面喂进去的事实）"
       "key:done In ~/.ssh/orbita_relay",
       "message:done Account orbita, port 2222",
       "reply:done relay.example.net:2222",
-      "tunnel:todo Waits for password login to be off",
-      "line:todo Waits for password login to be off",
+      "tunnel:todo Waits until relay logins take keys only",
+      "line:todo Waits until relay logins take keys only",
     ]);
     const stillOn = { ...on, auth: { state: "on" as const, methods: ["password"] } };
     strictEqual(planOf(stillOn).current, "password");
-    ok(shown(stillOn).includes("tunnel:todo Waits for password login to be off"));
+    ok(shown(stillOn).includes("tunnel:todo Waits until relay logins take keys only"));
     strictEqual(planOf({ ...on, auth: { state: "off", methods: ["publickey"] } }).current, "tunnel");
   });
 
@@ -103,7 +103,7 @@ describe("轮到哪一行、每行右边写什么（页面喂进去的事实）"
     const plan = planOf(unknown);
     strictEqual(plan.current, "password");
     strictEqual(keyCallDue(plan, false), false);
-    ok(shown(unknown).includes("tunnel:todo Waits until Orbita can tell about password login"));
+    ok(shown(unknown).includes("tunnel:todo Waits until Orbita can tell about relay logins"));
   });
 
   it("一路走下去：钥匙在生成、消息、回话、装转发（在装）、试一次（在试）", () => {
@@ -251,7 +251,7 @@ describe("手动那几步（旧助手、装不了）", () => {
   const manual = page({ key: { state: "unavailable" } });
   it("同样六行；钥匙要人贴回来；贴回来之后照常往下，右边写贴回来的", () => {
     deepStrictEqual(shown(manual), [
-      "password:done Password login is off",
+      "password:done Relay logins take keys only",
       "key:current",
       "message:todo Needs you to forward one message",
       "reply:todo Needs the address and port the owner sends back",

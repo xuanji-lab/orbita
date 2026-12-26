@@ -5,12 +5,13 @@ import type { CloudProbe, CloudRelay, CloudRoute } from "../../../../shared/remo
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
-  authCheckCommand,
   inviteAddressOf,
   inviteRouteNoteOf,
   isPrivateAddress,
   joinRouteSentenceOf,
   looksTailscale,
+  loopbackAuthCommand,
+  PASSWORD_OFF_FILE,
   passwordOffCommands,
   relayFieldsOf,
   relayKeyCommand,
@@ -198,21 +199,25 @@ describe("给人复制的命令（整串比对）", () => {
     ok(!tailscaleStepsText(zh.cloud.route, "box", "dev@box;reboot").includes("reboot"));
   });
 
-  it("关掉密码登录：一份 drop-in，再检查、重载", () => {
+  it("关密码：一份 drop-in，只对本机来的连接（经中转站进来的）关；再检查、重载", () => {
+    strictEqual(PASSWORD_OFF_FILE, "Match Address 127.0.0.1,::1\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n");
     deepStrictEqual(passwordOffCommands(), {
-      write: "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/00-orbita-no-password.conf >/dev/null",
+      write:
+        "printf 'Match Address 127.0.0.1,::1\\n    PasswordAuthentication no\\n    KbdInteractiveAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/00-orbita-no-password.conf >/dev/null",
       reload: "sudo sshd -t && { sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd; }",
     });
     ok(bashParses(passwordOffCommands().write));
     ok(bashParses(passwordOffCommands().reload));
+    const printed = spawnSync("bash", ["-c", passwordOffCommands().write.replace(/ \| sudo tee .*$/, "")], { encoding: "utf8" });
+    strictEqual(printed.stdout, PASSWORD_OFF_FILE, "printf 写出来的字节就是这份文件");
   });
 
-  it("自己查密码登录：只问不登录；拼不进命令的地址不出", () => {
-    strictEqual(authCheckCommand("dev@gpubox:2201"), "ssh -p 2201 -o PreferredAuthentications=none -o BatchMode=yes -o ControlPath=none dev@gpubox");
-    strictEqual(authCheckCommand("192.168.1.20"), "ssh -o PreferredAuthentications=none -o BatchMode=yes -o ControlPath=none 192.168.1.20");
-    strictEqual(authCheckCommand("dev@-oProxyCommand=x"), null);
-    strictEqual(authCheckCommand("dev@-oProxy"), null);
-    strictEqual(authCheckCommand("-gpubox"), null);
+  it("查经中转站进来的收不收密码：在互联电脑上问本机，只问不登录，不读用户的 ssh 配置与 known_hosts", () => {
+    strictEqual(
+      loopbackAuthCommand(2201),
+      "ssh -F /dev/null -o PreferredAuthentications=none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=ERROR -p 2201 localhost true",
+    );
+    ok(bashParses(loopbackAuthCommand(22)));
   });
 
   it("转发用的钥匙：单独的文件、已有就不动、打印公钥", () => {
@@ -299,7 +304,7 @@ describe("试一次的几种结果（文案）", () => {
     strictEqual(r.mismatch("mac-mini"), "连上了，但对面不是它（主机指纹不一样）。");
     strictEqual(r.refused, "连接被拒绝。多半是转发没起来，或者中转站没允许外面连进来（GatewayPorts）。");
     strictEqual(r.timeout, "没有回应。多半是端口没放行（防火墙或云厂商的安全组），或者地址不对。");
-    strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：它现在只收密钥。");
+    strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：经中转站进来的登录它只收密钥。");
     strictEqual(zh.cloud.route.titleMember("studio"), "怎么连到 studio");
   });
 });

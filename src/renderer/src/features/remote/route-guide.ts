@@ -142,21 +142,29 @@ export function tailscaleStepsText(m: RouteMessages, computer: string, address: 
 
 const DROP_IN = "/etc/ssh/sshd_config.d/00-orbita-no-password.conf";
 
+/**
+ * 经中转站进来的连接，sshd 看到的来源是本机（转发连的是 localhost），所以只对本机来的连接关密码；
+ * 局域网、Tailscale、直接连的照旧。Match 写在 Include 进来的文件里，到文件末尾就结束
+ */
+export const PASSWORD_OFF_FILE = ["Match Address 127.0.0.1,::1", "    PasswordAuthentication no", "    KbdInteractiveAuthentication no"].join("\n") + "\n";
+
 /** drop-in 要排在最前：sshd 取第一次出现的值 */
 export function passwordOffCommands(): { write: string; reload: string } {
+  const printf = PASSWORD_OFF_FILE.replace(/\n/g, "\\n");
   return {
-    write: `printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | sudo tee ${DROP_IN} >/dev/null`,
+    write: `printf '${printf}' | sudo tee ${DROP_IN} >/dev/null`,
     reload: "sudo sshd -t && { sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd; }",
   };
 }
 
-/** 只问不登录 */
-export function authCheckCommand(ownSsh: string): string | null {
-  const parsed = commandAddress(ownSsh);
-  if (parsed === null) return null;
-  const target = parsed.user === null ? parsed.host : `${parsed.user}@${parsed.host}`;
-  const port = parsed.port === null ? "" : ` -p ${String(parsed.port)}`;
-  return `ssh${port} -o PreferredAuthentications=none -o BatchMode=yes -o ControlPath=none ${target}`;
+/** 在互联电脑上跑：从本机问本机的 sshd，只问登录方式不登录，不读不写 ssh 配置与 known_hosts（同助手的 relay-auth） */
+export function loopbackAuthCommand(sshdPort: number): string {
+  return [
+    "ssh -F /dev/null",
+    "-o PreferredAuthentications=none -o BatchMode=yes",
+    "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=ERROR",
+    `-p ${String(sshdPort)} localhost true`,
+  ].join(" ");
 }
 
 const RELAY_KEY = "~/.ssh/orbita_relay";

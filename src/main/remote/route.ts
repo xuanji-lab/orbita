@@ -63,6 +63,8 @@ export interface RouteServiceDeps {
   draftsPath: string;
   /** 不再问密码登录：tunnelInstall 先问过 */
   installTunnel: (computerId: string, target: RelayTunnelTarget) => Promise<RelayTunnelInstallResult>;
+  /** 在互联电脑上问本机 sshd 的那一次 ssh：退出码与原话 */
+  loopbackAuth: (computerId: string, sshdPort: number) => Promise<{ ok: true; exit: number; stderr: string } | { ok: false; detail: string }>;
 }
 
 const AUTH_TIMEOUT_MS = 27_000;
@@ -75,10 +77,17 @@ export class RouteService {
     this.deps = deps;
   }
 
+  /**
+   * 经中转站进来的连接收不收密码：在互联电脑上问本机。从人这台问，答案会跟着人当下走的线路变
+   * （步骤 1 只对本机来的连接关密码）
+   */
   async authMethods(computerId: string): Promise<CloudAuthMethods> {
     const computer = await this.deps.computer(computerId);
     if (computer === null) return { state: "unknown", detail: `no linked computer with id ${computerId}` };
-    return this.authMethodsAt(computer.ssh);
+    const asked = await this.deps.loopbackAuth(computerId, sshdPortOfAddress(computer.ssh));
+    if (!asked.ok) return { state: "unknown", detail: asked.detail };
+    if (asked.exit === 0) return { state: "unknown", detail: "the server let this connection in without any authentication" };
+    return parseAuthMethods(asked.stderr);
   }
 
   async authMethodsAt(ssh: string): Promise<CloudAuthMethods> {

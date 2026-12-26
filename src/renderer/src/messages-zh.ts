@@ -5850,9 +5850,9 @@ export const zh: Messages = {
       tsStepCommandJoin: "：",
       runHere: "在这台电脑上运行",
       runTheirs: "队友在自己的电脑上运行",
-      passwordOff: () => "Orbita 查过了：它现在只收密钥。",
-      passwordOn: () => "它现在还收密码登录。",
-      passwordUnknown: () => "Orbita 没查出它收不收密码登录。",
+      passwordOff: () => "Orbita 查过了：经中转站进来的登录它只收密钥。",
+      passwordOn: () => "经中转站进来的登录它还收密码。",
+      passwordUnknown: () => "Orbita 没查出经中转站进来的登录它收不收密码。",
       field: { host: "地址", port: "给我们开的端口", account: "账号", sshPort: "中转站自己的 ssh 端口" },
       fieldPlaceholder: { host: "中转站的域名或地址", port: "比如 2222", account: "转发用的账号名", sshPort: "不填就是 22" },
       fieldBad: {
@@ -5861,7 +5861,7 @@ export const zh: Messages = {
         sshPort: "1 到 65535 之间的数；不填就是 22。",
         account: "小写字母、数字、_ 和 -，以字母或 _ 开头。",
       },
-      tryBlocked: "先关掉密码登录（第 1 步）再试。",
+      tryBlocked: "先让中转站来的登录只认钥匙（第 1 步）再试。",
       result: {
         match: (_computer, address) => `通了，对面就是它。之后的邀请会写 ${address}，队友那边 0 步。`,
         mismatch: () => "连上了，但对面不是它（主机指纹不一样）。",
@@ -5915,7 +5915,7 @@ export const zh: Messages = {
     relaySteps: {
       label: (computer) => `给${spaced(computer)}加中转站`,
       name: {
-        password: "关掉密码登录",
+        password: "中转站来的只认钥匙",
         key: "转发用的钥匙",
         message: "给中转站主人的一段话",
         reply: "他回给你的",
@@ -5923,7 +5923,7 @@ export const zh: Messages = {
         line: "试一次这条线路",
       },
       need: {
-        password: "要它只收密钥",
+        password: "要它对中转站来的登录只认钥匙",
         key: (computer) => `Orbita 在${spaced(computer)}上生成`,
         keyByHand: "要你在终端里生成一把",
         message: "要你转发一段话",
@@ -5933,11 +5933,11 @@ export const zh: Messages = {
         line: "Orbita 经中转站连一次",
       },
       blocked: {
-        "password-on": "等密码登录关掉",
-        "password-unknown": "等查清它收不收密码登录",
+        "password-on": "等中转站来的不再收密码",
+        "password-unknown": "等查清中转站来的收不收密码",
       },
       fact: {
-        password: "密码登录已关",
+        password: "中转站来的已不收密码",
         key: "在 ~/.ssh/orbita_relay",
         keyPasted: "贴回来的，在 ~/.ssh/orbita_relay.pub",
         message: (account, port) => `账号 ${account}，端口 ${port}`,
@@ -5949,9 +5949,9 @@ export const zh: Messages = {
       busy: { checking: "正在查…", key: "正在生成…", tunnel: "正在装…", line: "正在试…" },
       say: {
         passwordOn: (computer) =>
-          `${lead(computer)}还收密码登录。中转站一开，这个端口就对着整个互联网，所以要先关掉：在终端里关，sudo 会在那里问你的密码。`,
+          `${lead(computer)}对经中转站进来的登录还收密码，而中转站会把这个端口对着整个互联网，所以先在终端里关掉：只关经中转站进来的，局域网和 Tailscale 里的登录照旧；sudo 会在那里问你的密码。`,
         passwordUnknown: (computer) =>
-          `Orbita 查不出${spaced(computer)}收不收密码登录。在终端里查一次：最后括号里有 password 或 keyboard-interactive，就是还开着。`,
+          `Orbita 查不出${spaced(computer)}对经中转站进来的登录收不收密码。在终端里到${spaced(computer)}上查一次：最后括号里有 password 或 keyboard-interactive，就是还收。`,
         keyMaking: (computer) => `Orbita 正在${spaced(computer)}上生成一把只给转发用的钥匙，不动你已有的钥匙。`,
         keyByHand: (computer) => `${lead(computer)}上的助手是旧版，这一步要你来：在终端里运行这条，再把它打印出来的那一行公钥贴到这里。不动你已有的钥匙。`,
         keyPasteLabel: "公钥那一行",
@@ -5986,8 +5986,8 @@ export const zh: Messages = {
         invalid: "有一项不合格",
         failed: "没成功",
         conflict: "~/.ssh/orbita_relay.pub 在、私钥不在，Orbita 不去盖它",
-        "password-on": "它还收密码登录",
-        "password-unknown": "Orbita 查不出它收不收密码登录",
+        "password-on": "经中转站进来的登录它还收密码",
+        "password-unknown": "Orbita 查不出经中转站进来的登录它收不收密码",
         "no-key": "转发用的钥匙还没有",
       },
       action: {

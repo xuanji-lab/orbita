@@ -770,6 +770,16 @@ export class CloudSetupService {
     return { ok: true, changed, tunnel };
   }
 
+  /** 在互联电脑上不认证地问一次本机的 sshd：经中转站进来的连接就是从本机进的 */
+  async relayLoopbackAuth(computerId: string, sshdPort: number): Promise<{ ok: true; exit: number; stderr: string } | { ok: false; detail: string }> {
+    const called = await this.relayCall(computerId, "relay-auth", { sshdPort }, RELAY_CALL_TIMEOUT_MS);
+    if (!called.ok) return { ok: false, detail: `${called.failure}: ${called.detail}` };
+    const exit: unknown = Reflect.get(called.data, "exit");
+    const stderr: unknown = Reflect.get(called.data, "stderr");
+    if (typeof exit !== "number" || typeof stderr !== "string") return { ok: false, detail: "relay-auth returned an unexpected shape" };
+    return { ok: true, exit, stderr };
+  }
+
   async relayTunnelStatus(computerId: string): Promise<RelayTunnelStatusResult> {
     const called = await this.relayCall(computerId, "relay-tunnel-status", {}, RELAY_CALL_TIMEOUT_MS);
     if (!called.ok) return relayFailureOf(called);

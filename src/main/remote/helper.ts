@@ -4143,7 +4143,8 @@ def cmd_line_remove(args):
 
 # 转发钥匙已有就从不覆盖：中转站那头认的是它的公钥，盖掉就连不上了；私钥本脚本不读、不回。
 # 服务文件与给人复制的那份（relayTunnelFull）逐字节相同，手装过的才认得成同一个服务。
-# 密码登录关没关由客户端先问：这里看不到 sshd 的认证方式。
+# 经中转站进来的连接在 sshd 看来来自本机，所以「还收不收密码」从这台自己问本机的 sshd（relay-auth，不认证），
+# 和人当下走哪条线路无关。
 
 RELAY_KEY_NAME = "orbita_relay"
 RELAY_UNIT_NAME = "orbita-relay.service"
@@ -4431,6 +4432,39 @@ def relay_systemctl(systemctl, *argv):
     code, _out, err = relay_run([systemctl, "--user"] + list(argv), 30)
     if code != 0:
         raise HelperError("failed", "systemctl --user " + " ".join(argv) + ": " + relay_text(err))
+
+
+RELAY_AUTH_SEC = 20
+
+
+def cmd_relay_auth(args):
+    # 用户的 ssh 配置与 known_hosts 都不读不写：只问登录方式，问完就断
+    home = os.path.expanduser("~")
+    require_identity(home, args)
+    port = args.get("sshdPort")
+    if not is_port(port):
+        raise HelperError("invalid", "sshdPort must be a port")
+    ssh = shutil.which("ssh")
+    if ssh is None:
+        raise HelperError("failed", "ssh is not installed on this linked computer")
+    options = [
+        "BatchMode=yes",
+        "PreferredAuthentications=none",
+        "StrictHostKeyChecking=no",
+        "UserKnownHostsFile=/dev/null",
+        "GlobalKnownHostsFile=/dev/null",
+        "ConnectTimeout=10",
+        "ControlMaster=no",
+        "ControlPath=none",
+        "ClearAllForwardings=yes",
+        "LogLevel=ERROR",
+    ]
+    argv = [ssh, "-F", "/dev/null"]
+    for option in options:
+        argv += ["-o", option]
+    argv += ["-T", "-p", str(port), "localhost", "true"]
+    code, _out, err = relay_run(argv, RELAY_AUTH_SEC)
+    return {"exit": code, "stderr": relay_text(err[-RELAY_DETAIL_MAX:])}
 
 
 def cmd_relay_tunnel_install(args):
@@ -5520,6 +5554,7 @@ def main():
         "relay-tunnel-install": cmd_relay_tunnel_install,
         "relay-tunnel-status": cmd_relay_tunnel_status,
         "relay-tunnel-remove": cmd_relay_tunnel_remove,
+        "relay-auth": cmd_relay_auth,
         "invite-create": cmd_invite_create,
         "invite-withdraw": cmd_invite_withdraw,
     }

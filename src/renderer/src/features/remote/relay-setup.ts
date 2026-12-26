@@ -4,7 +4,7 @@ import { isRelayAccount, type CloudAuthMethods, type CloudOs, type CloudRelay, t
 import type { Messages } from "../../messages-en.ts";
 import type { RelayTrial } from "./lines-panel.ts";
 import {
-  authCheckCommand,
+  loopbackAuthCommand,
   passwordOffCommands,
   relayFieldsOf,
   relayKeyCommand,
@@ -76,7 +76,8 @@ export interface RelaySetupFacts {
 export type RelayNeed =
   | { kind: "wait" }
   | { kind: "password-off"; write: string; reload: string }
-  | { kind: "password-check"; command: string | null; detail: string }
+  /** command 在互联电脑上跑 */
+  | { kind: "password-check"; command: string; detail: string }
   | { kind: "make-key" }
   | { kind: "key-failed"; failure: string; detail: string }
   | { kind: "choose"; bad: { port: boolean; account: boolean } }
@@ -136,7 +137,7 @@ function passwordStep(facts: RelaySetupFacts): Draft {
       : auth.state === "on"
         ? { kind: "password-off", ...passwordOffCommands() }
         : auth.state === "unknown"
-          ? { kind: "password-check", command: authCheckCommand(facts.ssh), detail: auth.detail }
+          ? { kind: "password-check", command: loopbackAuthCommand(sshdPortOf(facts.ssh)), detail: auth.detail }
           : { kind: "wait" };
   return { id: "password", by: "person", done: auth.state === "off", need, blocked: null };
 }

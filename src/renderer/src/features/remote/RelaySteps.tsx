@@ -306,12 +306,11 @@ export function RelaySteps(props: {
       );
     }
     if (need.kind === "password-check") {
-      const command = need.command;
       return (
         <>
           <StepSay>{w.say.passwordUnknown(computer.name)}</StepSay>
           <StepActions>
-            {command !== null && <TerminalButton label={w.action.checkInTerminal} build={() => command} />}
+            <TerminalButton label={w.action.checkInTerminal} build={terminalOf(need.command)} />
             <button type="button" className="pv-btn line" data-relay-action="recheck" data-focus onClick={check}>
               {w.action.recheck}
             </button>
