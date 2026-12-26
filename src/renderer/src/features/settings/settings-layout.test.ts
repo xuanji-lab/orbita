@@ -255,3 +255,35 @@ describe("设置页一栏 / 两栏的切换点", () => {
     assert.doesNotMatch(settingsView, /620px/);
   });
 });
+
+/**
+ * 路径 + 按钮的行（数据目录、下载位置）：路径让位——单行、从左截、悬停看全路径；按钮与路径同一行；
+ * 控件列最多占行的一半（减去一半列间距），说明不比控件窄，除非路径已经全露出来。
+ */
+describe("路径行：路径让位，说明不被挤成窄条", () => {
+  it("两条路径行都挂 set-path-row，路径带 title 看全路径", () => {
+    assert.equal([...settingsView.matchAll(/className="set-path-row"/g)].length, 2);
+    assert.equal([...settingsView.matchAll(/<code className="data-dir-path" title=\{dir\.path\}>/g)].length, 2);
+    for (const name of ["t.settings.dataDirectory", "t.settings.downloadDirectory"]) {
+      const at = settingsView.indexOf(`name={${name}}`);
+      assert.ok(at >= 0, `找不到 ${name} 那一行`);
+      assert.match(settingsView.slice(at, at + 200), /className="set-path-row"/, `${name} 没挂 set-path-row`);
+    }
+  });
+
+  it("控件列 fit-content 到行宽一半减半个列间距：说明与控件对半，路径够短时不截", () => {
+    const body = ruleBody(settingsCss, ".set-row.set-path-row");
+    const columns = /grid-template-columns:\s*minmax\(150px,\s*1fr\)\s+fit-content\(calc\(50% - (var\(--space-\d\))\)\);/.exec(body);
+    assert.ok(columns, ".set-path-row 的列定义变了");
+    assert.equal(px(columns[1] ?? "") * 2, px(declOf(ruleBody(settingsCss, ".set-row"), "gap")));
+  });
+
+  it("按钮不折到路径下面；路径单行、可收到 0、溢出出省略号", () => {
+    assert.match(ruleBody(settingsCss, ".set-path-row .set-inline"), /flex-wrap:\s*nowrap/);
+    const path = ruleBody(settingsCss, ".data-dir-path");
+    assert.match(path, /min-width:\s*0;/);
+    assert.match(path, /overflow:\s*hidden;/);
+    assert.match(path, /white-space:\s*nowrap;/);
+    assert.match(path, /text-overflow:\s*ellipsis;/);
+  });
+});

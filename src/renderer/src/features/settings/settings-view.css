@@ -434,6 +434,16 @@
 
 /* ===== Data directory 行（SettingsView.tsx 的 DataDirectoryRow） ===== */
 
+/* 路径 + 按钮的行（数据目录、下载位置）：控件列最多占行的一半，再宽就截路径，
+   说明不被挤到 150px 的窄条里；按钮不折到路径下面 */
+.set-row.set-path-row {
+  grid-template-columns: minmax(150px, 1fr) fit-content(calc(50% - var(--space-2)));
+}
+
+.set-path-row .set-inline {
+  flex-wrap: nowrap;
+}
+
 /* 从左边截断：`direction: rtl` 让溢出与省略号落在左边；路径本身包在
    `<bdi dir="ltr">` 里，保住从左到右的阅读顺序（开头的 `/` 不会被挪到末尾）。
    不能改用本元素上的 `unicode-bidi: plaintext`——它按首个强字符把整段判回 ltr，
