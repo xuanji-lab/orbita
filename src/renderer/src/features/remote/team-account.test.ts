@@ -227,6 +227,14 @@ describe("建账号的那一段：拼出来的样子", () => {
     for (const forbidden of ["usermod", "gpasswd", "sudoers", "visudo", "sshd_config", "ufw", "iptables", "passwd -", "userdel", "rm -rf"]) ok(!text.includes(forbidden), forbidden);
   });
 
+  it("第一件事是清屏（连同回滚）并说一句在给哪个账号做什么，再轮到 sudo 问密码", () => {
+    const first = script().split("\n")[0] ?? "";
+    strictEqual(first, `[ "\${1:-}" = again ] || printf '\\033[H\\033[2J\\033[3J%s\\n' '${W.start(ACCOUNT)}'`);
+    const out = spawnSync("bash", ["-c", `${first}`], { encoding: "utf8" }).stdout;
+    strictEqual(out, `\u001b[H\u001b[2J\u001b[3J${W.start(ACCOUNT)}\n`);
+    ok(zh.cloud.teamAccount.script.start(ACCOUNT).includes(ACCOUNT));
+  });
+
   it("终端里那一行：用人自己的登录（端口照带）；整段一行；解出来就是那段", () => {
     const text = script();
     const posix = teamAccountCommand({ user: "alex", host: "box.example", port: 2200 }, text, "posix");

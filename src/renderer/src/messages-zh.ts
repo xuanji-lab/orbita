@@ -6160,6 +6160,7 @@ export const zh: Messages = {
         },
       },
       script: {
+        start: (account) => `Orbita 正在这台电脑上建团队账号 ${account}，接下来 sudo 会问你的密码。`,
         new: (account) => `账号 ${account} 建好了：它的家目录只有它自己能进，这台设备的钥匙也放好了。`,
         fixed: (account) => `账号 ${account} 补齐了：它的家目录只有它自己能进，这台设备的钥匙也放好了。`,
         same: (account) => `账号 ${account} 早就建好了，这次什么都没改。`,

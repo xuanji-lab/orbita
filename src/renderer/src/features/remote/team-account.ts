@@ -142,6 +142,7 @@ export function teamAccountScript(input: TeamAccountInput, words: ScriptWords): 
   const blob = key.line.split(" ").slice(0, 2).join(" ");
   const fail = (code: TeamAccountFailure, text: string): string => `fail ${code} ${sh(text)}`;
   return [
+    `[ "\${1:-}" = again ] || printf '\\033[H\\033[2J\\033[3J%s\\n' ${sh(words.start(account))}`,
     "set -u",
     "export LC_ALL=C",
     `ACCOUNT=${account}`,

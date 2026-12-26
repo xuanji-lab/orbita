@@ -6515,6 +6515,7 @@ export const en = {
         },
       },
       script: {
+        start: (account: string) => `Orbita is setting up the team account ${account} on this computer; sudo asks for your password next.`,
         new: (account: string) => `The account ${account} is made: only it can open its home folder, and this device's key is in place.`,
         fixed: (account: string) => `The account ${account} is complete now: only it can open its home folder, and this device's key is in place.`,
         same: (account: string) => `The account ${account} was already made; nothing changed this time.`,
