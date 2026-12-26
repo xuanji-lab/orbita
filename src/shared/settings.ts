@@ -9,6 +9,7 @@ import { COMPUTER_USE_DEFAULT_ALLOW_NETWORK, COMPUTER_USE_DEFAULT_BROWSER, COMPU
 import { isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 import { MEMORY_VECTOR_MODELS, type MemoryVectorSettings } from "./memory.ts";
 import { isDocxTemplateMode, type DocxTemplateMode } from "./docx-export.ts";
+import { isPersonName } from "./remote-setup.ts";
 
 /**
  * 主题偏好。"system" 是真正的默认，不是「light 的别名」：
@@ -482,6 +483,11 @@ export interface AppSettings {
    */
   completionSound?: boolean;
   /**
+   * 「我」的名字：每台互联电脑起名时默认用它，改它时跟着它的那几台一起改（主进程 me-names.ts）。
+   * 校验与每台上的名字同一条（personNameProblem）。缺席 = 还没有；渲染层不经 settings:set 写它
+   */
+  myName?: string;
+  /**
    * 聊天里 agent 的思考与工具调用怎么显示（2026-10-30 两档，2026-11-22 扩成三档）。**缺席 = "chapters"**：
    * - "chapters"「按块」：一轮一行——干活时一块现场（走表 + 当前这一步，点开实时往下长），落定收成一行结论，
    *   展开后按旁白切成几段（features/chat/turn-process.ts）；
@@ -835,7 +841,7 @@ export const isDocPaper = (value: unknown): value is DocPaper =>
 export type SettingsPatch = Partial<
   Omit<
     AppSettings,
-    "drawer" | "lastUsed" | "choreModel" | "subSessionModel" | "subSessionThinking" | "sidebarAgeDays" | "latexProblemsHeight" | "avatarModel"
+    "drawer" | "lastUsed" | "choreModel" | "subSessionModel" | "subSessionThinking" | "sidebarAgeDays" | "latexProblemsHeight" | "avatarModel" | "myName"
   >
 > & {
   /** `null` = 清除，退回「不限」（同 choreModel：undefined 在补丁里是「没改」，选不回默认） */
@@ -1062,6 +1068,7 @@ export function parseSettings(raw: unknown): AppSettings {
     collapsePastedText?: unknown;
     chatImageSize?: unknown;
     completionSound?: unknown;
+    myName?: unknown;
     processView?: unknown;
     /** 只读：旧版「一轮一行」展开后的排法，并进 processView（不再写） */
     processLayout?: unknown;
@@ -1215,6 +1222,7 @@ export function parseSettings(raw: unknown): AppSettings {
     ...(typeof record.completionSound === "boolean"
       ? { completionSound: record.completionSound }
       : {}),
+    ...(isPersonName(record.myName) ? { myName: record.myName.trim() } : {}),
     // 同上：非布尔丢掉，缺席 = 关
     ...(typeof record.automationKeepAwake === "boolean"
       ? { automationKeepAwake: record.automationKeepAwake }

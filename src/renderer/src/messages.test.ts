@@ -361,6 +361,7 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "cloud.ask.line.numbers": [[20, 0, 42.4, 80, 300], [20, 3, null, null, 300]],
   "cloud.ask.line.tsRelayed": [["derp", "tok"], ["derp", null], ["peer-relay", null]],
   "cloud.ask.line.suggest": [[["换个网络试试"]], [["换个网络试试", "改用中转站"]]],
+  "settings.me.list": [[["一号机"]], [["一号机", "二号机"]], [["一号机", "二号机", "三号机"]]],
 };
 
 /** 把表摊平成 (键路径, 文本)；函数按参数个数塞样例参数 */

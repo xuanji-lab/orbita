@@ -99,6 +99,7 @@ import { mismatchDetail, notFoundAfterWrite, sshFingerprint, type OfferedHostKey
 import { freshInviteSecret } from "./invite-keys.ts";
 import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResult } from "./ssh-exec.ts";
 import type { TurnOutcome } from "./turns.ts";
+import type { MeHost, MeRename } from "./me-names.ts";
 import { offlineWorkspace } from "./source.ts";
 import type {
   RemoteAuthor,
@@ -2202,6 +2203,8 @@ export class RemoteSetupFixture {
   /** 邀请方：每台互联电脑上还开着的邀请（同助手的 invites.json 里 open 的那几条） */
   private readonly invites = new Map<string, CloudInvite[]>();
   private readonly downSince = new Map<string, number>();
+  /** 同 remote.json 每台的 meRename */
+  private readonly meRenames = new Map<string, MeRename>();
 
   constructor(
     scene: RemoteFixtureScene,
@@ -2371,6 +2374,18 @@ export class RemoteSetupFixture {
     return { computers: this.computers.map((c) => ({ ...c.computer, me: identityOf(c.computer.name).local, roster: rosterOf(c.computer.name) })) };
   }
 
+  meHosts(): MeHost[] {
+    return this.get().computers.map((c) => ({ id: c.id, name: c.name, me: c.me, rename: c.me === null ? null : (this.meRenames.get(c.id) ?? null) }));
+  }
+
+  updateMeRenames(change: (host: MeHost) => MeRename | null | undefined): void {
+    for (const host of this.meHosts()) {
+      const next = change(host);
+      if (next === null) this.meRenames.delete(host.id);
+      else if (next !== undefined) this.meRenames.set(host.id, next);
+    }
+  }
+
   add(draft: CloudComputerDraft): CloudSettings {
     this.seq += 1;
     const id = `${draft.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 40) || "cloud"}-${this.seq}`;
@@ -2402,6 +2417,7 @@ export class RemoteSetupFixture {
       // 同真实一支：移除只丢本机记着的「我」，名册不动（认领错了的退路：移除再添加 = 重新起名）
       identityOf(this.computers[index]?.computer.name ?? "").local = null;
       this.computers.splice(index, 1);
+      this.meRenames.delete(id);
       // 同真实一支：互联电脑上的副本不动
       for (const [local, view] of this.linkViews) if (view.computerId === id) this.linkViews.delete(local);
       this.emitLinks();
@@ -2426,6 +2442,7 @@ export class RemoteSetupFixture {
     identity.people.set(id, name);
     if (identity.managers.size === 0) identity.managers.add(id);
     identity.local = { id, name };
+    this.meRenames.delete(entry.computer.id);
     return { ok: true, settings: this.get() };
   }
 
@@ -2514,6 +2531,7 @@ export class RemoteSetupFixture {
     const name = identity.people.get(args.personId);
     if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
     identity.local = { id: args.personId, name };
+    this.meRenames.delete(entry.computer.id);
     return { ok: true, settings: this.get() };
   }
 

@@ -13,6 +13,7 @@ import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
+import type { MeRename } from "./me-names.ts";
 
 export interface RemoteHostConfig {
   id: string;
@@ -23,6 +24,8 @@ export interface RemoteHostConfig {
   claudePath: string | null;
   /** null = 还没在这台上起名 */
   me: CloudPerson | null;
+  /** 跟着「我」的名字要改、还没改成（me-names.ts）。旧版读到不认识的键照常用这台，只是不再接着改 */
+  meRename?: MeRename;
 }
 
 export interface RemoteLinkConfig {
@@ -82,7 +85,17 @@ function parseHost(raw: unknown, seen: Set<string>): RemoteHostConfig | null {
   // 可选字段写了但坏了：整条丢掉比静默降级成「没配」安全——起回合时权限模式依赖 claudeConfigDir
   if (raw["claudeConfigDir"] !== undefined && claudeConfigDir === null) return null;
   if (raw["claudePath"] !== undefined && claudePath === null) return null;
-  return { id, name, ssh, claudeConfigDir, claudePath, me: parseMe(raw["me"]) };
+  const me = parseMe(raw["me"]);
+  const meRename = me === null ? null : parseMeRename(raw["meRename"]);
+  return { id, name, ssh, claudeConfigDir, claudePath, me, ...(meRename === null ? {} : { meRename }) };
+}
+
+function parseMeRename(raw: unknown): MeRename | null {
+  if (!isRecord(raw)) return null;
+  const name = raw["name"];
+  const state = raw["state"];
+  if (!isPersonName(name) || (state !== "waiting" && state !== "taken" && state !== "failed")) return null;
+  return { name: name.trim(), state };
 }
 
 /** 本机记着的身份：形状不对就当没起名（主机本身照用——身份坏了不该让整台互联电脑消失） */
@@ -177,6 +190,7 @@ export function serializeRemoteConfig(config: RemoteConfig): string {
     ...(host.claudeConfigDir === null ? {} : { claudeConfigDir: host.claudeConfigDir }),
     ...(host.claudePath === null ? {} : { claudePath: host.claudePath }),
     ...(host.me === null ? {} : { me: { id: host.me.id, name: host.me.name } }),
+    ...(host.me === null || host.meRename === undefined ? {} : { meRename: { name: host.meRename.name, state: host.meRename.state } }),
   }));
   const links = config.links.map((link) => ({
     linkId: link.linkId,

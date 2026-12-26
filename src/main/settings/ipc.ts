@@ -9,7 +9,7 @@ import { app, ipcMain, nativeTheme, shell } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import type { AppSettings, SettingsPatch } from "../../shared/settings.ts";
 import { resolveNativeThemeSource } from "./native-theme.ts";
-import type { SettingsStore } from "./store.ts";
+import { withoutMyName, type SettingsStore } from "./store.ts";
 
 export function applyNativeTheme(settings: AppSettings): void {
   nativeTheme.themeSource = resolveNativeThemeSource(settings.theme);
@@ -25,7 +25,7 @@ export function registerSettingsIpc(
   ipcMain.handle(
     ipcChannels.settingsSet,
     async (_event, patch: SettingsPatch): Promise<AppSettings> => {
-      const next = await store.write(patch);
+      const next = await store.write(withoutMyName(patch));
       applyNativeTheme(next);
       onChange?.(next);
       return next;

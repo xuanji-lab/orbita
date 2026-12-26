@@ -7,6 +7,16 @@ import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { DEFAULT_SETTINGS, parseSettings, type AppSettings, type SettingsPatch } from "../../shared/settings.ts";
 
+/** myName 只由主进程写（me-names.ts）：改它要连带各台互联电脑一起改，不走 settings:set */
+export type StoredPatch = SettingsPatch & { myName?: string };
+
+/** settings:set 收到的补丁是渲染层的：myName 在里面也不认 */
+export function withoutMyName(patch: SettingsPatch): SettingsPatch {
+  const copy: SettingsPatch & { myName?: unknown } = { ...patch };
+  delete copy.myName;
+  return copy;
+}
+
 export class SettingsStore {
   private readonly filePath: string;
   private cache: AppSettings | null = null;
@@ -34,7 +44,7 @@ export class SettingsStore {
    * 渲染层闭包里的旧 settings 拼完整对象会有先后覆盖的竞态（真机冒烟实测：
    * open 先落盘、随后 docked 被旧闭包整块冲掉）。
    */
-  async write(patch: SettingsPatch): Promise<AppSettings> {
+  async write(patch: StoredPatch): Promise<AppSettings> {
     const current = await this.read();
     const drawer =
       patch.drawer === undefined

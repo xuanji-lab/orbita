@@ -41,12 +41,15 @@ export interface RemoteServiceDeps {
   pictures?: PersonPictureStore | null;
   /** 只报 ssh 本身没连上的，助手报错不算 */
   onHostUnreachable?: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
+  /** 这一轮同步连上了的每一台 */
+  onHostReached?: (host: RemoteHostConfig) => void;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached">> & {
     exec: SshExecutor;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
+    onHostReached: (host: RemoteHostConfig) => void;
     loadConfig: () => Promise<RemoteConfig | null>;
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
@@ -88,6 +91,7 @@ export class RemoteService {
       viewCache: deps.viewCache ?? null,
       pictures: deps.pictures ?? null,
       onHostUnreachable: deps.onHostUnreachable ?? (() => undefined),
+      onHostReached: deps.onHostReached ?? (() => undefined),
     };
   }
 
@@ -271,6 +275,7 @@ export class RemoteService {
         ...(this.deps.pictures === null ? {} : { pictures: this.deps.pictures }),
       });
       this.remember(next, now, listed);
+      for (const { host } of listed) this.deps.onHostReached(host);
       await this.seen.load();
       next = withSeen(next, config, this.seen);
     } catch (error) {
