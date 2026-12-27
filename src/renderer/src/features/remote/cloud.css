@@ -937,7 +937,8 @@ button.cl-card {
   visibility: visible;
 }
 /* 两份的那一行：一份一行；路径太长时只在 / 处折，最后一段和「（在用）」连在一起 */
-.cl-row[data-row="agent-copies"] > .cl-row-text {
+.cl-row[data-row="agent-copies"] > .cl-row-text,
+.cl-row[data-agent="orbita"] > .cl-row-text {
   flex-basis: 16em;
 }
 .cl-row[data-row="agent-copies"] > .cl-row-text > .cl-row-name {

@@ -478,6 +478,11 @@ describe("页面：照卡上已有的行、键与样子", () => {
     ok(picker.includes("{index === rows.length - 1 &&"));
   });
 
+  it("Orbita 没放成时「重试」「问璇玑」换到下一行，不把名字挤成一字一行", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    ok(/\.cl-row\[data-agent="orbita"\] > \.cl-row-text \{\s*flex-basis: 16em;/.test(css));
+  });
+
   it("电脑卡上那块「装哪种智能体」也是一条规矩：有 Orbita 那一行就不列 Orbita，进度与出错只在那一行上", () => {
     const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
     const body = picker.slice(picker.indexOf("export function AgentPicker("));
