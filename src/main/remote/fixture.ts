@@ -3,6 +3,8 @@
  * 时间都按「现在往前推」造，截图任何时候拍，行尾的「多久没动」都对得上场景。
  */
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import type { ImageContent, TranscriptItem } from "@earendil-works/pi-protocol";
 import type {
   CloudAddNamedArgs,
@@ -43,6 +45,7 @@ import type {
   CloudRemovePersonResult,
   CloudOs,
   CloudAgentTool,
+  InstalledAgentId,
   CloudAgentsFound,
   CloudSignInFacts,
   CloudRoster,
@@ -63,6 +66,7 @@ import type {
   CloudInviteRedeemResult,
   CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
+import { writeBytesAtomic } from "../atomic-write.ts";
 import { copyCloudRelayDraft, parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import {
@@ -260,6 +264,25 @@ const FIXTURE_NO_RUNNER = new Set([HOST_ORBITA, "studio", "nuc", "lab-pc", "rend
 /** 在设置里装 Orbita：第一次传到一多半断掉，「重试」就成 */
 const FIXTURE_UPLOAD_BREAKS = new Set(["studio"]);
 const FIXTURE_RUNNER_PUT = new Set<string>();
+/**
+ * 一启动就摆着的执行器状态：studio 一直在传（停在一多半），lab-pc 上次没放成。
+ * 有人在这台上按过「装 Orbita」「重试」或发过话以后就照真的走，不再摆
+ */
+const FIXTURE_STANDING_INSTALLS: ReadonlyMap<string, RunnerInstallState> = new Map<string, RunnerInstallState>([
+  ["studio", { phase: "uploading", sent: Math.floor(40_144_039 * 0.62), total: 40_144_039 }],
+  ["lab-pc", { phase: "failed", failure: "upload", detail: "ssh: connection reset by peer (uploaded 9.8 MB of 40.1 MB; the next try resumes from there)" }],
+]);
+const FIXTURE_STANDING_DONE = new Set<string>();
+
+export function fixtureStandingInstalls(): { host: string; state: RunnerInstallState }[] {
+  return [...FIXTURE_STANDING_INSTALLS].filter(([host]) => !FIXTURE_STANDING_DONE.has(host)).map(([host, state]) => ({ host, state }));
+}
+
+/** 「智能体」页按装上的先后排：gpubox 上 Claude Code 最早、Orbita 第二；别的台不知道时刻，照固定的先后 */
+function fixtureInstalledAt(host: string, now: number): Partial<Record<InstalledAgentId, number>> | null {
+  if (host !== "gpubox") return null;
+  return { "claude-code": now - 90 * DAY, orbita: now - 40 * DAY, codex: now - 20 * DAY, kimi: now - 5 * DAY };
+}
 
 /** 演打包好的应用时 gpubox 报 macOS，这个应用给它放不了执行器，也就不算放过 */
 export function fixtureRunnerReady(name: string): boolean {
@@ -2223,6 +2246,7 @@ export class RemoteChatFixture {
   /** 设置页「装 Orbita」：放过的那台只核对一下；studio 第一次传到一多半断掉 */
   async prepareRunner(name: string, onInstall: (state: RunnerInstallState) => void): Promise<RunnerPrepareResult> {
     const host = fixtureOriginalName(name);
+    FIXTURE_STANDING_DONE.add(host);
     if (fixtureRunnerReady(host)) {
       onInstall({ phase: "preparing" });
       await new Promise((resolve) => setTimeout(resolve, 800));
@@ -2244,6 +2268,7 @@ export class RemoteChatFixture {
     const agent = args.agent;
     if (agent === undefined) return this.send(args, options);
     if (!fixtureRunnerReady(args.host)) {
+      FIXTURE_STANDING_DONE.add(fixtureOriginalName(args.host));
       const installed = await fixtureInstall(args.host, onInstall, { buildTimesOut: args.text.includes("备不好"), breakAt: args.text.includes("放不上") ? 60 : null });
       if (!installed.ok) return { started: false, failure: "runner", detail: installed.detail, install: installed.failure };
     }
@@ -2982,7 +3007,18 @@ export class RemoteSetupFixture {
     const entry = this.computers.find((c) => c.computer.id === args.id);
     if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
     const seen = this.probeOf(entry);
-    const probe = seen.reachable ? { ...seen, agents: { ...seen.agents, tools: seen.agents?.tools ?? [], runner: seen.python3 && fixtureRunnerReady(entry.computer.name) } } : seen;
+    const installedAt = fixtureInstalledAt(fixtureOriginalName(entry.computer.name), this.now());
+    const probe = seen.reachable
+      ? {
+          ...seen,
+          agents: {
+            ...seen.agents,
+            tools: seen.agents?.tools ?? [],
+            runner: seen.python3 && fixtureRunnerReady(entry.computer.name),
+            ...(installedAt === null ? {} : { installedAt }),
+          },
+        }
+      : seen;
     if (!probe.reachable || !probe.python3) return probe;
     const host = fixtureOriginalName(entry.computer.name);
     const me = meOn(host);
@@ -3423,12 +3459,22 @@ const SAM_PICTURE = abstractPicturePng();
 
 const FIXTURE_PICTURE_HOSTS = [HOST, HOST_ORBITA, "gpu-lab", "mac-mini", "studio"];
 
+/** 我的图存在 file 里（fixture 另用一个文件），重启后还在；别人的图是合成的 */
 export class PersonPicturesFixture {
   private mine: Buffer | null = null;
   private readonly onChange: (pictures: PersonPictures) => void;
+  private readonly file: string | null;
 
-  constructor(onChange: (pictures: PersonPictures) => void) {
+  constructor(onChange: (pictures: PersonPictures) => void, file: string | null = null) {
     this.onChange = onChange;
+    this.file = file;
+    if (file === null) return;
+    try {
+      const bytes = readFileSync(file);
+      if (isPersonPictureBytes(bytes)) this.mine = bytes;
+    } catch {
+      this.mine = null;
+    }
   }
 
   view(): PersonPictures {
@@ -3439,13 +3485,16 @@ export class PersonPicturesFixture {
     return { mine: this.mine, people };
   }
 
-  setMine(bytes: Uint8Array): PersonPictureResult {
+  async setMine(bytes: Uint8Array): Promise<PersonPictureResult> {
     if (!isPersonPictureBytes(bytes)) return { ok: false, failure: "invalid", detail: "picture must be PNG, JPEG or WebP and at most the size limit" };
-    this.mine = Buffer.from(bytes);
+    const copy = Buffer.from(bytes);
+    if (this.file !== null) await writeBytesAtomic(this.file, copy);
+    this.mine = copy;
     return this.changed();
   }
 
-  clearMine(): PersonPictureResult {
+  async clearMine(): Promise<PersonPictureResult> {
+    if (this.file !== null) await rm(this.file, { force: true });
     this.mine = null;
     return this.changed();
   }

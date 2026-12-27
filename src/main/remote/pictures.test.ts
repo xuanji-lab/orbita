@@ -1,12 +1,12 @@
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PersonPictures } from "../../shared/remote-pictures.ts";
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
-import { PersonPictureStore } from "./pictures.ts";
+import { mineStepOf, PersonPictureStore } from "./pictures.ts";
 import { syncRemote } from "./source.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { helperRequestOf, makeTestRig, nameOnRig, type TestRig } from "./test-rig.ts";
@@ -302,5 +302,327 @@ describe("同事的图：版本号变了才取，存在本机", () => {
     };
     await sync(new PersonPictureStore({ dir: join(dir, "b") }), host(ALEX), big);
     assert.deepEqual((await new PersonPictureStore({ dir: join(dir, "b") }).view()).people, []);
+  });
+});
+
+describe("我的图：本机没有图时不去删互联电脑上的", () => {
+  const there = (mark: string | null, at: number | null = null) => ({ mark, at });
+  const picture = (mark: string, at: number | null = null) => ({ kind: "picture" as const, mark, at });
+  const removed = (at: number | null = null) => ({ kind: "removed" as const, at });
+  const A = "a".repeat(16);
+  const B = "b".repeat(16);
+
+  test("mineStepOf：从没有过图的拿那边的；只变了一边听变了的那边；都变了后设的算数", () => {
+    assert.equal(mineStepOf({ kind: "empty" }, there(A), undefined), "adopt");
+    assert.equal(mineStepOf({ kind: "empty" }, there(A), null), "adopt");
+    assert.equal(mineStepOf({ kind: "empty" }, there(null), undefined), "agree");
+    assert.equal(mineStepOf(picture(A), there(A), undefined), "agree");
+    assert.equal(mineStepOf(removed(), there(null), A), "agree");
+    assert.equal(mineStepOf(picture(B), there(A), A), "push");
+    assert.equal(mineStepOf(removed(), there(A), A), "push");
+    assert.equal(mineStepOf(picture(A), there(B), A), "adopt");
+    assert.equal(mineStepOf(picture(A), there(null), A), "push");
+    assert.equal(mineStepOf(picture(A, 100), there(null), A), "push");
+    assert.equal(mineStepOf(picture(A), there(null, 200), A), "adopt");
+    assert.equal(mineStepOf(picture(A, 100), there(null, 200), A), "adopt");
+    assert.equal(mineStepOf(picture(A, 300), there(null, 200), A), "push");
+    assert.equal(mineStepOf(picture(B, 300), there(null, 200), A), "push");
+    assert.equal(mineStepOf(picture(B), there(null, 200), A), "push");
+    assert.equal(mineStepOf(picture(B, 100), there(null, 200), undefined), "adopt");
+    assert.equal(mineStepOf(picture(B), there(null, 200), undefined), "push");
+    assert.equal(mineStepOf(picture(B, 100), there(null, 200), null), "push");
+    assert.equal(mineStepOf(picture(B, 100), there(A, 200), A), "push");
+    assert.equal(mineStepOf(removed(100), there(A, 200), A), "push");
+    assert.equal(mineStepOf(removed(), there(A), null), "adopt");
+    assert.equal(mineStepOf(picture(A, 100), there(B, 200), undefined), "adopt");
+    assert.equal(mineStepOf(picture(A, 300), there(B, 200), undefined), "push");
+    assert.equal(mineStepOf(picture(A), there(B, 200), undefined), "push");
+    assert.equal(mineStepOf(picture(A, 100), there(B), undefined), "push");
+    assert.equal(mineStepOf(picture(A, 100), there(B, 200), "c".repeat(16)), "adopt");
+    assert.equal(mineStepOf(removed(100), there(B, 200), undefined), "adopt");
+    assert.equal(mineStepOf(removed(300), there(B, 200), undefined), "push");
+  });
+
+  test("新装的一台（数据目录是空的）：不发 picture-remove，拿互联电脑上那张当自己的；重启后还在；之后就像在这台设的", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const first = new PersonPictureStore({ dir });
+    await first.setMine(png(30));
+    await sync(first, host(ALEX));
+    const other = join(dir, "second-install");
+    const pushed: PersonPictures[] = [];
+    const fresh = new PersonPictureStore({ dir: other, onChange: (p) => pushed.push(p) });
+    const log: string[] = [];
+    await sync(fresh, host(ALEX), counting(rig.exec, log));
+    assert.ok(!log.includes("picture-remove"), log.join(","));
+    assert.equal(await theirs(ALEX), png(30).toString("base64"));
+    assert.deepEqual(Buffer.from((await fresh.view()).mine ?? []), png(30));
+    assert.deepEqual(Buffer.from(pushed.at(-1)?.mine ?? []), png(30));
+    assert.deepEqual(await readFile(join(other, "remote-picture.bin")), png(30));
+    const restarted = new PersonPictureStore({ dir: other });
+    assert.deepEqual(Buffer.from((await restarted.view()).mine ?? []), png(30));
+    log.length = 0;
+    await sync(restarted, host(ALEX), counting(rig.exec, log));
+    assert.deepEqual(log, ["list"]);
+    await restarted.clearMine();
+    await sync(restarted, host(ALEX));
+    assert.equal(await theirs(ALEX), null);
+  });
+
+  test("老助手不给我的图的字节：不删、不拿，同一个版本号不每次都取", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await helper("picture-set", { identityId: ALEX, data: png(31).toString("base64") });
+    const log: string[] = [];
+    const old: SshExecutor = async (request) => {
+      const call = helperRequestOf(request);
+      if (call !== null) log.push(call.cmd);
+      if (call?.cmd === "picture-get") return { code: 0, stdout: JSON.stringify({ ok: true, data: { pictures: [] } }), stderr: "", timedOut: false, spawnError: null };
+      return rig.exec(request);
+    };
+    const fresh = new PersonPictureStore({ dir });
+    await sync(fresh, host(ALEX), old);
+    await sync(fresh, host(ALEX), old);
+    assert.deepEqual(log, ["list", "picture-get", "list"]);
+    assert.equal((await fresh.view()).mine, null);
+    assert.equal(await theirs(ALEX), png(31).toString("base64"));
+  });
+
+  test("「去掉」时那台连不上：记成我去掉的，重启以后连上了照样去掉；再设一张图就不再是去掉", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const store = new PersonPictureStore({ dir });
+    await store.setMine(png(32));
+    await sync(store, host(ALEX));
+    await store.clearMine();
+    const offline: SshExecutor = async () => ({ code: 255, stdout: "", stderr: "timed out", timedOut: true, spawnError: null });
+    await sync(store, host(ALEX), offline);
+    assert.equal(await theirs(ALEX), png(32).toString("base64"));
+    const restarted = new PersonPictureStore({ dir });
+    const log: string[] = [];
+    await sync(restarted, host(ALEX), counting(rig.exec, log));
+    assert.deepEqual(log, ["list", "picture-remove"]);
+    assert.equal(await theirs(ALEX), null);
+    await restarted.setMine(png(33));
+    await sync(new PersonPictureStore({ dir }), host(ALEX));
+    assert.equal(await theirs(ALEX), png(33).toString("base64"));
+  });
+
+  test("「去掉」后从没和那台对上过（数据目录换过）也照样去掉", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await helper("picture-set", { identityId: ALEX, data: png(34).toString("base64") });
+    const store = new PersonPictureStore({ dir, now: () => Date.now() + 60_000 });
+    await store.setMine(png(35));
+    await store.clearMine();
+    await sync(new PersonPictureStore({ dir }), host(ALEX));
+    assert.equal(await theirs(ALEX), null);
+  });
+
+  test("同一个人两台各一张图：后设的那张留在互联电脑上；另一台换成它，原来那张留在 previous 文件里", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const dirB = join(dir, "install-b");
+    const a = new PersonPictureStore({ dir, now: () => 1_000_000 });
+    const b = new PersonPictureStore({ dir: dirB, now: () => 2_000_000 });
+    await a.setMine(png(36));
+    await sync(a, host(ALEX));
+    await b.setMine(png(37));
+    await sync(b, host(ALEX));
+    assert.equal(await theirs(ALEX), png(37).toString("base64"));
+    await sync(a, host(ALEX));
+    assert.deepEqual(Buffer.from((await a.view()).mine ?? []), png(37));
+    assert.deepEqual(await readFile(join(dir, "remote-picture.previous.bin")), png(36));
+    await sync(b, host(ALEX));
+    await sync(a, host(ALEX));
+    assert.equal(await theirs(ALEX), png(37).toString("base64"));
+    assert.deepEqual(Buffer.from((await new PersonPictureStore({ dir }).view()).mine ?? []), png(37));
+  });
+
+  test("先设的那台后连上：不顶掉后设的那张，换成它；自己那张留在 previous 文件里", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const dirB = join(dir, "install-b");
+    const early = new PersonPictureStore({ dir: dirB, now: () => 1_000_000 });
+    await early.setMine(png(38));
+    const late = new PersonPictureStore({ dir, now: () => 2_000_000 });
+    await late.setMine(png(39));
+    await sync(late, host(ALEX));
+    const log: string[] = [];
+    await sync(early, host(ALEX), counting(rig.exec, log));
+    assert.ok(!log.includes("picture-set"), log.join(","));
+    assert.equal(await theirs(ALEX), png(39).toString("base64"));
+    assert.deepEqual(Buffer.from((await early.view()).mine ?? []), png(39));
+    assert.deepEqual(await readFile(join(dirB, "remote-picture.previous.bin")), png(38));
+  });
+
+  test("另一台按了「去掉」：这一台也去掉（原来那张留在 previous 文件里），之后不再把它传回去", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const dirB = join(dir, "install-b");
+    const a = new PersonPictureStore({ dir });
+    await a.setMine(png(40));
+    await sync(a, host(ALEX));
+    const b = new PersonPictureStore({ dir: dirB });
+    await sync(b, host(ALEX));
+    await a.clearMine();
+    await sync(a, host(ALEX));
+    await sync(b, host(ALEX));
+    assert.equal((await b.view()).mine, null);
+    assert.deepEqual(await readFile(join(dirB, "remote-picture.previous.bin")), png(40));
+    await sync(new PersonPictureStore({ dir: dirB }), host(ALEX));
+    assert.equal(await theirs(ALEX), null);
+  });
+
+  test("老客户端去掉的（那边没有「去掉」的记录）：不跟着去掉，本机那张传回去，本机文件不动", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const store = new PersonPictureStore({ dir });
+    await store.setMine(png(60));
+    await sync(store, host(ALEX));
+    await helper("picture-remove", { identityId: ALEX });
+    const log: string[] = [];
+    await sync(store, host(ALEX), counting(rig.exec, log));
+    assert.ok(log.includes("picture-set"), log.join(","));
+    assert.equal(await theirs(ALEX), png(60).toString("base64"));
+    assert.deepEqual(await readFile(join(dir, "remote-picture.bin")), png(60));
+    await assert.rejects(readFile(join(dir, "remote-picture.previous.bin")));
+  });
+
+  test("另一台新的按了「去掉」，却早于我后来又设的那张：传我的", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    let clock = 1_000_000;
+    const store = new PersonPictureStore({ dir, now: () => clock });
+    await store.setMine(png(61));
+    await sync(store, host(ALEX));
+    await helper("picture-remove", { identityId: ALEX, at: 2_000_000 });
+    clock = 3_000_000;
+    await store.setMine(png(62));
+    await sync(store, host(ALEX));
+    assert.equal(await theirs(ALEX), png(62).toString("base64"));
+    assert.deepEqual(Buffer.from((await store.view()).mine ?? []), png(62));
+  });
+
+  test("老助手记不下「去掉」：另一台按了也不跟着去掉", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const oldHelper: SshExecutor = async (request) => {
+      const result = await rig.exec(request);
+      if (helperRequestOf(request)?.cmd !== "list") return result;
+      const parsed = JSON.parse(result.stdout) as { data?: { people?: Record<string, unknown>[] } };
+      for (const person of parsed.data?.people ?? []) delete person["pictureRemovedAt"];
+      return { ...result, stdout: JSON.stringify(parsed) };
+    };
+    const a = new PersonPictureStore({ dir });
+    await a.setMine(png(63));
+    await sync(a, host(ALEX), oldHelper);
+    const b = new PersonPictureStore({ dir: join(dir, "install-b"), now: () => Date.now() + 60_000 });
+    await sync(b, host(ALEX), oldHelper);
+    await b.clearMine();
+    await sync(b, host(ALEX), oldHelper);
+    assert.equal(await theirs(ALEX), null);
+    await sync(a, host(ALEX), oldHelper);
+    assert.deepEqual(Buffer.from((await a.view()).mine ?? []), png(63));
+    assert.equal(await theirs(ALEX), png(63).toString("base64"));
+  });
+
+  test("助手记下「去掉」的时间；再设一张图就不算去掉了；老客户端去掉不留记录", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const removedAt = async (): Promise<number | undefined> => {
+      const listed = (await helper("list", { identityId: ALEX })) as { people: { id: string; pictureRemovedAt?: number }[] };
+      return listed.people.find((p) => p.id === ALEX)?.pictureRemovedAt;
+    };
+    await helper("picture-remove", { identityId: ALEX, at: 1_500_000_000_000 });
+    assert.equal(await removedAt(), 1_500_000_000_000);
+    await helper("picture-set", { identityId: ALEX, data: png(64).toString("base64") });
+    assert.equal(await removedAt(), undefined);
+    await helper("picture-remove", { identityId: ALEX, at: 1_600_000_000_000 });
+    await helper("picture-remove", { identityId: ALEX });
+    assert.equal(await removedAt(), undefined);
+  });
+
+  test("取回来的字节和名册上的版本号对不上：不拿", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await helper("picture-set", { identityId: ALEX, data: png(65).toString("base64") });
+    const swapped: SshExecutor = async (request) => {
+      if (helperRequestOf(request)?.cmd === "picture-get") {
+        return { code: 0, stdout: JSON.stringify({ ok: true, data: { pictures: [{ id: ALEX, data: png(66).toString("base64") }] } }), stderr: "", timedOut: false, spawnError: null };
+      }
+      return rig.exec(request);
+    };
+    const fresh = new PersonPictureStore({ dir });
+    await sync(fresh, host(ALEX), swapped);
+    assert.equal((await fresh.view()).mine, null);
+    await assert.rejects(readFile(join(dir, "remote-picture.bin")));
+  });
+
+  test("上次和每台对上的那一份重启后还记着：重启后那边换了（时间还更早），照样拿那边的", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const store = new PersonPictureStore({ dir });
+    await store.setMine(png(67));
+    await sync(store, host(ALEX));
+    await helper("picture-set", { identityId: ALEX, data: png(68).toString("base64"), at: 1_000 });
+    const restarted = new PersonPictureStore({ dir });
+    await sync(restarted, host(ALEX));
+    assert.deepEqual(Buffer.from((await restarted.view()).mine ?? []), png(68));
+  });
+
+  test("助手记下设图的时间（pictureAt），不晚于它自己的钟", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await helper("picture-set", { identityId: ALEX, data: png(41).toString("base64"), at: 1_500_000_000_000 });
+    const listed = (await helper("list", { identityId: ALEX })) as { people: { id: string; pictureAt?: number }[] };
+    assert.equal(listed.people.find((p) => p.id === ALEX)?.pictureAt, 1_500_000_000_000);
+    await helper("picture-set", { identityId: ALEX, data: png(42).toString("base64"), at: Date.now() + 10 * 86_400_000 });
+    const later = (await helper("list", { identityId: ALEX })) as { people: { id: string; pictureAt?: number }[] };
+    assert.ok((later.people.find((p) => p.id === ALEX)?.pictureAt ?? Infinity) <= Date.now() + 1000);
+  });
+});
+
+describe("picture-remove 只在按了「去掉」之后发", () => {
+  test("空目录、记录在图不在、文件读不出、文件不是图、另一台没设过图、重启：都不发；按了「去掉」才发一次", async (t) => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const warned: string[] = [];
+    t.mock.method(console, "warn", (line: unknown) => void warned.push(String(line)));
+    const log: string[] = [];
+    const watched = counting(rig.exec, log);
+    const original = new PersonPictureStore({ dir });
+    await original.setMine(png(50));
+    await sync(original, host(ALEX), watched);
+
+    await sync(new PersonPictureStore({ dir: join(dir, "empty") }), host(ALEX), watched);
+
+    const lost = join(dir, "lost");
+    await mkdir(lost);
+    await writeFile(join(lost, "remote-picture-state.json"), JSON.stringify({ version: 1, mine: { mark: "d".repeat(16), at: 1 }, removed: null, synced: { h1: "d".repeat(16) } }));
+    const restored = new PersonPictureStore({ dir: lost });
+    await sync(restored, host(ALEX), watched);
+    assert.ok(warned.some((line) => line.includes("却不在了")), warned.join("\n"));
+    assert.deepEqual(await readFile(join(lost, "remote-picture.bin")), png(50));
+
+    const locked = join(dir, "locked");
+    await mkdir(join(locked, "remote-picture.bin"), { recursive: true });
+    await sync(new PersonPictureStore({ dir: locked }), host(ALEX), watched);
+    assert.ok(warned.some((line) => line.includes("读不出")), warned.join("\n"));
+
+    const broken = join(dir, "broken");
+    await mkdir(broken);
+    await writeFile(join(broken, "remote-picture.bin"), "not a picture");
+    await sync(new PersonPictureStore({ dir: broken }), host(ALEX), watched);
+    assert.equal(await readFile(join(broken, "remote-picture.bin"), "utf8"), "not a picture");
+
+    await sync(new PersonPictureStore({ dir }), host(ALEX), watched);
+    assert.ok(!log.includes("picture-remove"), log.join(","));
+    assert.equal(await theirs(ALEX), png(50).toString("base64"));
+
+    await original.clearMine();
+    await sync(original, host(ALEX), watched);
+    assert.equal(log.filter((cmd) => cmd === "picture-remove").length, 1);
+    assert.ok(warned.some((line) => line.includes("去掉我在那台上的图")), warned.join("\n"));
+    assert.equal(await theirs(ALEX), null);
+  });
+
+  test("读不出的那份不被互联电脑上的盖掉，这一次运行也不传", async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await helper("picture-set", { identityId: ALEX, data: png(51).toString("base64") });
+    await writeFile(join(dir, "remote-picture.bin"), "half a picture");
+    const log: string[] = [];
+    const store = new PersonPictureStore({ dir });
+    await sync(store, host(ALEX), counting(rig.exec, log));
+    assert.deepEqual(log, ["list"]);
+    assert.equal(await readFile(join(dir, "remote-picture.bin"), "utf8"), "half a picture");
+    await store.setMine(png(52));
+    await sync(store, host(ALEX));
+    assert.equal(await theirs(ALEX), png(52).toString("base64"));
   });
 });

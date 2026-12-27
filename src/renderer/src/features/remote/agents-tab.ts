@@ -4,7 +4,7 @@
  */
 import type { LinkedAgentId } from "../../../../shared/remote-agent.ts";
 import { cliAgentsOf, type AgentUpdateRefusal, type AgentUpdateState, type AgentVersion, type CliAgentView } from "../../../../shared/remote-cli-agents.ts";
-import type { CloudProbe } from "../../../../shared/remote-setup.ts";
+import type { CloudProbe, InstalledAgentId } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AGENT_CHOICES, type AgentChoiceId } from "./agent-choices.ts";
 import { agentUpdateWords, type AgentUpdateWords } from "./agent-update-words.ts";
@@ -40,8 +40,22 @@ export interface AgentRow {
   confirm: LoginConfirm | null;
 }
 
+/**
+ * Orbita 的执行器在这台上的样子：there = 这个应用的那一份在；older = 只有更旧的应用放的；
+ * installing = 正在放（准备 / 上传 / 核对）；failed = 这次没放成；absent = 没有，也没在放
+ */
+export type OrbitaState = "there" | "older" | "installing" | "failed" | "absent";
+
+export interface OrbitaRow {
+  kind: "orbita";
+  state: Exclude<OrbitaState, "absent">;
+  /** 什么时候放上去的（互联电脑的钟）；不知道是 null */
+  at: number | null;
+}
+
 export type AgentsTabRow =
   | AgentRow
+  | OrbitaRow
   | { kind: "failed"; id: LinkedAgentId; sentence: string; detail: string }
   | { kind: "copies"; id: LinkedAgentId; copies: { path: string; inUse: boolean }[] }
   | { kind: "login-dir" }
@@ -55,8 +69,8 @@ export interface AgentsTabInput {
   updates: ReadonlyMap<LinkedAgentId, AgentUpdateState>;
   refusals: ReadonlyMap<LinkedAgentId, AgentUpdateRefusal>;
   busy: boolean;
-  /** 这个应用要用的执行器已经放在那边 */
-  orbitaThere: boolean;
+  /** 这个应用要用的执行器在那边的样子（orbitaStateOf） */
+  orbita: OrbitaState;
   /** 卡上方的状态块已经摆着整个「装哪种智能体」（这台上没有能跑会话的） */
   pickerAbove: boolean;
   /** 「Claude Code 登录目录」那一行今天出不出（loginDirChoicesOf） */
@@ -124,13 +138,40 @@ export function installChoicesOf(installed: ReadonlySet<LinkedAgentId>, orbitaTh
   });
 }
 
+/**
+ * running = 这次运行里正在放 / 刚放好 / 没放成（null = 这次没动过）。正在放、没放成的以这次为准；
+ * 不然看探测：这个应用的那一份在、或这次刚放好是 there，只有旧的是 older
+ */
+export function orbitaStateOf(probe: Reachable, running: "installing" | "ready" | "failed" | null): OrbitaState {
+  if (running === "installing") return "installing";
+  if (probe.agents?.runner === true || running === "ready") return "there";
+  if (running === "failed") return "failed";
+  return probe.agents?.runnerOther === true ? "older" : "absent";
+}
+
+const FIXED_ORDER: readonly InstalledAgentId[] = ["claude-code", "codex", "kimi", "antigravity", "orbita"];
+
+/** 按装上这台的先后，早的在前；知道时刻的在前，不知道的照 Claude Code、Codex、Kimi、Antigravity、Orbita */
+export function installOrderOf(ids: readonly InstalledAgentId[], at: Partial<Record<InstalledAgentId, number>>): InstalledAgentId[] {
+  return [...ids].sort((a, b) => {
+    const ta = at[a];
+    const tb = at[b];
+    if (ta !== undefined && tb !== undefined && ta !== tb) return ta - tb;
+    if (ta !== undefined && tb === undefined) return -1;
+    if (ta === undefined && tb !== undefined) return 1;
+    return FIXED_ORDER.indexOf(a) - FIXED_ORDER.indexOf(b);
+  });
+}
+
 export function agentsTabOf(input: AgentsTabInput, t: Messages): AgentsTabRow[] {
   const { probe } = input;
-  const rows: AgentsTabRow[] = [];
+  const groups = new Map<InstalledAgentId, AgentsTabRow[]>();
   const installed = new Set<LinkedAgentId>();
+  const installedAt = probe.agents?.installedAt ?? {};
   for (const view of cliAgentsOf(probe)) {
     if (!installedOf(probe, view)) continue;
     installed.add(view.id);
+    const rows: AgentsTabRow[] = [];
     const path = inUsePathOf(probe, view);
     const signIn = signInOf(probe, view);
     const state = input.updates.get(view.id) ?? IDLE;
@@ -139,11 +180,16 @@ export function agentsTabOf(input: AgentsTabInput, t: Messages): AgentsTabRow[] 
     if (update.failure !== null) rows.push({ kind: "failed", id: view.id, sentence: update.failure.sentence, detail: update.failure.detail });
     if (view.copies.length > 1) rows.push({ kind: "copies", id: view.id, copies: view.copies.map((copy) => ({ path: homeShort(copy.path, probe.home), inUse: copy.inUse })) });
     if (view.id === "claude-code" && input.loginDirs) rows.push({ kind: "login-dir" });
+    groups.set(view.id, rows);
   }
+  if (input.orbita !== "absent") groups.set("orbita", [{ kind: "orbita", state: input.orbita, at: installedAt.orbita ?? null }]);
+  const rows: AgentsTabRow[] = installOrderOf([...groups.keys()], installedAt).flatMap((id) => groups.get(id) ?? []);
   if (!input.pickerAbove) {
-    const choices = installChoicesOf(installed, input.orbitaThere);
+    const again = groups.size > 0;
+    // 有 Orbita 那一行（在、旧版、正在放、没放成）就不再列它：进度、出错、重试都在那一行上
+    const choices = installChoicesOf(installed, input.orbita !== "absent");
     if (choices.length === 1 && choices[0] === "other") rows.push({ kind: "install-other" });
-    else rows.push({ kind: "install", choices, again: installed.size > 0 || input.orbitaThere });
+    else rows.push({ kind: "install", choices, again });
   }
   if (rows.length === 0) rows.push({ kind: "none" });
   return rows;
@@ -163,6 +209,15 @@ export function agentLineOf(row: AgentRow, t: Messages, now: number): string {
   if (row.version !== null && !row.update.replacesVersion) parts.push(row.version);
   const saidBelow = row.update.failure !== null && row.update.status === t.cloud.agentUpdate.failed;
   if (row.update.status !== null && !saidBelow) parts.push(row.update.status);
+  return parts.join(t.cloud.cards.separator);
+}
+
+/** Orbita 那一行的第二行（正在放、没放成的那一句由界面按执行器的进度说）：在 · 哪天放上的；旧版时说下次发话换成新的 */
+export function orbitaLineOf(row: OrbitaRow, t: Messages, now: number): string {
+  const w = t.cloud.agentsTab.orbita;
+  const parts = [w.there];
+  if (row.at !== null) parts.push(shortDate(row.at, now));
+  if (row.state === "older") parts.push(w.older);
   return parts.join(t.cloud.cards.separator);
 }
 

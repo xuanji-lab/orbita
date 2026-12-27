@@ -2,14 +2,16 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   flipOf,
   openCellOf,
+  openRowsOf,
   resizedOf,
   revealOnEvent,
   revealScrollOf,
-  rowSpanOf,
   scrollKeyIsHand,
   wallColumnsFor,
   wallMotionMs,
+  wallTemplateRowsOf,
   type Box,
+  type OpenRows,
   type RevealEvent,
   type RevealMemory,
   type Span,
@@ -77,7 +79,7 @@ function reducedMotion(): boolean {
 export function CardWall(props: { items: readonly WallItem[]; openKey: string | null; label: string }) {
   const listRef = useRef<HTMLUListElement>(null);
   const [columns, setColumns] = useState(2);
-  const [rows, setRows] = useState(2);
+  const [rows, setRows] = useState<OpenRows | null>(null);
   const last = useRef<{ open: string | null; boxes: Map<string, Box> } | null>(null);
   const openKeyRef = useRef(props.openKey);
   openKeyRef.current = props.openKey;
@@ -115,7 +117,7 @@ export function CardWall(props: { items: readonly WallItem[]; openKey: string | 
   }, []);
 
   useLayoutEffect(() => {
-    setRows(2);
+    setRows(null);
     const list = listRef.current;
     if (list === null || props.openKey === null) return;
     const cell = list.querySelector<HTMLElement>(`:scope > [data-key="${CSS.escape(props.openKey)}"]`);
@@ -131,7 +133,8 @@ export function CardWall(props: { items: readonly WallItem[]; openKey: string | 
       const edges = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"] as const;
       const content = last.offsetTop + last.offsetHeight - first.offsetTop + edges.reduce((sum, edge) => sum + parseFloat(style[edge]), 0);
       const grid = getComputedStyle(list);
-      setRows(rowSpanOf(content, parseFloat(grid.gridAutoRows), parseFloat(grid.rowGap)));
+      const next = openRowsOf(content, parseFloat(grid.gridAutoRows), parseFloat(grid.rowGap));
+      setRows((now) => (now !== null && now.span === next.span && now.last === next.last ? now : next));
     };
     let frame = 0;
     const later = (): void => {
@@ -259,9 +262,14 @@ export function CardWall(props: { items: readonly WallItem[]; openKey: string | 
   });
 
   const openIndex = props.items.findIndex((item) => item.key === props.openKey);
-  const cell = openIndex < 0 ? null : openCellOf(openIndex, columns, rows);
+  const cell = openIndex < 0 ? null : openCellOf(openIndex, columns, rows?.span ?? 1);
   return (
-    <ul ref={listRef} className="pv-cards large cl-wall" aria-label={props.label}>
+    <ul
+      ref={listRef}
+      className="pv-cards large cl-wall"
+      aria-label={props.label}
+      style={cell !== null && rows !== null ? { gridTemplateRows: wallTemplateRowsOf(cell.row, rows, "var(--cl-row-height)") } : undefined}
+    >
       {props.items.map((item, index) => (
         <li
           key={item.key}

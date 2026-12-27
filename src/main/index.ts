@@ -737,6 +737,7 @@ void app.whenReady().then(async () => {
     configPath: join(configDir, "remote.json"),
     // 本机记着的每台互联电脑的名册（roster-cache.ts）：连不上时设置页照样列成员与管理员；fixture 不走这里
     rosterPath: join(configDir, "remote-roster.json"),
+    agentsSeenPath: join(configDir, "remote-agents-seen.json"),
     // 起名 / 认领 / 探测时报给助手的本机公钥（ssh 默认身份的 *.pub，与添加引导里列的同一份）：记在我名下，移除我时据此删钥
     localKeys: async () => (await personPublicKeys()).map((key) => key.line),
     exec: routedExec,

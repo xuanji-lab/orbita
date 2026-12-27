@@ -210,7 +210,7 @@
   color: var(--color-text-secondary);
 }
 
-/* 行高固定：点开的那张按内容占几行，墙上其余的卡对得齐 */
+/* 行高固定：点开的那张占的最后一行补到它的内容那么高（CardWall 写 grid-template-rows），墙上其余的卡一行一张、对得齐 */
 .cloud-page {
   --cl-row-height: 164px;
   --cl-step-mark: 9px;
@@ -226,6 +226,10 @@
   display: grid;
   min-width: 0;
   min-height: 0;
+}
+.cl-cell:not([data-open]) {
+  align-self: start;
+  height: var(--cl-row-height);
 }
 .cl-cell > .cl-card {
   min-width: 0;
@@ -294,7 +298,7 @@ button.cl-card {
   display: flex;
   flex-direction: column;
   gap: 0;
-  padding: var(--space-3) var(--space-3) 0;
+  padding: var(--space-3);
   cursor: default;
 }
 .pv-cards.large .cl-card[data-open] > * {
@@ -371,7 +375,7 @@ button.cl-card {
 }
 
 .cl-body {
-  padding: var(--space-1) 0 var(--space-3);
+  padding: var(--space-1) 0 0;
 }
 .cl-problem {
   flex: none;
@@ -394,8 +398,15 @@ button.cl-card {
 }
 .cl-rows > .cl-row:last-child,
 .cl-details > .cl-row:last-child,
+.cl-body > .cl-row:last-child,
 .cl-problem .cl-row {
   border-bottom: 0;
+}
+.cl-rows > .cl-row:last-child,
+.cl-details > .cl-row:last-child,
+.cl-body > .cl-row:last-child {
+  min-height: 0;
+  padding-bottom: 0;
 }
 .cl-row-name {
   flex: none;
@@ -900,13 +911,21 @@ button.cl-card {
   align-items: center;
   gap: var(--space-1-5);
 }
+/* 还没有自己记号的那几种（Orbita）：留一格同样大的空，名字和别的行对齐 */
+.cl-agent-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
 .cl-agent-name .pv-logo {
   flex: none;
   color: inherit;
 }
-/* 「更新」的几个字叠在同一格里，键按最宽的那个排：字换了，键的位置和宽度都不变 */
-.cl-agent-update {
+/* 「更新」的几个字叠在同一格里，键按最宽的那个排、字居中：字换了，键的位置和宽度都不变。
+   两个类压过 .pv-btn 的 inline-flex：样式表的先后不定，单类时三个字会并排、键宽成三倍、字靠左 */
+.pv-btn.cl-agent-update {
   display: inline-grid;
+  gap: 0;
   align-items: center;
   justify-items: center;
 }
@@ -918,7 +937,8 @@ button.cl-card {
   visibility: visible;
 }
 /* 两份的那一行：一份一行；路径太长时只在 / 处折，最后一段和「（在用）」连在一起 */
-.cl-row[data-row="agent-copies"] > .cl-row-text {
+.cl-row[data-row="agent-copies"] > .cl-row-text,
+.cl-row[data-agent="orbita"] > .cl-row-text {
   flex-basis: 16em;
 }
 .cl-row[data-row="agent-copies"] > .cl-row-text > .cl-row-name {

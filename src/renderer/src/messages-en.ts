@@ -1656,10 +1656,9 @@ export const en = {
     me: {
       group: "You",
       name: "Name",
-      nameInfo: "What teammates see on every linked computer you join. Change it here and every computer that uses it follows.",
       picture: "Picture",
-      pictureInfo: "Cropped to a square. Every linked computer you join uses this one.",
       choose: "Choose a picture…",
+      replace: "Choose another…",
       remove: "Remove",
       between: " ",
       list: (names: readonly string[]) =>
@@ -5993,6 +5992,10 @@ export const en = {
         signedIn: "Signed in",
         signedOut: "Not signed in",
         hidden: "Sign-in can't be seen",
+      },
+      orbita: {
+        there: "On this computer",
+        older: "an older version; replaced with the new one the next time you send a message here",
       },
       login: "Sign in",
       confirm: {

@@ -105,6 +105,31 @@ describe("发话走自己的模型（RemoteChatService）", () => {
     }
   });
 
+  test("Orbita 跑的会话：我发的每一句都署上我（和 Claude Code 的会话一样按账本对上）", async () => {
+    const model = await cannedModel([[{ text: "一" }], [{ text: "二" }]]);
+    const rig = await makeAgentRig(model.url);
+    try {
+      const sent = await rig.chat.send({ ...ref(rig), isNew: true, text: "第一句  带两个空格\n和换行", agent: CHOICE });
+      assert.ok(sent.started, JSON.stringify(sent));
+      await settled(rig, sent.turnId);
+      rig.snapshot.workspaces[0]?.sessions.push(summary(rig, { agent: { provider: { id: "canned", name: "我的服务" }, modelId: "canned-model" } }));
+      const again = await rig.chat.send({ ...ref(rig), isNew: false, text: "第二句".repeat(40), agent: CHOICE });
+      assert.ok(again.started);
+      await settled(rig, again.turnId);
+      const read = await rig.chat.read(ref(rig));
+      assert.ok(read.ok);
+      const users = read.records.filter((record) => record.role === "user").map((record) => record.id);
+      assert.equal(users.length, 2);
+      assert.deepEqual(
+        read.authors.map((entry) => [entry.recordId, entry.author]),
+        users.map((id) => [id, { id: ME_ID, name: "Alex" }]),
+      );
+    } finally {
+      await model.close();
+      await rig.rig.cleanup();
+    }
+  });
+
   test("引擎按快照先拒：Claude Code 的会话不发自己的模型，自己的模型的会话不发给 Claude Code", async () => {
     const model = await cannedModel([]);
     const rig = await makeAgentRig(model.url);

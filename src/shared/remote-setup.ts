@@ -173,7 +173,17 @@ export interface CloudAgentsFound {
    * 按用的先后排，第一份就是在用的那份。缺席（或缺这一种）= 没看过（合成数据、旧的探测），空数组 = 看过、没有
    */
   copies?: Partial<Record<LinkedAgentId, string[]>>;
+  /** 有别的应用放的执行器、没有这个应用的那一份（更旧的版本）。缺 = 没有，或旧的探测 */
+  runnerOther?: boolean;
+  /**
+   * 每一种什么时候装到这台上的（epoch ms，互联电脑的钟）：探测看到的文件修改时间，本机记着每台、每种最早看到的那个，
+   * 之后更新不会把它往后挪。缺（或缺这一种）= 不知道
+   */
+  installedAt?: Partial<Record<InstalledAgentId, number>>;
 }
+
+/** 电脑卡「智能体」那一页一行一种的那几种：四个命令行智能体与 Orbita 的执行器 */
+export type InstalledAgentId = LinkedAgentId | "orbita";
 
 /** 从 Orbita 开的那次登录之后，助手看见登录文件变了时记下的；最后一次为准 */
 export interface CloudSignInRecord {

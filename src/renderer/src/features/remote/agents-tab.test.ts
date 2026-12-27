@@ -1,5 +1,5 @@
 import { describe, it } from "node:test";
-import { deepStrictEqual, equal, ok } from "node:assert/strict";
+import { deepStrictEqual, equal, ok, strictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { CloudProbe, CloudSignInFacts } from "../../../../shared/remote-setup.ts";
 import type { LinkedAgentId } from "../../../../shared/remote-agent.ts";
@@ -14,8 +14,11 @@ import {
   copiesLineOf,
   homeShort,
   installChoicesOf,
+  installOrderOf,
   loginConfirmBody,
   loginConfirmOf,
+  orbitaLineOf,
+  orbitaStateOf,
   type AgentRow,
   type AgentsTabInput,
   type AgentsTabRow,
@@ -75,7 +78,7 @@ function full(signIns: Reachable["signIns"] = {}): Reachable {
 
 function tab(extra: Partial<AgentsTabInput> & { probe: Reachable }, t = zh): AgentsTabRow[] {
   return agentsTabOf(
-    { versions: [], updates: new Map(), refusals: new Map(), busy: false, orbitaThere: false, pickerAbove: false, loginDirs: false, ...extra },
+    { versions: [], updates: new Map(), refusals: new Map(), busy: false, orbita: "absent", pickerAbove: false, loginDirs: false, ...extra },
     t,
   );
 }
@@ -89,13 +92,14 @@ function agentRow(rows: AgentsTabRow[], id: LinkedAgentId): AgentRow {
 const kinds = (rows: AgentsTabRow[]): string[] => rows.map((row) => ("id" in row ? `${row.kind}:${row.id}` : row.kind));
 
 describe("「智能体」页摆哪几行", () => {
-  it("装着的一种一行，顺序 Claude Code、Codex、Kimi、Antigravity；Orbita 没有行；两份的下面多一行；最后是装", () => {
-    deepStrictEqual(kinds(tab({ probe: full(), orbitaThere: true })), [
+  it("装着的一种一行，不知道装上的先后时顺序 Claude Code、Codex、Kimi、Antigravity、Orbita；两份的下面多一行；最后是装", () => {
+    deepStrictEqual(kinds(tab({ probe: full(), orbita: "there" })), [
       "agent:claude-code",
       "copies:claude-code",
       "agent:codex",
       "agent:kimi",
       "agent:antigravity",
+      "orbita",
       "install-other",
     ]);
   });
@@ -116,20 +120,20 @@ describe("「智能体」页摆哪几行", () => {
   });
 
   it("「Claude Code 登录目录」紧跟 Claude Code 的几行（含两份那一行）；条件同今天", () => {
-    deepStrictEqual(kinds(tab({ probe: full(), loginDirs: true, orbitaThere: true })).slice(0, 4), ["agent:claude-code", "copies:claude-code", "login-dir", "agent:codex"]);
+    deepStrictEqual(kinds(tab({ probe: full(), loginDirs: true, orbita: "there" })).slice(0, 4), ["agent:claude-code", "copies:claude-code", "login-dir", "agent:codex"]);
     ok(!kinds(tab({ probe: full(), loginDirs: false })).includes("login-dir"));
     ok(!kinds(tab({ probe: probe({ agents: { tools: ["codex"], runner: false } }), loginDirs: true })).includes("login-dir"));
   });
 
   it("没更新成：紧挨在那一行下面，在两份那一行之前", () => {
     const updates = new Map<LinkedAgentId, AgentUpdateState>([["claude-code", { state: "failed", detail: "boom" }]]);
-    const rows = tab({ probe: full(), updates, orbitaThere: true });
+    const rows = tab({ probe: full(), updates, orbita: "there" });
     deepStrictEqual(kinds(rows).slice(0, 3), ["agent:claude-code", "failed:claude-code", "copies:claude-code"]);
     deepStrictEqual(rows[1], { kind: "failed", id: "claude-code", sentence: "Claude Code 没更新成。", detail: "boom" });
   });
 
   it("两份那一行：家目录写成 ~，在用的标出来，路径一个不少", () => {
-    const rows = tab({ probe: full(), orbitaThere: true });
+    const rows = tab({ probe: full(), orbita: "there" });
     const copies = rows.find((row): row is Extract<AgentsTabRow, { kind: "copies" }> => row.kind === "copies");
     ok(copies !== undefined);
     deepStrictEqual(copiesLineOf(copies, zh), {
@@ -155,6 +159,38 @@ describe("「智能体」页摆哪几行", () => {
   });
 });
 
+describe("按装上这台的先后排", () => {
+  it("早装的在前；知道时刻的在前，不知道的照 Claude Code、Codex、Kimi、Antigravity、Orbita", () => {
+    deepStrictEqual(installOrderOf(["claude-code", "codex", "orbita"], { orbita: 100, "claude-code": 300, codex: 200 }), ["orbita", "codex", "claude-code"]);
+    deepStrictEqual(installOrderOf(["orbita", "kimi", "claude-code", "codex"], { kimi: 500 }), ["kimi", "claude-code", "codex", "orbita"]);
+    deepStrictEqual(installOrderOf(["orbita", "antigravity", "kimi", "codex", "claude-code"], {}), ["claude-code", "codex", "kimi", "antigravity", "orbita"]);
+    deepStrictEqual(installOrderOf(["codex", "claude-code"], { codex: 5, "claude-code": 5 }), ["claude-code", "codex"]);
+  });
+
+  it("页上的行跟着排，两份那一行、登录目录那一行跟在自己那一种下面", () => {
+    const p = full();
+    const timed = { ...p, agents: { ...p.agents, tools: p.agents?.tools ?? [], runner: true, installedAt: { orbita: 1, codex: 2, "claude-code": 3 } } };
+    deepStrictEqual(kinds(tab({ probe: timed, orbita: "there", loginDirs: true })), [
+      "orbita",
+      "agent:codex",
+      "agent:claude-code",
+      "copies:claude-code",
+      "login-dir",
+      "agent:kimi",
+      "agent:antigravity",
+      "install-other",
+    ]);
+    const orbitaRow = tab({ probe: timed, orbita: "there" }).find((row) => row.kind === "orbita");
+    deepStrictEqual(orbitaRow, { kind: "orbita", state: "there", at: 1 });
+  });
+
+  it("Orbita 那一行的第二行：在 · 哪天放上的；旧版时说下次发话换成新的", () => {
+    strictEqual(orbitaLineOf({ kind: "orbita", state: "there", at: null }, zh, NOW), "已放在这台上");
+    ok(orbitaLineOf({ kind: "orbita", state: "there", at: NOW - 86_400_000 }, zh, NOW).startsWith("已放在这台上 · "));
+    ok(orbitaLineOf({ kind: "orbita", state: "older", at: null }, zh, NOW).endsWith("是旧版，下次在这台上发话时换成新的"));
+  });
+});
+
 describe("最下面的「装」", () => {
   it("只列还没有的：装了的命令行智能体不再列，Orbita 列到执行器放好为止，「其他」一直在", () => {
     deepStrictEqual(installChoicesOf(new Set(), false), ["orbita", "claude-code", "codex", "kimi", "antigravity", "other"]);
@@ -165,27 +201,55 @@ describe("最下面的「装」", () => {
   it("装了一种就问「再装一种」；一种都没有（Orbita 也没有）照原来的问法", () => {
     const some = tab({ probe: probe({ agents: { tools: ["codex"], runner: false } }) }).at(-1);
     deepStrictEqual(some, { kind: "install", choices: ["orbita", "claude-code", "kimi", "antigravity", "other"], again: true });
-    const orbitaOnly = tab({ probe: probe(), orbitaThere: true }).at(-1);
+    const orbitaOnly = tab({ probe: probe(), orbita: "there" }).at(-1);
     deepStrictEqual(orbitaOnly, { kind: "install", choices: ["claude-code", "codex", "kimi", "antigravity", "other"], again: true });
     deepStrictEqual(tab({ probe: probe() }), [{ kind: "install", choices: ["orbita", "claude-code", "codex", "kimi", "antigravity", "other"], again: false }]);
   });
 
+  it("有 Orbita 那一行（在、旧版、正在放、没放成）时「装」不再列它；没有、也没在放时照旧列", () => {
+    const codex = probe({ agents: { tools: ["codex"], runner: false } });
+    for (const state of ["there", "older", "installing", "failed"] as const) {
+      deepStrictEqual(tab({ probe: codex, orbita: state }).at(-1), { kind: "install", choices: ["claude-code", "kimi", "antigravity", "other"], again: true }, state);
+      ok(tab({ probe: codex, orbita: state }).some((row) => row.kind === "orbita" && row.state === state), state);
+    }
+    deepStrictEqual(tab({ probe: codex, orbita: "absent" }).at(-1), { kind: "install", choices: ["orbita", "claude-code", "kimi", "antigravity", "other"], again: true });
+    ok(!tab({ probe: codex, orbita: "absent" }).some((row) => row.kind === "orbita"));
+    deepStrictEqual(tab({ probe: probe(), orbita: "installing" }), [
+      { kind: "orbita", state: "installing", at: null },
+      { kind: "install", choices: ["claude-code", "codex", "kimi", "antigravity", "other"], again: true },
+    ]);
+    deepStrictEqual(tab({ probe: full(), orbita: "installing" }).at(-1), { kind: "install-other" });
+  });
+
+  it("执行器的样子：正在放、没放成以这次为准；探到这个应用的那一份、或这次刚放好算在；只有旧的算旧版", () => {
+    const with_ = (runner: boolean, runnerOther?: boolean) => probe({ agents: { tools: [], runner, ...(runnerOther === undefined ? {} : { runnerOther }) } });
+    strictEqual(orbitaStateOf(with_(false), "installing"), "installing");
+    strictEqual(orbitaStateOf(with_(true), "installing"), "installing");
+    strictEqual(orbitaStateOf(with_(true), null), "there");
+    strictEqual(orbitaStateOf(with_(false), "ready"), "there");
+    strictEqual(orbitaStateOf(with_(false), "failed"), "failed");
+    strictEqual(orbitaStateOf(with_(true), "failed"), "there");
+    strictEqual(orbitaStateOf(with_(false, true), null), "older");
+    strictEqual(orbitaStateOf(with_(false), null), "absent");
+    strictEqual(orbitaStateOf(probe(), null), "absent");
+  });
+
   it("只剩「其他」：不画只有一个选择的选择器，换成「装别的智能体」一行", () => {
-    deepStrictEqual(tab({ probe: full(), orbitaThere: true }).at(-1), { kind: "install-other" });
-    ok(tab({ probe: full(), orbitaThere: false }).some((row) => row.kind === "install"));
+    deepStrictEqual(tab({ probe: full(), orbita: "there" }).at(-1), { kind: "install-other" });
+    ok(tab({ probe: full(), orbita: "absent" }).some((row) => row.kind === "install"));
   });
 
   it("卡上方的状态块已经摆着整个选择器时，这一页不再摆第二个；什么都没有时说一句「还没有装智能体」", () => {
     deepStrictEqual(tab({ probe: probe(), pickerAbove: true }), [{ kind: "none" }]);
     const rows = tab({ probe: probe({ agents: { tools: ["codex"], runner: false } }), pickerAbove: true });
     deepStrictEqual(kinds(rows), ["agent:codex"]);
-    ok(!tab({ probe: full(), pickerAbove: true, orbitaThere: true }).some((row) => row.kind === "install-other"));
+    ok(!tab({ probe: full(), pickerAbove: true, orbita: "there" }).some((row) => row.kind === "install-other"));
   });
 });
 
 describe("第二行：谁登录的 · 什么时候 · 版本", () => {
   const line = (signIns: Reachable["signIns"], extra: Partial<AgentsTabInput> = {}, id: LinkedAgentId = "claude-code", t = zh) =>
-    agentLineOf(agentRow(tab({ probe: full(signIns), orbitaThere: true, ...extra }, t), id), t, NOW);
+    agentLineOf(agentRow(tab({ probe: full(signIns), orbita: "there", ...extra }, t), id), t, NOW);
   const versions: AgentVersion[] = [{ agent: "claude-code", path: "/usr/bin/claude", version: "2.1.4" }];
 
   it("队友登录的：名字 · 短日期 · 版本", () => {
@@ -259,7 +323,7 @@ describe("第二行：谁登录的 · 什么时候 · 版本", () => {
 
 describe("「登录」要不要先问", () => {
   it("别人登录的、不知道是谁的、旧助手只说已登录的：先问；我的、没登录的、看不见的：直接开终端", () => {
-    const confirm = (signIns: Reachable["signIns"], id: LinkedAgentId = "claude-code") => agentRow(tab({ probe: full(signIns), orbitaThere: true }), id).confirm;
+    const confirm = (signIns: Reachable["signIns"], id: LinkedAgentId = "claude-code") => agentRow(tab({ probe: full(signIns), orbita: "there" }), id).confirm;
     deepStrictEqual(confirm({ "claude-code": signed({ personId: "p-kai", name: "Kai", at: AT }) }), { name: "Kai" });
     deepStrictEqual(confirm({ "claude-code": signed(null) }), { name: null });
     equal(confirm({ "claude-code": signed({ personId: "p-me", name: "小林", at: AT }) }), null);
@@ -399,10 +463,32 @@ describe("页面：照卡上已有的行、键与样子", () => {
     ok(/\.cl-agent-update > span\[data-shown\] \{\s*visibility: visible;\s*\}/.test(css));
   });
 
+  it("「更新」不被 .pv-btn 的 inline-flex 盖掉（样式表先后不定）：两个类的规则把它排成一格、字居中、没有空隙", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const at = css.indexOf(".pv-btn.cl-agent-update {");
+    ok(at >= 0);
+    const rule = css.slice(at, css.indexOf("}", at));
+    ok(/display: inline-grid;/.test(rule) && /gap: 0;/.test(rule) && /justify-items: center;/.test(rule));
+    ok(!/^\.cl-agent-update \{/m.test(css));
+  });
+
   it("选择器只列给它的那几种，三个一排，「装」在最后一排的右端", () => {
     const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
     ok(picker.includes("only.includes(choice.id)"));
     ok(picker.includes("{index === rows.length - 1 &&"));
+  });
+
+  it("Orbita 没放成时「重试」「问璇玑」换到下一行，不把名字挤成一字一行", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    ok(/\.cl-row\[data-agent="orbita"\] > \.cl-row-text \{\s*flex-basis: 16em;/.test(css));
+  });
+
+  it("电脑卡上那块「装哪种智能体」也是一条规矩：有 Orbita 那一行就不列 Orbita，进度与出错只在那一行上", () => {
+    const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
+    const body = picker.slice(picker.indexOf("export function AgentPicker("));
+    ok(/const orbitaRow = orbitaStateOf\(props\.probe, /.test(body));
+    ok(body.includes('!(orbitaRow && choice.id === "orbita")'));
+    ok(!body.includes("progressText(") && !body.includes("installFailedText("));
   });
 
   it("跑完的更新在卡收起时才告诉主进程看过了", () => {
