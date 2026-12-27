@@ -683,7 +683,7 @@ export function Menu(props: {
                     ))}
                   </div>
                 )}
-              {visible.length === 0 && (
+              {visible.length === 0 && (query.trim() === "" || visibleHead.length === 0) && (
                 <div
                   style={{
                     // 空态也占一行：卡片是定高的，空清单时它不能瘪下去

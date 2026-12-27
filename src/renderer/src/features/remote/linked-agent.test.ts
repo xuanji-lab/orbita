@@ -212,7 +212,11 @@ describe("选模型菜单分两节：那台电脑上的、我的服务", () => {
     const withheld = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: true, engine: null, runner: false });
     assert.equal(withheld.withheld, "no-runner");
     assert.equal(engineIsMenu(withheld, 1), true);
+    const ccAndOne = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: true, engine: null });
+    assert.equal(ccAndOne.withheld, null);
+    assert.equal(engineIsMenu(ccAndOne, 1), true, "Claude Code 加我的一个模型：两项可选，是菜单");
     const ownOnly = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: false, engine: null });
+    assert.equal(ownOnly.withheld, null);
     assert.equal(engineIsMenu(ownOnly, 1), false);
     assert.equal(engineIsMenu(ownOnly, 2), true);
   });
@@ -247,6 +251,7 @@ describe("选模型菜单分两节：那台电脑上的、我的服务", () => {
     assert.match(shell, /gridTemplateColumns: note \? "minmax\(0,1fr\) auto"/);
     assert.match(shell, /\.\.\.\(note\s*\? \{\s*fontSize: "var\(--font-size-xs\)",\s*fontWeight: "var\(--weight-regular\)",\s*color: "var\(--color-text-tertiary\)",/);
     assert.match(shell, /\{!note && \(/);
+    assert.match(shell, /\{visible\.length === 0 && \(query\.trim\(\) === "" \|\| visibleHead\.length === 0\) && \(/, "搜到的只在上面那一节时，清单不说「没有匹配的模型」；没搜时（星标为空）照说");
   });
 
   test("定高卡片按最高的那一档行量：排在最前的组头、单行行不把六行的卡片压矮", () => {
