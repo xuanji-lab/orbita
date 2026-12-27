@@ -250,6 +250,9 @@ const ALLOWED_LATIN = new Set([
   "Max",
   "claude.ai",
   "Kimi",
+  // 设置 › 互联「装哪种智能体」里的两家命令行智能体（产品名）
+  "Codex",
+  "Antigravity",
   "opencode",
   "Reasonix",
   "ZCode",

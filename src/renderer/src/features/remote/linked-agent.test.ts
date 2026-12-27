@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
 import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { effectiveEnginePick, pickerProvidersOf } from "./remote-engine-pick.ts";
-import { accountOfSsh, CLAUDE_INSTALL_DONE, claudeCodeKnownOf, claudeInstallEnded, claudeInstallRemote, engineIsMenu, linkedEngineMenu, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
+import { accountOfSsh, AGENT_INSTALL_DONE, agentInstallEnded, agentInstallRemote, CLAUDE_INSTALL_ONLY, claudeCodeKnownOf, engineIsMenu, linkedEngineMenu, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
 import type { MenuItem } from "../../shell/Menu";
 import { filterMenuItems } from "../../shell/menu-items.ts";
 import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine } from "./runner-install-store.ts";
@@ -317,76 +317,94 @@ describe("团队账号", () => {
   });
 });
 
-describe("在终端里装 Claude Code", () => {
-  test("官方安装脚本、不用 sudo，装好后打开 ~/.local/bin/claude，最后打出标记", () => {
-    const remote = claudeInstallRemote(null, "/home/orbita-1a2b3c4d");
-    assert.equal(remote, "curl -fsSL https://claude.ai/install.sh | bash && $HOME/.local/bin/claude; echo orbita-claude-install-$(echo done)");
+describe("经终端装的四家", () => {
+  test("Claude Code：官方安装脚本、不用 sudo，装好后打开 ~/.local/bin/claude，最后打出标记", () => {
+    const remote = agentInstallRemote("claude-code", null, "/home/orbita-1a2b3c4d");
+    assert.equal(remote, "curl -fsSL https://claude.ai/install.sh | bash && $HOME/.local/bin/claude; echo orbita-agent-install-$(echo done)");
     assert.doesNotMatch(remote, /sudo/);
-    assert.equal(claudeInstallRemote("/home/orbita-1a2b3c4d/.claude", "/home/orbita-1a2b3c4d"), remote);
-    assert.match(claudeInstallRemote("/srv/team/.claude", "/home/orbita-1a2b3c4d"), /&& CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude \$HOME\/\.local\/bin\/claude;/);
+    assert.equal(agentInstallRemote("claude-code", "/home/orbita-1a2b3c4d/.claude", "/home/orbita-1a2b3c4d"), remote);
+    assert.match(agentInstallRemote("claude-code", "/srv/team/.claude", "/home/orbita-1a2b3c4d"), /&& CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude \$HOME\/\.local\/bin\/claude;/);
+  });
+
+  test("另外三家：各自官方的那一行，装好后打开它装到的那个命令；登录目录与它们无关", () => {
+    assert.equal(agentInstallRemote("codex", null, null), "curl -fsSL https://chatgpt.com/codex/install.sh | sh && $HOME/.local/bin/codex; echo orbita-agent-install-$(echo done)");
+    assert.equal(agentInstallRemote("kimi", null, null), "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash && $HOME/.kimi-code/bin/kimi; echo orbita-agent-install-$(echo done)");
+    assert.equal(agentInstallRemote("antigravity", null, null), "curl -fsSL https://antigravity.google/cli/install.sh | bash && $HOME/.local/bin/agy; echo orbita-agent-install-$(echo done)");
+    assert.equal(agentInstallRemote("codex", "/srv/team/.claude", "/home/x"), agentInstallRemote("codex", null, null));
+    for (const agent of ["claude-code", "codex", "kimi", "antigravity"] as const) assert.doesNotMatch(agentInstallRemote(agent, null, null), /sudo/);
+  });
+
+  test("「问璇玑」经 linked_run 跑的只是 Claude Code 那一行安装", () => {
+    assert.equal(CLAUDE_INSTALL_ONLY, "curl -fsSL https://claude.ai/install.sh | bash");
   });
 
   test("三种 shell 都拼得出 ssh -t 那一行，以团队账号登进去", () => {
-    const remote = claudeInstallRemote(null, null);
+    const remote = agentInstallRemote("kimi", null, null);
     assert.equal(sshSessionCommand("orbita-1a2b3c4d@labbox", "posix", remote), `ssh -t -- orbita-1a2b3c4d@labbox '${remote}'`);
     assert.equal(sshSessionCommand("orbita-1a2b3c4d@labbox", "powershell", remote), `ssh -t -- orbita-1a2b3c4d@labbox '${remote}'`);
     assert.equal(sshSessionCommand("orbita-1a2b3c4d@labbox", "cmd", remote), `ssh -t -- orbita-1a2b3c4d@labbox "${remote}"`);
   });
 
   test("标记只认跑出来的那一行：终端回显的命令行、半截都不算；带颜色码、\\r\\n 照认", () => {
-    const remote = claudeInstallRemote(null, null);
-    assert.equal(claudeInstallEnded(`$ ssh -t -- orbita-1a2b3c4d@labbox '${remote}'\r\n`), false);
-    assert.equal(claudeInstallEnded("orbita-claude-install-do"), false);
-    assert.equal(claudeInstallEnded(`Login successful\r\n${CLAUDE_INSTALL_DONE}\r\n`), true);
-    assert.equal(claudeInstallEnded(`\x1b[0m${CLAUDE_INSTALL_DONE}\x1b[K\r\n`), true);
+    const remote = agentInstallRemote("claude-code", null, null);
+    assert.equal(agentInstallEnded(`$ ssh -t -- orbita-1a2b3c4d@labbox '${remote}'\r\n`), false);
+    assert.equal(agentInstallEnded("orbita-agent-install-do"), false);
+    assert.equal(agentInstallEnded(`Login successful\r\n${AGENT_INSTALL_DONE}\r\n`), true);
+    assert.equal(agentInstallEnded(`\x1b[0m${AGENT_INSTALL_DONE}\x1b[K\r\n`), true);
   });
 
   test("一行里只是夹着标记（提示符、折行的回显）不算结束；带颜色、整行就是标记的才算", () => {
-    assert.equal(claudeInstallEnded(`orbita-1a2b3c4d@labbox:~$ echo ${CLAUDE_INSTALL_DONE}\r\n`), false);
-    assert.equal(claudeInstallEnded(`> ${CLAUDE_INSTALL_DONE}\r\n`), false);
-    assert.equal(claudeInstallEnded(`${CLAUDE_INSTALL_DONE}'\r\n`), false);
-    assert.equal(claudeInstallEnded(`xx${CLAUDE_INSTALL_DONE}\n`), false);
-    assert.equal(claudeInstallEnded(`\x1b[1;32m${CLAUDE_INSTALL_DONE}\x1b[0m\r\n`), true);
-    assert.equal(claudeInstallEnded(`  ${CLAUDE_INSTALL_DONE}  \n`), true);
+    assert.equal(agentInstallEnded(`orbita-1a2b3c4d@labbox:~$ echo ${AGENT_INSTALL_DONE}\r\n`), false);
+    assert.equal(agentInstallEnded(`> ${AGENT_INSTALL_DONE}\r\n`), false);
+    assert.equal(agentInstallEnded(`${AGENT_INSTALL_DONE}'\r\n`), false);
+    assert.equal(agentInstallEnded(`xx${AGENT_INSTALL_DONE}\n`), false);
+    assert.equal(agentInstallEnded(`\x1b[1;32m${AGENT_INSTALL_DONE}\x1b[0m\r\n`), true);
+    assert.equal(agentInstallEnded(`  ${AGENT_INSTALL_DONE}  \n`), true);
   });
 
-  test("真用 sh 跑那一段（curl 换成桩）：装到 ~/.local/bin/claude 的链接，接着打开它，最后才有标记", () => {
-    const root = mkdtempSync(join(tmpdir(), "orbita-claude-install-"));
-    try {
-      const home = join(root, "home");
-      const stub = join(root, "bin");
-      mkdirSync(home, { recursive: true });
-      mkdirSync(stub, { recursive: true });
-      const installer = [
-        "set -e",
-        'mkdir -p "$HOME/.local/share/claude/versions" "$HOME/.local/bin"',
-        `printf '#!/bin/sh\\necho claude-opened\\n' > "$HOME/.local/share/claude/versions/9.9.9"`,
-        'chmod +x "$HOME/.local/share/claude/versions/9.9.9"',
-        'ln -sf "$HOME/.local/share/claude/versions/9.9.9" "$HOME/.local/bin/claude"',
-        "echo installed",
-      ].join("\n");
-      writeFileSync(join(stub, "curl"), `#!/bin/sh\n[ "$*" = "-fsSL https://claude.ai/install.sh" ] || exit 9\ncat <<'EOS'\n${installer}\nEOS\n`);
-      chmodSync(join(stub, "curl"), 0o755);
-      const run = spawnSync("sh", ["-c", claudeInstallRemote(null, home)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: home }, encoding: "utf8" });
-      assert.equal(run.status, 0, run.stderr);
-      assert.deepEqual(run.stdout.trim().split("\n"), ["installed", "claude-opened", CLAUDE_INSTALL_DONE]);
-      assert.equal(claudeInstallEnded(run.stdout), true);
+  const runs: { agent: "claude-code" | "codex" | "kimi" | "antigravity"; url: string; pipe: string; rel: string }[] = [
+    { agent: "claude-code", url: "https://claude.ai/install.sh", pipe: "bash", rel: ".local/bin/claude" },
+    { agent: "codex", url: "https://chatgpt.com/codex/install.sh", pipe: "sh", rel: ".local/bin/codex" },
+    { agent: "kimi", url: "https://code.kimi.ai/kimi-code/install.sh", pipe: "bash", rel: ".kimi-code/bin/kimi" },
+    { agent: "antigravity", url: "https://antigravity.google/cli/install.sh", pipe: "bash", rel: ".local/bin/agy" },
+  ];
+  for (const each of runs) {
+    test(`真用 sh 跑 ${each.agent} 那一段（curl 换成桩）：装到 ~/${each.rel}，接着打开它，最后才有标记`, () => {
+      const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
+      try {
+        const home = join(root, "home");
+        const stub = join(root, "bin");
+        mkdirSync(home, { recursive: true });
+        mkdirSync(stub, { recursive: true });
+        const installer = [
+          "set -e",
+          `mkdir -p "$(dirname "$HOME/${each.rel}")"`,
+          `printf '#!/bin/sh\\necho opened\\n' > "$HOME/${each.rel}"`,
+          `chmod +x "$HOME/${each.rel}"`,
+          "echo installed",
+        ].join("\n");
+        writeFileSync(join(stub, "curl"), `#!/bin/sh\n[ "$*" = "-fsSL ${each.url}" ] || exit 9\ncat <<'EOS'\n${installer}\nEOS\n`);
+        chmodSync(join(stub, "curl"), 0o755);
+        const run = spawnSync("sh", ["-c", agentInstallRemote(each.agent, null, home)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: home }, encoding: "utf8" });
+        assert.equal(run.status, 0, run.stderr);
+        assert.deepEqual(run.stdout.trim().split("\n"), ["installed", "opened", AGENT_INSTALL_DONE]);
+        assert.match(agentInstallRemote(each.agent, null, home), new RegExp(`\\| ${each.pipe} &&`));
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
 
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("installer 没装上时也打出标记：卡照样再查一次，看到的还是没有", () => {
-    const root = mkdtempSync(join(tmpdir(), "orbita-claude-install-"));
+  test("安装脚本没装上时也打出标记：卡照样再查一次，看到的还是没有", () => {
+    const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       const stub = join(root, "bin");
       mkdirSync(stub, { recursive: true });
       writeFileSync(join(stub, "curl"), "#!/bin/sh\nexit 22\n");
       chmodSync(join(stub, "curl"), 0o755);
-      const run = spawnSync("sh", ["-c", claudeInstallRemote(null, root)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: root }, encoding: "utf8" });
-      assert.equal(claudeInstallEnded(run.stdout), true);
-      assert.doesNotMatch(run.stdout, /claude-opened/);
+      const run = spawnSync("sh", ["-c", agentInstallRemote("codex", null, root)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: root }, encoding: "utf8" });
+      assert.equal(agentInstallEnded(run.stdout), true);
+      assert.doesNotMatch(run.stdout, /opened/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -401,8 +419,10 @@ describe("文案：说清是谁的账号", () => {
     assert.match(say, /设置 › 模型服务/);
     assert.match(en.cloud.cards.say.noClaude("labbox", "orbita-1a2b3c4d"), /team account orbita-1a2b3c4d.*doesn't count.*Settings › Providers/s);
     assert.match(zh.cloud.cards.say.ownModel("labbox", "orbita-1a2b3c4d", "claude"), /不用做什么/);
-    assert.equal(zh.cloud.cards.action.installClaude, "在终端里装 Claude Code");
-    assert.equal(en.cloud.cards.action.installClaude, "Install Claude Code in the terminal");
+    assert.doesNotMatch(zh.cloud.cards.say.ownModel("labbox", "orbita-1a2b3c4d", "claude"), /在终端里/);
+    assert.doesNotMatch(en.cloud.cards.say.ownModel("labbox", "orbita-1a2b3c4d", "claude"), /in the terminal/);
+    assert.equal(zh.cloud.cards.action.install, "装");
+    assert.equal(en.cloud.cards.action.install, "Install");
   });
 
   test("账号那个问题下面一句：团队有自己的账号、和自己的登录分开、文件在它的家目录", () => {

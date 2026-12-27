@@ -43,7 +43,7 @@ export interface AskComputerFacts {
   account: string | null;
   failing: { link: LinkId; sentence: string } | null;
   line: { kind: CloudRouteKind | null; address: string };
-  /** 这个账号下没有 Claude Code（卡上给「在终端里装 Claude Code」） */
+  /** 这个账号下没有 Claude Code（卡上给「在这台电脑上装哪种智能体」） */
   claudeMissing: boolean;
   /** 这台设备有能在互联电脑上跑的模型服务 */
   ownModel: boolean;
@@ -88,7 +88,7 @@ function factLines(b: Builder, t: Messages, facts: AskComputerFacts, indent: str
     b.lines.push(`${indent}${a.label.failing}${t.cloud.rows.linkName[facts.failing.link]}${a.sep}${facts.failing.sentence}`);
   }
   if (facts.claudeMissing) {
-    b.lines.push(`${indent}${a.label.offers}${a.offer.installClaude(facts.account)}`);
+    b.lines.push(`${indent}${a.label.offers}${a.offer.installAgent(facts.account)}`);
     b.lines.push(`${indent}${a.label.offers}${a.offer.ownModel(facts.ownModel)}`);
   }
 }
@@ -99,9 +99,9 @@ function mayDoLines(b: Builder, t: Messages, computers: readonly AskListComputer
   const w = t.cloud.cards.action;
   const withFacts = computers.filter((entry) => entry.facts !== undefined);
   if (withFacts.length === 0) return;
-  b.lines.push(`${a.label.mayDo}${a.mayDo(LINKED_TOOL_NAMES.filter((name) => name !== "linked_computers").join(a.listSep), [w.connectThere, w.loginThere, w.installClaude].join(a.listSep))}`);
+  b.lines.push(`${a.label.mayDo}${a.mayDo(LINKED_TOOL_NAMES.filter((name) => name !== "linked_computers").join(a.listSep), [w.connectThere, w.loginThere].join(a.listSep))}`);
   for (const { computer, facts } of withFacts) {
-    if (facts?.claudeMissing === true) b.lines.push(`- ${a.mayInstall(computer.name, facts.account, CLAUDE_INSTALL_ONLY, w.installClaude, "linked_run")}`);
+    if (facts?.claudeMissing === true) b.lines.push(`- ${a.mayInstall(computer.name, facts.account, CLAUDE_INSTALL_ONLY, w.install, "linked_run")}`);
   }
 }
 

@@ -57,19 +57,18 @@ export function useRunnerSupply(ask: () => Promise<RunnerSupply>): RunnerSupply 
   );
 }
 
+/** 订上了就一直订着：离开设置页时还在传的那一次，回来时照样看得到它走到了哪一步 */
+export function watchRunnerInstall(listener: () => void, subscribe: (listener: (update: RunnerInstallUpdate) => void) => () => void): () => void {
+  attached ??= subscribe(applyRunnerInstall);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function useRunnerInstall(host: string, subscribe: (listener: (update: RunnerInstallUpdate) => void) => () => void): RunnerInstallState | null {
   return useSyncExternalStore(
-    (listener) => {
-      if (attached === null) attached = subscribe(applyRunnerInstall);
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0 && attached !== null) {
-          attached();
-          attached = null;
-        }
-      };
-    },
+    (listener) => watchRunnerInstall(listener, subscribe),
     () => runnerInstallOf(host),
   );
 }

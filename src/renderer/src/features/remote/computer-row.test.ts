@@ -250,10 +250,24 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
     deepStrictEqual(nameSaveOf("x".repeat(41), "gpubox", isCloudComputerName), { enabled: false, invalid: true });
   });
 
-  it("详情：名字、团队账号、地址在最前；账号看不出就不出那一行；系统未知、没有登录、保留、移除各自才出", () => {
-    deepStrictEqual(detailRowsOf({ account: "orbita-1a2b3c4d", os: "linux", login: true, retention: true, removal: true }), ["name", "account", "address", "os", "login", "retention", "remove"]);
-    deepStrictEqual(detailRowsOf({ account: null, os: "unknown", login: false, retention: false, removal: false }), ["name", "address"]);
-    deepStrictEqual(detailRowsOf({ account: "dev", os: "macos", login: false, retention: false, removal: false }), ["name", "account", "address", "os"]);
+  it("详情：名字、团队账号、地址在最前；账号看不出就不出那一行；系统未知、没连上、保留、移除各自才出", () => {
+    deepStrictEqual(detailRowsOf({ account: "orbita-1a2b3c4d", os: "linux", agents: true, loginDirs: true, retention: true, removal: true }), [
+      "name",
+      "account",
+      "address",
+      "os",
+      "agents",
+      "login-dir",
+      "retention",
+      "remove",
+    ]);
+    deepStrictEqual(detailRowsOf({ account: null, os: "unknown", agents: false, loginDirs: false, retention: false, removal: false }), ["name", "address"]);
+    deepStrictEqual(detailRowsOf({ account: "dev", os: "macos", agents: false, loginDirs: false, retention: false, removal: false }), ["name", "account", "address", "os"]);
+  });
+
+  it("「智能体」那一行取代了「Claude Code 登录」：连上了就有；登录目录不止一个才另起一行选它，没连上时也不出", () => {
+    deepStrictEqual(detailRowsOf({ account: "dev", os: "linux", agents: true, loginDirs: false, retention: false, removal: false }), ["name", "account", "address", "os", "agents"]);
+    deepStrictEqual(detailRowsOf({ account: "dev", os: "linux", agents: false, loginDirs: true, retention: false, removal: false }), ["name", "account", "address", "os"]);
   });
 
   it("详情里只有名字能改：团队账号和地址是只读的字，没有输入框", () => {

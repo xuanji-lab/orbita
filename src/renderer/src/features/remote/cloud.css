@@ -835,3 +835,37 @@ button.cl-card {
   border-color: var(--color-border-subtle);
   box-shadow: none;
 }
+/* 装哪种智能体：问题、一排选择、「装」在最后一行的右端，下面是为什么选不了、放 Orbita 走到哪 */
+.cl-agent-pick {
+  justify-self: stretch;
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  min-width: 0;
+}
+.cl-agent-pick > * {
+  max-width: 100%;
+}
+.cl-agent-pick > .cl-step-actions,
+.cl-agent-pick > .cloud-detail {
+  justify-self: stretch;
+}
+.cl-name-pick-name[aria-disabled="true"],
+.cl-name-pick-name[aria-disabled="true"]:hover {
+  opacity: 0.5;
+  cursor: not-allowed;
+  color: var(--color-text-secondary);
+  background: transparent;
+  border-color: var(--color-border-default);
+}
+.cl-agent-tip {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--color-text-tertiary);
+  cursor: help;
+  opacity: 1;
+}
+.cl-agent-tip:hover {
+  color: var(--color-text-primary);
+}

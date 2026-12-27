@@ -27,6 +27,8 @@ const trail = (name: string): string => `${latinGap(name, "before")}${name}`;
 
 const lead = (name: string): string => `${name}${latinGap(name, "after")}`;
 
+const noRunnerZh = (host: string): string => `这个 Orbita 没带能在${spaced(host)}的系统上跑的执行器。`;
+
 const ROUTE_ZH: Record<CloudRouteKind, string> = { direct: "直接连", tailscale: "Tailscale", relay: "中转站" };
 
 /** 邀请里 Orbita 读的那几行：邀请消息与给智能体的提示词共用，两处不会走样 */
@@ -5206,7 +5208,7 @@ export const zh: Messages = {
       subscription: "用订阅登录的服务不列：登录只留在这台电脑上。",
       local: (host) => `跑在这台电脑上的服务不列：在${spaced(host)}上，那个地址指的是它自己。`,
       both: "订阅登录的服务和跑在这台电脑上的服务不列：它们只在这里能用。",
-      "no-runner": (host) => `我的服务不列：这个 Orbita 没带能在${spaced(host)}的系统上跑的执行器。`,
+      "no-runner": (host) => `我的服务不列：${noRunnerZh(host)}`,
     },
     locked: "这条会话用我的服务跑，换不成 Claude Code。新开一条就能选。",
     toolsNote: (host) => `在${spaced(host)}上只能读写文件、用命令行和搜索。浏览器、插件这些本机的工具不带过去。`,
@@ -5216,6 +5218,7 @@ export const zh: Messages = {
       uploading: (host, percent) => `正在把 Orbita 放到${spaced(host)}上 · ${percent}%`,
       verifying: (host) => `正在核对${spaced(host)}上的 Orbita…`,
     },
+    noRunner: noRunnerZh,
     installFailed: {
       "unsupported-platform": (host) => `${lead(host)}的系统跑不了 Orbita。`,
       build: (host) => `这台电脑没能为${spaced(host)}准备好 Orbita。`,
@@ -5424,14 +5427,14 @@ export const zh: Messages = {
         mayDo: "你可以做的：",
       },
       mayDo: (tools, terminal) =>
-        `这段对话里有 ${tools} 这几件工具的话，就用它们以团队账号的身份查这几台互联电脑，团队账号自己能修的就修，说清楚跑了什么。要 sudo、要密码、要交互登录的不要试：给出确切的命令，让这个人在 Orbita 的终端里自己跑（卡上「${terminal}」那几个按钮会打开它）。`,
+        `这段对话里有 ${tools} 这几件工具的话，就用它们以团队账号的身份查这几台互联电脑，团队账号自己能修的就修，说清楚跑了什么。要 sudo、要密码、要交互登录的不要试：给出确切的命令，让这个人在 Orbita 的终端里自己跑（卡上「${terminal}」那几个按钮会打开它；在「装哪种智能体」里选「其他」再按「装」，也是打开一个连上去的终端）。`,
       mayInstall: (computer, account, command, button, tool) =>
-        `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}缺 Claude Code：你可以用 ${tool} 跑 \`${command}\` 把它装上（不用 sudo，装到 ~/.local/bin/claude）。不要经 ${tool} 打开 claude 或它的登录。装好后告诉这个人去登录：按卡上的「${button}」，或在 Orbita 的终端里运行 claude、输入 /login。`,
+        `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}缺 Claude Code：你可以用 ${tool} 跑 \`${command}\` 把它装上（不用 sudo，装到 ~/.local/bin/claude）。不要经 ${tool} 打开 claude 或它的登录。装好后告诉这个人去登录：在卡上选 Claude Code 再按「${button}」，或在 Orbita 的终端里运行 claude、输入 /login。`,
       source: { invitation: "一份邀请", legacy: "一份旧版邀请", address: "只有地址", command: "一行 ssh 命令" },
       role: { manager: "管理员", member: "成员" },
       offer: {
-        installClaude: (account) =>
-          `「在终端里装 Claude Code」：在 Orbita 的终端里以${account === null ? "这个账号" : `团队账号 ${account} `}ssh 上去，跑 Claude Code 的官方安装脚本（不用 sudo），装好后直接打开它，在同一个终端里登录。别的登录下装的 Claude Code 对这个账号不算。`,
+        installAgent: (account) =>
+          `「在这台电脑上装哪种智能体」：选一种再按「装」。Orbita 不开终端，直接把 Orbita 的执行器放上去，会话用这台设备上配好的模型服务跑；Claude Code、Codex、Kimi、Antigravity 在 Orbita 的终端里以${account === null ? "这个账号" : `团队账号 ${account} `}ssh 上去，跑各自的官方安装脚本（不用 sudo），装好后直接打开它，在同一个终端里登录；「其他」只打开一个连上去的终端，命令由这个人自己敲。别的登录下装的对这个账号不算。`,
         ownModel: (has) =>
           `这里的会话也可以不用 Claude Code，用这个人自己的模型服务跑；这台设备上${has ? "已经有" : "还没有"}能在互联电脑上用的服务${has ? "，所以那一环已经算成立" : "，可以在 设置 › 模型服务 里配一家"}。`,
       },
@@ -5554,7 +5557,7 @@ export const zh: Messages = {
         install: (computer, what) => `${lead(computer)}上没有 ${what}。在终端里连上去把它装好，这里会自己接着走。`,
         noClaude: LINK_WORDS_ZH.noClaude,
         ownModel: (computer, account, why) =>
-          `${account === null ? "这个账号" : `团队账号 ${account} `}在${trail(lead(computer))}上${why === "login" ? "的 Claude Code 登录过期了" : "没有 Claude Code（你自己的登录下装的不算）"}，这台设备上的会话会用你自己的模型服务跑，不用做什么。想用 Claude Code，就在终端里${why === "login" ? "登录" : "给这个账号装一份"}。`,
+          `${account === null ? "这个账号" : `团队账号 ${account} `}在${trail(lead(computer))}上${why === "login" ? "的 Claude Code 登录过期了" : "没有 Claude Code（你自己的登录下装的不算）"}，这台设备上的会话会用你自己的模型服务跑，不用做什么。${why === "login" ? "想用 Claude Code，就在终端里登录。" : ""}`,
         login: LINK_WORDS_ZH.login,
       },
       action: {
@@ -5564,7 +5567,7 @@ export const zh: Messages = {
         copyCommand: "复制命令",
         connectThere: "在终端里连上去",
         loginThere: "在终端里登录",
-        installClaude: "在终端里装 Claude Code",
+        install: "装",
         save: "保存",
         remove: "移除",
       },
@@ -5572,6 +5575,13 @@ export const zh: Messages = {
       lastSeen: (ago) => `上次连上是${ago}`,
       neverSeen: "还没记下上次连上的时间",
       ownModelRow: "会话用你自己的模型跑",
+      agentPick: {
+        question: "在这台电脑上装哪种智能体",
+        name: { orbita: "Orbita", "claude-code": "Claude Code", codex: "Codex", kimi: "Kimi", antigravity: "Antigravity", other: "其他" },
+        orbitaTip: "可以用 Orbita 里已经配好的所有服务",
+        orbitaTipLabel: "关于 Orbita",
+        mark: { installed: "已装", "signed-out": "已装，没登录", "signed-in": "已登录" },
+      },
       removeComputer: "移除这台电脑",
       removeComputerDesc: "只从这台设备上去掉，它上面的会话和队友都不受影响。",
       removePending: "不再接着加它",
@@ -5640,7 +5650,12 @@ export const zh: Messages = {
     rename: "改名",
     nameInvalid: "名字不能空着，最多 40 个字。",
     claude: "Claude Code",
-    login: "Claude Code 登录",
+    agents: {
+      label: "智能体",
+      none: "还没有",
+      claude: { installed: "Claude Code", "signed-out": "Claude Code 没登录", "signed-in": "Claude Code 已登录" },
+      open: "装智能体",
+    },
     loginValid: (date) => `有效到 ${date}`,
     loginValidNoDate: "已登录",
     loginExpired: (date) => `已过期（${date}）。到那边重新登录 Claude Code。`,

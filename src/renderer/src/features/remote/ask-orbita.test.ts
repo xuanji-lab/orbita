@@ -392,9 +392,11 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
     ok(text.includes("  团队账号：orbita-1a2b3c4d"));
     ok(text.includes("  这台设备正在用的线路：直接连 · orbita-1a2b3c4d@gpu-lab"), text);
     ok(text.includes(`  没成立的一环：那边的智能体能用 · ${zh.cloud.cards.say.noClaude("gpu-lab", "orbita-1a2b3c4d")}`), text);
-    ok(text.includes(`  卡上给的做法：${zh.cloud.ask.offer.installClaude("orbita-1a2b3c4d")}`));
+    ok(text.includes(`  卡上给的做法：${zh.cloud.ask.offer.installAgent("orbita-1a2b3c4d")}`));
     ok(text.includes(`  卡上给的做法：${zh.cloud.ask.offer.ownModel(false)}`));
-    ok(text.includes("「在终端里装 Claude Code」"));
+    ok(text.includes("「在这台电脑上装哪种智能体」"));
+    ok(!text.includes("在终端里装 Claude Code"), text);
+    for (const name of ["Orbita", "Claude Code", "Codex", "Kimi", "Antigravity", "「其他」"]) ok(text.includes(name), name);
     ok(text.includes("还没有能在互联电脑上用的服务"));
     strictEqual(askCardOf({ page: "list", computers: [{ computer: team, probe: noClaude, status: "", facts: askFactsOf({ computer: team, probe: noClaude, links: computerLinks({ kind: "saved", computer: team, probe: noClaude }), teamName: null, ownModel: false }, zh) }], unfinished: [], loadError: null, editing: null, lines: NO_LINES }, zh).hasError, true);
   });
@@ -405,7 +407,7 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
     strictEqual(askFactsOf({ computer: team, probe: offline, links, teamName: "北塔", ownModel: false }, zh).claudeMissing, false);
     strictEqual(askFactsOf({ computer: team, probe: undefined, links, teamName: "北塔", ownModel: false }, zh).claudeMissing, false);
     const text = cardOf(offline, false);
-    ok(!text.includes(zh.cloud.ask.offer.installClaude("orbita-1a2b3c4d")), text);
+    ok(!text.includes(zh.cloud.ask.offer.installAgent("orbita-1a2b3c4d")), text);
   });
 
   it("有自己的服务：那一环成立，不算出错，仍说卡上有两种做法、服务已经有了", () => {
@@ -426,14 +428,15 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
     const text = cardOf(noClaude, false, en);
     ok(text.includes("System: Linux"), text);
     ok(text.includes("Team account: orbita-1a2b3c4d"));
-    ok(text.includes('"Install Claude Code in the terminal"'));
+    ok(text.includes('"Which agent to install on this computer"'));
+    ok(!text.includes("Install Claude Code in the terminal"), text);
   });
 
   it("卡尾「你可以做的」：用 linked_* 查、团队账号能修的就修；要 sudo / 密码的给命令走终端（两种语言）", () => {
     for (const t of [zh, en]) {
       const text = cardOf({ ...reachable, os: "linux" }, false, t);
       const w = t.cloud.cards.action;
-      ok(text.includes(`${t.cloud.ask.label.mayDo}${t.cloud.ask.mayDo(["linked_run", "linked_read_file", "linked_write_file"].join(t.cloud.ask.listSep), [w.connectThere, w.loginThere, w.installClaude].join(t.cloud.ask.listSep))}`), text);
+      ok(text.includes(`${t.cloud.ask.label.mayDo}${t.cloud.ask.mayDo(["linked_run", "linked_read_file", "linked_write_file"].join(t.cloud.ask.listSep), [w.connectThere, w.loginThere].join(t.cloud.ask.listSep))}`), text);
       ok(/linked_run/.test(text) && /sudo/.test(text));
       ok(!text.includes("~/.local/bin/claude"), "Claude Code 好好的就不提装");
     }
@@ -443,7 +446,7 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
   it("缺 Claude Code：可以经 linked_run 跑官方安装命令（不登录），装好后让人按卡上的按钮或在终端里 /login", () => {
     for (const t of [zh, en]) {
       const text = cardOf(noClaude, false, t);
-      const install = t.cloud.ask.mayInstall("gpu-lab", "orbita-1a2b3c4d", "curl -fsSL https://claude.ai/install.sh | bash", t.cloud.cards.action.installClaude, "linked_run");
+      const install = t.cloud.ask.mayInstall("gpu-lab", "orbita-1a2b3c4d", "curl -fsSL https://claude.ai/install.sh | bash", t.cloud.cards.action.install, "linked_run");
       ok(text.includes(`- ${install}`), text);
       ok(/\/login/.test(install));
     }

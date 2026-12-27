@@ -51,7 +51,8 @@ import { admitOfferOf, agentTeachOf, stepRightOf, stepRowsOf, type StepFacts } f
 import { StepActions, StepList, StepSay, type StepItem } from "./StepList.tsx";
 import { passwordKeyCommand, shellKindOf, sshSessionCommand, claudeLoginRemote, type ShellKind } from "./terminal-command.ts";
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
-import { accountOfSsh, claudeInstallEnded, claudeInstallRemote, OwnModelContext } from "./linked-agent.ts";
+import { accountOfSsh, OwnModelContext } from "./linked-agent.ts";
+import { AgentPicker } from "./AgentPicker.tsx";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
@@ -1117,37 +1118,6 @@ function CodeField(props: { busy: boolean; problem: string | null; onUse: (code:
   );
 }
 
-/** 终端输出只留尾巴：认的是最后那一行标记 */
-const INSTALL_TAIL = 16 * 1024;
-
-/** 在团队账号下装 Claude Code 再打开它登录；那条命令跑完（终端里出现标记）卡就自己再查一次 */
-export function InstallClaudeButton(props: { ssh: string; configDir: string | null; home: string | null; onEnded: () => void; primary?: boolean }) {
-  const t = useT();
-  const [armed, setArmed] = useState(0);
-  const ended = useRef(props.onEnded);
-  ended.current = props.onEnded;
-  useEffect(() => {
-    if (armed === 0) return;
-    let output = "";
-    let done = false;
-    return api.terminal.onEvent((event) => {
-      if (done || event.type !== "output") return;
-      output = (output + event.event.data).slice(-INSTALL_TAIL);
-      if (!claudeInstallEnded(output)) return;
-      done = true;
-      ended.current();
-    });
-  }, [armed]);
-  return (
-    <TerminalButton
-      label={t.cloud.cards.action.installClaude}
-      build={(shell) => sshSessionCommand(props.ssh, shell, claudeInstallRemote(props.configDir, props.home))}
-      primary={props.primary}
-      onRun={() => setArmed((n) => n + 1)}
-    />
-  );
-}
-
 export function AgentTeachStep(props: {
   teach: NonNullable<ReturnType<typeof agentTeachOf>>;
   probe: Reachable;
@@ -1167,12 +1137,11 @@ export function AgentTeachStep(props: {
   return (
     <>
       <StepSay bad>{say}</StepSay>
+      {noClaude && <AgentPicker ssh={props.ssh} computer={props.computer} probe={probe} configDir={props.configDir} onRecheck={props.onRecheck} />}
       <ErrorActions retry={null} snapshot={props.snapshot}>
         {teach.kind === "login" && claude !== null ? (
           <TerminalButton label={w.action.loginThere} build={(shell) => sshSessionCommand(props.ssh, shell, claudeLoginRemote(claude, loginDir, probe.home))} primary />
-        ) : noClaude ? (
-          <InstallClaudeButton ssh={props.ssh} configDir={props.configDir} home={probe.home} onEnded={props.onRecheck} primary />
-        ) : (
+        ) : noClaude ? null : (
           <TerminalButton label={w.action.connectThere} build={(shell) => sshSessionCommand(props.ssh, shell)} primary />
         )}
       </ErrorActions>
