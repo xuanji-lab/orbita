@@ -27,10 +27,11 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** 开在上方：下方是第二行选择，人正要在那里挑 */
 function OrbitaTip() {
   const t = useT();
   const p = t.cloud.cards.agentPick;
-  const { anchor, layer } = useSettingTip<HTMLSpanElement>(p.orbitaTip);
+  const { anchor, layer } = useSettingTip<HTMLSpanElement>(p.orbitaTip, "above");
   return (
     <>
       <span className="cl-agent-tip" role="img" aria-label={p.orbitaTipLabel} {...anchor}>

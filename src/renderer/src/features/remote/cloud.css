@@ -873,9 +873,11 @@ button.cl-card {
   background: transparent;
   border-color: var(--color-border-default);
 }
+/* 撑满键高：说明按整颗键的上缘往上开，不压到同一行的邻居 */
 .cl-agent-tip {
   display: inline-grid;
   place-items: center;
+  align-self: stretch;
   flex: none;
   color: var(--color-text-tertiary);
   cursor: help;
