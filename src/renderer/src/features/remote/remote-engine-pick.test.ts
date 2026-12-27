@@ -2,7 +2,20 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { ProviderDto } from "@shared/provider";
 import { remotePickerPlan } from "../../../../shared/remote-agent.ts";
-import { effectiveEnginePick, pickerProvidersOf, storedAgentPicks, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
+import type { RemoteAgentInfo } from "../../../../shared/remote-agent.ts";
+import {
+  effectiveEnginePick,
+  orbitaLevelFor,
+  pickerProvidersOf,
+  rememberPick,
+  rememberSent,
+  renameEngineHosts,
+  sessionEnginePick,
+  storedAgentPicks,
+  storedEnginePick,
+  storeEnginePick,
+  type RemoteEnginePick,
+} from "./remote-engine-pick.ts";
 
 function memory(): { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void } {
   const map = new Map<string, string>();
@@ -38,12 +51,12 @@ describe("引擎与模型的选择", () => {
   });
 
   test("新开的：没选过 = Claude Code；选过我的服务就用它；它不在菜单里了退回 Claude Code", () => {
-    assert.deepEqual(effectiveEnginePick({ stored: null, plan: plan(null), providers: all, session: null }), { kind: "claude-code" });
+    assert.deepEqual(effectiveEnginePick({ stored: null, plan: plan(null), providers: all, session: null, levelFor: orbitaLevelFor(all, []) }), { kind: "claude-code" });
     const mine: RemoteEnginePick = { kind: "orbita", choice: { providerId: "kestrel", modelId: "kestrel-b", thinkingLevel: "high" } };
-    assert.deepEqual(effectiveEnginePick({ stored: mine, plan: plan(null), providers: all, session: null }), mine);
+    assert.deepEqual(effectiveEnginePick({ stored: mine, plan: plan(null), providers: all, session: null, levelFor: orbitaLevelFor(all, []) }), mine);
     const gone: RemoteEnginePick = { kind: "orbita", choice: { providerId: "sub", modelId: "sub-a", thinkingLevel: "high" } };
-    assert.deepEqual(effectiveEnginePick({ stored: gone, plan: plan(null), providers: all, session: null }), { kind: "claude-code" });
-    assert.deepEqual(effectiveEnginePick({ stored: gone, plan: plan(null, false), providers: all, session: null }), {
+    assert.deepEqual(effectiveEnginePick({ stored: gone, plan: plan(null), providers: all, session: null, levelFor: orbitaLevelFor(all, []) }), { kind: "claude-code" });
+    assert.deepEqual(effectiveEnginePick({ stored: gone, plan: plan(null, false), providers: all, session: null, levelFor: orbitaLevelFor(all, []) }), {
       kind: "orbita",
       choice: { providerId: "north", modelId: "north-a", thinkingLevel: "high" },
     });
@@ -51,14 +64,14 @@ describe("引擎与模型的选择", () => {
 
   test("已开的会话引擎定死：Claude Code 的恒为 Claude Code；Orbita 的在我的服务之间换，默认是它自己用的那个", () => {
     const mine: RemoteEnginePick = { kind: "orbita", choice: { providerId: "kestrel", modelId: "kestrel-a", thinkingLevel: "low" } };
-    assert.deepEqual(effectiveEnginePick({ stored: mine, plan: plan("claude-code"), providers: all, session: { agent: null } }), { kind: "claude-code" });
+    assert.deepEqual(effectiveEnginePick({ stored: mine, plan: plan("claude-code"), providers: all, session: { agent: null }, levelFor: orbitaLevelFor(all, []) }), { kind: "claude-code" });
     const agent = { provider: { id: "north", name: "north" }, modelId: "north-b" };
-    assert.deepEqual(effectiveEnginePick({ stored: { kind: "claude-code" }, plan: plan("orbita"), providers: all, session: { agent } }), {
+    assert.deepEqual(effectiveEnginePick({ stored: { kind: "claude-code" }, plan: plan("orbita"), providers: all, session: { agent }, levelFor: orbitaLevelFor(all, []) }), {
       kind: "orbita",
       choice: { providerId: "north", modelId: "north-b", thinkingLevel: "medium" },
     });
-    assert.deepEqual(effectiveEnginePick({ stored: mine, plan: plan("orbita"), providers: all, session: { agent } }), mine);
-    assert.equal(effectiveEnginePick({ stored: null, plan: remotePickerPlan({ providers: [], claudeCodeUsable: true, engine: "orbita" }), providers: [], session: { agent } }), null);
+    assert.deepEqual(effectiveEnginePick({ stored: mine, plan: plan("orbita"), providers: all, session: { agent }, levelFor: orbitaLevelFor(all, []) }), mine);
+    assert.equal(effectiveEnginePick({ stored: null, plan: remotePickerPlan({ providers: [], claudeCodeUsable: true, engine: "orbita" }), providers: [], session: { agent }, levelFor: orbitaLevelFor([], []) }), null);
   });
 
   test("定了引擎、另一种本来能选时才说一句", () => {
@@ -94,5 +107,74 @@ describe("报给主进程的那份（交接挑服务用）", () => {
     );
     assert.deepEqual(storedAgentPicks(storage), [{ host: "h", dir: "/ok", choice }]);
     assert.deepEqual(storedAgentPicks(null), []);
+  });
+});
+
+describe("一条 Orbita 会话的思考档跟着这条会话走", () => {
+  const gateway = provider("gw", { models: { declared: [{ id: "claude-sonnet-5-5" }, { id: "claude-opus-4-6" }] } } as Partial<ProviderDto>);
+  const providers = [gateway];
+  const levelFor = orbitaLevelFor(providers, []);
+  const orbitaPlan = (engine: "orbita" | null) => remotePickerPlan({ providers: pickerProvidersOf(providers), claudeCodeUsable: true, engine });
+  const box = { host: "box", dir: "/w" };
+  const one = { ...box, sessionId: "11111111-1111-4111-8111-111111111111" };
+  const two = { ...box, sessionId: "22222222-2222-4222-8222-222222222222" };
+  const sonnet = (thinkingLevel: "low" | "medium" | "high" | "xhigh" | "max"): RemoteEnginePick => ({ kind: "orbita", choice: { providerId: "gw", modelId: "claude-sonnet-5-5", thinkingLevel } });
+  const agent = (modelId: string, thinkingLevel?: "xhigh" | "max"): RemoteAgentInfo => ({ provider: { id: "gw", name: "gw" }, modelId, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) });
+  const opened = (storage: ReturnType<typeof memory>, target: typeof one, info: RemoteAgentInfo) =>
+    effectiveEnginePick({ stored: sessionEnginePick(target.host, target.dir, target.sessionId, storage), plan: orbitaPlan("orbita"), providers, session: { agent: info }, levelFor });
+
+  test("第一句用什么档发的，发出之后显示的、下一句发的都是它（不落回默认档）", () => {
+    const storage = memory();
+    rememberPick({ ...one, isNew: true }, sonnet("max"), storage);
+    const first = effectiveEnginePick({ stored: storedEnginePick("box", "/w", storage), plan: orbitaPlan(null), providers, session: null, levelFor });
+    assert.deepEqual(first, sonnet("max"));
+    assert.ok(first !== null);
+    rememberSent(one, first, storage);
+    assert.deepEqual(opened(storage, one, agent("claude-sonnet-5-5")), sonnet("max"), "after the first message, with a helper that does not record the level");
+  });
+
+  test("在已开的会话里换档只算这一条：离开再回来、重启之后（同一份存储重新读）还在；同工作区的新会话与别的会话不受影响", () => {
+    const storage = memory();
+    rememberPick({ ...one, isNew: true }, sonnet("max"), storage);
+    rememberSent(one, sonnet("max"), storage);
+    rememberSent(two, sonnet("max"), storage);
+    rememberPick({ ...one, isNew: false }, sonnet("low"), storage);
+    const restarted = memory();
+    restarted.setItem("orbita.remote-session-engine.v1", storage.getItem("orbita.remote-session-engine.v1") ?? "");
+    restarted.setItem("orbita.remote-engine.v1", storage.getItem("orbita.remote-engine.v1") ?? "");
+    assert.deepEqual(opened(restarted, one, agent("claude-sonnet-5-5")), sonnet("low"));
+    assert.deepEqual(opened(restarted, two, agent("claude-sonnet-5-5")), sonnet("max"));
+    assert.deepEqual(storedEnginePick("box", "/w", restarted), sonnet("max"), "the workspace's pick for new sessions is untouched");
+    assert.deepEqual(effectiveEnginePick({ stored: storedEnginePick("box", "/w", restarted), plan: orbitaPlan(null), providers, session: null, levelFor }), sonnet("max"));
+  });
+
+  test("在别的安装上打开（本机什么都没记）：显示上一轮用的档；老助手说不出时是这个型号的默认档，不是 medium", () => {
+    const storage = memory();
+    assert.deepEqual(opened(storage, one, agent("claude-sonnet-5-5", "xhigh")), sonnet("xhigh"));
+    assert.deepEqual(opened(storage, one, agent("claude-sonnet-5-5")), sonnet("high"));
+  });
+
+  test("记着的、上一轮的档这个型号不给：显示并发出它的默认档", () => {
+    const storage = memory();
+    const opus = { providerId: "gw", modelId: "claude-opus-4-6" };
+    assert.deepEqual(opened(storage, one, agent("claude-opus-4-6", "xhigh")), { kind: "orbita", choice: { ...opus, thinkingLevel: "high" } });
+    rememberSent(one, { kind: "orbita", choice: { ...opus, thinkingLevel: "xhigh" } }, storage);
+    assert.deepEqual(opened(storage, one, agent("claude-opus-4-6")), { kind: "orbita", choice: { ...opus, thinkingLevel: "high" } });
+    storeEnginePick("box", "/w", { kind: "orbita", choice: { ...opus, thinkingLevel: "xhigh" } }, storage);
+    assert.deepEqual(effectiveEnginePick({ stored: storedEnginePick("box", "/w", storage), plan: orbitaPlan(null), providers, session: null, levelFor }), {
+      kind: "orbita",
+      choice: { ...opus, thinkingLevel: "high" },
+    });
+  });
+
+  test("Claude Code 的选择、Claude Code 的会话都不进这一份；电脑改名时跟着搬", () => {
+    const storage = memory();
+    rememberPick({ ...one, isNew: false }, { kind: "claude-code" }, storage);
+    rememberSent(one, { kind: "claude-code" }, storage);
+    assert.equal(sessionEnginePick("box", "/w", one.sessionId, storage), null);
+    rememberSent(one, sonnet("low"), storage);
+    renameEngineHosts({ box: "cedar" }, storage);
+    assert.deepEqual(sessionEnginePick("cedar", "/w", one.sessionId, storage), sonnet("low"));
+    assert.equal(sessionEnginePick("box", "/w", one.sessionId, storage), null);
   });
 });

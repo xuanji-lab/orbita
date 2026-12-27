@@ -93,7 +93,8 @@ export function LinkedPicker(props: {
 
   const chooseOrbita = (providerId: string, modelId: string, thinkingLevel: ReturnType<typeof defaultThinkingLevel>): void => {
     const choice = { providerId, modelId, thinkingLevel };
-    setRunnerMemory(host, "orbita", { kind: "orbita", choice });
+    // 已开的会话里换的只属于这条会话，不带到别的新会话里去
+    if (props.unsent) setRunnerMemory(host, "orbita", { kind: "orbita", choice });
     props.onPick({ kind: "orbita", choice });
   };
   const chooseClaude = (model: string | null, effort: RemoteEffort | null): void => {
