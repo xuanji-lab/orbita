@@ -4,7 +4,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LinkedSubAgent } from "../../shared/linked-sub.ts";
 import { cannedModel, runnerScript, runnerPackage, testProvider, type Step } from "./agent-test-rig.ts";
@@ -345,6 +345,49 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await assert.rejects(call("sub-start", { parentId: PARENT, agent: "claude-code", task: "t" }), code("not-owner"), "a parent nobody signed starts no sub-session");
       release();
       await waitEnd(rig, PARENT, parent.turnId);
+    } finally {
+      release();
+      await model.close();
+      await rig.cleanup();
+    }
+  });
+  test("删发起会话：子会话还在跑就拒（running）；停了之后子会话连同记录一起进 deleted/、列表里没了，恢复时一起回来；子会话自己不能单独删（invalid）", async () => {
+    const rig = await makeTestRig();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((done) => (release = done));
+    const model = await cannedModel([[{ text: "等着" }, { hold: held }]]);
+    try {
+      const ctx = await prepare(rig);
+      await plan(rig, answerPlan("不会到这里", 60));
+      const call = <T>(cmd: string, args: Record<string, unknown>) => callHelper<T>(rig.exec, "local", ctx.helper, { cmd, args });
+      const code = (want: string) => (error: unknown) => error instanceof HelperCallError && error.code === want;
+      const parent = await start(rig, ctx, PARENT, "起", model.url, [CLAUDE]);
+      assert.ok(parent.started);
+      await waitFor(async () => model.requests() >= 1, 20_000, "parent turn is live");
+      const sub = await call<{ sessionId: string; turnId: string }>("sub-start", { parentId: PARENT, agent: "claude-code", task: "慢活" });
+      release();
+      await waitEnd(rig, PARENT, parent.turnId);
+      const subFile = join(rig.home, ".claude", "projects", "-proj", `${sub.sessionId}.jsonl`);
+      await waitFor(() => exists(subFile), 10_000, "the sub-session wrote its file");
+
+      await assert.rejects(call("session-delete", { sessionId: PARENT, ...ME }), code("running"), "a sub-session still runs: stop it first");
+      await assert.rejects(call("session-delete", { sessionId: sub.sessionId, ...ME }), code("invalid"), "a sub-session is not deleted on its own");
+      assert.ok(await exists(join(rig.home, ".orbita-shared", "agent", PARENT, "subs.json")));
+
+      const stopped = await stopTurn(rig.exec, "local", { sessionId: sub.sessionId, turnId: sub.turnId, ...ME });
+      assert.equal(stopped.stopped, true);
+      await call("session-delete", { sessionId: PARENT, ...ME });
+      const ids = (await listed(rig, ctx.helper)).map((session) => session.id);
+      assert.ok(!ids.includes(PARENT) && !ids.includes(sub.sessionId), JSON.stringify(ids));
+      for (const gone of [subFile, join(rig.home, ".orbita-shared", "runs", sub.sessionId), join(rig.home, ".orbita-shared", "agent", PARENT)]) {
+        assert.equal(await exists(gone).then((there) => there || readdir(gone).then(() => true, () => false)), false, gone);
+      }
+
+      await call("session-restore", { sessionId: PARENT, ...ME });
+      const back = await listed(rig, ctx.helper);
+      assert.ok(back.some((session) => session.id === PARENT));
+      assert.equal(back.find((session) => session.id === sub.sessionId)?.sub?.state, "stopped", "the sub-session is back with its record");
+      assert.ok(await exists(subFile));
     } finally {
       release();
       await model.close();

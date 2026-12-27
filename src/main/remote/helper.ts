@@ -8264,8 +8264,11 @@ def cmd_session_delete(args):
     home = os.path.expanduser("~")
     by = require_identity(home, args)
     kind, paths, transcript = own_session(home, sid, by["id"])
+    if sub_parent_of(home, sid) is not None:
+        raise HelperError("invalid", "this is a sub-session of another session; it is deleted together with that session")
     locks = os.path.join(shared_dir(home), "locks")
     ensure_dir0700(locks)
+    sub_locks = []
     # 回合的锁拿得到 = 此刻没有回合在跑，也挡住删到一半有人起回合（start / agent-start 拿不到锁回 busy）
     lock_fd = os.open(os.path.join(locks, sid + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -8281,6 +8284,9 @@ def cmd_session_delete(args):
         refs = refs_dir(home, sid.lower())
         if os.path.isdir(refs) and not os.path.islink(refs):
             paths = paths + [refs]
+        if kind == "agent":
+            sub_locks = lock_subs_for_delete(home, sid, locks)
+            paths = paths + subs_paths_for_delete(home, sid)
         at = now_ms()
         titles = session_titles(home)
         ensure_dir0700(deleted_root(home))
@@ -8304,6 +8310,8 @@ def cmd_session_delete(args):
         for move in moves:
             move_path(move["from"], os.path.join(folder, move["name"]))
     finally:
+        for fd in sub_locks:
+            os.close(fd)
         os.close(lock_fd)
     return {"deleted": sid, "purgeAt": at + DELETED_KEEP_MS}
 
@@ -8692,6 +8700,40 @@ def mark_sub_stopped(home, sid, turn_id):
             entry["stopped"] = turn_id
 
     change_sub(home, parent, sid, change)
+
+
+def lock_subs_for_delete(home, parent, locks):
+    # 删发起会话：拿住它每一条子会话的回合锁；有一条拿不到 = 还在跑，拒（先停）。拿住了删到一半也没人能接着聊它
+    fds = []
+    try:
+        for entry in read_subs(home, parent):
+            fd = os.open(os.path.join(locks, entry["sessionId"] + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+            fds.append(fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise HelperError("running", "a sub-session of this session is running; stop it first")
+    except BaseException:
+        for fd in fds:
+            os.close(fd)
+        raise
+    return fds
+
+
+def subs_paths_for_delete(home, parent):
+    # 子会话跟发起会话一起进 deleted/：会话文件（连同旁边的文件夹）、回合文件、引用副本；记录 subs.json 在发起会话的文件夹里一起走
+    out = []
+    for entry in read_subs(home, parent):
+        ssid = entry["sessionId"]
+        for path in claude_session_paths(home, ssid):
+            out.append(path)
+            side = path[:-len(".jsonl")]
+            if os.path.isdir(side) and not os.path.islink(side):
+                out.append(side)
+        for extra in (os.path.join(shared_dir(home), "runs", ssid), refs_dir(home, ssid.lower())):
+            if os.path.isdir(extra) and not os.path.islink(extra):
+                out.append(extra)
+    return out
 
 
 def follow_sub_turn(home, sid, turn_id, args):
