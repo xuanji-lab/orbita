@@ -7023,10 +7023,7 @@ export const en = {
     removeArmedTip: "Click again to remove. This workspace is shared: sharing stops and the copy on the linked computer is deleted. The folder and its tasks stay — the tasks move to Tasks.",
   },
   linkedEdit: {
-    rename: "Rename",
-    deleteSession: "Delete…",
     deleteFact: "Teammates won't see it any more either.",
-    deleteConfirm: "Delete",
     deleteRunning: "A turn is running in it. Stop it first, then delete.",
     sessionFailed: {
       offline: (computer: string) => `Can't reach ${computer}; nothing changed.`,
@@ -7039,7 +7036,7 @@ export const en = {
   },
   linkedShare: {
     action: "Share to a linked computer…",
-    what: "Uploads a read-only copy of this conversation (sub-tasks excluded) and keeps it up to date.",
+    fact: "Only a read-only copy of the conversation goes over: files stay here, and teammates can't carry on with it there.",
   },
 };
 

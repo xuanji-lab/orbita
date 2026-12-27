@@ -146,10 +146,7 @@ export function linkedShareStepItems(step: LinkedShareStep, state: LinkedShareSt
   }
   const items: MenuItem[] = [
     { id: "title", label: t.share.action, header: true },
-    { id: "what", label: t.linkedShare.what, fact: true },
-    { id: "not", label: t.share.notWhat, fact: true },
-    { id: "who", label: t.share.who, fact: true },
-    { id: "undo", label: t.share.undo, fact: true },
+    { id: "fact", label: t.linkedShare.fact, fact: true },
     cancel,
     { id: "rule", label: "", rule: true },
     { id: "pick", label: t.share.pick, header: true },

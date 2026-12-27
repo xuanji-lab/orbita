@@ -26,7 +26,7 @@ export interface LinkedSessionMenuInput {
   onDelete: () => void;
 }
 
-/** 删除同本地两段式：先说后果再动手；正有一轮在跑时第二步只说为什么不能删 */
+/** 字眼、图标、先后与本地任务的菜单一样；删除同本地两段式：先说后果再动手，正有一轮在跑时第二步只说为什么不能删 */
 export function linkedSessionMenuItems(input: LinkedSessionMenuInput): MenuItem[] {
   const { t, session } = input;
   const editable = linkedSessionEditable(input.workspace, session);
@@ -36,14 +36,14 @@ export function linkedSessionMenuItems(input: LinkedSessionMenuInput): MenuItem[
     return [
       { id: "fact", label: t.linkedEdit.deleteFact, fact: true },
       cancel,
-      { id: "confirm", label: t.linkedEdit.deleteConfirm, icon: "trash-2", danger: true, onSelect: input.onDelete },
+      { id: "confirm", label: t.sidebar.deletePermanently, icon: "trash-2", danger: true, onSelect: input.onDelete },
     ];
   }
   return [
-    ...(editable ? [{ id: "rename", label: t.linkedEdit.rename, icon: "pencil-line" as const, onSelect: input.onRename }] : []),
+    ...(editable ? [{ id: "rename", label: t.common.rename, icon: "pencil-line" as const, onSelect: input.onRename }] : []),
     copySessionIdItem(session.id, input.idCopied, t, input.onCopyId),
     ...(editable
-      ? [{ id: "delete", label: t.linkedEdit.deleteSession, icon: "trash-2" as const, danger: true, keepOpen: true, onSelect: () => input.onStep("delete") }]
+      ? [{ id: "delete", label: t.sidebar.deleteTask, icon: "trash-2" as const, danger: true, keepOpen: true, onSelect: () => input.onStep("delete") }]
       : []),
   ];
 }

@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteSessionSummary, RemoteWorkspace } from "../../../shared/remote-sessions.ts";
+import type { SessionMeta } from "../../../shared/session.ts";
+import { en } from "../messages-en.ts";
+import type { Messages } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
+import { sessionMenuItems } from "./session-menu-items.ts";
 import type { MenuItem } from "./Menu";
 import { linkedSessionEditable, linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
 
@@ -15,11 +19,11 @@ const sams: Row = { ...mine, author: { id: SAM, name: "Sam" } };
 const unsigned: Row = { ...mine, author: null };
 const myCopy: Row = { ...mine, origin: { kind: "mirror", linkId: "l".repeat(32), syncedAt: 0, ownerOnline: true, readable: true } };
 
-function items(session: Row, workspace = NEW_HELPER, step: LinkedSessionMenuStep = "main", calls: string[] = []): MenuItem[] {
+function items(session: Row, workspace = NEW_HELPER, step: LinkedSessionMenuStep = "main", calls: string[] = [], t: Messages = zh): MenuItem[] {
   return linkedSessionMenuItems({
     workspace,
     session,
-    t: zh,
+    t,
     step,
     idCopied: false,
     onCopyId: (id) => calls.push(`copy ${id}`),
@@ -37,7 +41,8 @@ test("我开的：改名、复制会话 id、删除；别人的、未署名的�
   assert.deepEqual(ids(items(unsigned)), ["copy-id"]);
   assert.deepEqual(ids(items(myCopy)), ["copy-id"]);
   const main = items(mine);
-  assert.equal(main.find((item) => item.id === "rename")?.label, "改名");
+  assert.equal(main.find((item) => item.id === "rename")?.label, "重命名");
+  assert.equal(main.find((item) => item.id === "delete")?.label, "删除任务…");
   assert.equal(main.find((item) => item.id === "delete")?.danger, true);
   assert.equal(main.find((item) => item.id === "delete")?.keepOpen, true);
 });
@@ -75,3 +80,25 @@ test("第二步对不能删的行不出（快照里换成了别人的、助手�
   assert.deepEqual(ids(items(mine, { me: ME }, "delete")), ["copy-id"]);
 });
 
+
+function localTaskMenu(t: Messages, step: "main" | "delete"): MenuItem[] {
+  const meta = { id: mine.id, title: "t", titleSource: "user", workspaceId: null, updatedAt: 0 } as SessionMeta;
+  const noop = (): void => undefined;
+  return sessionMenuItems({
+    meta, t, step, setStep: noop, idCopied: false, onCopyId: noop, shareable: false, referred: false, localComments: 0, childCount: 0,
+    workbenchFiles: null, chatTargets: [], chatActions: { setStep: noop, share: noop, toTask: noop }, workspaces: [], moveIds: [mine.id],
+    onMove: noop, ops: { pinSession: noop, exportSession: noop, removeSession: noop, archiveSession: noop, setSessionKeepLocal: noop },
+    onRename: noop, handoff: null, enterDeleteStep: noop, exitDeleteStep: noop,
+  });
+}
+
+test("改名、复制会话 id、删除与本地任务菜单的字眼、图标、先后一样（中英文），删除确认的那一项也一样", () => {
+  for (const t of [zh, en]) {
+    const local = localTaskMenu(t, "main");
+    const pick = (list: readonly MenuItem[]) => list.filter((item) => ["rename", "copy-id", "delete"].includes(item.id)).map((item) => [item.id, item.label, item.icon]);
+    assert.deepEqual(pick(items(mine, NEW_HELPER, "main", [], t)), pick(local));
+    const localConfirm = localTaskMenu(t, "delete").find((item) => item.id === "confirm");
+    const confirm = items(mine, NEW_HELPER, "delete", [], t).find((item) => item.id === "confirm");
+    assert.deepEqual([confirm?.label, confirm?.icon, confirm?.danger], [localConfirm?.label, localConfirm?.icon, localConfirm?.danger]);
+  }
+});

@@ -159,10 +159,11 @@ describe("1. 「共享到互联电脑…」出现在哪些行上", () => {
     ok(!ids(menu({ meta: meta({ backstage: "avatar" }) })).includes("linked-share"));
   });
 
-  it("下一步：先说传什么、不传什么、谁看得到，再按互联电脑分组列出全部共享工作区；选中即共享这一条", () => {
+  it("下一步：一句话说传什么、不能做什么，再按互联电脑分组列出全部共享工作区；选中即共享这一条", () => {
     calls.length = 0;
     const items = menu({ step: "linked-share" });
-    deepStrictEqual(labels(items).slice(0, 5), [zh.share.action, zh.linkedShare.what, zh.share.notWhat, zh.share.who, zh.share.undo]);
+    deepStrictEqual(labels(items).slice(0, 3), [zh.share.action, zh.linkedShare.fact, zh.share.cancel]);
+    equal(items.filter((item) => item.fact === true).length, 1, "一句话就够");
     deepStrictEqual(
       items.filter((item) => item.header === true).map((item) => item.label),
       [zh.share.action, zh.share.pick, "gpubox", "studio"],
@@ -224,6 +225,13 @@ describe("3. 共享之后：「停止共享…」与它的确认", () => {
     confirm?.onSelect?.();
     items.find((item) => item.id === "cancel")?.onSelect?.();
     deepStrictEqual(calls, ["stop", "step main"]);
+  });
+
+  it("正在停止：确认那一项灰着、说正在停止，再按不会再停一次", () => {
+    calls.length = 0;
+    const confirm = menu({ links: [link()], step: "linked-stop", busy: true }).find((item) => item.id === "confirm");
+    equal(confirm?.disabled, true);
+    equal(confirm?.label, zh.share.stopping);
   });
 
   it("停止共享时连不上：一行说等连上再删，没有再停一次的按钮", () => {

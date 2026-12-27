@@ -6642,10 +6642,7 @@ export const zh: Messages = {
     removeArmedTip: "再点一次即移除。这个工作区正共享着：会停止共享并删掉互联电脑上的副本。文件夹和其中的任务都保留，任务移到「任务」下。",
   },
   linkedEdit: {
-    rename: "改名",
-    deleteSession: "删除…",
     deleteFact: "删掉之后，队友那边也没有了。",
-    deleteConfirm: "删除",
     deleteRunning: "这条正在跑一轮，先停下再删。",
     sessionFailed: {
       offline: (computer) => `连不上${spaced(computer)}，什么都没改。`,
@@ -6658,6 +6655,6 @@ export const zh: Messages = {
   },
   linkedShare: {
     action: "共享到互联电脑…",
-    what: "传一份只读副本：这条对话记录（不含子任务），之后自动保持最新。",
+    fact: "只传一份只读的对话副本：文件不过去，队友也不能在那边接着做。",
   },
 };
