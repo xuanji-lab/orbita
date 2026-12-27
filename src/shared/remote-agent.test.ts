@@ -281,6 +281,14 @@ describe("parseRunnerTurnInput：执行器只收形状对的一轮", () => {
     strictEqual(parseRunnerTurnInput({ ...input, attached: ["rel"] }), null);
     strictEqual(parseRunnerTurnInput({ ...input, provider: { ...input.provider, headers: { a: 1 } } }), null);
   });
+  it("子会话那一笔：老助手不带就没有；带了照形状读；坏的当没有、这一轮照起", () => {
+    strictEqual(parseRunnerTurnInput(input)?.sub, undefined);
+    const sub = { python: "/usr/bin/python3", helper: "/home/u/.orbita-shared/helper-x.py", agents: [{ id: "claude-code", state: "usable", models: [] }], earlier: [] };
+    deepStrictEqual(parseRunnerTurnInput({ ...input, sub })?.sub, sub);
+    const broken = parseRunnerTurnInput({ ...input, sub: { python: "python3" } });
+    ok(broken !== null);
+    strictEqual(broken.sub, undefined);
+  });
   const place = {
     computer: "labbox",
     os: "linux",
