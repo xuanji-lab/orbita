@@ -36,6 +36,7 @@ import type { OfficeAgentOutcome, OfficeAgentRequest } from "./office.ts";
 import type { DocxExportOutcome, DocxExportRequest } from "./docx-export.ts";
 import type { HandoffAction, HandoffOutcome } from "./handoff.ts";
 import type { LinkedAction, LinkedOutcome } from "./linked-computer.ts";
+import type { LinkedPlace } from "./remote-agent.ts";
 import type {
   ChannelDelivery,
   ChannelKey,
@@ -1196,6 +1197,8 @@ export type AgentCommand =
        * 不连 MCP、不召回记忆、不注册任何要回主进程答的工具。缺席 = 本机的一轮
        */
       linked?: true;
+      /** linked 那一轮在哪台电脑、以谁的身份、那边有哪些命令行智能体：讲进系统提示的开头。缺席 = 应用没说（老助手） */
+      linkedPlace?: LinkedPlace;
     }
   /**
    * 用 text（一条用户消息）异步生成会话标题（C-3）。**结果不当场返回**：标题

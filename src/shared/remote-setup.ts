@@ -165,6 +165,8 @@ export const CLOUD_AGENT_TOOLS: readonly CloudAgentTool[] = ["codex", "kimi", "a
 export interface CloudAgentsFound {
   tools: CloudAgentTool[];
   runner: boolean;
+  /** 找到的那个可执行文件的绝对路径；缺席（或缺这一种）= 不知道装在哪（合成数据、旧的探测） */
+  paths?: Partial<Record<CloudAgentTool, string>>;
 }
 
 export type CloudProbe =
