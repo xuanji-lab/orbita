@@ -12,7 +12,8 @@ import { useSettingTip } from "../settings/InfoTip";
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
 import { shellKindOf, sshSessionCommand, type ShellKind } from "./terminal-command.ts";
 import { agentInstallEnded } from "./linked-agent.ts";
-import { agentPickerOf, agentTerminalRemote, installRunning, pickAgentAfter, type AgentBlock, type AgentChoiceId, type AgentChoiceView } from "./agent-choices.ts";
+import { VendorLogo } from "../settings/VendorLogo";
+import { AGENT_LOGOS, agentPickerOf, agentTerminalRemote, installRunning, pickAgentAfter, type AgentBlock, type AgentChoiceId, type AgentChoiceView } from "./agent-choices.ts";
 import { applyRunnerInstall, devBuildFailure, RUNNER_BUILD_COMMAND, useRunnerInstall, useRunnerSupply } from "./runner-install-store.ts";
 import { Disclosure } from "./SetupGuide.tsx";
 import { CopyButton } from "./RouteGuide.tsx";
@@ -47,16 +48,20 @@ function ChoiceButton(props: { choice: AgentChoiceView; onPick: (choice: AgentCh
   const w = t.cloud.cards;
   const { choice } = props;
   const name = w.agentPick.name[choice.id];
+  const logo = AGENT_LOGOS[choice.id];
+  const label = choice.mark === null ? name : `${name}${w.separator}${w.agentPick.mark[choice.mark]}`;
   return (
     <button
       type="button"
       className="pv-btn line cl-name-pick-name"
       data-agent={choice.id}
+      title={label}
       aria-pressed={choice.picked}
       aria-disabled={choice.blocked !== null || undefined}
       onClick={() => props.onPick(choice)}
     >
-      <span className="cl-name-pick-text">{choice.mark === null ? name : `${name}${w.separator}${w.agentPick.mark[choice.mark]}`}</span>
+      {logo !== null && <VendorLogo kindId={logo} label={name} size={14} />}
+      <span className="cl-name-pick-text">{label}</span>
       {choice.id === "orbita" && <OrbitaTip />}
     </button>
   );

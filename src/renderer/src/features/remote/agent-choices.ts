@@ -12,6 +12,16 @@ export type AgentChoiceId = "orbita" | PresetAgent | "other";
 
 export const AGENT_CHOICES: readonly AgentChoiceId[] = ["orbita", "claude-code", "codex", "kimi", "antigravity", "other"];
 
+/** 名字前的厂商标（VendorLogo 的键）；Orbita 的标还没定，「其他」没有标 */
+export const AGENT_LOGOS: Readonly<Record<AgentChoiceId, string | null>> = {
+  orbita: null,
+  "claude-code": "claude",
+  codex: "openai",
+  kimi: "kimi",
+  antigravity: "antigravity",
+  other: null,
+};
+
 /** Claude Code 分得细：装了没登录、登录了；看不出登录了没有只算装了 */
 export type AgentMark = "installed" | "signed-out" | "signed-in";
 

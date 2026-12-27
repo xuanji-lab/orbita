@@ -5,6 +5,7 @@ import type { RunnerInstallState, RunnerSupply } from "../../../../shared/remote
 import { zh } from "../../messages-zh.ts";
 import { en } from "../../messages-en.ts";
 import {
+  AGENT_LOGOS,
   AGENT_CHOICES,
   agentPickerOf,
   agentsFoundOf,
@@ -210,5 +211,11 @@ describe("放 Orbita 的进度：离开设置页再回来还看得到", () => {
     deepStrictEqual(runnerInstallOf("studio-store-test"), UPLOADING);
     applyRunnerInstall({ host: "studio-store-test", state: { phase: "failed", failure: "upload", detail: "reset" } });
     equal(runnerInstallOf("studio-store-test")?.phase, "failed");
+  });
+});
+
+describe("选择前的厂商标", () => {
+  it("Claude Code、Codex、Kimi、Antigravity 各带自己的标；Orbita 与「其他」不带", () => {
+    deepStrictEqual(AGENT_LOGOS, { orbita: null, "claude-code": "claude", codex: "openai", kimi: "kimi", antigravity: "antigravity", other: null });
   });
 });
