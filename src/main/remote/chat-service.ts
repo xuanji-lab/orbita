@@ -8,6 +8,7 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { ProviderSecrets } from "../../shared/agent-ipc.ts";
 import { MIRROR_FORMAT } from "../../shared/cloud-mirror.ts";
 import { agentLogVersion, engineOf, isAgentLogHeader, type LinkedPlace, type RemoteAgentChoice, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
+import type { LinkedSubAgent } from "../../shared/linked-sub.ts";
 import type {
   RemoteReadResult,
   RemoteRecord,
@@ -171,6 +172,8 @@ export interface RemoteChatDeps {
   refSources?: Pick<LinkedRefDeps, "local" | "planOpenOnLinked">;
   /** 我开的一条互联会话删掉了：它引用过的本机会话不再因它开给队友（referrer = linkedReferrerKey） */
   onLinkedSessionDeleted?: (referrer: string) => Promise<void>;
+  /** 这台电脑上哪些命令行智能体能接子会话（shared/linked-sub.ts）；缺席或 null = 不说，那一轮没有子会话这件工具 */
+  subAgentsOf?: (host: RemoteHostConfig) => Promise<LinkedSubAgent[] | null>;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
@@ -1230,6 +1233,7 @@ export class RemoteChatService {
     const resolver = this.deps.resolveAgentProvider;
     if (resolver === undefined) return { started: false, failure: "provider", detail: "no model services on this computer" };
     const place = this.deps.placeOf?.(host) ?? null;
+    const subAgents = (await this.deps.subAgentsOf?.(host).catch(() => null)) ?? null;
     let fresh = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const runner = await this.ensureRunner(host, fresh);
@@ -1252,6 +1256,7 @@ export class RemoteChatService {
           identityId,
           ...(byAgent ? { via: "agent" as const } : {}),
           ...(place === null ? {} : { place }),
+          ...(subAgents === null ? {} : { subAgents }),
         });
         if (!result.started) return { started: false, busy: result.busy };
         this.deps.onTurn?.({ host: host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);
