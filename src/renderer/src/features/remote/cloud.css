@@ -375,7 +375,7 @@ button.cl-card {
 }
 
 .cl-body {
-  padding: var(--space-1) 0 var(--space-3);
+  padding: var(--space-1) 0 0;
 }
 .cl-problem {
   flex: none;
@@ -398,8 +398,15 @@ button.cl-card {
 }
 .cl-rows > .cl-row:last-child,
 .cl-details > .cl-row:last-child,
+.cl-body > .cl-row:last-child,
 .cl-problem .cl-row {
   border-bottom: 0;
+}
+.cl-rows > .cl-row:last-child,
+.cl-details > .cl-row:last-child,
+.cl-body > .cl-row:last-child {
+  min-height: 0;
+  padding-bottom: 0;
 }
 .cl-row-name {
   flex: none;

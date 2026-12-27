@@ -114,6 +114,14 @@ describe("点开的卡长到内容那么高，不在卡里滚", () => {
     const open = css.slice(css.indexOf(".pv-cards.large .cl-card[data-open] {"));
     strictEqual(/padding:\s*var\(--space-3\);/.test(open.slice(0, open.indexOf("}"))), true);
   });
+  it("点开的卡最下面只有卡自己的内边距：卡身不留底边距，最后一行不留下边距、不撑最小高", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const body = css.slice(css.indexOf(".cl-body {"));
+    strictEqual(/padding:\s*var\(--space-1\) 0 0;/.test(body.slice(0, body.indexOf("}"))), true);
+    const lastRow = css.slice(css.indexOf(".cl-rows > .cl-row:last-child,\n.cl-details > .cl-row:last-child,\n.cl-body > .cl-row:last-child {"));
+    const rule = lastRow.slice(0, lastRow.indexOf("}"));
+    strictEqual(/min-height:\s*0;/.test(rule) && /padding-bottom:\s*0;/.test(rule), true);
+  });
   it("卡里没有自己的滚动条", () => {
     const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
     const open = css.slice(css.indexOf(".pv-cards.large .cl-card[data-open] {"));
