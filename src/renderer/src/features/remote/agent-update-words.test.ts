@@ -62,7 +62,7 @@ describe("更新的字：每个状态在中英两张表里", () => {
       const words = agentUpdateWords(input(IDLE, extra), zh);
       deepStrictEqual([words.status, words.replacesVersion, words.button.enabled, words.button.label], ["有会话在跑，跑完再更新", true, false, "更新"]);
     }
-    equal(agentUpdateWords(input(IDLE, { busy: true }), en).status, "A session is running; update after it finishes");
+    equal(agentUpdateWords(input(IDLE, { busy: true }), en).status, "A session is running; update later");
   });
 
   it("没更新成又有会话在跑：「重试」灰着，那一整句照旧给", () => {

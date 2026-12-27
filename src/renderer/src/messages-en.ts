@@ -6014,7 +6014,7 @@ export const en = {
       update: "Update",
       running: "Updating…",
       retry: "Retry",
-      busy: "A session is running; update after it finishes",
+      busy: "A session is running; update later",
       updated: (version: string) => `Updated to ${version}`,
       updatedNoVersion: "Updated",
       current: (version: string) => `Already the latest, ${version}`,

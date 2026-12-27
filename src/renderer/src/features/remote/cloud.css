@@ -917,3 +917,17 @@ button.cl-card {
 .cl-agent-update > span[data-shown] {
   visibility: visible;
 }
+/* 两份的那一行：路径整段折到下一行，不从中间断；放不下时问璇玑那一组换到下一行的右端 */
+.cl-row[data-row="agent-copies"] > .cl-row-text {
+  flex-basis: 16em;
+}
+.cl-card[data-open] .cl-row[data-row="agent-copies"] .cl-row-name {
+  overflow-wrap: break-word;
+}
+/* 第二行折成两行时键不跟着往下挪：行顶对齐，键在名字与第二行头一行的高度里居中（与只有两行时同一个位置） */
+.cl-row[data-row="agent"] {
+  align-items: flex-start;
+}
+.cl-row[data-row="agent"] > .cl-row-end {
+  min-height: calc(var(--line-height-ui) * (var(--font-size-base) + var(--font-size-sm)) + var(--space-0-5));
+}
