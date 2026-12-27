@@ -358,3 +358,11 @@ describe("Menu 的卡片模式（源码）", () => {
     assert.match(shell, /card === undefined \? \(/);
   });
 });
+
+describe("跑的人一栏的悬停（样式源码）", () => {
+  const css = readFileSync(new URL("./picker-card.css", import.meta.url), "utf8");
+  test("没选中的一格悬停底是悬停墨的一半；选中的一格不改", () => {
+    assert.match(css, /\.picker-runner:not\(\[aria-selected="true"\]\) \{\s*--option-hover-bg: color-mix\(in srgb, var\(--color-bg-hover\) 50%, transparent\);\s*\}/);
+    assert.doesNotMatch(css, /\.picker-runner\[aria-selected="true"\][^{]*\{[^}]*--option-hover-bg/);
+  });
+});

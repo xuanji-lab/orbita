@@ -61,6 +61,9 @@
   text-align: left;
   cursor: pointer;
 }
+.picker-runner:not([aria-selected="true"]) {
+  --option-hover-bg: color-mix(in srgb, var(--color-bg-hover) 50%, transparent);
+}
 .picker-runner[data-blocked="true"] {
   min-height: var(--menu-row-height);
   color: var(--color-text-tertiary);
