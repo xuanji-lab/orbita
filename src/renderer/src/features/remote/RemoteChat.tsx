@@ -54,7 +54,7 @@ import { useTranscriptComments } from "./TranscriptComments.tsx";
 import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
 import { CommentStatusCard } from "./CommentStatusCard.tsx";
 import { installPercent, type RemoteAgentInfo, type RemotePickerPlan, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
-import { linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
+import { linkedEngineMenu, linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
 import { useClaudeCodeThere } from "./useClaudeCodeThere.ts";
 import { modelThinkingLevels } from "../../../../shared/model-defaults.ts";
 import { THINKING_LEVELS } from "../../../../shared/thinking.ts";
@@ -602,7 +602,7 @@ function remoteSession(
   };
 }
 
-/** 镜像会话没有免确认那一句：这里什么都不会执行 */
+/** 与本机输入框同一个顺序：先是地方（互联电脑，本机那格是工作区），再是模型与思考档 */
 function RemoteBar(props: {
   host: string;
   workspace: string;
@@ -621,25 +621,19 @@ function RemoteBar(props: {
   const agentPicked = props.engine === null ? props.agentSession : props.engine.pick?.kind === "orbita";
   return (
     <span className="remote-bar">
-      {props.engine !== null && <EngineChoosers host={props.host} engine={props.engine} />}
-      {props.choice !== null && !agentPicked && <RemoteChoosers host={props.host} value={props.choice.value} onChange={props.choice.onChange} />}
       {props.foreign.kind === "mirror" ? (
         <span className="remote-marker" title={t.remoteMirror.barTip(props.workspace, props.host)}>
-          <Icon name="monitor" size={13} strokeWidth={1.8} />
-          {t.remoteMirror.barMarker(foreignWhere(props.foreign, t))}
+          <Icon name="monitor" size={12} />
+          <span className="remote-marker-label">{t.remoteMirror.barMarker(foreignWhere(props.foreign, t))}</span>
         </span>
       ) : (
-        <>
-          <span className="remote-marker" title={agentPicked ? t.remoteAgent.markerTip(props.workspace, props.host) : t.remoteChat.markerTip(props.workspace, props.host)}>
-            <Icon name="server" size={13} strokeWidth={1.8} />
-            {agentPicked || props.engine !== null ? props.host : t.remoteChat.marker(props.host)}
-          </span>
-          <span className="remote-autoexec" title={agentPicked ? t.remoteAgent.autoExecTip(props.host) : t.remoteChat.autoExecTip(props.host)}>
-            <Icon name="zap" size={12} strokeWidth={1.8} />
-            {t.remoteChat.autoExec}
-          </span>
-        </>
+        <span className="remote-marker" title={agentPicked ? t.remoteAgent.markerTip(props.workspace, props.host) : t.remoteChat.markerTip(props.workspace, props.host)}>
+          <Icon name="server" size={12} />
+          <span className="remote-marker-label">{agentPicked || props.engine !== null ? props.host : t.remoteChat.marker(props.host)}</span>
+        </span>
       )}
+      {props.engine !== null && <EngineChoosers host={props.host} engine={props.engine} />}
+      {props.choice !== null && !agentPicked && <RemoteChoosers host={props.host} value={props.choice.value} onChange={props.choice.onChange} />}
       {props.notesAbout > 0 && (
         // 整句放在提示里：工具条窄，一句话会挤掉主机标记
         <button
@@ -674,7 +668,7 @@ interface EngineChooser {
 }
 
 /**
- * 一个菜单里选引擎与模型：第一项是这台互联电脑上的 Claude Code，下面是我的服务（与本机同一份卡片、名字与头像）。
+ * 一个菜单里选引擎与模型，分两节：「<电脑> 上的」Claude Code，「我的服务」（与本机同一份卡片、名字与头像）。
  * 用不了的服务与「这条会话换不了引擎」各在菜单底下说一句。选了我的服务，旁边是它的思考档
  */
 function EngineChoosers(props: { host: string; engine: EngineChooser }) {
@@ -682,16 +676,6 @@ function EngineChoosers(props: { host: string; engine: EngineChooser }) {
   const { pick, plan, providers, catalog } = props.engine;
   const listed = useMemo(() => providers.filter((provider) => plan.providerIds.includes(provider.id)), [providers, plan.providerIds]);
   const agent = pick?.kind === "orbita" ? pick.choice : null;
-  const leading: MenuItem[] = plan.claudeCode
-    ? [
-        {
-          id: "claude-code",
-          label: t.remoteAgent.claudeCodeItem(props.host),
-          checked: pick?.kind === "claude-code",
-          onSelect: () => props.engine.onPick({ kind: "claude-code" }),
-        },
-      ]
-    : [];
   const notes = [
     plan.withheld === null ? null : plan.withheld === "local" || plan.withheld === "no-runner" ? t.remoteAgent.withheld[plan.withheld](props.host) : t.remoteAgent.withheld[plan.withheld],
     plan.lockedTo === null ? null : t.remoteAgent.locked[plan.lockedTo],
@@ -717,7 +701,7 @@ function EngineChoosers(props: { host: string; engine: EngineChooser }) {
           disabled: supported !== null && !supported.includes(level),
           onSelect: () => props.engine.onPick({ kind: "orbita", choice: { ...agent, thinkingLevel: level } }),
         }));
-  if (listed.length === 0 && leading.length === 0) return null;
+  if (listed.length === 0 && !plan.claudeCode) return null;
   return (
     <>
       <ModelPickerMenu
@@ -730,7 +714,16 @@ function EngineChoosers(props: { host: string; engine: EngineChooser }) {
         onSelect={(providerId, modelId) =>
           props.engine.onPick({ kind: "orbita", choice: { providerId, modelId, thinkingLevel: agent?.thinkingLevel ?? "medium" } })
         }
-        leading={leading}
+        arrange={(rows) =>
+          linkedEngineMenu({
+            plan,
+            host: props.host,
+            words: t.remoteAgent,
+            claudeCodeChecked: pick?.kind === "claude-code",
+            onClaudeCode: () => props.engine.onPick({ kind: "claude-code" }),
+            mine: rows,
+          })
+        }
         placement="above"
         footer={notes.length === 0 ? undefined : () => <div className="remote-engine-notes">{notes.map((note) => <p key={note}>{note}</p>)}</div>}
         trigger={({ open, toggle }) => (
@@ -738,10 +731,11 @@ function EngineChoosers(props: { host: string; engine: EngineChooser }) {
             active={open}
             title={parts === null ? t.remoteAgent.modelTip(props.host) : `${parts.name} · ${parts.detail}\n${t.remoteAgent.modelTip(props.host)}`}
             onClick={toggle}
+            chevron
             leading={parts?.avatar}
             className="chip-model remote-choice"
           >
-            {agent === null ? t.remoteAgent.claudeCodeChip : (parts?.name ?? agent.modelId)}
+            {agent === null ? t.remoteAgent.claudeCode : (parts?.name ?? agent.modelId)}
           </Chip>
         )}
       />
@@ -751,7 +745,7 @@ function EngineChoosers(props: { host: string; engine: EngineChooser }) {
           placement="above"
           panelMinWidth={112}
           trigger={({ open, toggle }) => (
-            <Chip active={open} title={t.chat.thinkingTip} onClick={toggle} className="chip-think remote-choice">
+            <Chip active={open} fixedWidth={84} title={t.chat.thinkingTip} onClick={toggle} chevron className="chip-think remote-choice">
               {t.thinkingLevel(agent.thinkingLevel, agent.modelId)}
             </Chip>
           )}
@@ -794,7 +788,7 @@ function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (n
         placement="above"
         panelMinWidth={160}
         trigger={({ open, toggle }) => (
-          <Chip active={open} title={t.remoteChat.modelTip(props.host)} onClick={toggle} className="chip-model remote-choice">
+          <Chip active={open} title={t.remoteChat.modelTip(props.host)} onClick={toggle} chevron className="chip-model remote-choice">
             {value.model ?? t.remoteChat.modelDefault}
           </Chip>
         )}
@@ -804,7 +798,7 @@ function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (n
         placement="above"
         panelMinWidth={112}
         trigger={({ open, toggle }) => (
-          <Chip active={open} title={t.remoteChat.effortTip} onClick={toggle} className="chip-think remote-choice">
+          <Chip active={open} fixedWidth={84} title={t.remoteChat.effortTip} onClick={toggle} chevron className="chip-think remote-choice">
             {value.effort === null ? t.remoteChat.effortDefault : t.thinkingLevel(value.effort, null)}
           </Chip>
         )}

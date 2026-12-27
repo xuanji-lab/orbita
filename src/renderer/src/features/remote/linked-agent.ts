@@ -6,6 +6,9 @@ import { createContext } from "react";
 import { parseSshAddress, type CloudOs, type CloudProbe } from "../../../../shared/remote-setup.ts";
 import { claudeCodeUsableOf } from "../../../../shared/remote-links.ts";
 import { remotePickerPlan, runnerCoversOs, type PickerProvider, type RemoteEngineKind, type RemotePickerPlan, type RunnerSupply } from "../../../../shared/remote-agent.ts";
+import type { MenuItem } from "../../shell/Menu";
+import { menuSections } from "../../shell/menu-items.ts";
+import type { Messages } from "../../messages-en.ts";
 
 /** 这台设备至少有一家能在互联电脑上跑的模型服务（ownModelRunsLinked）；设置页在最外层给出 */
 export const OwnModelContext = createContext(false);
@@ -49,6 +52,27 @@ export function linkedPickerPlan(input: {
   runner?: boolean | null;
 }): RemotePickerPlan {
   return remotePickerPlan({ providers: input.providers, claudeCodeUsable: input.claudeCode !== false, engine: input.engine, runner: input.runner !== false });
+}
+
+/**
+ * 选模型菜单的整份清单：先是那台电脑上的命令行智能体（今天只有 Claude Code），再是我的服务，各带组头。
+ * 会话定了引擎之后 plan 只留那一边，另一边连组头一起不出；搜索把一节筛空时组头随之消失（filterMenuItems）
+ */
+export function linkedEngineMenu(input: {
+  plan: RemotePickerPlan;
+  host: string;
+  words: Pick<Messages["remoteAgent"], "claudeCode" | "sectionThere" | "sectionMine">;
+  claudeCodeChecked: boolean;
+  onClaudeCode: () => void;
+  mine: readonly MenuItem[];
+}): MenuItem[] {
+  const there: MenuItem[] = input.plan.claudeCode
+    ? [{ id: "claude-code", label: input.words.claudeCode, checked: input.claudeCodeChecked, onSelect: input.onClaudeCode }]
+    : [];
+  return menuSections([
+    { id: "section:there", title: input.words.sectionThere(input.host), items: there },
+    { id: "section:mine", title: input.words.sectionMine, items: input.plan.providerIds.length === 0 ? [] : input.mine },
+  ]);
 }
 
 /**

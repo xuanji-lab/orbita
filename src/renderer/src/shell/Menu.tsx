@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
 import { isMenuDismissKey } from "./escape-key.ts";
 import { placeMenu, type MenuBox, type MenuPlacementSide } from "./menu-position";
+import { filterMenuItems } from "./menu-items.ts";
 import { useT } from "../locale.ts";
 
 export interface MenuItem {
@@ -79,42 +80,6 @@ export interface MenuItem {
    */
   keepOpen?: boolean;
   onSelect?: () => void;
-}
-
-/**
- * 搜索过滤（searchable 菜单用）：命中行保留；组头跟着走——组内有命中就带组头，
- * 组头名自己命中（按厂商搜）就整组保留。q 为空原样返回。
- */
-function filterMenuItems(items: MenuItem[], q: string): MenuItem[] {
-  if (q === "") return items;
-  const hit = (label: string) => label.toLowerCase().includes(q);
-  const out: MenuItem[] = [];
-  let header: MenuItem | null = null;
-  let all: MenuItem[] = [];
-  let matched: MenuItem[] = [];
-  const flush = () => {
-    if (header !== null) {
-      if (hit(header.label)) out.push(header, ...all);
-      else if (matched.length > 0) out.push(header, ...matched);
-    } else {
-      out.push(...matched);
-    }
-    header = null;
-    all = [];
-    matched = [];
-  };
-  for (const item of items) {
-    if (item.rule === true) continue;
-    if (item.header === true) {
-      flush();
-      header = item;
-    } else {
-      all.push(item);
-      if (hit(item.label) || (item.searchText !== undefined && hit(item.searchText))) matched.push(item);
-    }
-  }
-  flush();
-  return out;
 }
 
 /** 悬停打开的菜单：光标离开后多久关。够穿过那道缝，又不至于像粘住了 */
@@ -299,12 +264,13 @@ export function Menu(props: {
      * 在 JS 里再写一遍数字，改了 CSS 这边就静默错位。
      *
      * 探针不能取「第一个子元素」：清单的第一个子元素是宽度尺（高 0），不是行。
-     * 拿行按钮（空清单时退到空态那一段，它也有行高）。
+     * 拿行按钮里最高的那一档（空清单时退到空态那一段，它也有行高）：组头与置顶的单行行矮一档，
+     * 排在最前面时按它量，六行的卡片就矮到装不下两行模型。
      */
-    const probe =
-      listRef.current?.querySelector<HTMLElement>("button") ??
-      (listRef.current?.lastElementChild as HTMLElement | null);
-    const rowHeight = probe === null || probe === undefined ? 0 : parseFloat(getComputedStyle(probe).minHeight) || 0;
+    const rows = [...(listRef.current?.querySelectorAll<HTMLElement>("button") ?? [])];
+    const fallback = listRef.current?.lastElementChild as HTMLElement | null | undefined;
+    const probes = rows.length > 0 ? rows : fallback === null || fallback === undefined ? [] : [fallback];
+    const rowHeight = Math.max(0, ...probes.map((probe) => parseFloat(getComputedStyle(probe).minHeight) || 0));
     const fixed = props.listRows !== undefined;
     const naturalHeight =
       body === null

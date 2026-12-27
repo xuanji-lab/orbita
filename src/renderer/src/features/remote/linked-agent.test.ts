@@ -7,7 +7,9 @@ import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
 import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { effectiveEnginePick, pickerProvidersOf } from "./remote-engine-pick.ts";
-import { accountOfSsh, CLAUDE_INSTALL_DONE, claudeCodeKnownOf, claudeInstallEnded, claudeInstallRemote, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
+import { accountOfSsh, CLAUDE_INSTALL_DONE, claudeCodeKnownOf, claudeInstallEnded, claudeInstallRemote, linkedEngineMenu, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
+import type { MenuItem } from "../../shell/Menu";
+import { filterMenuItems } from "../../shell/menu-items.ts";
 import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine } from "./runner-install-store.ts";
 import { sshSessionCommand } from "./terminal-command.ts";
 import { en } from "../../messages-en.ts";
@@ -106,6 +108,112 @@ describe("选模型菜单：这个应用放不了执行器的电脑，我的服�
   });
   test("坏了的安装（一份都没带）：连上的哪台都不列", () => {
     assert.equal(runnerKnownOf("linux-box", { kind: "bundled", targets: [] }), false);
+  });
+});
+
+describe("选模型菜单分两节：那台电脑上的、我的服务", () => {
+  const second = { ...keyed, id: "south", displayName: "south", models: { declared: [{ id: "south-b" }] } } as ProviderDto;
+  const mine: MenuItem[] = [
+    { id: "north:north-a", label: "North A", searchText: "north-a north" },
+    { id: "south:south-b", label: "South B", searchText: "south-b south" },
+  ];
+  const menu = (engine: "claude-code" | "orbita" | null, words = zh.remoteAgent, claudeCode: boolean | null = true) => {
+    const picked: string[] = [];
+    const items = linkedEngineMenu({
+      plan: linkedPickerPlan({ providers: pickerProvidersOf([keyed, second]), claudeCode, engine }),
+      host: "gpubox",
+      words,
+      claudeCodeChecked: engine === "claude-code",
+      onClaudeCode: () => picked.push("claude-code"),
+      mine,
+    });
+    return { items, picked };
+  };
+  const outline = (items: readonly MenuItem[]) => items.map((item) => (item.header === true ? `# ${item.label}` : item.label));
+
+  test("新会话：先是「gpubox 上的」Claude Code（行里不再写电脑名），再是「我的服务」，各带组头", () => {
+    const { items, picked } = menu(null);
+    assert.deepEqual(outline(items), ["# gpubox 上的", "Claude Code", "# 我的服务", "North A", "South B"]);
+    assert.equal(items.filter((item) => item.header === true).every((item) => item.onSelect === undefined), true);
+    items.find((item) => item.id === "claude-code")?.onSelect?.();
+    assert.deepEqual(picked, ["claude-code"]);
+    assert.deepEqual(outline(menu(null, en.remoteAgent).items), ["# On gpubox", "Claude Code", "# Your own services", "North A", "South B"]);
+  });
+
+  test("空的那一节连组头都不出：确知没有 Claude Code 只剩我的服务；一家都用不了只剩 Claude Code", () => {
+    assert.deepEqual(outline(menu(null, zh.remoteAgent, false).items), ["# 我的服务", "North A", "South B"]);
+    const none = linkedEngineMenu({
+      plan: linkedPickerPlan({ providers: [], claudeCode: true, engine: null }),
+      host: "gpubox",
+      words: zh.remoteAgent,
+      claudeCodeChecked: true,
+      onClaudeCode: () => undefined,
+      mine: [],
+    });
+    assert.deepEqual(outline(none), ["# gpubox 上的", "Claude Code"]);
+  });
+
+  test("发过第一句之后只列那一边：Claude Code 跑的只有它那一行，我的服务跑的只有我的模型，另一边的组头不出", () => {
+    const cc = menu("claude-code").items;
+    assert.deepEqual(outline(cc), ["# gpubox 上的", "Claude Code"]);
+    assert.equal(cc.find((item) => item.id === "claude-code")?.checked, true);
+    assert.deepEqual(outline(menu("orbita").items), ["# 我的服务", "North A", "South B"]);
+  });
+
+  test("搜索两节一起筛；一节筛空了，它的组头跟着没", () => {
+    const { items } = menu(null);
+    assert.deepEqual(outline(filterMenuItems(items, "south")), ["# 我的服务", "South B"]);
+    assert.deepEqual(outline(filterMenuItems(items, "claude")), ["# gpubox 上的", "Claude Code"]);
+    assert.deepEqual(outline(filterMenuItems(items, "a")), ["# gpubox 上的", "Claude Code", "# 我的服务", "North A"]);
+    assert.deepEqual(filterMenuItems(items, "nothing-here"), []);
+    assert.deepEqual(filterMenuItems(items, ""), items);
+  });
+
+  test("组头的字：zh 是纯中文、贴着拉丁字母的一侧空一格；RemoteChat 经这里排菜单，不再拼「Claude Code · 电脑名」", () => {
+    assert.equal(zh.remoteAgent.sectionThere("gpubox"), "gpubox 上的");
+    assert.equal(zh.remoteAgent.sectionThere("实验室"), "实验室上的");
+    assert.equal(zh.remoteAgent.sectionMine, "我的服务");
+    const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
+    assert.match(chat, /arrange=\{\(rows\) =>\s*linkedEngineMenu\(\{/);
+    assert.doesNotMatch(chat, /claudeCodeItem|leading=\{leading\}/);
+    const picker = readFileSync(new URL("../settings/model-menu.tsx", import.meta.url), "utf8");
+    assert.match(picker, /props\.arrange !== undefined \? props\.arrange\(rows\)/);
+    assert.match(picker, /items=\{withLeading\(visible\)\}/);
+    assert.match(picker, /widthItems=\{isCard \? withLeading\(all\) : undefined\}/);
+  });
+
+  test("定高卡片按最高的那一档行量：排在最前的组头、单行行不把六行的卡片压矮", () => {
+    const menu = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+    assert.match(menu, /const rows = \[\.\.\.\(listRef\.current\?\.querySelectorAll<HTMLElement>\("button"\) \?\? \[\]\)\];/);
+    assert.match(menu, /const rowHeight = Math\.max\(0, \.\.\.probes\.map\(/);
+    assert.doesNotMatch(menu, /listRef\.current\?\.querySelector<HTMLElement>\("button"\) \?\?/);
+  });
+});
+
+describe("链接会话的输入栏：与本机输入栏同一个顺序，没有「发出去直接执行」", () => {
+  const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
+  const bar = chat.slice(chat.indexOf("function RemoteBar("), chat.indexOf("interface EngineChooser"));
+  test("先是电脑那一格，再是模型、思考档", () => {
+    const marker = bar.indexOf('className="remote-marker"');
+    const engine = bar.indexOf("<EngineChoosers");
+    const choosers = bar.indexOf("<RemoteChoosers");
+    assert.ok(marker > 0 && engine > marker && choosers > engine, "顺序：电脑 → 模型 → 思考档");
+  });
+  test("那句话和它的两条悬停说明都没了，字表里也删了", () => {
+    assert.doesNotMatch(chat, /autoExec|remote-autoexec/);
+    const css = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+    assert.doesNotMatch(css, /remote-autoexec/);
+    assert.match(css, /\.remote-bar \{\s*display: contents;\s*\}/);
+    assert.match(css, /\.composer-bottom-bar > \.remote-bar > :has\(> \.chip-think\)/);
+    for (const words of [zh, en]) {
+      assert.equal("autoExec" in words.remoteChat, false);
+      assert.equal("autoExecTip" in words.remoteChat, false);
+      assert.equal("autoExecTip" in words.remoteAgent, false);
+    }
+  });
+  test("在 X 上只能读写文件那一句照旧", () => {
+    assert.match(chat, /choosable && pick\?\.kind === "orbita" && data\.records\.length === 0 && echo === null && outgoing === null && \(\s*<Notice icon="info">\{t\.remoteAgent\.toolsNote\(target\.host\)\}<\/Notice>/);
+    assert.equal(zh.remoteAgent.toolsNote("gpubox"), "在 gpubox 上只能读写文件、用命令行和搜索。浏览器、插件这些本机的工具不带过去。");
   });
 });
 

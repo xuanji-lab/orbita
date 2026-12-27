@@ -5153,7 +5153,6 @@ export const zh: Messages = {
     localPanelKind: { files: "文件", review: "改动", context: "上下文" },
     marker: (host) => `Claude Code · ${host}`,
     markerTip: (workspace, host) => `${workspace} · ${host}。不走本地模型：在${spaced(host)}上跑 Claude Code。`,
-    autoExec: "发出去直接执行",
     modelDefault: "默认模型",
     modelMenuDefault: (host) => `${lead(host)}的默认`,
     modelTip: (host) => `从下一句起用哪个模型：${lead(host)}上的 Claude Code 认的别名。只记在这台电脑上，队友不受影响。`,
@@ -5161,7 +5160,6 @@ export const zh: Messages = {
     effortTip: "从下一句起的思考档：模型不支持的档会退到它支持的较低一档。只记在这台电脑上，队友不受影响。",
     turnFailedChoice: (what, host) =>
       `那一轮选了 ${what}：可能是${spaced(host)}上的 Claude Code 不认这个选择，或这个登录用不了它。换回${spaced(host)}的默认再试。`,
-    autoExecTip: (host) => `${lead(host)}上的 Claude Code 以免确认模式运行（没有界面可以弹确认）：发出去的话会直接执行，包括改文件、跑命令。`,
     fixture: "合成数据",
     fixtureTip: "开发用的合成数据：发话与停都是假响应，没有连到任何互联电脑。",
     placeholder: (workspace) => `给 ${workspace} 的 Claude Code 发消息`,
@@ -5199,10 +5197,10 @@ export const zh: Messages = {
     echoUndeliveredBack: (host) => `上面最后那句没有进到${spaced(host)}上的会话（这一轮已经结束，会话里没有它），已经放回输入框，改好可以再发。`,
   },
   remoteAgent: {
-    claudeCodeItem: (host) => `Claude Code · ${host}`,
-    claudeCodeChip: "Claude Code",
+    claudeCode: "Claude Code",
+    sectionThere: (host) => `${lead(host)}上的`,
+    sectionMine: "我的服务",
     markerTip: (workspace, host) => `${workspace} · ${host}。用我自己的模型服务在${spaced(host)}上跑 Orbita。`,
-    autoExecTip: (host) => `${lead(host)}上的 Orbita 不等确认（那边没有屏幕可以确认）：发出去的话直接执行，包括改文件和跑命令。`,
     modelTip: (host) => `从下一句起用哪个模型。Claude Code 在${spaced(host)}上跑；我的服务由 Orbita 在${spaced(host)}上跑，密钥只在那一轮里用。`,
     withheld: {
       subscription: "用订阅登录的服务不列：登录只留在这台电脑上。",

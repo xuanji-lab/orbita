@@ -524,7 +524,8 @@
 
 /* 档位芯片：Chip 的 fixedWidth 是内联 min-width（84），按钮撑出它外面的包裹层、压在用量环 / 语音键上
    （聊天列 410 以下实测重叠 16–20px）。包裹层 basis 84、可缩到 40，按钮跟着包裹层的宽，内联 min-width 用 !important 盖掉 */
-.composer-bottom-bar > :has(> .chip-think) {
+.composer-bottom-bar > :has(> .chip-think),
+.composer-bottom-bar > .remote-bar > :has(> .chip-think) {
   flex: 0 1 84px;
   min-width: 40px;
 }
@@ -541,7 +542,8 @@
    这一档先把思考档位芯片整个让出去（档位在宽一点时再出现），把位子留给模型名 */
 @container (max-width: 260px) {
   /* 包裹层带内联 display（Menu 的锚），要盖过只能 !important */
-  .composer-bottom-bar > :has(> .chip-think) {
+  .composer-bottom-bar > :has(> .chip-think),
+  .composer-bottom-bar > .remote-bar > :has(> .chip-think) {
     display: none !important;
   }
 }
@@ -11600,30 +11602,29 @@ a.latex-setup-action {
 .chat-pane:has(.remote-bar) {
   padding-top: calc(var(--control-height-sm) + var(--space-3));
 }
+/* 不自成一行：里面的芯片直接排进输入框底栏，间距、收缩与本机那一排同一套 */
 .remote-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  overflow: hidden;
+  display: contents;
 }
-.remote-marker,
-.remote-autoexec {
+/* 电脑那一格占工作区芯片的位置：同高、同内边距、同字，但换不了，所以不是按钮、没有悬停 */
+.remote-marker {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
+  max-width: 260px;
   min-width: 0;
-  white-space: nowrap;
-}
-.remote-marker {
-  padding-inline-start: var(--space-1);
+  height: var(--control-height-xs);
+  padding: 0 var(--space-2);
+  font-family: var(--font-family-base);
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
+  white-space: nowrap;
 }
-.remote-autoexec {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
-  cursor: default;
+.remote-marker-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* 选模型菜单底下的说明（哪些服务没列、这条会话换不了引擎）：只是字，不可点 */
 .remote-engine-notes {
@@ -11659,15 +11660,8 @@ a.latex-setup-action {
   color: var(--color-warning);
   white-space: nowrap;
 }
-/* 窄输入框：说明先让位，只留标记 */
-@container (max-width: 360px) {
-  .remote-autoexec {
-    display: none;
-  }
-}
-/* 我自己的会话多了模型与思考档两枚芯片（2026-12-21）：输入框没那么宽时「发出去直接执行」先让位（悬停标记仍有完整说明） */
-@container (max-width: 640px) {
-  .remote-bar:has(.remote-choice) .remote-autoexec {
+@container (max-width: 410px) {
+  .composer-bottom-bar .remote-marker-label {
     display: none;
   }
 }
