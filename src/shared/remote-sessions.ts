@@ -9,7 +9,10 @@ import type { IntentRecallRecord, SessionRecord } from "./session.ts";
 
 /**
  * Claude Code 一侧的口径，不是本地 SessionRunState。
- * - waiting：一轮跑完、轮到人说话（author.id === me 才算等我；很久没人回由数据源降成 idle）
+ * - waiting：一轮跑完了（很久没动由数据源降成 idle）。不是「在等人回答」：互联电脑上的智能体没有办法问人。
+ *   界面按本机看过没有，把我的画成本地的「跑完、还没看」或不亮，别人的不亮
+ * - failed：最近一轮出错收尾；我的同样只在还没看过时亮
+ * 主进程会用本机刚知道的回合起止盖住比它旧的同步结果（我发的这一轮），不等下一次同步
  */
 export type RemoteSessionState = "running" | "waiting" | "failed" | "idle";
 

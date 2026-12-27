@@ -197,7 +197,16 @@ export interface CloudListDirsArgs {
   computerId: string;
   /** 绝对路径；null = 登录用户的家目录 */
   path: string | null;
+  /**
+   * workspace = 选共享工作区的文件夹（或在里面新建）：顶是家目录，外面的列不了（outside-home）。
+   * attach = 选附加文件夹：哪里都能列（数据常在家目录外面）。
+   * 缺席 = 老客户端，按 attach 列：它的附加文件夹照旧能用；登记工作区时助手照样拒家目录外面的
+   */
+  purpose?: CloudListDirsPurpose;
 }
+
+export const CLOUD_LIST_DIRS_PURPOSES = ["workspace", "attach"] as const;
+export type CloudListDirsPurpose = (typeof CLOUD_LIST_DIRS_PURPOSES)[number];
 
 export interface CloudDirEntry {
   name: string;
@@ -212,22 +221,55 @@ export type CloudListDirsResult =
       /** 不列隐藏目录、不跟软链跳出，按名字排序 */
       dirs: CloudDirEntry[];
       truncated: boolean;
+      /**
+       * 连上的账号的家目录，选工作区文件夹的顶：到了这里不给「上一级」，助手按真实路径拒绝登记它外面的
+       * （purpose 为 workspace 时也拒绝列）。附加文件夹不以它为顶。
+       * 缺席 = 老助手不回，界面以 path 为 null 那一次读回来的路径为顶
+       */
+      home?: string;
     }
-  | { ok: false; failure: "offline" | "permission" | "missing"; detail: string };
+  /** outside-home = 选工作区时按真实路径在家目录外面（家目录里的软链指到外面也算） */
+  | { ok: false; failure: "offline" | "permission" | "missing" | "outside-home"; detail: string };
 
 export interface CloudAddWorkspaceArgs {
   computerId: string;
   dir: string;
   name: string;
+  /**
+   * 在场 = dir 还不存在：在它的上一级里新建这个文件夹，再把它登记成共享工作区，一步做完。
+   * dir 的最后一段要过 cloudFolderNameProblem
+   */
+  create?: true;
 }
 
 export type CloudWorkspaceResult =
   | { ok: true }
   /**
    * duplicate = 这个目录已经登记过；missing = 目录不在了；offline = 连不上；invalid = 名字或路径不合法；
-   * no-name = 我还没在这台互联电脑上起名（先去设置 › 互联）
+   * no-name = 我还没在这台互联电脑上起名（先去设置 › 互联）；outside-home = 在连上的账号的家目录外面；
+   * exists = 要新建的文件夹已经有了（什么都没建）；permission = 那边的账号不能在这里新建；unavailable = 那边的助手不会新建文件夹
    */
-  | { ok: false; failure: "duplicate" | "missing" | "offline" | "invalid" | "not-found" | "no-name"; detail: string };
+  | {
+      ok: false;
+      failure: "duplicate" | "missing" | "offline" | "invalid" | "not-found" | "no-name" | "outside-home" | "exists" | "permission" | "unavailable";
+      detail: string;
+    };
+
+/** 与互联电脑上的助手同一条；按码点数 */
+export const CLOUD_FOLDER_NAME_MAX = 80;
+
+export type CloudFolderNameProblem = "empty" | "slash" | "dots" | "too-long" | "control";
+
+/** 新建文件夹的名字（已去掉首尾空白）哪里不行；null = 能用 */
+export function cloudFolderNameProblem(name: string): CloudFolderNameProblem | null {
+  if (name === "") return "empty";
+  if (name.includes("/")) return "slash";
+  if (name === "." || name === "..") return "dots";
+  if ([...name].length > CLOUD_FOLDER_NAME_MAX) return "too-long";
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(name)) return "control";
+  return null;
+}
 
 /** 只从互联电脑上的名单里拿掉，目录和会话都还在；配了这台互联电脑的其他人也会看不到它。 */
 export interface CloudRemoveWorkspaceArgs {
@@ -581,16 +623,18 @@ export function isCloudProbeArgs(value: unknown): value is CloudProbeArgs {
 export function isCloudListDirsArgs(value: unknown): value is CloudListDirsArgs {
   if (typeof value !== "object" || value === null) return false;
   const path: unknown = Reflect.get(value, "path");
+  const purpose: unknown = Reflect.get(value, "purpose");
+  if (purpose !== undefined && !(CLOUD_LIST_DIRS_PURPOSES as readonly unknown[]).includes(purpose)) return false;
   return isId(Reflect.get(value, "computerId")) && (path === null || isPosixAbsPath(path));
 }
 
 export function isCloudAddWorkspaceArgs(value: unknown): value is CloudAddWorkspaceArgs {
   if (typeof value !== "object" || value === null) return false;
-  return (
-    isId(Reflect.get(value, "computerId")) &&
-    isPosixAbsPath(Reflect.get(value, "dir")) &&
-    isSharedWorkspaceName(Reflect.get(value, "name"))
-  );
+  const dir: unknown = Reflect.get(value, "dir");
+  const create: unknown = Reflect.get(value, "create");
+  if (create !== undefined && create !== true) return false;
+  if (create === true && (typeof dir !== "string" || dir.endsWith("/") || cloudFolderNameProblem(dir.slice(dir.lastIndexOf("/") + 1)) !== null)) return false;
+  return isId(Reflect.get(value, "computerId")) && isPosixAbsPath(dir) && isSharedWorkspaceName(Reflect.get(value, "name"));
 }
 
 export function isCloudRemoveWorkspaceArgs(value: unknown): value is CloudRemoveWorkspaceArgs {
