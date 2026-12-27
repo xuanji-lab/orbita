@@ -55,6 +55,8 @@ export interface StepVerbWords {
   linkedRun: string;
   linkedRead: string;
   linkedWrite: string;
+  /** 交给同一台互联电脑上的命令行智能体（linked_subsession） */
+  linkedSub: string;
   reply: string;
   /** 子会话报告给主会话：按 kind 说（done / question / failed / progress） */
   reportDone: string;
@@ -110,6 +112,7 @@ const VERB_OF_TOOL: Readonly<Record<string, keyof Omit<StepVerbWords, "mcp">>> =
   linked_run: "linkedRun",
   linked_read_file: "linkedRead",
   linked_write_file: "linkedWrite",
+  linked_subsession: "linkedSub",
   reply_subsession: "reply",
   memory_search: "memorySearch",
   memory_revise: "memoryEdit",
@@ -221,6 +224,10 @@ function objectOf(toolName: string, record: Record<string, unknown>): string | n
     case "delegate":
     case "handoff_to_cloud":
       return str(record["title"]);
+    case "linked_subsession": {
+      const task = str(record["task"]);
+      return task === null ? null : (task.split("\n").find((line) => line.trim() !== "")?.trim() ?? null);
+    }
     // 读一条时入参只有 ref（cloud:…，不给人看）；谁的 · 标题等结果卡来了由行自己补。列目录时按人收窄的名字是对象
     case "read_others":
       return str(record["person"]);

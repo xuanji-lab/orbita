@@ -25,6 +25,7 @@ import { parseHelperNotes, parseHelperPeople, workspaceNotes, type HostNotes } f
 import type { PersonPictureStore } from "./pictures.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
+import { parseLinkedSubInfo, type LinkedSubInfo } from "../../shared/linked-sub.ts";
 
 /** waiting 超过 24 小时没动 → idle */
 export const STALE_WAITING_MS = 24 * 60 * 60 * 1000;
@@ -50,6 +51,8 @@ interface HelperSession {
   byAgent: boolean;
   /** 用开它的人自己的模型跑的（缺席 = Claude Code） */
   agent: RemoteAgentInfo | null;
+  /** 互联电脑上 Orbita 跑的会话开的子会话（老助手不回） */
+  sub: LinkedSubInfo | null;
 }
 
 function parseHelperSession(raw: unknown): HelperSession | null {
@@ -70,6 +73,7 @@ function parseHelperSession(raw: unknown): HelperSession | null {
     author: parseAuthor(Reflect.get(raw, "author")),
     byAgent: Reflect.get(raw, "byAgent") === true,
     agent: parseRemoteAgentInfo(Reflect.get(raw, "agent")),
+    sub: parseLinkedSubInfo(Reflect.get(raw, "sub")),
   };
 }
 
@@ -308,6 +312,7 @@ function toSummary(hostName: string, workspaceDir: string, session: HelperSessio
     lastActiveAt: session.lastActiveAt,
     ...(session.byAgent ? { byAgent: true as const } : {}),
     ...(session.agent === null ? {} : { agent: session.agent }),
+    ...(session.sub === null ? {} : { sub: session.sub }),
   };
 }
 

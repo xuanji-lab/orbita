@@ -104,6 +104,8 @@ import { createReadOthersTool, createTaskTools } from "./task-tools.ts";
 import { createHandoffTools, HANDOFF_TOOL_NAMES } from "./handoff-tools.ts";
 import { createLinkedTools } from "./linked-tools.ts";
 import { linkedPlaceBlock } from "./linked-place-prompt.ts";
+import { createLinkedSubTools, helperSubStarter, linkedSubResultIsError } from "./linked-sub-tools.ts";
+import { LINKED_SUB_TOOL, linkedSubToolOn } from "../shared/linked-sub.ts";
 import { LINKED_TOOL_NAMES } from "../shared/linked-computer.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
@@ -966,6 +968,9 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   const chat = command.chat === true;
   const linked = "linked" in command && command.linked === true;
   const linkedPlace = linked && "linkedPlace" in command ? (command.linkedPlace ?? null) : null;
+  // 互联电脑上那一轮能不能把活交给那边的命令行智能体：助手转交了、且至少一种装着（shared/linked-sub.ts）
+  const linkedSub = linked && "linkedSub" in command && linkedSubToolOn(command.linkedSub) ? command.linkedSub : null;
+  const linkedToolNames: readonly string[] = linkedSub === null ? LINKED_AGENT_TOOLS : [...LINKED_AGENT_TOOLS, LINKED_SUB_TOOL];
   const chatFolders = chat ? chatFoldersOf(command) : null;
   const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd, featuresOff, cloudSessions);
 
@@ -1077,6 +1082,9 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
               if (!result.block) await tracker.noteAllowed(event.toolCallId, event.toolName, event.input);
               return result;
             });
+            if (linkedSub !== null) {
+              pi.on("tool_result", (event) => (event.toolName === LINKED_SUB_TOOL && linkedSubResultIsError(event.details) ? { isError: true } : undefined));
+            }
             // 每轮重讲受保护数据；confirm 与「先给我看计划」的停止态在轮首复位。
             // 基底先过 adaptSystemPrompt（2026-10-12）：替换 pi 写死的 concise 行
             // （92% 工具轮零正文的问题）+ 追加进度说明段；每轮都从 pi 的原版基底
@@ -1088,7 +1096,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
               // 提示词逐字节相同」这类断言可以直接对着它测，指纹记账也吃同一份段名单。
               // 开轮目录清单同样逐轮重讲：工作区挂新目录、换工作区，下一轮就生效。
               // 父子会话行不进系统提示词（本 PR）：对方工作台由 delegate 回执与通道信封告知。
-              const extra = linked ? LINKED_AGENT_TOOLS.filter((name) => !(ENABLED_BUILTIN_TOOLS as readonly string[]).includes(name)) : extraToolNames(
+              const extra = linked ? linkedToolNames.filter((name) => !(ENABLED_BUILTIN_TOOLS as readonly string[]).includes(name)) : extraToolNames(
                 role,
                 command.workspaceId,
                 memoryTools,
@@ -1100,7 +1108,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
                 featuresOff,
               );
               const segments = [
-                ...(linked ? [{ name: "linked-place", text: linkedPlaceBlock({ place: linkedPlace, cwd: command.cwd, attached: command.directories?.attached ?? [] }) }] : []),
+                ...(linked ? [{ name: "linked-place", text: linkedPlaceBlock({ place: linkedPlace, cwd: command.cwd, attached: command.directories?.attached ?? [], sub: linkedSub }) }] : []),
                 ...orbitaSystemSegments({
                   piBase: adaptSystemPrompt(event.systemPrompt),
                   role,
@@ -1408,7 +1416,13 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     featuresOff,
     linked: cloudSessions,
   });
-  const linkedTools = linked ? [...createPlanTools(planOptions), ...createGoalTools({ branch: () => sessionManager.getBranch() })] : null;
+  const linkedTools = linked
+    ? [
+        ...createPlanTools(planOptions),
+        ...createGoalTools({ branch: () => sessionManager.getBranch() }),
+        ...(linkedSub === null ? [] : createLinkedSubTools({ sub: linkedSub, starter: helperSubStarter(linkedSub, command.sessionId) })),
+      ]
+    : null;
   const customTools = chatTools !== null ? chatTools.customTools : linkedTools !== null ? linkedTools : [
     ...mcpHub.toolsFor(mcpScope),
     // read_pdf 不过 broker：附件副本与工作区 PDF 都在 agent read 边界内，直读（./pdf-tools.ts）
@@ -1547,7 +1561,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     ...(registeredTools.length > 0 ? { customTools: registeredTools } : {}),
     // 聊天的工具面是显式白名单：pi 的 tools 连自定义工具一起过滤，名单外的一个都到不了模型
     ...(chatTools !== null ? { tools: chatTools.tools } : {}),
-    ...(linked ? { tools: [...LINKED_AGENT_TOOLS] } : {}),
+    ...(linked ? { tools: [...linkedToolNames] } : {}),
   });
   // 订阅车道改写的落点补全（cc-billing-stream.ts）：压缩 / 分支摘要绕过主循环的
   // before_provider_request，包一层 streamFunction 把改写给到每一条出站请求

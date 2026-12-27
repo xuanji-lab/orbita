@@ -789,6 +789,18 @@ describe("read_task 读我在互联电脑上的会话（fixture full）", () => 
     assert.match(bad.ok ? "" : bad.error, /Round 999 does not exist; valid rounds are 1-\d+\./);
   });
 
+  test("子会话（Orbita 交给 Claude Code 的）：目录里不列、不进「几条是你的」；发起会话知道它的 id，按 id 前缀照样读", async () => {
+    const my = createMyCloudSessions(fixtureReader());
+    const index = await my.index();
+    assert.doesNotMatch(index, /把 sampler\.py 的中文注释翻成英文|列出 sampler\.py 里所有中文注释的行号/);
+    const generative = remoteFixture("full", Date.now()).workspaces.find((w) => w.name === "生成模型");
+    const sub = generative?.sessions.find((s) => s.sub !== undefined && s.sub.state === "done");
+    assert.ok(sub !== undefined);
+    const read = await applyReadTask(emptyStore, readTaskEvent(sub.id.slice(0, 8)), noWorkspaces, noChannels, undefined, my);
+    assert.ok(read.ok, read.ok ? "" : read.error);
+    assert.equal(read.cloud?.sessionId, sub.id);
+  });
+
   test("按会话 id 前缀读：至少 6 位十六进制、唯一才认；5 位当本机任务找（找不到就照旧报错）", async () => {
     const ref = await myRefFor("推第 3 节的泛化界：把 score matching 误差拆成两项");
     const id = ref.slice(ref.lastIndexOf("/") + 1);

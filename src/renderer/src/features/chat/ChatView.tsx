@@ -192,6 +192,7 @@ import { shareScope, type ShareChoice, type ShareScope } from "./share-scope.ts"
 import { linkedShareScope } from "../remote/linked-ref-send.ts";
 import { ShareScopeStrip } from "./ShareScopeStrip.tsx";
 import { InviteComposerLine } from "../remote/InviteComposerLine.tsx";
+import { LinkedSubOpen } from "../remote/LinkedSubOpen.tsx";
 import { draftWithoutInvitation, handOffInvitation, invitationInDraft } from "../remote/invite-handoff.ts";
 import { InlineName } from "../../shell/InlineName";
 import { IconButton } from "../../shell/IconButton";
@@ -6037,6 +6038,7 @@ function stepIcon(toolName: string, input: unknown, skills: SkillMeta[]): IconNa
       return "circle-dot";
     case "delegate":
     case "report_to_parent":
+    case "linked_subsession":
       return FEATURE_ICON.subsessions;
     case "reply_subsession":
       return "message-circle";
@@ -6154,6 +6156,7 @@ function StepRowInner(props: {
           </button>
         </div>
       )}
+      {call.toolName === "linked_subsession" && finished && result !== undefined && <LinkedSubOpen details={result.details} />}
       {open && finished && result !== undefined && <StepBody call={call} result={result} thinking={props.thinking} images={images} />}
     </li>
   );

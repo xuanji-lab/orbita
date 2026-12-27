@@ -1,5 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import type { RunnerSub } from "../shared/linked-sub.ts";
 import type { LinkedPlace } from "../shared/remote-agent.ts";
 import { linkedPlaceBlock } from "./linked-place-prompt.ts";
 
@@ -57,5 +58,46 @@ describe("linkedPlaceBlock：互联电脑上那一轮的开头", () => {
   test("典型的一台不超过 1200 字符", () => {
     const block = linkedPlaceBlock({ place, cwd: "/home/shared/generative-models", attached: ["/data/imagenet"] });
     assert.ok(block.length <= 1200, String(block.length));
+  });
+  test("有子会话工具：用户要 Claude Code 或只有它有的型号就交给 linked_subsession、不自己跑它的命令；没装 / 没登录说清并指去设置，不装不登", () => {
+    const sub: RunnerSub = { python: "/usr/bin/python3", helper: "/h/helper.py", agents: [{ id: "claude-code", state: "usable", models: [] }], earlier: [] };
+    const block = linkedPlaceBlock({ place, cwd: "/w", attached: [], sub });
+    assert.ok(block.includes("When the user wants work done by Claude Code, or by a model only it offers, give it to linked_subsession as a sub-session; never run its command yourself."));
+    assert.ok(block.includes("If it is not installed or not signed in, say so and point to Settings › Interconnect (设置 › 互联), this computer's card; never install it or sign in yourself."));
+    assert.ok(!block.includes("when asked to use one, run it at the listed path"));
+    assert.ok(!block.includes("cannot start sub-sessions"));
+    assert.ok(block.includes("From here you cannot start hand-offs; your tools are read, bash, edit, write, grep, find, ls, update_plan, update_goal, linked_subsession."));
+    assert.ok(!block.includes("Sub-sessions you started earlier"));
+    assert.ok(block.length <= 1400, String(block.length));
+  });
+
+  test("没有子会话工具（老助手不转交 / 那台没装）：一字不差还是原来那段", () => {
+    const before = linkedPlaceBlock({ place, cwd: "/w", attached: [] });
+    assert.equal(linkedPlaceBlock({ place, cwd: "/w", attached: [], sub: null }), before);
+    const missing: RunnerSub = { python: "/usr/bin/python3", helper: "/h/helper.py", agents: [{ id: "claude-code", state: "not-installed", models: [] }], earlier: [] };
+    assert.equal(linkedPlaceBlock({ place, cwd: "/w", attached: [], sub: missing }), before);
+  });
+
+  test("之前起的子会话：还在跑的、上一轮后结束的（带最后的回答）、被停的各一行", () => {
+    const sub: RunnerSub = {
+      python: "/usr/bin/python3",
+      helper: "/h/helper.py",
+      agents: [{ id: "claude-code", state: "not-signed-in", models: [] }],
+      earlier: [
+        { sessionId: "s1", agent: "claude-code", model: "opus", title: "翻 README", state: "running" },
+        { sessionId: "s2", agent: "claude-code", title: "跑测试", state: "done", text: "全过" },
+        { sessionId: "s3", agent: "claude-code", title: "", state: "failed", text: "没找到文件" },
+        { sessionId: "s4", agent: "claude-code", title: "清缓存", state: "stopped" },
+      ],
+    };
+    const out = lines(linkedPlaceBlock({ place, cwd: "/w", attached: [], sub }));
+    const at = out.indexOf("Sub-sessions you started earlier:");
+    assert.ok(at > 0);
+    assert.deepEqual(out.slice(at + 1, at + 5), [
+      '- s1 (Claude Code, opus) "翻 README": still running; its answer does not come back on its own.',
+      '- s2 (Claude Code) "跑测试": finished after your last turn. Its last answer: 全过',
+      "- s3 (Claude Code): failed after your last turn. Its last answer: 没找到文件",
+      '- s4 (Claude Code) "清缓存": was stopped.',
+    ]);
   });
 });

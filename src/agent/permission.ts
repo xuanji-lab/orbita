@@ -200,6 +200,11 @@ export interface PiExtensionApi {
       event: { type: "context"; messages: ContextBudgetMessage[] },
     ) => { messages: ContextBudgetMessage[] } | undefined | void,
   ): void;
+  /** 工具结果落本之前：返回 { isError } 改它算不算出错。上游契约 ToolResultEventResult */
+  on(
+    event: "tool_result",
+    handler: (event: { toolName: string; details: unknown }) => { isError: boolean } | undefined,
+  ): void;
   /** 往 pi 本子追加 custom entry（不进 LLM 上下文）：跨轮持久化扩展自己的状态 */
   appendEntry(customType: string, data?: unknown): void;
 }

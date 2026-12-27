@@ -47,6 +47,8 @@ import {
   handoffEngineLabel,
   handoffRowState,
   handoffSecondLine,
+  linkedSubRowState,
+  linkedSubSecondLine,
   nextTickIn,
   panelRowState,
   panelSecondLine,
@@ -57,6 +59,8 @@ import {
   type SubSessionRowStatus,
 } from "./sub-sessions-rows";
 import type { SubSessionsView } from "./sub-sessions-state";
+import { linkedSubWho, type LinkedSubRow } from "../remote/linked-sub-rows.ts";
+import { orbitaKnownModelIds } from "../settings/agent-model-names.ts";
 import { ChatView } from "./ChatView";
 import { SubSessionRecoveryActions } from "./ChannelViews";
 import type { ChatSession, SessionEngine } from "./useChatSession";
@@ -113,10 +117,13 @@ export function SubSessionsPanel(props: {
   /** 点交接的行：在远程对话区打开互联电脑上那条会话 */
   onOpenHandoff: (view: HandoffView) => void;
   onOpenLinkedSession: (ref: string) => void;
+  /** 主对话区开着的是互联电脑上 Orbita 跑的会话时：它交给命令行智能体的子会话（此时没有本机子会话与交接） */
+  linkedSubs: readonly LinkedSubRow[];
+  onOpenLinkedSub: (row: LinkedSubRow) => void;
 }) {
   const t = useT();
   const children = childSessions(props.session.sessions, props.parentId);
-  const total = children.length + props.handoffs.length;
+  const total = children.length + props.handoffs.length + props.linkedSubs.length;
   const { summaries, ready: summariesReady } = useChannelSummariesState(props.parentId);
   // 通道全文（收件箱行的最新一句）：hook 必须在两层分支之前——列表层用它，会话层
   // 不用也不能少这一条（hook 数量不能随层切换变，同 ChatView 首页分支的纪律）
@@ -229,6 +236,8 @@ export function SubSessionsPanel(props: {
           onOpenChild={props.onOpenChild}
           handoffs={props.handoffs}
           onOpenHandoff={props.onOpenHandoff}
+          linkedSubs={props.linkedSubs}
+          onOpenLinkedSub={props.onOpenLinkedSub}
         />
       )}
     </RightPanelFrame>
@@ -280,6 +289,8 @@ interface PanelRow {
   title: string;
   /** 交给互联电脑的那条（本机子会话没有） */
   cloud: HandoffView | null;
+  /** 互联电脑上 Orbita 交给命令行智能体的那条（别的没有） */
+  linked: LinkedSubRow | null;
   /** 交接跑在我自己的服务上时的「型号 · 我的服务」；别的是空串 */
   engine: string;
   state: PanelRowState;
@@ -303,6 +314,8 @@ function SubSessionList(props: {
   onOpenChild: (childId: string) => void;
   handoffs: readonly HandoffView[];
   onOpenHandoff: (view: HandoffView) => void;
+  linkedSubs: readonly LinkedSubRow[];
+  onOpenLinkedSub: (row: LinkedSubRow) => void;
 }) {
   const t = useT();
   const { children, summaries, summariesReady, channels, engine, session, handoffs } = props;
@@ -333,6 +346,7 @@ function SubSessionList(props: {
     [session.usable, session.catalog],
   );
 
+  const knownModels = useMemo(() => orbitaKnownModelIds(session.catalog), [session.catalog]);
   const rows: PanelRow[] = children.map((meta) => {
     const records = tails.get(meta.id) ?? null;
     const activity = records === null ? null : childActivityOf(records);
@@ -359,6 +373,7 @@ function SubSessionList(props: {
       parentId: meta.parentId ?? "",
       title: meta.title,
       cloud: null,
+      linked: null,
       engine: "",
       state,
       line,
@@ -375,6 +390,7 @@ function SubSessionList(props: {
       parentId: view.parentId,
       title: view.title,
       cloud: view,
+      linked: null,
       engine,
       state: handoffRowState(view),
       line: handoffSecondLine(view, t, (at) => relativeTime(at, t), engine),
@@ -383,9 +399,30 @@ function SubSessionList(props: {
       model: "",
     });
   }
+  // 交给命令行智能体的：状态与第二行按助手说的那一轮收尾；第一行的标签写哪个智能体、哪个型号
+  for (const linked of props.linkedSubs) {
+    const who = linkedSubWho(linked.sub, session.catalog, knownModels);
+    rows.push({
+      key: linked.id,
+      parentId: linked.sub.parent,
+      title: linked.title,
+      cloud: null,
+      linked,
+      engine: "",
+      state: linkedSubRowState(linked.sub),
+      line: linkedSubSecondLine(linked.sub, who, t),
+      lastAt: linked.lastActiveAt,
+      since: null,
+      model: who,
+    });
+  }
   /** 有交给互联电脑的时，每一行都标在哪台电脑上跑；全是本机的就不标（不给常见情形加噪音） */
   const showPlace = handoffs.length > 0;
-  const open = (row: PanelRow): void => (row.cloud === null ? props.onOpenChild(row.key) : props.onOpenHandoff(row.cloud));
+  const open = (row: PanelRow): void => {
+    if (row.linked !== null) props.onOpenLinkedSub(row.linked);
+    else if (row.cloud === null) props.onOpenChild(row.key);
+    else props.onOpenHandoff(row.cloud);
+  };
   // 「待讨论」：交回了、主会话还没看到的（不打岔攒着的）单列一组放最上面——内容在这里看、在这里回复，
   // 不进主会话的对话流；点「现在讨论」才合成一条交给主会话。其余行照旧分组。
   const hold = useChannelHold(props.parentId);
@@ -482,7 +519,12 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
   const title = row.title === "" ? t.subSessions.untitled : row.title;
   const cloud = row.cloud;
   // 失败的原文（互联电脑上的报错，多半是英文）放悬停里；第二行写分类
-  const tip = cloud?.failure === undefined ? title : `${title}\n${cloud.failure.detail}`;
+  const tip =
+    row.linked !== null
+      ? `${title}\n${t.subSessions.linkedSub.tip(row.model)}`
+      : cloud?.failure === undefined
+        ? title
+        : `${title}\n${cloud.failure.detail}`;
   const running = row.state === "running" || row.state === "stuck";
   const elapsed = row.since === null ? null : props.now - row.since;
   return (
@@ -534,7 +576,7 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
         <div className="ssp-answer">
           <HandoffStopButton view={cloud} />
         </div>
-      ) : cloud === null && (row.state === "failed" || row.state === "interrupted") ? (
+      ) : row.linked !== null ? null : cloud === null && (row.state === "failed" || row.state === "interrupted") ? (
         <div className="ssp-answer">
           <SubSessionRecoveryActions parentId={row.parentId} childId={row.key} />
         </div>

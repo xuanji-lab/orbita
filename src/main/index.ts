@@ -198,6 +198,8 @@ import { PreviewCache } from "./remote/tree-files.ts";
 import { registerRemoteTreeIpc } from "./remote/tree-ipc.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
 import { linkedPlaceOf } from "./remote/linked-place.ts";
+import { linkedSubAgentsOf } from "./remote/linked-sub-agents.ts";
+import { fallbackModelsOf, type AgentModels } from "../shared/remote-cli-agents.ts";
 import { TeamService } from "./remote/team-service.ts";
 import { broadcastTeams } from "./remote/team-ipc.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
@@ -772,6 +774,8 @@ void app.whenReady().then(async () => {
       void remoteLastSync.removeWorkspace(id, dir);
     },
   });
+  // 那台电脑上 Claude Code 自己报的型号表（问不到是备用表）：互联智能体模型页的那份，下面建好之后接上
+  let subAgentModels: ((computerId: string) => Promise<AgentModels>) | null = null;
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
@@ -793,6 +797,12 @@ void app.whenReady().then(async () => {
       planOpenOnLinked: (input) => mirror?.planOpenOnLinked(input) ?? Promise.resolve(null),
     },
     onLinkedSessionDeleted: (referrer) => sessions.forgetLinkedReferrer(referrer),
+    subAgentsOf: async (host) =>
+      linkedSubAgentsOf({
+        probe: cloudSetup.cachedProbe(host.id) ?? (await cloudSetup.probeByName(host.name)),
+        host,
+        models: subAgentModels === null ? fallbackModelsOf("claude-code") : await subAgentModels(host.id).catch(() => fallbackModelsOf("claude-code")),
+      }),
   });
   // 合成数据下可以演打包后的样子（只带 Linux 的两份），好看「这台放不了」那一句
   registerRunnerSupplyIpc(() =>
@@ -889,7 +899,7 @@ void app.whenReady().then(async () => {
   );
   remoteLines = remoteLinesService;
   // 互联电脑上命令行智能体的版本、更新与模型表（remote-agents:*）：模型表另存一个小文件，下次启动也有；fixture 下全是合成的
-  registerCliAgentsIpc(
+  const cliAgentsBackend =
     remoteScene !== null
       ? new CliAgentsFixture((id) => linkedSource.probe(id, false), cliAgentsBroadcast)
       : new CliAgentsService({
@@ -900,8 +910,9 @@ void app.whenReady().then(async () => {
           snapshot: () => remoteService.currentSnapshot,
           push: cliAgentsBroadcast,
           modelsPath: join(configDir, "remote-agent-models.json"),
-        }),
-  );
+        });
+  registerCliAgentsIpc(cliAgentsBackend);
+  subAgentModels = (computerId) => cliAgentsBackend.models({ computerId, agent: "claude-code" });
   meNames = remoteMe;
   registerRemoteReviewIpc(
     remoteScene === null

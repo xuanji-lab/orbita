@@ -31,7 +31,7 @@ test("fixture 的侧栏数据：没有「谁在让它干活 / 最后一轮谁发
     assert.equal(Object.hasOwn(s, "drivenBy"), false);
     assert.equal(Object.hasOwn(s, "lastDrivenBy"), false);
   }
-  const waitingMine = sessions.filter(({ s, me }) => s.state === "waiting" && s.origin === undefined && me !== null && s.author?.id === me);
+  const waitingMine = sessions.filter(({ s, me }) => s.state === "waiting" && s.origin === undefined && s.sub === undefined && me !== null && s.author?.id === me);
   assert.deepEqual(
     waitingMine.map(({ s }) => s.title),
     ["推第 3 节的泛化界：把 score matching 误差拆成两项", "用自己的模型整理三张结果表"],

@@ -112,6 +112,11 @@ function entriesOf(workspaces: readonly RemoteWorkspace[]): Entry[] {
   return workspaces.flatMap((workspace) => workspace.sessions.map((session) => ({ workspace, session, ref: cloudRefOf(workspace, session) })));
 }
 
+/** 目录里不列子会话（互联电脑上 Orbita 交给命令行智能体的那些）：不算谁的会话数；发起会话知道它们的 id，按 id 照样读 */
+function listedEntriesOf(workspaces: readonly RemoteWorkspace[]): Entry[] {
+  return entriesOf(workspaces).filter((entry) => entry.session.sub === undefined);
+}
+
 function iso(timestamp: number): string {
   return new Date(timestamp).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
@@ -237,7 +242,7 @@ const sessionsCount = (count: number): string => `${count} session${count === 1 
 
 /** 未署名的也算，我的不算。 */
 export function buildCloudIndex(listing: CloudListing, now: number, person?: string): string {
-  const all = entriesOf(listing.workspaces);
+  const all = listedEntriesOf(listing.workspaces);
   const others = all.filter((entry) => !isMine(entry.workspace, entry.session));
   const mineCount = all.length - others.length;
   const wanted = person === undefined ? others : others.filter((entry) => matchesPerson(entry.session, person));
@@ -486,7 +491,7 @@ const MY_PREAMBLE =
   "Read one with read_task, setting `task` to its exact ref (or a unique prefix of at least 6 hex characters of its session id).";
 
 export function buildMyCloudIndex(listing: CloudListing, now: number): string {
-  const mine = entriesOf(listing.workspaces).filter((entry) => isMine(entry.workspace, entry.session));
+  const mine = listedEntriesOf(listing.workspaces).filter((entry) => isMine(entry.workspace, entry.session));
   const failing = (host: string): boolean =>
     listing.failures.has(host) || listing.workspaces.some((workspace) => workspace.host === host && workspace.connection.status === "offline");
   const hosts = hostsOf(listing).filter((host) => mine.some((entry) => entry.workspace.host === host) || failing(host));

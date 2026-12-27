@@ -5,6 +5,7 @@
 import { isLinkId } from "./cloud-mirror.ts";
 import { isRemoteAgentChoice, type RemoteAgentChoice, type RemoteAgentInfo, type RunnerInstallFailure } from "./remote-agent.ts";
 import type { RemoteWorkspaceNotes } from "./remote-notes.ts";
+import type { LinkedSubInfo } from "./linked-sub.ts";
 import type { IntentRecallRecord, SessionRecord } from "./session.ts";
 
 /**
@@ -55,6 +56,11 @@ export interface RemoteSessionSummary {
    * 缺席 = Claude Code 的会话。老助手从不给这个字段，老客户端用自己的老助手、根本列不出这种会话
    */
   agent?: RemoteAgentInfo;
+  /**
+   * 在场 = 互联电脑上 Orbita 跑的一条会话把活交给命令行智能体开的子会话（shared/linked-sub.ts）。它不是谁侧栏里的一行、
+   * 不进任何计数，只从发起会话右栏的子会话那一栏打开；按 id 打开、读、引用照旧。老助手不回，老客户端按 byAgent 那一行列
+   */
+  sub?: LinkedSubInfo;
 }
 
 export interface RemoteMirrorOrigin {

@@ -4,6 +4,7 @@
  */
 import type { ProviderSecrets } from "../../shared/agent-ipc.ts";
 import type { LinkedPlace, RunnerProvider } from "../../shared/remote-agent.ts";
+import type { LinkedSubAgent } from "../../shared/linked-sub.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
@@ -27,6 +28,8 @@ export interface StartAgentTurnArgs {
   via?: "agent";
   /** 按最近一次探测说的这台电脑；助手原样转交执行器。老助手不认这个键，那一轮照样起 */
   place?: LinkedPlace;
+  /** 这台电脑上哪些命令行智能体能接子会话（shared/linked-sub.ts）；助手原样转交执行器。老助手不认这个键，那一轮没有子会话这件工具 */
+  subAgents?: LinkedSubAgent[];
 }
 
 export function runnerProviderOf(secrets: ProviderSecrets): RunnerProvider {
@@ -57,6 +60,7 @@ export async function startAgentTurn(exec: SshExecutor, target: string, args: St
       identityId: args.identityId,
       ...(args.via === "agent" ? { via: "agent" } : {}),
       ...(args.place === undefined ? {} : { place: args.place }),
+      ...(args.subAgents === undefined ? {} : { subAgents: args.subAgents }),
     },
   };
   const helperPath = await ensureHelper(exec, target);

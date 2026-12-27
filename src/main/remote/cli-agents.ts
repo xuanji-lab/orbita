@@ -110,7 +110,7 @@ function sameModels(a: AgentModels, b: AgentModels): boolean {
 }
 
 /** Claude Code 起回合用的那个登录目录；默认的那个（家目录下 .claude）不设 CLAUDE_CONFIG_DIR */
-function claudeConfigDirOf(host: RemoteHostConfig, probe: Reachable): string | null {
+export function claudeConfigDirOf(host: Pick<RemoteHostConfig, "claudeConfigDir">, probe: Reachable): string | null {
   if (host.claudeConfigDir !== null) return host.claudeConfigDir;
   const dir = probe.loginDir?.dir ?? null;
   return dir === null || dir === `${probe.home.replace(/\/+$/, "")}/.claude` ? null : dir;

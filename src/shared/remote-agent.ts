@@ -10,9 +10,10 @@
  */
 import type { ProviderDto } from "./provider.ts";
 import { isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
+import { parseRunnerSub, type RunnerSub } from "./linked-sub.ts";
 
 /** 执行器的协议与构建版本。改了回合文件的布局或输入的形状就 +1 */
-export const RUNNER_VERSION = 1;
+export const RUNNER_VERSION = 2;
 
 export type RunnerOs = "linux" | "darwin";
 export type RunnerArch = "x64" | "arm64";
@@ -466,6 +467,8 @@ export interface RunnerTurnInput {
   protectedPaths: string[];
   /** 应用按最近一次探测说的这台电脑；老助手不转交它，那一轮照样起，只是讲得少 */
   place?: LinkedPlace;
+  /** 能把活交给哪些命令行智能体、经哪个助手（shared/linked-sub.ts）；老助手不转交，那一轮没有子会话这件工具 */
+  sub?: RunnerSub;
 }
 
 /** ProviderSecrets 里执行器用得到的那些；headers 只在服务商自己配了时有 */
@@ -534,6 +537,7 @@ export function parseRunnerTurnInput(raw: unknown): RunnerTurnInput | null {
   const workspaceName = get("workspaceName");
   const piSessionFile = get("piSessionFile");
   const place = parseLinkedPlace(get("place"));
+  const sub = parseRunnerSub(get("sub"));
   if (typeof sessionId !== "string" || !UUID_RE.test(sessionId) || typeof turnId !== "string" || !/^[0-9a-f]{12}$/.test(turnId)) return null;
   if (typeof text !== "string" || text.trim() === "" || !isThinkingLevel(thinkingLevel) || !isAgentModelId(modelId)) return null;
   const paths = ["cwd", "piSessionDir", "attachmentsDir", "logPath", "eventsPath"].map(get);
@@ -562,6 +566,7 @@ export function parseRunnerTurnInput(raw: unknown): RunnerTurnInput | null {
     eventsPath,
     protectedPaths: [...protectedPaths],
     ...(place === null ? {} : { place }),
+    ...(sub === null ? {} : { sub }),
   };
 }
 
