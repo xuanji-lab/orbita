@@ -5,7 +5,7 @@
 import { useContext } from "react";
 import { linkedSubCardOf } from "../../../../shared/linked-sub.ts";
 import { useT } from "../../locale.ts";
-import { linkedSubTargetOf, linkedSubWho } from "./linked-sub-rows.ts";
+import { linkedSubTargetOf } from "./linked-sub-rows.ts";
 import { RemoteRefsContext } from "./mirror-refs.ts";
 
 export function LinkedSubOpen(props: { details: unknown }) {
@@ -18,22 +18,14 @@ export function LinkedSubOpen(props: { details: unknown }) {
     <div className="proc-step-plan">
       <button
         type="button"
+        className="card-btn"
         disabled={target === null}
         title={target === null ? t.chat.linkedSubGone : undefined}
         onClick={() => {
           if (target !== null) remote.open(target);
         }}
-        style={{
-          border: "none",
-          background: "none",
-          padding: 0,
-          cursor: target === null ? "default" : "pointer",
-          font: "inherit",
-          fontSize: "var(--font-size-sm)",
-          color: target === null ? "var(--color-text-tertiary)" : "var(--color-chat-link)",
-        }}
       >
-        {t.chat.openLinkedSub(linkedSubWho(card))}
+        {t.chat.openLinkedSub}
       </button>
     </div>
   );

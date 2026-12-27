@@ -2619,7 +2619,7 @@ export const zh: Messages = {
     openTaskCard: (title) => `打开「${title}」`,
     cloudCardWho: (author, mine) => (mine ? "我" : (author ?? "未署名")),
     openCloudCard: (title) => `只读打开「${title}」`,
-    openLinkedSub: (who) => `打开子会话 · ${who}`,
+    openLinkedSub: "打开子会话",
     linkedSubGone: "这条子会话还没出现在列表里",
     open: "打开",
     repliedSteer: (child) => `回复了 ${child} · 引导`,

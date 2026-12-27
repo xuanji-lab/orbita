@@ -2782,7 +2782,7 @@ export const en = {
     cloudCardWho: (author: string | null, mine: boolean) => (mine ? "You" : (author ?? "Unsigned")),
     openCloudCard: (title: string) => `Open "${title}" (read-only)`,
     /** linked_subsession 那一步：打开它交出去的那条子会话 */
-    openLinkedSub: (who: string) => `Open the sub-session · ${who}`,
+    openLinkedSub: "Open sub-session",
     linkedSubGone: "That sub-session isn't in the list yet",
     open: "Open",
     repliedSteer: (child: string) => `replied to ${child} · steer`,
