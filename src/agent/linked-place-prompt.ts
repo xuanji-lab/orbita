@@ -3,6 +3,7 @@
  * 不说清楚，智能体会自己再装一份已经装好的 Claude Code、问人用哪个目录、要人开权限
  */
 import { LINKED_AGENT_IDS, LINKED_AGENT_TOOLS, type LinkedAgentFact, type LinkedAgentId, type LinkedPlace, type LinkedPlaceOs } from "../shared/remote-agent.ts";
+import { LINKED_SUB_TOOL, linkedSubToolOn, type LinkedSubEarlier, type RunnerSub } from "../shared/linked-sub.ts";
 
 const OS_NAME: Readonly<Record<LinkedPlaceOs, string>> = { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "system unknown" };
 
@@ -18,24 +19,55 @@ function agentLine(fact: LinkedAgentFact | undefined, id: LinkedAgentId): string
   return `- ${name}: ${where}, ${login}`;
 }
 
-export function linkedPlaceBlock(input: { place: LinkedPlace | null; cwd: string; attached: readonly string[] }): string {
+const EARLIER_STATE: Readonly<Record<LinkedSubEarlier["state"], string>> = {
+  running: "still running; its answer does not come back on its own",
+  done: "finished after your last turn",
+  failed: "failed after your last turn",
+  stopped: "was stopped",
+};
+
+function earlierLine(entry: LinkedSubEarlier): string {
+  const who = `${AGENT_NAME[entry.agent]}${entry.model === undefined ? "" : `, ${entry.model}`}`;
+  const title = entry.title === "" ? "" : ` "${entry.title}"`;
+  const text = entry.text === undefined ? "" : ` Its last answer: ${entry.text}`;
+  return `- ${entry.sessionId} (${who})${title}: ${EARLIER_STATE[entry.state]}.${text}`;
+}
+
+export function linkedPlaceBlock(input: { place: LinkedPlace | null; cwd: string; attached: readonly string[]; sub?: RunnerSub | null }): string {
   const place = input.place;
   const computer = place === null ? "a linked computer (互联电脑)" : `the linked computer (互联电脑) "${place.computer}"`;
   const system = place === null ? "" : ` (${OS_NAME[place.os]})`;
   const account = place?.account === null || place?.account === undefined ? "its team account" : `the team account "${place.account}"`;
   const home = place?.home === null || place?.home === undefined ? "" : `, home ${place.home}`;
   const attached = input.attached.length === 0 ? "" : `, plus its attached folders ${input.attached.join(", ")}`;
-  return [
+  const sub = linkedSubToolOn(input.sub) ? input.sub : null;
+  const head = [
     "<linked-computer>",
     `You run on ${computer}${system}, as ${account}${home}, through Orbita.`,
     `Working folder: ${input.cwd}, this shared workspace's folder${attached}. Work there unless the user says otherwise; never ask the user which directory to use.`,
     "Commands and file edits run without asking; never ask the user to grant permissions.",
     "Command-line agents for this account:",
     ...LINKED_AGENT_IDS.map((id) => agentLine(place?.agents.find((fact) => fact.id === id), id)),
-    "Do not install another copy of anything listed above; when asked to use one, run it at the listed path. " +
-      "If something the user asks for is missing, say so and tell them it is installed from Orbita: Settings › Interconnect (设置 › 互联), this computer's card. " +
-      "Install it yourself only if the user explicitly asks you to.",
-    `From here you cannot start sub-sessions or hand-offs; your tools are ${LINKED_AGENT_TOOLS.join(", ")}.`,
+  ];
+  const missing =
+    "If something the user asks for is missing, say so and tell them it is installed from Orbita: Settings › Interconnect (设置 › 互联), this computer's card. " +
+    "Install it yourself only if the user explicitly asks you to.";
+  if (sub === null) {
+    return [
+      ...head,
+      `Do not install another copy of anything listed above; when asked to use one, run it at the listed path. ${missing}`,
+      `From here you cannot start sub-sessions or hand-offs; your tools are ${LINKED_AGENT_TOOLS.join(", ")}.`,
+      "</linked-computer>",
+    ].join("\n");
+  }
+  const names = sub.agents.filter((agent) => agent.state !== "not-installed").map((agent) => AGENT_NAME[agent.id]).join(", ");
+  return [
+    ...head,
+    `Do not install another copy of anything listed above. ${missing}`,
+    `When the user wants work done by ${names}, or by a model only it offers, give it to ${LINKED_SUB_TOOL} as a sub-session; never run its command yourself. ` +
+      "If it is not installed or not signed in, say so and point to Settings › Interconnect (设置 › 互联), this computer's card; never install it or sign in yourself.",
+    ...(sub.earlier.length === 0 ? [] : ["Sub-sessions you started earlier:", ...sub.earlier.map(earlierLine)]),
+    `From here you cannot start hand-offs; your tools are ${[...LINKED_AGENT_TOOLS, LINKED_SUB_TOOL].join(", ")}.`,
     "</linked-computer>",
   ].join("\n");
 }

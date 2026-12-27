@@ -61,6 +61,7 @@ export function linkedSubmit(input: RunnerTurnInput): Extract<AgentCommand, { ty
     featuresOff: [...FEATURE_IDS],
     linked: true,
     ...(input.place === undefined ? {} : { linkedPlace: input.place }),
+    ...(input.sub === undefined ? {} : { linkedSub: input.sub }),
   };
 }
 
