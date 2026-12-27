@@ -52,6 +52,15 @@ describe("卡上那一句：智能体与卡读同一张表", () => {
     assert.deepEqual(firstLinkSentence(never, "gpubox", null, LINK_WORDS_ZH), { link: "agent", sentence: "还没做到" });
   });
 
+  test("缺 Claude Code 那一句指着卡上的「装」，不再叫人在终端里装", () => {
+    const zh = LINK_WORDS_ZH.noClaude("gpubox", "team");
+    assert.match(zh, /选 Claude Code、按「装」/);
+    assert.doesNotMatch(zh, /在终端里装/);
+    const en = LINK_WORDS_EN.noClaude("gpubox", "team");
+    assert.match(en, /Pick Claude Code on the card and press "Install"/);
+    assert.doesNotMatch(en, /Install it in the terminal/);
+  });
+
   test("看不出登录了没有不算不成立", () => {
     assert.equal(brokenLinkSentence("login-unknown", "gpubox", null, LINK_WORDS_EN), null);
   });

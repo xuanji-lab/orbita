@@ -9,6 +9,7 @@ import {
   isRemoteAgentChoice,
   isRunnerBuild,
   isRunnerInstallUpdate,
+  isRunnerPrepareArgs,
   LINKED_AGENT_TOOLS,
   parseRemoteAgentInfo,
   parseRunnerFileName,
@@ -285,5 +286,17 @@ describe("转录头一行", () => {
 describe("给模型的工具", () => {
   it("只有不依赖桌面应用的那些", () => {
     deepStrictEqual([...LINKED_AGENT_TOOLS], ["read", "bash", "edit", "write", "grep", "find", "ls", "update_plan", "update_goal"]);
+  });
+});
+
+describe("现在就放执行器的请求", () => {
+  it("要地址与名字，空的、太长的、缺一样的都不收", () => {
+    strictEqual(isRunnerPrepareArgs({ ssh: "dev@labbox", name: "labbox" }), true);
+    strictEqual(isRunnerPrepareArgs({ ssh: " ", name: "labbox" }), false);
+    strictEqual(isRunnerPrepareArgs({ ssh: "dev@labbox", name: "" }), false);
+    strictEqual(isRunnerPrepareArgs({ ssh: "dev@labbox" }), false);
+    strictEqual(isRunnerPrepareArgs({ ssh: `dev@${"a".repeat(600)}`, name: "labbox" }), false);
+    strictEqual(isRunnerPrepareArgs({ ssh: "dev@labbox", name: "x".repeat(81) }), false);
+    strictEqual(isRunnerPrepareArgs(null), false);
   });
 });
