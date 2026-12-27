@@ -226,6 +226,12 @@ describe("想要的思考档跟着模型走", () => {
     assert.equal(agentEffortFor(DEFAULT_LEVEL, EFFORTS), null);
     assert.equal(agentEffortFor("high", []), null);
   });
+  test("想要的档这个模型不给：不传；给的照传", () => {
+    assert.equal(agentEffortFor("max", ["low", "medium", "high"]), null);
+    assert.equal(agentEffortFor("xhigh", ["low", "medium", "high"]), null);
+    assert.equal(agentEffortFor("medium", ["low", "medium", "high"]), "medium");
+    assert.equal(agentEffortFor("max", ["low", "medium", "high", "xhigh", "max"]), "max");
+  });
   test("我的服务的档条：不知道就全列；只能关的算不分档", () => {
     assert.equal(orbitaLevelIds(null).length, 7);
     assert.deepEqual(orbitaLevelIds(["off"]), []);
@@ -323,6 +329,15 @@ describe("按电脑 + 跑的人记的模型与档", () => {
     renameRunnerMemoryHosts({ old: "new" }, storage);
     assert.deepEqual(runnerMemoryOf("new", "claude-code", storage), { kind: "agent", model: "sonnet", effort: "low" });
     assert.equal(runnerMemoryOf("old", "claude-code", storage), null);
+  });
+  test("记过一百对以上只留最近的一百对：最早的先丢，最新的读得回", () => {
+    const storage = memoryStorage();
+    for (let index = 0; index < 105; index++) setRunnerMemory(`pc-${String(index)}`, "claude-code", { kind: "agent", model: "opus", effort: "low" }, storage);
+    const kept = Object.keys(JSON.parse(storage.raw() ?? "{}") as Record<string, unknown>);
+    assert.equal(kept.length, 100);
+    for (let index = 0; index < 5; index++) assert.equal(runnerMemoryOf(`pc-${String(index)}`, "claude-code", storage), null);
+    assert.deepEqual(runnerMemoryOf("pc-5", "claude-code", storage), { kind: "agent", model: "opus", effort: "low" });
+    assert.deepEqual(runnerMemoryOf("pc-104", "claude-code", storage), { kind: "agent", model: "opus", effort: "low" });
   });
 });
 
