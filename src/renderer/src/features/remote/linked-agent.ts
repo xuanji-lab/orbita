@@ -90,19 +90,19 @@ export function engineIsMenu(plan: RemotePickerPlan, models: number): boolean {
 export type PresetAgent = "claude-code" | "codex" | "kimi" | "antigravity";
 
 /** 各家官方的一行安装（Linux、macOS，不用 sudo）与它装到的位置 */
-export const AGENT_INSTALLS: Readonly<Record<PresetAgent, { script: string; bin: string }>> = {
+export const AGENT_INSTALLS: Readonly<Record<PresetAgent, { script: string; bin: string | null }>> = {
   // https://code.claude.com/docs/en/setup
   "claude-code": { script: "curl -fsSL https://claude.ai/install.sh | bash", bin: "$HOME/.local/bin/claude" },
-  // https://github.com/openai/codex
-  codex: { script: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", bin: "$HOME/.local/bin/codex" },
-  // https://moonshotai.github.io/kimi-code/en/guides/getting-started.html
+  // https://chatgpt.com/codex/install.sh：装到 ${CODEX_INSTALL_DIR:-$HOME/.local/bin}/codex，装完自己问「Start Codex now?」，这里不再打开一次
+  codex: { script: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", bin: null },
+  // https://code.kimi.ai/kimi-code/install.sh：装到 ${KIMI_INSTALL_DIR:-$HOME/.kimi-code}/bin/kimi
   kimi: { script: "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash", bin: "$HOME/.kimi-code/bin/kimi" },
-  // https://antigravity.google/docs/getting-started/
+  // https://antigravity.google/cli/install.sh：装到 $HOME/.local/bin/agy
   antigravity: { script: "curl -fsSL https://antigravity.google/cli/install.sh | bash", bin: "$HOME/.local/bin/agy" },
 };
 
 /**
- * 跑在团队账号下：先用官方安装脚本装，再把它打开，人就在同一个终端里登录。最后打出一行标记，卡看到它就自己再查一次。
+ * 跑在团队账号下：先用官方安装脚本装，再把它打开（Codex 的安装脚本自己会问要不要打开），人就在同一个终端里登录。最后打出一行标记，卡看到它就自己再查一次。
  * 标记用 $(echo done) 拼：终端回显的命令行里没有完整的标记，只有命令跑完才有
  */
 export const AGENT_INSTALL_DONE = "orbita-agent-install-done";
@@ -119,7 +119,8 @@ export function agentInstallRemote(agent: PresetAgent, configDir: string | null,
   const { script, bin } = AGENT_INSTALLS[agent];
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
   const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
-  return `${script} && ${env}${bin}; echo orbita-agent-install-$(echo done)`;
+  const open = bin === null ? "" : ` && ${env}${bin}`;
+  return `${script}${open}; echo orbita-agent-install-$(echo done)`;
 }
 
 /** 终端输出里有一整行标记：那条命令跑完了 */

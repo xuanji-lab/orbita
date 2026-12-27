@@ -326,11 +326,15 @@ describe("经终端装的四家", () => {
     assert.match(agentInstallRemote("claude-code", "/srv/team/.claude", "/home/orbita-1a2b3c4d"), /&& CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude \$HOME\/\.local\/bin\/claude;/);
   });
 
-  test("另外三家：各自官方的那一行，装好后打开它装到的那个命令；登录目录与它们无关", () => {
-    assert.equal(agentInstallRemote("codex", null, null), "curl -fsSL https://chatgpt.com/codex/install.sh | sh && $HOME/.local/bin/codex; echo orbita-agent-install-$(echo done)");
+  test("另外三家：各自官方的那一行；Kimi、Antigravity 装好后打开它装到的那个命令，Codex 的安装脚本自己问，不再打开第二次；登录目录与它们无关", () => {
+    assert.equal(agentInstallRemote("codex", null, null), "curl -fsSL https://chatgpt.com/codex/install.sh | sh; echo orbita-agent-install-$(echo done)");
     assert.equal(agentInstallRemote("kimi", null, null), "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash && $HOME/.kimi-code/bin/kimi; echo orbita-agent-install-$(echo done)");
     assert.equal(agentInstallRemote("antigravity", null, null), "curl -fsSL https://antigravity.google/cli/install.sh | bash && $HOME/.local/bin/agy; echo orbita-agent-install-$(echo done)");
     assert.equal(agentInstallRemote("codex", "/srv/team/.claude", "/home/x"), agentInstallRemote("codex", null, null));
+    for (const agent of ["kimi", "antigravity"] as const) {
+      assert.equal(agentInstallRemote(agent, "/srv/team/.claude", "/home/x"), agentInstallRemote(agent, null, null));
+      assert.doesNotMatch(agentInstallRemote(agent, "/srv/team/.claude", "/home/x"), /CLAUDE_CONFIG_DIR/);
+    }
     for (const agent of ["claude-code", "codex", "kimi", "antigravity"] as const) assert.doesNotMatch(agentInstallRemote(agent, null, null), /sudo/);
   });
 
@@ -362,14 +366,14 @@ describe("经终端装的四家", () => {
     assert.equal(agentInstallEnded(`  ${AGENT_INSTALL_DONE}  \n`), true);
   });
 
-  const runs: { agent: "claude-code" | "codex" | "kimi" | "antigravity"; url: string; pipe: string; rel: string }[] = [
-    { agent: "claude-code", url: "https://claude.ai/install.sh", pipe: "bash", rel: ".local/bin/claude" },
-    { agent: "codex", url: "https://chatgpt.com/codex/install.sh", pipe: "sh", rel: ".local/bin/codex" },
-    { agent: "kimi", url: "https://code.kimi.ai/kimi-code/install.sh", pipe: "bash", rel: ".kimi-code/bin/kimi" },
-    { agent: "antigravity", url: "https://antigravity.google/cli/install.sh", pipe: "bash", rel: ".local/bin/agy" },
+  const runs: { agent: "claude-code" | "codex" | "kimi" | "antigravity"; url: string; pipe: string; rel: string; opens: boolean }[] = [
+    { agent: "claude-code", url: "https://claude.ai/install.sh", pipe: "bash", rel: ".local/bin/claude", opens: true },
+    { agent: "codex", url: "https://chatgpt.com/codex/install.sh", pipe: "sh", rel: ".local/bin/codex", opens: false },
+    { agent: "kimi", url: "https://code.kimi.ai/kimi-code/install.sh", pipe: "bash", rel: ".kimi-code/bin/kimi", opens: true },
+    { agent: "antigravity", url: "https://antigravity.google/cli/install.sh", pipe: "bash", rel: ".local/bin/agy", opens: true },
   ];
   for (const each of runs) {
-    test(`真用 sh 跑 ${each.agent} 那一段（curl 换成桩）：装到 ~/${each.rel}，接着打开它，最后才有标记`, () => {
+    test(`真用 sh 跑 ${each.agent} 那一段（curl 换成桩）：装到 ~/${each.rel}，${each.opens ? "接着打开它" : "不再打开"}，最后才有标记`, () => {
       const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
       try {
         const home = join(root, "home");
@@ -387,8 +391,8 @@ describe("经终端装的四家", () => {
         chmodSync(join(stub, "curl"), 0o755);
         const run = spawnSync("sh", ["-c", agentInstallRemote(each.agent, null, home)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: home }, encoding: "utf8" });
         assert.equal(run.status, 0, run.stderr);
-        assert.deepEqual(run.stdout.trim().split("\n"), ["installed", "opened", AGENT_INSTALL_DONE]);
-        assert.match(agentInstallRemote(each.agent, null, home), new RegExp(`\\| ${each.pipe} &&`));
+        assert.deepEqual(run.stdout.trim().split("\n"), each.opens ? ["installed", "opened", AGENT_INSTALL_DONE] : ["installed", AGENT_INSTALL_DONE]);
+        assert.match(agentInstallRemote(each.agent, null, home), new RegExp(`\\| ${each.pipe}${each.opens ? " &&" : ";"}`));
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -402,7 +406,7 @@ describe("经终端装的四家", () => {
       mkdirSync(stub, { recursive: true });
       writeFileSync(join(stub, "curl"), "#!/bin/sh\nexit 22\n");
       chmodSync(join(stub, "curl"), 0o755);
-      const run = spawnSync("sh", ["-c", agentInstallRemote("codex", null, root)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: root }, encoding: "utf8" });
+      const run = spawnSync("sh", ["-c", agentInstallRemote("kimi", null, root)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: root }, encoding: "utf8" });
       assert.equal(agentInstallEnded(run.stdout), true);
       assert.doesNotMatch(run.stdout, /opened/);
     } finally {
