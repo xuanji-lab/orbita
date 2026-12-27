@@ -19,17 +19,36 @@ export interface OpenCell {
   rowSpan: number;
 }
 
-export function openCellOf(index: number, columns: number, rows = 2): OpenCell {
+export function openCellOf(index: number, columns: number, rows = 1): OpenCell {
   const cols = Math.max(1, Math.floor(columns));
   const span = Math.min(2, cols);
   const at = Math.max(0, Math.floor(index));
-  return { column: Math.min(at % cols, cols - span) + 1, columnSpan: span, row: Math.floor(at / cols) + 1, rowSpan: Math.max(2, Math.floor(rows)) };
+  return { column: Math.min(at % cols, cols - span) + 1, columnSpan: span, row: Math.floor(at / cols) + 1, rowSpan: Math.max(1, Math.floor(rows)) };
 }
 
-/** 点开的卡不在里面滚：要几行就占几行，至少两行 */
-export function rowSpanOf(contentHeight: number, rowHeight: number, gap: number): number {
-  if (!(rowHeight > 0)) return 2;
-  return Math.max(2, Math.ceil((contentHeight + gap) / (rowHeight + gap) - 0.001));
+/** 点开的卡占的那几行：前 span − 1 行和别的行一样高，最后一行补齐到卡的内容那么高（至少一行高） */
+export interface OpenRows {
+  span: number;
+  last: number;
+}
+
+/**
+ * 点开的卡不在里面滚，也不按整行往上凑：卡多高，它占的那几行加起来就多高。
+ * 旁边没点开的卡照旧一行一张、对得齐；最后一行比别的行高出来的那一截不到一张卡，下面的卡紧贴着点开的卡。
+ */
+export function openRowsOf(contentHeight: number, rowHeight: number, gap: number): OpenRows {
+  if (!(rowHeight > 0)) return { span: 1, last: Math.max(0, Math.ceil(contentHeight)) };
+  const g = Math.max(0, gap);
+  const height = Math.max(rowHeight, Math.ceil(contentHeight));
+  const span = Math.max(1, Math.floor((height + g) / (rowHeight + g) + 1e-6));
+  return { span, last: height - (span - 1) * (rowHeight + g) };
+}
+
+/** 墙的显式行：点开的卡上面的行与它占的前几行同高，最后一行是 last；再往下的行由 grid-auto-rows 给 */
+export function wallTemplateRowsOf(openRow: number, rows: OpenRows, rowHeight: string): string {
+  const plain = Math.max(0, Math.floor(openRow) - 1) + rows.span - 1;
+  const last = `${String(rows.last)}px`;
+  return plain > 0 ? `repeat(${String(plain)}, ${rowHeight}) ${last}` : last;
 }
 
 export interface Span {

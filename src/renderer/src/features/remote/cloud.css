@@ -210,7 +210,7 @@
   color: var(--color-text-secondary);
 }
 
-/* 行高固定：点开的那张按内容占几行，墙上其余的卡对得齐 */
+/* 行高固定：点开的那张占的最后一行补到它的内容那么高（CardWall 写 grid-template-rows），墙上其余的卡一行一张、对得齐 */
 .cloud-page {
   --cl-row-height: 164px;
   --cl-step-mark: 9px;
@@ -226,6 +226,10 @@
   display: grid;
   min-width: 0;
   min-height: 0;
+}
+.cl-cell:not([data-open]) {
+  align-self: start;
+  height: var(--cl-row-height);
 }
 .cl-cell > .cl-card {
   min-width: 0;
@@ -294,7 +298,7 @@ button.cl-card {
   display: flex;
   flex-direction: column;
   gap: 0;
-  padding: var(--space-3) var(--space-3) 0;
+  padding: var(--space-3);
   cursor: default;
 }
 .pv-cards.large .cl-card[data-open] > * {

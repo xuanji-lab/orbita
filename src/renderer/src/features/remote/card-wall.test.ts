@@ -1,7 +1,7 @@
 import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { cardTabOf, flipOf, openCellOf, revealOnEvent, revealScrollOf, rowSpanOf, resizedOf, scrollKeyIsHand, WALL_MIN_COLUMN, wallColumnsFor, wallMotionMs, WALL_MOTION_MS, type RevealEvent, type RevealMemory } from "./card-wall.ts";
+import { cardTabOf, flipOf, openCellOf, openRowsOf, revealOnEvent, revealScrollOf, resizedOf, scrollKeyIsHand, WALL_MIN_COLUMN, wallColumnsFor, wallMotionMs, WALL_MOTION_MS, wallTemplateRowsOf, type RevealEvent, type RevealMemory } from "./card-wall.ts";
 
 describe("卡片墙：点开的那张就地变大", () => {
   it("几列只看墙多宽：1022 四列、662 两列、362 一列；量不出当一列", () => {
@@ -29,22 +29,22 @@ describe("卡片墙：点开的那张就地变大", () => {
 
   it("点开的卡在四列的第 3 列，墙窄到两列：放回第 1 列、占两列，不撑出列来", () => {
     const at = 6;
-    deepStrictEqual(openCellOf(at, wallColumnsFor(1022, 8)), { column: 3, columnSpan: 2, row: 2, rowSpan: 2 });
-    deepStrictEqual(openCellOf(at, wallColumnsFor(662, 8)), { column: 1, columnSpan: 2, row: 4, rowSpan: 2 });
-    deepStrictEqual(openCellOf(at, wallColumnsFor(362, 8)), { column: 1, columnSpan: 1, row: 7, rowSpan: 2 });
-    deepStrictEqual(openCellOf(at, wallColumnsFor(1022, 8)), { column: 3, columnSpan: 2, row: 2, rowSpan: 2 });
+    deepStrictEqual(openCellOf(at, wallColumnsFor(1022, 8)), { column: 3, columnSpan: 2, row: 2, rowSpan: 1 });
+    deepStrictEqual(openCellOf(at, wallColumnsFor(662, 8)), { column: 1, columnSpan: 2, row: 4, rowSpan: 1 });
+    deepStrictEqual(openCellOf(at, wallColumnsFor(362, 8)), { column: 1, columnSpan: 1, row: 7, rowSpan: 1 });
+    deepStrictEqual(openCellOf(at, wallColumnsFor(1022, 8)), { column: 3, columnSpan: 2, row: 2, rowSpan: 1 });
   });
 
-  it("两列两行、四倍大；留在原来那一行；在最后一列的往左借一列", () => {
-    deepStrictEqual(openCellOf(0, 3), { column: 1, columnSpan: 2, row: 1, rowSpan: 2 });
-    deepStrictEqual(openCellOf(1, 3), { column: 2, columnSpan: 2, row: 1, rowSpan: 2 });
-    deepStrictEqual(openCellOf(2, 3), { column: 2, columnSpan: 2, row: 1, rowSpan: 2 });
-    deepStrictEqual(openCellOf(5, 3), { column: 2, columnSpan: 2, row: 2, rowSpan: 2 });
-    deepStrictEqual(openCellOf(3, 2), { column: 1, columnSpan: 2, row: 2, rowSpan: 2 });
+  it("两列宽；留在原来那一行；在最后一列的往左借一列", () => {
+    deepStrictEqual(openCellOf(0, 3), { column: 1, columnSpan: 2, row: 1, rowSpan: 1 });
+    deepStrictEqual(openCellOf(1, 3), { column: 2, columnSpan: 2, row: 1, rowSpan: 1 });
+    deepStrictEqual(openCellOf(2, 3), { column: 2, columnSpan: 2, row: 1, rowSpan: 1 });
+    deepStrictEqual(openCellOf(5, 3), { column: 2, columnSpan: 2, row: 2, rowSpan: 1 });
+    deepStrictEqual(openCellOf(3, 2), { column: 1, columnSpan: 2, row: 2, rowSpan: 1 });
   });
 
-  it("一列宽的墙：占两行，不借列", () => {
-    deepStrictEqual(openCellOf(4, 1), { column: 1, columnSpan: 1, row: 5, rowSpan: 2 });
+  it("一列宽的墙：不借列", () => {
+    deepStrictEqual(openCellOf(4, 1), { column: 1, columnSpan: 1, row: 5, rowSpan: 1 });
   });
 
   it("挪动：从新位置倒推回旧位置；没挪、没变大小的不动；变了大小的另记", () => {
@@ -79,16 +79,40 @@ describe("配好的卡点开在哪一页", () => {
 });
 
 describe("点开的卡长到内容那么高，不在卡里滚", () => {
-  it("要几行占几行，至少两行；行与行之间的缝算进去", () => {
-    strictEqual(rowSpanOf(100, 164, 8), 2);
-    strictEqual(rowSpanOf(336, 164, 8), 2);
-    strictEqual(rowSpanOf(337, 164, 8), 3);
-    strictEqual(rowSpanOf(700, 164, 8), 5);
-    strictEqual(rowSpanOf(500, 0, 8), 2);
+  it("卡多高占的几行就多高：前几行一行高，最后一行补齐；不到两行高就占一行", () => {
+    deepStrictEqual(openRowsOf(400, 164, 8), { span: 2, last: 228 });
+    deepStrictEqual(openRowsOf(336, 164, 8), { span: 2, last: 164 });
+    deepStrictEqual(openRowsOf(335, 164, 8), { span: 1, last: 335 });
+    deepStrictEqual(openRowsOf(700, 164, 8), { span: 4, last: 184 });
+    deepStrictEqual(openRowsOf(399.2, 164, 8), { span: 2, last: 228 });
   });
-  it("占的行数交给格子；少于两行按两行", () => {
+  it("内容再少也不比一张没点开的卡矮", () => {
+    deepStrictEqual(openRowsOf(100, 164, 8), { span: 1, last: 164 });
+    deepStrictEqual(openRowsOf(0, 164, 8), { span: 1, last: 164 });
+  });
+  it("占的几行加起来正好是内容的高度，最后一行永远放得下一张没点开的卡、又不到两张", () => {
+    for (let content = 0; content < 1500; content += 7) {
+      const rows = openRowsOf(content, 164, 8);
+      strictEqual((rows.span - 1) * (164 + 8) + rows.last, Math.max(164, content));
+      strictEqual(rows.last >= 164 && rows.last < 2 * 164 + 8, true, String(content));
+    }
+  });
+  it("墙的显式行：点开的卡上面的行和它的前几行一行高，最后一行是内容补齐的那么高", () => {
+    strictEqual(wallTemplateRowsOf(1, { span: 1, last: 300 }, "var(--cl-row-height)"), "300px");
+    strictEqual(wallTemplateRowsOf(1, { span: 3, last: 200 }, "var(--cl-row-height)"), "repeat(2, var(--cl-row-height)) 200px");
+    strictEqual(wallTemplateRowsOf(3, { span: 2, last: 250 }, "var(--cl-row-height)"), "repeat(3, var(--cl-row-height)) 250px");
+  });
+  it("占的行数交给格子；少于一行按一行", () => {
     deepStrictEqual(openCellOf(1, 4, 5), { column: 2, columnSpan: 2, row: 1, rowSpan: 5 });
-    strictEqual(openCellOf(1, 4, 1).rowSpan, 2);
+    strictEqual(openCellOf(1, 4, 0).rowSpan, 1);
+  });
+  it("没点开的卡一行高、贴着行顶，最后一行高出来也不被拉长；点开的卡上下内边距一样", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const closed = css.slice(css.indexOf(".cl-cell:not([data-open]) {"));
+    const rule = closed.slice(0, closed.indexOf("}"));
+    strictEqual(/align-self:\s*start/.test(rule) && /height:\s*var\(--cl-row-height\)/.test(rule), true);
+    const open = css.slice(css.indexOf(".pv-cards.large .cl-card[data-open] {"));
+    strictEqual(/padding:\s*var\(--space-3\);/.test(open.slice(0, open.indexOf("}"))), true);
   });
   it("卡里没有自己的滚动条", () => {
     const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
