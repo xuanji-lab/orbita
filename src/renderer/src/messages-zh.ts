@@ -1576,10 +1576,9 @@ export const zh: Messages = {
     me: {
       group: "我",
       name: "名字",
-      nameInfo: "你加入的每台互联电脑上队友看到的名字。在这里改，用着这个名字的那几台跟着改。",
       picture: "头像",
-      pictureInfo: "图会裁成正方形，你加入的每台互联电脑都用这一张。",
       choose: "选一张图…",
+      replace: "换一张…",
       remove: "去掉",
       between: "",
       list: (names) => names.join("、"),

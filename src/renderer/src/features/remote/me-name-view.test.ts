@@ -5,7 +5,7 @@ import type { MeProfile } from "../../../../shared/me-profile.ts";
 import type { CloudComputer } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { joinSuggestion, meRenameNote } from "./me-name-view.ts";
+import { joinSuggestion, meNameCommitOf, meRenameNote } from "./me-name-view.ts";
 
 function computer(id: string, name: string | null): CloudComputer {
   return { id, name: id, ssh: id, claudeConfigDir: null, me: name === null ? null : { id: "0".repeat(32), name }, roster: null };
@@ -59,20 +59,72 @@ describe("设置 › 通用的「我」", () => {
     assert.match(page, /^<div className="set-page">\s*<MeGroup \/>\s*<SettingGroup label=\{t\.settings\.appearance\}>/);
   });
 
-  test("两行：名字与头像；图是同一张（usePersonPictures / usePictureEdit），方块头像", () => {
-    assert.ok(group.includes("<SettingGroup label={words.group}>\n      <MeNameRow />\n      <MePictureRow />"));
+  test("一行：图在行名的位置、名字框在控件的位置；没有行名、说明、「保存」「选一张图…」「去掉」按钮", () => {
+    assert.match(group, /<SettingGroup label=\{t\.settings\.me\.group\}>\s*<MeRow \/>\s*<\/SettingGroup>/);
+    const row = group.slice(group.indexOf("function MeRow("), group.indexOf("function MePicture("));
+    assert.equal((row.match(/<SettingRow\b/g) ?? []).length, 1);
+    assert.match(row, /name=\{<MePicture /);
+    assert.ok(!/\binfo=/.test(row));
+    assert.ok(!group.includes("PanelButton"));
+    assert.ok(!group.includes("words.nameInfo") && !group.includes("words.pictureInfo"));
+    assert.ok(group.includes("<PersonAvatar name={props.name} size={32}"));
     assert.ok(group.includes("api.meProfile\n      .setName("));
     assert.ok(group.includes("usePictureEdit()") && group.includes("pictures.mine"));
-    assert.ok(group.includes("<PersonAvatar "));
-    assert.ok(!group.includes("border-radius"));
   });
 
-  test("名字行：框在前，「保存」一直在行尾，没改或不合法时按不下；Enter 存，Esc 退回", () => {
-    const row = group.slice(group.indexOf("function MeNameRow("), group.indexOf("function MePictureRow("));
-    assert.match(row, /<input[\s\S]*\/>\s*<PanelButton onClick=\{save\} disabled=\{!canSave \|\| busy\}>\s*\{t\.cloud\.cards\.action\.save\}\s*<\/PanelButton>\s*<\/span>/);
-    assert.ok(!row.includes("dirty || busy"), "不按改没改决定出不出现");
-    assert.ok(row.includes("const canSave = dirty && problem === null && draft.trim() !== saved;"));
-    assert.match(group, /if \(isFieldSubmitKey\(event, "enter"\)\) \{\s*event\.preventDefault\(\);\s*save\(\);/);
-    assert.match(group, /event\.key === "Escape" && !event\.nativeEvent\.isComposing && dirty\) \{\s*event\.preventDefault\(\);\s*setDraft\(saved\);/);
+  test("图就是按钮：没有图时点它开文件选择；有图时点它出菜单（换一张… / 去掉）；有名字、Tab 走得到；忙时原地转圈", () => {
+    const picture = group.slice(group.indexOf("function MePicture("));
+    assert.match(picture, /props\.picture === undefined \? \(\s*<button type="button" className="set-me-picture" aria-label=\{words\.choose\}[^>]*onClick=\{choose\}>/);
+    assert.match(picture, /\{ id: "replace", label: words\.replace, onSelect: choose \}/);
+    assert.match(picture, /\{ id: "remove", label: words\.remove, onSelect: clear \}/);
+    assert.match(picture, /aria-label=\{words\.picture\}\s*aria-haspopup="menu"/);
+    assert.ok(!/<button[^>]*tabIndex=\{-1\}/.test(picture));
+    assert.match(picture, /\{busy && \(\s*<span className="set-me-busy"/);
+    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    assert.match(css, /\.set-me-busy \{\s*position: absolute;\s*inset: 0;/);
+    assert.match(css, /\.set-me-picture:hover:not\(:disabled\)/);
+  });
+
+  test("问题与结果的那句在行下面整幅（不在行名下），行里的东西不挪", () => {
+    const row = group.slice(group.indexOf("function MeRow("), group.indexOf("function MePicture("));
+    assert.ok(row.includes("below={") && !row.includes("note={"));
+    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    assert.match(css, /\.set-me-note \{\s*grid-column: 1 \/ -1;/);
+  });
+
+  test("名字框：Enter 与离开都按 meNameCommitOf；Esc 放回存着的", () => {
+    assert.match(group, /onBlur=\{\(\) => apply\(meNameCommitOf\(draft, saved, "blur"\)\)\}/);
+    assert.match(group, /if \(isFieldSubmitKey\(event, "enter"\)\) \{\s*event\.preventDefault\(\);\s*apply\(meNameCommitOf\(draft, saved, "enter"\)\);/);
+    assert.match(group, /event\.key === "Escape" && !event\.nativeEvent\.isComposing && draft !== saved\) \{\s*event\.preventDefault\(\);\s*setDraft\(saved\);/);
+  });
+
+  test("不再用的字两种语言都删了", () => {
+    for (const words of [zh.settings.me, en.settings.me]) {
+      assert.ok(!("nameInfo" in words) && !("pictureInfo" in words));
+    }
+  });
+});
+
+describe("meNameCommitOf：按 Enter、离开名字框时存不存", () => {
+  test("没改：什么都不做（不发请求）", () => {
+    assert.deepEqual(meNameCommitOf("小林", "小林", "blur"), { kind: "none" });
+    assert.deepEqual(meNameCommitOf("小林", "小林", "enter"), { kind: "none" });
+    assert.deepEqual(meNameCommitOf("", "", "blur"), { kind: "none" });
+  });
+  test("改了且合法：存去掉首尾空白的那个", () => {
+    assert.deepEqual(meNameCommitOf("  小林 ", "Alex", "blur"), { kind: "save", name: "小林" });
+    assert.deepEqual(meNameCommitOf("小林", "Alex", "enter"), { kind: "save", name: "小林" });
+    assert.deepEqual(meNameCommitOf("小林", "", "blur"), { kind: "save", name: "小林" });
+  });
+  test("只差首尾空白：放回存着的，不发请求", () => {
+    assert.deepEqual(meNameCommitOf(" 小林 ", "小林", "blur"), { kind: "revert" });
+  });
+  test("不合法：不存，交出是哪种问题", () => {
+    assert.deepEqual(meNameCommitOf("x".repeat(200), "Alex", "blur"), { kind: "invalid", problem: "too-long" });
+    assert.deepEqual(meNameCommitOf("a\u0007b", "Alex", "enter"), { kind: "invalid", problem: "bad-char" });
+  });
+  test("清空了：离开时放回存着的，Enter 什么都不做", () => {
+    assert.deepEqual(meNameCommitOf("  ", "Alex", "blur"), { kind: "revert" });
+    assert.deepEqual(meNameCommitOf("", "Alex", "enter"), { kind: "none" });
   });
 });

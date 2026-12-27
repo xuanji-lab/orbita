@@ -1656,10 +1656,9 @@ export const en = {
     me: {
       group: "You",
       name: "Name",
-      nameInfo: "What teammates see on every linked computer you join. Change it here and every computer that uses it follows.",
       picture: "Picture",
-      pictureInfo: "Cropped to a square. Every linked computer you join uses this one.",
       choose: "Choose a picture…",
+      replace: "Choose another…",
       remove: "Remove",
       between: " ",
       list: (names: readonly string[]) =>

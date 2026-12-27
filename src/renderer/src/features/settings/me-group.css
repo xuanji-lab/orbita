@@ -1,16 +1,50 @@
 /* ===== 设置 › 通用 › 「我」（MeGroup.tsx）=====
- * 控件靠右、不折行：名字框收窄也不把按钮挤到下一行；头像与两个按钮同一条中线 */
-.set-me-ctl {
-  flex-wrap: nowrap;
+ * 一行：行名的位置是我的图（它就是按钮），控件的位置是名字框。问题与结果的那句在行下面，行里什么都不挪 */
+.set-me-row .set-row-name {
+  display: flex;
 }
 
-.set-me-ctl > button {
+.set-me-picture {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
   flex: none;
-  white-space: nowrap;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+
+.set-me-picture:hover:not(:disabled),
+.set-me-picture[aria-expanded="true"] {
+  box-shadow: 0 0 0 2px var(--color-border-strong);
+}
+
+.set-me-picture:disabled {
+  cursor: progress;
+}
+
+.set-me-busy {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--color-bg-panel) 70%, transparent);
+  color: var(--color-text-primary);
 }
 
 .text-field.set-me-name {
   width: 220px;
   min-width: 96px;
   max-width: 100%;
+}
+
+.set-me-note {
+  grid-column: 1 / -1;
+  margin-top: calc(-1 * var(--space-2));
 }
