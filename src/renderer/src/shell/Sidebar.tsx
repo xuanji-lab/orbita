@@ -47,6 +47,7 @@ import { linkedRefOf } from "../features/remote/linked-sessions.ts";
 import { childDir, cloudFolderItems, nextHome } from "../features/remote/cloud-folder-menu.ts";
 import { fetchCloudFolder } from "../features/remote/cloud-folder-fetch.ts";
 import { remoteUnread, seenKeyOf } from "../features/remote/remote-seen.ts";
+import { namingCancelled, namingEdited } from "./shared-naming.ts";
 import { useRemoteSeenBook } from "../features/remote/useRemoteSeen.ts";
 import {
   type AppMode,
@@ -1450,6 +1451,8 @@ type SharedNamingState = (
   busy: string | null;
   /** 互联电脑已经登记好了，等它出现在快照里（那之前这一行照旧说正在做） */
   landed?: string;
+  /** 侧栏顶上那一句是这一行说的（名字不合格、登记失败）：名字一改、一放弃就收掉 */
+  warned?: boolean;
 };
 
 /** 登记好了之后，最多等它出现在快照里这么久 */
@@ -1622,6 +1625,7 @@ function useNewSharedFlow(
       }
       if (problem !== null) {
         onNote(problem === "too-long" ? t.cloud.newFolderProblem["too-long"](CLOUD_FOLDER_NAME_MAX) : t.cloud.newFolderProblem[problem]);
+        setNaming({ ...target, warned: true });
         return false;
       }
     }
@@ -1636,12 +1640,12 @@ function useNewSharedFlow(
           onChanged();
           onAdded(foldKeyForShared(target.computer.name, dir));
         } else {
-          setNaming({ ...target, busy: null });
+          setNaming({ ...target, busy: null, warned: true });
           onNote(t.cloud.addFailed[result.failure](target.computer.name));
         }
       })
       .catch((cause: unknown) => {
-        setNaming({ ...target, busy: null });
+        setNaming({ ...target, busy: null, warned: true });
         onNote(cause instanceof Error ? cause.message : String(cause));
       });
     return true;
@@ -1666,7 +1670,17 @@ function useNewSharedFlow(
     onOpenChange,
     naming,
     commitName,
-    cancelName: () => setNaming((current) => (current !== null && current.busy !== null ? current : null)),
+    editName: (): void => {
+      const edited = namingEdited(naming);
+      if (!edited.clearNote) return;
+      setNaming(edited.next);
+      onNote(null);
+    },
+    cancelName: (): void => {
+      const cancelled = namingCancelled(naming);
+      setNaming(cancelled.next);
+      if (cancelled.clearNote) onNote(null);
+    },
   };
 }
 
@@ -1870,6 +1884,7 @@ function SharedNaming(props: { flow: ReturnType<typeof useNewSharedFlow> }) {
           placeholder={folder ? t.cloud.newFolderPrompt : t.cloud.namePrompt}
           onCommit={(value) => void flow.commitName(value)}
           onCancel={flow.cancelName}
+          onDraftChange={flow.editName}
         />
       )}
       <span className="ws-host" role={naming.busy !== null ? "status" : undefined}>
