@@ -40,7 +40,7 @@ import { useMeProfile } from "./useMeProfile.ts";
 import { Disclosure, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { askFactsOf, NO_LINES, type AskPageState } from "./ask-orbita.ts";
-import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
+import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginDirChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
 import { rowAvatarOf } from "./os-mark.ts";
 import { OsMark } from "./OsMark.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
@@ -1095,7 +1095,7 @@ function DetailsPanel(props: {
   const os = osOf(computer, probe);
   const reachable = probe !== undefined && probe.reachable ? probe : null;
   const retention = reachable !== null && reachable.python3 ? retentionRowOf(reachable.retention, props.viewer) : null;
-  const choices = reachable !== null && reachable.python3 && reachable.claudePath !== null ? loginChoicesOf(reachable.loginDirs) : null;
+  const choices = loginDirChoicesOf(reachable);
   const saved = (next: CloudSettings, reprobe: boolean): void => actions.apply(next, reprobe ? [computer.id] : []);
   const account = accountOfSsh(computer.ssh);
   const shown = detailRowsOf({ account, os, agents: reachable !== null, loginDirs: choices !== null, retention: retention !== null, removal: props.removal !== null });

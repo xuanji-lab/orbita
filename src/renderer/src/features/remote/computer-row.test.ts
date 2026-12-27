@@ -14,6 +14,7 @@ import {
   keyAfterMove,
   linksLabelOf,
   loginChoicesOf,
+  loginDirChoicesOf,
   nameSaveOf,
   rowBodyOf,
   rowNameOf,
@@ -310,5 +311,17 @@ describe("每一行名字前的方块", () => {
     for (const os of ["linux", "macos", "windows", "harmony"] as const) deepStrictEqual(rowAvatarOf(os), { kind: "system", os });
     deepStrictEqual(rowAvatarOf("unknown"), { kind: "pending" });
     deepStrictEqual(rowAvatarOf(null), { kind: "pending" });
+  });
+});
+
+describe("「Claude Code 登录目录」那一行", () => {
+  const dirs = [{ dir: "/home/a/.claude" }, { dir: "/srv/team/.claude" }];
+  it("只在连得上、有 python3、找得到 Claude Code、不止一个登录目录时出现，和改版前出下拉的条件一样", () => {
+    deepStrictEqual(loginDirChoicesOf({ python3: true, claudePath: "/usr/bin/claude", loginDirs: dirs }), [{ dir: null }, ...dirs]);
+    strictEqual(loginDirChoicesOf(null), null);
+    strictEqual(loginDirChoicesOf({ python3: false, claudePath: "/usr/bin/claude", loginDirs: dirs }), null);
+    strictEqual(loginDirChoicesOf({ python3: true, claudePath: null, loginDirs: dirs }), null);
+    strictEqual(loginDirChoicesOf({ python3: true, claudePath: "/usr/bin/claude", loginDirs: dirs.slice(0, 1) }), null);
+    strictEqual(loginDirChoicesOf({ python3: true, claudePath: "/usr/bin/claude", loginDirs: [] }), null);
   });
 });

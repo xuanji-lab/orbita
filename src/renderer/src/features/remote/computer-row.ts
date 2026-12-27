@@ -157,3 +157,9 @@ export function loginChoicesOf<D extends { dir: string }>(dirs: readonly D[]): (
   if (dirs.length <= 1) return null;
   return [{ dir: null }, ...dirs];
 }
+
+/** 「Claude Code 登录目录」那一行的下拉：和改版前「Claude Code 登录」行里出下拉的条件一样，连得上、有 python3、找得到 Claude Code、不止一个登录目录 */
+export function loginDirChoicesOf<D extends { dir: string }>(probe: { python3: boolean; claudePath: string | null; loginDirs: readonly D[] } | null): ({ dir: null } | D)[] | null {
+  if (probe === null || !probe.python3 || probe.claudePath === null) return null;
+  return loginChoicesOf(probe.loginDirs);
+}
