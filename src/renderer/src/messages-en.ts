@@ -46,6 +46,7 @@ const KNOWN_NOTES: Record<string, string> = {
   "xiaomi-token-plan": "Xiaomi MiMo Token Plan subscription",
   "openai-responses-compatible": "Self-hosted gateway on the Responses protocol; the client appends /responses",
   "openai-codex": "ChatGPT Plus / Pro subscription, uses your Codex quota",
+  "google-ai-ultra": "Personal Google AI Ultra plan — limited official pilot; Orbita still needs approval before sign-in",
   "github-copilot": "Copilot subscription — models from many vendors on your Copilot quota",
   xai: "SuperGrok / X Premium subscription",
 };
@@ -1940,6 +1941,13 @@ export const en = {
     oauthCancel: "Cancel login",
     oauthRisk:
       "Subscription quota via third-party clients is currently tolerated but can be revoked at any time; use an API key instead if that concerns you",
+    oauthGooglePilotRisk:
+      "Third-party Ultra access is a limited pilot; eligible apps and quotas may change. Orbita still needs approval and cannot reuse another app's credentials",
+    oauthGoogleTerms:
+      "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.",
+    oauthGoogleTermsLink: "Read the Unpaid Services terms",
+    googleAiUltraClientMissing:
+      "Google has not approved Orbita for Ultra subscription sign-in yet, so this entry cannot log in. Use a Google AI Studio API key for now; subscription sign-in can open after approval.",
     test: "Test",
     unsaved: "Unsaved",
     models: "Models",

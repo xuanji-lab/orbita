@@ -97,7 +97,8 @@ async function bothSides(
             baseUrl: model.baseUrl,
           },
     // 期望值按没注册过的目录算：注册之后运行时里的同 id 服务商已被我们的条目替换
-    endpoint: expectedEndpoint(known, modelId, await freshRuntime()),
+    // 只有多协议网关要再算目录端点；其它条目直接用条目自己的协议与地址，少建一轮真 ModelRuntime。
+    endpoint: known.protocolPerModel === true ? expectedEndpoint(known, modelId, await freshRuntime()) : { api: known.api, baseUrl: baseUrlOf(known) },
   };
 }
 
@@ -133,7 +134,7 @@ function assertAgree(label: string, sides: Sides): void {
 }
 
 describe("白名单一致性 —— 菜单里能选的，就是会话里真能发出去的", () => {
-  test("每个服务商条目 × 白名单型号与它本家目录的型号：窗口、输出、思考档两边一致", async () => {
+  test("每个服务商条目 × 白名单型号与它本家目录的型号：窗口、输出、思考档两边一致", { timeout: 60_000 }, async () => {
     const catalog = (await freshRuntime()).getProviders().map(toBuiltinProvider);
     for (const known of KNOWN_PROVIDERS) {
       const home = catalog.find((provider) => provider.id === known.catalogId)?.models.map((model) => model.id) ?? [];

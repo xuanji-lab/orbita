@@ -1,5 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { GOOGLE_AI_ULTRA_MODEL_IDS } from "../../shared/known-models.ts";
 import { parseModelsBody, resolveModelsUrl, discoverModels, modelsAuthHeaders } from "./discover.ts";
 
 /**
@@ -150,5 +151,28 @@ describe("Gemini 原生协议（google-generative-ai）", () => {
 
   test("其它协议的鉴权头不变", () => {
     assert.equal(modelsAuthHeaders("openai-responses", "sk-x").Authorization, "Bearer sk-x");
+  });
+});
+
+describe("Google AI Ultra（官方固定目录，无 models list endpoint）", () => {
+  test("返回文档里的五个型号，不发 HTTP 请求", async () => {
+    const original = globalThis.fetch;
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      throw new Error("Google AI Ultra 不该去猜 /models");
+    }) as typeof fetch;
+    try {
+      const result = await discoverModels({
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        api: "google-interactions",
+        apiKey: "oauth-access-token",
+      });
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.models, [...GOOGLE_AI_ULTRA_MODEL_IDS]);
+      assert.equal(called, false);
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });

@@ -65,6 +65,7 @@ const LOGOS: Record<string, string> = {
   anthropic,
   openai,
   google: gemini,
+  "google-ai-ultra": gemini,
   "kimi-api": kimi,
   minimax,
   xiaomi: xiaomimimo,

@@ -3,7 +3,7 @@
  * 校验失败不是异常路径而是正常结果：把 issues 结构化地还给 renderer，让表单逐项标红。
  */
 import { ipcMain, shell } from "electron";
-import { ipcChannels, type OauthDeviceCode, type OauthLoginInput } from "../../shared/agent-ipc.ts";
+import { ipcChannels, type OauthDeviceCode, type OauthInfo, type OauthLoginInput } from "../../shared/agent-ipc.ts";
 import { KNOWN_PROVIDERS, knownProviderOf, knownProviderQuota, knownQuotaSourceOf } from "../../shared/known-providers.ts";
 import {
   isProviderEnabled,
@@ -17,7 +17,7 @@ import { quotaIsStale, type QuotaFailure, type QuotaQuery, type QuotaResult } fr
 import { resolveProviderSecrets } from "../agent/ipc.ts";
 import type { AgentHostCore } from "../agent/host-core.ts";
 import { runClaudeLogin } from "./oauth.ts";
-import { isPiOauthKind, modelsFromCredential, runPiOauthLogin } from "./oauth-flows.ts";
+import { modelsFromCredential, runPiOauthLogin } from "./oauth-flows.ts";
 import { discoverModels, type DiscoveredModels } from "./discover.ts";
 import { testConnection, type ConnectionTestResult } from "./test-connection.ts";
 import { ProviderStore, ProviderValidationError } from "./store.ts";
@@ -160,6 +160,15 @@ export function registerProviderIpc(
       _event,
       input: { baseUrl: string; api: string; apiKey?: string; providerId?: string; headers?: Record<string, string> },
     ): Promise<DiscoveredModels> => {
+      // Ultra 没有 /models：官方固定目录不需要登录或 API key，不能先拦在「Enter an API key first」。
+      if (input.api === "google-interactions") {
+        return discoverModels({
+          baseUrl: input.baseUrl,
+          api: input.api,
+          apiKey: "",
+          ...(input.headers === undefined ? {} : { headers: input.headers }),
+        });
+      }
       let apiKey: string | null;
       try {
         apiKey = await resolveKey(store, input.apiKey, input.providerId);
@@ -367,8 +376,8 @@ export function registerProviderIpc(
   /**
    * 浏览器登录订阅（Claude / ChatGPT / GitHub Copilot / xAI）。登录即保存：主进程跑完整
    * 流程，成功后 upsert provider（scheme oauth）并落盘凭据；重登录沿用盘上的模型与
-   * endpoint——换令牌不该抹掉用户配好的模型。Claude 走我们手写的流程，其余三家走 pi 的
-   * （oauth-flows.ts）；设备码流程（Copilot / xAI）把码推给发起登录的窗口显示。
+   * endpoint——换令牌不该抹掉用户配好的模型。Claude 走我们手写的流程，其余四家走 pi 的
+   * （oauth-flows.ts）；设备码与厂商要求展示的说明都推给发起登录的窗口显示。
    */
   ipcMain.handle(ipcChannels.providerOauthLogin, async (event, input: OauthLoginInput): Promise<UpsertResult> => {
     const known = KNOWN_PROVIDERS.find((item) => item.id === input.kind && item.auth === "oauth");
@@ -389,16 +398,20 @@ export function registerProviderIpc(
         };
       }
       const openExternal = (url: string) => shell.openExternal(url);
-      const credential: OauthCredential = isPiOauthKind(known.id)
-        ? await runPiOauthLogin(known.id, {
+      const credential: OauthCredential = known.id === "claude"
+        ? await runClaudeLogin({ openExternal, signal: controller.signal })
+        : await runPiOauthLogin(known.id, {
             openExternal,
             signal: controller.signal,
             onDeviceCode: (code) => {
               const payload: OauthDeviceCode = { id: input.id, ...code };
               if (!event.sender.isDestroyed()) event.sender.send(ipcChannels.providerOauthDeviceCode, payload);
             },
-          })
-        : await runClaudeLogin({ openExternal, signal: controller.signal });
+            onInfo: (info) => {
+              const payload: OauthInfo = { id: input.id, ...info };
+              if (!event.sender.isDestroyed()) event.sender.send(ipcChannels.providerOauthInfo, payload);
+            },
+          });
       // 新建且没带型号时，用登录顺手问出的账号可用型号预填（Copilot 有，其余为空）
       const declared =
         input.models !== undefined && input.models.length > 0

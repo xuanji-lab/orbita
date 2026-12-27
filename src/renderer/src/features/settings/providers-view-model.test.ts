@@ -20,6 +20,8 @@ import {
   kindOf,
   nextCopyId,
   nextFreeId,
+  oauthInfoText,
+  oauthLoginErrorText,
   MODEL_SCOPE_ALL,
   openingModelScope,
   parseRateInput,
@@ -33,6 +35,23 @@ import {
 import { KNOWN_MODELS } from "../../../../shared/known-models.ts";
 import { KNOWN_PROVIDERS } from "../../../../shared/known-providers.ts";
 import { en } from "../../messages-en.ts";
+
+describe("OAuth 登录错误：原因码在 renderer 本地化", () => {
+  test("Google client 未配置显示明确说明，其余错误仍走 IPC 原文", () => {
+    assert.equal(
+      oauthLoginErrorText(new Error("GOOGLE_AI_ULTRA_CLIENT_NOT_CONFIGURED"), en),
+      en.providers.googleAiUltraClientMissing,
+    );
+    assert.equal(oauthLoginErrorText(new Error("HTTP 403"), en), "HTTP 403");
+  });
+
+  test("Google 服务条款提示在 renderer 本地化，其它 info 保持原文", () => {
+    const message =
+      "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.";
+    assert.equal(oauthInfoText(message, en), en.providers.oauthGoogleTerms);
+    assert.equal(oauthInfoText("Another provider notice", en), "Another provider notice");
+  });
+});
 
 describe("parseTokenInput", () => {
   test("裸数字 / k / M 后缀都认；空串 = 继承", () => {
@@ -299,6 +318,7 @@ describe("urlSuffix", () => {
   test("Responses 协议接 /responses，Gemini 原生接 /models（型号随会话变，不写进来）", () => {
     assert.equal(urlSuffix("openai-responses"), "/responses");
     assert.equal(urlSuffix("google-generative-ai"), "/models");
+    assert.equal(urlSuffix("google-interactions"), "/interactions:createPerUserQuota");
     assert.equal(urlSuffix("openai-codex-responses"), "/codex/responses");
   });
 });

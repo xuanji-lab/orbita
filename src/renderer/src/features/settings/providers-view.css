@@ -251,6 +251,13 @@
   font-size: var(--font-size-sm);
   line-height: var(--line-height-ui);
 }
+.pv-oauth-hint a {
+  color: var(--color-info);
+  text-decoration: none;
+}
+.pv-oauth-hint a:hover {
+  text-decoration: underline;
+}
 
 /* Save 条：只在连接区有没存的改动时出现，贴在连接区底边 */
 .pv-savebar {

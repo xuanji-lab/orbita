@@ -4,7 +4,7 @@ of their respective owners and are used here only to identify each model. Orbita
 in them. If you own one of these images and want it removed or replaced, open an issue.
 
 Rules for this directory: design-system/readme.md, "Iconography" (model avatars).
-Each entry: file — models it is used for — source — what was changed. Retrieved 2026-10-24/25, 2026-11-23.
+Each entry: file — models it is used for — source — what was changed. Retrieved 2026-10-24/25, 2026-11-23, 2026-12-27.
 
 kimi-k3.1.png — kimi-k3.1-pro, k3.1-pro (+ highspeed)
   Source: Moonshot AI, Kimi K3.1 launch blog header artwork (kimi.com blog).
@@ -75,3 +75,28 @@ minimax-m3.1-flash.png — minimax-m3.1-flash
   Source: MiniMax WeChat Official Account post "MiniMax M3.1 Flash开源，上线72小时处理Token超过100万亿"
   (mp.weixin.qq.com/s/uqZpu1NYy7Iwn2Aj9OKL1g), cover.
   Changes: text over the flower removed; cropped to the flower.
+
+gemini-neon.png — gemini-4-neon
+  Source: Google, "Introducing Gemini 4 Neon" official launch header
+  (blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon;
+   storage.googleapis.com/gweb-uniblog-publish-prod/images/gemini-4-neon__blog-header__sm.width-2200.format-webp.webp).
+  Changes: cropped [120,380,480,740] from 2088×1166 to the neon star; title removed, no colour changes or cutout.
+
+gemini-carbon.png — gemini-4-carbon
+  Source: Google, "Introducing Gemini 4 Carbon" official launch header
+  (blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-carbon;
+   storage.googleapis.com/gweb-uniblog-publish-prod/images/gemini_carbon_102726_header.width-2200.format-webp.webp).
+  Changes: cropped [650,120,1650,1120] from 2200×1237 to the complete crystal and blue background;
+  main title removed, the artwork's small decorative 4 retained, no colour changes.
+
+gemini-hydrogen.png — gemini-4-hydrogen
+  Source: Google DeepMind, official interactive artwork poster for Gemini 4 Hydrogen
+  (storage.googleapis.com/deepmind-media/DeepMind.com/Components/brand/4-hydrogen/blog/index.html;
+   .../assets/poster-light-c7123fcf.webp).
+  Changes: cropped [450,60,1170,780] from 1632×918 to the complete ice sphere; no title, no colour changes.
+
+gemini-helium.png — gemini-helium
+  Source: Google DeepMind, official interactive artwork poster for Gemini Helium
+  (storage.googleapis.com/deepmind-media/DeepMind.com/Components/brand/b1QFmN/index.html;
+   .../assets/poster-1x1-bbd4d26f.webp).
+  Changes: cropped [80,20,840,780] from 902×902 to the complete pink halo; no text, colour changes or cutout.

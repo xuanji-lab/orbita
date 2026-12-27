@@ -16,6 +16,7 @@
  * Gemini 原生协议（google-generative-ai）也是一条协议分支：鉴权头是 `x-goog-api-key`
  * （带上 Bearer 反而会被当成 OAuth 令牌拒掉），清单条目是 `name: "models/<id>"`。
  */
+import { GOOGLE_AI_ULTRA_MODEL_IDS } from "../../shared/known-models.ts";
 import { anthropicOauthHeaders, isClaudeOauthToken } from "./oauth.ts";
 
 export interface DiscoveredModels {
@@ -94,6 +95,10 @@ export async function discoverModels(input: {
   headers?: Record<string, string>;
   timeoutMs?: number;
 }): Promise<DiscoveredModels> {
+  // 官方 Ultra 第三方试点没有 models list endpoint：目录由文档固定给出，不伪造一次网络拉取。
+  if (input.api === "google-interactions") {
+    return { ok: true, models: [...GOOGLE_AI_ULTRA_MODEL_IDS], message: "Official Google AI Ultra model catalog." };
+  }
   const url = resolveModelsUrl(input.baseUrl, input.api);
   /**
    * **冷连接超时重试一次。**

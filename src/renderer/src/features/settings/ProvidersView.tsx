@@ -23,7 +23,7 @@ import {
 } from "@shared/model-defaults";
 import { THINKING_LEVELS, type ThinkingLevel } from "@shared/thinking";
 import { isProviderEnabled, type ModelDecl, type ProviderApi, type ProviderDto, type ValidationIssue } from "@shared/provider";
-import type { BuiltinProvider, OauthDeviceCode } from "@shared/agent-ipc";
+import type { BuiltinProvider, OauthDeviceCode, OauthInfo } from "@shared/agent-ipc";
 import { MODEL_ASSIGN_TARGET_GONE_CODE, type ModelAssignGroups, type ModelAssignRunResult } from "@shared/model-assign";
 import { Icon } from "../../shell/Icon";
 import { Chip } from "../../shell/Chip";
@@ -43,6 +43,8 @@ import {
   modelIdIssue,
   nextCopyId,
   nextFreeId,
+  oauthInfoText,
+  oauthLoginErrorText,
   parseRateInput,
   parseTokenInput,
   providerCards,
@@ -60,7 +62,6 @@ import { rateInputText, usdOf } from "../../utils/money.ts";
 import { useBuiltinCatalog } from "./model-menu";
 import { VendorLogo } from "./VendorLogo";
 import { QuotaBlock } from "./QuotaBlock";
-import { ipcErrorText } from "../../utils/ipc-error.ts";
 
 /**
  * Provider 设置面 —— 两层：**卡片墙**（每个目录条目一张卡，加过的挂「已添加」角标，顶部搜索 /
@@ -116,6 +117,8 @@ export function ProvidersView(props: {
   const [loggingIn, setLoggingIn] = useState(false);
   /** 设备码登录（Copilot / xAI）要用户在网页里输入的码；只在登录进行中显示 */
   const [deviceCode, setDeviceCode] = useState<OauthDeviceCode | null>(null);
+  /** 厂商要求登录时展示的说明与条款链接（Google Unpaid Services）；只在登录进行中显示 */
+  const [oauthInfo, setOauthInfo] = useState<OauthInfo | null>(null);
   /** 这次登录是用户自己点了取消：结束时不报红（那不是错误） */
   const oauthCancelled = useRef(false);
   const [revealed, setRevealed] = useState(false);
@@ -185,8 +188,9 @@ export function ProvidersView(props: {
     void refresh();
   }, [refresh]);
 
-  // 设备码由主进程推过来（登录流程跑在主进程，码到了才知道）
+  // 设备码与厂商说明由主进程推过来（登录流程跑在主进程，事件到了才知道）
   useEffect(() => api.provider.onOauthDeviceCode(setDeviceCode), []);
+  useEffect(() => api.provider.onOauthInfo(setOauthInfo), []);
 
   // 弹窗开着时 Escape 关闭（与点遮罩 / Cancel 同语义）
   useEffect(() => {
@@ -214,7 +218,7 @@ export function ProvidersView(props: {
   const editingId = view.kind === "detail" ? selectedId : null;
   const editing = editingId === null ? undefined : providers?.find((p) => p.id === editingId);
   const known = KNOWN_PROVIDERS.find((k) => k.id === draft.kind);
-  /** 这张目录卡走浏览器登录（Claude / ChatGPT / GitHub Copilot / xAI）：表单不画密钥框，画登录钮 */
+  /** 这张目录卡走浏览器登录（Claude / ChatGPT / GitHub Copilot / xAI / Google AI Ultra）：表单不画密钥框，画登录钮 */
   const oauthEntry = known?.auth === "oauth";
   /** 登录文案里的厂商名（「登录 ChatGPT」）与会打开的授权站点（悬停说明） */
   const vendorName = known === undefined ? "" : t.providers.knownLabel(known.id, known.label);
@@ -476,7 +480,7 @@ export function ProvidersView(props: {
   };
 
   /**
-   * 浏览器登录（Claude / ChatGPT / GitHub Copilot / xAI）：登录即保存。主进程跑完整流程
+   * 浏览器登录（Claude / ChatGPT / GitHub Copilot / xAI / Google AI Ultra）：登录即保存。主进程跑完整流程
    * （回调服务器或设备码 + 系统浏览器），授权完成回来时 provider 连凭据已落盘——这里只负责
    * 切视图与展示结果。令牌全程不进 renderer。
    */
@@ -484,6 +488,7 @@ export function ProvidersView(props: {
     if (loggingIn || known === undefined) return;
     setLoggingIn(true);
     setDeviceCode(null);
+    setOauthInfo(null);
     oauthCancelled.current = false;
     // 账号行自己在转圈写「等待浏览器里完成授权…」，状态行不再重复一遍
     setStatus(null);
@@ -512,7 +517,7 @@ export function ProvidersView(props: {
       if (result.quotaInvalidated) setQuotaRevision((n) => n + 1);
       setStatus({ tone: "ok", text: t.providers.oauthLoggedIn(account) });
     } catch (cause) {
-      setStatus(oauthCancelled.current ? null : { tone: "bad", text: ipcErrorText(cause) });
+      setStatus(oauthCancelled.current ? null : { tone: "bad", text: oauthLoginErrorText(cause, t) });
     } finally {
       setLoggingIn(false);
       setDeviceCode(null);
@@ -1092,6 +1097,26 @@ export function ProvidersView(props: {
                         </span>
                       </div>
                     )}
+                    {loggingIn && oauthInfo !== null && oauthInfo.id === draft.id.trim() && (
+                      <div className="pv-fld">
+                        <span />
+                        <span className="pv-oauth-hint">
+                          {oauthInfoText(oauthInfo.message, t)}{" "}
+                          {oauthInfo.links.map((link) => (
+                            <a
+                              key={`${link.label}:${link.url}`}
+                              href={link.url}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                window.open(link.url);
+                              }}
+                            >
+                              {link.label}
+                            </a>
+                          ))}
+                        </span>
+                      </div>
+                    )}
                     </>
                   ) : (
                     <div className="pv-fld">
@@ -1130,11 +1155,31 @@ export function ProvidersView(props: {
                       </div>
                     </div>
                   )}
+                  {/* Google 的法律提示在点登录前就要可见；真实 info 到来时改由上面的动态行展示，避免重复。 */}
+                  {known.id === "google-ai-ultra" && !(loggingIn && oauthInfo?.id === draft.id.trim()) && (
+                    <div className="pv-fld">
+                      <span />
+                      <span className="pv-oauth-hint">
+                        {t.providers.oauthGoogleTerms}{" "}
+                        <a
+                          href="https://ai.google.dev/gemini-api/terms#unpaid-services"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            window.open("https://ai.google.dev/gemini-api/terms#unpaid-services");
+                          }}
+                        >
+                          {t.providers.oauthGoogleTermsLink}
+                        </a>
+                      </span>
+                    </div>
+                  )}
                   {/* 风险披露（调研结论）：官方现状是默许 + 「可酌情收回」，登录前要让用户知道——埋在 tooltip 里不如直接说清 */}
                   {oauthEntry && (
                     <div className="pv-fld">
                       <span />
-                      <span className="pv-oauth-hint">{t.providers.oauthRisk}</span>
+                      <span className="pv-oauth-hint">
+                        {known.id === "google-ai-ultra" ? t.providers.oauthGooglePilotRisk : t.providers.oauthRisk}
+                      </span>
                     </div>
                   )}
                   {/* testing 时按钮本身已经说明「在跑」，busy 行不用再重复一遍 */}
@@ -1407,6 +1452,7 @@ export function ProvidersView(props: {
 const OAUTH_HOSTS: Record<string, string> = {
   claude: "claude.ai",
   "openai-codex": "auth.openai.com",
+  "google-ai-ultra": "accounts.google.com",
   "github-copilot": "github.com",
   xai: "accounts.x.ai",
 };
@@ -1440,6 +1486,7 @@ const ACCESS_LABELS: Partial<Record<ProviderApi, string>> = {
   "openai-completions": "OpenAI Chat",
   "openai-responses": "OpenAI Responses",
   "google-generative-ai": "Google Gemini",
+  "google-interactions": "Google Interactions",
 };
 
 /**

@@ -6,6 +6,10 @@ import claudeOpus from "../../../../../design-system/assets/model-avatars/claude
 import claudeSonnet from "../../../../../design-system/assets/model-avatars/claude-sonnet.svg";
 import deepseekV41Flash from "../../../../../design-system/assets/model-avatars/deepseek-v4.1-flash.png";
 import deepseekV4Pro from "../../../../../design-system/assets/model-avatars/deepseek-v4-pro.png";
+import geminiCarbon from "../../../../../design-system/assets/model-avatars/gemini-carbon.png";
+import geminiHelium from "../../../../../design-system/assets/model-avatars/gemini-helium.png";
+import geminiHydrogen from "../../../../../design-system/assets/model-avatars/gemini-hydrogen.png";
+import geminiNeon from "../../../../../design-system/assets/model-avatars/gemini-neon.png";
 import glm54 from "../../../../../design-system/assets/model-avatars/glm-5.4.png";
 import glm53Flash from "../../../../../design-system/assets/model-avatars/glm-5.3-flash.png";
 import glm53 from "../../../../../design-system/assets/model-avatars/glm-5.3.png";
@@ -60,6 +64,10 @@ const OWN_AVATARS: Record<ModelAvatarKey, string> = {
   "deepseek-v4-pro": deepseekV4Pro,
   "deepseek-v4.1-flash": deepseekV41Flash,
   "step-5-preview": step5Preview,
+  "gemini-neon": geminiNeon,
+  "gemini-carbon": geminiCarbon,
+  "gemini-hydrogen": geminiHydrogen,
+  "gemini-helium": geminiHelium,
   "claude-fable": claudeFable,
   "claude-opus": claudeOpus,
   "claude-sonnet": claudeSonnet,

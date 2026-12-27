@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { InMemoryCredentialStore, InMemoryModelsStore, type Api, type Model } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { KNOWN_PROVIDERS } from "../shared/known-providers.ts";
+import { GOOGLE_AI_ULTRA_MODEL_IDS } from "../shared/known-models.ts";
+import { GOOGLE_AI_ULTRA_CLIENT_ID_ENV, GOOGLE_AI_ULTRA_CLIENT_SECRET_ENV } from "../main/provider/google-ai-ultra.ts";
 import { CatalogRefresher, createModelRuntime, JsonFileModelsStore, piCatalogIds, refreshCatalogs } from "./model-catalog.ts";
 import type { FetchTokenrhythmResult } from "./tokenrhythm-catalog.ts";
 
@@ -93,6 +95,31 @@ describe("createModelRuntime 不读 pi CLI 的 ~/.pi/agent", () => {
     } finally {
       if (previous === undefined) delete process.env["PI_CODING_AGENT_DIR"];
       else process.env["PI_CODING_AGENT_DIR"] = previous;
+    }
+  });
+
+  test("只有配置 Orbita 自己的 OAuth client 才注册 Ultra 固定目录", async () => {
+    const previousId = process.env[GOOGLE_AI_ULTRA_CLIENT_ID_ENV];
+    const previousSecret = process.env[GOOGLE_AI_ULTRA_CLIENT_SECRET_ENV];
+    delete process.env[GOOGLE_AI_ULTRA_CLIENT_ID_ENV];
+    delete process.env[GOOGLE_AI_ULTRA_CLIENT_SECRET_ENV];
+    try {
+      const withoutClient = await createModelRuntime(new InMemoryModelsStore());
+      assert.equal(withoutClient.getModel("google-ai-ultra", "gemini-4-neon"), undefined);
+
+      process.env[GOOGLE_AI_ULTRA_CLIENT_ID_ENV] = "orbita-test-client-id";
+      process.env[GOOGLE_AI_ULTRA_CLIENT_SECRET_ENV] = "orbita-test-client-secret";
+      const withClient = await createModelRuntime(new InMemoryModelsStore());
+      assert.deepEqual(
+        withClient.getModels("google-ai-ultra").map((model) => model.id),
+        [...GOOGLE_AI_ULTRA_MODEL_IDS],
+      );
+      assert.equal(withClient.getModel("google-ai-ultra", "gemini-4-neon")?.api, "google-interactions");
+    } finally {
+      if (previousId === undefined) delete process.env[GOOGLE_AI_ULTRA_CLIENT_ID_ENV];
+      else process.env[GOOGLE_AI_ULTRA_CLIENT_ID_ENV] = previousId;
+      if (previousSecret === undefined) delete process.env[GOOGLE_AI_ULTRA_CLIENT_SECRET_ENV];
+      else process.env[GOOGLE_AI_ULTRA_CLIENT_SECRET_ENV] = previousSecret;
     }
   });
 });
