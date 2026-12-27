@@ -14,9 +14,6 @@ export interface RemoteChoice {
 
 export const DEFAULT_CHOICE: RemoteChoice = { model: null, effort: null };
 
-/** 第一项「这台互联电脑的默认」不在这里 */
-export const REMOTE_MODEL_ALIASES = ["opus", "sonnet", "haiku", "fable", "best", "opusplan", "opus[1m]", "sonnet[1m]"] as const;
-
 export interface ChoiceStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;

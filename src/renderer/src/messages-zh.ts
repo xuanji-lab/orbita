@@ -1910,6 +1910,26 @@ export const zh: Messages = {
     openClosedServices: "去模型服务打开",
   },
 
+  picker: {
+    thinking: "思考",
+    noLevels: "这个模型不分思考强度",
+    agentDefault: "默认",
+    agentDefaultSub: (agent) => `跟随${spaced(agent)}的设置`,
+    levelDefault: "默认",
+    runnersFoot: "发出第一条后不能换",
+    blocked: { "signed-out": "未登录 · 去设置", unavailable: "用不了 · 去设置", "no-service": "无可用服务 · 去配置" },
+    gone: "之前选的模型已经不在了",
+    showRaw: "看原话",
+    withheld: {
+      subscription: "订阅登录的服务不列：登录只在这台电脑上",
+      local: (host) => `本机地址的服务不列：在${spaced(host)}上它指的是自己`,
+      both: "订阅登录和本机地址的服务不列：只在这台电脑上能用",
+      "no-runner": (host) => `我的服务不列：这个 Orbita 跑不了${spaced(host)}的系统`,
+    },
+    locked: "这条会话用我的服务跑，换不成 Claude Code",
+    orbitaOwner: (provider) => `Orbita · ${provider}`,
+  },
+
   providers: {
     fetchingModels: "正在拉取模型列表…",
     fetchFallback: (message, count) => `${message} 改为列出内置目录里的 ${count} 个——不一定都在你的套餐里。`,
@@ -2381,8 +2401,6 @@ export const zh: Messages = {
     galaxyFigure: (name) => `${name} 星系：一颗主星、几颗行星与一条会话星屑带`,
     modelTip: "模型 · 下一条消息起生效",
     noModel: "没有模型",
-    thinkingOffTip: "思考 · 这个模型不支持思考",
-    thinkingTip: "思考 · 下一条消息起生效",
     compactConfirm: "把到目前为止的对话压缩成摘要？",
     compactShort: "对话还很短——现在压缩省不了多少。仍要压缩？",
     compactAnyway: "仍要压缩",
@@ -5155,11 +5173,6 @@ export const zh: Messages = {
     localPanelKind: { files: "文件", review: "改动", context: "上下文" },
     marker: (host) => `Claude Code · ${host}`,
     markerTip: (workspace, host) => `${workspace} · ${host}。不走本地模型：在${spaced(host)}上跑 Claude Code。`,
-    modelDefault: "默认模型",
-    modelMenuDefault: (host) => `${lead(host)}的默认`,
-    modelTip: (host) => `从下一句起用哪个模型：${lead(host)}上的 Claude Code 认的别名。只记在这台电脑上，队友不受影响。`,
-    effortDefault: "默认思考",
-    effortTip: "从下一句起的思考档：模型不支持的档会退到它支持的较低一档。只记在这台电脑上，队友不受影响。",
     turnFailedChoice: (what, host) =>
       `那一轮选了 ${what}：可能是${spaced(host)}上的 Claude Code 不认这个选择，或这个登录用不了它。换回${spaced(host)}的默认再试。`,
     fixture: "合成数据",
@@ -5200,17 +5213,8 @@ export const zh: Messages = {
   },
   remoteAgent: {
     claudeCode: "Claude Code",
-    sectionThere: (host) => `${lead(host)}上的`,
-    sectionMine: "我的服务",
     markerTip: (workspace, host) => `${workspace} · ${host}。用我自己的模型服务在${spaced(host)}上跑 Orbita。`,
     modelTip: (host) => `从下一句起用哪个模型。Claude Code 在${spaced(host)}上跑；我的服务由 Orbita 在${spaced(host)}上跑，密钥只在那一轮里用。`,
-    withheld: {
-      subscription: "用订阅登录的服务不列：登录只留在这台电脑上。",
-      local: (host) => `跑在这台电脑上的服务不列：在${spaced(host)}上，那个地址指的是它自己。`,
-      both: "订阅登录的服务和跑在这台电脑上的服务不列：它们只在这里能用。",
-      "no-runner": (host) => `我的服务不列：${noRunnerZh(host)}`,
-    },
-    locked: "这条会话用我的服务跑，换不成 Claude Code。新开一条就能选。",
     toolsNote: (host) => `在${spaced(host)}上只能读写文件、用命令行和搜索。浏览器、插件这些本机的工具不带过去。`,
     installing: {
       preparing: (host) => `正在为${spaced(host)}准备 Orbita…`,

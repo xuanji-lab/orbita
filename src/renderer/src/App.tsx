@@ -2623,6 +2623,7 @@ export function App() {
                   setSettingsTab("cloud");
                   setOverlay("settings");
                 }}
+                onOpenProviders={openProvidersTab}
                 notes={remoteChatNotes(remoteChat)}
                 comments={commentsOf(remoteChat, "main")}
                 starredModels={settings.starredModels ?? []}

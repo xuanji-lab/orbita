@@ -272,7 +272,8 @@ import { isProviderEnabled } from "@shared/provider";
 import type { QuotaResult } from "@shared/quota";
 import { quotaMenuItems, quotaExhaustedText } from "../settings/quota-view.ts";
 import { deriveWorkspaceName } from "@shared/workspace";
-import { modelCardFooter, modelChipParts, ModelPickerMenu, selectedModelAcceptsImage } from "../settings/model-menu";
+import { modelChipParts, selectedModelAcceptsImage } from "../settings/model-menu";
+import { PickerCard } from "../settings/PickerCard";
 import { filesOf, imageSrc } from "../../shell/composer-images.ts";
 import { ImageLightbox } from "../../shell/ImageLightbox";
 import { PaperclipMark } from "../../shell/PaperclipMark";
@@ -307,7 +308,7 @@ import { BASKET_MAX, destinationFor, localSource, originFields, ownDestination, 
 import { NOTE_ANCHOR_CONTEXT_MAX } from "@shared/remote-notes";
 import type { PromptImage } from "@shared/prompt-images";
 import type { ChannelMessage, ChannelMessageKind } from "@shared/channel";
-import { modelDisplayName, modelThinkingLevels } from "@shared/model-defaults";
+import { defaultThinkingLevel, modelDisplayName, modelThinkingLevels } from "@shared/model-defaults";
 import { declaredThinkingLevels, modelPreferenceById } from "../settings/providers-view-model.ts";
 import { estimateStreamingTokens, messageSpeed } from "@shared/message-speed";
 import { parseQualifiedToolName, type McpServerInfo } from "@shared/mcp";
@@ -320,7 +321,7 @@ import { IntentRecallFinalCard, IntentRecallRunCard } from "./IntentRecallCard.t
 import { IntentConfirmCard } from "./IntentConfirmCard.tsx";
 import type { IntentRecallRecord } from "@shared/session";
 import type { RecallCardState } from "@shared/intent-recall";
-import { THINKING_LEVELS, THINKING_LEVEL_LABELS } from "@shared/thinking";
+import { THINKING_LEVEL_LABELS } from "@shared/thinking";
 import {
   childSessions,
   deriveSessionTitle,
@@ -4201,21 +4202,6 @@ function ComposerBar(props: {
           modelPreferenceById(session.usable, session.model.providerId),
           declaredThinkingLevels(session.usable, session.model.providerId, session.model.modelId),
         );
-  const thinkingMenuLevels = thinkingSupported ?? THINKING_LEVELS;
-  // 逐档判断，不是全局锁：glm-5.3 支持 low/high/max（不含 minimal），全局判
-  // 「不含 minimal」会把整个菜单错锁成全灰——那是 reasoning:false 模型（支持集
-  // 真只有 off）才有的形状。不支持的档单独禁用并说明，可用的照常可选
-  const thinkingItems: MenuItem[] = thinkingMenuLevels.map((value): MenuItem => {
-    const unavailable = thinkingSupported !== null && !thinkingSupported.includes(value);
-    return {
-      id: value,
-      label: t.thinkingLevel(value, session.model?.modelId),
-      checked: session.thinkingLevel === value,
-      disabled: unavailable,
-      onSelect: () => session.changeThinkingLevel(value),
-    };
-  });
-
   return (
     <>
       {/*
@@ -4268,68 +4254,38 @@ function ComposerBar(props: {
         </Chip>
       )}
       {session.usable.length > 0 && (
-        <ModelPickerMenu
+        <PickerCard
           t={t}
-          providers={session.usable}
-          catalog={catalog}
-          selected={session.model}
-          starred={props.starredModels}
-          onToggleStar={props.onToggleStarModel}
-          onSelect={(providerId, modelId) => session.chooseModel(providerId, modelId)}
-          placement="above"
-          // 关着的服务商不列，菜单底部灰字行的「去模型服务打开」走同一个去向
-          onOpenProviders={props.onOpenProviders}
-          // 底部固定行：卡片会筛掉没配 key 的厂商，这行是唯一能说清「别家不是不存在」的地方
-          footer={(close) =>
-            modelCardFooter({
-              t,
-              onConfigure: () => {
-                close();
-                props.onOpenProviders();
-              },
-            })
+          runner="orbita"
+          agents={[]}
+          runners={null}
+          note={null}
+          onConfigure={props.onOpenProviders}
+          tip={
+            session.model === null
+              ? t.chat.modelTip
+              : (() => {
+                  const parts = modelChipParts(session.usable, catalog, session.model);
+                  return `${parts.name} · ${parts.detail}\n${t.chat.modelTip}`;
+                })()
           }
-          trigger={({ open, toggle }) => {
-            // 头像 + 显示名（不带服务商名）；服务商与 id 进悬停提示
-            const parts = session.model === null ? null : modelChipParts(session.usable, catalog, session.model);
-            return (
-              <Chip
-                active={open}
-                title={parts === null ? t.chat.modelTip : `${parts.name} · ${parts.detail}\n${t.chat.modelTip}`}
-                onClick={toggle}
-                chevron
-                leading={parts?.avatar}
-                // 名字随时可省略号截断（styles.css），不等断点
-                className="chip-model"
-              >
-                {parts?.name ?? t.chat.noModel}
-              </Chip>
-            );
+          orbita={{
+            providers: session.usable,
+            catalog,
+            starred: props.starredModels,
+            onToggleStar: props.onToggleStarModel,
+            selected: session.model,
+            level: session.thinkingLevel,
+            levelsOf: (providerId, modelId) =>
+              session.model !== null && session.model.providerId === providerId && session.model.modelId === modelId
+                ? thinkingSupported
+                : modelThinkingLevels(modelId, catalog, null, modelPreferenceById(session.usable, providerId), declaredThinkingLevels(session.usable, providerId, modelId)),
+            fallbackLevel: (modelId, supported) => defaultThinkingLevel(modelId, supported),
+            onChoose: (providerId, modelId, level) => session.chooseModel(providerId, modelId, level),
+            onLevel: (level) => session.changeThinkingLevel(level),
           }}
         />
       )}
-      <Menu
-        items={thinkingItems}
-        placement="above"
-        panelMinWidth={112}
-        trigger={({ open, toggle }) => (
-          <Chip
-            active={open}
-            fixedWidth={84}
-            title={
-              thinkingSupported !== null && thinkingSupported.every((level) => level === "off")
-                ? t.chat.thinkingOffTip
-                : t.chat.thinkingTip
-            }
-            onClick={toggle}
-            chevron
-            // 档位芯片：宽 84 是为了「Off → Extra high」切换时不跳；挤的时候要能让（见 styles.css 的 .chip-think）
-            className="chip-think"
-          >
-            {t.thinkingLevel(session.thinkingLevel, session.model?.modelId)}
-          </Chip>
-        )}
-      />
       <UsageRing session={session} onOpenContext={props.onOpenContext} />
     </>
   );

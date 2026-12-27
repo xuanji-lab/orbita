@@ -6,12 +6,12 @@ import {
   choiceArgs,
   DEFAULT_CHOICE,
   noteSentChoice,
-  REMOTE_MODEL_ALIASES,
   remoteChoiceOf,
   sentChoiceOf,
   setRemoteChoice,
   type ChoiceStorage,
 } from "./remote-choice.ts";
+import { AGENT_FALLBACK_MODELS, LEGACY_AGENT_MODELS } from "../settings/picker-card-model.ts";
 
 function memory(): ChoiceStorage & { raw: () => string | null } {
   const map = new Map<string, string>();
@@ -51,7 +51,8 @@ describe("记着的选择", () => {
   });
 
   test("菜单里的别名都过得了契约的形状；发话入参里默认的不带", () => {
-    for (const alias of REMOTE_MODEL_ALIASES) assert.deepEqual(choiceArgs({ model: alias, effort: null }), { model: alias });
+    const aliases = [...AGENT_FALLBACK_MODELS.flatMap((model) => (model.id === null ? [] : [model.id])), ...LEGACY_AGENT_MODELS];
+    for (const alias of aliases) assert.deepEqual(choiceArgs({ model: alias, effort: null }), { model: alias });
     assert.deepEqual(choiceArgs(DEFAULT_CHOICE), {});
     assert.deepEqual(choiceArgs({ model: null, effort: "low" }), { effort: "low" });
   });

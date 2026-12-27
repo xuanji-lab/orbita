@@ -2,13 +2,10 @@
  * 互联电脑上谁来跑会话：那个账号下的 Claude Code，或这台设备自己的模型服务（执行器放上去跑）。
  * 设置页、加电脑那一串与链接会话的选模型菜单都按这里的口径说话。
  */
-import { createContext, type ReactNode } from "react";
+import { createContext } from "react";
 import { parseSshAddress, type CloudOs, type CloudProbe } from "../../../../shared/remote-setup.ts";
 import { claudeCodeUsableOf } from "../../../../shared/remote-links.ts";
 import { remotePickerPlan, runnerCoversOs, type PickerProvider, type RemoteEngineKind, type RemotePickerPlan, type RunnerSupply } from "../../../../shared/remote-agent.ts";
-import type { MenuItem } from "../../shell/Menu";
-import { menuSections } from "../../shell/menu-items.ts";
-import type { Messages } from "../../messages-en.ts";
 
 /** 这台设备至少有一家能在互联电脑上跑的模型服务（ownModelRunsLinked）；设置页在最外层给出 */
 export const OwnModelContext = createContext(false);
@@ -24,11 +21,29 @@ const claudeCodeByName = new Map<string, boolean>();
 /** 同一次连上时看到的系统 */
 const osByName = new Map<string, CloudOs>();
 
+type Reachable = Extract<CloudProbe, { reachable: true }>;
+/** 同一次连上时看到的整份探测：选模型卡片按它列跑的人（cliAgentsOf） */
+const probeByName = new Map<string, Reachable>();
+const probeListeners = new Set<() => void>();
+
 export function noteClaudeCode(name: string, probe: CloudProbe): void {
   if (!probe.reachable) return;
   claudeCodeByName.set(name, claudeCodeUsableOf(probe));
   osByName.set(name, probe.os);
+  probeByName.set(name, probe);
+  for (const listener of probeListeners) listener();
 }
+
+/** 这次运行里最近一次连上那台时的探测；没连上过是 null */
+export const linkedProbeStore = {
+  get: (name: string): Reachable | null => probeByName.get(name) ?? null,
+  subscribe(listener: () => void): () => void {
+    probeListeners.add(listener);
+    return () => {
+      probeListeners.delete(listener);
+    };
+  },
+};
 
 export function claudeCodeKnownOf(name: string): boolean | null {
   return claudeCodeByName.get(name) ?? null;
@@ -52,38 +67,6 @@ export function linkedPickerPlan(input: {
   runner?: boolean | null;
 }): RemotePickerPlan {
   return remotePickerPlan({ providers: input.providers, claudeCodeUsable: input.claudeCode !== false, engine: input.engine, runner: input.runner !== false });
-}
-
-/** 会话定了引擎之后 plan 只留那一边，另一边连组头一起不出 */
-export function linkedEngineMenu(input: {
-  plan: RemotePickerPlan;
-  host: string;
-  words: Pick<Messages["remoteAgent"], "claudeCode" | "sectionThere" | "sectionMine">;
-  claudeCodeChecked: boolean;
-  onClaudeCode: () => void;
-  claudeCodeAvatar: ReactNode;
-  mine: readonly MenuItem[];
-}): { there: MenuItem[]; mine: MenuItem[] } {
-  const section = (id: string, title: string, items: readonly MenuItem[]) =>
-    menuSections([{ id, title, items }]).map((item) => (item.header === true ? { ...item, headerNote: true } : item));
-  return {
-    there: section(
-      "section:there",
-      input.words.sectionThere(input.host),
-      input.plan.claudeCode
-        ? [{ id: "claude-code", label: input.words.claudeCode, avatar: input.claudeCodeAvatar, checked: input.claudeCodeChecked, onSelect: input.onClaudeCode }]
-        : [],
-    ),
-    mine: section("section:mine", input.words.sectionMine, input.plan.providerIds.length === 0 ? [] : input.mine),
-  };
-}
-
-/**
- * 引擎那一格是不是菜单：能选的多于一项，或有一句要说明为什么少了东西（withheld）。
- * 否则只是个标记，和电脑那一格一样画
- */
-export function engineIsMenu(plan: RemotePickerPlan, models: number): boolean {
-  return (plan.claudeCode ? 1 : 0) + (plan.providerIds.length === 0 ? 0 : models) > 1 || plan.withheld !== null;
 }
 
 /** 卡上「装哪种智能体」里经终端装的那几家；Orbita 不开终端，「其他」只连上去 */

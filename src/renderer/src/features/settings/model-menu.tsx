@@ -18,7 +18,7 @@ import type { ModelDecl } from "@shared/provider";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { IconButton } from "../../shell/IconButton";
-import { Menu, menuFooterRowStyle, type MenuItem } from "../../shell/Menu";
+import { Menu, type MenuItem } from "../../shell/Menu";
 import type { MenuPlacementSide } from "../../shell/menu-position";
 import { useHoverTooltip } from "../../shell/useHoverTooltip.ts";
 import {
@@ -124,8 +124,8 @@ export function modelChipParts(
   };
 }
 
-/** 两个左栏选中态是不是同一格（provider 档要比 id）。内部用：只给下面关着时的对齐去重 */
-function sameScope(a: ModelScope, b: ModelScope): boolean {
+/** 两个左栏选中态是不是同一格（provider 档要比 id）：关着时的对齐去重 */
+export function sameScope(a: ModelScope, b: ModelScope): boolean {
   if (a.kind === "provider" || b.kind === "provider") {
     return a.kind === "provider" && b.kind === "provider" && a.id === b.id;
   }
@@ -158,25 +158,6 @@ const RAIL_CELL: React.CSSProperties = {
 };
 
 /**
- * 卡片底部的「配置模型」——去了就没模型的出口。
- *
- * 这个卡片会**筛掉没配 key 的厂商**（usableProviders）：只看得见一家的用户，
- * 在这张卡片里看不出「别的厂商不是不存在，是你没配」。这行是卡片里唯一能把
- * 这件事说清楚的地方，也是左栏为什么只有几家那个问题的答案。
- */
-export function modelCardFooter(options: { t: Messages; onConfigure: () => void }): React.ReactNode {
-  return (
-    <button type="button" className="option-row" style={menuFooterRowStyle} onClick={options.onConfigure}>
-      <Icon name="plus" size={13} strokeWidth={1.8} />
-      <span>{options.t.modelMenu.configure}</span>
-      <span style={{ marginLeft: "auto", display: "inline-flex", color: "var(--color-text-tertiary)" }}>
-        <Icon name="chevron-right" size={13} strokeWidth={1.8} />
-      </span>
-    </button>
-  );
-}
-
-/**
  * 三处「挑一个模型」共用的卡片外壳：输入卡的模型芯片、设置面的家务活模型、子会话模型。
  *
  * 抽出来的理由比「口径同源」那条更强：这三处的**形状**必须一致（左栏过滤、
@@ -203,10 +184,6 @@ export function ModelPickerMenu(props: {
    * 但参与宽度尺——它们一直在，所以不影响「尺寸不跟着过滤变」。
    */
   leading?: MenuItem[];
-  /** 给了就由它把模型行排成清单（加组头），leading 不再用；宽度尺同样经它 */
-  arrange?: (rows: MenuItem[]) => MenuItem[];
-  /** 左栏管不到的一节（链接会话里那台电脑上的 Claude Code）：有左栏时占满卡片宽放在左栏之上，没有就排在清单最前 */
-  head?: MenuItem[];
   trigger: (state: { open: boolean; toggle: () => void }) => React.ReactNode;
   /** 底部固定行。只有输入卡给（「配置模型」）；设置面本身就在设置里，不用再来一个入口 */
   footer?: (close: () => void) => React.ReactNode;
@@ -248,8 +225,7 @@ export function ModelPickerMenu(props: {
   const visible = pick(scope);
   // 宽度尺要的是**不过滤**的那一份
   const all = scope.kind === "all" ? visible : pick(MODEL_SCOPE_ALL);
-  const withLeading = (rows: MenuItem[]) =>
-    props.arrange !== undefined ? props.arrange(rows) : props.leading === undefined ? rows : [...props.leading, ...rows];
+  const withLeading = (rows: MenuItem[]) => (props.leading === undefined ? rows : [...props.leading, ...rows]);
   /*
    * 一个可用的模型都没有时不摆卡片架子：没东西可筛却给一列空左栏 + 六行定高，
    * 看起来像坏了。退回普通菜单（设置面那两个 picker 在没配服务商时就是这个状态）。
@@ -265,8 +241,7 @@ export function ModelPickerMenu(props: {
 
   return (
     <Menu
-      items={isCard || props.head === undefined ? withLeading(visible) : [...props.head, ...withLeading(visible)]}
-      headItems={isCard ? props.head : undefined}
+      items={withLeading(visible)}
       searchable
       onOpenChange={setOpen}
       rail={
@@ -480,6 +455,8 @@ export function modelCardItems(options: {
   starred: readonly { providerId: string; modelId: string }[];
   onToggleStar: (pair: { providerId: string; modelId: string }) => void;
   onSelect: (providerId: string, modelId: string) => void;
+  /** 副行说「谁的」时用它代替服务商名（选模型卡片搜索时：「Orbita · 服务商」） */
+  ownerOf?: (provider: ProviderDto) => string;
 }): MenuItem[] {
   const starredKeys = new Set(options.starred.map((pair) => starKey(pair.providerId, pair.modelId)));
   /*
@@ -502,11 +479,11 @@ export function modelCardItems(options: {
        * 卡片「定高六行」的尺子不变。
        */
       ...(name === declared.id
-        ? { subLabel: provider.displayName }
+        ? { subLabel: options.ownerOf?.(provider) ?? provider.displayName }
         : {
             subLabel: declared.id,
             subLabelMono: true,
-            ...(showProvider ? { subLabelTrail: provider.displayName } : {}),
+            ...(showProvider ? { subLabelTrail: options.ownerOf?.(provider) ?? provider.displayName } : {}),
           }),
       // 主行换成显示名之后，按 id 与服务商名照样要搜得到
       searchText: `${declared.id} ${provider.displayName}`,
