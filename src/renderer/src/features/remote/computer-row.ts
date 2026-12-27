@@ -135,18 +135,15 @@ export function nameSaveOf(draft: string, current: string, valid: (name: string)
 
 /**
  * 详情里摆哪几行。只有名字能就地改；账号与地址只读：手改地址能把这台指到同一台电脑上的另一个账号，
- * 线路由「线路」那一页管
+ * 线路由「线路」那一页管，智能体与 Claude Code 的登录目录由「智能体」那一页管
  */
-export type DetailRowId = "name" | "account" | "address" | "os" | "agents" | "login-dir" | "retention" | "remove";
+export type DetailRowId = "name" | "account" | "address" | "os" | "retention" | "remove";
 
-/** agents = 这次连上了（那边有什么、装一个都在这一行）；loginDirs = Claude Code 在、登录目录不止一个 */
-export function detailRowsOf(input: { account: string | null; os: CloudOs; agents: boolean; loginDirs: boolean; retention: boolean; removal: boolean }): DetailRowId[] {
+export function detailRowsOf(input: { account: string | null; os: CloudOs; retention: boolean; removal: boolean }): DetailRowId[] {
   const rows: DetailRowId[] = ["name"];
   if (input.account !== null) rows.push("account");
   rows.push("address");
   if (input.os !== "unknown") rows.push("os");
-  if (input.agents) rows.push("agents");
-  if (input.agents && input.loginDirs) rows.push("login-dir");
   if (input.retention) rows.push("retention");
   if (input.removal) rows.push("remove");
   return rows;
@@ -164,7 +161,3 @@ export function loginDirChoicesOf<D extends { dir: string }>(probe: { python3: b
   return loginChoicesOf(probe.loginDirs);
 }
 
-/** 「智能体」那一行带不带「装智能体」键：卡上方那一块已经摆着同一个选择时不带，免得一张卡上有两个入口 */
-export function agentsRowHasButton(input: { pickerAbove: boolean }): boolean {
-  return !input.pickerAbove;
-}

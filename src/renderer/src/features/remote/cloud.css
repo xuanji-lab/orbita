@@ -894,3 +894,26 @@ button.cl-card {
 .cl-agent-tip:hover {
   color: var(--color-text-primary);
 }
+/* 「智能体」页：名字前一枚厂商标 */
+.cl-agent-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.cl-agent-name .pv-logo {
+  flex: none;
+  color: inherit;
+}
+/* 「更新」的几个字叠在同一格里，键按最宽的那个排：字换了，键的位置和宽度都不变 */
+.cl-agent-update {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+.cl-agent-update > span {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+.cl-agent-update > span[data-shown] {
+  visibility: visible;
+}

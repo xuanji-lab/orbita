@@ -8,7 +8,6 @@ import {
   AGENT_LOGOS,
   AGENT_CHOICES,
   agentPickerOf,
-  agentsFoundOf,
   agentTerminalRemote,
   claudeMarkOf,
   installRunning,
@@ -148,27 +147,6 @@ describe("按「装」时交给终端的", () => {
     };
     for (const [id, pattern] of Object.entries(expected)) match(agentTerminalRemote(id as AgentChoiceId, null, null) ?? "", pattern, id);
     match(agentTerminalRemote("claude-code", "/srv/team/.claude", "/home/x") ?? "", /CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude \$HOME\/\.local\/bin\/claude/);
-  });
-});
-
-describe("详情里「智能体」那一行", () => {
-  it("列那边有的：Claude Code 带登录的样子在前，Orbita 在最后；一个都没有是空", () => {
-    deepStrictEqual(agentsFoundOf(probe(), null), []);
-    const dir = "/home/orbita-1a2b3c4d/.claude";
-    deepStrictEqual(
-      agentsFoundOf(probe({ claudePath: "/x/claude", loginDir: { dir, state: "usable", expiresAt: null }, agents: { tools: ["kimi", "codex"], runner: true } }), null),
-      [{ id: "claude-code", mark: "signed-in" }, { id: "codex" }, { id: "kimi" }, { id: "orbita" }],
-    );
-    deepStrictEqual(agentsFoundOf(probe(), { phase: "ready" }), [{ id: "orbita" }]);
-    deepStrictEqual(agentsFoundOf(probe(), UPLOADING), []);
-  });
-
-  it("那一行的字：两种语言都有；「还没有」", () => {
-    equal(zh.cloud.agents.label, "智能体");
-    equal(zh.cloud.agents.none, "还没有");
-    equal(`${zh.cloud.agents.claude["signed-in"]}${zh.cloud.cards.separator}${zh.cloud.cards.agentPick.name.orbita}`, "Claude Code 已登录 · Orbita");
-    equal(en.cloud.agents.label, "Agents");
-    equal(en.cloud.agents.claude["signed-out"], "Claude Code not signed in");
   });
 });
 

@@ -47,6 +47,8 @@ export interface AskComputerFacts {
   claudeMissing: boolean;
   /** 这台设备有能在互联电脑上跑的模型服务 */
   ownModel: boolean;
+  /** 「智能体」页上问的那一种装了不止一份：名字与每一份（在用的在前） */
+  copies?: { agent: string; copies: readonly { path: string; inUse: boolean }[] };
 }
 
 /** 句子与卡上说的同一句 */
@@ -90,6 +92,11 @@ function factLines(b: Builder, t: Messages, facts: AskComputerFacts, indent: str
   if (facts.claudeMissing) {
     b.lines.push(`${indent}${a.label.offers}${a.offer.installAgent(facts.account)}`);
     b.lines.push(`${indent}${a.label.offers}${a.offer.ownModel(facts.ownModel)}`);
+  }
+  if (facts.copies !== undefined) {
+    b.lines.push(`${indent}${a.label.copies(facts.copies.agent)}`);
+    for (const copy of facts.copies.copies) b.lines.push(`${indent}  - ${copy.path}${copy.inUse ? a.inUse : ""}`);
+    b.lines.push(`${indent}${a.oneCopy}`);
   }
 }
 
