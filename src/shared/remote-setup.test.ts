@@ -2,6 +2,8 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 import {
+  isCloudLinkArgs,
+  isCloudUnlinkArgs,
   parsePublicKey,
   isCanonicalPublicKey,
   isCloudAddWorkspaceArgs,
@@ -477,5 +479,19 @@ describe("互联电脑的系统 parseCloudOs", () => {
   it("认得的五个照收，其余（旧助手不回、拼错的、大小写不对的）一律 unknown", () => {
     for (const os of ["linux", "macos", "windows", "harmony", "unknown"]) strictEqual(parseCloudOs(os), os);
     for (const raw of [undefined, null, "", "Linux", "darwin", "freebsd", "win32", 1, {}]) strictEqual(parseCloudOs(raw), "unknown", String(raw));
+  });
+});
+
+describe("共享关联的入参：本机工作区，或单独共享的一条会话", () => {
+  const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  it("localWorkspaceId 认工作区 id 与 session: 键，别的前缀、大写、空串都不认", () => {
+    const base = { computerId: "c1", cloudWorkspaceId: "ws-0123456789ab" };
+    strictEqual(isCloudLinkArgs({ ...base, localWorkspaceId: ID }), true);
+    strictEqual(isCloudLinkArgs({ ...base, localWorkspaceId: `session:${ID}` }), true);
+    strictEqual(isCloudUnlinkArgs({ localWorkspaceId: `session:${ID}` }), true);
+    for (const bad of [`ws:${ID}`, `session:${ID.toUpperCase()}`, "session:", "", `session:${ID}x`]) {
+      strictEqual(isCloudLinkArgs({ ...base, localWorkspaceId: bad }), false, bad);
+      strictEqual(isCloudUnlinkArgs({ localWorkspaceId: bad }), false, bad);
+    }
   });
 });

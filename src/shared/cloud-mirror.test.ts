@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
-import { isMirroredSession, mirrorWorkspaceOf, parseMirrorSessionMeta } from "./cloud-mirror.ts";
+import { isMirroredSession, isReferableSession, mirrorWorkspaceOf, parseMirrorSessionMeta, referenceVerdict, sessionLinkKey, sessionOfLinkKey } from "./cloud-mirror.ts";
 import type { SessionMeta } from "./session.ts";
 
 const WS = "ws-local-a";
@@ -76,5 +76,33 @@ describe("parseMirrorSessionMeta：kind", () => {
     strictEqual(parseMirrorSessionMeta({ ...base, kind: "chat" })?.chat, true);
     for (const other of [undefined, "agent", "Chat", true, 1]) strictEqual(parseMirrorSessionMeta({ ...base, kind: other })?.chat, false);
     deepStrictEqual(parseMirrorSessionMeta(base)?.archived, false);
+  });
+});
+
+describe("单独共享一条会话的关联（sessionLinkKey）", () => {
+  const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const KEY = sessionLinkKey(ID);
+
+  it("键与会话 id 来回对得上；工作区的 id 不是这种键", () => {
+    strictEqual(sessionOfLinkKey(KEY), ID);
+    strictEqual(sessionOfLinkKey(WS), null);
+  });
+
+  it("只上传那一条：任务、聊天（不论在不在工作区、留没留在本地）；它的子会话、幕后会话、别的会话都不随它上传", () => {
+    strictEqual(isMirroredSession(meta({ id: ID }), KEY, LINK), true);
+    strictEqual(isMirroredSession(meta({ id: ID, workspaceId: WS }), KEY, LINK), true);
+    strictEqual(isMirroredSession(meta({ id: ID, kind: "chat" }), KEY, LINK), true);
+    strictEqual(isMirroredSession(meta({ id: ID, kind: "chat" }), KEY, null), true);
+    strictEqual(isMirroredSession(meta({ id: "other" }), KEY, LINK), false);
+    strictEqual(isMirroredSession(meta({ id: "child", parentId: ID }), KEY, LINK), false);
+    strictEqual(isMirroredSession(meta({ id: "child", parentId: ID }), sessionLinkKey("child"), LINK), false);
+  });
+
+  it("单独共享着的会话归它自己的关联：不再经引用打开给别处，从别的电脑看是 elsewhere", () => {
+    const target = meta({ id: ID });
+    const links = [{ localWorkspaceId: KEY, linkId: LINK, computerId: "box-a", pendingUnlink: false }];
+    strictEqual(isReferableSession(target, links), false);
+    strictEqual(referenceVerdict({ target, computerId: "box-b", links, metas: [target] }), "elsewhere");
+    strictEqual(referenceVerdict({ target, computerId: "box-a", links, metas: [target] }), "already");
   });
 });
