@@ -39,8 +39,34 @@ function ensureLoaded(parentId: string): void {
     .catch(() => asked.delete(parentId));
 }
 
+let startedHere: ReadonlySet<string> = new Set();
+let asking = 0;
+const startedListeners = new Set<() => void>();
+
+function subscribeStarted(listener: () => void): () => void {
+  startedListeners.add(listener);
+  return () => startedListeners.delete(listener);
+}
+
+function refreshStartedHere(): void {
+  asking += 1;
+  const ticket = asking;
+  void api.handoff
+    .sessions()
+    .then((ids) => {
+      if (ticket !== asking) return;
+      if (ids.length === startedHere.size && ids.every((id) => startedHere.has(id))) return;
+      startedHere = new Set(ids);
+      for (const listener of startedListeners) listener();
+    })
+    .catch(() => undefined);
+}
+
 export const handoffStore = {
-  changed: (parentId: string, list: readonly HandoffView[]): void => put(parentId, list),
+  changed: (parentId: string, list: readonly HandoffView[]): void => {
+    put(parentId, list);
+    refreshStartedHere();
+  },
   remember: (id: string, title: string): void => {
     titles.set(id, title);
   },
@@ -57,4 +83,13 @@ export function useHandoffs(parentId: string | null): readonly HandoffView[] {
     if (parentId !== null) ensureLoaded(parentId);
   }, [parentId]);
   return useSyncExternalStore(subscribe, () => (parentId === null ? EMPTY : (byParent.get(parentId) ?? EMPTY)));
+}
+
+/**
+ * 发起会话还在这台设备上的交接开的互联电脑会话（侧栏据此不列成行）。localKey 是本机会话名单的指纹：
+ * 删了发起会话，那条交接开的会话随即回到侧栏。还没问到之前是空的：宁可先多列一行，不藏
+ */
+export function useStartedHere(localKey: string): ReadonlySet<string> {
+  useEffect(() => refreshStartedHere(), [localKey]);
+  return useSyncExternalStore(subscribeStarted, () => startedHere);
 }

@@ -20,13 +20,18 @@ export const TEST_KEY = "sk-test-NEVER-ON-DISK-5d1f0c";
 export type Step = { text: string; delayMs?: number } | { tool: { name: string; args: Record<string, unknown> } } | { hold: Promise<void> };
 
 /** 回环上的假模型：每个请求按顺序取一份回答；取完了回一句 ok */
-export async function cannedModel(replies: Step[][]): Promise<{ url: string; requests: () => number; authorizations: string[]; close: () => Promise<void> }> {
+export async function cannedModel(
+  replies: Step[][],
+): Promise<{ url: string; requests: () => number; authorizations: string[]; bodies: string[]; close: () => Promise<void> }> {
   let served = 0;
   const authorizations: string[] = [];
+  const bodies: string[] = [];
   const server: Server = createServer((req, res) => {
-    req.resume();
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       authorizations.push(String(req.headers.authorization ?? ""));
+      bodies.push(Buffer.concat(chunks).toString("utf8"));
       const steps = replies[served] ?? [{ text: "ok" }];
       served += 1;
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -57,6 +62,7 @@ export async function cannedModel(replies: Step[][]): Promise<{ url: string; req
     url: `http://127.0.0.1:${String(port)}/v1`,
     requests: () => served,
     authorizations,
+    bodies,
     close: () =>
       new Promise((done) => {
         server.closeAllConnections();

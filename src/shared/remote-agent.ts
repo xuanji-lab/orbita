@@ -178,6 +178,74 @@ export function isRemoteAgentChoice(value: unknown): value is RemoteAgentChoice 
  */
 export const LINKED_AGENT_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "update_plan", "update_goal"] as const;
 
+/** 互联电脑上那个账号下认得的命令行智能体，按这个顺序讲 */
+export const LINKED_AGENT_IDS = ["claude-code", "codex", "kimi", "antigravity"] as const;
+export type LinkedAgentId = (typeof LINKED_AGENT_IDS)[number];
+
+/** present / loggedIn 为 null = 应用不知道；path 缺席 = 不知道装在哪；loggedIn 只对 Claude Code 有 */
+export interface LinkedAgentFact {
+  id: LinkedAgentId;
+  present: boolean | null;
+  path?: string;
+  loggedIn?: boolean | null;
+}
+
+export type LinkedPlaceOs = "linux" | "macos" | "windows" | "harmony" | "unknown";
+
+/**
+ * 在互联电脑上开一轮时，应用按那台电脑最近一次的探测告诉这一轮的智能体：它在哪台电脑、什么系统、以哪个账号，
+ * 那个账号下有哪些命令行智能体。不为它另连一次
+ */
+export interface LinkedPlace {
+  computer: string;
+  os: LinkedPlaceOs;
+  /** 地址里的登录名；地址没写是 null */
+  account: string | null;
+  home: string | null;
+  agents: LinkedAgentFact[];
+}
+
+const LINKED_PLACE_OS: readonly LinkedPlaceOs[] = ["linux", "macos", "windows", "harmony", "unknown"];
+
+function parseLinkedAgentFact(raw: unknown): LinkedAgentFact | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const id: unknown = Reflect.get(raw, "id");
+  const present: unknown = Reflect.get(raw, "present");
+  const path: unknown = Reflect.get(raw, "path");
+  const loggedIn: unknown = Reflect.get(raw, "loggedIn");
+  const known = LINKED_AGENT_IDS.find((each) => each === id);
+  if (known === undefined || (present !== null && typeof present !== "boolean")) return null;
+  return {
+    id: known,
+    present,
+    ...(isAbsolutePosix(path) ? { path } : {}),
+    ...(loggedIn === null || typeof loggedIn === "boolean" ? { loggedIn } : {}),
+  };
+}
+
+/** 经助手转手、不可信：形状不对整个当没有（那一轮照样起，只是讲得少） */
+export function parseLinkedPlace(raw: unknown): LinkedPlace | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const computer = cleanLabel(Reflect.get(raw, "computer"), 80);
+  const os: unknown = Reflect.get(raw, "os");
+  const account: unknown = Reflect.get(raw, "account");
+  const home: unknown = Reflect.get(raw, "home");
+  const agents: unknown = Reflect.get(raw, "agents");
+  if (computer === null || !Array.isArray(agents)) return null;
+  const facts: LinkedAgentFact[] = [];
+  for (const entry of agents.slice(0, LINKED_AGENT_IDS.length * 2)) {
+    const fact = parseLinkedAgentFact(entry);
+    if (fact !== null && !facts.some((each) => each.id === fact.id)) facts.push(fact);
+  }
+  return {
+    computer,
+    os: LINKED_PLACE_OS.find((each) => each === os) ?? "unknown",
+    account: cleanLabel(account, 80),
+    home: isAbsolutePosix(home) ? home : null,
+    agents: facts,
+  };
+}
+
 /** 选模型菜单里一家服务商的样子（renderer 从 ProviderDto 摘出来的） */
 export interface PickerProvider {
   id: string;
@@ -391,6 +459,8 @@ export interface RunnerTurnInput {
   eventsPath: string;
   /** 会话目录：工具不许写 */
   protectedPaths: string[];
+  /** 应用按最近一次探测说的这台电脑；老助手不转交它，那一轮照样起，只是讲得少 */
+  place?: LinkedPlace;
 }
 
 /** ProviderSecrets 里执行器用得到的那些；headers 只在服务商自己配了时有 */
@@ -458,6 +528,7 @@ export function parseRunnerTurnInput(raw: unknown): RunnerTurnInput | null {
   const protectedPaths = get("protectedPaths");
   const workspaceName = get("workspaceName");
   const piSessionFile = get("piSessionFile");
+  const place = parseLinkedPlace(get("place"));
   if (typeof sessionId !== "string" || !UUID_RE.test(sessionId) || typeof turnId !== "string" || !/^[0-9a-f]{12}$/.test(turnId)) return null;
   if (typeof text !== "string" || text.trim() === "" || !isThinkingLevel(thinkingLevel) || !isAgentModelId(modelId)) return null;
   const paths = ["cwd", "piSessionDir", "attachmentsDir", "logPath", "eventsPath"].map(get);
@@ -485,6 +556,7 @@ export function parseRunnerTurnInput(raw: unknown): RunnerTurnInput | null {
     logPath,
     eventsPath,
     protectedPaths: [...protectedPaths],
+    ...(place === null ? {} : { place }),
   };
 }
 

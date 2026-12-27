@@ -7,7 +7,7 @@
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { ProviderSecrets } from "../../shared/agent-ipc.ts";
 import { MIRROR_FORMAT } from "../../shared/cloud-mirror.ts";
-import { agentLogVersion, engineOf, isAgentLogHeader, type RemoteAgentChoice, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
+import { agentLogVersion, engineOf, isAgentLogHeader, type LinkedPlace, type RemoteAgentChoice, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
 import type {
   RemoteReadResult,
   RemoteRecord,
@@ -159,6 +159,8 @@ export interface RemoteChatDeps {
   runnerSource?: RunnerSource;
   /** 放执行器的进度，推给所有主窗口 */
   onRunnerInstall?: (update: RunnerInstallUpdate) => void;
+  /** 用自己的模型开一轮时告诉那一轮它在哪（按最近一次探测，不另连）；缺席 = 不说 */
+  placeOf?: (host: RemoteHostConfig) => LinkedPlace | null;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
@@ -1186,6 +1188,7 @@ export class RemoteChatService {
   ): Promise<RemoteSendResult> {
     const resolver = this.deps.resolveAgentProvider;
     if (resolver === undefined) return { started: false, failure: "provider", detail: "no model services on this computer" };
+    const place = this.deps.placeOf?.(host) ?? null;
     let fresh = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const runner = await this.ensureRunner(host, fresh);
@@ -1207,6 +1210,7 @@ export class RemoteChatService {
           thinkingLevel: choice.thinkingLevel,
           identityId,
           ...(byAgent ? { via: "agent" as const } : {}),
+          ...(place === null ? {} : { place }),
         });
         if (!result.started) return { started: false, busy: result.busy };
         this.deps.onTurn?.({ host: host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);

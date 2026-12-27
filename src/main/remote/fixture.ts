@@ -43,6 +43,7 @@ import type {
   CloudRemovePersonResult,
   CloudOs,
   CloudAgentTool,
+  CloudAgentsFound,
   CloudRoster,
   CloudSetMarkArgs,
   CloudSetMarkResult,
@@ -2292,6 +2293,18 @@ function autoLoginDir(loginDirs: CloudLoginDir[]): CloudLoginDir | null {
   return loginDirs.find((d) => d.state === "usable") ?? loginDirs.find((d) => d.state === "unknown") ?? null;
 }
 
+const FIXTURE_AGENT_PATHS: Readonly<Record<CloudAgentTool, string>> = {
+  codex: `${HOME}/.local/bin/codex`,
+  kimi: `${HOME}/.kimi-code/bin/kimi`,
+  antigravity: `${HOME}/.local/bin/agy`,
+};
+
+function fixtureAgents(tools: readonly CloudAgentTool[]): CloudAgentsFound {
+  const paths: Partial<Record<CloudAgentTool, string>> = {};
+  for (const tool of tools) paths[tool] = FIXTURE_AGENT_PATHS[tool];
+  return { tools: [...tools], runner: false, ...(tools.length === 0 ? {} : { paths }) };
+}
+
 function okProbe(
   host: string,
   loginDirs: CloudLoginDir[],
@@ -2307,7 +2320,7 @@ function okProbe(
     os: extra?.os ?? (extra?.python3 === false ? "unknown" : osOf(host)),
     loginDirs,
     loginDir: autoLoginDir(loginDirs),
-    agents: { tools: extra?.tools ?? [], runner: false },
+    agents: fixtureAgents(extra?.tools ?? []),
     ...(extra?.retention === undefined ? {} : { retention: extra.retention }),
   };
 }

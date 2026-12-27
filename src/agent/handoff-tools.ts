@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { RequestBroker } from "./request-broker.ts";
-import type { HandoffAction, HandoffCard, HandoffOutcome } from "../shared/handoff.ts";
+import type { HandoffAction, HandoffCard, HandoffOutcome, HandoffRunner } from "../shared/handoff.ts";
 import { LINKED_AGENT_TOOLS } from "../shared/remote-agent.ts";
 
 /**
@@ -39,9 +39,12 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
       label: "handoff_to_cloud",
       description:
         "Hand a self-contained task to a linked computer: a new session starts in one of the team's shared workspaces there with your brief, " +
-        "signed as the user and marked as started by their agent (teammates can read it). It runs on Claude Code when this user's account there can use it; " +
-        "otherwise on the user's own model service (the one this session uses when it can run there), and that worker has only " +
-        `${LINKED_AGENT_TOOLS.join(", ")} — no web search or fetch, browser, MCP servers, memory, sub-sessions or hand-offs. The result says which one ran it. ` +
+        "signed as the user and marked as started by their agent (teammates can read it). " +
+        "Who runs it: the one the user named (runner); else, when a model is named, the user's own model service that has it, otherwise Claude Code on that computer with that model. " +
+        "With no model named, the user's own model service on this session's model first, else Claude Code on that computer. " +
+        `A worker on the user's own model service has only ${LINKED_AGENT_TOOLS.join(", ")} — no web search or fetch, browser, MCP servers, memory, sub-sessions or hand-offs. ` +
+        "The result says which one ran it and on which model; if nothing can run it there, the refusal says what is missing and names another linked computer whose Claude Code works. " +
+        "Never ask the worker to install a command-line agent that linked_computers already lists for that computer. " +
         "It runs unattended on the linked computer and keeps going when this app quits " +
         "or the user's computer sleeps — use it for long jobs (training runs, big test suites, data processing) that should not depend on this computer staying awake, " +
         "or that need the linked computer's files, GPUs or environment. Do not use it for small things you can do here. " +
@@ -71,7 +74,15 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
           model: {
             type: "string",
             description:
-              "Optional Claude Code model for the worker (an alias like opus / sonnet, or a full model id). Omit to use the linked computer's default. Ignored when it runs on the user's own model service.",
+              "Optional model for the worker: a full model id, or an alias (opus, sonnet, haiku, fable). Matched first against the user's own model services that can run there, " +
+              "otherwise passed to Claude Code there. Omit it when the user named no model.",
+          },
+          runner: {
+            type: "string",
+            enum: ["claude-code", "own"],
+            description:
+              'Optional. Set it only when the user named who must run it: "claude-code" for the Claude Code on that computer (e.g. "use the Claude Code on the server"), ' +
+              '"own" for the user\'s own model service. If that one cannot run there, nothing starts and the result says why.',
           },
           effort: {
             type: "string",
@@ -86,6 +97,7 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
         const host = optionalText(args, "host");
         const model = optionalText(args, "model");
         const effort = optionalText(args, "effort");
+        const runner = optionalText(args, "runner");
         return ask(broker, sessionId, {
           action: "start",
           workspace: requireText(args, "workspace"),
@@ -94,6 +106,7 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
           ...(host === undefined ? {} : { host }),
           ...(model === undefined ? {} : { model }),
           ...(effort === undefined ? {} : { effort }),
+          ...(runner === undefined ? {} : { runner: runner as HandoffRunner }),
         });
       },
     },

@@ -3,7 +3,7 @@
  * 自己不落盘。停、跟随、读转录与 Claude Code 的回合共用同一套命令（stop / follow / transcript）。
  */
 import type { ProviderSecrets } from "../../shared/agent-ipc.ts";
-import type { RunnerProvider } from "../../shared/remote-agent.ts";
+import type { LinkedPlace, RunnerProvider } from "../../shared/remote-agent.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
@@ -25,6 +25,8 @@ export interface StartAgentTurnArgs {
   thinkingLevel: ThinkingLevel;
   /** 本机 Orbita 智能体交来的（交接）：助手登记主人时另记一笔。老助手不认这个键，照常起，只是不标 */
   via?: "agent";
+  /** 按最近一次探测说的这台电脑；助手原样转交执行器。老助手不认这个键，那一轮照样起 */
+  place?: LinkedPlace;
 }
 
 export function runnerProviderOf(secrets: ProviderSecrets): RunnerProvider {
@@ -54,6 +56,7 @@ export async function startAgentTurn(exec: SshExecutor, target: string, args: St
       thinkingLevel: args.thinkingLevel,
       identityId: args.identityId,
       ...(args.via === "agent" ? { via: "agent" } : {}),
+      ...(args.place === undefined ? {} : { place: args.place }),
     },
   };
   const helperPath = await ensureHelper(exec, target);

@@ -6,6 +6,7 @@ import type { ComputerLinks } from "../../shared/remote-links.ts";
 import { firstLinkSentence, type LinkWords } from "../../shared/remote-link-words.ts";
 import type { CloudOs, CloudRouteKind } from "../../shared/remote-setup.ts";
 import { LINKED_OUTPUT_MAX_CHARS } from "../../shared/linked-computer.ts";
+import type { LinkedAgentFact, LinkedAgentId } from "../../shared/remote-agent.ts";
 
 export interface LinkedWorkspace {
   name: string;
@@ -26,6 +27,8 @@ export interface LinkedComputerFacts {
   line: { kind: CloudRouteKind | null; address: string };
   links: ComputerLinks;
   workspaces: LinkedWorkspace[];
+  /** 团队账号下的四种命令行智能体（linkedAgentFacts）；缺席 = 不讲这一行 */
+  agents?: LinkedAgentFact[];
 }
 
 export type ComputerPick = { ok: true; computer: LinkedComputerFacts } | { ok: false; error: string };
@@ -134,10 +137,21 @@ function workspaceLine(workspace: LinkedWorkspace): string {
   return workspace.attached.length === 0 ? `${workspace.name} (${workspace.dir})` : `${workspace.name} (${workspace.dir}; also ${workspace.attached.join(", ")})`;
 }
 
+const AGENT_NAME: Readonly<Record<LinkedAgentId, string>> = { "claude-code": "Claude Code", codex: "Codex", kimi: "Kimi", antigravity: "Antigravity" };
+
+function agentFactText(fact: LinkedAgentFact): string {
+  const name = AGENT_NAME[fact.id];
+  if (fact.present === null) return `${name} unknown`;
+  if (!fact.present) return `${name} not installed`;
+  const where = fact.path ?? "installed, path unknown";
+  if (fact.id !== "claude-code") return `${name} ${where}`;
+  return `${name} ${where} (${fact.loggedIn === true ? "logged in" : fact.loggedIn === false ? "not logged in" : "login unknown"})`;
+}
+
 const OS_NAME: Record<CloudOs, string> = { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "unknown" };
 const LINE_NAME: Record<CloudRouteKind, string> = { direct: "direct", tailscale: "Tailscale", relay: "relay" };
 
-/** linked_computers 回给模型的那一段：名字、团队、系统、线路、五个环节与第一个没成立的那一句、共享工作区。不带钥匙与邀请码 */
+/** linked_computers 回给模型的那一段：名字、团队、系统、线路、五个环节与第一个没成立的那一句、命令行智能体、共享工作区。不带钥匙与邀请码 */
 export function listText(all: readonly LinkedComputerFacts[], words: LinkWords): string {
   if (all.length === 0) return "No linked computer is set up on this device. The person adds one in Settings › Interconnect.";
   const blocks = all.map((computer) => {
@@ -148,6 +162,7 @@ export function listText(all: readonly LinkedComputerFacts[], words: LinkWords):
     lines.push(`  links: ${computer.links.links.map((link) => `${words.linkName[link.id]}: ${words.linkState[link.state]}`).join("; ")} (${String(computer.links.okCount)}/5)`);
     const first = firstLinkSentence(computer.links, computer.name, computer.account, words);
     if (first !== null) lines.push(`  not in place — ${words.linkName[first.link]}: ${first.sentence}`);
+    if (computer.agents !== undefined) lines.push(`  command-line agents: ${computer.agents.map(agentFactText).join("; ")}`);
     lines.push(computer.workspaces.length === 0 ? "  shared workspaces: none" : `  shared workspaces: ${computer.workspaces.map(workspaceLine).join("; ")}`);
     if (!reachableOf(computer)) lines.push("  commands and files can't reach it until the first links hold again.");
     return lines.join("\n");

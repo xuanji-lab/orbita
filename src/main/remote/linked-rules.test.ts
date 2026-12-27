@@ -172,6 +172,24 @@ describe("listText：名字、团队、系统、线路、五个环节、第一�
     assert.match(text, /shared workspaces: none/);
   });
 
+  test("命令行智能体一行：路径、Claude Code 登没登录、没装、不知道；没给就不讲这一行", () => {
+    const text = listText(
+      [
+        facts("gpu-box", "Lab", {
+          agents: [
+            { id: "claude-code", present: true, path: "/home/lab/.local/bin/claude", loggedIn: true },
+            { id: "codex", present: false },
+            { id: "kimi", present: null },
+            { id: "antigravity", present: true },
+          ],
+        }),
+      ],
+      LINK_WORDS_EN,
+    );
+    assert.match(text, /\n {2}command-line agents: Claude Code \/home\/lab\/\.local\/bin\/claude \(logged in\); Codex not installed; Kimi unknown; Antigravity installed, path unknown\n/);
+    assert.doesNotMatch(listText([facts("gpu-box", "Lab")], LINK_WORDS_EN), /command-line agents/);
+  });
+
   test("一台都没有：指到 设置 › 互联", () => {
     assert.match(listText([], LINK_WORDS_EN), /Settings › Interconnect/);
   });

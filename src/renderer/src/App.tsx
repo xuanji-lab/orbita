@@ -59,7 +59,8 @@ import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
 import { followRenamedTarget, migrateRenamedStores } from "./features/remote/follow-rename.ts";
 import { currentHostName } from "@shared/remote-sessions";
 import { linkedDrag, taskDrag } from "./shell/ref-drop.ts";
-import { handoffStore, reportEnginePicks, useHandoffs } from "./features/chat/handoff-store.ts";
+import { handoffStore, reportEnginePicks, useHandoffs, useStartedHere } from "./features/chat/handoff-store.ts";
+import { withoutHandoffRows } from "./features/remote/handoff-rows.ts";
 import type { HandoffView } from "@shared/handoff";
 import { TeammatesPanel, type TeammatesMemory, type TeammatesTarget } from "./features/remote/TeammatesPanel.tsx";
 import { matesNotesAboutEntry, matesOpenTarget, type MatesEntry } from "./features/remote/teammates.ts";
@@ -558,6 +559,10 @@ export function App() {
   useEffect(() => linkedSessionStore.set(linkedSessionsOf(remoteSnapshot)), [remoteSnapshot]);
   // 我的远程会话「跑完没看」：主区开着、没被设置等盖住的那条记成看过（remote-seen.ts）
   useMarkRemoteSeen(remoteSnapshot, overlay === null ? (remoteChat?.sessionId ?? null) : null);
+  // 侧栏与同伴面板不把交接开的会话列成行（handoff-rows.ts）；按 id 打开、读、引用的仍是整份快照
+  const localSessionsKey = useMemo(() => session.sessions.map((meta) => meta.id).join(","), [session.sessions]);
+  const handoffsStartedHere = useStartedHere(localSessionsKey);
+  const listedSnapshot = useMemo(() => withoutHandoffRows(remoteSnapshot, handoffsStartedHere), [remoteSnapshot, handoffsStartedHere]);
   /**
    * 主对话区开着的远程会话与留言的接头：它在哪个共享工作区（按 host + dir 在当下的快照里找——侧栏点开、
    * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条
@@ -2442,7 +2447,7 @@ export function App() {
             teammatesShown: rightPanel === "teammates" && teammatesTarget !== null ? { host: teammatesTarget.host, workspaceId: teammatesTarget.workspaceId } : null,
             onOpenTeammates: (host, workspaceId, tab) => openTeammates({ host, workspaceId, ...(tab === undefined ? {} : { tab }) }),
           }}
-          remote={{ snapshot: remoteSnapshot, slow: remoteSlow, set: setRemoteSnapshot }}
+          remote={{ snapshot: listedSnapshot, slow: remoteSlow, set: setRemoteSnapshot }}
           onOpenCloudSettings={() => {
             setSettingsTab("cloud");
             setOverlay("settings");
@@ -2941,8 +2946,8 @@ export function App() {
                     <TeammatesPanel
                       key={key}
                       target={teammatesTarget}
-                      workspaces={remoteSnapshot === null || remoteSnapshot === "loading" ? [] : remoteSnapshot.workspaces}
-                      fixture={remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true}
+                      workspaces={listedSnapshot === null || listedSnapshot === "loading" ? [] : listedSnapshot.workspaces}
+                      fixture={listedSnapshot !== null && listedSnapshot !== "loading" && listedSnapshot.fixture === true}
                       memory={teammatesMemory.current.get(key)}
                       onMemory={(memory) => teammatesMemory.current.set(key, memory)}
                       onTab={(tab) => {

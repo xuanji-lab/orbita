@@ -81,6 +81,8 @@ export const handoffChannels = {
   pending: "handoff:pending",
   event: "handoff:event",
   picks: "handoff:engine-picks",
+  /** 请求 / 响应：发起会话还在这台设备上的那些交接开的互联电脑会话 id（侧栏不把它们列成行） */
+  sessions: "handoff:sessions",
 } as const;
 
 /**
@@ -141,9 +143,19 @@ export type HandoffAction =
       brief: string;
       model?: string;
       effort?: string;
+      /** 用户点名了谁来跑（「用服务器上的 Claude Code」）；缺席 = 按顺序挑 */
+      runner?: HandoffRunner;
     }
   | { action: "status"; handoffId: string }
   | { action: "stop"; handoffId: string };
+
+export const HANDOFF_RUNNERS = ["claude-code", "own"] as const;
+/** claude-code = 那台电脑上这个账号的 Claude Code；own = 用户自己的模型服务（Orbita 的执行器） */
+export type HandoffRunner = (typeof HANDOFF_RUNNERS)[number];
+
+export function isHandoffRunner(value: unknown): value is HandoffRunner {
+  return HANDOFF_RUNNERS.some((runner) => runner === value);
+}
 
 /** text 给模型；card 给 UI（找不到那条交接时没有） */
 export type HandoffOutcome = { ok: true; text: string; card: HandoffCard | null } | { ok: false; error: string };

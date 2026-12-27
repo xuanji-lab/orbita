@@ -79,6 +79,7 @@ export function createLinkedTools(broker: RequestBroker, sessionId: string): Too
       description:
         "List the linked computers (互联电脑) set up in Orbita: name, team, system, the line this device uses, the state of the five links " +
         "(reachable, it is this computer, it knows you, you have a name, the agent there works) with the sentence the person's card shows for the first one not in place, " +
+        "the command-line agents the team account has (Claude Code, Codex, Kimi, Antigravity: path, and whether Claude Code is logged in), " +
         "and the shared workspaces on each. Checks each computer now. Call it before acting on a linked computer when you don't already know the name.",
       parameters: { type: "object", properties: {} } as never,
       execute: tool("linked_computers", () => LIST_TIMEOUT_MS),
@@ -94,7 +95,8 @@ export function createLinkedTools(broker: RequestBroker, sessionId: string): Too
         "Long unattended work (training, big test suites, data jobs) goes to handoff_to_cloud instead. " +
         `${SAFETY} Output comes back capped (head and tail kept, the cut is marked) with the exit status. ` +
         "Do not touch ~/.orbita-shared, Claude Code's session records (~/.claude*/projects) or ~/.ssh — commands naming them are refused; teammates' sessions are read with read_task / read_others. " +
-        "To see whether Claude Code is installed, check the file (ls -l ~/.local/bin/claude) rather than running claude.",
+        "To see whether Claude Code is installed, check the file (ls -l ~/.local/bin/claude) rather than running claude. " +
+        "Never install a command-line agent that linked_computers already lists for that computer; use the listed path.",
       promptSnippet: "Run a short command on a linked computer as its team account (no sudo, no interactive input)",
       parameters: {
         type: "object",

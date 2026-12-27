@@ -20,7 +20,7 @@ export const AGENT_FIND =
   `${NPM_PREFIX}; ` +
   `for n in ${CLOUD_AGENT_TOOLS.map((tool) => AGENT_COMMANDS[tool]).join(" ")}; do c=$(command -v "$n" 2>/dev/null); ` +
   'for p in "$c" "$HOME/.local/bin/$n" "$HOME/.kimi-code/bin/$n" ${np:+"$np/bin/$n"} "/opt/homebrew/bin/$n" "/usr/local/bin/$n"; do ' +
-  'if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ]; then echo "tool:$n"; break; fi; done; done; true';
+  'if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ]; then echo "tool:$n:$p"; break; fi; done; done; true';
 
 /** 不用通配符：Mac 默认的 zsh 碰上一个都对不上的通配符会报错，后面的话就不回了 */
 export const RUNNER_LIST =
@@ -30,12 +30,25 @@ export const RUNNER_LIST =
  * own = 这个应用自己那几份执行器的文件名（同名即同内容）；还不知道（开发时还没做过）就退到「有当前版本的一份」
  */
 export function agentsFoundOf(lines: readonly string[], own: readonly string[] | null): CloudAgentsFound {
-  const commands = new Set(lines.filter((line) => line.startsWith("tool:")).map((line) => line.slice(5).trim()));
-  const tools = CLOUD_AGENT_TOOLS.filter((tool) => commands.has(AGENT_COMMANDS[tool]));
+  const found = new Map<string, string | null>();
+  for (const line of lines) {
+    if (!line.startsWith("tool:")) continue;
+    const rest = line.slice(5).trim();
+    const colon = rest.indexOf(":");
+    const name = colon < 0 ? rest : rest.slice(0, colon);
+    const path = colon < 0 ? "" : rest.slice(colon + 1);
+    if (!found.has(name)) found.set(name, path.startsWith("/") ? path : null);
+  }
+  const tools = CLOUD_AGENT_TOOLS.filter((tool) => found.has(AGENT_COMMANDS[tool]));
+  const paths: Partial<Record<CloudAgentTool, string>> = {};
+  for (const tool of tools) {
+    const path = found.get(AGENT_COMMANDS[tool]);
+    if (typeof path === "string") paths[tool] = path;
+  }
   const runners = lines.filter((line) => line.startsWith("runner:")).map((line) => line.slice(7).trim());
   const runner =
     own !== null && own.length > 0
       ? runners.some((name) => own.includes(name))
       : runners.some((name) => parseRunnerFileName(name)?.version === RUNNER_VERSION);
-  return { tools, runner };
+  return { tools, runner, ...(Object.keys(paths).length === 0 ? {} : { paths }) };
 }

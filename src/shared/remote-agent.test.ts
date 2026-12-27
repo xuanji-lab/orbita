@@ -14,6 +14,7 @@ import {
   parseRemoteAgentInfo,
   parseRunnerFileName,
   parseRunnerTurnInput,
+  parseLinkedPlace,
   ownModelRunsLinked,
   pickerProviderOf,
   remotePickerPlan,
@@ -270,6 +271,51 @@ describe("parseRunnerTurnInput：执行器只收形状对的一轮", () => {
     strictEqual(parseRunnerTurnInput({ ...input, thinkingLevel: "loud" }), null);
     strictEqual(parseRunnerTurnInput({ ...input, attached: ["rel"] }), null);
     strictEqual(parseRunnerTurnInput({ ...input, provider: { ...input.provider, headers: { a: 1 } } }), null);
+  });
+  const place = {
+    computer: "labbox",
+    os: "linux",
+    account: "team",
+    home: "/home/team",
+    agents: [
+      { id: "claude-code", present: true, path: "/home/team/.local/bin/claude", loggedIn: true },
+      { id: "codex", present: false },
+      { id: "kimi", present: null },
+    ],
+  };
+  it("带着 place 的读回来；没有 place 的照样起（老助手不转交）", () => {
+    deepStrictEqual(parseRunnerTurnInput({ ...input, place })?.place, place);
+    strictEqual(parseRunnerTurnInput(input)?.place, undefined);
+  });
+  it("place 坏了只丢 place，这一轮照样收", () => {
+    const parsed = parseRunnerTurnInput({ ...input, place: { computer: "", agents: [] } });
+    ok(parsed !== null);
+    strictEqual(parsed.place, undefined);
+  });
+});
+
+describe("parseLinkedPlace：经助手转手的那台电脑", () => {
+  it("不认识的智能体、坏的路径与登录值丢掉，系统认不出算 unknown", () => {
+    deepStrictEqual(
+      parseLinkedPlace({
+        computer: "labbox",
+        os: "beos",
+        account: 7,
+        home: "home/team",
+        agents: [
+          { id: "claude-code", present: true, path: "claude", loggedIn: "yes" },
+          { id: "vim", present: true },
+          { id: "codex", present: "maybe" },
+          { id: "claude-code", present: false },
+        ],
+      }),
+      { computer: "labbox", os: "unknown", account: null, home: null, agents: [{ id: "claude-code", present: true }] },
+    );
+  });
+  it("没有名字或没有智能体那一栏的不收", () => {
+    strictEqual(parseLinkedPlace({ os: "linux", agents: [] }), null);
+    strictEqual(parseLinkedPlace({ computer: "labbox", os: "linux" }), null);
+    strictEqual(parseLinkedPlace(null), null);
   });
 });
 
