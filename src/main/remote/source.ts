@@ -145,6 +145,8 @@ interface HelperWorkspace {
   mirrors: HelperMirror[];
   /** 助手没回这个键（老助手）为 null */
   attached: RemoteAttachedDir[] | null;
+  /** 老助手不回这个键 */
+  sessionRefs: boolean;
 }
 
 function attachedProblemOf(raw: unknown): RemoteAttachedProblem | null {
@@ -201,6 +203,7 @@ function parseHelperWorkspace(raw: unknown): HelperWorkspace | null {
     sessions,
     mirrors,
     attached: parseHelperAttached(Reflect.get(raw, "attached")),
+    sessionRefs: Reflect.get(raw, "sessionRefs") === true,
   };
 }
 
@@ -385,6 +388,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
             ? {}
             : { attached: workspace.attached.map((entry) => (entry.addedAt === 0 ? entry : { ...entry, addedAt: entry.addedAt - clock.skew })) }),
           ...(synced.result.sessionEdits ? { sessionEdits: true as const } : {}),
+          ...(workspace.sessionRefs ? { sessionRefs: true as const } : {}),
           me,
           connection: { status: "online", syncedAt: now },
           sessions,

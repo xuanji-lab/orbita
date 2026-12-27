@@ -12,6 +12,7 @@ import type {
   RemoteReadResult,
   RemoteRecord,
   RemoteRenameSessionArgs,
+  RemoteSendRef,
   RemoteSendResult,
   RemoteSessionEditResult,
   RemoteSessionRef,
@@ -41,6 +42,7 @@ import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, typ
 import { startAgentTurn } from "./agent-turns.ts";
 import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import { installRunner, singleFlight, type RunnerInstallResult, type RunnerSource } from "./runner-install.ts";
+import { deliverRefs, dropRefCopies, type LinkedRefDeps } from "./linked-refs.ts";
 
 /** auth = Claude 登录失效，界面给单独指引；runner = 互联电脑上的执行器死了 */
 export interface TurnFailure {
@@ -164,6 +166,8 @@ export interface RemoteChatDeps {
   onRunnerInstall?: (update: RunnerInstallUpdate) => void;
   /** 用自己的模型开一轮时告诉那一轮它在哪（按最近一次探测，不另连）；缺席 = 不说 */
   placeOf?: (host: RemoteHostConfig) => LinkedPlace | null;
+  /** 发话里带着会话引用时读本机会话、把它开给那台的队友（main/remote/linked-refs.ts）；缺席 = 本机会话的引用读不出来 */
+  refSources?: Pick<LinkedRefDeps, "local" | "planOpenOnLinked">;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
@@ -1091,8 +1095,38 @@ export class RemoteChatService {
     watcher.sink({ ...watcher.ref, result });
   }
 
-  /** byAgent：这一轮是本机 Orbita 智能体交来的（交接）；助手登记主人时另记一笔，列表据此标出来 */
+  /**
+   * 带着会话引用的一句：先把引用交到那台上（linked-refs.ts），正文换成写好位置的那份再起回合；回合没起来就删掉这次写下的副本。
+   * 不是我能发的会话、那台不在、没起名的，照原样交给下面去拒，一份副本都不写
+   */
   async send(
+    args: RemoteSessionRef & {
+      isNew: boolean;
+      text: string;
+      model?: string;
+      effort?: string;
+      byAgent?: boolean;
+      agent?: RemoteAgentChoice;
+      refs?: readonly RemoteSendRef[];
+    },
+  ): Promise<RemoteSendResult> {
+    const { refs, ...plain } = args;
+    if (refs === undefined || refs.length === 0 || this.readOnlyReason(plain) !== null) return this.sendPlain(plain);
+    const resolved = await this.resolve(plain);
+    if ("failure" in resolved || resolved.host.me === null) return this.sendPlain(plain);
+    const delivered = await deliverRefs(
+      { exec: this.deps.exec, getSnapshot: this.deps.getSnapshot, read: (ref) => this.readDetached(ref), ...this.deps.refSources },
+      { host: resolved.host, identityId: resolved.host.me.id, me: resolved.host.me.name, sessionId: plain.sessionId, prompt: plain.text, refs },
+    );
+    if (!delivered.ok) return { started: false, failure: delivered.failure, detail: delivered.detail };
+    const result = await this.sendPlain({ ...plain, text: delivered.prompt });
+    if (result.started) await delivered.commit().catch(() => undefined);
+    else if (delivered.written.length > 0) await dropRefCopies(this.deps.exec, resolved.host.ssh, plain.sessionId, delivered.written);
+    return result;
+  }
+
+  /** byAgent：这一轮是本机 Orbita 智能体交来的（交接）；助手登记主人时另记一笔，列表据此标出来 */
+  private async sendPlain(
     args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean; agent?: RemoteAgentChoice },
   ): Promise<RemoteSendResult> {
     const readOnly = this.readOnlyReason(args);

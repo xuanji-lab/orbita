@@ -1,0 +1,427 @@
+/** 互联电脑会话里的会话引用：发话时交到那台上（就地 / 文字副本）、两种引擎的回合拿到的路径、留在本地的规矩、清理、老助手 */
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { RemoteSendRef, RemoteSessionSummary, RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import { cloudRefOf } from "../../shared/remote-sessions.ts";
+import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
+import { expandTaskTokens, linkedRefToken, refKeyOf, taskRefToken, type LinkedSessionRef } from "../../shared/task-ref.ts";
+import { cannedModel, runnerPackage, runnerScript, testProvider } from "./agent-test-rig.ts";
+import { RemoteChatService } from "./chat-service.ts";
+import type { RemoteConfig } from "./config.ts";
+import { callHelper, ensureHelper } from "./helper-client.ts";
+import { dropRefCopies, refFileKey, type LocalRefSource } from "./linked-refs.ts";
+import { NO_NOTES } from "./notes.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
+import { helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { addRemoteWorkspace } from "./workspaces.ts";
+
+const ME_ID = testPersonId("a");
+const SAM_ID = testPersonId("b");
+const HOST = "本地扮演的服务器";
+const OTHER = "另一台";
+const SID = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa";
+const SAME = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+const AWAY = "dddddddd-2222-4222-8222-dddddddddddd";
+const LOCAL = "eeeeeeee-2222-4222-8222-eeeeeeeeeeee";
+const CHOICE = { providerId: "canned", modelId: "canned-model", thinkingLevel: "off" as const };
+
+function localMeta(patch: Partial<SessionMeta> = {}): SessionMeta {
+  return {
+    id: LOCAL,
+    title: "本机那条",
+    titleSource: "derived",
+    stats: null,
+    cwd: "/repo",
+    providerId: "p",
+    modelId: "m",
+    thinkingLevel: "medium",
+    createdAt: 1,
+    updatedAt: 1,
+    workspaceId: null,
+    piSessionFile: null,
+    pinned: false,
+    archived: false,
+    recentQueries: [],
+    ...patch,
+  };
+}
+
+function textRecord(id: string, role: "user" | "assistant", text: string): SessionRecord {
+  const timestamp = 1_800_000_000_000;
+  if (role === "user") return { id, role, content: [{ type: "text", text }], timestamp };
+  return { id, role, content: [{ type: "text", text }], timestamp, model: { id: "m", provider: "p" }, status: "complete", stopReason: "stop" };
+}
+
+const LOCAL_RECORDS: SessionRecord[] = [textRecord("l1", "user", "本机会话里问的 LOCAL-PHRASE"), textRecord("l2", "assistant", "本机会话里答的")];
+
+interface Rig {
+  rig: TestRig;
+  workDir: string;
+  otherDir: string;
+  config: RemoteConfig;
+  snapshot: RemoteSnapshot;
+  requests: { cmd: string; args: Record<string, unknown> }[];
+  exec: SshExecutor;
+  chat: (extra?: Partial<ConstructorParameters<typeof RemoteChatService>[0]>) => RemoteChatService;
+}
+
+async function writeClaudeSession(rig: TestRig, dir: string, sessionId: string, texts: readonly string[]): Promise<string> {
+  const cwd = await realpath(dir);
+  const folder = join(rig.home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+  await mkdir(folder, { recursive: true });
+  const lines = texts.map((text, index) =>
+    JSON.stringify({
+      uuid: `${sessionId.slice(0, 4)}-${String(index)}`,
+      parentUuid: index === 0 ? null : `${sessionId.slice(0, 4)}-${String(index - 1)}`,
+      timestamp: new Date(1_800_000_000_000 + index * 1000).toISOString(),
+      cwd,
+      ...(index % 2 === 0
+        ? { type: "user", message: { role: "user", content: text } }
+        : { type: "assistant", message: { id: `m${String(index)}`, role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text }] } }),
+    }),
+  );
+  const path = join(folder, `${sessionId}.jsonl`);
+  await writeFile(path, `${lines.join("\n")}\n`, "utf8");
+  return path;
+}
+
+function summary(host: string, dir: string, id: string, title: string, author: { id: string; name: string }): RemoteSessionSummary {
+  return { host, dir, id, title, author, state: "idle", lastActiveAt: 1 };
+}
+
+async function makeRig(): Promise<Rig> {
+  const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "0" });
+  const workDir = join(rig.home, "proj");
+  const otherDir = join(rig.home, "other");
+  await mkdir(workDir, { recursive: true });
+  await mkdir(otherDir, { recursive: true });
+  await nameOnRig(rig, ME_ID, "Alex");
+  await nameOnRig(rig, SAM_ID, "Sam");
+  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
+  await addRemoteWorkspace(rig.exec, "local", { dir: otherDir, name: "其他", identityId: ME_ID });
+  const claudePath = await installFakeClaude(rig, join(rig.root, "record.txt"));
+  const me = { id: ME_ID, name: "Alex" };
+  const config: RemoteConfig = {
+    hosts: [
+      { id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me },
+      { id: "other", name: OTHER, ssh: "local", claudeConfigDir: null, claudePath, me },
+    ],
+    links: [],
+  };
+  const snapshot: RemoteSnapshot = {
+    workspaces: [
+      {
+        id: "ws-000000000001",
+        host: HOST,
+        dir: workDir,
+        name: "ddpm",
+        me: ME_ID,
+        connection: { status: "online", syncedAt: 1 },
+        sessions: [summary(HOST, workDir, SAME, "同一台上 Sam 的", { id: SAM_ID, name: "Sam" })],
+        notes: NO_NOTES,
+        sessionRefs: true,
+      },
+      {
+        id: "ws-000000000002",
+        host: OTHER,
+        dir: otherDir,
+        name: "其他",
+        me: ME_ID,
+        connection: { status: "online", syncedAt: 1 },
+        sessions: [summary(OTHER, otherDir, AWAY, "另一台上我的", { id: ME_ID, name: "Alex" })],
+        notes: NO_NOTES,
+        sessionRefs: true,
+      },
+    ],
+  };
+  const requests: { cmd: string; args: Record<string, unknown> }[] = [];
+  const exec: SshExecutor = (request) => {
+    const payload = helperRequestOf(request);
+    if (payload !== null) requests.push(payload);
+    return rig.exec(request);
+  };
+  return {
+    rig,
+    workDir,
+    otherDir,
+    config,
+    snapshot,
+    requests,
+    exec,
+    chat: (extra = {}) =>
+      new RemoteChatService({
+        exec,
+        loadConfig: () => Promise.resolve(config),
+        getSnapshot: () => snapshot,
+        requestSidebarSync: () => undefined,
+        intervalMs: 30,
+        ...extra,
+      }),
+  };
+}
+
+const sameRef = (): LinkedSessionRef => ({ ref: cloudRefOf({ host: HOST, id: "ws-000000000001" }, { id: SAME }), title: "同一台上 Sam 的", owner: "Sam", mine: false });
+const awayRef = (): LinkedSessionRef => ({ ref: cloudRefOf({ host: OTHER, id: "ws-000000000002" }, { id: AWAY }), title: "另一台上我的", owner: null, mine: true });
+const localTask = { id: LOCAL, title: "本机那条" };
+
+/** 同界面发话的那一步：输入框里的 token 换成标签（expandTaskTokens），refs 同 linked-ref-send.ts 交的 */
+function composed(prefix: string, kinds: readonly ("local" | "same" | "away")[]): { text: string; refs: RemoteSendRef[] } {
+  const tokens = kinds.map((kind) => (kind === "local" ? taskRefToken(LOCAL) : kind === "same" ? linkedRefToken(sameRef().ref) : linkedRefToken(awayRef().ref)));
+  const text = expandTaskTokens(`${prefix} ${tokens.join(" ")}`, [localTask], [sameRef(), awayRef()]);
+  const refs = kinds.map((kind): RemoteSendRef => (kind === "local" ? { kind: "task", id: LOCAL } : { kind: "linked", ref: kind === "same" ? sameRef().ref : awayRef().ref }));
+  return { text, refs };
+}
+
+function filesIn(prompt: string): string[] {
+  return [...prompt.matchAll(/ file="([^"]+)"/g)].map((match) => match[1] ?? "");
+}
+
+async function refsOnDisk(rig: TestRig, sessionId: string): Promise<string[]> {
+  try {
+    return (await readdir(join(rig.home, ".orbita-shared", "refs", sessionId))).sort();
+  } catch {
+    return [];
+  }
+}
+
+const localSource = (meta: SessionMeta = localMeta(), records: SessionRecord[] = LOCAL_RECORDS) => async (id: string): Promise<LocalRefSource | null> =>
+  id === LOCAL ? { meta, records } : null;
+
+describe("会话引用交到互联电脑上：Claude Code 的回合", () => {
+  test("三种来源都交过去：同一台的就地（不复制）、本机的与另一台的写成副本；claude 收到的提示词里带着打得开的路径，文件里是整段对话", async () => {
+    const rig = await makeRig();
+    try {
+      await writeClaudeSession(rig.rig, rig.workDir, SAME, ["Sam 问的 SAME-PHRASE", "Sam 那边的回答"]);
+      await writeClaudeSession(rig.rig, rig.otherDir, AWAY, ["另一台上问的 AWAY-PHRASE", "另一台上的回答"]);
+      const chat = rig.chat({ refSources: { local: localSource() } });
+      const { text, refs } = composed("看看这三条", ["local", "same", "away"]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
+      assert.ok(sent.started, JSON.stringify(sent));
+      const stdinPath = join(rig.rig.root, "record.txt.stdin");
+      await waitFor(async () => (await readFile(stdinPath, "utf8").catch(() => "")).includes("referenced"), 6000, "claude 读到提示词");
+      const prompt = await readFile(stdinPath, "utf8");
+      const files = filesIn(prompt);
+      assert.equal(files.length, 3, prompt);
+      const [localFile, sameFile, awayFile] = files;
+      assert.match(await readFile(localFile ?? "", "utf8"), /LOCAL-PHRASE[\s\S]*本机会话里答的/);
+      assert.match(await readFile(awayFile ?? "", "utf8"), /AWAY-PHRASE[\s\S]*另一台上的回答/);
+      assert.equal(sameFile, await realpath(join(rig.rig.home, ".claude", "projects", (await realpath(rig.workDir)).replace(/[^A-Za-z0-9]/g, "-"), `${SAME}.jsonl`)));
+      assert.match(await readFile(sameFile ?? "", "utf8"), /SAME-PHRASE/);
+      assert.ok(localFile?.startsWith(join(rig.rig.home, ".orbita-shared", "refs", SID)), localFile);
+      assert.ok(awayFile?.startsWith(join(rig.rig.home, ".orbita-shared", "refs", SID)), awayFile);
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), [`${refFileKey(refKeyOf({ kind: "task", id: LOCAL }))}.txt`, `${refFileKey(refKeyOf({ kind: "linked", ref: awayRef().ref }))}.txt`].sort());
+      assert.ok(!prompt.includes("LOCAL-PHRASE") && !prompt.includes("AWAY-PHRASE") && !prompt.includes("SAME-PHRASE"), "the conversations stay out of the prompt");
+      assert.equal(rig.requests.filter((request) => request.cmd === "ref-locate").length, 1);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("很长的对话：副本分几次传完，整份都在；提示词只多标题、谁的、在哪", async () => {
+    const rig = await makeRig();
+    try {
+      const long = "长".repeat(1_500_000);
+      const records = [textRecord("l1", "user", `开头 ${long}`), textRecord("l2", "assistant", `${long} 结尾 TAIL-PHRASE`)];
+      const chat = rig.chat({ refSources: { local: localSource(localMeta(), records) } });
+      const { text, refs } = composed("读一下", ["local"]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
+      assert.ok(sent.started, JSON.stringify(sent));
+      assert.ok(rig.requests.filter((request) => request.cmd === "ref-put").length >= 2);
+      const stdinPath = join(rig.rig.root, "record.txt.stdin");
+      await waitFor(async () => (await readFile(stdinPath, "utf8").catch(() => "")).includes("referenced"), 6000, "claude 读到提示词");
+      const prompt = await readFile(stdinPath, "utf8");
+      assert.ok(prompt.length < 2000, String(prompt.length));
+      const copy = await readFile(filesIn(prompt)[0] ?? "", "utf8");
+      assert.ok(copy.includes("TAIL-PHRASE") && copy.length > 3_000_000);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("拿掉了胶囊（发话里没有 refs）：那台上什么都不写", async () => {
+    const rig = await makeRig();
+    try {
+      const chat = rig.chat({ refSources: { local: localSource() } });
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text: "看看这三条 " });
+      assert.ok(sent.started);
+      assert.deepEqual(rig.requests.filter((request) => request.cmd.startsWith("ref-")), []);
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("回合没起来：这次写下的副本删掉，开给队友的那一步不落账", async () => {
+    const rig = await makeRig();
+    try {
+      let committed = 0;
+      const chat = rig.chat({
+        refSources: {
+          local: localSource(),
+          planOpenOnLinked: async () => ({
+            keepLocal: false,
+            commit: async () => {
+              committed += 1;
+            },
+          }),
+        },
+      });
+      await writeClaudeSession(rig.rig, rig.otherDir, AWAY, ["另一台上问的 AWAY-PHRASE", "另一台上的回答"]);
+      const { text, refs } = composed("看看", ["local", "away"]);
+      const blocked = rig.config.hosts[0];
+      if (blocked !== undefined) rig.config.hosts[0] = { ...blocked, claudePath: join(rig.rig.root, "no-such-claude") };
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
+      assert.equal(sent.started, false, JSON.stringify(sent));
+      assert.equal(rig.requests.filter((request) => request.cmd === "ref-put").length, 2);
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+      assert.equal(committed, 0);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("留在本地的本机会话（同共享工作区里被引用时的规矩）", () => {
+  test("只给名字：一个字都不写到那台上，标签不带 file；回合照起", async () => {
+    const rig = await makeRig();
+    try {
+      const chat = rig.chat({ refSources: { local: localSource(localMeta({ keepLocal: true })), planOpenOnLinked: async () => ({ keepLocal: true, commit: () => Promise.resolve() }) } });
+      const { text, refs } = composed("看看", ["local"]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
+      assert.ok(sent.started);
+      assert.equal(rig.requests.filter((request) => request.cmd === "ref-put").length, 0);
+      const stdinPath = join(rig.rig.root, "record.txt.stdin");
+      await waitFor(async () => (await readFile(stdinPath, "utf8").catch(() => "")).includes("referenced"), 6000, "claude 读到提示词");
+      const prompt = await readFile(stdinPath, "utf8");
+      assert.deepEqual(filesIn(prompt), []);
+      assert.ok(prompt.includes('title="本机那条"'), prompt);
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("特意打开（open）：问上传服务要不要开，回合起来之后才落账，副本照写", async () => {
+    const rig = await makeRig();
+    try {
+      const asked: { computerId: string; referrer: string; id: string; open: boolean }[] = [];
+      let committed = 0;
+      const chat = rig.chat({
+        refSources: {
+          local: localSource(localMeta({ keepLocal: true })),
+          planOpenOnLinked: async (input) => {
+            asked.push(input);
+            return {
+              keepLocal: false,
+              commit: async () => {
+                committed += 1;
+              },
+            };
+          },
+        },
+      });
+      const { text } = composed("看看", ["local"]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs: [{ kind: "task", id: LOCAL, open: true }] });
+      assert.ok(sent.started);
+      assert.deepEqual(asked, [{ computerId: "local", referrer: `local/${SID}`, id: LOCAL, open: true }]);
+      assert.equal(committed, 1);
+      assert.equal((await refsOnDisk(rig.rig, SID)).length, 1);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("老助手", () => {
+  test("那台的助手不认 ref-put：整句不发，失败是 old-helper，一轮都不起", async () => {
+    const rig = await makeRig();
+    try {
+      const exec: SshExecutor = (request) => {
+        const payload = helperRequestOf(request);
+        if (payload?.cmd === "ref-put" || payload?.cmd === "ref-locate") {
+          return Promise.resolve({ code: 1, stdout: `${JSON.stringify({ ok: false, error: { code: "unknown-command", message: `unknown cmd: ${payload.cmd}` } })}\n`, stderr: "", timedOut: false, spawnError: null });
+        }
+        if (payload !== null) rig.requests.push(payload);
+        return rig.rig.exec(request);
+      };
+      const chat = rig.chat({ exec, refSources: { local: localSource() } });
+      const { text, refs } = composed("看看", ["local"]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
+      assert.ok(!sent.started && "failure" in sent && sent.failure === "old-helper", JSON.stringify(sent));
+      assert.equal(rig.requests.filter((request) => request.cmd === "start").length, 0);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("会话引用交到互联电脑上：用自己的模型的回合", () => {
+  test("执行器的 read 工具打得开标签里的路径：副本与同一台上的那条记录都读得到全文", async () => {
+    const rig = await makeRig();
+    try {
+      const samePath = await realpath(await writeClaudeSession(rig.rig, rig.workDir, SAME, ["Sam 问的 SAME-PHRASE", "Sam 那边的回答"]));
+      // 假模型的回答事先排好：副本的路径由这条会话的 id 与引用键定，发话前就知道
+      const copyPath = join(rig.rig.home, ".orbita-shared", "refs", SID, `${refFileKey(refKeyOf({ kind: "task", id: LOCAL }))}.txt`);
+      const model = await cannedModel([[{ tool: { name: "read", args: { path: copyPath } } }], [{ tool: { name: "read", args: { path: samePath } } }], [{ text: "读完了" }]]);
+      try {
+        const chat = rig.chat({
+          refSources: { local: localSource() },
+          resolveAgentProvider: async () => ({ ok: true as const, secrets: testProvider(model.url), label: { name: "我的服务", kind: "openai" as const } }),
+          runnerSource: async () => runnerPackage(runnerScript()),
+        });
+        const { text, refs } = composed("看看这两条", ["local", "same"]);
+        const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs, agent: CHOICE });
+        assert.ok(sent.started, JSON.stringify(sent));
+        await waitFor(async () => model.requests() >= 3, 30_000, "三次请求模型");
+        const first = model.bodies[0] ?? "";
+        assert.ok(first.includes(JSON.stringify(copyPath).slice(1, -1)) && first.includes(JSON.stringify(samePath).slice(1, -1)), "the first request carries both paths");
+        assert.ok(!first.includes("LOCAL-PHRASE") && !first.includes("SAME-PHRASE"), "the conversations stay out of the prompt");
+        assert.ok((model.bodies[1] ?? "").includes("LOCAL-PHRASE"), "read of the copy returns the conversation");
+        assert.ok((model.bodies[2] ?? "").includes("SAME-PHRASE"), "read of the same-computer record returns it");
+      } finally {
+        await model.close();
+      }
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("助手的 ref-* 命令", () => {
+  test("ref-put 续传对不上偏移就拒；ref-drop 给 keys 只删那几份、不给删整条会话的；list 说自己收会话引用；标题里的标签换成标题", async () => {
+    const rig = await makeRig();
+    try {
+      const helper = await ensureHelper(rig.rig.exec, "local");
+      const key = "0123456789abcdef";
+      const put = (offset: number, last: boolean, body: string) =>
+        callHelper<{ path: string; bytes: number }>(rig.rig.exec, "local", helper, { cmd: "ref-put", args: { identityId: ME_ID, sessionId: SID, key, offset, last } }, 10_000, body);
+      await put(0, false, "前半");
+      await assert.rejects(put(1, true, "后半"), /conflict/);
+      const done = await put(Buffer.byteLength("前半"), true, "后半");
+      assert.equal(await readFile(done.path, "utf8"), "前半后半");
+      await assert.rejects(
+        callHelper(rig.rig.exec, "local", helper, { cmd: "ref-put", args: { identityId: ME_ID, sessionId: SID, key: "../../etc", offset: 0, last: true } }, 10_000, "x"),
+        /invalid/,
+      );
+      const other = "fedcba9876543210";
+      await callHelper(rig.rig.exec, "local", helper, { cmd: "ref-put", args: { identityId: ME_ID, sessionId: SID, key: other, offset: 0, last: true } }, 10_000, "另一份");
+      assert.ok(await dropRefCopies(rig.rig.exec, "local", SID, [key]));
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), [`${other}.txt`]);
+      assert.ok(await dropRefCopies(rig.rig.exec, "local", SID));
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+
+      const listed = await callHelper<{ workspaces: { sessionRefs?: unknown }[] }>(rig.rig.exec, "local", helper, { cmd: "list", args: { identityId: ME_ID } });
+      assert.ok(listed.workspaces.length > 0 && listed.workspaces.every((workspace) => workspace.sessionRefs === true));
+
+      const { text } = composed("", ["local"]);
+      await writeClaudeSession(rig.rig, rig.workDir, SID, [text.trim(), "好"]);
+      const final = await callHelper<{ workspaces: { sessions: { id: string; title: string }[] }[] }>(rig.rig.exec, "local", helper, { cmd: "list", args: { identityId: ME_ID } });
+      const title = final.workspaces.flatMap((workspace) => workspace.sessions).find((session) => session.id === SID)?.title ?? "";
+      assert.ok(title.includes("本机那条") && !title.includes("referenced_task"), title);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});

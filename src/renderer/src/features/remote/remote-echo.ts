@@ -4,6 +4,7 @@
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteRecord, RemoteSessionRef, RemoteTurn } from "@shared/remote-sessions";
+import { withRefFiles } from "../../../../shared/task-ref.ts";
 import type { RemoteChatData } from "./remote-chat.ts";
 
 export interface RemoteEcho {
@@ -29,7 +30,10 @@ export const ECHO_GRACE_MS = 20_000;
 
 const userIdsOf = (records: readonly RemoteRecord[]): string[] => records.flatMap((record) => (record.role === "user" ? [record.id] : []));
 
-const normalize = (text: string): string => text.replace(/\s+/g, " ").trim();
+const NO_FILES: ReadonlyMap<string, string> = new Map();
+
+/** 记录里的引用标签多了主进程写上的 file，发出去的那句没有 */
+const normalize = (text: string): string => withRefFiles(text, NO_FILES).replace(/\s+/g, " ").trim();
 
 function userTextOf(record: RemoteRecord): string {
   if (record.role !== "user") return "";

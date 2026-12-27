@@ -188,7 +188,8 @@ import { Chip } from "../../shell/Chip";
 import { Menu, menuFooterRowStyle, type MenuItem } from "../../shell/Menu";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { useCloudLinks } from "../../shell/use-cloud-links.ts";
-import { shareScope, type ShareChoice } from "./share-scope.ts";
+import { shareScope, type ShareChoice, type ShareScope } from "./share-scope.ts";
+import { linkedShareScope } from "../remote/linked-ref-send.ts";
 import { ShareScopeStrip } from "./ShareScopeStrip.tsx";
 import { InviteComposerLine } from "../remote/InviteComposerLine.tsx";
 import { draftWithoutInvitation, handOffInvitation, invitationInDraft } from "../remote/invite-handoff.ts";
@@ -395,8 +396,13 @@ export interface RemoteComposerSpec {
   bar: React.ReactNode;
   /** 输入框上方的提示行（谁在用、出错、登录失效…），替换本地会话那几行 */
   notices: React.ReactNode;
-  /** 拖进来的本机任务 / 互联电脑会话：不收（那边的智能体读不了别的会话），调它说一句为什么 */
+  /** 拖进来的本机任务 / 互联电脑会话而 refs 为 null（那台的助手太旧）：不收，调它说一句为什么 */
   onRefusedRef: () => void;
+  /**
+   * 收会话引用：胶囊同本机输入框，上方那几行按那台互联电脑说（linked-ref-send.ts），发送时 RemoteChat 从 scopeRef 取。
+   * null = 不收（那台的助手太旧）
+   */
+  refs: { host: string; scopeRef: { current: ShareScope | null } } | null;
   /** 这条会话的 cloud: 引用（拖它自己进来什么都不算）；拼不出来是 null */
   selfRef: string | null;
 }
@@ -436,9 +442,14 @@ export function ChatView(props: ChatViewProps) {
   const accepts = props.hideComposer !== true && session.usable.length > 0 && !session.readOnly;
   // 文件，或从侧栏拖来的一条任务 / 互联电脑上的会话——都收在整个面板上，落在输入框里的由 Composer 按落点处理
   const selfKey = selfKeyOf(session, props.remote);
-  const carriesFiles = (event: React.DragEvent) => accepts && refDropOf(event.dataTransfer.types, false, selfKey) !== null;
+  const remoteTakesRefs = props.remote !== undefined && props.hideComposer !== true && props.remote.refs !== null && !props.remote.disabled;
+  const carriesFiles = (event: React.DragEvent) => {
+    const kind = refDropOf(event.dataTransfer.types, false, selfKey);
+    if (props.remote !== undefined) return remoteTakesRefs && (kind === "task" || kind === "linked");
+    return accepts && kind !== null;
+  };
   const refusesRef = (event: React.DragEvent) =>
-    props.remote !== undefined && props.hideComposer !== true && refDropOf(event.dataTransfer.types, true, selfKey) === "refuse";
+    props.remote !== undefined && props.hideComposer !== true && props.remote.refs === null && refDropOf(event.dataTransfer.types, true, selfKey) === "refuse";
   // 外来记录（foreign-transcript.tsx）：不给文件范围——它的路径是别的机器上的，不许拿本机的白名单去读
   const foreign = useForeignTranscript();
   // 回答里的本地图、过程缩略图、结尾产物的「打开」按这条会话能看到的目录读（chat-file-scope.ts）
@@ -1186,11 +1197,23 @@ function ChatViewBody(props: {
     const id = session.sessionId ?? session.opened?.id ?? null;
     return id === null ? null : (session.sessions.find((meta) => meta.id === id) ?? session.opened);
   }, [session.sessionId, session.opened, session.sessions]);
+  const remoteRefs = props.remote?.refs ?? null;
   const scope = useMemo(
     () =>
-      props.remote !== undefined || props.orchestrate === true
-        ? null
-        : shareScope({
+      props.remote !== undefined
+        ? remoteRefs === null
+          ? null
+          : linkedShareScope({
+              draft: session.draft,
+              metas: session.sessions,
+              linked: linkedForScope,
+              host: remoteRefs.host,
+              links: cloudLinks,
+              choices: shareChoices.get(scopeSlot) ?? NO_SHARE_CHOICES,
+            })
+        : props.orchestrate === true
+          ? null
+          : shareScope({
             draft: session.draft,
             metas: session.sessions,
             linked: linkedForScope,
@@ -1201,9 +1224,10 @@ function ChatViewBody(props: {
             links: cloudLinks,
             choices: shareChoices.get(scopeSlot) ?? NO_SHARE_CHOICES,
           }),
-    [props.remote, props.orchestrate, session.draft, session.sessions, linkedForScope, session.quotes, writingMeta, session.workspaceId, keepLocalNext, cloudLinks, shareChoices, scopeSlot],
+    [props.remote, remoteRefs, props.orchestrate, session.draft, session.sessions, linkedForScope, session.quotes, writingMeta, session.workspaceId, keepLocalNext, cloudLinks, shareChoices, scopeSlot],
   );
-  session.shareScopeRef.current = scope;
+  if (remoteRefs !== null) remoteRefs.scopeRef.current = scope;
+  else if (props.remote === undefined) session.shareScopeRef.current = scope;
   const chooseShare = useCallback(
     (key: string, choice: ShareChoice) =>
       setShareChoices((current) => {
@@ -2108,9 +2132,11 @@ function ChatViewBody(props: {
       jumpToQuote={() => undefined}
       attachments={[]}
       onAttach={async () => null}
-      tasks={[]}
-      onRefusedRef={remote.onRefusedRef}
+      tasks={remote.refs === null ? [] : taskTargets}
+      linked={remote.refs === null ? undefined : linkedTargets}
+      {...(remote.refs === null ? { onRefusedRef: remote.onRefusedRef } : {})}
       selfKey={selfKeyOf(session, remote)}
+      aboveCard={scope === null || scope.lines.length === 0 ? undefined : <ShareScopeStrip lines={scope.lines} onChoose={chooseShare} />}
       onRemoveAttachment={() => {}}
       onPickFolders={() => {}}
       files={[]}

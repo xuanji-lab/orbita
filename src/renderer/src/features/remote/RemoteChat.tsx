@@ -15,7 +15,12 @@ import type { Messages } from "../../messages-en.ts";
 import { ChatView, Notice, type RemoteComposerSpec } from "../chat/ChatView";
 import { ForeignTranscriptContext } from "../chat/foreign-transcript.tsx";
 import { foreignWhere, type ForeignTranscript } from "../chat/foreign-where.ts";
-import { MirrorCopyContext, RemoteRefsContext, type MirrorCopy } from "./mirror-refs.ts";
+import { CloudTaskRefsContext, MirrorCopyContext, RemoteRefsContext, type MirrorCopy } from "./mirror-refs.ts";
+import type { ShareScope } from "../chat/share-scope.ts";
+import { linkedSendOf, refsAcceptedOn } from "./linked-ref-send.ts";
+import { linkedSessionStore } from "./linked-sessions.ts";
+import { collapseTaskTags, insertLinkedToken, insertTaskToken } from "@shared/task-ref";
+import { REMOTE_SEND_REFS_MAX } from "@shared/remote-sessions";
 import { splitRecords, type SplitRecords } from "../chat/session-states.ts";
 import { UnansweredCallsContext } from "../chat/unanswered-calls.ts";
 import type { ChatSession } from "../chat/useChatSession";
@@ -111,8 +116,8 @@ export function RemoteChat(props: {
     setRemoteDraft({ host: target.host, dir: target.dir, sessionId: target.sessionId, isNew: target.isNew }, draft);
   }, [target.host, target.dir, target.sessionId, target.isNew, draft]);
   const [sending, setSending] = useState(false);
-  // 用自己的模型发出的那句：执行器还在往互联电脑上放时就画成气泡；没发出去也留着，重发就是它
-  const [outgoing, setOutgoing] = useState<{ text: string; at: number } | null>(null);
+  // 用自己的模型发出的那句：执行器还在往互联电脑上放时就画成气泡；没发出去也留着，重发就是它（draft 是带胶囊的原样）
+  const [outgoing, setOutgoing] = useState<{ text: string; at: number; draft: string } | null>(null);
   // 不跟着电脑名字：改名后同一条会话照旧（换一条会话时整个组件重挂）
   useEffect(() => setOutgoing(null), [target.dir, target.sessionId]);
   const [problem, setProblem] = useState<ActionProblem | null>(null);
@@ -214,12 +219,13 @@ export function RemoteChat(props: {
   const putBack = (): void => {
     if (echo === null) return;
     const text = echo.text;
-    setDraft((current) => (current.trim() === "" ? text : `${current}\n\n${text}`));
+    const back = collapseTaskTags(text).text;
+    setDraft((current) => (current.trim() === "" ? back : `${current}\n\n${back}`));
     setPutBackFor(echo.turnId);
   };
   useEffect(() => {
     if (echo === null || echoNow !== "undelivered" || putBackFor === echo.turnId || draft.trim() !== "") return;
-    setDraft(echo.text);
+    setDraft(collapseTaskTags(echo.text).text);
     setPutBackFor(echo.turnId);
   }, [echo, echoNow, putBackFor, draft]);
   // 互联电脑还没报运行态时用发话回的回合 id，停止键马上能用
@@ -229,19 +235,32 @@ export function RemoteChat(props: {
   }, [data, echo, echoNow]);
 
   const composerState = remoteComposerState(shown, mirror !== undefined || target.notMine !== undefined);
+  // 那台的助手认识会话引用才收（快照里的工作区带 sessionRefs）；老助手照旧不收
+  const remoteRefs = useContext(RemoteRefsContext);
+  const refsAccepted = refsAcceptedOn(remoteRefs?.snapshot ?? null, target.host, target.dir);
+  const scopeRef = useRef<ShareScope | null>(null);
   const turn = composerState.kind === "mine" || composerState.kind === "read-only" ? composerState.turn : null;
 
   const send = (): void => {
-    const text = draft.trim() === "" ? (outgoing?.text ?? "") : draft.trim();
-    if (text === "" || sending || pick === null) return;
+    const typed = draft.trim() === "" ? (outgoing?.draft ?? "") : draft.trim();
+    if (typed === "" || sending || pick === null) return;
+    const { text, refs } = refsAccepted
+      ? linkedSendOf({ draft: typed, metas: props.base.sessions, linked: linkedSessionStore.get(), scope: scopeRef.current })
+      : { text: typed, refs: [] };
     setSending(true);
     setProblem(null);
     if (pick.kind === "orbita") {
-      setOutgoing({ text, at: Date.now() });
+      setOutgoing({ text, at: Date.now(), draft: typed });
       setDraft("");
     }
     void api.remote
-      .send({ ...ref, isNew: target.isNew, text, ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choiceNow)) })
+      .send({
+        ...ref,
+        isNew: target.isNew,
+        text,
+        ...(refs.length === 0 ? {} : { refs: refs.slice(0, REMOTE_SEND_REFS_MAX) }),
+        ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choiceNow)),
+      })
       .then((result) => {
         if (result.started) {
           noteSentChoice(ref, result.turnId, choiceNow);
@@ -360,10 +379,11 @@ export function RemoteChat(props: {
       />
     ),
     onRefusedRef: () => setRefused(true),
+    refs: refsAccepted ? { host: target.host, scopeRef } : null,
     selfRef: target.cloudRef ?? null,
     notices: (
       <>
-      {refused && <Notice icon="info">{t.remoteChat.refuseRef(target.host)}</Notice>}
+      {refused && !refsAccepted && <Notice icon="info">{t.remoteChat.refuseRef(target.host)}</Notice>}
       {choosable && pick === null && <Notice icon="info">{t.remoteAgent.noService}</Notice>}
       {choosable && pick?.kind === "orbita" && data.records.length === 0 && echo === null && outgoing === null && (
         <Notice icon="info">{t.remoteAgent.toolsNote(target.host)}</Notice>
@@ -390,6 +410,7 @@ export function RemoteChat(props: {
     () => (mirrorLink === undefined ? null : { host: target.host, dir: target.dir, linkId: mirrorLink }),
     [mirrorLink, target.host, target.dir],
   );
+  const cloudRefs = useMemo(() => ({ host: target.host, localIds: new Set(props.base.sessions.map((meta) => meta.id)) }), [target.host, props.base.sessions]);
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
   const agentLine = useAgentLine(target, sessionAgent ?? (target.isNew && pick?.kind === "orbita" ? agentInfoOf(pick.choice, usable) : undefined));
@@ -398,10 +419,12 @@ export function RemoteChat(props: {
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
         <MirrorCopyContext.Provider value={copy}>
+        <CloudTaskRefsContext.Provider value={cloudRefs}>
           <UnansweredCallsContext.Provider value={unanswered}>
             {comments.wrap(<ChatView session={session} remote={spec} bareHeader scrollToEnd />)}
             <CommentStatusCard status={comments.status} />
           </UnansweredCallsContext.Provider>
+        </CloudTaskRefsContext.Provider>
         </MirrorCopyContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
@@ -500,6 +523,7 @@ export function RemoteReader(props: {
     onSend: noop,
     onStop: noop,
     onRefusedRef: noop,
+    refs: null,
     selfRef: target.cloudRef ?? null,
     bar: null,
     notices: (
@@ -524,6 +548,7 @@ export function RemoteReader(props: {
     () => (mirrorLink === undefined ? null : { host: target.host, dir: target.dir, linkId: mirrorLink }),
     [mirrorLink, target.host, target.dir],
   );
+  const cloudRefs = useMemo(() => ({ host: target.host, localIds: new Set(props.base.sessions.map((meta) => meta.id)) }), [target.host, props.base.sessions]);
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : "others");
   const agentLine = useAgentLine(target, target.agent);
@@ -532,12 +557,14 @@ export function RemoteReader(props: {
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
         <MirrorCopyContext.Provider value={copy}>
+        <CloudTaskRefsContext.Provider value={cloudRefs}>
           <UnansweredCallsContext.Provider value={unanswered}>
             <div className="comment-reader-host">
               {comments.wrap(<ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd excerptJump={passageJump} />)}
               <CommentStatusCard status={comments.status} />
             </div>
           </UnansweredCallsContext.Provider>
+        </CloudTaskRefsContext.Provider>
         </MirrorCopyContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
@@ -591,8 +618,8 @@ function remoteSession(
     addQuotes: () => [],
     removeQuote: noop,
     setQuoteNote: noop,
-    appendTaskRef: noop,
-    appendLinkedRef: noop,
+    appendTaskRef: (task) => setDraft(insertTaskToken(draft, draft.length, task).text),
+    appendLinkedRef: (linked) => setDraft(insertLinkedToken(draft, draft.length, linked).text),
     attachFileRef: noop,
     cwd: null,
     workspaceId: null,

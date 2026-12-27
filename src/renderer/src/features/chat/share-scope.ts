@@ -56,13 +56,13 @@ export function cloudRefHost(ref: string): string | null {
   return match === null ? null : (match[1] ?? null);
 }
 
-function defaultChoice(verdict: ReferenceVerdict): ShareChoice | null {
+export function defaultChoice(verdict: ReferenceVerdict): ShareChoice | null {
   if (verdict === "opens") return "open";
   if (verdict === "kept-local") return "name";
   return null;
 }
 
-function shareOfLine(verdict: ReferenceVerdict, choice: ShareChoice | null): RefShare {
+export function shareOfLine(verdict: ReferenceVerdict, choice: ShareChoice | null): RefShare {
   if (verdict === "elsewhere") return "elsewhere";
   if (verdict === "already") return "open";
   if (verdict === "unavailable") return "name";

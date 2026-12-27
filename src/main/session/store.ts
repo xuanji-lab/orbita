@@ -45,6 +45,8 @@ import {
   isCompactedRecord,
   mergeOpenedRefs,
   parseSessionMeta,
+  withOpenedOnLink,
+  withoutLinkedReferrer,
   pushRecentQuery,
   recentQueriesFromRecords,
   SESSION_INITIAL_RECORDS,
@@ -866,6 +868,25 @@ export class SessionStore {
       const next = mergeOpenedRefs(meta.openedRefs, ids.filter((ref) => ref !== id));
       return next === null ? null : { openedRefs: next };
     });
+  }
+
+  /** 互联电脑上的一条会话引用了它、开给了那台的队友（调用方已按 linkedOpenOnSend 判过）：经 linkId 上传，记下引用者 */
+  addOpenedOnLink(id: string, linkId: string, referrer: string): Promise<void> {
+    return this.update(id, (meta) => {
+      const next = withOpenedOnLink(meta.openedOnLinks, linkId, referrer);
+      return next === null ? null : { openedOnLinks: next };
+    });
+  }
+
+  /** 互联电脑上那条引用者被删了：它开给队友的那些不再因它而开（别的引用者还在的照旧） */
+  async forgetLinkedReferrer(referrer: string): Promise<void> {
+    for (const meta of await this.list()) {
+      if (withoutLinkedReferrer(meta.openedOnLinks, referrer) === null) continue;
+      await this.update(meta.id, (current) => {
+        const next = withoutLinkedReferrer(current.openedOnLinks, referrer);
+        return next === null ? null : { openedOnLinks: next.length === 0 ? undefined : next };
+      });
+    }
   }
 
   /**

@@ -101,6 +101,8 @@ import {
 import { NO_NOTES } from "./notes.ts";
 import { encodePng, longSweepLines, pictureSessionLines, picturesMirrorRecords, type Rgb } from "./fixture-transcripts.ts";
 import { recordsFromClaudeCodeLines } from "./transcript.ts";
+import { refFileKey } from "./linked-refs.ts";
+import { refKeyOf, withRefFiles } from "../../shared/task-ref.ts";
 import { installPercent, type LinkedAgentId, type RemoteAgentInfo, type RunnerInstallState, type RunnerPrepareResult } from "../../shared/remote-agent.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
@@ -113,6 +115,7 @@ import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResu
 import type { TurnOutcome } from "./turns.ts";
 import type { MeHost, MeRename } from "./me-names.ts";
 import { offlineWorkspace } from "./source.ts";
+import { cloudRefOf, currentCloudRef } from "../../shared/remote-sessions.ts";
 import type {
   RemoteAttachedDir,
   RemoteAuthor,
@@ -771,6 +774,7 @@ function fixtureSnapshot(scene: RemoteFixtureScene, now: number): RemoteSnapshot
       ...w,
       ...(attached === undefined ? {} : { attached }),
       ...(w.host === OLD_HELPER_HOST ? {} : { sessionEdits: true as const }),
+      ...(w.host === OLD_HELPER_HOST ? {} : { sessionRefs: true as const }),
       me: meOn(w.host),
       sessions: w.sessions
         .filter((s) => !FIXTURE_DELETED.has(s.id))
@@ -1597,11 +1601,56 @@ function initialAgentChat(summary: RemoteSessionSummary, now: number): ChatState
   return base;
 }
 
+/** 互联电脑那份记录里的会话引用落在哪（同真实一支：同一台上的就地，别的是这条会话名下的文字副本） */
+function fixtureRefPath(sessionId: string, key: string, inPlace: { sessionId: string } | null): string {
+  return inPlace === null ? `/home/dev/.orbita-shared/refs/${sessionId}/${refFileKey(key)}.txt` : `/home/dev/.claude/projects/-home-shared/${inPlace.sessionId}.jsonl`;
+}
+
+function fixtureWithRefFiles(args: RemoteSendArgs, scene: RemoteFixtureScene): RemoteSendArgs {
+  if (args.refs === undefined || args.refs.length === 0) return args;
+  const snapshot = remoteFixture(scene, Date.now());
+  const files = new Map<string, string>();
+  for (const ref of args.refs) {
+    const key = refKeyOf(ref);
+    if (ref.kind === "task") {
+      files.set(key, fixtureRefPath(args.sessionId, key, null));
+      continue;
+    }
+    const wanted = currentCloudRef(snapshot.renamed, ref.ref);
+    const here = snapshot.workspaces.find((w) => w.host === args.host && w.sessions.some((session) => cloudRefOf(w, session) === wanted));
+    const session = here?.sessions.find((candidate) => here !== undefined && cloudRefOf(here, candidate) === wanted);
+    files.set(key, fixtureRefPath(args.sessionId, key, session === undefined ? null : { sessionId: session.id }));
+  }
+  return { ...args, text: withRefFiles(args.text, files) };
+}
+
+/** Sam 发过的一句带着三颗引用：同一台上我的一条、他自己共享在这台上的本机会话、他留在本地只给了名字的一条 */
+function referencesFromSam(seed: string, sessionId: string, at: number): TranscriptItem[] {
+  const ws = fixtureWorkspaceId(HOST, GENERATIVE);
+  const mine = fixtureUuid("generative-me-05");
+  const ema = fixtureUuid("mirror-sam-02");
+  const draft = fixtureUuid("sam-local-lr-draft");
+  const asks = [
+    `对照 <referenced_session ref="cloud:${HOST}/${ws}/${mine}" owner="${ME.name}" title="画训练集大小与 FID 的关系图" share="elsewhere" file="/home/dev/.claude/projects/-home-shared-generative-models/${mine}.jsonl" /> `,
+    `和 <referenced_task id="${ema}" title="试一下 EMA 衰减 0.9999" share="open" file="/home/dev/.orbita-shared/refs/${sessionId}/0000000000000001.txt" />，`,
+    `再参考 <referenced_task id="${draft}" title="学习率的草稿笔记" share="name" />，画记忆化比例随 n 的变化。`,
+  ].join("");
+  return [
+    userItem(`${seed}-u0`, asks, at),
+    assistantText(`${seed}-a0`, "三条都读了。图在 figs/memo_vs_n.pdf：横轴 n（对数），纵轴记忆化比例，EMA 0.9999 的那组单独一条线。", at + 60_000),
+  ];
+}
+
 function initialChatOf(summary: RemoteSessionSummary, now: number): ChatState {
   if (summary.origin !== undefined) return initialMirrorChat(summary, now);
   const seed = summary.id.slice(0, 8);
   const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
   const title = summary.title;
+  if (title.startsWith("Plot memorization ratio vs dataset size")) {
+    base.records.push(...referencesFromSam(seed, summary.id, summary.lastActiveAt - 2 * 60_000));
+    base.authors.push({ recordId: `${seed}-u0`, author: summary.author });
+    return base;
+  }
   if (title.startsWith("推第 3 节的泛化界")) {
     const rounds = 37;
     for (let n = 0; n < rounds; n++) {
@@ -2278,7 +2327,7 @@ export class RemoteChatFixture {
   }
 
   send(args: RemoteSendArgs, options: { byAgent?: boolean } = {}): RemoteSendResult {
-    args = fixtureRef(args);
+    args = fixtureWithRefFiles(fixtureRef(args), this.scene);
     if (args.text.includes("离线") || fixtureHostOffline(this.scene, args.host, Date.now())) return { started: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     if (args.text.includes("没登录")) {
       return { started: false, failure: "no-login", detail: "the Claude Code login on this linked computer has expired (/home/dev/.claude expired 2026-12-02)" };

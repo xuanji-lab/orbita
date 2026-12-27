@@ -186,6 +186,7 @@ import { MirrorService } from "./remote/mirror.ts";
 import { localOutputs } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
+import { readLocalRefSource } from "./remote/linked-refs.ts";
 import { RemoteOutputsService } from "./remote/outputs.ts";
 import { RemoteReviewService } from "./remote/review.ts";
 import { RemoteReviewFixture } from "./remote/fixture-review.ts";
@@ -787,6 +788,10 @@ void app.whenReady().then(async () => {
       : devRunnerSource(app.getAppPath(), join(app.getPath("userData"), "runner-build")),
     onRunnerInstall: broadcastRunnerInstall,
     placeOf: (host) => linkedPlaceOf(host, cloudSetup.cachedProbe(host.id)),
+    refSources: {
+      local: (id) => readLocalRefSource(sessions, id),
+      planOpenOnLinked: (input) => mirror?.planOpenOnLinked(input) ?? Promise.resolve(null),
+    },
   });
   // 合成数据下可以演打包后的样子（只带 Linux 的两份），好看「这台放不了」那一句
   registerRunnerSupplyIpc(() =>
