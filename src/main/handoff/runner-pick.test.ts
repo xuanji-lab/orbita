@@ -18,6 +18,7 @@ function provider(id: string, models: string[], patch: Partial<ProviderDto> = {}
 const ANTHROPIC = provider("anthropic", ["claude-sonnet-4-5", "claude-opus-4-1", "claude-opus-4-5", "claude-haiku-4-5"]);
 const ROUTER = provider("router", ["anthropic/claude-opus-4-5-20251101", "deepseek-chat"]);
 const DEEPSEEK = provider("deepseek", ["deepseek-chat", "deepseek-reasoner"]);
+const CASED = provider("cased", ["claude-opus-4-5", "Opus", "GLM-4.6-Air"]);
 const SUBSCRIPTION = provider("sub", ["claude-opus-9"], { auth: { scheme: "oauth", loggedIn: true, account: null } });
 
 function input(patch: Partial<RunnerPickInput>): RunnerPickInput {
@@ -55,6 +56,12 @@ const ROWS: Row[] = [
   { name: "2 点了型号、我的服务里一字不差：我的服务", model: "deepseek-reasoner", claudeCode: "usable", providers: [DEEPSEEK], expect: { runner: "own", model: "deepseek-reasoner", reason: "model" } },
   { name: "2 点了别名 opus：先于 Claude Code，取最新的", model: "opus", claudeCode: "usable", providers: [ANTHROPIC], expect: { runner: "own", model: "claude-opus-4-5", reason: "model" } },
   { name: "2 别名不看订阅登录那家（带不去）", model: "opus", claudeCode: "usable", providers: [SUBSCRIPTION, ANTHROPIC], expect: { runner: "own", model: "claude-opus-4-5", reason: "model" } },
+  { name: "2 一字不差不分大小写，先于别名：id 带大写的 Opus 被点成 opus，就是它，不取别名会挑的最新那个", model: "opus", claudeCode: "usable", providers: [CASED], expect: { runner: "own", model: "Opus", reason: "model" } },
+  { name: "2 带大写的 id 被点成全小写的完整 id：一字不差", model: "glm-4.6-air", claudeCode: "missing", providers: [CASED], expect: { runner: "own", model: "GLM-4.6-Air", reason: "model" } },
+  { name: "2 型号两头有空格：按去掉空格之后对", model: "  opus ", claudeCode: "usable", providers: [ANTHROPIC], expect: { runner: "own", model: "claude-opus-4-5", reason: "model" } },
+  { name: "4 型号是空串：同没点，发起会话的型号先", model: "", claudeCode: "usable", providers: [DEEPSEEK], expect: { runner: "own", model: "deepseek-chat", reason: "session" } },
+  { name: "4 型号全是空格：同没点", model: "   ", claudeCode: "usable", providers: [DEEPSEEK], expect: { runner: "own", model: "deepseek-chat", reason: "session" } },
+  { name: "4 型号是空格、我的服务带不去：Claude Code 不带 --model", model: "   ", claudeCode: "usable", providers: [SUBSCRIPTION], expect: { runner: "claude-code", reason: "fallback" } },
   { name: "3 点了型号、我的服务里没有、Claude Code 能用：Claude Code 带 --model", model: "opus", claudeCode: "usable", providers: [DEEPSEEK], expect: { runner: "claude-code", model: "opus", reason: "model" } },
   { name: "3 型号对不上、Claude Code 用不了：拒", model: "opus", claudeCode: "missing", providers: [DEEPSEEK], elsewhere: ["labbox", "gpubox"], expect: { refuse: /matching "opus", and Claude Code can't be used.*on "labbox";/ } },
   { name: "4 没点型号：我的服务、发起会话的型号，Claude Code 能用也先它", claudeCode: "usable", providers: [DEEPSEEK], expect: { runner: "own", model: "deepseek-chat", reason: "session" } },

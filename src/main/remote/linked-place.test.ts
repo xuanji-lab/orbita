@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { CloudProbe } from "../../shared/remote-setup.ts";
 import { computerFacts } from "./linked-computers.ts";
 import { linkedAgentFacts, linkedPlaceOf } from "./linked-place.ts";
+import { linkedPlaceBlock } from "../../agent/linked-place-prompt.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -37,6 +38,25 @@ describe("linkedPlaceOf：按最近一次探测说那台电脑", () => {
 
   test("地址没写登录名：账号是 null，不从家目录猜", () => {
     assert.equal(linkedPlaceOf({ name: "gpubox", ssh: "gpubox" }, probe).account, null);
+  });
+
+  test("地址解析不了（多个 @、端口不对、空的）：账号是 null，那一段说 its team account", () => {
+    for (const ssh of ["a@b@gpubox", "dev@gpubox:99999", "", "-oProxyCommand=x"]) {
+      const place = linkedPlaceOf({ name: "gpubox", ssh }, probe);
+      assert.equal(place.account, null, ssh);
+      const block = linkedPlaceBlock({ place, cwd: "/w", attached: [] });
+      assert.ok(block.includes('"gpubox" (Linux), as its team account, home /home/dev, through Orbita.'), block);
+    }
+  });
+
+  test("家目录是空的或不是绝对路径：home 是 null，那一段没有「, home …」", () => {
+    for (const home of ["", "dev", "~/dev", "home/dev"]) {
+      const place = linkedPlaceOf({ name: "gpubox", ssh: "dev@gpubox" }, { ...probe, home });
+      assert.equal(place.home, null, home);
+      const block = linkedPlaceBlock({ place, cwd: "/w", attached: [] });
+      assert.ok(block.includes('as the team account "dev", through Orbita.'), block);
+      assert.doesNotMatch(block, /, home /);
+    }
   });
 
   test("没探过、连不上：四种全是「不知道」，系统 unknown，没有家目录", () => {
