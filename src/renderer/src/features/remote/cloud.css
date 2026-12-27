@@ -908,9 +908,11 @@ button.cl-card {
   flex: none;
   color: inherit;
 }
-/* 「更新」的几个字叠在同一格里，键按最宽的那个排：字换了，键的位置和宽度都不变 */
-.cl-agent-update {
+/* 「更新」的几个字叠在同一格里，键按最宽的那个排、字居中：字换了，键的位置和宽度都不变。
+   两个类压过 .pv-btn 的 inline-flex：样式表的先后不定，单类时三个字会并排、键宽成三倍、字靠左 */
+.pv-btn.cl-agent-update {
   display: inline-grid;
+  gap: 0;
   align-items: center;
   justify-items: center;
 }

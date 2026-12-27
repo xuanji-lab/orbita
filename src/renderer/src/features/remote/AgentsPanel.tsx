@@ -13,7 +13,7 @@ import { useT } from "../../locale.ts";
 import { VendorLogo } from "../settings/VendorLogo";
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
 import { AgentPicker, useInstallEnded } from "./AgentPicker.tsx";
-import { AGENT_LOGOS, orbitaThere } from "./agent-choices.ts";
+import { AGENT_LOGOS, installRunning, orbitaThere } from "./agent-choices.ts";
 import { agentUpdateLabels } from "./agent-update-words.ts";
 import { agentsIpc } from "./agents-ipc.ts";
 import { agentCommandOf, agentLineOf, agentsTabOf, copiesLineOf, loginConfirmBody, type AgentRow, type AgentsTabRow, type LoginConfirm } from "./agents-tab.ts";
@@ -237,6 +237,7 @@ export function AgentsPanel(props: {
       refusals,
       busy: (running.get(computer.name) ?? 0) > 0,
       orbitaThere: orbitaThere(probe, install),
+      orbitaInstalling: installRunning(install),
       pickerAbove: props.pickerAbove,
       loginDirs: props.loginDirRow !== null,
     },

@@ -75,7 +75,7 @@ function full(signIns: Reachable["signIns"] = {}): Reachable {
 
 function tab(extra: Partial<AgentsTabInput> & { probe: Reachable }, t = zh): AgentsTabRow[] {
   return agentsTabOf(
-    { versions: [], updates: new Map(), refusals: new Map(), busy: false, orbitaThere: false, pickerAbove: false, loginDirs: false, ...extra },
+    { versions: [], updates: new Map(), refusals: new Map(), busy: false, orbitaThere: false, orbitaInstalling: false, pickerAbove: false, loginDirs: false, ...extra },
     t,
   );
 }
@@ -168,6 +168,14 @@ describe("最下面的「装」", () => {
     const orbitaOnly = tab({ probe: probe(), orbitaThere: true }).at(-1);
     deepStrictEqual(orbitaOnly, { kind: "install", choices: ["claude-code", "codex", "kimi", "antigravity", "other"], again: true });
     deepStrictEqual(tab({ probe: probe() }), [{ kind: "install", choices: ["orbita", "claude-code", "codex", "kimi", "antigravity", "other"], again: false }]);
+  });
+
+  it("「再装一种」时 Orbita 正在放上去（准备 / 上传 / 核对）：不再列 Orbita；一种都没有时留着它（进度挂在它下面）", () => {
+    const codex = probe({ agents: { tools: ["codex"], runner: false } });
+    deepStrictEqual(tab({ probe: codex, orbitaInstalling: true }).at(-1), { kind: "install", choices: ["claude-code", "kimi", "antigravity", "other"], again: true });
+    deepStrictEqual(tab({ probe: codex, orbitaInstalling: false }).at(-1), { kind: "install", choices: ["orbita", "claude-code", "kimi", "antigravity", "other"], again: true });
+    deepStrictEqual(tab({ probe: probe(), orbitaInstalling: true }).at(-1), { kind: "install", choices: ["orbita", "claude-code", "codex", "kimi", "antigravity", "other"], again: false });
+    deepStrictEqual(tab({ probe: full(), orbitaThere: false, orbitaInstalling: true }).at(-1), { kind: "install-other" });
   });
 
   it("只剩「其他」：不画只有一个选择的选择器，换成「装别的智能体」一行", () => {
@@ -397,6 +405,15 @@ describe("页面：照卡上已有的行、键与样子", () => {
     const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
     ok(/\.cl-agent-update > span \{\s*grid-area: 1 \/ 1;\s*visibility: hidden;\s*\}/.test(css));
     ok(/\.cl-agent-update > span\[data-shown\] \{\s*visibility: visible;\s*\}/.test(css));
+  });
+
+  it("「更新」不被 .pv-btn 的 inline-flex 盖掉（样式表先后不定）：两个类的规则把它排成一格、字居中、没有空隙", () => {
+    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const at = css.indexOf(".pv-btn.cl-agent-update {");
+    ok(at >= 0);
+    const rule = css.slice(at, css.indexOf("}", at));
+    ok(/display: inline-grid;/.test(rule) && /gap: 0;/.test(rule) && /justify-items: center;/.test(rule));
+    ok(!/^\.cl-agent-update \{/m.test(css));
   });
 
   it("选择器只列给它的那几种，三个一排，「装」在最后一排的右端", () => {

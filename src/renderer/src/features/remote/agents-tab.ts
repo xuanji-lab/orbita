@@ -57,6 +57,8 @@ export interface AgentsTabInput {
   busy: boolean;
   /** 这个应用要用的执行器已经放在那边 */
   orbitaThere: boolean;
+  /** 执行器正在往那边放（准备 / 上传 / 核对） */
+  orbitaInstalling: boolean;
   /** 卡上方的状态块已经摆着整个「装哪种智能体」（这台上没有能跑会话的） */
   pickerAbove: boolean;
   /** 「Claude Code 登录目录」那一行今天出不出（loginDirChoicesOf） */
@@ -141,9 +143,11 @@ export function agentsTabOf(input: AgentsTabInput, t: Messages): AgentsTabRow[] 
     if (view.id === "claude-code" && input.loginDirs) rows.push({ kind: "login-dir" });
   }
   if (!input.pickerAbove) {
-    const choices = installChoicesOf(installed, input.orbitaThere);
+    const again = installed.size > 0 || input.orbitaThere;
+    // 「再装一种」时 Orbita 正在放上去就不再列它；一种都没有时它留着，进度挂在它下面
+    const choices = installChoicesOf(installed, input.orbitaThere || (again && input.orbitaInstalling));
     if (choices.length === 1 && choices[0] === "other") rows.push({ kind: "install-other" });
-    else rows.push({ kind: "install", choices, again: installed.size > 0 || input.orbitaThere });
+    else rows.push({ kind: "install", choices, again });
   }
   if (rows.length === 0) rows.push({ kind: "none" });
   return rows;
