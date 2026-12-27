@@ -6656,4 +6656,8 @@ export const zh: Messages = {
       invalid: (computer) => `${lead(computer)}没有接受，什么都没改。`,
     },
   },
+  linkedShare: {
+    action: "共享到互联电脑…",
+    what: "传一份只读副本：这条对话记录（不含子任务），之后自动保持最新。",
+  },
 };

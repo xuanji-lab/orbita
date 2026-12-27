@@ -3,6 +3,8 @@
  */
 import { referredByLink } from "../../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "@shared/remote-setup";
+import type { RemoteSnapshot } from "@shared/remote-sessions";
+import type { CloudTeams } from "@shared/remote-team";
 import type { SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
 import type { Messages } from "../messages-en.ts";
@@ -10,8 +12,9 @@ import type { MenuItem } from "./Menu";
 import type { ChatSession } from "../features/chat/useChatSession";
 import { chatShareMainItems, chatShareStepItems, type ChatShareActions, type ChatShareStep, type ChatShareTarget } from "../features/chat/chat-share.ts";
 import { copySessionIdItem } from "./session-id-copy.ts";
+import { linkedShareMainItems, linkedShareStepItems, type LinkedShareActions, type LinkedShareState, type LinkedShareStep } from "./linked-share-items.ts";
 
-export type SessionMenuStep = "main" | "move" | "delete" | "archive" | "keep-local" | ChatShareStep;
+export type SessionMenuStep = "main" | "move" | "delete" | "archive" | "keep-local" | ChatShareStep | LinkedShareStep;
 
 export type SessionMenuOps = Pick<ChatSession, "pinSession" | "exportSession" | "removeSession" | "archiveSession" | "setSessionKeepLocal">;
 
@@ -21,6 +24,17 @@ export interface SessionMenuScope {
   chatShare?: { targets: readonly ChatShareTarget[]; onToTask: (chatId: string, workspaceId: string) => void } | undefined;
   /** 被共享着的会话引用、开给了同伴（自己不在共享着的工作区里）→ 也给「留在本地」 */
   referred?: boolean | undefined;
+  /** 单独共享到互联电脑要看的几样；缺席 = 没有这一项 */
+  linked?: LinkedShareScope | undefined;
+}
+
+export interface LinkedShareScope {
+  /** null = 互联没配 */
+  remote: RemoteSnapshot | null | "loading";
+  teams: CloudTeams | null;
+  links: readonly CloudLinkView[];
+  now: number;
+  onOpenCloudSettings: () => void;
 }
 
 export interface SessionMenuInput {
@@ -39,6 +53,8 @@ export interface SessionMenuInput {
   workbenchFiles: number | null;
   chatTargets: readonly ChatShareTarget[];
   chatActions: ChatShareActions;
+  /** 单独共享到互联电脑（linked-share-items.ts）；缺席 = 菜单里没有这一项 */
+  linked?: { state: LinkedShareState; actions: LinkedShareActions } | undefined;
   workspaces: readonly Workspace[];
   moveIds: readonly string[];
   onMove: (ids: readonly string[], target: string | null) => void;
@@ -150,6 +166,9 @@ export function sessionMenuItems(input: SessionMenuInput): MenuItem[] {
   if (step === "chat-share" || step === "chat-to-task" || step === "chat-keep-local") {
     return chatShareStepItems(step, input.chatTargets, t, input.chatActions);
   }
+  if ((step === "linked-share" || step === "linked-stop") && input.linked !== undefined) {
+    return linkedShareStepItems(step, input.linked.state, t, input.linked.actions);
+  }
   if (step === "move") {
     // 批量时不打勾：一批里可能来自不同工作区
     return moveTargetItems(t, input.workspaces, input.moveIds, input.moveIds.length > 1 ? undefined : meta.workspaceId, input.onMove);
@@ -195,6 +214,7 @@ export function sessionMenuItems(input: SessionMenuInput): MenuItem[] {
     },
     copySessionIdItem(meta.id, input.idCopied, t, input.onCopyId),
     ...chatShareMainItems(meta, input.chatTargets, t, input.chatActions),
+    ...(input.linked === undefined ? [] : linkedShareMainItems(input.linked.state, t, input.linked.actions)),
     // 共享这条不确认（一步）：同取消归档，是一次恢复；留在本地两段式（说清已看到的收不回）
     ...(input.referred
       ? [{ id: "keep-local", label: t.sidebar.keepLocal, icon: "lock" as const, keepOpen: true, onSelect: () => input.setStep("keep-local") }]

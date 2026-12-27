@@ -31,6 +31,8 @@ import {
   parseMirrorFilesIndex,
   parseMirrorLink,
   parseMirrorSessionMeta,
+  sessionLinkKey,
+  sessionOfLinkKey,
   type MirrorFilesIndex,
   type MirrorSource,
   type ReferenceLinkAt,
@@ -445,7 +447,15 @@ export class MirrorService {
   }
 
   onRemoved(id: string): void {
+    const single = this.runtimes.get(sessionLinkKey(id));
+    if (single !== undefined && !single.link.pendingUnlink) void this.unlinkRemoved(id, single.link.localWorkspaceId);
     this.touch(id, false);
+  }
+
+  /** 单独共享的会话删掉了：关联整个删掉（同停止共享，连不上就等连上再删）。只认盘上确实没有了 */
+  private async unlinkRemoved(id: string, key: string): Promise<void> {
+    if ((await this.deps.sessions.readMeta(id).catch(() => undefined)) !== null) return;
+    await this.unlink({ localWorkspaceId: key }).catch(() => undefined);
   }
 
   onPhase(id: string): void {
@@ -540,6 +550,8 @@ export class MirrorService {
   }
 
   private linkOf(meta: SessionMeta | undefined): LinkRuntime | null {
+    const single = meta === undefined ? undefined : this.runtimes.get(sessionLinkKey(meta.id));
+    if (meta !== undefined && single !== undefined && !single.link.pendingUnlink && isMirroredSession(meta, single.link.localWorkspaceId, single.link.linkId)) return single;
     const workspaceId = meta === undefined ? null : mirrorWorkspaceOf(meta);
     if (meta === undefined || workspaceId === null) return null;
     const rt = this.runtimes.get(workspaceId);
@@ -580,7 +592,11 @@ export class MirrorService {
     if (this.runtimes.has(args.localWorkspaceId)) {
       return { ok: false, failure: "already-linked", detail: "this workspace is already shared (or still being unshared)" };
     }
-    if (!(await this.deps.hasLocalWorkspace(args.localWorkspaceId))) {
+    const sessionId = sessionOfLinkKey(args.localWorkspaceId);
+    if (sessionId !== null) {
+      const problem = await this.singleProblem(sessionId);
+      if (problem !== null) return { ok: false, failure: "not-found", detail: problem };
+    } else if (!(await this.deps.hasLocalWorkspace(args.localWorkspaceId))) {
       return { ok: false, failure: "not-found", detail: `no local workspace ${args.localWorkspaceId}` };
     }
     const config = await loadRemoteConfig(this.deps.configPath);
@@ -636,6 +652,19 @@ export class MirrorService {
     this.emit();
     this.schedule(rt, 0);
     return { ok: true };
+  }
+
+  /** 单独共享一条会话之前：它在、能单独成一份副本、没有随所在的工作区（或放进的工作区）共享着 */
+  private async singleProblem(sessionId: string): Promise<string | null> {
+    const meta = (await this.deps.sessions.list()).find((candidate) => candidate.id === sessionId);
+    if (meta === undefined) return `no local session ${sessionId}`;
+    if (!isMirroredSession(meta, sessionLinkKey(sessionId), null)) return "only a root session can be shared on its own";
+    const workspaceId = mirrorWorkspaceOf(meta);
+    const own = workspaceId === null ? undefined : this.runtimes.get(workspaceId);
+    if (own !== undefined && !own.link.pendingUnlink && isMirroredSession(meta, own.link.localWorkspaceId, own.link.linkId)) {
+      return "this session is already shared with its workspace";
+    }
+    return null;
   }
 
   /** deleted = false：连不上，记着，退避重试 */

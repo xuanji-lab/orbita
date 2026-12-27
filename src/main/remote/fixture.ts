@@ -101,6 +101,7 @@ import { installPercent, type LinkedAgentId, type RemoteAgentInfo, type RunnerIn
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
+import { sessionOfLinkKey } from "../../shared/cloud-mirror.ts";
 import { filesBlockOf } from "../../shared/prompt-attachments.ts";
 import { mismatchDetail, notFoundAfterWrite, sshFingerprint, type OfferedHostKey } from "./host-key.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
@@ -2720,8 +2721,10 @@ export class RemoteSetupFixture {
     const target = fixtureSnapshot(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === args.cloudWorkspaceId);
     if (target === undefined) return { ok: false, failure: "unknown-workspace", detail: args.cloudWorkspaceId };
     const linkId = `lk-${createHash("sha1").update(`orbita-fixture-local-link:${args.localWorkspaceId}:${String(++this.linkSeq)}`).digest("hex").slice(0, 16)}`;
-    FIXTURE_OWN_LINKS.set(target.id, linkId);
-    FIXTURE_LAST_OWN_LINKS.set(target.id, linkId);
+    if (sessionOfLinkKey(args.localWorkspaceId) === null) {
+      FIXTURE_OWN_LINKS.set(target.id, linkId);
+      FIXTURE_LAST_OWN_LINKS.set(target.id, linkId);
+    }
     this.linkViews.set(args.localWorkspaceId, {
       localWorkspaceId: args.localWorkspaceId,
       linkId,

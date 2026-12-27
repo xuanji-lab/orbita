@@ -6,6 +6,9 @@ import { chatSharedIn, type ChatShareActions, type ChatShareTarget } from "../fe
 import type { MenuItem } from "./Menu";
 import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { sessionMenuItems, type SessionMenuScope, type SessionMenuStep } from "./session-menu-items.ts";
+import { sessionLinkKey } from "../../../shared/cloud-mirror.ts";
+import type { CloudComputer, CloudLinkView } from "@shared/remote-setup";
+import { linkedShareOffered, linkedShareTargets, singleShareLink, type LinkedShareActions, type LinkedShareTarget } from "./linked-share-items.ts";
 import { useT } from "../locale.ts";
 
 /** 「已复制」的对勾停一会儿再退回「复制会话 id」 */
@@ -43,6 +46,10 @@ export function useSessionMenu(props: {
   chatShared: ChatShareTarget | null;
   /** 经引用开给同伴：行尾的「经引用」与菜单里的「留在本地」都按它 */
   referred: boolean;
+  /** 单独共享着（不在停止中）的那条关联：行尾画共享记号 */
+  singleShared: CloudLinkView | null;
+  /** 单独共享的两步说的话长，菜单放宽到工作区共享那么宽 */
+  wide: boolean;
 } {
   const t = useT();
   const { meta, session, scope } = props;
@@ -58,6 +65,67 @@ export function useSessionMenu(props: {
     share: (workspaceId) => session.setChatShare(meta.id, workspaceId),
     toTask: (workspaceId) => scope.chatShare?.onToTask(meta.id, workspaceId),
   };
+  const linkedScope = scope.linked;
+  const singleLink = linkedScope === undefined ? undefined : singleShareLink(meta, linkedScope.links);
+  const singleShared = singleLink !== undefined && singleLink.state !== "pending-unlink" ? singleLink : null;
+  const linkedOn =
+    linkedScope !== undefined &&
+    linkedShareOffered({ meta, remote: linkedScope.remote, link: singleLink, inSharedWorkspace: scope.shared === true, chatTargets: chatTargets.length });
+  const [computers, setComputers] = useState<CloudComputer[] | null>(null);
+  const [linkedBusy, setLinkedBusy] = useState(false);
+  const [linkedNote, setLinkedNote] = useState<string | null>(null);
+  const linkedFail = (cause: unknown): void => setLinkedNote(cause instanceof Error ? cause.message : String(cause));
+  const linkedActions: LinkedShareActions = {
+    setStep: (next) => {
+      setLinkedNote(null);
+      setStep(next);
+      if (next === "linked-share") void api.remoteSetup.get().then((settings) => setComputers(settings.computers)).catch(linkedFail);
+    },
+    share: (target: LinkedShareTarget) => {
+      if (linkedBusy || target.computerId === null) return;
+      setLinkedBusy(true);
+      setLinkedNote(t.share.sharing);
+      void api.remoteSetup
+        .linkWorkspace({ localWorkspaceId: sessionLinkKey(meta.id), computerId: target.computerId, cloudWorkspaceId: target.cloudWorkspaceId })
+        .then((result) => {
+          if (!result.ok) {
+            setLinkedNote(t.share.failed[result.failure](target.host));
+            return;
+          }
+          setLinkedNote(null);
+          setStep("main");
+        })
+        .catch(linkedFail)
+        .finally(() => setLinkedBusy(false));
+    },
+    stop: () => {
+      if (linkedBusy) return;
+      setLinkedBusy(true);
+      void api.remoteSetup
+        .unlinkWorkspace({ localWorkspaceId: sessionLinkKey(meta.id) })
+        .then(() => {
+          setLinkedNote(null);
+          setStep("main");
+        })
+        .catch(linkedFail)
+        .finally(() => setLinkedBusy(false));
+    },
+    openSettings: () => linkedScope?.onOpenCloudSettings(),
+  };
+  const remoteNow = linkedScope?.remote;
+  const linked =
+    !linkedOn || linkedScope === undefined
+      ? undefined
+      : {
+          state: {
+            link: singleLink,
+            targets: remoteNow === undefined || remoteNow === null || remoteNow === "loading" ? [] : linkedShareTargets(remoteNow, computers, linkedScope.teams),
+            busy: linkedBusy,
+            note: linkedNote,
+            now: linkedScope.now,
+          },
+          actions: linkedActions,
+        };
   const [localComments, setLocalComments] = useState(0);
   /** 删除确认步要说的「工作台里有几个文件」；null = 没拉到或里面没文件 */
   const [workbenchFiles, setWorkbenchFiles] = useState<number | null>(null);
@@ -94,6 +162,7 @@ export function useSessionMenu(props: {
     workbenchFiles,
     chatTargets,
     chatActions,
+    linked,
     workspaces: session.workspaces,
     moveIds: props.moveIds,
     onMove: props.onMove,
@@ -108,7 +177,8 @@ export function useSessionMenu(props: {
   });
   const beforeToggle = (open: boolean): void => {
     exitDeleteStep();
+    setLinkedNote(null);
     if (!open && localOnly) void api.localComments.count([meta.id]).then(setLocalComments).catch(() => setLocalComments(0));
   };
-  return { items, beforeToggle, localOnly, chatShared, referred };
+  return { items, beforeToggle, localOnly, chatShared, referred, singleShared, wide: step === "linked-share" || step === "linked-stop" };
 }

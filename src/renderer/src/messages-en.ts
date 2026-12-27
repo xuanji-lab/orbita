@@ -7037,6 +7037,10 @@ export const en = {
       invalid: (computer: string) => `${computer} didn't accept that. Nothing changed.`,
     },
   },
+  linkedShare: {
+    action: "Share to a linked computer…",
+    what: "Uploads a read-only copy of this conversation (sub-tasks excluded) and keeps it up to date.",
+  },
 };
 
 export type Messages = typeof en;

@@ -41,8 +41,9 @@ import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
 import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
-import { moveTargetItems, referredSessionIds } from "./session-menu-items.ts";
+import { moveTargetItems, referredSessionIds, type LinkedShareScope } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
+import { shareStateLine } from "./share-text.ts";
 import { linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
 import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
@@ -285,6 +286,8 @@ export function Sidebar(props: {
   const chatShare = { targets: chatShareTargets(cloudLinks, session.workspaces), onToTask: props.onChatToTask };
   // 被共享着的会话引用、开给了同伴的（不在共享着的工作区里）：行尾画「经引用」，菜单给「留在本地」
   const referredIds = useMemo(() => referredSessionIds(session.sessions, cloudLinks), [session.sessions, cloudLinks]);
+  const teams = useTeams();
+  const { onOpenCloudSettings } = props;
   // 收起态页头点「新任务」（App 发的 nonce 信号）：展开后 TASKS 组跟着展开，
   // 新会话不落进收着的组里（与工具栏左胶囊「新任务」同一条纪律，信号从 App 来）
   useEffect(() => {
@@ -627,8 +630,10 @@ export function Sidebar(props: {
     return null;
   }
 
+  const linkedShare: LinkedShareScope = { remote, teams, links: cloudLinks, now, onOpenCloudSettings };
   return (
     <ReferredContext.Provider value={referredIds}>
+    <LinkedShareContext.Provider value={linkedShare}>
     <aside
       ref={asideRef}
       className="sidebar"
@@ -1140,12 +1145,16 @@ export function Sidebar(props: {
         zIndex: 5,
       }}
     />
+    </LinkedShareContext.Provider>
     </ReferredContext.Provider>
   );
 }
 
 /** 被共享着的会话引用、开给了同伴的会话 id（referredByLink）；Sidebar 根上给，会话行读 */
 const ReferredContext = createContext<ReadonlySet<string>>(new Set());
+
+/** 行菜单「共享到互联电脑…」要看的快照、团队与关联；Sidebar 根上给，会话行读。缺席 = 没有这一项 */
+const LinkedShareContext = createContext<LinkedShareScope | undefined>(undefined);
 
 /**
  * 一个工作区，连同它自己的会话。
@@ -2852,12 +2861,13 @@ function SessionRow(props: {
   const { meta, session } = props;
   const [editing, setEditing] = useState(false);
   const referredIds = useContext(ReferredContext);
-  const { items, beforeToggle, localOnly, chatShared, referred } = useSessionMenu({
+  const linkedShare = useContext(LinkedShareContext);
+  const { items, beforeToggle, localOnly, chatShared, referred, singleShared, wide } = useSessionMenu({
     meta,
     session,
     moveIds: props.moveIds,
     onMove: props.onMove,
-    scope: { shared: props.shared, chatShare: props.chatShare, referred: referredIds.has(meta.id) },
+    scope: { shared: props.shared, chatShare: props.chatShare, referred: referredIds.has(meta.id), linked: linkedShare },
     onRename: () => setEditing(true),
     handoff: props.handoff,
   });
@@ -2917,6 +2927,8 @@ function SessionRow(props: {
               ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}`
               : chatShared !== null
                 ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.chatSharedTip(chatShared.name)}`
+              : singleShared !== null
+                ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.share.statusTip(singleShared.computerName, singleShared.cloudWorkspaceName, shareStateLine(singleShared, Date.now(), t))}`
               : referred
                 ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.referredTip}`
                 : t.time.lastActiveAt(meta.updatedAt)
@@ -2964,6 +2976,12 @@ function SessionRow(props: {
               <span>{chatShared.name}</span>
             </span>
           )}
+          {singleShared !== null && (
+            <span className="task-row-local task-row-shared-in" data-single-shared={singleShared.cloudWorkspaceId}>
+              <Icon name="server" size={11} strokeWidth={1.8} />
+              <span>{singleShared.cloudWorkspaceName}</span>
+            </span>
+          )}
           {referred && (
             <span className="row-referred" data-referred>
               {t.sidebar.referred}
@@ -3002,7 +3020,7 @@ function SessionRow(props: {
             // 200 装不下「Delete permanently」+ 工作台文件数 hint，label 会被截成半句
             placement="right"
             panelMinWidth={160}
-            panelMaxWidth={240}
+            panelMaxWidth={wide ? 320 : 240}
             trigger={({ open, toggle }) => (
               <IconButton
                 label={meta.kind === "chat" ? t.sidebar.chatActions : t.sidebar.taskActions}

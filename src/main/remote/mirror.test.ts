@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import { sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { SessionStore } from "../session/store.ts";
@@ -1535,5 +1536,123 @@ describe("共享上传：删副本只认正面证据，作废的运行时不再�
     assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
     assert.deepEqual(await readdir(join(h.rig.home, ".orbita-shared", "mirrors")), [".trash"]);
     assert.ok(!(await everythingOnCloud()).includes(linkId));
+  });
+});
+
+describe("共享上传：单独共享一条会话（不经本机工作区）", () => {
+  const ONE_SECRET = "单独共享的那条-4c1a";
+
+  async function linkOne(id: string): Promise<string> {
+    const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(id), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    assert.deepEqual(result, { ok: true });
+    const link = (await loadRemoteConfig(h.configPath))?.links.find((entry) => entry.localWorkspaceId === sessionLinkKey(id));
+    assert.ok(link !== undefined);
+    return link.linkId;
+  }
+
+  async function cloudMetaOf(linkId: string, id: string): Promise<Record<string, unknown>> {
+    const path = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${id}.meta.json`);
+    return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+  }
+
+  test("「任务」下的一条：只传它自己的对话（图片不传、子任务不传、同在「任务」下的别的会话不传），之后接着写的随写随传", async () => {
+    await h.store.ensureSession(meta(S1, null, { title: "要共享的" }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    await h.store.record(S1, imageItem());
+    await h.store.ensureSession(meta(S2, null, { parentId: S1 }));
+    await h.store.record(S2, userItem("子任务的内容"));
+    await h.store.ensureSession(meta(S3, null));
+    await h.store.record(S3, userItem("同在任务下的另一条"));
+    await h.store.ensureSession(meta(S4, WS_PRIVATE));
+    await h.store.record(S4, userItem(SECRET));
+    const linkId = await linkOne(S1);
+    await settled(linkId, S1);
+    assert.deepEqual(await cloudIds(linkId), [S1]);
+    const link = JSON.parse(await readFile(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "link.json"), "utf8")) as Record<string, unknown>;
+    assert.equal(link["cloudWorkspaceId"], CLOUD_WS);
+    assert.equal(link["ownerId"], ME, "署我的名");
+    const copy = await cloud(linkId, S1);
+    assert.ok(copy !== null && copy.text.includes(ONE_SECRET));
+    assert.ok(!copy.text.includes("UElYRUxTLXNlY3JldA=="), "图片数据不出本机");
+    const everything = await everythingOnCloud();
+    for (const secret of ["子任务的内容", "同在任务下的另一条", SECRET]) assert.ok(!everything.includes(secret), secret);
+    await h.store.record(S1, userItem("接着说的-9e"));
+    await settled(linkId, S1);
+    assert.ok((await cloud(linkId, S1))?.text.includes("接着说的-9e"));
+    assert.ok(!h.pushes.some((ids) => ids.some((id) => id !== S1)), "推送里从没有别的会话");
+  });
+
+  test("聊天、在没共享的工作区里的任务、留在本地过的任务都能单独共享；聊天的副本带聊天标记", async () => {
+    await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
+    await h.store.record(S1, userItem("聊天"));
+    await h.store.ensureSession(meta(S2, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S2, userItem("私有工作区里的任务"));
+    const chatLink = await linkOne(S1);
+    await settled(chatLink, S1);
+    assert.equal((await cloudMetaOf(chatLink, S1))["kind"], "chat");
+    const taskLink = await linkOne(S2);
+    await waitFor(() => inSync(taskLink, S2), 5000, "task in an unshared workspace uploaded");
+    assert.deepEqual(await cloudIds(taskLink), [S2]);
+  });
+
+  test("拒：子会话、没有的会话、随所在工作区共享着的会话；同一条不共享两次", async () => {
+    await h.store.ensureSession(meta(S1, null));
+    await h.store.ensureSession(meta(S2, null, { parentId: S1 }));
+    await h.store.ensureSession(meta(S3, WS_SHARED));
+    await linkShared();
+    const one = (id: string) => h.mirror.link({ localWorkspaceId: sessionLinkKey(id), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    const failureOf = async (id: string): Promise<string | null> => {
+      const result = await one(id);
+      return result.ok ? null : result.failure;
+    };
+    assert.equal(await failureOf(S2), "not-found");
+    assert.equal(await failureOf(S4), "not-found");
+    assert.equal(await failureOf(S3), "not-found");
+    assert.deepEqual(await one(S1), { ok: true });
+    assert.equal(await failureOf(S1), "already-linked");
+    assert.equal((await loadRemoteConfig(h.configPath))?.links.length, 2);
+  });
+
+  test("停止共享：副本删掉；连不上时先记着（重启也记得），连上就删", async () => {
+    await h.store.ensureSession(meta(S1, null));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const linkId = await linkOne(S1);
+    await settled(linkId, S1);
+    h.offline = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: sessionLinkKey(S1) }), { ok: true, deleted: false });
+    assert.equal(h.views[0]?.state, "pending-unlink");
+    await h.store.record(S1, userItem("停了之后写的"));
+    await h.restart();
+    h.offline = false;
+    await waitFor(async () => (await readdir(join(h.rig.home, ".orbita-shared", "mirrors"))).every((name) => name === ".trash"), 5000, "deleted once reachable");
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 5000, "local link dropped");
+    assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
+  });
+
+  test("归档：副本留着、带归档标记（队友照样读得到）；删除：整个关联删掉，副本不剩", async () => {
+    await h.store.ensureSession(meta(S1, null));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const linkId = await linkOne(S1);
+    await settled(linkId, S1);
+    await h.store.setArchived(S1, true);
+    await waitFor(async () => (await cloudMetaOf(linkId, S1))["archived"] === true, 5000, "archived mark");
+    assert.ok(await inSync(linkId, S1));
+    await h.store.remove(S1);
+    await waitFor(async () => (await readdir(join(h.rig.home, ".orbita-shared", "mirrors"))).every((name) => name === ".trash"), 5000, "link removed with the session");
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 5000, "local link dropped");
+    assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
+  });
+
+  test("删除时连不上：等连上再删（同停止共享）", async () => {
+    await h.store.ensureSession(meta(S1, null));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const linkId = await linkOne(S1);
+    await settled(linkId, S1);
+    h.offline = true;
+    await h.store.remove(S1);
+    await waitFor(async () => h.views[0]?.state === "pending-unlink", 5000, "pending unlink while offline");
+    h.offline = false;
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "removed once reachable");
+    assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
   });
 });
