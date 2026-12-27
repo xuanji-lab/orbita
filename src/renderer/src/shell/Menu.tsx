@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
 import { isMenuDismissKey } from "./escape-key.ts";
 import { placeMenu, type MenuBox, type MenuPlacementSide } from "./menu-position";
+import { filterMenuItems } from "./menu-items.ts";
 import { useT } from "../locale.ts";
 
 export interface MenuItem {
@@ -66,6 +67,11 @@ export interface MenuItem {
   /** 分组头：菜单里一节的小标题（如模型菜单的厂商名）。不可选、不抢焦点，样式同设置面的节标题 */
   header?: boolean;
   /**
+   * 分组头改用菜单底下说明那一档字（xs、常规、三级墨），也不留图标槽，左缘就是行首头像格的左缘。
+   * 给一张卡片里已经有说明句、不想再多一档字的菜单用
+   */
+  headerNote?: boolean;
+  /**
    * 分隔线：两组之间的一条 1px 细线（右栏「更多」菜单按入口的类分组，组与组之间用它）。
    * 不是一行——没有文字、不可选、不抢键盘焦点，只占一条线加上下留白；除 `id` 外的字段都被忽略。
    * 搜索过滤时被丢掉（分隔只在完整清单里有意义）。
@@ -79,42 +85,6 @@ export interface MenuItem {
    */
   keepOpen?: boolean;
   onSelect?: () => void;
-}
-
-/**
- * 搜索过滤（searchable 菜单用）：命中行保留；组头跟着走——组内有命中就带组头，
- * 组头名自己命中（按厂商搜）就整组保留。q 为空原样返回。
- */
-function filterMenuItems(items: MenuItem[], q: string): MenuItem[] {
-  if (q === "") return items;
-  const hit = (label: string) => label.toLowerCase().includes(q);
-  const out: MenuItem[] = [];
-  let header: MenuItem | null = null;
-  let all: MenuItem[] = [];
-  let matched: MenuItem[] = [];
-  const flush = () => {
-    if (header !== null) {
-      if (hit(header.label)) out.push(header, ...all);
-      else if (matched.length > 0) out.push(header, ...matched);
-    } else {
-      out.push(...matched);
-    }
-    header = null;
-    all = [];
-    matched = [];
-  };
-  for (const item of items) {
-    if (item.rule === true) continue;
-    if (item.header === true) {
-      flush();
-      header = item;
-    } else {
-      all.push(item);
-      if (hit(item.label) || (item.searchText !== undefined && hit(item.searchText))) matched.push(item);
-    }
-  }
-  flush();
-  return out;
 }
 
 /** 悬停打开的菜单：光标离开后多久关。够穿过那道缝，又不至于像粘住了 */
@@ -183,6 +153,11 @@ export function Menu(props: {
    * 当前格请挂 `aria-selected="true"`：打开（与高度落定）时这里把它带进左栏的视野。
    */
   rail?: React.ReactNode;
+  /**
+   * 搜索框下、左栏与清单之上的一节，占满卡片宽：左栏只管下面的清单，这一节不归它管。
+   * 同样被搜索筛、键盘光标先走这一节再走清单。没有左栏时不必用它，直接放进 items
+   */
+  headItems?: readonly MenuItem[];
   /**
    * 行清单的**定高**（显示几行的量）：给了它就是定高卡片。
    *
@@ -299,12 +274,13 @@ export function Menu(props: {
      * 在 JS 里再写一遍数字，改了 CSS 这边就静默错位。
      *
      * 探针不能取「第一个子元素」：清单的第一个子元素是宽度尺（高 0），不是行。
-     * 拿行按钮（空清单时退到空态那一段，它也有行高）。
+     * 拿行按钮里最高的那一档（空清单时退到空态那一段，它也有行高）：组头与置顶的单行行矮一档，
+     * 排在最前面时按它量，六行的卡片就矮到装不下两行模型。
      */
-    const probe =
-      listRef.current?.querySelector<HTMLElement>("button") ??
-      (listRef.current?.lastElementChild as HTMLElement | null);
-    const rowHeight = probe === null || probe === undefined ? 0 : parseFloat(getComputedStyle(probe).minHeight) || 0;
+    const rows = [...(listRef.current?.querySelectorAll<HTMLElement>("button") ?? [])];
+    const fallback = listRef.current?.lastElementChild as HTMLElement | null | undefined;
+    const probes = rows.length > 0 ? rows : fallback === null || fallback === undefined ? [] : [fallback];
+    const rowHeight = Math.max(0, ...probes.map((probe) => parseFloat(getComputedStyle(probe).minHeight) || 0));
     const fixed = props.listRows !== undefined;
     const naturalHeight =
       body === null
@@ -351,6 +327,7 @@ export function Menu(props: {
   // 内容，不先量就只能猜。这一步必须在浏览器绘制前做完，否则会看到菜单跳一下。
   // 搜索过滤改变行数时同样要重量——deps 里的 visible.length 就是为此
   const visible = filterMenuItems(props.items, query.trim().toLowerCase());
+  const visibleHead = filterMenuItems(props.headItems ?? [], query.trim().toLowerCase());
   useLayoutEffect(() => {
     if (!open) return;
     positionMenu();
@@ -361,7 +338,7 @@ export function Menu(props: {
       if (props.searchable === true) searchRef.current?.focus();
       else menuRef.current?.focus();
     }
-  }, [open, visible.length, positionMenu, props.searchable]);
+  }, [open, visible.length, visibleHead.length, positionMenu, props.searchable]);
 
   useEffect(() => {
     if (!open) return;
@@ -412,7 +389,7 @@ export function Menu(props: {
   }, [open, positionMenu]);
 
   // 键盘导航与渲染都走**过滤后**的清单——搜索时 cursor 与 Enter 只在可见项里打转
-  const enabled = visible.filter(
+  const enabled = [...visibleHead, ...visible].filter(
     (item) => item.disabled !== true && item.fact !== true && item.header !== true && item.rule !== true,
   );
   /** 打开时光标落在**当前项**上。落在第一项会让人以为选中的是第一项。 */
@@ -643,6 +620,22 @@ export function Menu(props: {
               它也是量自然高度的那个元素：scrollHeight 不受封顶影响。
               有左栏时两栏并排：左栏是几个格子，自己也能滚（厂商多的人），但两栏滚的是各自的。
             */}
+            {visibleHead.length > 0 && (
+              <div style={{ flex: "none", display: "flex", flexDirection: "column" }}>
+                {visibleHead.map((item) => (
+                  <MenuRow
+                    key={item.id}
+                    item={item}
+                    cursor={enabled[active]?.id === item.id}
+                    onHover={() => {
+                      const index = enabled.findIndex((candidate) => candidate.id === item.id);
+                      if (index >= 0) setActive(index);
+                    }}
+                    onSelect={() => choose(item)}
+                  />
+                ))}
+              </div>
+            )}
             <div
               ref={bodyRef}
               style={{ display: "flex", flex: "1 1 auto", minWidth: 0, minHeight: 0, gap: "var(--space-1)" }}
@@ -690,7 +683,7 @@ export function Menu(props: {
                     ))}
                   </div>
                 )}
-              {visible.length === 0 && (
+              {visible.length === 0 && (query.trim() === "" || visibleHead.length === 0) && (
                 <div
                   style={{
                     // 空态也占一行：卡片是定高的，空清单时它不能瘪下去
@@ -772,6 +765,7 @@ function MenuRow(props: {
   const { item } = props;
   const fact = item.fact === true;
   const header = item.header === true;
+  const note = header && item.headerNote === true;
   const disabled = item.disabled === true || fact || header;
   const row = (
     <button
@@ -794,7 +788,7 @@ function MenuRow(props: {
         // label 和 hint 合用中间这一列（见下面的内层 flex）：hint 太长会把
         // label 挤没，就是这一行的宽度分配方式（2026-09-23 修复）。
         // 有头像的行（模型卡片）首列放 32px 头像，留 2px 给选中的那圈描边
-        gridTemplateColumns: item.avatar === undefined ? "14px minmax(0,1fr) auto" : "34px minmax(0,1fr) auto",
+        gridTemplateColumns: note ? "minmax(0,1fr) auto" : item.avatar === undefined ? "14px minmax(0,1fr) auto" : "34px minmax(0,1fr) auto",
         alignItems: "center",
         gap: "var(--space-2)",
         width: "100%",
@@ -838,8 +832,16 @@ function MenuRow(props: {
               color: "var(--color-text-secondary)",
             }
           : null),
+        ...(note
+          ? {
+              fontSize: "var(--font-size-xs)",
+              fontWeight: "var(--weight-regular)",
+              color: "var(--color-text-tertiary)",
+            }
+          : null),
       }}
     >
+      {!note && (
       <span
         style={{
           display: "grid",
@@ -855,6 +857,7 @@ function MenuRow(props: {
           <Icon name={item.icon} size={13} strokeWidth={1.8} />
         ) : null}
       </span>
+      )}
       {/*
         label 优先、hint 收缩：两者以前各占一个 grid 列（label 是 fr、会被挤到 0；
         hint 是 auto、按满字宽占位，长 hint 因此把短 label 挤没——Title model 菜单

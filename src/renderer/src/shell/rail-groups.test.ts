@@ -160,7 +160,8 @@ describe("结构守卫", () => {
 
   it("Menu 的分隔项不进键盘光标、搜索时被丢弃", () => {
     assert.match(menu, /item\.header !== true && item\.rule !== true/);
-    assert.match(menu, /if \(item\.rule === true\) continue;/);
+    assert.match(menu, /const visible = filterMenuItems\(props\.items, /);
+    assert.match(read("menu-items.ts"), /if \(item\.rule === true\) continue;/);
   });
 });
 

@@ -5454,7 +5454,6 @@ export const en = {
     localPanelKind: { files: "files", review: "changes", context: "context" },
     marker: (host: string) => `Claude Code · ${host}`,
     markerTip: (workspace: string, host: string) => `${workspace} · ${host}. Not a local model: this runs Claude Code on ${host}.`,
-    autoExec: "Runs without asking",
     /** 模型与思考档的选择（我自己的互联电脑会话，2026-12-21）：默认 = 互联电脑的默认，什么都不传 */
     modelDefault: "Default model",
     modelMenuDefault: (host: string) => `${host}'s default`,
@@ -5464,8 +5463,6 @@ export const en = {
     /** 失败的那一轮选过模型 / 思考档：what = 「opus · 高」这样的说法 */
     turnFailedChoice: (what: string, host: string) =>
       ` That turn used ${what}: Claude Code on ${host} may not accept that choice, or this login can't use it. Switch back to ${host}'s default and try again.`,
-    autoExecTip: (host: string) =>
-      `Claude Code on ${host} runs without confirmations (there is no screen to confirm on): what you send is carried out directly, including editing files and running commands.`,
     fixture: "Synthetic data",
     fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a linked computer.",
     placeholder: (workspace: string) => `Message Claude Code in ${workspace}`,
@@ -5506,11 +5503,11 @@ export const en = {
   },
   /** 互联电脑上用 Orbita 与我自己的服务跑的会话：选模型、放执行器、模型行、失败 */
   remoteAgent: {
-    claudeCodeItem: (host: string) => `Claude Code · ${host}`,
-    claudeCodeChip: "Claude Code",
+    claudeCode: "Claude Code",
+    /** 选模型菜单的两节：那台互联电脑上的命令行智能体 / 我自己的模型服务 */
+    sectionThere: (host: string) => `On ${host}`,
+    sectionMine: "Your own services",
     markerTip: (workspace: string, host: string) => `${workspace} · ${host}. Runs Orbita on ${host} with your own model service.`,
-    autoExecTip: (host: string) =>
-      `Orbita on ${host} runs without confirmations (there is no screen to confirm on): what you send is carried out directly, including editing files and running commands.`,
     modelTip: (host: string) =>
       `The model from your next message on. Claude Code runs on ${host}; your own services run there through Orbita, and the key is used only for that turn.`,
     withheld: {
@@ -5519,10 +5516,7 @@ export const en = {
       both: "Subscription services and services running on this computer aren't listed: they only work here.",
       "no-runner": (host: string) => `Your own services aren't listed: this Orbita carries no runner for the system of ${host}.`,
     },
-    locked: {
-      "claude-code": "This session runs on Claude Code and stays that way. Start a new session to use your own service.",
-      orbita: "This session runs on your own service and stays that way. Start a new session to use Claude Code.",
-    },
+    locked: "This session runs on your own service and stays that way. Start a new session to use Claude Code.",
     toolsNote: (host: string) => `On ${host} it can use files, the shell and search only. The browser, plugins and other tools of this computer don't come along.`,
     installing: {
       preparing: (host: string) => `Getting Orbita ready for ${host}…`,
