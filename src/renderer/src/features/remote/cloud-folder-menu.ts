@@ -1,5 +1,5 @@
 /** 新建共享工作区（侧栏）与附加文件夹（文件面板）共用这一份浏览，两处才像同一个东西。 */
-import type { CloudComputer, CloudListDirsResult } from "@shared/remote-setup";
+import type { CloudComputer, CloudListDirsPurpose, CloudListDirsResult } from "@shared/remote-setup";
 import type { MenuItem } from "../../shell/Menu";
 import type { Messages } from "../../messages-en.ts";
 
@@ -9,7 +9,7 @@ export interface CloudFolderView {
   path: string | null;
   /** null = 正在读 */
   listing: CloudListDirsResult | null;
-  /** 选文件夹的顶（连上的账号的家目录）：到了这里不给「上一级」。null = 还不知道 */
+  /** 选工作区文件夹的顶（连上的账号的家目录）：到了这里不给「上一级」。null = 还不知道；附加文件夹不用它 */
   home?: string | null;
 }
 
@@ -35,6 +35,8 @@ export interface CloudFolderMenuOptions {
   chooseBlock?: (here: string) => string | null;
   /** 新建不能登记第二遍所以 blocked；另一个工作区的主文件夹可以附加所以 noted */
   registered: "blocked" | "noted";
+  /** workspace = 选工作区的文件夹，顶是家目录；attach = 附加文件夹，能一直往上到 / */
+  purpose: CloudListDirsPurpose;
   back?: MenuItem;
   /** 给了 = 有「新建文件夹」一行：在这一层里新建 */
   newFolder?: (here: string) => void;
@@ -47,7 +49,7 @@ export function cloudFolderItems(view: CloudFolderView, t: Messages, options: Cl
     items.push({ id: "loading", label: t.cloud.loadingDirs, icon: "loader-circle", fact: true });
     return items;
   }
-  const top = (listing.ok ? listing.home : undefined) ?? view.home ?? null;
+  const top = options.purpose === "workspace" ? ((listing.ok ? listing.home : undefined) ?? view.home ?? null) : null;
   if (!listing.ok) {
     items.push({ id: "failed", label: t.cloud.dirsFailed[listing.failure](computer.name), icon: "triangle-alert", fact: true, danger: true });
     if (listing.failure === "outside-home") items.push({ id: "home", label: t.cloud.toHome, icon: "undo-2", keepOpen: true, onSelect: () => options.open(null) });

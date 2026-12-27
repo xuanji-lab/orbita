@@ -110,12 +110,12 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
   const noop = { open: () => undefined, choose: () => undefined };
 
   test("新建：已登记的灰掉、不能进；附加：照样能进，右边注一句", () => {
-    const created = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked" });
+    const created = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked", purpose: "workspace" });
     const gen = created.find((item) => item.id === "dir:gen");
     assert.equal(gen?.disabled, true);
     assert.equal(gen?.onSelect, undefined);
     const opened: string[] = [];
-    const attaching = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { open: (path) => opened.push(path ?? "~"), choose: () => undefined, registered: "noted" });
+    const attaching = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { open: (path) => opened.push(path ?? "~"), choose: () => undefined, registered: "noted", purpose: "attach" });
     const gen2 = attaching.find((item) => item.id === "dir:gen");
     assert.notEqual(gen2?.disabled, true);
     assert.equal(gen2?.hint, en.cloud.registered);
@@ -125,10 +125,10 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
 
   test("「就用这个文件夹」：能选时选的是当前这一层；不能选时灰掉、右边写为什么", () => {
     const chosen: string[] = [];
-    const ok = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { open: () => undefined, choose: (here) => chosen.push(here), registered: "noted", chooseBlock: () => null });
+    const ok = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { open: () => undefined, choose: (here) => chosen.push(here), registered: "noted", purpose: "attach", chooseBlock: () => null });
     ok.find((item) => item.id === "choose")?.onSelect?.();
     assert.deepEqual(chosen, ["/home/shared"]);
-    const blocked = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "noted", chooseBlock: () => "nope" });
+    const blocked = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "noted", purpose: "attach", chooseBlock: () => "nope" });
     const choose = blocked.find((item) => item.id === "choose");
     assert.equal(choose?.disabled, true);
     assert.equal(choose?.hint, "nope");
@@ -138,7 +138,7 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
   test("附加时子文件夹本身选不了的，右边先注上为什么（比「已共享」优先）；照样能进", () => {
     const items = cloudFolderItems({ computer, path: "/home/shared", listing }, en, {
       ...noop,
-      registered: "noted",
+      registered: "noted", purpose: "attach",
       chooseBlock: (here) => (here === "/home/shared/gen" ? "own folder" : here === "/home/shared/data" ? "attached" : null),
     });
     assert.equal(items.find((item) => item.id === "dir:gen")?.hint, "own folder");
@@ -147,21 +147,36 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
   });
 
   test("读着、读不了、根目录没有「上一级」", () => {
-    assert.ok(cloudFolderItems({ computer, path: null, listing: null }, en, { ...noop, registered: "noted" }).some((item) => item.id === "loading"));
-    const failed = cloudFolderItems({ computer, path: "/root", listing: { ok: false, failure: "permission", detail: "x" } }, en, { ...noop, registered: "noted" });
+    assert.ok(cloudFolderItems({ computer, path: null, listing: null }, en, { ...noop, registered: "noted", purpose: "attach" }).some((item) => item.id === "loading"));
+    const failed = cloudFolderItems({ computer, path: "/root", listing: { ok: false, failure: "permission", detail: "x" } }, en, { ...noop, registered: "noted", purpose: "attach" });
     assert.ok(failed.some((item) => item.id === "failed"));
     assert.ok(failed.some((item) => item.id === "up"));
-    const root = cloudFolderItems({ computer, path: "/", listing: { ...listing, path: "/" } }, en, { ...noop, registered: "noted" });
+    const root = cloudFolderItems({ computer, path: "/", listing: { ...listing, path: "/" } }, en, { ...noop, registered: "noted", purpose: "attach" });
     assert.ok(!root.some((item) => item.id === "up"));
   });
 
   test("到了家目录（选文件夹的顶）没有「上一级」；往下一层才有；顶从读回来的 home 拿，也认 view 里记着的", () => {
-    const atHome = cloudFolderItems({ computer, path: null, listing: { ...listing, path: "/home/dev", home: "/home/dev" } }, en, { ...noop, registered: "blocked" });
+    const atHome = cloudFolderItems({ computer, path: null, listing: { ...listing, path: "/home/dev", home: "/home/dev" } }, en, { ...noop, registered: "blocked", purpose: "workspace" });
     assert.ok(!atHome.some((item) => item.id === "up"));
-    const below = cloudFolderItems({ computer, path: "/home/dev/work", listing: { ...listing, path: "/home/dev/work", home: "/home/dev" } }, en, { ...noop, registered: "blocked" });
+    const below = cloudFolderItems({ computer, path: "/home/dev/work", listing: { ...listing, path: "/home/dev/work", home: "/home/dev" } }, en, { ...noop, registered: "blocked", purpose: "workspace" });
     assert.ok(below.some((item) => item.id === "up"));
-    const remembered = cloudFolderItems({ computer, path: "/home/dev", listing: { ...listing, path: "/home/dev" }, home: "/home/dev" }, en, { ...noop, registered: "blocked" });
+    const remembered = cloudFolderItems({ computer, path: "/home/dev", listing: { ...listing, path: "/home/dev" }, home: "/home/dev" }, en, { ...noop, registered: "blocked", purpose: "workspace" });
     assert.ok(!remembered.some((item) => item.id === "up"));
+  });
+
+  test("附加文件夹不以家目录为顶：在家目录也有「上一级」，能一直往上，家目录外面照样列", () => {
+    const opened: (string | null)[] = [];
+    const atHome = cloudFolderItems(
+      { computer, path: "/home/dev", listing: { ...listing, path: "/home/dev", home: "/home/dev" }, home: "/home/dev" },
+      en,
+      { open: (path) => opened.push(path), choose: () => undefined, registered: "noted", purpose: "attach" },
+    );
+    atHome.find((item) => item.id === "up")?.onSelect?.();
+    assert.deepEqual(opened, ["/home"]);
+    const above = cloudFolderItems({ computer, path: "/data", listing: { ...listing, path: "/data", home: "/home/dev" } }, en, { ...noop, registered: "noted", purpose: "attach" });
+    assert.ok(above.some((item) => item.id === "choose" && item.disabled !== true));
+    assert.ok(above.some((item) => item.id === "up"));
+    assert.ok(!above.some((item) => item.id === "new-folder"));
   });
 
   test("家目录外面被拒：一句人话（中英各一句）+「回到家目录」，没有「上一级」", () => {
@@ -170,7 +185,7 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
       const items = cloudFolderItems({ computer, path: "/home/shared", listing: { ok: false, failure: "outside-home", detail: "x" } }, t, {
         open: (path) => opened.push(path),
         choose: () => undefined,
-        registered: "noted",
+        registered: "noted", purpose: "attach",
       });
       const failed = items.find((item) => item.id === "failed");
       assert.equal(failed?.label, t.cloud.dirsFailed["outside-home"]("gpubox"));
@@ -183,9 +198,9 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
 
   test("「新建文件夹」一行只在给了 newFolder 时出现，建在当前这一层", () => {
     const here: string[] = [];
-    const without = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked" });
+    const without = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked", purpose: "workspace" });
     assert.ok(!without.some((item) => item.id === "new-folder"));
-    const withRow = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked", newFolder: (dir) => here.push(dir) });
+    const withRow = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked", purpose: "workspace", newFolder: (dir) => here.push(dir) });
     const row = withRow.find((item) => item.id === "new-folder");
     assert.equal(row?.label, en.cloud.newFolder);
     row?.onSelect?.();

@@ -6,7 +6,7 @@ import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelIconButton } from "../../shell/RightPanel";
 import { useT } from "../../locale.ts";
 import { attachBlockText, attachChoiceOf, attachFailureText, type ShownWorkspace } from "./attached-dirs.ts";
-import { cloudFolderItems, nextHome, parentDir, type CloudFolderView } from "./cloud-folder-menu.ts";
+import { cloudFolderItems, parentDir, type CloudFolderView } from "./cloud-folder-menu.ts";
 import { fetchCloudFolder } from "./cloud-folder-fetch.ts";
 
 export type FolderPending = { kind: "attach"; dir: string } | { kind: "detach"; dir: string } | null;
@@ -41,24 +41,12 @@ export function AttachFolderButton(props: { workspace: ShownWorkspace; edits: Fo
   const { workspace, edits } = props;
   const [computer, setComputer] = useState<CloudComputer | null | "loading">("loading");
   const [folder, setFolder] = useState<CloudFolderView | null>(null);
-  const folderRef = useRef<CloudFolderView | null>(null);
-  folderRef.current = folder;
 
-  /** first：打开菜单时的起点（工作区旁边）。它在家目录外面就直接从家目录开始，不先给一句拒绝 */
-  const openFolder = (target: CloudComputer, path: string | null, first = false): void => {
-    setFolder((current) => ({ computer: target, path, listing: null, home: current?.computer.id === target.id ? (current.home ?? null) : null }));
-    void fetchCloudFolder(target, path).then((result) => {
-      const still = folderRef.current;
-      if (first && path !== null && !result.listing.ok && result.listing.failure === "outside-home" && still?.computer.id === target.id && still.path === path) {
-        openFolder(target, null);
-        return;
-      }
-      setFolder((current) =>
-        current !== null && current.computer.id === target.id && current.path === path
-          ? { computer: target, ...result, home: nextHome(current.home ?? null, path, result.listing) }
-          : current,
-      );
-    });
+  const openFolder = (target: CloudComputer, path: string | null): void => {
+    setFolder({ computer: target, path, listing: null });
+    void fetchCloudFolder(target, path, "attach").then((result) =>
+      setFolder((current) => (current !== null && current.computer.id === target.id && current.path === path ? { computer: target, ...result } : current)),
+    );
   };
 
   // Menu 把 onOpenChange 放进 effect 依赖：回调换了会把菜单拨回第一步，所以给稳定的那个
@@ -74,7 +62,7 @@ export function AttachFolderButton(props: { workspace: ShownWorkspace; edits: Fo
       .then((settings) => {
         const found = settings.computers.find((candidate) => candidate.name === workspace.host) ?? null;
         setComputer(found);
-        if (found !== null && found.me !== null) openFolder(found, parentDir(workspace.dir), true);
+        if (found !== null && found.me !== null) openFolder(found, parentDir(workspace.dir));
       })
       .catch(() => setComputer(null));
   };
@@ -93,6 +81,7 @@ export function AttachFolderButton(props: { workspace: ShownWorkspace; edits: Fo
       choose,
       chooseBlock: (here) => attachBlockText(attachChoiceOf(here, workspace), t),
       registered: "noted",
+      purpose: "attach",
     });
   } else if (computer === "loading") {
     items = [{ id: "loading", label: t.cloud.checking, icon: "loader-circle", fact: true }];

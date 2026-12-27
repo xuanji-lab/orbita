@@ -1484,7 +1484,7 @@ function useNewSharedFlow(
   }, []);
   const openFolder = (computer: CloudComputer, path: string | null): void => {
     setStage((current) => ({ stage: "folder", computer, path, listing: null, home: current.stage === "folder" && current.computer.id === computer.id ? current.home : null }));
-    void fetchCloudFolder(computer, path).then((result) =>
+    void fetchCloudFolder(computer, path, "workspace").then((result) =>
       setStage((current) =>
         current.stage === "folder" && current.computer.id === computer.id && current.path === path
           ? { stage: "folder", computer, ...result, home: nextHome(current.home, path, result.listing) }
@@ -1566,6 +1566,7 @@ function useNewSharedFlow(
         setStage({ stage: "idle" });
       },
       registered: "blocked",
+      purpose: "workspace",
       ...(multi
         ? {
             back: {
