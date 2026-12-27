@@ -43,6 +43,7 @@ import { startAgentTurn } from "./agent-turns.ts";
 import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import { installRunner, singleFlight, type RunnerInstallResult, type RunnerSource } from "./runner-install.ts";
 import { deliverRefs, dropRefCopies, type LinkedRefDeps } from "./linked-refs.ts";
+import { linkedReferrerKey } from "../../shared/session.ts";
 
 /** auth = Claude 登录失效，界面给单独指引；runner = 互联电脑上的执行器死了 */
 export interface TurnFailure {
@@ -168,6 +169,8 @@ export interface RemoteChatDeps {
   placeOf?: (host: RemoteHostConfig) => LinkedPlace | null;
   /** 发话里带着会话引用时读本机会话、把它开给那台的队友（main/remote/linked-refs.ts）；缺席 = 本机会话的引用读不出来 */
   refSources?: Pick<LinkedRefDeps, "local" | "planOpenOnLinked">;
+  /** 我开的一条互联会话删掉了：它引用过的本机会话不再因它开给队友（referrer = linkedReferrerKey） */
+  onLinkedSessionDeleted?: (referrer: string) => Promise<void>;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
@@ -1300,18 +1303,24 @@ export class RemoteChatService {
   }
 
   /** 互联电脑上挪进回收的文件夹，三十天后才真删；正开着它的看到「已经不在了」 */
-  deleteSession(args: RemoteSessionRef): Promise<RemoteSessionEditResult> {
-    return this.editSession(args, (target, identityId) => deleteRemoteSession(this.deps.exec, target, { sessionId: args.sessionId, identityId }));
+  async deleteSession(args: RemoteSessionRef): Promise<RemoteSessionEditResult> {
+    const deleted: { referrer: string | null } = { referrer: null };
+    const result = await this.editSession(args, async (target, identityId, hostId) => {
+      await deleteRemoteSession(this.deps.exec, target, { sessionId: args.sessionId, identityId });
+      deleted.referrer = linkedReferrerKey(hostId, args.sessionId);
+    });
+    if (result.ok && deleted.referrer !== null) await this.deps.onLinkedSessionDeleted?.(deleted.referrer).catch(() => undefined);
+    return result;
   }
 
-  private async editSession(ref: RemoteSessionRef, call: (target: string, identityId: string) => Promise<void>): Promise<RemoteSessionEditResult> {
+  private async editSession(ref: RemoteSessionRef, call: (target: string, identityId: string, hostId: string) => Promise<void>): Promise<RemoteSessionEditResult> {
     if (this.readOnlyReason(ref) !== null) return { ok: false, failure: "read-only", detail: NOT_MINE_EDIT };
     const resolved = await this.resolve(ref);
     if ("failure" in resolved) return { ok: false, failure: resolved.failure === "offline" ? "offline" : "missing", detail: resolved.detail };
     const identityId = resolved.host.me?.id;
     if (identityId === undefined) return { ok: false, failure: "read-only", detail: `no name chosen on ${resolved.host.name} yet` };
     try {
-      await call(resolved.host.ssh, identityId);
+      await call(resolved.host.ssh, identityId, resolved.host.id);
     } catch (error) {
       return sessionEditFailure(error);
     }

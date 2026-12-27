@@ -8271,6 +8271,9 @@ def cmd_session_delete(args):
         runs = os.path.join(shared_dir(home), "runs", sid)
         if os.path.isdir(runs) and not os.path.islink(runs):
             paths = paths + [runs]
+        refs = refs_dir(home, sid.lower())
+        if os.path.isdir(refs) and not os.path.islink(refs):
+            paths = paths + [refs]
         at = now_ms()
         titles = session_titles(home)
         ensure_dir0700(deleted_root(home))
@@ -8365,7 +8368,8 @@ def restore_target_ok(home, path):
     real_parent = os.path.realpath(os.path.dirname(path))
     roots = [os.path.realpath(os.path.join(home, ".claude", "projects")),
              os.path.realpath(os.path.join(shared_dir(home), "agent")),
-             os.path.realpath(os.path.join(shared_dir(home), "runs"))]
+             os.path.realpath(os.path.join(shared_dir(home), "runs")),
+             os.path.realpath(os.path.join(shared_dir(home), "refs"))]
     return any(real_parent == root or real_parent.startswith(root + "/") for root in roots)
 
 
@@ -8408,7 +8412,7 @@ def cmd_session_restore(args):
 #   refs/<会话 id>/<key>.txt        一条引用的全文（只读的文字，不含图片、附件与文件快照），属于这条会话
 #   refs/<会话 id>/<key>.txt.part   上传到一半（只追加，last 时改名）
 #
-# 这条会话删掉时整个 refs/<会话 id>/ 一起删（ref-drop 不带 keys）。
+# 这条会话删掉时 session-delete 把整个 refs/<会话 id>/ 同它的文件一起挪进 deleted/，恢复时一起回来。
 
 REF_KEY_RE = re.compile(r"^[0-9a-f]{16}$")
 REF_TEXT_MAX = 256 * 1024 * 1024

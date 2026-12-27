@@ -15,7 +15,7 @@ import { callHelper, ensureHelper } from "./helper-client.ts";
 import { dropRefCopies, refFileKey, type LocalRefSource } from "./linked-refs.ts";
 import { NO_NOTES } from "./notes.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const ME_ID = testPersonId("a");
@@ -593,6 +593,88 @@ describe("同一台上的只读副本就地指给它", () => {
         callHelper(rig.rig.exec, "local", helper, { cmd: "ref-put", args: { identityId: ME_ID, sessionId: SID, key: "0123456789abcdef", offset: 256 * 1024 * 1024, last: true } }, 10_000, "x"),
         /too-large/,
       );
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("删掉一条互联会话：它的引用副本一起走", () => {
+  test("助手 session-delete 把 refs/<会话>/ 挪进 deleted/ 那一格，恢复时回来", async () => {
+    const rig = await makeRig();
+    try {
+      await writeClaudeSession(rig.rig, rig.workDir, SID, ["要删的那条", "好"]);
+      await ownSessionOnRig(rig.rig, SID, ME_ID);
+      const helper = await ensureHelper(rig.rig.exec, "local");
+      const key = "0123456789abcdef";
+      await callHelper(rig.rig.exec, "local", helper, { cmd: "ref-put", args: { identityId: ME_ID, sessionId: SID, key, offset: 0, last: true } }, 10_000, "副本 COPY-PHRASE");
+      await callHelper(rig.rig.exec, "local", helper, { cmd: "session-delete", args: { identityId: ME_ID, sessionId: SID } });
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+      const deletedRoot = join(rig.rig.home, ".orbita-shared", "deleted");
+      const [folder] = await readdir(deletedRoot);
+      const manifest = JSON.parse(await readFile(join(deletedRoot, folder ?? "", "deleted.json"), "utf8")) as { moves: { from: string; name: string }[] };
+      const moved = manifest.moves.find((move) => move.from === join(rig.rig.home, ".orbita-shared", "refs", SID));
+      assert.ok(moved !== undefined, JSON.stringify(manifest.moves));
+      assert.equal(await readFile(join(deletedRoot, folder ?? "", moved.name, `${key}.txt`), "utf8"), "副本 COPY-PHRASE");
+      await callHelper(rig.rig.exec, "local", helper, { cmd: "session-restore", args: { identityId: ME_ID, sessionId: SID } });
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), [`${key}.txt`]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("客户端：删成了才让本机忘掉这条引用者；没删成（在跑、连不上）不动", async () => {
+    const rig = await makeRig();
+    try {
+      await writeClaudeSession(rig.rig, rig.workDir, SID, ["要删的那条", "好"]);
+      await ownSessionOnRig(rig.rig, SID, ME_ID);
+      rig.snapshot.workspaces[0]?.sessions.push(summary(HOST, rig.workDir, SID, "要删的那条", { id: ME_ID, name: "Alex" }));
+      const forgotten: string[] = [];
+      let offline = true;
+      const exec: SshExecutor = (request) => {
+        if (offline && helperRequestOf(request)?.cmd === "session-delete") return Promise.resolve({ code: 255, stdout: "", stderr: "Connection reset by peer", timedOut: false, spawnError: null });
+        return rig.rig.exec(request);
+      };
+      const chat = rig.chat({
+        exec,
+        onLinkedSessionDeleted: async (referrer) => {
+          forgotten.push(referrer);
+        },
+      });
+      const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+      const failed = await chat.deleteSession(ref);
+      assert.equal(failed.ok, false);
+      assert.deepEqual(forgotten, []);
+      offline = false;
+      assert.deepEqual(await chat.deleteSession(ref), { ok: true });
+      assert.deepEqual(forgotten, [`local/${SID}`]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("改过名的会话被引用", () => {
+  test("另一台上那条改了名：列表给新名字，副本头一行用新名字", async () => {
+    const rig = await makeRig();
+    try {
+      await writeClaudeSession(rig.rig, rig.otherDir, AWAY, ["另一台上问的 AWAY-PHRASE", "另一台上的回答"]);
+      await ownSessionOnRig(rig.rig, AWAY, ME_ID);
+      const helper = await ensureHelper(rig.rig.exec, "local");
+      await callHelper(rig.rig.exec, "local", helper, { cmd: "session-rename", args: { identityId: ME_ID, sessionId: AWAY, title: "改过的名字" } });
+      const listed = await callHelper<{ workspaces: { sessions: { id: string; title: string }[] }[] }>(rig.rig.exec, "local", helper, { cmd: "list", args: { identityId: ME_ID } });
+      const title = listed.workspaces.flatMap((workspace) => workspace.sessions).find((session) => session.id === AWAY)?.title ?? "";
+      assert.equal(title, "改过的名字");
+      const away = rig.snapshot.workspaces[1]?.sessions[0];
+      if (away !== undefined) away.title = title;
+      const chat = rig.chat();
+      const ref = awayRef().ref;
+      const text = expandTaskTokens(`看 ${linkedRefToken(ref)}`, [], [{ ...awayRef(), title }]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs: [{ kind: "linked", ref }] });
+      assert.ok(sent.started, JSON.stringify(sent));
+      assert.ok(text.includes('title="改过的名字"'));
+      const copy = await readFile(join(rig.rig.home, ".orbita-shared", "refs", SID, `${refFileKey(refKeyOf({ kind: "linked", ref }))}.txt`), "utf8");
+      assert.ok(copy.startsWith('Referenced conversation: "改过的名字"'), copy.slice(0, 200));
     } finally {
       await rig.rig.cleanup();
     }

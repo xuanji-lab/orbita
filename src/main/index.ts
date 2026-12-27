@@ -792,6 +792,7 @@ void app.whenReady().then(async () => {
       local: (id) => readLocalRefSource(sessions, id),
       planOpenOnLinked: (input) => mirror?.planOpenOnLinked(input) ?? Promise.resolve(null),
     },
+    onLinkedSessionDeleted: (referrer) => sessions.forgetLinkedReferrer(referrer),
   });
   // 合成数据下可以演打包后的样子（只带 Linux 的两份），好看「这台放不了」那一句
   registerRunnerSupplyIpc(() =>
