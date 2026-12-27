@@ -39,7 +39,8 @@ export function linkedShareScope(input: {
     const verdict = linkedReferenceVerdict({ target, computerId, links, metas: input.metas });
     const fallback = defaultChoice(verdict);
     const choice = fallback === null ? null : (input.choices.get(key) ?? fallback);
-    lines.push({ key, title: target.title, verdict, choice, share: shareOfLine(verdict, choice) });
+    const share = shareOfLine(verdict, choice);
+    lines.push({ key, title: target.title, verdict, choice, share, ...(target.keepLocal === true && share !== "open" ? { agentNameOnly: true as const } : {}) });
   }
   for (const hit of resolveLinkedTokens(input.draft, input.linked)) {
     const key = refKeyOf({ kind: "linked", ref: hit.linked.ref });

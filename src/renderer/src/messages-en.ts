@@ -5699,6 +5699,7 @@ export const en = {
     already: (title: string) => `Teammates can already open "${title}"`,
     keptLocal: (title: string) => `"${title}" is kept local, so teammates see only its name`,
     keptLocalOpens: (title: string) => `Teammates will be able to open "${title}"; it will no longer be kept local`,
+    keptLocalAgent: (title: string) => `"${title}" is kept local, so the agent there and teammates get only its name`,
     elsewhere: (title: string) => `"${title}" is on another linked computer, so teammates see only its name`,
     unavailable: (title: string) => `Teammates see only the name "${title}"`,
     giveNameOnly: "Name only",

@@ -11,6 +11,7 @@ import { isMirroredSession, referenceVerdict, type ReferenceVerdict } from "../.
 import type { TextQuote } from "../../../../shared/quote.ts";
 import type { CloudLinkView } from "../../../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../../../shared/session.ts";
+import type { Messages } from "../../messages-en.ts";
 import { resolveLinkedTokens, resolveTaskTokens, type LinkedSessionRef, type RefShare, type RefShareOf } from "../../../../shared/task-ref.ts";
 
 /** 可选的那两种引用（会开 / 留在本地）上，用户选的是开还是只给名字 */
@@ -25,6 +26,8 @@ export interface ShareScopeLine {
   choice: ShareChoice | null;
   /** 发出去写进标签的 */
   share: RefShare;
+  /** 互联会话的输入框里留在本地、不开的那条：那边的智能体也只拿到名字（不写副本） */
+  agentNameOnly?: true;
 }
 
 export interface ShareScope {
@@ -131,4 +134,22 @@ export function shareOfScope(scope: ShareScope | null): RefShareOf {
 export function openedOnSend(scope: ShareScope | null): string[] {
   if (scope === null) return [];
   return scope.lines.filter((line) => line.share === "open").map((line) => line.key.slice("task:".length));
+}
+
+/** 输入框上方那一行的话 */
+export function shareLineSentence(line: ShareScopeLine, t: Messages): string {
+  const title = line.title === "" ? t.common.newTask : line.title;
+  if (line.agentNameOnly === true) return t.shareScope.keptLocalAgent(title);
+  switch (line.verdict) {
+    case "opens":
+      return line.choice === "name" ? t.shareScope.nameOnly(title) : t.shareScope.opens(title);
+    case "kept-local":
+      return line.choice === "open" ? t.shareScope.keptLocalOpens(title) : t.shareScope.keptLocal(title);
+    case "already":
+      return t.shareScope.already(title);
+    case "elsewhere":
+      return t.shareScope.elsewhere(title);
+    case "unavailable":
+      return t.shareScope.unavailable(title);
+  }
 }

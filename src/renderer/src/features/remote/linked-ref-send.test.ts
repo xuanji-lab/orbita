@@ -5,6 +5,9 @@ import type { CloudLinkView } from "../../../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../../../shared/session.ts";
 import { collapseTaskTags, linkedRefToken, taskRefToken, type LinkedSessionRef } from "../../../../shared/task-ref.ts";
 import { refDropOf } from "../../shell/ref-drop.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+import { shareLineSentence, shareScope } from "../chat/share-scope.ts";
 import { linkedSendOf, linkedShareScope, refsAcceptedOn } from "./linked-ref-send.ts";
 import { cloudTaskRefOutcome } from "./mirror-refs.ts";
 
@@ -82,6 +85,63 @@ describe("输入框上方那几行（linkedShareScope）", () => {
     );
     const noLink = linkedShareScope({ draft: taskRefToken(B), metas, linked: [], host: "gpubox", links: [link("labbox", "c2")], choices: new Map() });
     assert.deepEqual(noLink.lines.map((line) => [line.verdict, line.share]), [["unavailable", "name"]]);
+  });
+});
+
+describe("输入框上方那几行的话：留在本地的那条要说那边的智能体也只拿到名字", () => {
+  const kept = meta(B, { workspaceId: null, keepLocal: true, title: "私下的笔记" });
+  const plain = meta(A, { workspaceId: null, title: "对照表" });
+  const lineOf = (links: CloudLinkView[], choices: Map<string, "open" | "name"> = new Map()) => {
+    const scope = linkedShareScope({ draft: `${taskRefToken(B)} ${taskRefToken(A)}`, metas: [kept, plain], linked: [], host: "gpubox", links, choices });
+    return { kept: scope.lines.find((line) => line.key === `task:${B}`), plain: scope.lines.find((line) => line.key === `task:${A}`) };
+  };
+
+  test("没有通往那台的共享关联：「留在本地，那边的智能体和队友都只拿到名字」，没有键；普通的那条照旧", () => {
+    const { kept: k, plain: p } = lineOf([link("labbox", "c2")]);
+    assert.ok(k !== undefined && p !== undefined);
+    assert.equal(shareLineSentence(k, zh), "「私下的笔记」留在本地，那边的智能体和队友都只拿到名字");
+    assert.equal(shareLineSentence(k, en), '"私下的笔记" is kept local, so the agent there and teammates get only its name');
+    assert.equal(k.choice, null);
+    assert.equal(shareLineSentence(p, zh), "队友只看到「对照表」这个名字");
+  });
+
+  test("有通往那台的关联：同一句，带「开给队友」；选了之后是原来那句「发送后队友能打开」", () => {
+    const { kept: k, plain: p } = lineOf([link("gpubox", "c1")]);
+    assert.ok(k !== undefined && p !== undefined);
+    assert.equal(shareLineSentence(k, zh), "「私下的笔记」留在本地，那边的智能体和队友都只拿到名字");
+    assert.equal(k.choice, "name");
+    assert.equal(shareLineSentence(p, zh), "发送后队友也能打开「对照表」");
+    const opened = lineOf([link("gpubox", "c1")], new Map([[`task:${B}`, "open"]])).kept;
+    assert.ok(opened !== undefined);
+    assert.equal(shareLineSentence(opened, zh), "发送后队友能打开「私下的笔记」，它不再留在本地");
+    assert.equal(opened.share, "open");
+  });
+
+  test("本机共享着的会话里那几行不变：留在本地的仍只说队友", () => {
+    const writing = meta("cccccccc-3333-4333-8333-333333333333", { title: "写的这条" });
+    const scope = shareScope({
+      draft: taskRefToken(B),
+      metas: [writing, kept],
+      linked: [],
+      quotes: [],
+      writing,
+      workspaceId: WS,
+      keepLocalNext: false,
+      links: [link("gpubox", "c1")],
+      choices: new Map(),
+    });
+    const line = scope?.lines[0];
+    assert.ok(line !== undefined);
+    assert.equal(line.agentNameOnly, undefined);
+    assert.equal(shareLineSentence(line, zh), "「私下的笔记」留在本地，队友只看到名字");
+  });
+
+  test("同一条会话拖了两次只出一行；自己共享在另一台的本机会话说「在另一台互联电脑上」", () => {
+    const twice = linkedShareScope({ draft: `${taskRefToken(A)} 再看 ${taskRefToken(A)}`, metas: [plain], linked: [], host: "gpubox", links: [link("gpubox", "c1")], choices: new Map() });
+    assert.equal(twice.lines.length, 1);
+    const shared = meta(A, { title: "共享在 labbox 的" });
+    const elsewhere = linkedShareScope({ draft: taskRefToken(A), metas: [shared], linked: [], host: "gpubox", links: [link("labbox", "c2")], choices: new Map() });
+    assert.deepEqual(elsewhere.lines.map((line) => [line.verdict, line.share]), [["elsewhere", "elsewhere"]]);
   });
 });
 
