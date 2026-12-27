@@ -1271,6 +1271,7 @@ def cmd_list(args):
         if len(by_dir[info["dir"]]) < MAX_SESSIONS_PER_WORKSPACE:
             by_dir[info["dir"]].append(info)
     titles = session_titles(home)
+    mark_subs(home, by_dir)
     result = []
     for entry in workspaces:
         sessions = by_dir[entry["dir"]]
@@ -1681,6 +1682,7 @@ def cmd_start(args):
             pass_fds=(lock_fd,),
         )
     os.close(lock_fd)
+    follow_sub_turn(home, sid, turn_id, args)
     # 等包装进程写出 pid 文件（= claude 真的起来了）再回，最多 2 秒
     pid_path = os.path.join(runs, turn_id + ".pid")
     err_path = os.path.join(runs, turn_id + ".err")
@@ -1810,6 +1812,7 @@ def cmd_stop(args):
         except OSError:
             pass
         return {"stopped": False, "reason": "not-running"}
+    stop_subs_of(home, sid, args.get("identityId"))
     # pid 复用保险：确认那个进程真是我们的回合包装进程再动手
     try:
         out = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, timeout=5)
@@ -1830,6 +1833,7 @@ def cmd_stop(args):
             os.killpg(pgid, signal.SIGKILL)
         except OSError:
             pass
+    mark_sub_stopped(home, sid, turn_id)
     try:
         os.unlink(pid_path)
     except OSError:
@@ -8018,6 +8022,9 @@ def cmd_agent_start(args):
     place = args.get("place")
     if isinstance(place, dict) and len(json.dumps(place)) <= 8192:
         turn["place"] = place
+    sub = sub_offer(home, sid, args.get("subAgents"))
+    if sub is not None:
+        turn["sub"] = sub
     read_fd, write_fd = os.pipe()
     with os.fdopen(open_private(os.path.join(runs, turn_id + ".log"), True), "ab") as out:
         proc = subprocess.Popen(
@@ -8514,6 +8521,360 @@ def cmd_ref_drop(args):
     return {"dropped": True}
 
 
+# 子会话（shared/linked-sub.ts）：Orbita 在这台电脑上跑的一轮，经执行器把一段活交给同一账号下的命令行智能体。
+#   agent/<发起会话>/subs.json   {"subs": [{sessionId, agent, model?, effort?, title, at, turnId, stopped?, reported?}]}，在 subs.lock 下改
+# 子会话本身是一条普通的 Claude Code 会话：start 起，在发起会话的文件夹里跑，署发起会话主人的名、via=agent，只是多记在这里。
+# stopped = 被停的那一轮的 turnId；reported = 结果已经交回发起会话的那一轮的 turnId（之后开轮不再提它）。
+
+SUB_AGENTS = ("claude-code",)
+SUB_MAX_RUNNING = 3
+SUB_MAX_KEPT = 100
+SUB_RESULT_MAX = 60000
+SUB_EARLIER_TEXT = 4000
+SUB_RESULT_READ = 1048576
+SUB_AGENTS_MAX_JSON = 16384
+
+
+def subs_path(home, parent):
+    return os.path.join(agent_dir(home, parent), "subs.json")
+
+
+def read_subs(home, parent):
+    data = read_json_object(subs_path(home, parent))
+    entries = data.get("subs") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict) and is_uuid(entry.get("sessionId"))
+            and entry.get("agent") in SUB_AGENTS and isinstance(entry.get("turnId"), str)]
+
+
+def subs_lock(home, parent):
+    ensure_dir0700(agent_dir(home, parent))
+    fd = os.open(os.path.join(agent_dir(home, parent), "subs.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def write_subs(home, parent, entries):
+    write_private_json(subs_path(home, parent), {"subs": entries[-SUB_MAX_KEPT:]})
+
+
+def change_sub(home, parent, sid, change):
+    fd = subs_lock(home, parent)
+    try:
+        entries = read_subs(home, parent)
+        for entry in entries:
+            if entry["sessionId"] == sid:
+                change(entry)
+        write_subs(home, parent, entries)
+    finally:
+        os.close(fd)
+
+
+def sub_index(home):
+    root = os.path.join(shared_dir(home), "agent")
+    found = {}
+    try:
+        parents = os.listdir(root)
+    except OSError:
+        return found
+    for parent in parents:
+        if not is_uuid(parent):
+            continue
+        for entry in read_subs(home, parent):
+            found[entry["sessionId"]] = (parent, entry)
+    return found
+
+
+def last_result_of(path):
+    # 回合输出里最后一条 result（Claude Code 的 stream-json）；被停过再续的会先吐一个空的，取最后一条
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - SUB_RESULT_READ))
+            data = handle.read()
+    except OSError:
+        return None
+    for raw in reversed(data.split(b"\n")):
+        if b'"result"' not in raw:
+            continue
+        try:
+            obj = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "result":
+            return obj
+    return None
+
+
+def turn_lock_held(home, sid):
+    # 包装进程整个回合持着这把锁；pid 文件在回合刚起的一瞬可能还没写出来
+    path = os.path.join(shared_dir(home), "locks", sid + ".lock")
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def sub_outcome(home, entry):
+    sid = entry["sessionId"]
+    turn_id = entry["turnId"]
+    if TURN_ID_RE.match(turn_id) is None:
+        return "failed", "the turn id is malformed"
+    runs = os.path.join(shared_dir(home), "runs", sid)
+    try:
+        with open(os.path.join(runs, turn_id + ".pid"), "r", encoding="utf-8") as handle:
+            if pid_alive(int(json.load(handle).get("pid"))):
+                return "running", ""
+    except (OSError, ValueError, TypeError):
+        pass
+    if entry.get("stopped") == turn_id:
+        return "stopped", ""
+    last = last_result_of(os.path.join(runs, turn_id + ".ndjson"))
+    if last is None:
+        if turn_lock_held(home, sid):
+            return "running", ""
+        try:
+            with open(os.path.join(runs, turn_id + ".err"), "r", encoding="utf-8") as handle:
+                return "failed", handle.read()[:300]
+        except OSError:
+            return "failed", "it ended without an answer"
+    text = last.get("result") if isinstance(last.get("result"), str) else ""
+    if last.get("is_error") is True:
+        return "failed", text or "it ended with an error"
+    return "done", text
+
+
+def sub_view(parent, entry, state, text):
+    view = {"parent": parent, "agent": entry["agent"], "state": state}
+    for key in ("model", "effort"):
+        if isinstance(entry.get(key), str) and entry[key]:
+            view[key] = entry[key]
+    line = next((part.strip() for part in text.split("\n") if part.strip()), "")
+    if line:
+        view["lastLine"] = line[:300]
+    return view
+
+
+def mark_subs(home, by_dir):
+    # 列表里子会话那一笔：发起会话右栏那一栏从它画；侧栏按它不列成行（老客户端不认这个键，照 byAgent 列）
+    index = sub_index(home)
+    if not index:
+        return
+    for sessions in by_dir.values():
+        for item in sessions:
+            found = index.get(item.get("id"))
+            if found is None:
+                continue
+            state, text = sub_outcome(home, found[1])
+            item["sub"] = sub_view(found[0], found[1], state, text)
+
+
+def sub_parent_of(home, sid):
+    found = sub_index(home).get(sid)
+    return None if found is None else found[0]
+
+
+def mark_sub_stopped(home, sid, turn_id):
+    parent = sub_parent_of(home, sid)
+    if parent is None:
+        return
+
+    def change(entry):
+        if entry.get("turnId") == turn_id:
+            entry["stopped"] = turn_id
+
+    change_sub(home, parent, sid, change)
+
+
+def follow_sub_turn(home, sid, turn_id, args):
+    # 子会话的主人亲手接着聊：那一栏跟着这一轮走（经 sub-start 起的由它自己在锁里记）
+    if args.get("subStart") is True:
+        return
+    parent = sub_parent_of(home, sid)
+    if parent is None:
+        return
+
+    def change(entry):
+        entry["turnId"] = turn_id
+        entry.pop("stopped", None)
+
+    change_sub(home, parent, sid, change)
+
+
+def stop_subs_of(home, parent, identity_id):
+    # 停发起会话的这一轮 = 停它名下还在跑的子会话（执行器收到中止也会停，这里不靠它来得及）
+    if agent_session_info(home, parent) is None:
+        return
+    for entry in read_subs(home, parent):
+        live = live_turn(home, entry["sessionId"])
+        if live is None:
+            continue
+        try:
+            cmd_stop({"sessionId": entry["sessionId"], "turnId": clean_str(live.get("turnId"), 40), "identityId": identity_id})
+        except HelperError:
+            pass
+
+
+def sub_earlier(home, parent):
+    # 开发起会话的下一轮时说一声：还在跑的每一轮都说；上一轮之后才结束、结果没交回它的说一次（带最后的回答）
+    out = []
+    reported = []
+    for entry in read_subs(home, parent):
+        state, text = sub_outcome(home, entry)
+        if state != "running" and entry.get("reported") == entry["turnId"]:
+            continue
+        item = {"sessionId": entry["sessionId"], "agent": entry["agent"], "title": clean_str(entry.get("title"), 120), "state": state}
+        if isinstance(entry.get("model"), str) and entry["model"]:
+            item["model"] = entry["model"]
+        if text:
+            item["text"] = text[:SUB_EARLIER_TEXT]
+        out.append(item)
+        if state != "running":
+            reported.append(entry["sessionId"])
+    if reported:
+        fd = subs_lock(home, parent)
+        try:
+            entries = read_subs(home, parent)
+            for entry in entries:
+                if entry["sessionId"] in reported:
+                    entry["reported"] = entry["turnId"]
+            write_subs(home, parent, entries)
+        finally:
+            os.close(fd)
+    return out[-20:]
+
+
+def sub_offer(home, parent, raw_agents):
+    # 应用说了哪些智能体能接活（新应用才说）才交给执行器；连同助手自己的路径，执行器经它起、查、停子会话
+    if not isinstance(raw_agents, list) or len(json.dumps(raw_agents)) > SUB_AGENTS_MAX_JSON:
+        return None
+    python = sys.executable if sys.executable and os.path.isabs(sys.executable) else (shutil.which("python3") or "")
+    if not python:
+        return None
+    return {"python": python, "helper": os.path.abspath(__file__), "agents": raw_agents, "earlier": sub_earlier(home, parent)}
+
+
+def require_parent(home, args):
+    parent = args.get("parentId")
+    if not is_uuid(parent):
+        raise HelperError("invalid", "parentId must be a UUID")
+    if agent_session_info(home, parent) is None:
+        raise HelperError("not-found", "the parent is not a session Orbita runs on this computer")
+    return parent
+
+
+def parent_owner(home, parent):
+    owner = session_owners(home, read_names(home)).get(parent)
+    if owner is None:
+        raise HelperError("not-owner", "the parent session has no signed owner; nobody can start its sub-sessions")
+    return owner["id"]
+
+
+def require_sub(home, parent, args):
+    sid = args.get("sessionId")
+    turn_id = clean_str(args.get("turnId"), 40)
+    if not is_uuid(sid) or TURN_ID_RE.match(turn_id) is None:
+        raise HelperError("invalid", "sessionId or turnId is malformed")
+    entry = next((each for each in read_subs(home, parent) if each["sessionId"] == sid), None)
+    if entry is None:
+        raise HelperError("not-found", "no sub-session with that id was started by this session")
+    return sid, turn_id, entry
+
+
+def cmd_sub_start(args):
+    home = os.path.expanduser("~")
+    parent = require_parent(home, args)
+    info = agent_session_info(home, parent)
+    if live_turn(home, parent) is None:
+        raise HelperError("not-running", "a sub-session starts only from a running turn of the session that gives it")
+    agent = args.get("agent")
+    if agent not in SUB_AGENTS:
+        raise HelperError("invalid", "agent is not one that takes sub-sessions")
+    task = args.get("task")
+    if not isinstance(task, str) or not task.strip() or len(task) > MAX_PROMPT:
+        raise HelperError("invalid", "task is empty or over 64KB")
+    owner_id = parent_owner(home, parent)
+    config_dir = clean_str(args.get("claudeConfigDir"), 512)
+    login = config_dir if config_dir.startswith("/") else os.path.join(home, ".claude")
+    if login_dir_state(login, now_ms())["state"] == "expired":
+        raise HelperError("no-login", "Claude Code's sign-in on this computer has expired; nothing was started")
+    cont = args.get("continue")
+    if cont is not None and not is_uuid(cont):
+        raise HelperError("invalid", "continue must be the id of a sub-session")
+    fd = subs_lock(home, parent)
+    try:
+        entries = read_subs(home, parent)
+        running = [entry for entry in entries if sub_outcome(home, entry)[0] == "running"]
+        previous = None
+        if cont is not None:
+            previous = next((entry for entry in entries if entry["sessionId"] == cont), None)
+            if previous is None:
+                raise HelperError("not-found", "no sub-session with that id was started by this session")
+            if previous["agent"] != agent:
+                raise HelperError("invalid", "that sub-session is run by another agent")
+            if previous in running:
+                raise HelperError("busy", "that sub-session is still running; wait until its turn ends")
+            if previous.get("stopped") == previous["turnId"]:
+                raise HelperError("stopped", "the user stopped that sub-session, so you cannot continue it; tell the user (they can continue it themselves)")
+        if len(running) >= SUB_MAX_RUNNING:
+            raise HelperError("limit", str(SUB_MAX_RUNNING) + " sub-sessions of this session are already running (the team shares one subscription); "
+                              "wait until one ends, then try again")
+        sid = cont if cont is not None else str(uuid.uuid4())
+        started = cmd_start({
+            "dir": info["dir"], "sessionId": sid, "prompt": task, "resume": cont is not None,
+            "model": args.get("model"), "effort": args.get("effort"),
+            "claudePath": args.get("claudePath"), "claudeConfigDir": config_dir,
+            "identityId": owner_id, "via": "agent", "subStart": True,
+        })
+        if started.get("started") is not True:
+            raise HelperError("busy", "that sub-session is busy")
+        entry = previous if previous is not None else {"sessionId": sid, "agent": agent, "title": " ".join(task.split())[:80], "at": now_ms()}
+        entry["turnId"] = started["turnId"]
+        for key in ("model", "effort"):
+            if isinstance(args.get(key), str) and args[key]:
+                entry[key] = args[key]
+            else:
+                entry.pop(key, None)
+        if previous is None:
+            entries.append(entry)
+        write_subs(home, parent, entries)
+    finally:
+        os.close(fd)
+    return {"started": True, "sessionId": sid, "turnId": started["turnId"]}
+
+
+def cmd_sub_state(args):
+    home = os.path.expanduser("~")
+    parent = require_parent(home, args)
+    sid, turn_id, entry = require_sub(home, parent, args)
+    if entry["turnId"] != turn_id:
+        raise HelperError("invalid", "that is not the sub-session's latest turn")
+    state, text = sub_outcome(home, entry)
+    if state == "running":
+        return {"done": False}
+
+    def change(item):
+        item["reported"] = turn_id
+
+    change_sub(home, parent, sid, change)
+    return {"done": True, "state": state, "text": text[:SUB_RESULT_MAX]}
+
+
+def cmd_sub_stop(args):
+    home = os.path.expanduser("~")
+    parent = require_parent(home, args)
+    sid, turn_id, _entry = require_sub(home, parent, args)
+    return cmd_stop({"sessionId": sid, "turnId": turn_id, "identityId": parent_owner(home, parent)})
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--enrol":
         # authorized_keys 里临时钥那一行的固定命令（argv 只有本助手写进去的 id）；stdin 是一行公钥，回一行 JSON
@@ -8632,6 +8993,9 @@ def main():
         "deleted-list": cmd_deleted_list,
         "ref-locate": cmd_ref_locate,
         "ref-drop": cmd_ref_drop,
+        "sub-start": cmd_sub_start,
+        "sub-state": cmd_sub_state,
+        "sub-stop": cmd_sub_stop,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
