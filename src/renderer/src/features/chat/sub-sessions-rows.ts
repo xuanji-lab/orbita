@@ -9,6 +9,7 @@
  */
 import type { ChannelEndInfo, ChannelMessage, ChannelStatus } from "@shared/channel";
 import type { HandoffView } from "@shared/handoff";
+import type { LinkedSubInfo } from "@shared/linked-sub";
 import type { Messages } from "../../messages-en.ts";
 
 /**
@@ -425,5 +426,29 @@ export function handoffSecondLine(
       return line(view.failure?.code === "auth" && view.agent === undefined ? words.failedAuth(view.host) : words.failed(view.host), "danger");
     default:
       return line(view.stoppedBy === "agent" ? words.stoppedByAgent : t.subSessions.stoppedByYou, "quiet");
+  }
+}
+
+// ───────────────────────── 互联电脑上 Orbita 交给命令行智能体的那些（linked_subsession） ─────────────────────────
+//
+// 发起会话本身就在那台互联电脑上：不标在哪台电脑上跑；状态是助手按那一轮的收尾说的四种之一。
+
+export function linkedSubRowState(sub: Pick<LinkedSubInfo, "state">): PanelRowState {
+  return sub.state;
+}
+
+/** 第二行：在跑的写智能体与型号（窄栏里第一行的标签常被省略）；交回的写最后一句；失败的写那一句原因；停下的写停下了 */
+export function linkedSubSecondLine(sub: Pick<LinkedSubInfo, "state" | "lastLine">, who: string, t: Messages): PanelSecondLine {
+  const line = (text: string, tone: PanelSecondLine["tone"]): PanelSecondLine => ({ text, lead: null, since: null, mono: false, tone });
+  const words = t.subSessions.linkedSub;
+  switch (sub.state) {
+    case "running":
+      return line(words.running(who), "default");
+    case "done":
+      return line(sub.lastLine ?? t.subSessions.rowStatus.done, "quiet");
+    case "failed":
+      return line(sub.lastLine ?? words.failed(who), "danger");
+    default:
+      return line(words.stopped, "quiet");
   }
 }

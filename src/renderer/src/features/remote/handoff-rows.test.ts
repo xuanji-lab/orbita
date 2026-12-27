@@ -20,6 +20,9 @@ const plain = row("plain");
 const myHandoff = row("my-handoff", { byAgent: true });
 const samHandoff = row("sam-handoff", { byAgent: true, author: SAM });
 const samPlain = row("sam-plain", { author: SAM });
+const PARENT = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+const mySub = row("my-sub", { byAgent: true, sub: { parent: PARENT, agent: "claude-code", state: "running" } });
+const samSub = row("sam-sub", { byAgent: true, author: SAM, sub: { parent: PARENT, agent: "claude-code", state: "done" } });
 
 describe("交接开的会话是不是侧栏的一行", () => {
   const ws = workspace([plain, myHandoff, samHandoff, samPlain]);
@@ -30,6 +33,8 @@ describe("交接开的会话是不是侧栏的一行", () => {
     { name: "队友的交接：从来不是行", session: samHandoff, startedHere: [], hidden: true },
     { name: "队友的交接、id 碰巧在我这边的名单里：照样不是行", session: samHandoff, startedHere: ["sam-handoff"], hidden: true },
     { name: "队友人开的：照常一行", session: samPlain, startedHere: [], hidden: false },
+    { name: "我的子会话（互联电脑上 Orbita 交给 Claude Code 的）：哪台设备上都不是行", session: mySub, startedHere: [], hidden: true },
+    { name: "队友的子会话：不是行", session: samSub, startedHere: [], hidden: true },
   ];
   for (const each of cases) {
     it(each.name, () => strictEqual(isHandoffRow(ws, each.session, new Set(each.startedHere)), each.hidden));
@@ -51,6 +56,15 @@ describe("withoutHandoffRows：侧栏读的那份快照", () => {
     const mine = myRows(shown.sessions, ME);
     deepStrictEqual([...mine.shown, ...mine.rest].map((session) => session.id), ["plain"]);
     strictEqual(mine.total, 1);
+    deepStrictEqual({ ...teammatesSummary(shown, ME), newNotes: 0 }, { people: 1, running: 1, sessions: 1, newNotes: 0 });
+  });
+
+  it("子会话：不进侧栏、「我的全部」、队友那一行的任何一个数（在跑的也不算）", () => {
+    const listed = withoutHandoffRows({ workspaces: [workspace([plain, mySub, samSub, samPlain])] }, new Set());
+    const shown = listed.workspaces[0];
+    if (shown === undefined) throw new Error("no workspace");
+    deepStrictEqual(shown.sessions.map((session) => session.id), ["plain", "sam-plain"]);
+    strictEqual(myRows(shown.sessions, ME).total, 1);
     deepStrictEqual({ ...teammatesSummary(shown, ME), newNotes: 0 }, { people: 1, running: 1, sessions: 1, newNotes: 0 });
   });
 

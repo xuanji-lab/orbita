@@ -105,6 +105,7 @@ import { refFileKey } from "./linked-refs.ts";
 import { refKeyOf, withRefFiles } from "../../shared/task-ref.ts";
 import { installPercent, type LinkedAgentId, type RemoteAgentInfo, type RunnerInstallState, type RunnerPrepareResult } from "../../shared/remote-agent.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
+import type { LinkedSubCard, LinkedSubInfo } from "../../shared/linked-sub.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
 import { sessionOfLinkKey } from "../../shared/cloud-mirror.ts";
@@ -180,6 +181,8 @@ interface Row {
   ago: number;
   byAgent?: true;
   agent?: RemoteAgentInfo;
+  /** 互联电脑上 Orbita 那一轮交给命令行智能体的子会话：发起会话的 fixtureUuid 种子与那一笔 */
+  sub?: { parentSeed: string; info: Omit<LinkedSubInfo, "parent"> };
 }
 
 function rows(host: string, dir: string, author: RemoteAuthor | null, list: readonly Row[], now: number, prefix: string): RemoteSessionSummary[] {
@@ -193,6 +196,7 @@ function rows(host: string, dir: string, author: RemoteAuthor | null, list: read
     lastActiveAt: now - row.ago,
     ...(row.byAgent === true ? { byAgent: true as const } : {}),
     ...(row.agent === undefined ? {} : { agent: row.agent }),
+    ...(row.sub === undefined ? {} : { byAgent: true as const, sub: { parent: fixtureUuid(row.sub.parentSeed), ...row.sub.info } }),
   }));
 }
 
@@ -260,6 +264,34 @@ const AGENT_ME: readonly Row[] = [
   { title: "用自己的模型把 sampler.py 的注释改成英文", state: "running", ago: 1 * MIN, agent: NORTHWIND },
   { title: "用自己的模型整理三张结果表", state: "waiting", ago: 7 * MIN, agent: { ...NORTHWIND, thinkingLevel: "high" } },
   { title: "用自己的模型重跑 eval 脚本", state: "failed", ago: 26 * MIN, agent: KESTREL },
+];
+
+/** 上面在跑的那条（把 sampler.py 的注释改成英文）交给那边 Claude Code 的子会话：在跑、交回、失败、停下各一条 */
+const AGENT_ME_PARENT = "generative-agent-me-01";
+const AGENT_ME_SUBS: readonly Row[] = [
+  {
+    title: "把 sampler.py 的中文注释翻成英文，不改代码",
+    state: "running",
+    ago: 1 * MIN,
+    sub: { parentSeed: AGENT_ME_PARENT, info: { agent: "claude-code", model: "opus", effort: "high", state: "running" } },
+  },
+  {
+    title: "列出 sampler.py 里所有中文注释的行号",
+    state: "waiting",
+    ago: 4 * MIN,
+    sub: { parentSeed: AGENT_ME_PARENT, info: { agent: "claude-code", state: "done", lastLine: "共 37 处，行号写进了 notes/comments.txt。" } },
+  },
+  {
+    title: "给每个函数补一句英文 docstring",
+    state: "failed",
+    ago: 5 * MIN,
+    sub: { parentSeed: AGENT_ME_PARENT, info: { agent: "claude-code", model: "haiku", state: "failed", lastLine: "Credit balance is too low" } },
+  },
+  {
+    title: "顺手把 utils.py 的注释也翻了",
+    ago: 6 * MIN,
+    sub: { parentSeed: AGENT_ME_PARENT, info: { agent: "claude-code", model: "sonnet", state: "stopped" } },
+  },
 ];
 const AGENT_SAM: readonly Row[] = [{ title: "Check the data pipeline with my own model", state: "running", ago: 2 * MIN, agent: SAM_SERVICE }];
 /** 这几台上还没放过 Orbita：用自己的模型发第一句、或在设置里装 Orbita 时演一遍上传 */
@@ -1315,6 +1347,7 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
           [
             ...rows(HOST, GENERATIVE, ME, DDPM_ME, now, "generative-me"),
             ...rows(HOST, GENERATIVE, ME, AGENT_ME, now, "generative-agent-me"),
+            ...rows(HOST, GENERATIVE, ME, AGENT_ME_SUBS, now, "generative-agent-me-sub"),
             ...rows(HOST, GENERATIVE, SAM, DDPM_SAM, now, "generative-sam"),
             ...rows(HOST, GENERATIVE, SAM, AGENT_SAM, now, "generative-agent-sam"),
             ...rows(HOST, GENERATIVE, null, DDPM_UNSIGNED, now, "generative-anon"),
@@ -1592,7 +1625,10 @@ function initialAgentChat(summary: RemoteSessionSummary, now: number): ChatState
     toolItem(`${seed}-t0`, `${seed}-c0`, "read", read, "1\timport torch\n2\timport numpy as np\n3\t\n4\tdef build(cfg):", started + 4_000),
   );
   base.authors.push({ recordId: id, author: who });
-  if (summary.state === "running") {
+  if (summary.id === fixtureUuid(AGENT_ME_PARENT)) {
+    base.records.push(...linkedSubCalls(seed, started + 6_000));
+    base.turn = { turnId: fixtureUuid(`${seed}-turn`).replace(/-/g, "").slice(0, 12), by: who, startedAt: started };
+  } else if (summary.state === "running") {
     base.turn = { turnId: fixtureUuid(`${seed}-turn`).replace(/-/g, "").slice(0, 12), by: who, startedAt: started };
     base.script = scriptFor(seed, started + 10_000, 40);
   } else if (summary.state !== "failed") {
@@ -1641,10 +1677,60 @@ function referencesFromSam(seed: string, sessionId: string, at: number): Transcr
   ];
 }
 
+/** 发起会话里交出去的那几步：交回、失败、停下的各有结果（卡在 details 里），在跑的那条还没有 */
+function linkedSubCalls(seed: string, at: number): Item[] {
+  const out: Item[] = [];
+  AGENT_ME_SUBS.forEach((row, index) => {
+    const info = row.sub?.info;
+    if (info === undefined) return;
+    const callId = `${seed}-sub${index}`;
+    const input = { task: row.title, ...(info.model === undefined ? {} : { model: info.model }), ...(info.effort === undefined ? {} : { thinking: info.effort }) };
+    const t = at + index * 4_000;
+    out.push(assistantCall(`${seed}-sa${index}`, index === 0 ? "这几件交给这台电脑上的 Claude Code。" : "", callId, "linked_subsession", input, t));
+    if (info.state === "running") return;
+    const sessionId = fixtureUuid(`generative-agent-me-sub-${String(index + 1).padStart(2, "0")}`);
+    const card: LinkedSubCard = { sessionId, agent: info.agent, ...(info.model === undefined ? {} : { model: info.model }), state: info.state };
+    const who = `Claude Code${info.model === undefined ? "" : `, ${info.model}`}`;
+    const text =
+      info.state === "done"
+        ? `Sub-session ${sessionId} (${who}) finished. Its final answer:\n\n${info.lastLine ?? ""}`
+        : info.state === "failed"
+          ? `Sub-session ${sessionId} (${who}) failed: ${info.lastLine ?? ""}`
+          : `Sub-session ${sessionId} (${who}) was stopped before it finished.`;
+    const common = { id: `${seed}-st${index}`, role: "tool" as const, toolCallId: callId, toolName: "linked_subsession", input, content: [{ type: "text" as const, text }], details: { linkedSub: { ...card } }, timestamp: t + 2_000 };
+    out.push(info.state === "done" ? { ...common, status: "complete", isError: false } : { ...common, status: "error", isError: true });
+  });
+  return out;
+}
+
+/** 子会话自己的对话：任务是发起会话交来的那段；在跑的接着长，交回的是最后那句，失败的停在报错上，停下的断在半路 */
+function linkedSubChat(summary: RemoteSessionSummary & { sub: LinkedSubInfo }, now: number, base: ChatState): ChatState {
+  const seed = summary.id.slice(0, 8);
+  const id = `${seed}-u0`;
+  const at = summary.state === "running" ? now - 60_000 : summary.lastActiveAt - 60_000;
+  const grep = { command: "grep -n '#' sampler.py | head -40" };
+  base.records.push(
+    userItem(id, summary.title, at),
+    assistantCall(`${seed}-a0`, "先找出注释在哪些行。", `${seed}-c0`, "bash", grep, at + 3_000),
+    toolItem(`${seed}-t0`, `${seed}-c0`, "bash", grep, "12:# 按噪声日程取 alpha_bar\n27:# 一步 DDIM 更新\n41:# 截断到 [-1, 1]", at + 5_000),
+  );
+  base.authors.push({ recordId: id, author: summary.author });
+  if (summary.sub.state === "running") {
+    base.turn = { turnId: fixtureUuid(`${seed}-turn`).replace(/-/g, "").slice(0, 12), by: summary.author, startedAt: at };
+    base.script = scriptFor(seed, at + 10_000, 40, "逐段翻译，翻完跑一遍测试。");
+  } else if (summary.sub.state === "done") {
+    base.records.push(assistantText(`${seed}-a1`, summary.sub.lastLine ?? "", summary.lastActiveAt));
+  } else if (summary.sub.state === "failed") {
+    base.turnFailure = { turnId: fixtureUuid(`${seed}-turn`).replace(/-/g, "").slice(0, 12), code: "failed", detail: summary.sub.lastLine ?? "" };
+  }
+  return base;
+}
+
 function initialChatOf(summary: RemoteSessionSummary, now: number): ChatState {
   if (summary.origin !== undefined) return initialMirrorChat(summary, now);
   const seed = summary.id.slice(0, 8);
   const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
+  if (summary.sub !== undefined) return linkedSubChat({ ...summary, sub: summary.sub }, now, base);
   const title = summary.title;
   if (title.startsWith("Plot memorization ratio vs dataset size")) {
     base.records.push(...referencesFromSam(seed, summary.id, summary.lastActiveAt - 2 * 60_000));
@@ -2202,8 +2288,8 @@ export class RemoteChatFixture {
       }
       const next = state.script.shift();
       if (next === undefined) {
-        // Sam Lee 那条一直跑，截图要它在跑
-        if (state.turn.by?.id === ME.id) {
+        // Sam Lee 那条一直跑，截图要它在跑；交给子会话的那条在等它在跑的子会话，同样一直跑
+        if (state.turn.by?.id === ME.id && ref.sessionId !== fixtureUuid(AGENT_ME_PARENT)) {
           state.records.push(assistantText(`${ref.sessionId.slice(0, 8)}-done-${state.records.length}`, `这一轮做完了。结果已写进 [summary.xlsx](${ref.dir}/results/summary.xlsx)，需要我接着做什么？`, Date.now()));
           state.turn = null;
           state.partial = null;

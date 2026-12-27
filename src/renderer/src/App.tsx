@@ -63,6 +63,7 @@ import { currentHostName } from "@shared/remote-sessions";
 import { linkedDrag, taskDrag } from "./shell/ref-drop.ts";
 import { handoffStore, reportEnginePicks, useHandoffs, useStartedHere } from "./features/chat/handoff-store.ts";
 import { withoutHandoffRows } from "./features/remote/handoff-rows.ts";
+import { linkedSubsOf } from "./features/remote/linked-sub-rows.ts";
 import type { HandoffView } from "@shared/handoff";
 import { TeammatesPanel, type TeammatesMemory, type TeammatesTarget } from "./features/remote/TeammatesPanel.tsx";
 import { matesNotesAboutEntry, matesOpenTarget, type MatesEntry } from "./features/remote/teammates.ts";
@@ -1110,10 +1111,15 @@ export function App() {
    * 复用上面 `channelParentId` 的「根会话 / 非设置页」口径——两处必须一致，否则
    * 入口出现但点开是空的，或入口消失了通道数据还在算。
    */
-  const subSessionChildren = channelParentId === null ? [] : childSessions(session.sessions, channelParentId);
+  /** 主对话区开着的互联电脑会话（Orbita 在那边跑的）交给命令行智能体的子会话：有就由它占这一栏，本机那条的子会话等回到本机再看 */
+  const linkedSubParent = overlay === null ? remoteChat : null;
+  const linkedSubs = useMemo(() => linkedSubsOf(remoteSnapshot, linkedSubParent), [remoteSnapshot, linkedSubParent]);
+  const subPanelParent =
+    linkedSubParent !== null && linkedSubs.length > 0 ? { id: linkedSubParent.sessionId, title: linkedSubParent.title } : channelParentId === null ? null : { id: channelParentId, title: channelParentTitle };
+  const subSessionChildren = channelParentId === null || linkedSubs.length > 0 ? [] : childSessions(session.sessions, channelParentId);
   /** 交给互联电脑的那些也是这条会话的子：同一个面板、同一个计数 */
-  const subSessionHandoffs = useHandoffs(channelParentId);
-  const hasSubSessions = subSessionChildren.length + subSessionHandoffs.length > 0;
+  const subSessionHandoffs = useHandoffs(linkedSubs.length > 0 ? null : channelParentId);
+  const hasSubSessions = subSessionChildren.length + subSessionHandoffs.length + linkedSubs.length > 0;
   /** 「在等你」的子会话数（question）：右栏入口的角标，为 0 不显示 */
   const waitingOnYou = subSessionChildren.filter((meta) => {
     const status = subSessionStatusOf(meta.id, channelSummaries.get(meta.id)?.status, engine);
@@ -2981,14 +2987,14 @@ export function App() {
                     />
                   );
                 })()
-              ) : shownPanel === "subsessions" && channelParentId !== null ? (
+              ) : shownPanel === "subsessions" && subPanelParent !== null ? (
                 <SubSessionsPanel
-                  parentId={channelParentId}
-                  parentTitle={channelParentTitle}
+                  parentId={subPanelParent.id}
+                  parentTitle={subPanelParent.title}
                   session={session}
                   engine={engine}
                   view={subSessionsView}
-                  nav={subSessionsNav}
+                  nav={linkedSubs.length > 0 ? SUB_SESSIONS_LIST : subSessionsNav}
                   onOpenChild={openSubSessionInPanel}
                   onBackToList={() => setSubSessionsNav(SUB_SESSIONS_LIST)}
                   onOpenAsMain={openAsMain}
@@ -2998,6 +3004,8 @@ export function App() {
                   handoffs={subSessionHandoffs}
                   onOpenHandoff={openHandoff}
                   onOpenLinkedSession={openLinkedSession}
+                  linkedSubs={linkedSubs}
+                  onOpenLinkedSub={(row) => openRemoteSession(row.target)}
                 />
               ) : null}
               </Fragment>
@@ -3014,8 +3022,8 @@ export function App() {
           chat={chatMode}
           automation={{ running: runningCount(automations.automations) }}
           subSessions={
-            channelParentId !== null && hasSubSessions
-              ? { count: subSessionChildren.length + subSessionHandoffs.length, waiting: waitingOnYou }
+            subPanelParent !== null && hasSubSessions
+              ? { count: subSessionChildren.length + subSessionHandoffs.length + linkedSubs.length, waiting: waitingOnYou }
               : null
           }
           completionNotice={completionNotice}

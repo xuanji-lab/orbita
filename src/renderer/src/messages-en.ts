@@ -2781,6 +2781,9 @@ export const en = {
     /** read_others 读了一条互联电脑上的会话：卡上的「谁的 · 标题」与打开（只读的远程对话区） */
     cloudCardWho: (author: string | null, mine: boolean) => (mine ? "You" : (author ?? "Unsigned")),
     openCloudCard: (title: string) => `Open "${title}" (read-only)`,
+    /** linked_subsession 那一步：打开它交出去的那条子会话 */
+    openLinkedSub: (who: string) => `Open the sub-session · ${who}`,
+    linkedSubGone: "That sub-session isn't in the list yet",
     open: "Open",
     repliedSteer: (child: string) => `replied to ${child} · steer`,
     repliedTurnEnd: (child: string) => `replied to ${child} · turn end`,
@@ -2884,6 +2887,7 @@ export const en = {
       linkedRun: "Ran on linked computer",
       linkedRead: "Read on linked computer",
       linkedWrite: "Wrote on linked computer",
+      linkedSub: "Gave to sub-session",
       reply: "Replied to",
       reportDone: "Reported to parent",
       reportQuestion: "Asked parent",
@@ -3186,6 +3190,13 @@ export const en = {
     stopHint: "Aborts this turn and closes the channel — only you can re-open it",
     stopConfirm: "Stop it",
     stoppedHint: "Already stopped — speak as the parent in the channel to re-open.",
+    /** 互联电脑上 Orbita 交给命令行智能体的那些（linked_subsession）：在发起会话同一台电脑上跑 */
+    linkedSub: {
+      running: (who: string) => `${who} is working`,
+      failed: (who: string) => `${who} failed`,
+      stopped: "Stopped",
+      tip: (who: string) => `${who} on the same linked computer. Click to open that session.`,
+    },
     /** 交给互联电脑的那些（handoff_to_cloud）：与本机子会话同列，标明在哪台电脑上跑 */
     handoff: {
       local: "this computer",

@@ -43,6 +43,11 @@ describe("stepVerb：过程里每一步都是「动作 · 对象」，不露工�
     assert.equal(linkedCommandOf({ computer: "gpu-box" }), null);
   });
 
+  test("交给同一台互联电脑上的子会话：动作两种语言都有，对象是任务的第一行", () => {
+    assert.deepEqual(stepVerb("linked_subsession", { task: "\n  把 README 翻成英文\n细节……", model: "opus" }, zh.chat.stepVerb), { verb: "交给子会话", object: "把 README 翻成英文", raw: null });
+    assert.equal(stepVerb("linked_subsession", { task: "x" }, en.chat.stepVerb).verb, "Gave to sub-session");
+  });
+
   test("动词表里没有的工具落「用工具」，原名放 raw 里不藏", () => {
     assert.deepEqual(stepVerb("some_new_tool", {}, en.chat.stepVerb), { verb: "Tool", object: null, raw: "some_new_tool" });
   });
