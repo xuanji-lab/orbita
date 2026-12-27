@@ -3,6 +3,7 @@
  * 配了同一台互联电脑的人看到同一份。Orbita 用系统自带的 ssh、不保存任何密码。
  */
 import { isCloudWorkspaceId } from "./cloud-mirror.ts";
+import type { LinkedAgentId } from "./remote-agent.ts";
 
 export interface CloudComputer {
   /** 本机生成的稳定 id */
@@ -167,6 +168,34 @@ export interface CloudAgentsFound {
   runner: boolean;
   /** 找到的那个可执行文件的绝对路径；缺席（或缺这一种）= 不知道装在哪（合成数据、旧的探测） */
   paths?: Partial<Record<CloudAgentTool, string>>;
+  /**
+   * 每个命令行智能体（含 Claude Code）在团队账号下找得到的每一份：绝对路径，按真实路径去重（两个名字指同一个文件算一份），
+   * 按用的先后排，第一份就是在用的那份。缺席（或缺这一种）= 没看过（合成数据、旧的探测），空数组 = 看过、没有
+   */
+  copies?: Partial<Record<LinkedAgentId, string[]>>;
+}
+
+/** 从 Orbita 开的那次登录之后，助手看见登录文件变了时记下的；最后一次为准 */
+export interface CloudSignInRecord {
+  personId: string;
+  /** 记下时名册里的名字 */
+  name: string;
+  /** 登录文件变了的时刻（互联电脑的钟，epoch ms） */
+  at: number;
+}
+
+/** 一个命令行智能体的登录，在互联电脑上看到的样子 */
+export interface CloudSignInFacts {
+  /** null = 这个账号看不见（Antigravity 存在系统钥匙串里、Claude Code 的登录不在文件里等） */
+  signedIn: boolean | null;
+  /** 登录文件的修改时刻（互联电脑的钟，epoch ms）；null = 没有这个文件或看不见 */
+  fileAt: number | null;
+  record: CloudSignInRecord | null;
+  /**
+   * 记下的那个账号与登录文件里现在的账号是不是同一个（只在互联电脑上比，账号本身不出那台电脑）。
+   * 不在 = 比不了（文件里没有账号、记录是旧的）。令牌自动续期会改写登录文件，同一个账号时据此不算「别人另登了」
+   */
+  sameAccount?: boolean;
 }
 
 export type CloudProbe =
@@ -200,6 +229,8 @@ export type CloudProbe =
       lines?: CloudRoute[];
       /** 还没用、没撤回、没过期的邀请，按到期先后。不在 = 这台上的助手做不了邀请码 */
       invites?: CloudInvite[];
+      /** 不在 = 旧版助手不回、没有 python3；缺一种 = 那一种没看 */
+      signIns?: Partial<Record<LinkedAgentId, CloudSignInFacts>>;
     };
 
 /**
