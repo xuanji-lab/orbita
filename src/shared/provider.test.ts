@@ -57,13 +57,14 @@ describe("validateProvider", () => {
     assert.ok(bad({ baseUrl: "", api: "openai-completions" }).includes("endpoint.baseUrl"));
     assert.ok(bad({ baseUrl: "ftp://x", api: "openai-completions" }).includes("endpoint.baseUrl"));
     assert.ok(bad({ baseUrl: "https://x", api: "openai" }).includes("endpoint.api"));
-    // 六种 api 全部放行——旧实现把 google / mistral / codex 静默折叠，这里逐一确认不折叠
+    // 七种 api 全部放行——旧实现把 google / mistral / codex 静默折叠，这里逐一确认不折叠
     for (const api of [
       "openai-completions",
       "openai-responses",
       "openai-codex-responses",
       "anthropic-messages",
       "google-generative-ai",
+      "google-interactions",
       "mistral-conversations",
     ]) {
       assert.deepEqual(bad({ baseUrl: "https://x", api }), []);

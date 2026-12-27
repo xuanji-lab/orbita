@@ -90,6 +90,44 @@ describe("智谱 GLM-5.4（2026-11-23 上线，目前只在 Coding Plan 开放�
   });
 });
 
+describe("Google AI Studio 的 Gemini 型号（2026-12-27 官方型号页 + thinking 指南）", () => {
+  test("Neon / Hydrogen：1M 窗口、65,536 默认输出、四档默认 high、官方价", () => {
+    for (const [modelId, input, output, cacheRead] of [
+      ["gemini-4-neon", 3, 15, 0.15],
+      ["gemini-4-hydrogen", 1.5, 7.5, 0.075],
+    ] as const) {
+      const params = knownModelParams(modelId);
+      assert.equal(params.contextWindow, 1_048_576);
+      assert.equal(params.maxTokens, 65_536);
+      assert.equal(params.reasoning, true);
+      assert.deepEqual(params.thinkingLevels, ["low", "medium", "high", "xhigh"]);
+      assert.equal(params.defaultThinkingLevel, "high");
+      assert.deepEqual(params.officialCost, { input, output, cacheRead, cacheWrite: 0 });
+      assert.equal("input" in params, false); // 能收图，不写；音频 / 视频不进 Orbita 的二档模态
+    }
+    assert.equal(knownDisplayName("gemini-4-neon"), "Gemini Neon");
+    assert.equal(knownDisplayName("gemini-4-hydrogen"), "Gemini Hydrogen");
+  });
+
+  test("Carbon：三档默认 medium；Helium：多 minimal、默认 high；窗口与价格不借其它 Claude / Gemini", () => {
+    const carbon = knownModelParams("gemini-4-carbon");
+    assert.deepEqual(carbon.thinkingLevels, ["low", "medium", "high"]);
+    assert.equal(carbon.defaultThinkingLevel, "medium");
+    assert.deepEqual(carbon.officialCost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 });
+    assert.equal(carbon.contextWindow, 1_048_576);
+    assert.equal(carbon.maxTokens, 65_536);
+
+    const helium = knownModelParams("gemini-helium");
+    assert.deepEqual(helium.thinkingLevels, ["minimal", "low", "medium", "high", "xhigh"]);
+    assert.equal(helium.defaultThinkingLevel, "high");
+    assert.deepEqual(helium.officialCost, { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 });
+    assert.equal(helium.contextWindow, 1_048_576);
+    assert.equal(helium.maxTokens, 65_536);
+    assert.equal(knownDisplayName("gemini-4-carbon"), "Gemini Carbon");
+    assert.equal(knownDisplayName("gemini-helium"), "Gemini Helium");
+  });
+});
+
 describe("默认思考档（wafo 2026-09-23：重启落模型默认档）", () => {
   test("同时写了档位表与默认档的，默认档必须在档位表里——否则默认就是一个发不出去的档", () => {
     for (const [modelId, params] of Object.entries(KNOWN_MODELS)) {
@@ -293,6 +331,19 @@ describe("型号头像三级规则的前两级（原型 4，2026-10-24）", () =
     assert.deepEqual(modelAvatarOf("claude-fable-5-1"), { kind: "own", key: "claude-fable" });
     assert.deepEqual(modelAvatarOf("claude-sonnet-5-5"), { kind: "own", key: "claude-sonnet" });
     assert.deepEqual(modelAvatarOf("claude-haiku-5-5"), { kind: "own", key: "claude-haiku" });
+  });
+
+  test("Google 四款使用用户拍板的官方素材；Claude 5.5 仍用既有产品线头像", () => {
+    for (const [modelId, key] of [
+      ["gemini-4-neon", "gemini-neon"],
+      ["gemini-4-carbon", "gemini-carbon"],
+      ["gemini-4-hydrogen", "gemini-hydrogen"],
+      ["gemini-helium", "gemini-helium"],
+    ] as const) {
+      assert.deepEqual(modelAvatarOf(modelId), { kind: "own", key }, modelId);
+    }
+    assert.deepEqual(modelAvatarOf("claude-opus-5-5"), { kind: "own", key: "claude-opus" });
+    assert.deepEqual(modelAvatarOf("claude-sonnet-5-5"), { kind: "own", key: "claude-sonnet" });
   });
 
   test("第二级 · 家族图标按 id 前缀：认不出产品线的 claude-* 退回 Claude 家族标；GLM 用 Z.ai 的标", () => {
