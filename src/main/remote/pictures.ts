@@ -104,6 +104,8 @@ export class PersonPictureStore {
   private readonly deps: PersonPictureStoreDeps;
   private loading: Promise<void> | null = null;
   private mine: { bytes: Buffer; mark: string } | null = null;
+  /** 本机那个文件在、却读不出或不是图：这一次运行里不拿它当「没有图」，既不传也不拿别处的盖它 */
+  private unreadable: string | null = null;
   private readonly hosts = new Map<string, HostCache>();
   /** host.id → 助手拒过的那一次（我的版本号，或 "none" = 去掉） */
   private readonly refused = new Map<string, string>();
@@ -156,6 +158,9 @@ export class PersonPictureStore {
     const count = (value: unknown): number | null => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null);
     const rawMine: unknown = valid ? Reflect.get(raw, "mine") : null;
     const rawRemoved: unknown = valid ? Reflect.get(raw, "removed") : null;
+    if (this.mine === null && this.unreadable === null && typeof rawMine === "object" && rawMine !== null) {
+      console.warn(`[remote] 记录里我设过图（${String(Reflect.get(rawMine, "mark"))}），${this.minePath} 却不在了；互联电脑上有就拿回来`);
+    }
     if (this.mine !== null) {
       const recorded = typeof rawMine === "object" && rawMine !== null && Reflect.get(rawMine, "mark") === this.mine.mark;
       const at = recorded ? count(Reflect.get(rawMine, "at")) : await stat(this.minePath).then((info) => Math.floor(info.mtimeMs), () => null);
@@ -189,8 +194,15 @@ export class PersonPictureStore {
 
   private load(): Promise<void> {
     this.loading ??= (async () => {
-      const mine = await readFile(this.minePath).catch(() => null);
+      const mine = await readFile(this.minePath).catch((error: unknown) => {
+        const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : null;
+        if (code !== "ENOENT") this.unreadable = error instanceof Error ? error.message : String(error);
+        return null;
+      });
+      const size = mine?.length ?? 0;
       if (mine !== null && isPersonPictureBytes(mine)) this.mine = { bytes: mine, mark: pictureMark(mine) };
+      else if (mine !== null) this.unreadable = `${size} bytes, not a picture within the limits`;
+      if (this.unreadable !== null) console.warn(`[remote] 我的图 ${this.minePath} 读不出：${this.unreadable}；这次运行不传、不换它`);
       await this.loadState();
       const raw: unknown = await readFile(this.cachePath, "utf8")
         .then((text) => JSON.parse(text) as unknown)
@@ -236,6 +248,7 @@ export class PersonPictureStore {
     await this.load();
     const copy = Buffer.from(bytes);
     await writeBytesAtomic(this.minePath, copy);
+    this.unreadable = null;
     this.mine = { bytes: copy, mark: pictureMark(copy) };
     this.state.at = this.now();
     this.state.removed = false;
@@ -245,6 +258,8 @@ export class PersonPictureStore {
   async clearMine(): Promise<PersonPictureResult> {
     await this.load();
     await rm(this.minePath, { force: true });
+    console.warn("[remote] 我的图：按了「去掉」，本机删了，互联电脑上的同步时去掉");
+    this.unreadable = null;
     this.mine = null;
     this.state.at = this.now();
     this.state.removed = true;
@@ -300,7 +315,7 @@ export class PersonPictureStore {
   }
 
   private async reconcileMine(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, marks: readonly PictureMark[]): Promise<void> {
-    if (host.me === null) return;
+    if (host.me === null || this.unreadable !== null) return;
     const meId = host.me.id;
     const there = marks.find((mark) => mark.id === meId);
     if (there === undefined) return;
@@ -319,6 +334,8 @@ export class PersonPictureStore {
     const want = mine?.mark ?? null;
     const attempt = want ?? "none";
     if (this.refused.get(host.id) === attempt) return;
+    if (mine === null && !this.state.removed) return;
+    if (mine === null) console.warn(`[remote] ${host.name}：去掉我在那台上的图（本机记着按过「去掉」）`);
     try {
       if (mine === null) await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "picture-remove", args: { identityId: meId } });
       else {
@@ -354,6 +371,7 @@ export class PersonPictureStore {
     if (generation !== this.generation) return;
     if (this.mine !== null) await writeBytesAtomic(this.previousPath, this.mine.bytes);
     if (bytes === null) {
+      console.warn(`[remote] ${host.name}：另一台上按了「去掉」，本机的图也去掉${this.mine === null ? "" : "（原来那张留在 remote-picture.previous.bin）"}`);
       await rm(this.minePath, { force: true });
       this.mine = null;
       this.state.removed = true;
