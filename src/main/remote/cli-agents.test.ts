@@ -18,7 +18,7 @@ import {
 import type { RemoteSnapshot, RemoteSessionSummary } from "../../shared/remote-sessions.ts";
 import type { CloudProbe, CloudSignInFacts } from "../../shared/remote-setup.ts";
 import { busyOn, parseClaudeModels, parseVersions, updateOutcomeOf, updateScript, versionOf, versionScript, helpScript, helpListsUpdate } from "./cli-agent-run.ts";
-import { AgentUpdateStore, CliAgentsService, MODELS_REFRESH_MS, type CliAgentsDeps } from "./cli-agents.ts";
+import { AgentUpdateStore, CliAgentsService, MODELS_REFRESH_MS, VERSIONS_REFRESH_MS, type CliAgentsDeps } from "./cli-agents.ts";
 import type { RemoteHostConfig } from "./config.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
@@ -377,6 +377,7 @@ describe("B5：Claude Code 回的模型表（parseClaudeModels）", () => {
       { response: { subtype: "success" } },
     ];
     for (const raw of cases) assert.equal(parseClaudeModels(raw), null, JSON.stringify(raw));
+    assert.equal(parseClaudeModels(reply({ models: [{ value: "opus", displayName: "Opus" }] }, "error")), null, "出错的回答里带着表也不收");
   });
 
   test.skip("录下来的真实回答（等主人从一台真的 Claude Code 上录一份发来再填）", () => {
@@ -429,7 +430,7 @@ interface Rig {
   probe: { current: CloudProbe | null };
   snapshot: { current: RemoteSnapshot | null };
   clock: { now: number };
-  handlers: { helper: (cmd: string, args: Record<string, unknown>) => unknown; shell: (command: string) => SshExecResult | Promise<SshExecResult> };
+  handlers: { helper: (cmd: string, args: Record<string, unknown>) => unknown | Promise<unknown>; shell: (command: string) => SshExecResult | Promise<SshExecResult> };
 }
 
 function serviceRig(modelsPath: string | null = null): Rig {
@@ -451,7 +452,7 @@ function serviceRig(modelsPath: string | null = null): Rig {
       rig.calls.push(request);
       if (request.command.startsWith("test -f ")) return ok("");
       const helper = helperRequestOf(request);
-      if (helper !== null) return ok(`${JSON.stringify({ ok: true, data: rig.handlers.helper(helper.cmd, helper.args) })}\n`);
+      if (helper !== null) return ok(`${JSON.stringify({ ok: true, data: await rig.handlers.helper(helper.cmd, helper.args) })}\n`);
       return rig.handlers.shell(request.command);
     },
     cachedProbe: () => rig.probe.current,
@@ -572,11 +573,78 @@ describe("B2：agent-versions", () => {
       { agent: "kimi", path: "/x/kimi", version: null },
     ]);
     await service.versions({ computerId: "c1" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(rig.calls.filter((call) => call.command.includes("--version")).length, 1, "一分钟内不重问");
+    rig.clock.now += VERSIONS_REFRESH_MS;
+    await service.versions({ computerId: "c1" });
+    await waitFor(async () => rig.calls.filter((call) => call.command.includes("--version")).length === 2, 5_000, "过了一分钟再问");
+    await waitFor(async () => rig.pushes.versions.length === 2, 5_000, "第二次推");
     rig.probe.current = probeOf({ agents: { tools: ["codex"], runner: false, copies: { "claude-code": ["/elsewhere/claude"], codex: ["/x/codex"], kimi: [], antigravity: [] } } });
     const moved = await service.versions({ computerId: "c1" });
     assert.deepEqual(moved.versions.map((version) => version.path), ["/x/codex"]);
     assert.ok(rig.calls.every((call) => !call.command.includes(" update")), "版本只跑 --version");
+  });
+});
+
+describe("B2：agent-versions 问的是什么、没回的那几份", () => {
+  test("Claude Code 那份带 isolate（空的登录目录）读版本，Codex、Kimi 不带", async () => {
+    const rig = serviceRig();
+    const service = new CliAgentsService(rig.deps);
+    await service.versions({ computerId: "c1" });
+    await waitFor(async () => rig.pushes.versions.length === 1, 5_000, "推");
+    const command = rig.calls.find((call) => call.command.includes("--version"))?.command ?? "";
+    assert.ok(command.includes(`v version '${HOME}/.local/bin/claude' isolate`), command);
+    assert.ok(command.includes("v version '/x/codex';"), command);
+    assert.ok(command.includes("v version '/x/kimi';"), command);
+  });
+
+  test("那边没回到的那几份（中途断了）：不当成「问过、读不出」，留着没问过", async () => {
+    const rig = serviceRig();
+    rig.handlers.shell = () => ok(`orbita-version:0\t${HOME}/.local/bin/claude\t2.1.3 (Claude Code)\n`, { code: 255 });
+    const service = new CliAgentsService(rig.deps);
+    await service.versions({ computerId: "c1" });
+    await waitFor(async () => rig.pushes.versions.length === 1, 5_000, "推");
+    assert.deepEqual(rig.pushes.versions[0]?.versions, [{ agent: "claude-code", path: `${HOME}/.local/bin/claude`, version: "2.1.3" }]);
+  });
+});
+
+describe("B4：更新之后旧的版本与模型表立刻不在（含存下的文件）", () => {
+  test("重新问还没回来时：版本里没有旧的那份，模型表回备用表，文件里也没有这台", async () => {
+    const files = await makeTestRig();
+    try {
+      const path = join(files.root, "remote-agent-models.json");
+      const rig = serviceRig(path);
+      let blocked = false;
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      rig.handlers.helper = async (cmd) => {
+        if (blocked) await gate;
+        return cmd === "claude-models"
+          ? { response: { type: "control_response", response: { subtype: "success", request_id: "x", response: { models: [{ value: "opus", displayName: "Opus" }] } } }, reason: "answered" }
+          : {};
+      };
+      rig.handlers.shell = async (command) => {
+        if (command.includes(" update ")) return ok("orbita-before:0\t/p\t2.1.3\norbita-update-exit:0\norbita-after:0\t/p\t2.1.5\n");
+        if (blocked) await gate;
+        return ok(`orbita-version:0\t${HOME}/.local/bin/claude\t2.1.3\n`);
+      };
+      const service = new CliAgentsService(rig.deps);
+      await service.versions({ computerId: "c1" });
+      await service.models({ computerId: "c1", agent: "claude-code" });
+      await waitFor(async () => rig.pushes.versions.length === 1 && rig.pushes.models.length === 1, 5_000, "先有缓存");
+      assert.equal((await service.versions({ computerId: "c1" })).versions.length, 1);
+      assert.equal((await service.models({ computerId: "c1", agent: "claude-code" })).source, "agent");
+      blocked = true;
+      await service.update({ computerId: "c1", agent: "claude-code" });
+      await waitFor(async () => service.updateStates()[0]?.state.state === "updated", 5_000, "跑完");
+      assert.deepEqual((await service.versions({ computerId: "c1" })).versions, [], "旧的版本不在");
+      assert.equal((await service.models({ computerId: "c1", agent: "claude-code" })).source, "fallback", "旧的模型表不在");
+      const stored = JSON.parse(await readFile(path, "utf8")) as { computers: Record<string, unknown> };
+      assert.ok(!("c1" in stored.computers), "文件里也扔了");
+      release();
+    } finally {
+      await files.cleanup();
+    }
   });
 });
 
@@ -682,6 +750,35 @@ describe("B5：agent-models", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.equal((await service.models({ computerId: "c1", agent: "claude-code" })).source, "fallback");
       assert.equal(helperCalls(rig, "claude-models"), 0, JSON.stringify(extra));
+    }
+  });
+
+  test("探测连得上、问的时候 ssh 断了：留着原来的表，不换成备用表", async () => {
+    const files = await makeTestRig();
+    try {
+      const path = join(files.root, "remote-agent-models.json");
+      const first = serviceRig(path);
+      first.handlers.helper = () => agentReply(["default", "opus"]);
+      await new CliAgentsService(first.deps).models({ computerId: "c1", agent: "claude-code" });
+      await waitFor(async () => first.pushes.models.length === 1, 5_000, "推");
+      const rig = serviceRig(path);
+      let failed = 0;
+      const exec = rig.deps.exec;
+      rig.deps.exec = async (request) => {
+        if (helperRequestOf(request) === null) return exec(request);
+        failed += 1;
+        return { code: 255, stdout: "", stderr: "ssh: connect to host box: Connection timed out", timedOut: false, spawnError: null };
+      };
+      const service = new CliAgentsService(rig.deps);
+      assert.equal((await service.models({ computerId: "c1", agent: "claude-code" })).source, "agent");
+      rig.clock.now += MODELS_REFRESH_MS;
+      await service.models({ computerId: "c1", agent: "claude-code" });
+      await waitFor(async () => failed >= 1, 5_000, "问了、断了");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal((await service.models({ computerId: "c1", agent: "claude-code" })).source, "agent", "断了：留着原来的");
+      assert.deepEqual(rig.pushes.models, []);
+    } finally {
+      await files.cleanup();
     }
   });
 

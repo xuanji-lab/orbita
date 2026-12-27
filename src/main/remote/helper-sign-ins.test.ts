@@ -163,6 +163,42 @@ describe("从 Orbita 开的登录记在谁名下", () => {
     }
   });
 
+  test("为另一个登录目录开的 Claude Code 登录：等的是那个目录里的文件、记在那个目录上；探测回的记录只有谁、何时", async () => {
+    const rig = await makeTestRig();
+    try {
+      await nameOnRig(rig, SAM, "Sam");
+      const other = join(rig.root, "login-a");
+      const home = join(rig.home, ".claude");
+      await put(join(other, ".credentials.json"), claudeLogin("a"), Date.now() - 60 * MIN);
+      await put(join(home, ".credentials.json"), claudeLogin("h"), Date.now() - 60 * MIN);
+      await helper(rig, "sign-in-start", { identityId: SAM, agent: "codex" });
+      await put(join(rig.home, ".codex", "auth.json"), { tokens: { access_token: "x", account_id: "acct-1" } }, Date.now() + 1000);
+      await helper(rig, "sign-in-start", { identityId: SAM, agent: "claude-code", claudeConfigDir: other });
+      const path = join(rig.home, ".orbita-shared", "sign-ins.json");
+      const stored = async () => JSON.parse(await readFile(path, "utf8")) as { records: Record<string, Record<string, unknown>>; pending: Record<string, Record<string, unknown>> };
+      await put(join(home, ".credentials.json"), claudeLogin("h2"), Date.now() + 1000);
+      await helper(rig, "probe", { claudeConfigDir: other });
+      let state = await stored();
+      assert.ok(!("claude-code" in state.records), "默认目录的文件变了不算");
+      assert.equal(state.pending["claude-code"]?.["dir"], other);
+      await put(join(other, ".credentials.json"), claudeLogin("a2"), Date.now() + 2000);
+      const probe = await helper(rig, "probe", { claudeConfigDir: other, identityId: SAM });
+      state = await stored();
+      assert.equal(state.records["claude-code"]?.["dir"], other, "记在那个目录上");
+      assert.ok("account" in (state.records["codex"] ?? {}), "账号摘要只在共享文件里");
+      const dirs = probe["loginDirs"] as { dir: string; recorded: boolean }[];
+      assert.equal(dirs.find((entry) => entry.dir === other)?.recorded, true);
+      assert.equal(dirs.find((entry) => entry.dir === home)?.recorded, false, "别的目录上不显示这条记录");
+      const signIns = probe["agentSignIns"] as Record<string, { record: Record<string, unknown> | null }>;
+      for (const agent of ["claude-code", "codex"]) assert.deepEqual(Object.keys(signIns[agent]?.record ?? {}).sort(), ["at", "name", "personId"], agent);
+      const text = JSON.stringify(probe);
+      assert.ok(!text.includes('"account"'), "账号摘要不出那台电脑");
+      assert.ok(!text.includes(String(state.records["codex"]?.["account"])), "摘要的值也不在");
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
   test("登录文件：Codex 的 auth.json（API key 也算）、Kimi 的 credentials/kimi-code.json；Antigravity 看不见", async () => {
     const rig = await makeTestRig();
     try {
