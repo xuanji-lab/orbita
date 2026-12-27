@@ -5667,6 +5667,10 @@ export const zh: Messages = {
         signedOut: "未登录",
         hidden: "登录情况看不到",
       },
+      orbita: {
+        there: "已放在这台上",
+        older: "是旧版，下次在这台上发话时换成新的",
+      },
       login: "登录",
       confirm: {
         title: "换成你的登录？",

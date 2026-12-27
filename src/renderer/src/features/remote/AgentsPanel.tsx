@@ -12,16 +12,16 @@ import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import { VendorLogo } from "../settings/VendorLogo";
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
-import { AgentPicker, useInstallEnded } from "./AgentPicker.tsx";
-import { AGENT_LOGOS, installRunning, orbitaThere } from "./agent-choices.ts";
+import { AgentPicker, installFailedText, prepareRunnerOn, progressText, useInstallEnded } from "./AgentPicker.tsx";
+import { AGENT_LOGOS, installRunning } from "./agent-choices.ts";
 import { agentUpdateLabels } from "./agent-update-words.ts";
 import { agentsIpc } from "./agents-ipc.ts";
-import { agentCommandOf, agentLineOf, agentsTabOf, copiesLineOf, loginConfirmBody, type AgentRow, type AgentsTabRow, type LoginConfirm } from "./agents-tab.ts";
+import { agentCommandOf, agentLineOf, agentsTabOf, copiesLineOf, loginConfirmBody, orbitaLineOf, orbitaStateOf, type AgentRow, type AgentsTabRow, type LoginConfirm, type OrbitaRow } from "./agents-tab.ts";
 import type { AskPageState } from "./ask-orbita.ts";
 import { ErrorActions } from "./ErrorActions.tsx";
 import { TerminalButton } from "./JoinCloudComputer.tsx";
 import { agentInstallRemote, agentSignInRemote } from "./linked-agent.ts";
-import { useRunnerInstall } from "./runner-install-store.ts";
+import { useRunnerInstall, useRunnerSupply } from "./runner-install-store.ts";
 import { runningTurnsStore } from "./running-turns.ts";
 import { shellKindOf, sshSessionCommand } from "./terminal-command.ts";
 
@@ -56,7 +56,7 @@ function AgentLine(props: { row: AgentRow; now: number; onLogin: () => void; onU
     <div className="cl-row" data-row="agent" data-agent={row.id}>
       <span className="cl-row-text">
         <span className="cl-row-name cl-agent-name">
-          {logo !== null && <VendorLogo kindId={logo} label={name} size={14} />}
+          {logo !== null ? <VendorLogo kindId={logo} label={name} size={14} /> : <span className="cl-agent-mark" aria-hidden="true" />}
           {name}
         </span>
         <span className="cl-row-desc cloud-secondary">{agentLineOf(row, t, props.now)}</span>
@@ -67,6 +67,43 @@ function AgentLine(props: { row: AgentRow; now: number; onLogin: () => void; onU
         </button>
         <UpdateButton label={row.update.button.label} enabled={row.update.button.enabled} onClick={props.onUpdate} />
       </span>
+    </div>
+  );
+}
+
+/** Orbita 的执行器那一行：和命令行智能体一样的名字与第二行；不用登录（用各人自己的服务），所以没有键。正在放时第二行就是进度，没放成时是那句错和「重试」「问璇玑」 */
+function OrbitaLine(props: { row: OrbitaRow; computer: string; ssh: string; now: number; snapshot: () => AskPageState; onReady: () => void }) {
+  const t = useT();
+  const name = t.cloud.cards.agentPick.name.orbita;
+  const install = useRunnerInstall(props.computer, api.remote.onRunnerInstall);
+  const supply = useRunnerSupply(api.remote.runnerSupply);
+  const { row } = props;
+  const failed = row.state === "failed" && install !== null && install.phase === "failed" ? install : null;
+  const line =
+    row.state === "installing" && install !== null
+      ? progressText(install, props.computer, t)
+      : failed !== null
+        ? installFailedText(failed, props.computer, supply, t)
+        : orbitaLineOf(row, t, props.now);
+  return (
+    <div className="cl-row" data-row="agent" data-agent="orbita" data-state={row.state}>
+      <span className="cl-row-text">
+        <span className="cl-row-name cl-agent-name">
+          <span className="cl-agent-mark" aria-hidden="true" />
+          {name}
+        </span>
+        <span className="cl-row-desc cloud-secondary" role={row.state === "installing" ? "status" : undefined}>
+          {line}
+        </span>
+      </span>
+      {failed !== null && (
+        <span className="cl-row-end">
+          <ErrorActions
+            retry={{ label: t.remoteChat.retry, busy: false, onRetry: () => prepareRunnerOn(props.ssh, props.computer, props.onReady) }}
+            snapshot={props.snapshot}
+          />
+        </span>
+      )}
     </div>
   );
 }
@@ -236,8 +273,7 @@ export function AgentsPanel(props: {
       updates,
       refusals,
       busy: (running.get(computer.name) ?? 0) > 0,
-      orbitaThere: orbitaThere(probe, install),
-      orbitaInstalling: installRunning(install),
+      orbita: orbitaStateOf(probe, installRunning(install) ? "installing" : install?.phase === "ready" ? "ready" : install?.phase === "failed" ? "failed" : null),
       pickerAbove: props.pickerAbove,
       loginDirs: props.loginDirRow !== null,
     },
@@ -305,6 +341,8 @@ export function AgentsPanel(props: {
           onUpdate={() => update(row)}
         />
       );
+    if (row.kind === "orbita")
+      return <OrbitaLine key="orbita" row={row} computer={computer.name} ssh={computer.ssh} now={props.now} snapshot={props.snapshot} onReady={props.onRecheck} />;
     if (row.kind === "failed") return <FailedLine key={`failed:${row.id}`} id={row.id} sentence={row.sentence} detail={row.detail} />;
     if (row.kind === "copies") {
       const copies = copiesLineOf(row, t);

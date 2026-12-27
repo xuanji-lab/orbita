@@ -3,6 +3,7 @@
  * 候选全是明确过期的 expired 时发话直接失败、不照样起回合：没带登录目录的裸跑曾把一份凭据文件清空。
  * unknown 不挡（看不出 ≠ 没登录：登录可能在 macOS 钥匙串、环境变量或 apiKeyHelper 里）。
  */
+import { AgentsSeenStore } from "./agents-seen.ts";
 import { randomBytes } from "node:crypto";
 import type {
   CloudAddNamedArgs,
@@ -96,6 +97,8 @@ export interface CloudSetupDeps {
   onProbed?: (computerId: string, helperKnowsLines: boolean) => void;
   /** 这个应用自己那几份执行器的文件名：探测据此说执行器放没放过。不传或 null = 不知道，按版本认 */
   ownRunnerNames?: () => Promise<readonly string[] | null>;
+  /** 每台上每种智能体最早看到的时刻存在哪（agents-seen.ts）。不传 = 只在内存里（测试） */
+  agentsSeenPath?: string;
 }
 
 const PROBE_TTL_MS = 5 * 60_000;
@@ -194,7 +197,7 @@ const PREFLIGHT = [
 ].join("; ");
 
 export class CloudSetupService {
-  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onComputerRenamed" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed">> & {
+  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onComputerRenamed" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed" | "agentsSeenPath">> & {
     exec: SshExecutor;
     onProbed: (computerId: string, helperKnowsLines: boolean) => void;
     onComputerRemoved: (computerId: string) => void;
@@ -205,6 +208,7 @@ export class CloudSetupService {
   /** 键里含 ssh 与配置的登录目录：改了就作废 */
   private readonly probes = new Map<string, { at: number; key: string; result: CloudProbe }>();
   private readonly roster: RosterStore;
+  private readonly agentsSeen: AgentsSeenStore;
 
   constructor(deps: CloudSetupDeps) {
     this.deps = {
@@ -221,6 +225,7 @@ export class CloudSetupService {
       ownRunnerNames: deps.ownRunnerNames ?? (() => Promise.resolve(null)),
     };
     this.roster = new RosterStore({ path: deps.rosterPath ?? null });
+    this.agentsSeen = new AgentsSeenStore(deps.agentsSeenPath ?? null);
   }
 
   /** 只要「类型 本体」（注释不出本机），至多 8 把；读不了就不报 */
@@ -304,6 +309,7 @@ export class CloudSetupService {
   async remove(id: string): Promise<CloudSettings> {
     this.probes.delete(id);
     await this.roster.remove(id, this.deps.now());
+    await this.agentsSeen.forget(id);
     const settings = await this.mutate((config) => ({
       hosts: config.hosts.filter((host) => host.id !== id),
       links: config.links.filter((link) => link.computerId !== id),
@@ -481,7 +487,7 @@ export class CloudSetupService {
     const host = config.hosts.find((candidate) => candidate.id === args.id);
     if (host === undefined) return { reachable: false, reason: "unknown", detail: `no linked computer with id ${args.id}` };
     const probed = await this.probeTarget(exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
-    const result = probed.result;
+    const result = await this.withInstalledAt(host.id, probed.result);
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
     if (probed.removed && host.me !== null) {
       const gone = host.me.id;
@@ -494,6 +500,15 @@ export class CloudSetupService {
     }
     if (result.reachable && result.python3) this.deps.onProbed(host.id, result.lines !== undefined);
     return result;
+  }
+
+  private async withInstalledAt(computerId: string, result: CloudProbe): Promise<CloudProbe> {
+    if (!result.reachable || result.agents === undefined) return result;
+    const agents = { ...result.agents };
+    const installedAt = await this.agentsSeen.seen(computerId, agents, result.claudePath).catch(() => agents.installedAt ?? {});
+    if (Object.keys(installedAt).length === 0) delete agents.installedAt;
+    else agents.installedAt = installedAt;
+    return { ...result, agents };
   }
 
   private probeKey(host: RemoteHostConfig): string {

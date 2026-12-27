@@ -904,6 +904,12 @@ button.cl-card {
   align-items: center;
   gap: var(--space-1-5);
 }
+/* 还没有自己记号的那几种（Orbita）：留一格同样大的空，名字和别的行对齐 */
+.cl-agent-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
 .cl-agent-name .pv-logo {
   flex: none;
   color: inherit;

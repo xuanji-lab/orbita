@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RUNNER_VERSION, runnerFileName, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
-import { AGENT_FIND, agentCopiesOf, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
+import { AGENT_FIND, agentCopiesOf, agentsFoundOf, installedAtOf, RUNNER_LIST } from "./agent-find.ts";
 import { runnerPackage, runnerScript } from "./agent-test-rig.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import { CloudSetupService } from "./setup-service.ts";
@@ -29,6 +29,11 @@ async function lines(rig: TestRig, command: string): Promise<string[]> {
 
 const SHA = "ab".repeat(32);
 const OWN = runnerFileName({ version: RUNNER_VERSION, target: { os: "linux", arch: "x64" }, sha256: SHA });
+
+/** runner 行去掉后面的修改时刻 */
+function names(all: readonly string[]): string[] {
+  return all.map((line) => line.split("\t")[0] ?? line);
+}
 
 /** copy 行里「命令名 找到它的路径」，看找到了哪些、什么先后 */
 function found(all: readonly string[]): string[] {
@@ -197,7 +202,7 @@ describe("执行器放没放过", () => {
       await writeFile(join(dir, `${OWN}.gz.part`), "x");
       await writeFile(join(dir, `${OWN}.lock`), "");
       await tool(join(dir, "notes.txt"));
-      assert.deepEqual(await lines(rig, RUNNER_LIST), [`runner:${OWN}`]);
+      assert.deepEqual(names(await lines(rig, RUNNER_LIST)), [`runner:${OWN}`]);
     } finally {
       await rig.cleanup();
     }
@@ -213,6 +218,29 @@ describe("执行器放没放过", () => {
     assert.equal(agentsFoundOf([`runner:${older}`], null).runner, false);
     assert.equal(agentsFoundOf([`runner:${OWN}.gz.part`], null).runner, false);
     assert.equal(agentsFoundOf(["claude:/x", "py3:yes"], null).runner, false);
+  });
+});
+
+describe("装上的时刻与旧版的执行器", () => {
+  test("每一种取找到的几份里最早的修改时刻；旧的探测（没有时刻）就不知道", () => {
+    const at = installedAtOf(["copy:claude\t/r/a\t/a/claude\t300", "copy:claude\t/r/b\t/b/claude\t200\r", "copy:codex\t/r/c\t/c/codex", "copy:kimi\t/r/k\t/k/kimi\tx", "copy:vim\t/v\t/v\t1"]);
+    assert.deepEqual(at, { "claude-code": 200_000 });
+  });
+
+  test("执行器：只有别的应用放的（更旧的）是 runnerOther，时刻也带上；这一份在时不算旧版", () => {
+    const older = runnerFileName({ version: RUNNER_VERSION, target: { os: "linux", arch: "x64" }, sha256: "cd".repeat(32) });
+    const onlyOlder = agentsFoundOf([`runner:${older}\t500`], [OWN]);
+    assert.equal(onlyOlder.runner, false);
+    assert.equal(onlyOlder.runnerOther, true);
+    assert.deepEqual(onlyOlder.installedAt, { orbita: 500_000 });
+    const both = agentsFoundOf([`runner:${older}\t500`, `runner:${OWN}\t900`], [OWN]);
+    assert.equal(both.runner, true);
+    assert.equal(both.runnerOther, undefined);
+    assert.deepEqual(both.installedAt, { orbita: 500_000 });
+    const none = agentsFoundOf(["copies:seen"], [OWN]);
+    assert.equal(none.runnerOther, undefined);
+    assert.equal(none.installedAt, undefined);
+    assert.equal(agentsFoundOf([`runner:${OWN}`], [OWN]).installedAt, undefined, "旧的探测没有时刻");
   });
 });
 
@@ -236,7 +264,10 @@ describe("探测把它们带回来，不多一趟 ssh", () => {
       assert.ok(probe.reachable, JSON.stringify(probe));
       assert.equal(probe.python3, true);
       const codex = join(rig.home, ".local", "bin", "codex");
-      assert.deepEqual(probe.agents, { tools: ["codex"], runner: true, paths: { codex }, copies: { "claude-code": [], codex: [codex], kimi: [], antigravity: [] } });
+      const { installedAt, ...agents } = probe.agents ?? { tools: [], runner: false };
+      assert.deepEqual(agents, { tools: ["codex"], runner: true, paths: { codex }, copies: { "claude-code": [], codex: [codex], kimi: [], antigravity: [] } });
+      assert.deepEqual(Object.keys(installedAt ?? {}).sort(), ["codex", "orbita"]);
+      assert.ok(Math.abs((installedAt?.codex ?? 0) - Date.now()) < 120_000, "带回来的是文件的修改时刻");
       const carrying = commands.filter((command) => command.includes("copy:") || command.includes("runner:"));
       assert.equal(carrying.length, 1, "智能体那几样都在同一趟里");
       assert.ok(carrying[0]?.includes("printf 'home:"), "就是那一趟预检");
@@ -297,7 +328,7 @@ describe("设置页「装 Orbita」：不等发话现在就放", () => {
       );
       assert.ok(installs.every((update) => update.host === "labbox"));
       const own = runnerFileName(pkg.build);
-      assert.deepEqual(await lines(rig, RUNNER_LIST), [`runner:${own}`]);
+      assert.deepEqual(names(await lines(rig, RUNNER_LIST)), [`runner:${own}`]);
       installs.length = 0;
       const again = await chat.prepareRunner({ ssh: "local", name: "labbox" });
       assert.ok(again.ok);

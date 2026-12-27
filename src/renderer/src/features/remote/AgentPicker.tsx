@@ -4,7 +4,7 @@
  */
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { CloudProbe } from "@shared/remote-setup";
-import { installPercent, type RunnerInstallState } from "@shared/remote-agent";
+import { installPercent, type RunnerInstallState, type RunnerSupply } from "@shared/remote-agent";
 import { isLinkedAgentId } from "@shared/remote-cli-agents";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -68,12 +68,27 @@ function ChoiceButton(props: { choice: AgentChoiceView; onPick: (choice: AgentCh
   );
 }
 
+export function installFailedText(state: Extract<RunnerInstallState, { phase: "failed" }>, computer: string, supply: RunnerSupply | null, t: ReturnType<typeof useT>): string {
+  return devBuildFailure(state.failure, supply) ? t.remoteAgent.installFailedDev[state.failure](RUNNER_BUILD_COMMAND) : t.remoteAgent.installFailed[state.failure](computer);
+}
+
+/** 把这个应用的执行器放到那台上（同发第一句话时那一条路）；放好了 onReady，没放成记成 failed */
+export function prepareRunnerOn(ssh: string, computer: string, onReady: () => void): void {
+  void api.remote.prepareRunner({ ssh, name: computer }).then(
+    (result) => {
+      if (result.ok) onReady();
+      else applyRunnerInstall({ host: computer, state: { phase: "failed", failure: result.failure, detail: result.detail } });
+    },
+    (cause: unknown) => applyRunnerInstall({ host: computer, state: { phase: "failed", failure: "upload", detail: errorText(cause) } }),
+  );
+}
+
 function InstallFailed(props: { state: Extract<RunnerInstallState, { phase: "failed" }>; computer: string; onRetry: () => void }) {
   const t = useT();
   const supply = useRunnerSupply(api.remote.runnerSupply);
   const [open, setOpen] = useState(false);
   const { state } = props;
-  const text = devBuildFailure(state.failure, supply) ? t.remoteAgent.installFailedDev[state.failure](RUNNER_BUILD_COMMAND) : t.remoteAgent.installFailed[state.failure](props.computer);
+  const text = installFailedText(state, props.computer, supply, t);
   return (
     <>
       <StepSay bad>{text}</StepSay>
@@ -98,7 +113,7 @@ function blockedText(block: AgentBlock, computer: string, t: ReturnType<typeof u
   return t.remoteAgent.noRunner(computer);
 }
 
-function progressText(state: RunnerInstallState, computer: string, t: ReturnType<typeof useT>): string {
+export function progressText(state: RunnerInstallState, computer: string, t: ReturnType<typeof useT>): string {
   if (state.phase === "uploading") return t.remoteAgent.installing.uploading(computer, installPercent(state) ?? 0);
   if (state.phase === "verifying") return t.remoteAgent.installing.verifying(computer);
   if (state.phase === "local") return t.remoteAgent.installing.local;
@@ -160,15 +175,8 @@ export function AgentPicker(props: {
   const rows: AgentChoiceView[][] = [];
   for (let at = 0; at < shown.length; at += PICK_ROW) rows.push(shown.slice(at, at + PICK_ROW));
   const { ssh, computer } = props;
-  const prepare = (): void => {
-    void api.remote.prepareRunner({ ssh, name: computer }).then(
-      (result) => {
-        if (result.ok) recheck.current();
-        else applyRunnerInstall({ host: computer, state: { phase: "failed", failure: result.failure, detail: result.detail } });
-      },
-      (cause: unknown) => applyRunnerInstall({ host: computer, state: { phase: "failed", failure: "upload", detail: errorText(cause) } }),
-    );
-  };
+  const prepare = (): void => prepareRunnerOn(ssh, computer, () => recheck.current());
+  const orbitaShown = shown.some((choice) => choice.id === "orbita");
   const chosen = shown.find((choice) => choice.picked)?.id ?? null;
   const remote = chosen === null ? undefined : agentTerminalRemote(chosen, props.configDir, props.probe.home);
   const build = (shell: ShellKind): string | null => (remote === undefined ? null : sshSessionCommand(ssh, shell, remote));
@@ -209,12 +217,12 @@ export function AgentPicker(props: {
         ))}
       </div>
       {view.blocked !== null && <StepSay>{blockedText(view.blocked, computer, t)}</StepSay>}
-      {install !== null && installRunning(install) && (
+      {orbitaShown && install !== null && installRunning(install) && (
         <p className="cl-step-say" role="status">
           {progressText(install, computer, t)}
         </p>
       )}
-      {install !== null && install.phase === "failed" && <InstallFailed state={install} computer={computer} onRetry={prepare} />}
+      {orbitaShown && install !== null && install.phase === "failed" && <InstallFailed state={install} computer={computer} onRetry={prepare} />}
     </div>
   );
 }

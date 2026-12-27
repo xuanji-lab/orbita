@@ -31,6 +31,7 @@ import {
   fixtureOfferedHostKey,
   fixturePendingAdditions,
   isRemoteFixtureScene,
+  fixtureStandingInstalls,
   PersonPicturesFixture,
   RemoteChatFixture,
   remoteFixture,
@@ -1130,6 +1131,11 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     }
     return fixture.send(raw);
   });
+  if (fixture !== null) {
+    setInterval(() => {
+      for (const update of fixtureStandingInstalls()) broadcastRunnerInstall(update);
+    }, 2_000).unref();
+  }
   ipcMain.handle(remoteRunnerChannels.prepare, async (_event, raw: unknown): Promise<RunnerPrepareResult> => {
     if (!isRunnerPrepareArgs(raw) || !parseSshAddress(raw.ssh).ok) throw new Error("invalid runner prepare args");
     const { ssh, name } = raw;

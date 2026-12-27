@@ -5993,6 +5993,10 @@ export const en = {
         signedOut: "Not signed in",
         hidden: "Sign-in can't be seen",
       },
+      orbita: {
+        there: "On this computer",
+        older: "an older version; replaced with the new one the next time you send a message here",
+      },
       login: "Sign in",
       confirm: {
         title: "Switch to your sign-in?",
