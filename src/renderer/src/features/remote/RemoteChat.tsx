@@ -52,6 +52,8 @@ import { CommentStatusCard } from "./CommentStatusCard.tsx";
 import { installPercent, type RemoteAgentChoice, type RemoteAgentInfo, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
 import { linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
 import { LinkedPicker } from "./LinkedPicker";
+import { useLinkedAgentRunner } from "./linked-agent-runner.ts";
+import { agentChoiceInEffect } from "../settings/picker-card-model.ts";
 import { useClaudeCodeThere } from "./useClaudeCodeThere.ts";
 import type { ProviderDto } from "@shared/provider";
 import type { ModelPair } from "@shared/settings";
@@ -129,6 +131,8 @@ export function RemoteChat(props: {
     setRemoteChoice(target.host, target.dir, next);
     setChoiceState(next);
   };
+  const claude = useLinkedAgentRunner(choosable ? target.host : null, "claude-code");
+  const choiceNow = agentChoiceInEffect(choice, claude.models);
   const usable = props.base.usable;
   // 刚由这里开出来的会话，快照还没带上它的引擎
   const [startedAgent, setStartedAgent] = useState<RemoteAgentInfo | undefined>(undefined);
@@ -237,10 +241,10 @@ export function RemoteChat(props: {
       setDraft("");
     }
     void api.remote
-      .send({ ...ref, isNew: target.isNew, text, ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choice)) })
+      .send({ ...ref, isNew: target.isNew, text, ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choiceNow)) })
       .then((result) => {
         if (result.started) {
-          noteSentChoice(ref, result.turnId, choice);
+          noteSentChoice(ref, result.turnId, choiceNow);
           // 画到互联电脑的记录里有了它为止，不先消失再出现
           setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
           setOutgoing(null);
@@ -346,6 +350,7 @@ export function RemoteChat(props: {
               onPick={choosePick}
               choice={choice}
               onChoice={choose}
+              claude={claude}
               newSessionModel={props.base.model}
               onOpenCloudSettings={props.onOpenCloudSettings}
               onOpenProviders={props.onOpenProviders}

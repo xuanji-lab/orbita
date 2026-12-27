@@ -19,11 +19,14 @@ import { closedProvidersSummary, enabledProviders, MODEL_SCOPE_ALL, type ModelSc
 import { modelCardItems, modelChipParts, modelPickerRail, sameScope } from "./model-menu";
 import { ModelAvatar } from "./ModelAvatar";
 import { VendorLogo } from "./VendorLogo";
+import { agentDefaultTarget, agentModelLook, orbitaKnownModelIds } from "./agent-model-names.ts";
 import {
   agentEffortFor,
   agentLevelIds,
   agentLevelsOf,
   agentRows,
+  agentRowText,
+  agentTriggerParts,
   cardColumns,
   cardWidth,
   DEFAULT_LEVEL,
@@ -196,24 +199,32 @@ export function PickerCard(props: {
       onSelect: chooseOrbita,
       ...(union ? { ownerOf: (provider: ProviderDto) => searchOwner("orbita", { agentName: "", provider: provider.displayName }) } : {}),
     }).map((row) => ({ ...row, keepOpen: true }));
+  const known = useMemo(() => orbitaKnownModelIds(orbita.catalog), [orbita.catalog]);
+  const rowTextOf = (target: PickerAgent, model: AgentModel) =>
+    agentRowText({
+      agentName: target.name,
+      model,
+      look: (reported) => agentModelLook(target.id, reported, orbita.catalog, known),
+      defaultTarget: (resolves) => agentDefaultTarget(target.id, resolves, orbita.catalog, known),
+      words: { defaultLabel: t.picker.agentDefault, defaultSub: t.picker.agentDefaultSub, defaultNamed: t.picker.agentDefaultNamed },
+    });
   const agentItems = (target: PickerAgent): MenuItem[] =>
     agentRows(modelsOf(target), props.runner === target.id ? target.model : null).map((model): MenuItem => {
       const id = `${target.id}:${model.id ?? DEFAULT_LEVEL}`;
       const logo = AGENT_LOGOS[target.id] ?? target.id;
+      const text = rowTextOf(target, model);
       return {
         id,
-        label: model.id === null ? t.picker.agentDefault : model.label,
-        ...(model.id === null
-          ? { subLabel: t.picker.agentDefaultSub(target.name) }
-          : { subLabel: model.id, subLabelMono: true, ...(union ? { subLabelTrail: target.name } : {}) }),
-        searchText: `${model.id ?? ""} ${target.name}`,
+        label: text.label,
+        ...(text.subIsId ? { subLabel: text.subLabel, subLabelMono: true, ...(union ? { subLabelTrail: target.name } : {}) } : { subLabel: text.subLabel }),
+        searchText: text.searchText,
         avatar:
-          model.id === null ? (
+          text.avatarModelId === null ? (
             <span className="model-avatar" aria-hidden="true" style={{ width: 32, height: 32 }}>
               <VendorLogo kindId={logo} label={target.name} size={18} />
             </span>
           ) : (
-            <ModelAvatar modelId={`claude-${model.id}`} provider={{ kindId: logo, label: target.name }} size={32} />
+            <ModelAvatar modelId={text.avatarModelId} provider={{ kindId: logo, label: target.name }} size={32} />
           ),
         checked: props.runner === target.id && target.model === model.id,
         keepOpen: true,
@@ -236,12 +247,17 @@ export function PickerCard(props: {
       : orbitaSelected === null
         ? null
         : modelChipParts(orbita.providers, orbita.catalog, orbitaSelected);
-  const agentModel = agent === null ? null : agentRows(modelsOf(agent), agent.model).find((model) => model.id === agent.model);
-  const parts = triggerParts({
-    agentName: agent?.name ?? null,
-    modelName: agent !== null ? (agent.model === null ? null : (agentModel?.label ?? agent.model)) : (chip?.name ?? null),
-    levelName: agent !== null ? (agent.effort === null || levels.length === 0 ? null : levelLabel(agent.effort)) : levels.length === 0 ? null : levelLabel(orbita.level),
-  });
+  const parts =
+    agent !== null
+      ? agentTriggerParts({
+          agentName: agent.name,
+          model: agent.model,
+          effort: agent.effort,
+          models: modelsOf(agent),
+          nameOf: (row) => rowTextOf(agent, row).label,
+          levelName: levelLabel,
+        })
+      : triggerParts({ agentName: null, modelName: chip?.name ?? null, levelName: levels.length === 0 ? null : levelLabel(orbita.level) });
   const mark =
     agent !== null ? (
       <span className="model-avatar picker-trigger-mark" aria-hidden="true" style={{ width: 20, height: 20 }}>

@@ -1915,6 +1915,7 @@ export const zh: Messages = {
     noLevels: "这个模型不分思考强度",
     agentDefault: "默认",
     agentDefaultSub: (agent) => `跟随${spaced(agent)}的设置`,
+    agentDefaultNamed: (agent, model) => `跟随${spaced(agent)}的设置 · 现在是 ${model}`,
     levelDefault: "默认",
     runnersFoot: "发出第一条后不能换",
     blocked: { "signed-out": "未登录 · 去设置", unavailable: "用不了 · 去设置", "no-service": "无可用服务 · 去配置" },
