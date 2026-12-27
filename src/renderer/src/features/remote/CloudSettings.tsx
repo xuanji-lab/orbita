@@ -40,7 +40,7 @@ import { useMeProfile } from "./useMeProfile.ts";
 import { Disclosure, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { askFactsOf, NO_LINES, type AskPageState } from "./ask-orbita.ts";
-import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginDirChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
+import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginDirChoicesOf, agentsRowHasButton, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
 import { rowAvatarOf } from "./os-mark.ts";
 import { OsMark } from "./OsMark.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
@@ -1339,7 +1339,7 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
   );
 }
 
-/** 「智能体」那一行：那边有什么，行尾一个键就地打开「装哪种智能体」；卡上方没有同一个问题时，Orbita 正放着或没放成就自己开着 */
+/** 「智能体」那一行：那边有什么；卡上方没有同一个问题时，行尾一个键就地打开「装哪种智能体」，Orbita 正放着或没放成就自己开着 */
 function AgentsRow(props: { computer: CloudComputer; probe: Reachable; pickerAbove: boolean; onRecheck: () => void }) {
   const t = useT();
   const a = t.cloud.agents;
@@ -1347,7 +1347,8 @@ function AgentsRow(props: { computer: CloudComputer; probe: Reachable; pickerAbo
   const { computer, probe } = props;
   const install = useRunnerInstall(computer.name, api.remote.onRunnerInstall);
   const [open, setOpen] = useState<boolean | null>(null);
-  const shownOpen = open ?? (!props.pickerAbove && (installRunning(install) || install?.phase === "failed"));
+  const button = agentsRowHasButton({ pickerAbove: props.pickerAbove });
+  const shownOpen = button && (open ?? (installRunning(install) || install?.phase === "failed"));
   const found = agentsFoundOf(probe, install);
   const value = found.length === 0 ? a.none : found.map((each) => (each.id === "claude-code" ? a.claude[each.mark] : w.agentPick.name[each.id])).join(w.separator);
   return (
@@ -1357,9 +1358,11 @@ function AgentsRow(props: { computer: CloudComputer; probe: Reachable; pickerAbo
       value={
         <>
           <span className="cloud-secondary">{value}</span>
-          <Disclosure open={shownOpen} onToggle={() => setOpen(!shownOpen)}>
-            {a.open}
-          </Disclosure>
+          {button && (
+            <Disclosure open={shownOpen} onToggle={() => setOpen(!shownOpen)}>
+              {a.open}
+            </Disclosure>
+          )}
         </>
       }
       under={shownOpen ? <AgentPicker ssh={computer.ssh} computer={computer.name} probe={probe} configDir={computer.claudeConfigDir} onRecheck={props.onRecheck} /> : null}

@@ -163,3 +163,8 @@ export function loginDirChoicesOf<D extends { dir: string }>(probe: { python3: b
   if (probe === null || !probe.python3 || probe.claudePath === null) return null;
   return loginChoicesOf(probe.loginDirs);
 }
+
+/** 「智能体」那一行带不带「装智能体」键：卡上方那一块已经摆着同一个选择时不带，免得一张卡上有两个入口 */
+export function agentsRowHasButton(input: { pickerAbove: boolean }): boolean {
+  return !input.pickerAbove;
+}

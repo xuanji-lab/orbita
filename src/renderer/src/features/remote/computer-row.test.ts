@@ -15,6 +15,7 @@ import {
   linksLabelOf,
   loginChoicesOf,
   loginDirChoicesOf,
+  agentsRowHasButton,
   nameSaveOf,
   rowBodyOf,
   rowNameOf,
@@ -323,5 +324,12 @@ describe("「Claude Code 登录目录」那一行", () => {
     strictEqual(loginDirChoicesOf({ python3: true, claudePath: null, loginDirs: dirs }), null);
     strictEqual(loginDirChoicesOf({ python3: true, claudePath: "/usr/bin/claude", loginDirs: dirs.slice(0, 1) }), null);
     strictEqual(loginDirChoicesOf({ python3: true, claudePath: "/usr/bin/claude", loginDirs: [] }), null);
+  });
+});
+
+describe("「智能体」那一行的「装智能体」键", () => {
+  it("卡上方那一块已经摆着选择（第五格因没有智能体红着）时不带键，只有值；那一块不在时带键", () => {
+    strictEqual(agentsRowHasButton({ pickerAbove: true }), false);
+    strictEqual(agentsRowHasButton({ pickerAbove: false }), true);
   });
 });
