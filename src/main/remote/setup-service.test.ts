@@ -611,18 +611,22 @@ describe("共享工作区：列目录 / 登记 / 移除", () => {
 });
 
 describe("共享工作区：家目录是顶；新建文件夹一步登记", () => {
-  test("列目录带回 home；家目录外面列不了、登记不了（outside-home）；新建文件夹建好登记，同名已有回 exists", async () => {
+  test("列目录带回 home；选工作区时家目录外面列不了，附加时照列；登记不了（outside-home）；新建文件夹建好登记，同名已有回 exists", async () => {
     const { rig, setup, syncs } = await makeRig();
     try {
       const settings = await setup.add({ name: "本地", ssh: "local", claudeConfigDir: null });
       const id = settings.computers[0]?.id ?? "";
       assert.ok((await setup.setName({ computerId: id, name: "Alex" })).ok);
-      const top = await setup.listDirs({ computerId: id, path: null });
+      const top = await setup.listDirs({ computerId: id, path: null, purpose: "workspace" });
       assert.ok(top.ok && top.home === top.path, JSON.stringify(top));
       const outside = join(rig.root, "outside");
       await mkdir(outside, { recursive: true });
-      const refusedList = await setup.listDirs({ computerId: id, path: outside });
+      const refusedList = await setup.listDirs({ computerId: id, path: outside, purpose: "workspace" });
       assert.ok(!refusedList.ok && refusedList.failure === "outside-home", JSON.stringify(refusedList));
+      const attachList = await setup.listDirs({ computerId: id, path: outside, purpose: "attach" });
+      assert.ok(attachList.ok, JSON.stringify(attachList));
+      const olderList = await setup.listDirs({ computerId: id, path: outside });
+      assert.ok(olderList.ok, "不给 purpose 按附加列");
       const refusedAdd = await setup.addWorkspace({ computerId: id, dir: outside, name: "外面" });
       assert.ok(!refusedAdd.ok && refusedAdd.failure === "outside-home", JSON.stringify(refusedAdd));
 

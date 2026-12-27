@@ -1495,7 +1495,9 @@ def cmd_dirs(args):
         raise HelperError("invalid", "path must be an absolute path")
     if not os.path.isdir(path):
         raise HelperError("missing", "directory does not exist: " + path[:120])
-    require_inside_home(home, os.path.realpath(path), path)
+    # 选工作区的文件夹才以家目录为顶；附加文件夹（老客户端不给 purpose 时同样）哪里都能列
+    if args.get("purpose") == "workspace":
+        require_inside_home(home, os.path.realpath(path), path)
     names = []
     truncated = False
     try:

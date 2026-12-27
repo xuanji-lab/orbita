@@ -2,7 +2,7 @@
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { requirePosixDir } from "./validate.ts";
-import { cloudFolderNameProblem } from "../../shared/remote-setup.ts";
+import { cloudFolderNameProblem, type CloudListDirsPurpose } from "../../shared/remote-setup.ts";
 
 export interface RemoteWorkspaceEntry {
   id: string;
@@ -68,7 +68,8 @@ export async function removeRemoteWorkspace(exec: SshExecutor, target: string, w
 }
 
 /**
- * 列服务器上某个目录的子目录（新建流程的选目录用）；不跟软链跳出、隐藏目录不列、条数封顶，家目录外面的不列（"outside-home"）。
+ * 列服务器上某个目录的子目录；不跟软链跳出、隐藏目录不列、条数封顶。purpose 为 workspace（选工作区的文件夹）时
+ * 家目录外面的不列（"outside-home"）；attach（附加文件夹）哪里都能列。
  * path 为 null = 登录用户的家目录（助手在服务器上展开）。entries 带「已登记成共享工作区」标记。
  * 目录不在吃 HelperCallError("missing")，没权限吃 HelperCallError("permission")
  */
@@ -76,12 +77,13 @@ export async function listRemoteDirs(
   exec: SshExecutor,
   target: string,
   path: string | null,
+  purpose: CloudListDirsPurpose = "attach",
 ): Promise<{ path: string; dirs: string[]; entries: { name: string; registered: boolean }[]; truncated: boolean; home: string | null }> {
   const dir = path === null ? null : requirePosixDir(path, "path");
   const helperPath = await ensureHelper(exec, target);
   const data = await callHelper<unknown>(exec, target, helperPath, {
     cmd: "dirs",
-    args: dir === null ? {} : { path: dir },
+    args: dir === null ? { purpose } : { path: dir, purpose },
   });
   if (typeof data !== "object" || data === null) throw new Error("unexpected dirs result shape");
   const rawDirs = Reflect.get(data, "dirs");

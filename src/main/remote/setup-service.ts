@@ -861,7 +861,7 @@ export class CloudSetupService {
     const host = await this.hostById(args.computerId);
     if (host === null) return { ok: false, failure: "missing", detail: `no linked computer with id ${args.computerId}` };
     try {
-      const listing = await listRemoteDirs(this.deps.exec, host.ssh, args.path);
+      const listing = await listRemoteDirs(this.deps.exec, host.ssh, args.path, args.purpose ?? "attach");
       return { ok: true, path: listing.path, dirs: listing.entries, truncated: listing.truncated, ...(listing.home === null ? {} : { home: listing.home }) };
     } catch (error) {
       if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };

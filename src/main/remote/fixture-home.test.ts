@@ -5,17 +5,21 @@ import { RemoteChatFixture, RemoteSetupFixture, remoteFixture } from "./fixture.
 
 // 单独一个文件（单独一个进程）：新建的文件夹、发话后的在跑都记在模块里
 
-test("fixture 选文件夹：顶是家目录、带回 home；家目录外面被拒成一句话；新建文件夹落在当前这一层、同名已有回 exists", () => {
+test("fixture 选工作区文件夹：顶是家目录、带回 home；家目录外面被拒成一句话；新建文件夹落在当前这一层、同名已有回 exists", () => {
   const setup = new RemoteSetupFixture("full", null);
-  const top = setup.listDirs({ computerId: "gpubox", path: null });
+  const top = setup.listDirs({ computerId: "gpubox", path: null, purpose: "workspace" });
   assert.ok(top.ok);
   assert.equal(top.home, top.path);
-  const outside = setup.listDirs({ computerId: "gpubox", path: "/home/shared" });
+  const outside = setup.listDirs({ computerId: "gpubox", path: "/home/shared", purpose: "workspace" });
   assert.equal(outside.ok ? "ok" : outside.failure, "outside-home");
+  const attach = setup.listDirs({ computerId: "gpubox", path: "/home/shared", purpose: "attach" });
+  assert.ok(attach.ok && attach.dirs.some((entry) => entry.name === "datasets"), "附加文件夹照旧能到家目录外面");
+  const older = setup.listDirs({ computerId: "gpubox", path: "/home/shared" });
+  assert.ok(older.ok, "不给 purpose（老客户端）按附加列");
 
   const dir = `${top.path}/新实验`;
   assert.deepEqual(setup.addWorkspace({ computerId: "gpubox", dir, name: "新实验", create: true }), { ok: true });
-  const after = setup.listDirs({ computerId: "gpubox", path: null });
+  const after = setup.listDirs({ computerId: "gpubox", path: null, purpose: "workspace" });
   assert.ok(after.ok && after.dirs.some((entry) => entry.name === "新实验" && entry.registered));
   assert.ok(remoteFixture("full", Date.now()).workspaces.some((w) => w.dir === dir && w.name === "新实验"));
   const again = setup.addWorkspace({ computerId: "gpubox", dir, name: "新实验", create: true });

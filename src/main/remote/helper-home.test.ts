@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { addRemoteWorkspace, listRemoteDirs } from "./workspaces.ts";
@@ -14,8 +15,8 @@ function refused(code: string): (error: unknown) => boolean {
   return (error: unknown) => error instanceof HelperCallError && error.code === code;
 }
 
-describe("选目录只在这个账号的家目录里（按真实路径）", () => {
-  test("dirs：不带路径列家目录并带回 home；家目录外面、家里指到外面的软链都被拒；家里指回家里的软链照列", async () => {
+describe("选工作区的文件夹只在这个账号的家目录里（按真实路径）", () => {
+  test("dirs（purpose workspace）：不带路径列家目录并带回 home；家目录外面、家里指到外面的软链都被拒；家里指回家里的软链照列", async () => {
     const rig = await makeTestRig();
     try {
       const outside = join(rig.root, "outside");
@@ -24,20 +25,64 @@ describe("选目录只在这个账号的家目录里（按真实路径）", () =
       await symlink(outside, join(rig.home, "escape"));
       await symlink(join(rig.home, "proj"), join(rig.home, "alias"));
 
-      const top = await listRemoteDirs(rig.exec, "local", null);
+      const top = await listRemoteDirs(rig.exec, "local", null, "workspace");
       assert.equal(top.home, rig.home);
       assert.equal(top.path, rig.home);
       assert.deepEqual(top.dirs, ["proj"]);
 
-      await assert.rejects(listRemoteDirs(rig.exec, "local", outside), refused("outside-home"));
-      await assert.rejects(listRemoteDirs(rig.exec, "local", rig.root), refused("outside-home"));
-      await assert.rejects(listRemoteDirs(rig.exec, "local", join(rig.home, "escape")), refused("outside-home"));
-      await assert.rejects(listRemoteDirs(rig.exec, "local", join(rig.home, "proj", "..", "..")), refused("outside-home"));
+      await assert.rejects(listRemoteDirs(rig.exec, "local", outside, "workspace"), refused("outside-home"));
+      await assert.rejects(listRemoteDirs(rig.exec, "local", rig.root, "workspace"), refused("outside-home"));
+      await assert.rejects(listRemoteDirs(rig.exec, "local", join(rig.home, "escape"), "workspace"), refused("outside-home"));
+      await assert.rejects(listRemoteDirs(rig.exec, "local", join(rig.home, "proj", "..", ".."), "workspace"), refused("outside-home"));
 
-      const alias = await listRemoteDirs(rig.exec, "local", join(rig.home, "alias"));
+      const alias = await listRemoteDirs(rig.exec, "local", join(rig.home, "alias"), "workspace");
       assert.deepEqual(alias.dirs, ["inner"]);
     } finally {
       await rig.cleanup();
+    }
+  });
+
+  test("名字只是以家目录开头的兄弟目录（<home>2/x）算外面：列不了、登记不了", async () => {
+    const rig = await makeTestRig();
+    try {
+      await nameOnRig(rig, ME_ID, "Alex");
+      const sibling = join(`${rig.home}2`, "x");
+      await mkdir(sibling, { recursive: true });
+      await assert.rejects(listRemoteDirs(rig.exec, "local", sibling, "workspace"), refused("outside-home"));
+      await assert.rejects(listRemoteDirs(rig.exec, "local", `${rig.home}2`, "workspace"), refused("outside-home"));
+      await assert.rejects(addRemoteWorkspace(rig.exec, "local", { dir: sibling, name: "x", identityId: ME_ID }), refused("outside-home"));
+      await assert.rejects(
+        addRemoteWorkspace(rig.exec, "local", { dir: join(sibling, "new"), name: "new", identityId: ME_ID, create: true }),
+        refused("outside-home"),
+      );
+      assert.deepEqual(await readdir(sibling), []);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("家目录本身是一条软链（服务器上常见）：里面的照样能列、能登记、能新建", async () => {
+    const base = await mkdtemp(join(tmpdir(), "orbita-linked-home-"));
+    const realHome = join(base, "real-home");
+    const linkHome = join(base, "home-link");
+    await mkdir(join(realHome, "proj"), { recursive: true });
+    await symlink(realHome, linkHome);
+    const rig = await makeTestRig({ HOME: linkHome });
+    try {
+      await nameOnRig(rig, ME_ID, "Alex");
+      const top = await listRemoteDirs(rig.exec, "local", null, "workspace");
+      assert.deepEqual(top.dirs, ["proj"]);
+      const inner = await listRemoteDirs(rig.exec, "local", join(linkHome, "proj"), "workspace");
+      assert.deepEqual(inner.dirs, []);
+      const real = await listRemoteDirs(rig.exec, "local", join(realHome, "proj"), "workspace");
+      assert.deepEqual(real.dirs, []);
+      const added = await addRemoteWorkspace(rig.exec, "local", { dir: join(linkHome, "proj"), name: "proj", identityId: ME_ID });
+      assert.equal(added.dir, join(await realpath(realHome), "proj"));
+      const created = await addRemoteWorkspace(rig.exec, "local", { dir: join(linkHome, "新实验"), name: "新实验", identityId: ME_ID, create: true });
+      assert.equal(created.dir, join(await realpath(realHome), "新实验"));
+    } finally {
+      await rig.cleanup();
+      await rm(base, { recursive: true, force: true });
     }
   });
 
@@ -45,7 +90,7 @@ describe("选目录只在这个账号的家目录里（按真实路径）", () =
     const rig = await makeTestRig();
     try {
       await mkdir(join(rig.root, "outside"), { recursive: true });
-      await assert.rejects(listRemoteDirs(rig.exec, "local", join(rig.root, "outside")), (error: unknown) => {
+      await assert.rejects(listRemoteDirs(rig.exec, "local", join(rig.root, "outside"), "workspace"), (error: unknown) => {
         assert.ok(error instanceof HelperCallError);
         assert.match(error.message, /outside the home folder/);
         return true;
@@ -105,7 +150,65 @@ describe("选目录只在这个账号的家目录里（按真实路径）", () =
   });
 });
 
+describe("附加文件夹（和不给 purpose 的老客户端）哪里都能列", () => {
+  test("purpose attach：家目录上面、家目录外面、家里指到外面的软链都照列", async () => {
+    const rig = await makeTestRig();
+    try {
+      const outside = join(rig.root, "outside");
+      await mkdir(join(outside, "secret"), { recursive: true });
+      await symlink(outside, join(rig.home, "escape"));
+      assert.deepEqual((await listRemoteDirs(rig.exec, "local", outside, "attach")).dirs, ["secret"]);
+      assert.ok((await listRemoteDirs(rig.exec, "local", rig.root, "attach")).dirs.includes("outside"));
+      assert.deepEqual((await listRemoteDirs(rig.exec, "local", join(rig.home, "escape"), "attach")).dirs, ["secret"]);
+      assert.equal((await listRemoteDirs(rig.exec, "local", outside)).dirs.length, 1, "不给 purpose 默认按附加列");
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("老客户端（dirs 不带 purpose）：照旧哪里都能列；但登记家目录外面的照样被拒", async () => {
+    const rig = await makeTestRig();
+    try {
+      await nameOnRig(rig, ME_ID, "Alex");
+      const outside = join(rig.root, "outside");
+      await mkdir(join(outside, "secret"), { recursive: true });
+      const helperPath = await ensureHelper(rig.exec, "local");
+      const listed = await callHelper<{ dirs: string[] }>(rig.exec, "local", helperPath, { cmd: "dirs", args: { path: outside } });
+      assert.deepEqual(listed.dirs, ["secret"]);
+      await assert.rejects(
+        callHelper(rig.exec, "local", helperPath, { cmd: "workspace-add", args: { dir: outside, name: "外面", identityId: ME_ID } }),
+        refused("outside-home"),
+      );
+      await assert.rejects(
+        callHelper(rig.exec, "local", helperPath, { cmd: "workspace-create", args: { parent: outside, folder: "新", name: "新", identityId: ME_ID } }),
+        refused("outside-home"),
+      );
+      assert.deepEqual(await readdir(outside), ["secret"]);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+});
+
 describe("新建文件夹：在当前列着的文件夹里建，同一下登记成共享工作区", () => {
+  test("文件夹建好之后登记失败：刚建的文件夹被删掉，什么都不留", async () => {
+    const rig = await makeTestRig();
+    try {
+      await nameOnRig(rig, ME_ID, "Alex");
+      await mkdir(join(rig.home, "work"), { recursive: true });
+      const registry = join(rig.home, ".orbita-shared", "workspaces.json");
+      await rm(registry, { force: true });
+      await mkdir(join(registry, "blocked"), { recursive: true });
+      await assert.rejects(
+        addRemoteWorkspace(rig.exec, "local", { dir: join(rig.home, "work", "新实验"), name: "新实验", identityId: ME_ID, create: true }),
+        HelperCallError,
+      );
+      assert.deepEqual(await readdir(join(rig.home, "work")), []);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
   test("建好并登记；名单里的目录是新文件夹的真实路径", async () => {
     const rig = await makeTestRig();
     try {
@@ -120,7 +223,7 @@ describe("新建文件夹：在当前列着的文件夹里建，同一下登记�
       assert.equal(entry.dir, join(await realpath(join(rig.home, "work")), "新实验"));
       assert.equal(entry.name, "新实验");
       assert.deepEqual(await readdir(join(rig.home, "work")), ["新实验"]);
-      const listed = await listRemoteDirs(rig.exec, "local", join(rig.home, "work"));
+      const listed = await listRemoteDirs(rig.exec, "local", join(rig.home, "work"), "workspace");
       assert.deepEqual(listed.entries, [{ name: "新实验", registered: true }]);
     } finally {
       await rig.cleanup();

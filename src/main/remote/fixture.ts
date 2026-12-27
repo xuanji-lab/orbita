@@ -3167,7 +3167,7 @@ export class RemoteSetupFixture {
       return { ok: false, failure: "offline", detail: probe !== null && !probe.reachable ? probe.detail : "no such computer" };
     }
     const path = args.path ?? HOME;
-    if (path !== HOME && !path.startsWith(`${HOME}/`)) return { ok: false, failure: "outside-home", detail: `outside the home folder of this account: ${path}` };
+    if (args.purpose === "workspace" && path !== HOME && !path.startsWith(`${HOME}/`)) return { ok: false, failure: "outside-home", detail: `outside the home folder of this account: ${path}` };
     if (path === "/root" || path === `${HOME}/private`) return { ok: false, failure: "permission", detail: `ls: cannot open directory '${path}': Permission denied` };
     const host = fixtureOriginalName(entry.computer.name);
     const registered = new Set(fixtureSnapshot(this.scene, Date.now()).workspaces.filter((w) => w.host === host).map((w) => w.dir));
@@ -3198,7 +3198,7 @@ export class RemoteSetupFixture {
     if (args.create === true) {
       const parent = parentOf(args.dir);
       if (parent !== HOME && !parent.startsWith(`${HOME}/`)) return { ok: false, failure: "outside-home", detail: parent };
-      const listed = this.listDirs({ computerId: args.computerId, path: parent });
+      const listed = this.listDirs({ computerId: args.computerId, path: parent, purpose: "workspace" });
       const folder = args.dir.slice(args.dir.lastIndexOf("/") + 1);
       if (!listed.ok) return { ok: false, failure: listed.failure === "outside-home" ? "outside-home" : listed.failure === "permission" ? "permission" : "missing", detail: listed.detail };
       if (listed.dirs.some((dir) => dir.name === folder)) return { ok: false, failure: "exists", detail: `already exists: ${folder}` };

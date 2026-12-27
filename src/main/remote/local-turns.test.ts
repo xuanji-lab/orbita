@@ -93,6 +93,24 @@ describe("LocalTurns：本机刚知道的回合起止盖在快照上", () => {
     assert.equal(turns.size, 0);
   });
 
+  test("同一个会话 id 的副本（我另一台电脑共享上来的）不盖，只盖互联电脑上那一条", () => {
+    const turns = new LocalTurns();
+    turns.note(REF, "running", "0123456789ab", 100);
+    const view = snapshot("waiting");
+    const workspace = view.workspaces[0];
+    assert.ok(workspace !== undefined);
+    const original = workspace.sessions[0];
+    assert.ok(original !== undefined);
+    workspace.sessions.push({
+      ...original,
+      state: "idle",
+      origin: { kind: "mirror", linkId: "lk-0123456789abcdef", syncedAt: 1, ownerOnline: true, readable: true },
+    });
+    const next = turns.apply(view, null, 100);
+    const states = next.workspaces[0]?.sessions.filter((session) => session.id === MINE).map((session) => [session.origin === undefined, session.state]);
+    assert.deepEqual(states, [[true, "running"], [false, "idle"]]);
+  });
+
   test("没有记着的：原样返回同一个对象（内容指纹不因它变）", () => {
     const turns = new LocalTurns();
     const view = snapshot("waiting");
