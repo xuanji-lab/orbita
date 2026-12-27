@@ -11621,6 +11621,9 @@ a.latex-setup-action {
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
+.remote-engine-marker:has(.model-avatar) {
+  padding-inline-start: var(--space-0-5);
+}
 .remote-marker-label {
   min-width: 0;
   overflow: hidden;

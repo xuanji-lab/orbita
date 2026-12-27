@@ -203,8 +203,10 @@ export function ModelPickerMenu(props: {
    * 但参与宽度尺——它们一直在，所以不影响「尺寸不跟着过滤变」。
    */
   leading?: MenuItem[];
-  /** 给了就由它把模型行排成整份清单（分节、加组头），leading 不再用；宽度尺同样经它 */
+  /** 给了就由它把模型行排成清单（加组头），leading 不再用；宽度尺同样经它 */
   arrange?: (rows: MenuItem[]) => MenuItem[];
+  /** 左栏管不到的一节（链接会话里那台电脑上的 Claude Code）：有左栏时占满卡片宽放在左栏之上，没有就排在清单最前 */
+  head?: MenuItem[];
   trigger: (state: { open: boolean; toggle: () => void }) => React.ReactNode;
   /** 底部固定行。只有输入卡给（「配置模型」）；设置面本身就在设置里，不用再来一个入口 */
   footer?: (close: () => void) => React.ReactNode;
@@ -263,7 +265,8 @@ export function ModelPickerMenu(props: {
 
   return (
     <Menu
-      items={withLeading(visible)}
+      items={isCard || props.head === undefined ? withLeading(visible) : [...props.head, ...withLeading(visible)]}
+      headItems={isCard ? props.head : undefined}
       searchable
       onOpenChange={setOpen}
       rail={

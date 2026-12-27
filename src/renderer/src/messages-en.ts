@@ -5516,10 +5516,7 @@ export const en = {
       both: "Subscription services and services running on this computer aren't listed: they only work here.",
       "no-runner": (host: string) => `Your own services aren't listed: this Orbita carries no runner for the system of ${host}.`,
     },
-    locked: {
-      "claude-code": "This session runs on Claude Code and stays that way. Start a new session to use your own service.",
-      orbita: "This session runs on your own service and stays that way. Start a new session to use Claude Code.",
-    },
+    locked: "This session runs on your own service and stays that way. Start a new session to use Claude Code.",
     toolsNote: (host: string) => `On ${host} it can use files, the shell and search only. The browser, plugins and other tools of this computer don't come along.`,
     installing: {
       preparing: (host: string) => `Getting Orbita ready for ${host}…`,

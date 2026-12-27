@@ -5208,10 +5208,7 @@ export const zh: Messages = {
       both: "订阅登录的服务和跑在这台电脑上的服务不列：它们只在这里能用。",
       "no-runner": (host) => `我的服务不列：这个 Orbita 没带能在${spaced(host)}的系统上跑的执行器。`,
     },
-    locked: {
-      "claude-code": "这条会话由 Claude Code 跑，换不成我的服务。新开一条就能选。",
-      orbita: "这条会话用我的服务跑，换不成 Claude Code。新开一条就能选。",
-    },
+    locked: "这条会话用我的服务跑，换不成 Claude Code。新开一条就能选。",
     toolsNote: (host) => `在${spaced(host)}上只能读写文件、用命令行和搜索。浏览器、插件这些本机的工具不带过去。`,
     installing: {
       preparing: (host) => `正在为${spaced(host)}准备 Orbita…`,

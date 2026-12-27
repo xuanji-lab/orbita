@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
 import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { effectiveEnginePick, pickerProvidersOf } from "./remote-engine-pick.ts";
-import { accountOfSsh, CLAUDE_INSTALL_DONE, claudeCodeKnownOf, claudeInstallEnded, claudeInstallRemote, linkedEngineMenu, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
+import { accountOfSsh, CLAUDE_INSTALL_DONE, claudeCodeKnownOf, claudeInstallEnded, claudeInstallRemote, engineIsMenu, linkedEngineMenu, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
 import type { MenuItem } from "../../shell/Menu";
 import { filterMenuItems } from "../../shell/menu-items.ts";
 import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine } from "./runner-install-store.ts";
@@ -117,76 +117,142 @@ describe("选模型菜单分两节：那台电脑上的、我的服务", () => {
     { id: "north:north-a", label: "North A", searchText: "north-a north" },
     { id: "south:south-b", label: "South B", searchText: "south-b south" },
   ];
+  const avatar = "avatar";
   const menu = (engine: "claude-code" | "orbita" | null, words = zh.remoteAgent, claudeCode: boolean | null = true) => {
     const picked: string[] = [];
-    const items = linkedEngineMenu({
-      plan: linkedPickerPlan({ providers: pickerProvidersOf([keyed, second]), claudeCode, engine }),
+    const plan = linkedPickerPlan({ providers: pickerProvidersOf([keyed, second]), claudeCode, engine });
+    const sections = linkedEngineMenu({
+      plan,
       host: "gpubox",
       words,
       claudeCodeChecked: engine === "claude-code",
       onClaudeCode: () => picked.push("claude-code"),
+      claudeCodeAvatar: avatar,
       mine,
     });
-    return { items, picked };
+    return { ...sections, picked, plan };
   };
   const outline = (items: readonly MenuItem[]) => items.map((item) => (item.header === true ? `# ${item.label}` : item.label));
 
-  test("新会话：先是「gpubox 上的」Claude Code（行里不再写电脑名），再是「我的服务」，各带组头", () => {
-    const { items, picked } = menu(null);
-    assert.deepEqual(outline(items), ["# gpubox 上的", "Claude Code", "# 我的服务", "North A", "South B"]);
-    assert.equal(items.filter((item) => item.header === true).every((item) => item.onSelect === undefined), true);
-    items.find((item) => item.id === "claude-code")?.onSelect?.();
+  test("新会话：「gpubox 上的」Claude Code（行里不写电脑名）与「我的服务」各一节、各带组头", () => {
+    const { there, mine: own, picked } = menu(null);
+    assert.deepEqual(outline(there), ["# gpubox 上的", "Claude Code"]);
+    assert.deepEqual(outline(own), ["# 我的服务", "North A", "South B"]);
+    there.find((item) => item.id === "claude-code")?.onSelect?.();
     assert.deepEqual(picked, ["claude-code"]);
-    assert.deepEqual(outline(menu(null, en.remoteAgent).items), ["# On gpubox", "Claude Code", "# Your own services", "North A", "South B"]);
+    const english = menu(null, en.remoteAgent);
+    assert.deepEqual([...outline(english.there), ...outline(english.mine)], ["# On gpubox", "Claude Code", "# Your own services", "North A", "South B"]);
+  });
+
+  test("组头用说明那一档字（headerNote），不可点；Claude Code 一行和模型行一样带头像格，选中只靠 checked（没有另画的勾）", () => {
+    const { there, mine: own } = menu(null);
+    for (const head of [there[0], own[0]]) {
+      assert.equal(head?.header, true);
+      assert.equal(head?.headerNote, true);
+      assert.equal(head?.onSelect, undefined);
+    }
+    const row = there[1];
+    assert.equal(row?.avatar, avatar);
+    assert.equal(row?.icon, undefined);
+    assert.equal(row?.checked, false);
+    assert.equal(menu("claude-code").there[1]?.checked, true);
   });
 
   test("空的那一节连组头都不出：确知没有 Claude Code 只剩我的服务；一家都用不了只剩 Claude Code", () => {
-    assert.deepEqual(outline(menu(null, zh.remoteAgent, false).items), ["# 我的服务", "North A", "South B"]);
+    const noCc = menu(null, zh.remoteAgent, false);
+    assert.deepEqual(noCc.there, []);
+    assert.deepEqual(outline(noCc.mine), ["# 我的服务", "North A", "South B"]);
     const none = linkedEngineMenu({
       plan: linkedPickerPlan({ providers: [], claudeCode: true, engine: null }),
       host: "gpubox",
       words: zh.remoteAgent,
       claudeCodeChecked: true,
       onClaudeCode: () => undefined,
+      claudeCodeAvatar: avatar,
       mine: [],
     });
-    assert.deepEqual(outline(none), ["# gpubox 上的", "Claude Code"]);
+    assert.deepEqual(outline(none.there), ["# gpubox 上的", "Claude Code"]);
+    assert.deepEqual(none.mine, []);
   });
 
-  test("发过第一句之后只列那一边：Claude Code 跑的只有它那一行，我的服务跑的只有我的模型，另一边的组头不出", () => {
-    const cc = menu("claude-code").items;
-    assert.deepEqual(outline(cc), ["# gpubox 上的", "Claude Code"]);
-    assert.equal(cc.find((item) => item.id === "claude-code")?.checked, true);
-    assert.deepEqual(outline(menu("orbita").items), ["# 我的服务", "North A", "South B"]);
+  test("发过第一句之后只列那一边：Claude Code 跑的只有它那一行，我的服务跑的只有我的模型", () => {
+    const cc = menu("claude-code");
+    assert.deepEqual(outline(cc.there), ["# gpubox 上的", "Claude Code"]);
+    assert.deepEqual(cc.mine, []);
+    const own = menu("orbita");
+    assert.deepEqual(own.there, []);
+    assert.deepEqual(outline(own.mine), ["# 我的服务", "North A", "South B"]);
   });
 
   test("搜索两节一起筛；一节筛空了，它的组头跟着没", () => {
-    const { items } = menu(null);
-    assert.deepEqual(outline(filterMenuItems(items, "south")), ["# 我的服务", "South B"]);
-    assert.deepEqual(outline(filterMenuItems(items, "claude")), ["# gpubox 上的", "Claude Code"]);
-    assert.deepEqual(outline(filterMenuItems(items, "a")), ["# gpubox 上的", "Claude Code", "# 我的服务", "North A"]);
-    assert.deepEqual(filterMenuItems(items, "nothing-here"), []);
-    assert.deepEqual(filterMenuItems(items, ""), items);
+    const { there, mine: own } = menu(null);
+    const search = (q: string) => [...outline(filterMenuItems(there, q)), ...outline(filterMenuItems(own, q))];
+    assert.deepEqual(search("south"), ["# 我的服务", "South B"]);
+    assert.deepEqual(search("claude"), ["# gpubox 上的", "Claude Code"]);
+    assert.deepEqual(search("a"), ["# gpubox 上的", "Claude Code", "# 我的服务", "North A"]);
+    assert.deepEqual(search("nothing-here"), []);
+    assert.deepEqual(filterMenuItems(own, ""), own);
   });
 
-  test("组头的字：zh 是纯中文、贴着拉丁字母的一侧空一格；RemoteChat 经这里排菜单，不再拼「Claude Code · 电脑名」", () => {
+  test("filterMenuItems：搜组头自己的字留整组；按 searchText 也搜得到", () => {
+    const { there, mine: own } = menu(null);
+    assert.deepEqual(outline(filterMenuItems(own, "我的服务")), ["# 我的服务", "North A", "South B"]);
+    assert.deepEqual(outline(filterMenuItems(there, "gpubox")), ["# gpubox 上的", "Claude Code"]);
+    assert.deepEqual(outline(filterMenuItems(own, "north-a")), ["# 我的服务", "North A"]);
+    const rows: MenuItem[] = [{ id: "x", label: "Display", searchText: "hidden-id" }, { id: "r", label: "", rule: true }, { id: "y", label: "Other" }];
+    assert.deepEqual(outline(filterMenuItems(rows, "hidden")), ["Display"]);
+  });
+
+  test("引擎那一格是菜单还是标记：多于一项可选、或有一句说明少了什么，才是菜单", () => {
+    assert.equal(engineIsMenu(menu("claude-code").plan, 2), false);
+    assert.equal(engineIsMenu(menu(null).plan, 2), true);
+    assert.equal(engineIsMenu(menu("orbita").plan, 2), true);
+    assert.equal(engineIsMenu(menu("orbita").plan, 1), false);
+    assert.equal(engineIsMenu(linkedPickerPlan({ providers: [], claudeCode: true, engine: null }), 0), false);
+    const withheld = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: true, engine: null, runner: false });
+    assert.equal(withheld.withheld, "no-runner");
+    assert.equal(engineIsMenu(withheld, 1), true);
+    const ownOnly = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: false, engine: null });
+    assert.equal(engineIsMenu(ownOnly, 1), false);
+    assert.equal(engineIsMenu(ownOnly, 2), true);
+  });
+
+  test("Claude Code 定死的会话不再说「换不成我的服务」，字表里也删了；我的服务定死的那句照旧", () => {
+    for (const words of [zh, en]) assert.equal(typeof words.remoteAgent.locked, "string");
+    assert.equal(zh.remoteAgent.locked, "这条会话用我的服务跑，换不成 Claude Code。新开一条就能选。");
+    const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
+    assert.match(chat, /plan\.lockedTo === "orbita" \? t\.remoteAgent\.locked : null/);
+    assert.match(chat, /\{!engineIsMenu\(plan, models\) \? \(\s*<span className="remote-marker remote-engine-marker">/);
+  });
+
+  test("组头的字：zh 是纯中文、贴着拉丁字母的一侧空一格；RemoteChat 经这里排菜单", () => {
     assert.equal(zh.remoteAgent.sectionThere("gpubox"), "gpubox 上的");
     assert.equal(zh.remoteAgent.sectionThere("实验室"), "实验室上的");
     assert.equal(zh.remoteAgent.sectionMine, "我的服务");
     const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
-    assert.match(chat, /arrange=\{\(rows\) =>\s*linkedEngineMenu\(\{/);
+    assert.match(chat, /head=\{menu\(\[\]\)\.there\}\s*arrange=\{\(rows\) => menu\(rows\)\.mine\}/);
     assert.doesNotMatch(chat, /claudeCodeItem|leading=\{leading\}/);
     const picker = readFileSync(new URL("../settings/model-menu.tsx", import.meta.url), "utf8");
     assert.match(picker, /props\.arrange !== undefined \? props\.arrange\(rows\)/);
-    assert.match(picker, /items=\{withLeading\(visible\)\}/);
+    assert.match(picker, /items=\{isCard \|\| props\.head === undefined \? withLeading\(visible\) : \[\.\.\.props\.head, \.\.\.withLeading\(visible\)\]\}/);
+    assert.match(picker, /headItems=\{isCard \? props\.head : undefined\}/);
     assert.match(picker, /widthItems=\{isCard \? withLeading\(all\) : undefined\}/);
   });
 
+  test("Menu：headItems 在左栏之上占满宽、同样被搜索筛、键盘先走它；headerNote 的组头不留图标槽、用 xs 三级墨", () => {
+    const shell = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+    assert.match(shell, /const visibleHead = filterMenuItems\(props\.headItems \?\? \[\], /);
+    assert.match(shell, /const enabled = \[\.\.\.visibleHead, \.\.\.visible\]\.filter\(/);
+    assert.ok(shell.indexOf("visibleHead.map(") < shell.indexOf("ref={bodyRef}"), "那一节画在左栏与清单之前");
+    assert.match(shell, /gridTemplateColumns: note \? "minmax\(0,1fr\) auto"/);
+    assert.match(shell, /\.\.\.\(note\s*\? \{\s*fontSize: "var\(--font-size-xs\)",\s*fontWeight: "var\(--weight-regular\)",\s*color: "var\(--color-text-tertiary\)",/);
+    assert.match(shell, /\{!note && \(/);
+  });
+
   test("定高卡片按最高的那一档行量：排在最前的组头、单行行不把六行的卡片压矮", () => {
-    const menu = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
-    assert.match(menu, /const rows = \[\.\.\.\(listRef\.current\?\.querySelectorAll<HTMLElement>\("button"\) \?\? \[\]\)\];/);
-    assert.match(menu, /const rowHeight = Math\.max\(0, \.\.\.probes\.map\(/);
-    assert.doesNotMatch(menu, /listRef\.current\?\.querySelector<HTMLElement>\("button"\) \?\?/);
+    const shell = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+    assert.match(shell, /const rows = \[\.\.\.\(listRef\.current\?\.querySelectorAll<HTMLElement>\("button"\) \?\? \[\]\)\];/);
+    assert.match(shell, /const rowHeight = Math\.max\(0, \.\.\.probes\.map\(/);
   });
 });
 
