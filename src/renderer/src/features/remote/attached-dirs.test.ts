@@ -4,7 +4,7 @@ import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { attachBlockText, attachChoiceOf, attachedRowView, attachFailureText, cloudWorkspaceOf, folderName } from "./attached-dirs.ts";
-import { cloudFolderItems, childDir, parentDir } from "./cloud-folder-menu.ts";
+import { cloudFolderItems, childDir, nextHome, parentDir } from "./cloud-folder-menu.ts";
 
 const SAM = { id: "b".repeat(32), name: "Sam Lee" };
 const ME = "a".repeat(32);
@@ -115,7 +115,7 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
     assert.equal(gen?.disabled, true);
     assert.equal(gen?.onSelect, undefined);
     const opened: string[] = [];
-    const attaching = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { open: (path) => opened.push(path), choose: () => undefined, registered: "noted" });
+    const attaching = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { open: (path) => opened.push(path ?? "~"), choose: () => undefined, registered: "noted" });
     const gen2 = attaching.find((item) => item.id === "dir:gen");
     assert.notEqual(gen2?.disabled, true);
     assert.equal(gen2?.hint, en.cloud.registered);
@@ -153,6 +153,51 @@ describe("cloudFolderItems：新建与附加共用的浏览菜单", () => {
     assert.ok(failed.some((item) => item.id === "up"));
     const root = cloudFolderItems({ computer, path: "/", listing: { ...listing, path: "/" } }, en, { ...noop, registered: "noted" });
     assert.ok(!root.some((item) => item.id === "up"));
+  });
+
+  test("到了家目录（选文件夹的顶）没有「上一级」；往下一层才有；顶从读回来的 home 拿，也认 view 里记着的", () => {
+    const atHome = cloudFolderItems({ computer, path: null, listing: { ...listing, path: "/home/dev", home: "/home/dev" } }, en, { ...noop, registered: "blocked" });
+    assert.ok(!atHome.some((item) => item.id === "up"));
+    const below = cloudFolderItems({ computer, path: "/home/dev/work", listing: { ...listing, path: "/home/dev/work", home: "/home/dev" } }, en, { ...noop, registered: "blocked" });
+    assert.ok(below.some((item) => item.id === "up"));
+    const remembered = cloudFolderItems({ computer, path: "/home/dev", listing: { ...listing, path: "/home/dev" }, home: "/home/dev" }, en, { ...noop, registered: "blocked" });
+    assert.ok(!remembered.some((item) => item.id === "up"));
+  });
+
+  test("家目录外面被拒：一句人话（中英各一句）+「回到家目录」，没有「上一级」", () => {
+    const opened: (string | null)[] = [];
+    for (const t of [en, zh]) {
+      const items = cloudFolderItems({ computer, path: "/home/shared", listing: { ok: false, failure: "outside-home", detail: "x" } }, t, {
+        open: (path) => opened.push(path),
+        choose: () => undefined,
+        registered: "noted",
+      });
+      const failed = items.find((item) => item.id === "failed");
+      assert.equal(failed?.label, t.cloud.dirsFailed["outside-home"]("gpubox"));
+      assert.ok(!items.some((item) => item.id === "up"));
+      items.find((item) => item.id === "home")?.onSelect?.();
+    }
+    assert.deepEqual(opened, [null, null]);
+    assert.notEqual(en.cloud.dirsFailed["outside-home"]("gpubox"), zh.cloud.dirsFailed["outside-home"]("gpubox"));
+  });
+
+  test("「新建文件夹」一行只在给了 newFolder 时出现，建在当前这一层", () => {
+    const here: string[] = [];
+    const without = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked" });
+    assert.ok(!without.some((item) => item.id === "new-folder"));
+    const withRow = cloudFolderItems({ computer, path: "/home/shared", listing }, en, { ...noop, registered: "blocked", newFolder: (dir) => here.push(dir) });
+    const row = withRow.find((item) => item.id === "new-folder");
+    assert.equal(row?.label, en.cloud.newFolder);
+    row?.onSelect?.();
+    assert.deepEqual(here, ["/home/shared"]);
+  });
+
+  test("nextHome：新助手回 home 就用它；老助手不回，以从家目录读回来的那次为准；读失败不动", () => {
+    assert.equal(nextHome(null, "/home/dev/x", { ...listing, path: "/home/dev/x", home: "/home/dev" }), "/home/dev");
+    assert.equal(nextHome(null, null, { ...listing, path: "/home/dev" }), "/home/dev");
+    assert.equal(nextHome("/home/dev", "/home/dev/x", { ...listing, path: "/home/dev/x" }), "/home/dev");
+    assert.equal(nextHome(null, "/home/dev/x", { ...listing, path: "/home/dev/x" }), null);
+    assert.equal(nextHome("/home/dev", "/srv", { ok: false, failure: "outside-home", detail: "x" }), "/home/dev");
   });
 
   test("parentDir / childDir", () => {

@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, notStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../messages-en.ts";
@@ -16,7 +16,6 @@ import {
   staleAge,
   staleLine,
   staleNoticeWorkspaces,
-  waitingForMe,
 } from "./remote-groups.ts";
 
 /** 身份键就用名字本身，显示名另起：证明分组认的是 id 不是名字 */
@@ -59,31 +58,63 @@ describe("groupByPerson", () => {
     strictEqual(first?.kind === "person" ? first.name : null, "新名字");
   });
 
-  it("小组内：等回复 > 出错 > 在跑 > 空闲，同档新的在前", () => {
-    const [group] = groupByPerson(
-      [s("Me", "idle", 99), s("Me", "running", 10), s("Me", "failed", 5), s("Me", "waiting", 1), s("Me", "running", 20)],
-      "Me",
-    );
+  it("小组内（我的）：出错没看 > 在跑 > 跑完没看 > 其余，同档新的在前", () => {
+    const unreadIds = new Set<string>();
+    const list = [s("Me", "idle", 99), s("Me", "running", 10), s("Me", "failed", 5), s("Me", "waiting", 1), s("Me", "running", 20), s("Me", "waiting", 70)];
+    for (const x of list.slice(2, 4)) unreadIds.add(x.id);
+    const [group] = groupByPerson(list, "Me", (x) => unreadIds.has(x.id));
     deepStrictEqual(
       group?.sessions.map((x) => `${x.state}@${x.lastActiveAt}`),
-      ["waiting@1", "failed@5", "running@20", "running@10", "idle@99"],
+      ["failed@5", "running@20", "running@10", "waiting@1", "idle@99", "waiting@70"],
     );
   });
 });
 
-const statesOf = (list: readonly RemoteSessionSummary[], me: string) => aggregateRunStates(list.map((x) => remotePieState(x, me)));
+const statesOf = (list: readonly RemoteSessionSummary[], me: string, unread: (x: RemoteSessionSummary) => boolean = () => false) =>
+  aggregateRunStates(list.map((x) => remotePieState(x, me, unread(x))));
 
-describe("等我 / 别人停下了", () => {
-  it("只有开它的人能接着聊：停在等回复、且是我开的才算等我（橙）；别人的、未署名的停下了都不亮", () => {
-    strictEqual(waitingForMe(s("Me", "waiting", 1), "Me"), true);
-    strictEqual(remotePieState(s("Me", "waiting", 1), "Me"), "waiting");
-    strictEqual(waitingForMe(s("Sam", "waiting", 1), "Me"), false);
-    strictEqual(remotePieState(s("Sam", "waiting", 1), "Me"), null);
-    strictEqual(remotePieState(s(null, "waiting", 1), "Me"), null);
+describe("一种颜色一个意思（与本地会话同一套）", () => {
+  it("我的：在跑蓝；跑完没看绿、出错没看红；看过的不亮；绝不画橙（在等你）", () => {
+    strictEqual(remotePieState(s("Me", "running", 1), "Me", false), "running");
+    strictEqual(remotePieState(s("Me", "running", 1), "Me", true), "running");
+    strictEqual(remotePieState(s("Me", "waiting", 1), "Me", true), "done");
+    strictEqual(remotePieState(s("Me", "waiting", 1), "Me", false), null);
+    strictEqual(remotePieState(s("Me", "failed", 1), "Me", true), "failed");
+    strictEqual(remotePieState(s("Me", "failed", 1), "Me", false), null);
+    strictEqual(remotePieState(s("Me", "idle", 1), "Me", true), null);
+    for (const state of ["running", "waiting", "failed", "idle"] as const) {
+      for (const unread of [true, false]) {
+        for (const author of ["Me", "Sam", null]) notStrictEqual(remotePieState(s(author, state, 1), "Me", unread), "waiting");
+      }
+    }
   });
 
-  it("状态的说法：我开的停下了 = 在等我；别人开的停下了等的是他；未署名的不说等谁", () => {
-    strictEqual(remoteStateLabel(s("Me", "waiting", 1), "Me", en), en.remote.stateWaitingMe);
+  it("别人的、未署名的照旧：在跑蓝、出错红、停下了不亮，没看过也一样", () => {
+    for (const unread of [true, false]) {
+      strictEqual(remotePieState(s("Sam", "running", 1), "Me", unread), "running");
+      strictEqual(remotePieState(s("Sam", "failed", 1), "Me", unread), "failed");
+      strictEqual(remotePieState(s("Sam", "waiting", 1), "Me", unread), null);
+      strictEqual(remotePieState(s(null, "waiting", 1), "Me", unread), null);
+      strictEqual(remotePieState(s(null, "failed", 1), "Me", unread), "failed");
+    }
+  });
+
+  it("组头计数与行同一套：我的跑完没看进「跑完」档，看过的不进；别人停下了不进", () => {
+    const done = s("Me", "waiting", 3);
+    const read = s("Me", "waiting", 4);
+    const failed = s("Me", "failed", 5);
+    deepStrictEqual(statesOf([done, read, failed, s("Me", "running", 6), s("Sam", "waiting", 7)], "Me", (x) => x === done || x === failed), [
+      { state: "failed", count: 1 },
+      { state: "running", count: 1 },
+      { state: "done", count: 1 },
+    ]);
+  });
+
+  it("状态的说法：我的跑完了与本地同一句（没看 / 看过）；别人开的停下了等的是他；未署名的不说等谁", () => {
+    strictEqual(remoteStateLabel(s("Me", "waiting", 1), "Me", en, true), en.rowStatus.unread);
+    strictEqual(remoteStateLabel(s("Me", "waiting", 1), "Me", zh, false), zh.remote.stateDone);
+    strictEqual(remoteStateLabel(s("Me", "failed", 1), "Me", en, true), en.rowStatus.unreadFailed);
+    strictEqual(remoteStateLabel(s("Me", "failed", 1), "Me", en, false), en.remote.stateFailed);
     strictEqual(remoteStateLabel(s("Sam", "waiting", 1), "Me", zh), zh.remote.stateWaitingOther("显示名-Sam"));
     strictEqual(remoteStateLabel(s(null, "waiting", 1), "Me", en), en.remote.stateWaitingAnyone);
     strictEqual(remoteStateLabel(s("Sam", "running", 1), "Me", en), en.remote.stateRunning);

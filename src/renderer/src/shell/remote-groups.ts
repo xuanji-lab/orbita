@@ -1,27 +1,34 @@
 /**
- * 橙色只给「在等我」：只有开会话的人能接着聊，所以别人的会话停下了画成空闲、不进任何计数——那是别人的下一步，不是我的。
+ * 一种颜色一个意思，与本地会话同一套：我的会话在跑是蓝，跑完没看是绿，出错没看是红，看过就不亮。
+ * 互联电脑上的智能体没有办法问人，所以不画橙（「在等你」）。别人的会话照旧：在跑蓝、出错红，停下了不亮、不进任何计数——
+ * 那是别人的下一步，不是我的。
  */
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import type { Messages } from "../messages-en.ts";
 import { relativeTime, sessionAgeLabel } from "./relative-time.ts";
 import type { PieFill } from "./status-pie.ts";
 
-/** 只有开会话的人能接着聊，所以只有我开的才算等我 */
-export function waitingForMe(session: RemoteSessionSummary, me: string): boolean {
-  return session.state === "waiting" && session.author !== null && session.author.id === me;
+function isMine(session: RemoteSessionSummary, me: string): boolean {
+  return session.author !== null && session.author.id === me;
 }
 
-/** 空闲与「别人停下了」不亮，与本地「读完即不亮」一致 */
-export function remotePieState(session: RemoteSessionSummary, me: string): PieFill | null {
+/** unread：我的这条跑完（或出错收尾）之后我还没看过（remote-seen.ts），只对我的有意义 */
+export type UnreadOf = (session: RemoteSessionSummary) => boolean;
+
+const NONE_UNREAD: UnreadOf = () => false;
+
+export function remotePieState(session: RemoteSessionSummary, me: string, unread: boolean = false): PieFill | null {
   if (session.state === "running") return "running";
+  if (!isMine(session, me)) return session.state === "failed" ? "failed" : null;
+  if (!unread) return null;
   if (session.state === "failed") return "failed";
-  if (waitingForMe(session, me)) return "waiting";
-  return null;
+  return session.state === "waiting" ? "done" : null;
 }
 
-function rankOf(session: RemoteSessionSummary, me: string): number {
-  const pie = remotePieState(session, me);
-  return pie === "waiting" ? 0 : pie === "failed" ? 1 : pie === "running" ? 2 : 3;
+/** 与本地工作区汇总同一个顺序：出错 > 在跑 > 跑完没看 > 其余 */
+function rankOf(session: RemoteSessionSummary, me: string, unread: UnreadOf): number {
+  const pie = remotePieState(session, me, unread(session));
+  return pie === "failed" ? 1 : pie === "running" ? 2 : pie === "done" ? 3 : 4;
 }
 
 type PersonKey = { kind: "me" } | { kind: "person"; id: string; name: string } | { kind: "unsigned" };
@@ -35,8 +42,8 @@ export interface PersonGroup {
   archived: RemoteSessionSummary[];
 }
 
-function bySortOrder(me: string): (a: RemoteSessionSummary, b: RemoteSessionSummary) => number {
-  return (a, b) => rankOf(a, me) - rankOf(b, me) || b.lastActiveAt - a.lastActiveAt;
+function bySortOrder(me: string, unread: UnreadOf): (a: RemoteSessionSummary, b: RemoteSessionSummary) => number {
+  return (a, b) => rankOf(a, me, unread) - rankOf(b, me, unread) || b.lastActiveAt - a.lastActiveAt;
 }
 
 function latestAt(sessions: readonly RemoteSessionSummary[]): number {
@@ -47,11 +54,11 @@ export function isArchivedMirror(session: RemoteSessionSummary): boolean {
   return session.origin?.archived === true;
 }
 
-function personGroup(key: string, who: PersonKey, list: readonly RemoteSessionSummary[], me: string): PersonGroup {
+function personGroup(key: string, who: PersonKey, list: readonly RemoteSessionSummary[], me: string, unread: UnreadOf): PersonGroup {
   return {
     key,
     who,
-    sessions: list.filter((s) => !isArchivedMirror(s)).sort(bySortOrder(me)),
+    sessions: list.filter((s) => !isArchivedMirror(s)).sort(bySortOrder(me, unread)),
     archived: list.filter(isArchivedMirror).sort((a, b) => b.lastActiveAt - a.lastActiveAt),
   };
 }
@@ -60,7 +67,7 @@ function personGroup(key: string, who: PersonKey, list: readonly RemoteSessionSu
  * 没有会话的人不出小组（「我」也一样）；只有归档副本的人照样出小组。
  * 按身份键（author.id）分，不按名字：名字会撞、会改；小组名用该人最近一条会话上的显示名。
  */
-export function groupByPerson(sessions: readonly RemoteSessionSummary[], me: string): PersonGroup[] {
+export function groupByPerson(sessions: readonly RemoteSessionSummary[], me: string, unread: UnreadOf = NONE_UNREAD): PersonGroup[] {
   const mine: RemoteSessionSummary[] = [];
   const unsigned: RemoteSessionSummary[] = [];
   const others = new Map<string, RemoteSessionSummary[]>();
@@ -74,23 +81,23 @@ export function groupByPerson(sessions: readonly RemoteSessionSummary[], me: str
     }
   }
   const groups: PersonGroup[] = [];
-  if (mine.length > 0) groups.push(personGroup("me", { kind: "me" }, mine, me));
+  if (mine.length > 0) groups.push(personGroup("me", { kind: "me" }, mine, me, unread));
   const people = [...others.entries()].sort((a, b) => latestAt(b[1]) - latestAt(a[1]));
   for (const [id, list] of people) {
     const newest = [...list].sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0];
     const name = newest?.author?.name ?? id;
-    groups.push(personGroup(`person:${id}`, { kind: "person", id, name }, list, me));
+    groups.push(personGroup(`person:${id}`, { kind: "person", id, name }, list, me, unread));
   }
-  if (unsigned.length > 0) groups.push(personGroup("unsigned", { kind: "unsigned" }, unsigned, me));
+  if (unsigned.length > 0) groups.push(personGroup("unsigned", { kind: "unsigned" }, unsigned, me, unread));
   return groups;
 }
 
-/** 别人开的停下了，等的是那个人（只有他能接着聊）；未署名的不说等谁 */
-export function remoteStateLabel(session: RemoteSessionSummary, me: string, t: Messages): string {
+/** 我的跑完了与本地同一句（没看 / 看过）；别人开的停下了，等的是那个人（只有他能接着聊）；未署名的不说等谁 */
+export function remoteStateLabel(session: RemoteSessionSummary, me: string, t: Messages, unread: boolean = false): string {
   if (session.state === "running") return t.remote.stateRunning;
-  if (session.state === "failed") return t.remote.stateFailed;
+  if (session.state === "failed") return isMine(session, me) && unread ? t.rowStatus.unreadFailed : t.remote.stateFailed;
   if (session.state !== "waiting") return t.remote.stateIdle;
-  if (waitingForMe(session, me)) return t.remote.stateWaitingMe;
+  if (isMine(session, me)) return unread ? t.rowStatus.unread : t.remote.stateDone;
   return session.author === null ? t.remote.stateWaitingAnyone : t.remote.stateWaitingOther(session.author.name);
 }
 

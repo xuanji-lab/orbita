@@ -36,6 +36,8 @@ export function WorkspaceShare(props: {
   const [computers, setComputers] = useState<CloudComputer[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 立即同步交出去了、还没回话：那一项说正在同步，再按不再发 */
+  const [syncing, setSyncing] = useState(false);
   const [stopStep, setStopStep] = useState(false);
   const [commentCount, setCommentCount] = useState(0);
   if (props.remote === null) return null;
@@ -44,6 +46,15 @@ export function WorkspaceShare(props: {
   const rejected = link !== undefined && link.rejectedSessions > 0 && link.state !== "pending-unlink";
 
   const fail = (cause: unknown): void => setNote(cause instanceof Error ? cause.message : String(cause));
+
+  const syncNow = (): void => {
+    if (syncing) return;
+    setSyncing(true);
+    void api.remoteSetup
+      .syncNow({ localWorkspaceId: local })
+      .catch(fail)
+      .finally(() => setSyncing(false));
+  };
 
   const share = (computer: CloudComputer, cloudWorkspaceId: string): void => {
     if (busy) return;
@@ -129,17 +140,18 @@ export function WorkspaceShare(props: {
         { id: "ask", label: t.share.stopAsk(current.computerName), fact: true },
         { id: "comments", label: t.share.commentsBack(current.computerName), fact: true },
         { id: "cancel", label: t.share.cancel, icon: "x", keepOpen: true, onSelect: () => setStopStep(false) },
-        { id: "confirm", label: t.share.stopConfirm, icon: "trash-2", danger: true, keepOpen: true, disabled: busy, onSelect: stop },
+        { id: "confirm", label: busy ? t.share.stopping : t.share.stopConfirm, icon: busy ? "loader-circle" : "trash-2", danger: true, keepOpen: true, disabled: busy, onSelect: stop },
         ...noteItem,
       ];
     }
     if (current.state !== "target-missing") {
       items.push({
         id: "sync",
-        label: t.share.syncNow,
-        icon: "refresh-cw",
+        label: syncing ? t.share.syncingNow : t.share.syncNow,
+        icon: syncing ? "loader-circle" : "refresh-cw",
         keepOpen: true,
-        onSelect: () => void api.remoteSetup.syncNow({ localWorkspaceId: local }).catch(fail),
+        disabled: syncing,
+        onSelect: syncNow,
       });
     }
     items.push({ id: "stop", label: t.share.stop, icon: "unlink", danger: true, keepOpen: true, onSelect: () => setStopStep(true) });

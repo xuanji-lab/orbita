@@ -1,11 +1,11 @@
 /**
  * 「队友」一行的人数要和它打开的同伴面板对得上：只数在这里开过会话的人，不看互联电脑的名册（名册只给留言选收件人）；
  * 面板里一人一个页签，也只给这些人。
- * 在等我的不能藏在「我的全部」后面，所以我的会话按等我 > 出错 > 在跑 > 最后活动排，取前三。
+ * 要我看一眼的不能藏在「我的全部」后面，所以我的会话按出错 > 在跑 > 跑完没看 > 最后活动排，取前三。
  */
 import type { RemoteAuthor, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import type { Messages } from "../../messages-en.ts";
-import { groupByPerson, isArchivedMirror, staleAge } from "../../shell/remote-groups.ts";
+import { groupByPerson, isArchivedMirror, staleAge, type UnreadOf } from "../../shell/remote-groups.ts";
 import { unseenForMe } from "./remote-notes.ts";
 
 const MINE_SHOWN = 3;
@@ -19,8 +19,8 @@ interface MyRows {
   total: number;
 }
 
-export function myRows(sessions: readonly RemoteSessionSummary[], me: string): MyRows {
-  const mine = groupByPerson(sessions, me).find((group) => group.who.kind === "me");
+export function myRows(sessions: readonly RemoteSessionSummary[], me: string, unread?: UnreadOf): MyRows {
+  const mine = groupByPerson(sessions, me, unread).find((group) => group.who.kind === "me");
   if (mine === undefined) return { shown: [], rest: [], total: 0 };
   return {
     shown: mine.sessions.slice(0, MINE_SHOWN),

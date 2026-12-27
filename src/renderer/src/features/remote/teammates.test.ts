@@ -64,17 +64,21 @@ function workspace(sessions: RemoteSessionSummary[], extra: Partial<RemoteWorksp
 }
 
 describe("myRows（侧栏里我的三条与「我的全部 N 条」）", () => {
-  it("前三条按等我 > 出错 > 在跑 > 其余（新→旧）；在等我的不会藏进「全部」", () => {
+  it("前三条按出错 > 在跑 > 跑完没看 > 其余（新→旧）；跑完没看的不会藏进「全部」，看过的按最后活动排", () => {
     const idleNew = session(ME, "idle", 100);
     const idleOld = session(ME, "idle", 50);
     const waiting = session(ME, "waiting", 1);
     const running = session(ME, "running", 2);
     const failed = session(ME, "failed", 3);
     const others = [session(SAM, "running", 200), session(null, "running", 300)];
-    const rows = myRows([idleNew, idleOld, waiting, running, failed, ...others], ME);
-    deepStrictEqual(rows.shown.map((s) => s.id), [waiting.id, failed.id, running.id]);
-    deepStrictEqual(rows.rest.map((s) => s.id), [idleNew.id, idleOld.id]);
-    strictEqual(rows.total, 5);
+    const all = [idleNew, idleOld, waiting, running, failed, ...others];
+    const unread = myRows(all, ME, (s) => s.id === waiting.id || s.id === failed.id);
+    deepStrictEqual(unread.shown.map((s) => s.id), [failed.id, running.id, waiting.id]);
+    deepStrictEqual(unread.rest.map((s) => s.id), [idleNew.id, idleOld.id]);
+    strictEqual(unread.total, 5);
+    const seen = myRows(all, ME);
+    deepStrictEqual(seen.shown.map((s) => s.id), [running.id, idleNew.id, idleOld.id]);
+    deepStrictEqual(seen.rest.map((s) => s.id), [failed.id, waiting.id]);
   });
 
   it("我归档了的副本不进前三，接在「全部」的最后（新→旧），算进 N", () => {

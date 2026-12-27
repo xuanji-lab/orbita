@@ -32,6 +32,8 @@ export function LinesPanel(props: {
   const [advice, setAdvice] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  /** 正在删的那一条：那一行的事实格说正在移除 */
+  const [removing, setRemoving] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const [adding, setAdding] = useState<"address" | "relay" | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
@@ -131,6 +133,7 @@ export function LinesPanel(props: {
   };
   const remove = (address: string): void => {
     setBusy(address);
+    setRemoving(address);
     setNote(null);
     api.remoteSetup
       .lineRemove({ computerId: computer.id, address })
@@ -144,7 +147,10 @@ export function LinesPanel(props: {
         } else setNote(lineEditText(result.failure, computer.name, t.cloud.route, words));
       })
       .catch(() => setNote(words.failed.offline))
-      .finally(() => setBusy(null));
+      .finally(() => {
+        setBusy(null);
+        setRemoving(null);
+      });
   };
   const added = (next: LinesView): void => {
     setView(next);
@@ -192,17 +198,17 @@ export function LinesPanel(props: {
                 <span className="cl-row-name cl-line-kind" title={row.address}>
                   {shared ? `${lineKindWordOf(row.kind, last, m)} ${row.address}` : lineKindWordOf(row.kind, last, m)}
                 </span>
-                <span className="cl-row-fact cloud-secondary">{lineFactText(fact, m, words)}</span>
+                <span className="cl-row-fact cloud-secondary">{removing === row.address ? t.remoteFolders.removing : lineFactText(fact, m, words)}</span>
                 <span className="cl-row-end">
                   {row.action === "in-use" ? (
                     <span className="cloud-secondary">{words.inUse}</span>
                   ) : row.action === "back" ? (
                     <button type="button" className="pv-btn line" disabled={blocked} onClick={back}>
-                      {words.back}
+                      {busy === "back" ? t.cloud.relaySteps.busy.line : words.back}
                     </button>
                   ) : (
                     <button type="button" className="pv-btn line" disabled={blocked} onClick={() => choose(row.address)}>
-                      {words.choose}
+                      {busy === row.address && removing === null ? t.cloud.relaySteps.busy.line : words.choose}
                     </button>
                   )}
                   {listed.menuColumn &&

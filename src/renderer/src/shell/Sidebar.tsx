@@ -33,7 +33,7 @@ import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@sha
 import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { chatShareTargets, type ChatShareTarget } from "../features/chat/chat-share.ts";
 import { myRows, teammatesRowText, teammatesSummary } from "../features/remote/teammates.ts";
-import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
+import { CLOUD_FOLDER_NAME_MAX, cloudFolderNameProblem, type CloudComputer, type CloudLinkView, type CloudListDirsResult } from "@shared/remote-setup";
 import { workspacesByTeam, type CloudTeam } from "@shared/remote-team";
 import { useTeams } from "../features/remote/team-source.ts";
 import { newWorkspaceStepOf } from "../features/remote/team-view.ts";
@@ -44,8 +44,10 @@ import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
-import { cloudFolderItems } from "../features/remote/cloud-folder-menu.ts";
+import { childDir, cloudFolderItems, nextHome } from "../features/remote/cloud-folder-menu.ts";
 import { fetchCloudFolder } from "../features/remote/cloud-folder-fetch.ts";
+import { remoteUnread, seenKeyOf } from "../features/remote/remote-seen.ts";
+import { useRemoteSeenBook } from "../features/remote/useRemoteSeen.ts";
 import {
   type AppMode,
   SIDEBAR_AGE_CHOICES,
@@ -1435,7 +1437,23 @@ type NewSharedStage =
   | { stage: "idle" }
   | { stage: "computers" }
   | { stage: "pick"; picked: string | null }
-  | { stage: "folder"; computer: CloudComputer; path: string | null; listing: CloudListDirsResult | null };
+  | { stage: "folder"; computer: CloudComputer; path: string | null; listing: CloudListDirsResult | null; home: string | null };
+
+/**
+ * 菜单外就地的那一行：name = 选好了文件夹、给工作区起名；folder = 在 parent 里新建文件夹（名字也就是工作区的名字）。
+ * busy = 已经交给互联电脑了：那一行变灰、说正在做什么，不能再改；失败回到能改的样子
+ */
+type SharedNamingState = (
+  | { kind: "name"; computer: CloudComputer; dir: string }
+  | { kind: "folder"; computer: CloudComputer; parent: string }
+) & {
+  busy: string | null;
+  /** 互联电脑已经登记好了，等它出现在快照里（那之前这一行照旧说正在做） */
+  landed?: string;
+};
+
+/** 登记好了之后，最多等它出现在快照里这么久 */
+const LANDING_WAIT_MS = 60_000;
 
 /**
  * 新建共享工作区：菜单内容随阶段换（同会话行「移到…」那种 keepOpen 的二段式），起名在菜单外就地一行。
@@ -1447,13 +1465,15 @@ function useNewSharedFlow(
   onAdded: (key: string) => void,
   /** 选到一台我还没起名的互联电脑：去设置 › 互联起名（起名之前不能在它上面登记共享工作区） */
   onOpenCloudSettings: () => void,
+  /** 快照里的工作区：登记好的那一个出现了，起名那一行才收起 */
+  workspaces: readonly RemoteWorkspace[] | null,
   /** 从团队那一行新建：只在这个团队的电脑里选，多于一台才问放哪台 */
   team: CloudTeam | null = null,
 ) {
   const t = useT();
   const [computers, setComputers] = useState<CloudComputer[] | null>(null);
   const [stage, setStage] = useState<NewSharedStage>({ stage: "idle" });
-  const [naming, setNaming] = useState<{ computer: CloudComputer; dir: string } | null>(null);
+  const [naming, setNaming] = useState<SharedNamingState | null>(null);
   const loadComputers = (): Promise<CloudComputer[]> =>
     api.remoteSetup.get().then((settings) => {
       setComputers(settings.computers);
@@ -1463,10 +1483,12 @@ function useNewSharedFlow(
     void loadComputers().catch(() => setComputers([]));
   }, []);
   const openFolder = (computer: CloudComputer, path: string | null): void => {
-    setStage({ stage: "folder", computer, path, listing: null });
+    setStage((current) => ({ stage: "folder", computer, path, listing: null, home: current.stage === "folder" && current.computer.id === computer.id ? current.home : null }));
     void fetchCloudFolder(computer, path).then((result) =>
       setStage((current) =>
-        current.stage === "folder" && current.computer.id === computer.id && current.path === path ? { stage: "folder", computer, ...result } : current,
+        current.stage === "folder" && current.computer.id === computer.id && current.path === path
+          ? { stage: "folder", computer, ...result, home: nextHome(current.home, path, result.listing) }
+          : current,
       ),
     );
   };
@@ -1536,7 +1558,11 @@ function useNewSharedFlow(
     items = cloudFolderItems(stage, t, {
       open: (next) => openFolder(computer, next),
       choose: (here) => {
-        setNaming({ computer, dir: here });
+        setNaming({ kind: "name", computer, dir: here, busy: null });
+        setStage({ stage: "idle" });
+      },
+      newFolder: (here) => {
+        setNaming({ kind: "folder", computer, parent: here, busy: null });
         setStage({ stage: "idle" });
       },
       registered: "blocked",
@@ -1578,21 +1604,59 @@ function useNewSharedFlow(
           )),
     ];
   }
-  const commitName = (raw: string): void => {
+  /** 回 false = 没交出去（空名字放弃、名字不合格就地说），那一行照旧能改 */
+  const commitName = (raw: string): boolean => {
     const target = naming;
-    setNaming(null);
+    if (target === null || target.busy !== null) return false;
     const name = raw.trim();
-    if (target === null || name === "") return;
+    if (name === "") {
+      setNaming(null);
+      return false;
+    }
+    if (target.kind === "folder") {
+      const problem = cloudFolderNameProblem(name);
+      if (problem === "empty") {
+        setNaming(null);
+        return false;
+      }
+      if (problem !== null) {
+        onNote(problem === "too-long" ? t.cloud.newFolderProblem["too-long"](CLOUD_FOLDER_NAME_MAX) : t.cloud.newFolderProblem[problem]);
+        return false;
+      }
+    }
+    const dir = target.kind === "folder" ? childDir(target.parent, name) : target.dir;
+    onNote(null);
+    setNaming({ ...target, busy: name });
     void api.remoteSetup
-      .addWorkspace({ computerId: target.computer.id, dir: target.dir, name })
+      .addWorkspace({ computerId: target.computer.id, dir, name, ...(target.kind === "folder" ? { create: true as const } : {}) })
       .then((result) => {
         if (result.ok) {
+          setNaming({ ...target, busy: name, landed: dir });
           onChanged();
-          onAdded(foldKeyForShared(target.computer.name, target.dir));
-        } else onNote(t.cloud.addFailed[result.failure](target.computer.name));
+          onAdded(foldKeyForShared(target.computer.name, dir));
+        } else {
+          setNaming({ ...target, busy: null });
+          onNote(t.cloud.addFailed[result.failure](target.computer.name));
+        }
       })
-      .catch((cause: unknown) => onNote(cause instanceof Error ? cause.message : String(cause)));
+      .catch((cause: unknown) => {
+        setNaming({ ...target, busy: null });
+        onNote(cause instanceof Error ? cause.message : String(cause));
+      });
+    return true;
   };
+  const landed = naming?.landed;
+  const host = naming?.computer.name;
+  const shown = landed !== undefined && workspaces !== null && workspaces.some((workspace) => workspace.host === host && (workspace.dir === landed || workspace.name === naming?.busy));
+  useEffect(() => {
+    if (landed === undefined) return undefined;
+    if (shown) {
+      setNaming(null);
+      return undefined;
+    }
+    const timer = setTimeout(() => setNaming((current) => (current?.landed === landed ? null : current)), LANDING_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [landed, shown]);
   return {
     computers,
     items,
@@ -1601,7 +1665,7 @@ function useNewSharedFlow(
     onOpenChange,
     naming,
     commitName,
-    cancelName: () => setNaming(null),
+    cancelName: () => setNaming((current) => (current !== null && current.busy !== null ? current : null)),
   };
 }
 
@@ -1634,10 +1698,27 @@ function SharedSection(props: {
     if (noteState !== null && note === null) setNoteState(null);
   }, [noteState, note]);
   const folded = isGroupFolded(props.groups, SHARED_SECTION_FOLD_KEY);
-  const snapshot = props.snapshot;
+  /** 互联电脑已经拿掉、快照还没跟上的（host + 工作区 id）：先不画。快照里没有了就忘掉 */
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  const goneKey = (workspace: RemoteWorkspace): string => `${workspace.host}\u0000${workspace.id}`;
+  const listed = props.snapshot === "loading" ? null : props.snapshot.workspaces;
+  useEffect(() => {
+    if (listed === null || gone.size === 0) return;
+    const still = new Set(listed.map(goneKey));
+    if ([...gone].every((key) => still.has(key))) return;
+    setGone(new Set([...gone].filter((key) => still.has(key))));
+  }, [listed, gone]);
+  const snapshot: RemoteSnapshot | "loading" =
+    props.snapshot === "loading" || gone.size === 0 ? props.snapshot : { ...props.snapshot, workspaces: props.snapshot.workspaces.filter((workspace) => !gone.has(goneKey(workspace))) };
   /** 刚登记的那一组（快照重读后滚进视野一次，新组排在节的末尾、可能在屏外） */
   const [justAdded, setJustAdded] = useState<string | null>(null);
-  const flow = useNewSharedFlow((message) => (message === null ? setNoteState(null) : setNote(message)), props.onChanged, setJustAdded, props.onOpenCloudSettings);
+  const flow = useNewSharedFlow(
+    (message) => (message === null ? setNoteState(null) : setNote(message)),
+    props.onChanged,
+    setJustAdded,
+    props.onOpenCloudSettings,
+    props.snapshot === "loading" ? null : props.snapshot.workspaces,
+  );
   useEffect(() => {
     if (justAdded === null) return;
     const el = document.querySelector(`[data-shared-key="${CSS.escape(justAdded)}"]`);
@@ -1689,7 +1770,10 @@ function SharedSection(props: {
         chat={props.chat}
         active={props.active}
         fixture={snapshot !== "loading" && snapshot.fixture === true}
-        onRemoved={props.onChanged}
+        onRemoved={(removed) => {
+          setGone((current) => new Set([...current, goneKey(removed)]));
+          props.onChanged();
+        }}
         onNote={setNote}
         onOpenCloudSettings={props.onOpenCloudSettings}
         staleNotice={snapshot !== "loading" && staleNoticeWorkspaces(snapshot.workspaces).has(shared)}
@@ -1742,6 +1826,7 @@ function SharedSection(props: {
                 onChanged={props.onChanged}
                 onAdded={setJustAdded}
                 onOpenCloudSettings={props.onOpenCloudSettings}
+                workspaces={snapshot.workspaces}
               >
                 {group.workspaces.map((item) => sharedGroup(item.workspace))}
               </TeamGroup>
@@ -1759,20 +1844,42 @@ function SharedSection(props: {
   );
 }
 
-/** 新建共享工作区的就地起名：同本地「新建工作区」那一行（InlineName，Enter 提交、Esc 放弃、失焦提交，空名不提交） */
+/**
+ * 新建共享工作区的就地起名：同本地「新建工作区」那一行（InlineName，Enter 提交、Esc 放弃、失焦提交，空名不提交）。
+ * 新建文件夹也是这一行，只是从空白起、图标是带加号的文件夹。交出去之后这一行变灰、说正在做什么，直到有结果
+ */
 function SharedNaming(props: { flow: ReturnType<typeof useNewSharedFlow> }) {
   const t = useT();
   const { flow } = props;
-  if (flow.naming === null) return null;
+  const naming = flow.naming;
+  if (naming === null) return null;
+  const folder = naming.kind === "folder";
+  const tip = folder ? t.cloud.newFolderTip(naming.computer.name, naming.parent) : `${naming.computer.name}:${naming.dir}`;
   return (
-    <div className="shared-naming" title={`${flow.naming.computer.name}:${flow.naming.dir}`}>
+    <div className="shared-naming" title={tip} data-busy={naming.busy !== null || undefined} aria-busy={naming.busy !== null}>
       <span className="shared-naming-glyph">
-        <Icon name="folder" size={14} strokeWidth={1.8} />
+        <Icon name={naming.busy !== null ? "loader-circle" : folder ? "folder-plus" : "folder"} size={14} strokeWidth={1.8} spin={naming.busy !== null} />
       </span>
-      <InlineName editing value={flow.naming.dir.slice(flow.naming.dir.lastIndexOf("/") + 1)} placeholder={t.cloud.namePrompt} onCommit={flow.commitName} onCancel={flow.cancelName} />
-      <span className="ws-host">
-        <Icon name="server" size={12} strokeWidth={1.8} />
-        {flow.naming.computer.name}
+      {naming.busy !== null ? (
+        <span className="shared-naming-busy">{naming.busy}</span>
+      ) : (
+        <InlineName
+          editing
+          value={folder ? "" : naming.dir.slice(naming.dir.lastIndexOf("/") + 1)}
+          placeholder={folder ? t.cloud.newFolderPrompt : t.cloud.namePrompt}
+          onCommit={(value) => void flow.commitName(value)}
+          onCancel={flow.cancelName}
+        />
+      )}
+      <span className="ws-host" role={naming.busy !== null ? "status" : undefined}>
+        {naming.busy !== null ? (
+          folder ? t.cloud.creating : t.cloud.adding
+        ) : (
+          <>
+            <Icon name="server" size={12} strokeWidth={1.8} />
+            {naming.computer.name}
+          </>
+        )}
       </span>
     </div>
   );
@@ -1790,13 +1897,14 @@ function TeamGroup(props: {
   onChanged: () => void;
   onAdded: (key: string) => void;
   onOpenCloudSettings: () => void;
+  workspaces: readonly RemoteWorkspace[];
   children: React.ReactNode;
 }) {
   const t = useT();
   const { team } = props;
   const key = foldKeyForTeam(team.id);
   const folded = isGroupFolded(props.groups, key);
-  const flow = useNewSharedFlow(props.onNote, props.onChanged, props.onAdded, props.onOpenCloudSettings, team);
+  const flow = useNewSharedFlow(props.onNote, props.onChanged, props.onAdded, props.onOpenCloudSettings, props.workspaces, team);
   const toggle = (): void => props.onGroups((current) => toggleGroupFold(current, key));
   return (
     <div className="workspace-group team-group" data-team={team.id}>
@@ -1864,8 +1972,8 @@ function SharedWorkspaceGroup(props: {
   active: SidebarActive;
   /** 快照是开发用合成数据 */
   fixture: boolean;
-  /** 从名单里移除之后（重读快照） */
-  onRemoved: () => void;
+  /** 互联电脑已经从名单里拿掉了：这一组立刻不画（快照晚一拍才跟上） */
+  onRemoved: (workspace: RemoteWorkspace) => void;
   /** 组的稳定 key（新建后滚进视野用） */
   sharedKey: string;
   /** 移除失败 / 连不上时点了新开的一句话（写在节里）；host = 因为连不上这台（它连上了就收起） */
@@ -1884,6 +1992,27 @@ function SharedWorkspaceGroup(props: {
   const me = workspace.me;
   /** 更多操作菜单里「移除」按下了一次（第二下才真移除） */
   const [removeStep, setRemoveStep] = useState(false);
+  /** 确认了、互联电脑还没回话：整组变灰、说正在移除，再按什么都不做 */
+  const [removing, setRemoving] = useState(false);
+  const confirmRemove = (): void => {
+    if (removing) return;
+    setRemoving(true);
+    setRemoveStep(false);
+    void api.remoteSetup
+      .removeWorkspace({ host: workspace.host, dir: workspace.dir })
+      .then((result) => {
+        if (result.ok) {
+          props.onRemoved(workspace);
+          return;
+        }
+        setRemoving(false);
+        props.onNote(t.cloud.addFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+      })
+      .catch((cause: unknown) => {
+        setRemoving(false);
+        props.onNote(cause instanceof Error ? cause.message : String(cause));
+      });
+  };
   /**
    * 打开 / 新开一条：带上主对话区要的背景（工作区名、本机身份键）。镜像会话（别人本机会话的副本）带上它的来历：
    * 主人是谁（只是名字）、是不是我另一台电脑的、格式认不认得、侧栏这一刻看到的同步状态。
@@ -1897,12 +2026,15 @@ function SharedWorkspaceGroup(props: {
   const now = Date.now();
   const conn = workspace.connection;
   const offline = conn.status === "offline";
+  const seen = useRemoteSeenBook();
+  const activeRemote = props.active.remote;
+  const unreadOf = (session: RemoteSessionSummary): boolean => remoteUnread(session, seen.get(seenKeyOf(workspace, session)), session.id === activeRemote);
   // 收起时组头的进度只数我的（同伴在做什么归「队友」一行与同伴面板；归档了的副本不算，同本地：归档的不在主列表里）
   const agg =
     folded && me !== null
-      ? aggregateRunStates(workspace.sessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me)))
+      ? aggregateRunStates(workspace.sessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me, unreadOf(s))))
       : [];
-  const mine = me === null ? null : myRows(workspace.sessions, me);
+  const mine = me === null ? null : myRows(workspace.sessions, me, unreadOf);
   const summary = me === null ? null : teammatesSummary(workspace, me);
   const teammatesText = summary === null ? null : teammatesRowText(summary, t);
   const openTeammates = (tab?: "notes"): void => props.chat.onOpenTeammates(workspace.host, workspace.id, tab);
@@ -1926,8 +2058,9 @@ function SharedWorkspaceGroup(props: {
    * 我另一台电脑共享上来的副本、我归档了的副本只挂一个安静的图标（整句在悬停说明里），不写「谁的电脑」
    */
   const row = (session: RemoteSessionSummary, viewer: string): React.ReactNode => {
-    const pie = remotePieState(session, viewer);
-    const state = remoteStateLabel(session, viewer, t);
+    const unread = unreadOf(session);
+    const pie = remotePieState(session, viewer, unread);
+    const state = remoteStateLabel(session, viewer, t, unread);
     const mirror = mirrorRowText(session, viewer, state, now, t);
     const archived = isArchivedMirror(session);
     const hint = [
@@ -1979,7 +2112,7 @@ function SharedWorkspaceGroup(props: {
     );
   };
   return (
-    <div className="workspace-group" data-shared-key={props.sharedKey}>
+    <div className="workspace-group" data-shared-key={props.sharedKey} data-removing={removing || undefined} aria-busy={removing || undefined}>
       <div
         className="ws-head shared-ws-head"
         onClick={(event) => {
@@ -2036,21 +2169,7 @@ function SharedWorkspaceGroup(props: {
                 ? [
                     { id: "ask", label: t.cloud.removeWorkspaceAsk(workspace.host), fact: true },
                     { id: "cancel", label: t.cloud.cancel, icon: "x", keepOpen: true, onSelect: () => setRemoveStep(false) },
-                    {
-                      id: "confirm",
-                      label: t.cloud.removeWorkspace,
-                      icon: "trash-2",
-                      danger: true,
-                      onSelect: () =>
-                        void api.remoteSetup
-                          .removeWorkspace({ host: workspace.host, dir: workspace.dir })
-                          .then((result) =>
-                            result.ok
-                              ? props.onRemoved()
-                              : props.onNote(t.cloud.addFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined),
-                          )
-                          .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause))),
-                    },
+                    { id: "confirm", label: t.cloud.removeWorkspace, icon: "trash-2", danger: true, disabled: removing, onSelect: confirmRemove },
                   ]
                 : [{ id: "remove", label: t.cloud.removeWorkspace, icon: "trash-2", danger: true, keepOpen: true, onSelect: () => setRemoveStep(true) }]
             }
@@ -2088,15 +2207,22 @@ function SharedWorkspaceGroup(props: {
             </IconButton>
           )}
         </span>
-        {/* 主机标记：一组只写一次；连不上转红，同步旧了补一句多久前 */}
-        <span className="ws-host" data-offline={offline || undefined} title={hostTitle}>
-          <span className="ws-host-main">
-            <Icon name={offline ? "server-off" : "server"} size={12} strokeWidth={1.8} />
-            <span className="ws-host-name">{workspace.host}</span>
+        {/* 主机标记：一组只写一次；连不上转红，同步旧了补一句多久前。正在移除时换成那一句 */}
+        {removing ? (
+          <span className="ws-host" role="status">
+            <Icon name="loader-circle" size={12} strokeWidth={1.8} spin />
+            {t.remoteFolders.removing}
           </span>
-          {offline && <span>{t.remote.hostOffline}</span>}
-          {stale && <span>{t.remote.hostStale(relativeTime(conn.syncedAt, t))}</span>}
-        </span>
+        ) : (
+          <span className="ws-host" data-offline={offline || undefined} title={hostTitle}>
+            <span className="ws-host-main">
+              <Icon name={offline ? "server-off" : "server"} size={12} strokeWidth={1.8} />
+              <span className="ws-host-name">{workspace.host}</span>
+            </span>
+            {offline && <span>{t.remote.hostOffline}</span>}
+            {stale && <span>{t.remote.hostStale(relativeTime(conn.syncedAt, t))}</span>}
+          </span>
+        )}
       </div>
 
       {/* 没起名的组平时只有组头；连不上、又轮到它说那一句时，那一句照样在（每台互联电脑只说一次，不能因为没起名就没了） */}

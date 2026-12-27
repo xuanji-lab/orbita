@@ -54,6 +54,7 @@ import { rootOfPath } from "./features/remote/remote-tree-view.ts";
 import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackToLocal, startPanelClaim, type ClaimablePanel, type ClaimStart } from "./features/remote/panel-claim.ts";
 import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
+import { useMarkRemoteSeen } from "./features/remote/useRemoteSeen.ts";
 import { RemoteRefsContext } from "./features/remote/mirror-refs.ts";
 import { followRenamedTarget, migrateRenamedStores } from "./features/remote/follow-rename.ts";
 import { currentHostName } from "@shared/remote-sessions";
@@ -555,6 +556,8 @@ export function App() {
   }, []);
   // 输入框画会话胶囊、发送时展开、气泡里的胶囊都读这一份（linked-sessions.ts）
   useEffect(() => linkedSessionStore.set(linkedSessionsOf(remoteSnapshot)), [remoteSnapshot]);
+  // 我的远程会话「跑完没看」：主区开着、没被设置等盖住的那条记成看过（remote-seen.ts）
+  useMarkRemoteSeen(remoteSnapshot, overlay === null ? (remoteChat?.sessionId ?? null) : null);
   /**
    * 主对话区开着的远程会话与留言的接头：它在哪个共享工作区（按 host + dir 在当下的快照里找——侧栏点开、
    * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条
