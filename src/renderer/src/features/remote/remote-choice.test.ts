@@ -100,3 +100,15 @@ describe("哪些会话出这两个选择", () => {
     );
   });
 });
+
+describe("型号表换成智能体自己报的之后，以前记下的照样认", () => {
+  test("best、opusplan、opus[1m] 这些不在任何表里的旧值：读回来原样、发的时候原样带上", () => {
+    for (const model of ["best", "opusplan", "opus[1m]", "sonnet[1m]", "claude-opus-4-5-20251101"]) {
+      const store = memory();
+      store.setItem("orbita.remote-choice.v1", JSON.stringify({ [JSON.stringify(["gpubox", "/w"])]: { model, effort: "high" } }));
+      const choice = remoteChoiceOf("gpubox", "/w", store);
+      assert.deepEqual(choice, { model, effort: "high" }, model);
+      assert.deepEqual(choiceArgs(choice), { model, effort: "high" });
+    }
+  });
+});

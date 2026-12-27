@@ -5,10 +5,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RUNNER_VERSION, runnerFileName, type RunnerInstallUpdate } from "../../shared/remote-agent.ts";
-import { AGENT_FIND, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
+import { AGENT_FIND, agentCopiesOf, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
 import { runnerPackage, runnerScript } from "./agent-test-rig.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import { CloudSetupService } from "./setup-service.ts";
@@ -30,30 +30,96 @@ async function lines(rig: TestRig, command: string): Promise<string[]> {
 const SHA = "ab".repeat(32);
 const OWN = runnerFileName({ version: RUNNER_VERSION, target: { os: "linux", arch: "x64" }, sha256: SHA });
 
-describe("团队账号下的三家命令行智能体", () => {
-  test("什么都没装：一行都不回", async () => {
+/** copy 行里「命令名 找到它的路径」，看找到了哪些、什么先后 */
+function found(all: readonly string[]): string[] {
+  return all.filter((line) => line.startsWith("copy:")).map((line) => {
+    const [name = "", , path = ""] = line.slice(5).split("\t");
+    return `${name} ${path}`;
+  });
+}
+
+describe("团队账号下的命令行智能体（每一份）", () => {
+  test("什么都没装：只回一行「找过了」，于是每一种都是空的，不是没看过", async () => {
     const rig = await makeTestRig();
     try {
-      assert.deepEqual(await lines(rig, AGENT_FIND), []);
+      assert.deepEqual(await lines(rig, AGENT_FIND), ["copies:seen"]);
+      const result = agentsFoundOf(await lines(rig, AGENT_FIND), null);
+      assert.deepEqual(result.copies, { "claude-code": [], codex: [], kimi: [], antigravity: [] });
+      assert.deepEqual(result.tools, []);
+      assert.equal(agentsFoundOf([], null).copies, undefined, "没跑到这里 = 没看过");
     } finally {
       await rig.cleanup();
     }
   });
 
-  test("各自的安装脚本装到的地方：~/.local/bin/codex、~/.kimi-code/bin/kimi、~/.local/bin/agy", async () => {
+  test("各自的安装脚本装到的地方：~/.local/bin/codex、~/.kimi-code/bin/kimi、~/.local/bin/agy、~/.local/bin/claude；从不运行它们", async () => {
     const rig = await makeTestRig();
     try {
-      await tool(join(rig.home, ".local", "bin", "codex"));
-      await tool(join(rig.home, ".kimi-code", "bin", "kimi"));
-      await tool(join(rig.home, ".local", "bin", "agy"));
       const codex = join(rig.home, ".local", "bin", "codex");
       const kimi = join(rig.home, ".kimi-code", "bin", "kimi");
       const agy = join(rig.home, ".local", "bin", "agy");
-      assert.deepEqual(await lines(rig, AGENT_FIND), [`tool:codex:${codex}`, `tool:kimi:${kimi}`, `tool:agy:${agy}`]);
-      const found = agentsFoundOf(await lines(rig, AGENT_FIND), null);
-      assert.deepEqual(found.tools, ["codex", "kimi", "antigravity"]);
-      assert.deepEqual(found.paths, { codex, kimi, antigravity: agy });
-      for (const path of [".local/bin/codex", ".kimi-code/bin/kimi", ".local/bin/agy"]) assert.equal(existsSync(join(rig.home, `${path}.ran`)), false, `${path} 被运行了`);
+      const claude = join(rig.home, ".local", "bin", "claude");
+      for (const path of [codex, kimi, agy, claude]) await tool(path);
+      assert.deepEqual(found(await lines(rig, AGENT_FIND)), [`claude ${claude}`, `codex ${codex}`, `kimi ${kimi}`, `agy ${agy}`]);
+      const result = agentsFoundOf(await lines(rig, AGENT_FIND), null);
+      assert.deepEqual(result.tools, ["codex", "kimi", "antigravity"]);
+      assert.deepEqual(result.paths, { codex, kimi, antigravity: agy });
+      assert.deepEqual(result.copies, { "claude-code": [claude], codex: [codex], kimi: [kimi], antigravity: [agy] });
+      for (const path of [codex, kimi, agy, claude]) assert.equal(existsSync(`${path}.ran`), false, `${path} 被运行了`);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("装了两份：都报，在用的（先找到的）在前；Claude Code 按起回合时的先后：~/.local/bin、PATH、~/.claude/local、Homebrew、npm", async () => {
+    const rig = await makeTestRig();
+    try {
+      await writeFile(join(rig.home, ".npmrc"), "prefix=~/.npm-global\n");
+      const order = [
+        join(rig.home, ".local", "bin", "claude"),
+        join(rig.fakeBin, "claude"),
+        join(rig.home, ".claude", "local", "claude"),
+        join(rig.sysroot, "opt", "homebrew", "bin", "claude"),
+        join(rig.sysroot, "usr", "local", "bin", "claude"),
+        join(rig.home, ".npm-global", "bin", "claude"),
+      ];
+      for (const path of [...order].reverse()) await tool(path);
+      const shown = found(await lines(rig, AGENT_FIND)).filter((line) => line.startsWith("claude "));
+      assert.deepEqual(
+        shown.map((line) => line.slice(7)),
+        order,
+      );
+      assert.equal(agentsFoundOf(await lines(rig, AGENT_FIND), null).copies?.["claude-code"]?.length, 6);
+      await tool(join(rig.fakeBin, "codex"));
+      await tool(join(rig.home, ".local", "bin", "codex"));
+      await tool(join(rig.home, ".npm-global", "bin", "codex"));
+      assert.deepEqual(agentsFoundOf(await lines(rig, AGENT_FIND), null).copies?.codex, [
+        join(rig.fakeBin, "codex"),
+        join(rig.home, ".local", "bin", "codex"),
+        join(rig.home, ".npm-global", "bin", "codex"),
+      ]);
+      for (const path of order) assert.equal(existsSync(`${path}.ran`), false, `${path} 被运行了`);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("两个名字指着同一个文件是一份（按真实路径去重），留先找到的那个名字", async () => {
+    const rig = await makeTestRig();
+    try {
+      const real = join(rig.home, ".local", "share", "claude", "versions", "2.1.5");
+      await tool(real);
+      await mkdir(join(rig.home, ".local", "bin"), { recursive: true });
+      await symlink(real, join(rig.home, ".local", "bin", "claude"));
+      await symlink(join(rig.home, ".local", "bin", "claude"), join(rig.fakeBin, "claude"));
+      const all = await lines(rig, AGENT_FIND);
+      assert.equal(found(all).filter((line) => line.startsWith("claude ")).length, 2, "脚本两份都报");
+      assert.deepEqual(agentsFoundOf(all, null).copies?.["claude-code"], [join(rig.home, ".local", "bin", "claude")]);
+      await tool(join(rig.home, ".claude", "local", "claude"));
+      assert.deepEqual(agentsFoundOf(await lines(rig, AGENT_FIND), null).copies?.["claude-code"], [
+        join(rig.home, ".local", "bin", "claude"),
+        join(rig.home, ".claude", "local", "claude"),
+      ]);
     } finally {
       await rig.cleanup();
     }
@@ -64,10 +130,10 @@ describe("团队账号下的三家命令行智能体", () => {
     try {
       await writeFile(join(rig.home, ".npmrc"), 'registry=https://registry.example\nprefix = "~/.npm-global"\n');
       await tool(join(rig.home, ".npm-global", "bin", "codex"));
-      assert.deepEqual(await lines(rig, AGENT_FIND), [`tool:codex:${join(rig.home, ".npm-global", "bin", "codex")}`]);
+      assert.deepEqual(found(await lines(rig, AGENT_FIND)), [`codex ${join(rig.home, ".npm-global", "bin", "codex")}`]);
       await writeFile(join(rig.home, ".npmrc"), "prefix=${HOME}/.npm-other\n");
       await tool(join(rig.home, ".npm-other", "bin", "kimi"));
-      assert.deepEqual(await lines(rig, AGENT_FIND), [`tool:kimi:${join(rig.home, ".npm-other", "bin", "kimi")}`]);
+      assert.deepEqual(found(await lines(rig, AGENT_FIND)), [`kimi ${join(rig.home, ".npm-other", "bin", "kimi")}`]);
     } finally {
       await rig.cleanup();
     }
@@ -75,7 +141,7 @@ describe("团队账号下的三家命令行智能体", () => {
     try {
       await tool(join(env.home, ".npm-global", "bin", "agy"));
       await writeFile(join(env.home, ".npmrc"), "prefix=~/.npm-global\n");
-      assert.deepEqual(await lines(env, AGENT_FIND), [], "环境变量里的前缀优先于 ~/.npmrc");
+      assert.deepEqual(found(await lines(env, AGENT_FIND)), [], "环境变量里的前缀优先于 ~/.npmrc");
     } finally {
       await env.cleanup();
     }
@@ -89,8 +155,8 @@ describe("团队账号下的三家命令行智能体", () => {
       await tool(join(rig.home, ".local", "bin", "codex"), false);
       await mkdir(join(rig.sysroot, "usr", "local", "bin", "codex"), { recursive: true });
       assert.deepEqual(
-        (await lines(rig, AGENT_FIND)).map((line) => line.split(":").slice(0, 2).join(":")),
-        ["tool:kimi", "tool:agy"],
+        found(await lines(rig, AGENT_FIND)).map((line) => line.split(" ")[0]),
+        ["kimi", "agy"],
       );
       assert.equal(agentsFoundOf(await lines(rig, AGENT_FIND), null).paths?.antigravity, join(rig.fakeBin, "agy"));
     } finally {
@@ -101,10 +167,23 @@ describe("团队账号下的三家命令行智能体", () => {
 
 describe("agentsFoundOf：行里的路径", () => {
   test("只有名字的行（旧的说法）照样算在，只是不知道路径；不是绝对路径的不收", () => {
-    const found = agentsFoundOf(["tool:codex", "tool:kimi:relative/kimi", "tool:agy:/opt/a:b/agy", "tool:agy:/second"], null);
-    assert.deepEqual(found.tools, ["codex", "kimi", "antigravity"]);
-    assert.deepEqual(found.paths, { antigravity: "/opt/a:b/agy" });
+    const result = agentsFoundOf(["tool:codex", "tool:kimi:relative/kimi", "tool:agy:/opt/a:b/agy", "tool:agy:/second"], null);
+    assert.deepEqual(result.tools, ["codex", "kimi", "antigravity"]);
+    assert.deepEqual(result.paths, { antigravity: "/opt/a:b/agy" });
     assert.equal(agentsFoundOf(["tool:codex"], null).paths, undefined);
+    assert.equal(result.copies, undefined);
+  });
+
+  test("copy 行：不是绝对路径的不收，不认得的命令名不收；读不出真实路径时按路径本身去重", () => {
+    const copies = agentCopiesOf(["copy:claude\t\t/a/claude", "copy:claude\t\t/a/claude", "copy:claude\trel\t/b/claude", "copy:codex\t/r\tcodex", "copy:vim\t/v\t/v", "copy:agy\t/r/agy\t/x/agy\r"]);
+    assert.deepEqual(copies, { "claude-code": ["/a/claude", "/b/claude"], codex: [], kimi: [], antigravity: ["/x/agy"] });
+  });
+
+  test("配置里手写了 claude 路径：起回合用它，找到了就排第一（按名字或真实路径认）", () => {
+    const all = ["copy:claude\t/r/one\t/home/u/.local/bin/claude", "copy:claude\t/r/two\t/usr/local/bin/claude", "copies:seen"];
+    assert.deepEqual(agentsFoundOf(all, null, "/usr/local/bin/claude").copies?.["claude-code"], ["/usr/local/bin/claude", "/home/u/.local/bin/claude"]);
+    assert.deepEqual(agentsFoundOf(all, null, "/r/two").copies?.["claude-code"], ["/usr/local/bin/claude", "/home/u/.local/bin/claude"]);
+    assert.deepEqual(agentsFoundOf(all, null, "/elsewhere/claude").copies?.["claude-code"], ["/home/u/.local/bin/claude", "/usr/local/bin/claude"]);
   });
 });
 
@@ -156,8 +235,9 @@ describe("探测把它们带回来，不多一趟 ssh", () => {
       const probe = await setup.probe({ draft: { name: "x", ssh: "local", claudeConfigDir: null } });
       assert.ok(probe.reachable, JSON.stringify(probe));
       assert.equal(probe.python3, true);
-      assert.deepEqual(probe.agents, { tools: ["codex"], runner: true, paths: { codex: join(rig.home, ".local", "bin", "codex") } });
-      const carrying = commands.filter((command) => command.includes("tool:") || command.includes("runner:"));
+      const codex = join(rig.home, ".local", "bin", "codex");
+      assert.deepEqual(probe.agents, { tools: ["codex"], runner: true, paths: { codex }, copies: { "claude-code": [], codex: [codex], kimi: [], antigravity: [] } });
+      const carrying = commands.filter((command) => command.includes("copy:") || command.includes("runner:"));
       assert.equal(carrying.length, 1, "智能体那几样都在同一趟里");
       assert.ok(carrying[0]?.includes("printf 'home:"), "就是那一趟预检");
       await tool(join(rig.home, ".kimi-code", "bin", "kimi"));
@@ -175,7 +255,7 @@ describe("探测把它们带回来，不多一趟 ssh", () => {
       exec: (request) =>
         Promise.resolve({
           code: 0,
-          stdout: request.command.includes("printf 'home:") ? `home:/home/dev\npy3:no\ntool:agy\nrunner:${OWN}\n` : "",
+          stdout: request.command.includes("printf 'home:") ? `home:/home/dev\npy3:no\ncopy:agy\t/r/agy\t/home/dev/.local/bin/agy\ncopies:seen\nrunner:${OWN}\n` : "",
           stderr: "",
           timedOut: false,
           spawnError: null,
@@ -186,7 +266,12 @@ describe("探测把它们带回来，不多一趟 ssh", () => {
     const probe = await setup.probe({ draft: { name: "x", ssh: "x", claudeConfigDir: null } });
     assert.ok(probe.reachable);
     assert.equal(probe.python3, false);
-    assert.deepEqual(probe.agents, { tools: ["antigravity"], runner: true });
+    assert.deepEqual(probe.agents, {
+      tools: ["antigravity"],
+      runner: true,
+      paths: { antigravity: "/home/dev/.local/bin/agy" },
+      copies: { "claude-code": [], codex: [], kimi: [], antigravity: ["/home/dev/.local/bin/agy"] },
+    });
   });
 });
 

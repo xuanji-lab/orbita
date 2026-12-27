@@ -1365,7 +1365,7 @@ function AgentsRow(props: { computer: CloudComputer; probe: Reachable; pickerAbo
           )}
         </>
       }
-      under={shownOpen ? <AgentPicker ssh={computer.ssh} computer={computer.name} probe={probe} configDir={computer.claudeConfigDir} onRecheck={props.onRecheck} /> : null}
+      under={shownOpen ? <AgentPicker ssh={computer.ssh} computer={computer.name} computerId={computer.id} probe={probe} configDir={computer.claudeConfigDir} onRecheck={props.onRecheck} /> : null}
     />
   );
 }

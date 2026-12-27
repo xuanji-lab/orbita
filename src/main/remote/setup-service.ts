@@ -57,6 +57,8 @@ import {
 } from "../../shared/remote-relay.ts";
 import { hostKeyFingerprint, hostKeyLine } from "./line-pins.ts";
 import { AGENT_FIND, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
+import { claudeSignedInOf } from "../../shared/remote-cli-agents.ts";
+import { signInsOf, withRosterNames } from "./sign-ins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -517,7 +519,7 @@ export class CloudSetupService {
     };
     const home = field("home:") ?? "";
     const python3 = field("py3:") === "yes";
-    const agents = agentsFoundOf(preLines, await this.deps.ownRunnerNames().catch(() => null));
+    const agents = agentsFoundOf(preLines, await this.deps.ownRunnerNames().catch(() => null), claudePath);
     if (!python3) {
       // 没有 python3：Orbita 的助手跑不了，名册与登录目录都查不出；连通性本身是好的
       const os = field("os:") === "Darwin" ? "macos" : "unknown";
@@ -553,10 +555,11 @@ export class CloudSetupService {
     const route = "route" in data ? (rawRoute === null ? null : parseCloudRoute(rawRoute)) : undefined;
     const invites = parseCloudInvites(Reflect.get(data, "invites")) ?? undefined;
     const lines = "lines" in data ? (parseCloudLines(Reflect.get(data, "lines")) ?? []) : undefined;
+    const people = parseMembers(Reflect.get(data, "people"));
     const result: CloudProbe = {
       reachable: true,
       me: me !== null && me.id === identityId ? me : null,
-      people: parseMembers(Reflect.get(data, "people")),
+      people,
       home: probedHome,
       claudePath: typeof helperClaude === "string" ? helperClaude : field("claude:"),
       python3: true,
@@ -569,6 +572,8 @@ export class CloudSetupService {
       ...(lines === undefined ? {} : { lines }),
       ...(invites === undefined ? {} : { invites }),
     };
+    const signIns = withRosterNames(signInsOf(Reflect.get(data, "agentSignIns"), loginDir, Reflect.get(data, "loginDirs"), claudeSignedInOf(result)), people);
+    if (signIns !== undefined) result.signIns = signIns;
     return { result, removed: identityId !== null && Reflect.get(data, "removed") === true };
   }
 
