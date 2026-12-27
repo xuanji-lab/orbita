@@ -184,4 +184,10 @@ describe("触发键与发出去的", () => {
     assert.equal(trigger({ model: "sonnet", effort: "max" }).sent.effort, undefined);
     assert.equal(trigger({ model: "opus", effort: "max" }).sent.effort, "max");
   });
+
+  test("不分档的模型，触发键上不写档，哪怕传进来的选择还带着一个档", () => {
+    const parts = agentTriggerParts({ agentName: "Claude Code", model: "haiku", effort: "high", models: reported, nameOf, levelName });
+    assert.equal(parts.level, null);
+    assert.equal(agentTriggerParts({ agentName: "Claude Code", model: "opus", effort: "high", models: reported, nameOf, levelName }).level, levelName("high"));
+  });
 });

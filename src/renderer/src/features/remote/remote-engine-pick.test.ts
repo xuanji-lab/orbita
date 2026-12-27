@@ -123,6 +123,21 @@ describe("一条 Orbita 会话的思考档跟着这条会话走", () => {
   const opened = (storage: ReturnType<typeof memory>, target: typeof one, info: RemoteAgentInfo) =>
     effectiveEnginePick({ stored: sessionEnginePick(target.host, target.dir, target.sessionId, storage), plan: orbitaPlan("orbita"), providers, session: { agent: info }, levelFor });
 
+  test("每条会话记下的档最多留 300 条，满了先丢最久没用的；又发过一句的那条算刚用过", () => {
+    const storage = memory();
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const send = (n: number) => rememberSent({ ...box, sessionId: id(n) }, sonnet("high"), storage);
+    const kept = (n: number) => sessionEnginePick("box", "/w", id(n), storage) !== null;
+    for (let n = 0; n < 300; n++) send(n);
+    assert.ok(kept(0) && kept(299));
+    send(0);
+    send(300);
+    assert.equal(Object.keys(JSON.parse(storage.getItem("orbita.remote-session-engine.v1") ?? "{}") as object).length, 300);
+    assert.ok(kept(0), "written again, so recently used");
+    assert.ok(!kept(1), "the least recently used one goes first");
+    assert.ok(kept(2) && kept(300));
+  });
+
   test("第一句用什么档发的，发出之后显示的、下一句发的都是它（不落回默认档）", () => {
     const storage = memory();
     rememberPick({ ...one, isNew: true }, sonnet("max"), storage);

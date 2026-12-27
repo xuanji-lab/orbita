@@ -396,6 +396,22 @@ describe("B5：Claude Code 回的模型表（parseClaudeModels）", () => {
     assert.equal(parseStoredModels([{ id: "default", name: "Default", levels: [], isDefault: true, resolves: "Not An Id" }])?.[0]?.resolves, undefined);
   });
 
+  test("默认那项说自己指向 default 时不当成它指向的型号", () => {
+    const models = parseClaudeModels(reply({ models: [{ value: "default", displayName: "Default", resolvedModel: "default" }] }));
+    assert.equal(models?.[0]?.id, "default");
+    assert.equal(models?.[0]?.resolves, undefined);
+  });
+
+  test("存下来的表里，不是默认那项带着的 resolves 读回来时丢掉", () => {
+    const models = parseStoredModels([
+      { id: "default", name: "Default", levels: [], isDefault: true, resolves: "claude-opus-5-5" },
+      { id: "opus", name: "Opus", levels: [], isDefault: false, resolves: "claude-opus-5-5" },
+    ]);
+    assert.equal(models?.[0]?.resolves, "claude-opus-5-5");
+    assert.equal(models?.[1]?.id, "opus");
+    assert.equal(models?.[1]?.resolves, undefined);
+  });
+
   test.skip("录下来的真实回答（等主人从一台真的 Claude Code 上录一份发来再填）", () => {
     // 填法：把那一行 control_response 原样贴成 RECORDED，断言 parseClaudeModels(RECORDED) 不是 null、默认那项在、各项名字与思考档对得上
   });
