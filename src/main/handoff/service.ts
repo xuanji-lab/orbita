@@ -273,6 +273,14 @@ export class HandoffService {
     return record !== null && record.parentId === parentId;
   }
 
+  /** 发起会话还在这台设备上的交接开的互联电脑会话：侧栏不把它们列成行。发起会话删了的不算，那一条照常列出 */
+  async startedHere(): Promise<string[]> {
+    const records = await this.deps.store.list();
+    const alive = new Map<string, boolean>();
+    for (const parentId of new Set(records.map((record) => record.parentId))) alive.set(parentId, (await this.deps.sessions.readMeta(parentId)) !== null);
+    return [...new Set(records.filter((record) => alive.get(record.parentId) === true).map((record) => record.sessionId))];
+  }
+
   async views(parentId: string): Promise<HandoffView[]> {
     return (await this.deps.store.list()).filter((record) => record.parentId === parentId).map(toView);
   }

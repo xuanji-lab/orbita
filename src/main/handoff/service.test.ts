@@ -626,6 +626,17 @@ describe("验收补的几处（2026-12-21）", () => {
     }
   });
 
+  it("startedHere：发起会话还在这台设备上的交接开的会话；发起会话删了的不算（侧栏照常列它）", async () => {
+    const svc = service();
+    await startOne(svc);
+    const second = await svc.handle(OTHER_PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(second.ok, true);
+    const [first, other] = [cloud.sent[0]?.ref.sessionId, cloud.sent[1]?.ref.sessionId];
+    assert.deepEqual((await svc.startedHere()).sort(), [first, other].sort());
+    metas.delete(OTHER_PARENT);
+    assert.deepEqual(await svc.startedHere(), [first]);
+  });
+
   it("互联电脑上目录已经不在的共享工作区（missing）：按名字、按目录都挑不中，也不列在可用里，什么都不发", async () => {
     cloud.list = [{ ...workspace("gpubox", "/srv/shared/gone", "旧项目"), missing: true }, workspace("labbox", "/data/sim", "仿真")];
     const svc = service();

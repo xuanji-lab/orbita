@@ -13,6 +13,7 @@ export function registerHandoffIpc(service: HandoffService): void {
     return service.stopByUser(raw.parentId, raw.handoffId);
   });
   ipcMain.handle(handoffChannels.pending, (): Promise<HandoffPendingReport[]> => service.pending());
+  ipcMain.handle(handoffChannels.sessions, (): Promise<string[]> => service.startedHere());
   ipcMain.handle(handoffChannels.picks, (_event, raw: unknown): void => {
     service.notePicks(validEnginePicks(raw));
   });
