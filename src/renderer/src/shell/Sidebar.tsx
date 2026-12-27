@@ -1150,6 +1150,15 @@ export function Sidebar(props: {
   );
 }
 
+/** 会话行就地改名的输入框：高度不超过标题那一行，左右的内边距用负外边距抵掉，字与标题从同一处起 */
+const ROW_EDITOR_STYLE: React.CSSProperties = {
+  height: 20,
+  fontSize: "var(--font-size-base)",
+  padding: "0 4px",
+  margin: "0 -4px",
+  width: "calc(100% + 8px)",
+};
+
 /** 被共享着的会话引用、开给了同伴的会话 id（referredByLink）；Sidebar 根上给，会话行读 */
 const ReferredContext = createContext<ReadonlySet<string>>(new Set());
 
@@ -2153,14 +2162,12 @@ function SharedWorkspaceGroup(props: {
     const title = pendingTitles.get(session.id)?.title ?? session.title;
     return (
       <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
-        {renamingId === session.id ? (
-          <span style={{ flex: 1, minWidth: 0, padding: "var(--space-1)" }}>
-            <InlineName editing value={title} onCommit={(value) => commitTitle(session, value)} onCancel={() => setRenamingId(null)} style={{ height: 22, fontSize: "var(--font-size-base)" }}>
-              {null}
-            </InlineName>
-          </span>
-        ) : (
           <NavRow
+            editor={
+              renamingId === session.id ? (
+                <InlineName editing value={title} onCommit={(value) => commitTitle(session, value)} onCancel={() => setRenamingId(null)} style={ROW_EDITOR_STYLE} />
+              ) : undefined
+            }
             icon={null}
             label={title}
             hint={hint}
@@ -2171,7 +2178,6 @@ function SharedWorkspaceGroup(props: {
             onDragStart={(event) => startRefDrag(event, linkedDrag(linkedRefOf(workspace, { ...session, title })))}
             style={{ flex: 1, minWidth: 0 }}
           />
-        )}
         <span className="task-row-tail">
           <span className="task-row-rest" aria-hidden="true">
             {session.origin?.referred === true && (
@@ -2764,9 +2770,56 @@ function NavRow(props: {
   trailing?: React.ReactNode;
   /** 这一行是开合键（「我的全部 N 条」）：给读屏说展开着没有 */
   ariaExpanded?: boolean;
+  /** 就地改名：给了就在标题的位置画它（行不是按钮了），行高、状态槽、标题起点都不变 */
+  editor?: React.ReactNode;
 }) {
   const disabled = props.disabled === true;
   const clickable = !disabled && props.onClick !== undefined;
+  const rowStyle: React.CSSProperties = {
+    display: "flex",
+    alignItems: "center",
+    gap: "var(--space-2)",
+    width: "100%",
+    minHeight: "var(--control-height-md)",
+    margin: "2px 0",
+    padding: "var(--space-1) var(--space-2) var(--space-1) var(--space-1)",
+    border: 0,
+    borderRadius: "var(--radius-sm)",
+    fontFamily: "var(--font-family-base)",
+    fontSize: "var(--font-size-base)",
+    textAlign: "left",
+    cursor: disabled ? "not-allowed" : clickable ? "pointer" : "default",
+    ...props.style,
+  };
+  const slot = (
+    <span
+      title={props.bar !== undefined ? props.barTitle : props.iconTitle}
+      style={{
+        display: "grid",
+        placeItems: "center",
+        flex: "0 0 auto",
+        width: 14,
+        height: 14,
+        color: disabled ? "var(--color-text-tertiary)" : (props.tone ?? "var(--color-text-secondary)"),
+      }}
+    >
+      {props.leading !== undefined ? (
+        props.leading
+      ) : props.bar !== undefined ? (
+        <StatusPie state={props.bar} />
+      ) : props.icon === null ? null : (
+        <Icon name={props.icon} size={14} strokeWidth={1.8} spin={props.spin ?? false} />
+      )}
+    </span>
+  );
+  if (props.editor !== undefined) {
+    return (
+      <div className="option-row" data-active={props.active || undefined} style={{ ...rowStyle, cursor: "text" }}>
+        {slot}
+        <span style={{ flex: 1, minWidth: 0, display: "flex" }}>{props.editor}</span>
+      </div>
+    );
+  }
   return (
     <button
       type="button"
@@ -2781,44 +2834,11 @@ function NavRow(props: {
       onClick={props.onClick}
       draggable={props.onDragStart !== undefined || undefined}
       onDragStart={props.onDragStart}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "var(--space-2)",
-        width: "100%",
-        minHeight: "var(--control-height-md)",
-        margin: "2px 0",
-        padding: "var(--space-1) var(--space-2) var(--space-1) var(--space-1)",
-        border: 0,
-        borderRadius: "var(--radius-sm)",
-        fontFamily: "var(--font-family-base)",
-        fontSize: "var(--font-size-base)",
-        textAlign: "left",
-        cursor: disabled ? "not-allowed" : clickable ? "pointer" : "default",
-        ...props.style,
-      }}
+      style={rowStyle}
     >
       {/* 行首 14px 状态槽：亮着的状态饼优先（在跑 / 等你 / 跑完没看 / 出错没看），
           否则画静态标记（fork / pin），都没有就留空槽占位——标题才对得齐 */}
-      <span
-        title={props.bar !== undefined ? props.barTitle : props.iconTitle}
-        style={{
-          display: "grid",
-          placeItems: "center",
-          flex: "0 0 auto",
-          width: 14,
-          height: 14,
-          color: disabled ? "var(--color-text-tertiary)" : (props.tone ?? "var(--color-text-secondary)"),
-        }}
-      >
-        {props.leading !== undefined ? (
-          props.leading
-        ) : props.bar !== undefined ? (
-          <StatusPie state={props.bar} />
-        ) : props.icon === null ? null : (
-          <Icon name={props.icon} size={14} strokeWidth={1.8} spin={props.spin ?? false} />
-        )}
-      </span>
+      {slot}
       <span
         style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
       >
@@ -2896,23 +2916,21 @@ function SessionRow(props: {
 
   return (
     <div className="task-row" style={{ display: "flex", alignItems: "center", gap: 2 }}>
-      {editing ? (
-        <span style={{ flex: 1, minWidth: 0, padding: "var(--space-1)" }}>
-          <InlineName
-            editing
-            value={meta.title}
-            onCommit={(value) => {
-              setEditing(false);
-              session.renameSession(meta.id, value);
-            }}
-            onCancel={() => setEditing(false)}
-            style={{ height: 22, fontSize: "var(--font-size-base)" }}
-          >
-            {null}
-          </InlineName>
-        </span>
-      ) : (
-        <NavRow
+      <NavRow
+          editor={
+            editing ? (
+              <InlineName
+                editing
+                value={meta.title}
+                onCommit={(value) => {
+                  setEditing(false);
+                  session.renameSession(meta.id, value);
+                }}
+                onCancel={() => setEditing(false)}
+                style={ROW_EDITOR_STYLE}
+              />
+            ) : undefined
+          }
           icon={status?.icon ?? null}
           leading={
             props.checkbox === undefined ? undefined : (
@@ -2947,7 +2965,6 @@ function SessionRow(props: {
           }
           style={{ flex: 1, minWidth: 0 }}
         />
-      )}
       {/**
         行尾是**叠在同一格里的两层**（2026-11-07 用户：「不 hover 的时候看不出会话是几天前的」）：
         - 静止层 `.task-row-rest`：已星标（常显的标记，accent）+ 「多久没动了」。
