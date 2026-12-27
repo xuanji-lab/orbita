@@ -150,6 +150,38 @@ describe("改名：记在 Orbita 自己的记录里，list 拿它盖住自动的
     failed(await run("session-rename", { identityId: ME, sessionId: MINE, title: "字".repeat(301) }), "invalid");
     assert.equal((await titles()).get(SAMS), "Sam 开的那条");
   });
+
+  test("别人不能给我用 Orbita 跑的会话改名、删掉它", async () => {
+    failed(await run("session-rename", { identityId: SAM, sessionId: AGENT, title: "x" }), "not-owner");
+    failed(await run("session-delete", { identityId: SAM, sessionId: AGENT }), "not-owner");
+    assert.equal((await titles()).get(AGENT), "用我自己的模型跑的");
+    await stat(join(shared(), "agent", AGENT, "log.jsonl"));
+  });
+
+  test("不在任何登记的工作区里的 Claude Code 会话：就算 owners.json 记着是我的，也找不到、不改不删", async () => {
+    const OUTSIDE = "66666666-6666-4666-8666-666666666666";
+    const dir = join(home, ".claude", "projects", "-elsewhere");
+    await mkdir(dir, { recursive: true });
+    const line = { type: "user", message: { role: "user", content: "别处的会话" }, cwd: join(home, "elsewhere"), uuid: "u1" };
+    await writeFile(join(dir, `${OUTSIDE}.jsonl`), `${JSON.stringify(line)}\n`, "utf8");
+    const owners = JSON.parse(await readFile(join(shared(), "owners.json"), "utf8")) as { owners: unknown[] };
+    owners.owners.push({ sessionId: OUTSIDE, id: ME, at: 1 });
+    await writeJson(join(shared(), "owners.json"), owners);
+    failed(await run("session-rename", { identityId: ME, sessionId: OUTSIDE, title: "x" }), "not-found");
+    failed(await run("session-delete", { identityId: ME, sessionId: OUTSIDE }), "not-found");
+    await stat(join(dir, `${OUTSIDE}.jsonl`));
+  });
+
+  test("改回空名：titles.json 里不留它那一条", async () => {
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "有名字" }));
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "" }));
+    const raw = JSON.parse(await readFile(join(shared(), "titles.json"), "utf8")) as unknown;
+    assert.ok(!JSON.stringify(raw).includes(MINE), JSON.stringify(raw));
+  });
+
+  test("list 说它会改名、删除（sessionEdits: true）：客户端只凭这个出菜单项", async () => {
+    assert.equal(ok(await run("list", { identityId: ME }))["sessionEdits"], true);
+  });
 });
 
 describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉；能列、能挪回来", () => {

@@ -1643,6 +1643,18 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", (
     assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
   });
 
+  test("删除的钩子来了、盘上那条会话其实还在：不停止共享，副本照旧", async () => {
+    await h.store.ensureSession(meta(S1, null));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const linkId = await linkOne(S1);
+    await settled(linkId, S1);
+    h.mirror.onRemoved(S1);
+    await sleep(400);
+    assert.equal((await loadRemoteConfig(h.configPath))?.links.length, 1);
+    assert.ok(await inSync(linkId, S1));
+    assert.ok(!h.sent.includes("mirror-unlink"));
+  });
+
   test("删除时连不上：等连上再删（同停止共享）", async () => {
     await h.store.ensureSession(meta(S1, null));
     await h.store.record(S1, userItem(ONE_SECRET));

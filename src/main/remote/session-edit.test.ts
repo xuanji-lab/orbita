@@ -5,11 +5,11 @@ import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import { isRemoteDeleteSessionArgs, isRemoteRenameSessionArgs, isRemoteSessionRef, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { HelperCallError, HelperTransportError } from "./helper-client.ts";
-import { sessionEditFailure } from "./session-edit.ts";
+import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import { syncRemote } from "./source.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 import { helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
@@ -113,6 +113,38 @@ describe("改名、删除我开的互联会话", () => {
     assert.equal(code("not-found"), "missing");
     assert.equal(code("unknown-command"), "old-helper");
     assert.equal(sessionEditFailure(new HelperTransportError("timeout", "t")).failure, "offline");
+  });
+});
+
+describe("发给助手之前", () => {
+  test("标题去掉首尾空白再发；会话 id 不是 UUID 时一次都不连", async () => {
+    const { rig } = await setUp();
+    const sent: Record<string, unknown>[] = [];
+    let calls = 0;
+    const exec = (request: SshExecRequest): Promise<SshExecResult> => {
+      calls += 1;
+      const payload = helperRequestOf(request);
+      if (payload !== null) sent.push({ cmd: payload.cmd, ...payload.args });
+      return rig.exec(request);
+    };
+    await renameRemoteSession(exec, "local", { sessionId: MINE, title: "  新的名字 \n", identityId: ME });
+    assert.deepEqual(sent.filter((each) => each["cmd"] === "session-rename").map((each) => each["title"]), ["新的名字"]);
+    const before = calls;
+    for (const bad of ["../x", "", MINE.toUpperCase().replace(/-/g, "")]) {
+      await assert.rejects(renameRemoteSession(exec, "local", { sessionId: bad, title: "x", identityId: ME }), (error: unknown) => error instanceof HelperCallError && error.code === "invalid");
+      await assert.rejects(deleteRemoteSession(exec, "local", { sessionId: bad, identityId: ME }), (error: unknown) => error instanceof HelperCallError && error.code === "invalid");
+    }
+    assert.equal(calls, before, "不合法的 id 不连互联电脑");
+  });
+
+  test("入参带着镜像的（我本机会话的只读副本）：改名、删除都不收", () => {
+    const ref = { host: "box", dir: "/w", sessionId: MINE };
+    assert.equal(isRemoteDeleteSessionArgs(ref), true);
+    assert.equal(isRemoteRenameSessionArgs({ ...ref, title: "x" }), true);
+    const mirror = { linkId: "lk-0123456789abcdef" };
+    assert.equal(isRemoteSessionRef({ ...ref, mirror }), true, "带着镜像本身是合法的会话引用");
+    assert.equal(isRemoteDeleteSessionArgs({ ...ref, mirror }), false);
+    assert.equal(isRemoteRenameSessionArgs({ ...ref, title: "x", mirror }), false);
   });
 });
 
