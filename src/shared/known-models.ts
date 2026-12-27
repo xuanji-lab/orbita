@@ -508,6 +508,10 @@ const MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   // pi 0.84.3 快照与 pi.dev 都没收录（家族兜底借得到参数、借不到名字），不写就显示成小写 id；
   // 名字取官方型号总览（2026-11-12）。目录收录后可删
   "claude-fable-5-2": "Claude Fable 5.2",
+  // 同上：5.5 三条目录也没收录，不写就显示成小写 id
+  "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-haiku-5-5": "Claude Haiku 5.5",
   // 同上：GLM 没有家族兜底，目录没收就只剩小写 id；名字取 Coding Plan 文档的写法（2026-11-23）。目录收录后可删
   "glm-5.4": "GLM-5.4",
 };

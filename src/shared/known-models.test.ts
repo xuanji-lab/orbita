@@ -153,6 +153,11 @@ describe("claude 5.5（2026-10-10 按官方 effort / thinking 文档）", () => 
     assert.equal(haiku.thinkingLevels?.includes("off"), true);
     assert.equal(haiku.defaultThinkingLevel, "medium");
   });
+  test("三条都有显示名（目录没收录，不写就是小写 id）", () => {
+    assert.equal(knownDisplayName("claude-opus-5-5"), "Claude Opus 5.5");
+    assert.equal(knownDisplayName("claude-sonnet-5-5"), "Claude Sonnet 5.5");
+    assert.equal(knownDisplayName("claude-haiku-5-5"), "Claude Haiku 5.5");
+  });
 });
 
 describe("step 的型号口径（2026-10-10 按官方模型页与 API 参考核对）", () => {

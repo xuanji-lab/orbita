@@ -17,7 +17,7 @@ import {
 } from "../../shared/remote-cli-agents.ts";
 import type { RemoteSnapshot, RemoteSessionSummary } from "../../shared/remote-sessions.ts";
 import type { CloudProbe, CloudSignInFacts } from "../../shared/remote-setup.ts";
-import { busyOn, parseClaudeModels, parseVersions, updateOutcomeOf, updateScript, versionOf, versionScript, helpScript, helpListsUpdate } from "./cli-agent-run.ts";
+import { busyOn, parseClaudeModels, parseStoredModels, parseVersions, updateOutcomeOf, updateScript, versionOf, versionScript, helpScript, helpListsUpdate } from "./cli-agent-run.ts";
 import { AgentUpdateStore, CliAgentsService, MODELS_REFRESH_MS, VERSIONS_REFRESH_MS, type CliAgentsDeps } from "./cli-agents.ts";
 import type { RemoteHostConfig } from "./config.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
@@ -350,7 +350,7 @@ describe("B5：Claude Code 回的模型表（parseClaudeModels）", () => {
       }),
     );
     assert.deepEqual(models, [
-      { id: "default", name: "Default (recommended)", levels: ["low", "medium", "high", "xhigh", "max"], isDefault: true },
+      { id: "default", name: "Default (recommended)", levels: ["low", "medium", "high", "xhigh", "max"], isDefault: true, resolves: "claude-x" },
       { id: "opus", name: "Opus 9", levels: ["low", "high"], isDefault: false },
       { id: "haiku", name: "haiku", levels: [], isDefault: false },
     ]);
@@ -378,6 +378,22 @@ describe("B5：Claude Code 回的模型表（parseClaudeModels）", () => {
     ];
     for (const raw of cases) assert.equal(parseClaudeModels(raw), null, JSON.stringify(raw));
     assert.equal(parseClaudeModels(reply({ models: [{ value: "opus", displayName: "Opus" }] }, "error")), null, "出错的回答里带着表也不收");
+  });
+
+  test("「默认」指向的型号：只在默认那项上、只收 id 或别名的样子；存下来再读回来还在", () => {
+    const models = parseClaudeModels(
+      reply({
+        models: [
+          { value: "default", displayName: "Default", resolvedModel: "claude-opus-5-5" },
+          { value: "opus", displayName: "Opus", resolvedModel: "claude-opus-5-5" },
+        ],
+      }),
+    );
+    assert.equal(models?.[0]?.resolves, "claude-opus-5-5");
+    assert.equal(models?.[1]?.resolves, undefined, "only the default row says where it points");
+    assert.equal(parseClaudeModels(reply({ models: [{ value: "default", resolvedModel: "Opus 5.5 · Most capable" }] }))?.[0]?.resolves, undefined);
+    assert.deepEqual(parseStoredModels(JSON.parse(JSON.stringify(models))), models);
+    assert.equal(parseStoredModels([{ id: "default", name: "Default", levels: [], isDefault: true, resolves: "Not An Id" }])?.[0]?.resolves, undefined);
   });
 
   test.skip("录下来的真实回答（等主人从一台真的 Claude Code 上录一份发来再填）", () => {

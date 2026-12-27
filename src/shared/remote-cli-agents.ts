@@ -155,6 +155,8 @@ export interface AgentModel {
   levels: RemoteEffort[];
   /** 「默认」：不传 `--model`，用那边自己的默认。至多一项 */
   isDefault: boolean;
+  /** 只在「默认」那一项上：智能体说它眼下指的是哪个型号（id 或别名）；没说就缺席 */
+  resolves?: string;
 }
 
 export interface AgentModelsArgs {
