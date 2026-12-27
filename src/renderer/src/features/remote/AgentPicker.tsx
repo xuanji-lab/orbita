@@ -16,9 +16,9 @@ import { agentInstallEnded } from "./linked-agent.ts";
 import { VendorLogo } from "../settings/VendorLogo";
 import { AGENT_LOGOS, agentPickerOf, agentTerminalRemote, installRunning, pickAgentAfter, type AgentBlock, type AgentChoiceId, type AgentChoiceView } from "./agent-choices.ts";
 import { applyRunnerInstall, devBuildFailure, RUNNER_BUILD_COMMAND, useRunnerInstall, useRunnerSupply } from "./runner-install-store.ts";
-import { Disclosure } from "./SetupGuide.tsx";
+import { orbitaStateOf } from "./agents-tab.ts";
 import { CopyButton } from "./RouteGuide.tsx";
-import { StepActions, StepSay } from "./StepList.tsx";
+import { StepSay } from "./StepList.tsx";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -83,30 +83,6 @@ export function prepareRunnerOn(ssh: string, computer: string, onReady: () => vo
   );
 }
 
-function InstallFailed(props: { state: Extract<RunnerInstallState, { phase: "failed" }>; computer: string; onRetry: () => void }) {
-  const t = useT();
-  const supply = useRunnerSupply(api.remote.runnerSupply);
-  const [open, setOpen] = useState(false);
-  const { state } = props;
-  const text = installFailedText(state, props.computer, supply, t);
-  return (
-    <>
-      <StepSay bad>{text}</StepSay>
-      <StepActions>
-        {state.detail !== "" && (
-          <Disclosure className="cloud-detail-toggle" open={open} onToggle={() => setOpen((v) => !v)}>
-            {open ? t.cloud.hideDetail : t.cloud.showDetail}
-          </Disclosure>
-        )}
-        <button type="button" className="pv-btn line" data-retry onClick={props.onRetry}>
-          {t.remoteChat.retry}
-        </button>
-      </StepActions>
-      {open && <pre className="cloud-detail cloud-mono">{state.detail}</pre>}
-    </>
-  );
-}
-
 function blockedText(block: AgentBlock, computer: string, t: ReturnType<typeof useT>): string {
   if (block === "no-python3") return t.cloud.rows.linkBroken["no-python3"];
   if (block === "unsupported-platform") return t.remoteAgent.installFailed["unsupported-platform"](computer);
@@ -163,7 +139,7 @@ export function AgentPicker(props: {
   const p = w.agentPick;
   const install = useRunnerInstall(props.computer, api.remote.onRunnerInstall);
   const supply = useRunnerSupply(api.remote.runnerSupply);
-  const [picked, setPicked] = useState<AgentChoiceId | null>(() => (installRunning(install) || install?.phase === "failed" ? "orbita" : null));
+  const [picked, setPicked] = useState<AgentChoiceId | null>(null);
   const view = agentPickerOf({ probe: props.probe, supply, picked, install });
   const runIn = useContext(RunInTerminalContext);
   const recheck = useRef(props.onRecheck);
@@ -171,12 +147,12 @@ export function AgentPicker(props: {
   const arm = useInstallEnded(() => recheck.current());
   const question = props.question ?? p.question;
   const { only } = props;
-  const shown = only === undefined ? view.choices : view.choices.filter((choice) => only.includes(choice.id));
+  const orbitaRow = orbitaStateOf(props.probe, installRunning(install) ? "installing" : install?.phase === "ready" ? "ready" : install?.phase === "failed" ? "failed" : null) !== "absent";
+  const shown = view.choices.filter((choice) => (only === undefined || only.includes(choice.id)) && !(orbitaRow && choice.id === "orbita"));
   const rows: AgentChoiceView[][] = [];
   for (let at = 0; at < shown.length; at += PICK_ROW) rows.push(shown.slice(at, at + PICK_ROW));
   const { ssh, computer } = props;
   const prepare = (): void => prepareRunnerOn(ssh, computer, () => recheck.current());
-  const orbitaShown = shown.some((choice) => choice.id === "orbita");
   const chosen = shown.find((choice) => choice.picked)?.id ?? null;
   const remote = chosen === null ? undefined : agentTerminalRemote(chosen, props.configDir, props.probe.home);
   const build = (shell: ShellKind): string | null => (remote === undefined ? null : sshSessionCommand(ssh, shell, remote));
@@ -217,12 +193,6 @@ export function AgentPicker(props: {
         ))}
       </div>
       {view.blocked !== null && <StepSay>{blockedText(view.blocked, computer, t)}</StepSay>}
-      {orbitaShown && install !== null && installRunning(install) && (
-        <p className="cl-step-say" role="status">
-          {progressText(install, computer, t)}
-        </p>
-      )}
-      {orbitaShown && install !== null && install.phase === "failed" && <InstallFailed state={install} computer={computer} onRetry={prepare} />}
     </div>
   );
 }

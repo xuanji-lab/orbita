@@ -478,6 +478,14 @@ describe("页面：照卡上已有的行、键与样子", () => {
     ok(picker.includes("{index === rows.length - 1 &&"));
   });
 
+  it("电脑卡上那块「装哪种智能体」也是一条规矩：有 Orbita 那一行就不列 Orbita，进度与出错只在那一行上", () => {
+    const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
+    const body = picker.slice(picker.indexOf("export function AgentPicker("));
+    ok(/const orbitaRow = orbitaStateOf\(props\.probe, /.test(body));
+    ok(body.includes('!(orbitaRow && choice.id === "orbita")'));
+    ok(!body.includes("progressText(") && !body.includes("installFailedText("));
+  });
+
   it("跑完的更新在卡收起时才告诉主进程看过了", () => {
     const saved = page.slice(page.indexOf("function SavedBody("), page.indexOf("function KeyToSend("));
     ok(/return \(\) => \{\s*for \(const agent of shown\) void agentsIpc\.updateSeen/.test(saved));

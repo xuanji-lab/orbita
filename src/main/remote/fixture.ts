@@ -265,11 +265,11 @@ const FIXTURE_NO_RUNNER = new Set([HOST_ORBITA, "studio", "nuc", "lab-pc", "rend
 const FIXTURE_UPLOAD_BREAKS = new Set(["studio"]);
 const FIXTURE_RUNNER_PUT = new Set<string>();
 /**
- * 一启动就摆着的执行器状态：render-box 一直在传（停在一多半），lab-pc 上次没放成。
+ * 一启动就摆着的执行器状态：studio 一直在传（停在一多半），lab-pc 上次没放成。
  * 有人在这台上按过「装 Orbita」「重试」或发过话以后就照真的走，不再摆
  */
 const FIXTURE_STANDING_INSTALLS: ReadonlyMap<string, RunnerInstallState> = new Map<string, RunnerInstallState>([
-  ["render-box", { phase: "uploading", sent: Math.floor(40_144_039 * 0.62), total: 40_144_039 }],
+  ["studio", { phase: "uploading", sent: Math.floor(40_144_039 * 0.62), total: 40_144_039 }],
   ["lab-pc", { phase: "failed", failure: "upload", detail: "ssh: connection reset by peer (uploaded 9.8 MB of 40.1 MB; the next try resumes from there)" }],
 ]);
 const FIXTURE_STANDING_DONE = new Set<string>();
