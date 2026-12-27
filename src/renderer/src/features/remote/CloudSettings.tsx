@@ -924,6 +924,7 @@ function SavedBody(props: {
   const reason = broken !== undefined && broken.state === "broken" ? broken.reason : null;
   const unreachable = probe !== undefined && !probe.reachable ? probe : null;
   const teach = agentTeachOf(reason);
+  const asksAgent = teach !== null && teach.kind === "install" && teach.missing === "claude";
   const reached = probe !== undefined && probe.reachable && probe.python3 ? probe : null;
   const claudeThere = reached?.claudePath ?? null;
   const ownModelWhy = links.links[4]?.ownModel === true && reached !== null ? (claudeThere === null ? "claude" : "login") : null;
@@ -942,11 +943,11 @@ function SavedBody(props: {
             <div className="cl-row cl-problem-row">
               <span className="cl-row-text">
                 <span className="cl-row-name" data-bad>
-                  {rows.linkBroken[reason]}
+                  {asksAgent ? w.agentPick.question : rows.linkBroken[reason]}
                 </span>
               </span>
               <div className="cl-row-under">
-                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} onRecheck={reprobe} />
+                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} asked={asksAgent} onRecheck={reprobe} />
               </div>
             </div>
           ) : (
@@ -1050,7 +1051,7 @@ function SavedBody(props: {
             actions={actions}
             removal={props.removal}
             teamName={props.teamName}
-            pickerAbove={teach !== null && teach.kind === "install" && teach.missing === "claude"}
+            pickerAbove={asksAgent}
             onRemove={props.onRemove}
           />
         )}

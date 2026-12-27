@@ -51,7 +51,7 @@ import { admitOfferOf, agentTeachOf, stepRightOf, stepRowsOf, type StepFacts } f
 import { StepActions, StepList, StepSay, type StepItem } from "./StepList.tsx";
 import { passwordKeyCommand, shellKindOf, sshSessionCommand, claudeLoginRemote, type ShellKind } from "./terminal-command.ts";
 import { RunInTerminalContext } from "../terminal/terminal-input.ts";
-import { accountOfSsh, OwnModelContext } from "./linked-agent.ts";
+import { OwnModelContext } from "./linked-agent.ts";
 import { AgentPicker } from "./AgentPicker.tsx";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
@@ -1126,6 +1126,8 @@ export function AgentTeachStep(props: {
   configDir: string | null;
   snapshot: () => AskPageState;
   onRecheck: () => void;
+  /** 「装哪种智能体」这个问题已经由外面当标题画了（电脑卡上那一块） */
+  asked?: boolean;
 }) {
   const t = useT();
   const w = t.cloud.cards;
@@ -1133,11 +1135,14 @@ export function AgentTeachStep(props: {
   const claude = probe.claudePath;
   const loginDir = probe.loginDir?.dir ?? probe.loginDirs[0]?.dir ?? null;
   const noClaude = teach.kind === "install" && teach.missing === "claude";
-  const say = teach.kind === "login" ? w.say.login(props.computer) : noClaude ? w.say.noClaude(props.computer, accountOfSsh(props.ssh)) : w.say.install(props.computer, "python3");
+  const say = teach.kind === "login" ? w.say.login(props.computer) : w.say.install(props.computer, "python3");
   return (
     <>
-      <StepSay bad>{say}</StepSay>
-      {noClaude && <AgentPicker ssh={props.ssh} computer={props.computer} probe={probe} configDir={props.configDir} onRecheck={props.onRecheck} />}
+      {noClaude ? (
+        <AgentPicker ssh={props.ssh} computer={props.computer} probe={probe} configDir={props.configDir} asked={props.asked === true} onRecheck={props.onRecheck} />
+      ) : (
+        <StepSay bad>{say}</StepSay>
+      )}
       <ErrorActions retry={null} snapshot={props.snapshot}>
         {teach.kind === "login" && claude !== null ? (
           <TerminalButton label={w.action.loginThere} build={(shell) => sshSessionCommand(props.ssh, shell, claudeLoginRemote(claude, loginDir, probe.home))} primary />

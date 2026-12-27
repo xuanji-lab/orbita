@@ -98,8 +98,8 @@ function progressText(state: RunnerInstallState, computer: string, t: ReturnType
   return t.remoteAgent.installing.preparing(computer);
 }
 
-/** computer = 互联电脑的名字：执行器的进度按它推，句子里也说它 */
-export function AgentPicker(props: { ssh: string; computer: string; probe: Reachable; configDir: string | null; onRecheck: () => void }) {
+/** computer = 互联电脑的名字：执行器的进度按它推，句子里也说它；asked = 问题已经由外面当标题画了 */
+export function AgentPicker(props: { ssh: string; computer: string; probe: Reachable; configDir: string | null; asked?: boolean; onRecheck: () => void }) {
   const t = useT();
   const w = t.cloud.cards;
   const p = w.agentPick;
@@ -148,21 +148,26 @@ export function AgentPicker(props: { ssh: string; computer: string; probe: Reach
   };
   return (
     <div className="cl-agent-pick" data-agent-pick>
-      <StepSay>{p.question}</StepSay>
+      {props.asked !== true && <StepSay>{p.question}</StepSay>}
       <div className="cl-name-pick" role="group" aria-label={p.question}>
-        {view.choices.map((choice) => (
-          <ChoiceButton key={choice.id} choice={choice} onPick={(clicked) => setPicked((prev) => pickAgentAfter(prev, clicked))} />
+        {[view.choices.slice(0, 3), view.choices.slice(3)].map((row, index) => (
+          <div key={index} className="cl-agent-pick-row">
+            {row.map((choice) => (
+              <ChoiceButton key={choice.id} choice={choice} onPick={(clicked) => setPicked((prev) => pickAgentAfter(prev, clicked))} />
+            ))}
+            {index === 1 &&
+              (copy !== null ? (
+                <span className="cl-name-pick-confirm">
+                  <CopyButton text={copy} label={w.action.copyCommand} />
+                </span>
+              ) : (
+                <button type="button" className="pv-btn line cl-name-pick-confirm" data-role="install" disabled={!view.install.enabled} onClick={run}>
+                  {view.install.spinning && <Icon name="loader-circle" size={14} spin />}
+                  {w.action.install}
+                </button>
+              ))}
+          </div>
         ))}
-        {copy !== null ? (
-          <span className="cl-name-pick-confirm">
-            <CopyButton text={copy} label={w.action.copyCommand} />
-          </span>
-        ) : (
-          <button type="button" className="pv-btn line cl-name-pick-confirm" data-role="install" disabled={!view.install.enabled} onClick={run}>
-            {view.install.spinning && <Icon name="loader-circle" size={14} spin />}
-            {w.action.install}
-          </button>
-        )}
       </div>
       {view.blocked !== null && <StepSay>{blockedText(view.blocked, computer, t)}</StepSay>}
       {install !== null && installRunning(install) && (
