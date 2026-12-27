@@ -43,6 +43,8 @@ import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sect
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
+import { linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
+import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
 import { childDir, cloudFolderItems, nextHome } from "../features/remote/cloud-folder-menu.ts";
 import { fetchCloudFolder } from "../features/remote/cloud-folder-fetch.ts";
@@ -2010,6 +2012,59 @@ function SharedWorkspaceGroup(props: {
   const [removeStep, setRemoveStep] = useState(false);
   /** 确认了、互联电脑还没回话：整组变灰、说正在移除，再按什么都不做 */
   const [removing, setRemoving] = useState(false);
+  /** 我的会话行：正在就地改名的那一条、改了名快照还没跟上的、删掉了快照还没跟上的 */
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [pendingTitles, setPendingTitles] = useState<ReadonlyMap<string, { title: string; from: string }>>(new Map());
+  const [deletedIds, setDeletedIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (pendingTitles.size === 0) return;
+    const current = new Map(workspace.sessions.map((s) => [s.id, s.title]));
+    const kept = [...pendingTitles].filter(([id, pending]) => current.get(id) === pending.from);
+    if (kept.length !== pendingTitles.size) setPendingTitles(new Map(kept));
+  }, [pendingTitles, workspace.sessions]);
+  useEffect(() => {
+    if (deletedIds.size === 0) return;
+    const still = new Set(workspace.sessions.map((s) => s.id));
+    if ([...deletedIds].every((id) => still.has(id))) return;
+    setDeletedIds(new Set([...deletedIds].filter((id) => still.has(id))));
+  }, [deletedIds, workspace.sessions]);
+  const sessionRef = (session: RemoteSessionSummary): { host: string; dir: string; sessionId: string } => ({ host: workspace.host, dir: workspace.dir, sessionId: session.id });
+  const commitTitle = (session: RemoteSessionSummary, value: string): void => {
+    setRenamingId(null);
+    const title = value.trim().split(/\s+/).join(" ");
+    if (title === session.title) return;
+    if (title !== "") setPendingTitles((current) => new Map([...current, [session.id, { title, from: session.title }]]));
+    const forget = (): void =>
+      setPendingTitles((current) => {
+        const next = new Map(current);
+        next.delete(session.id);
+        return next;
+      });
+    void api.remote
+      .renameSession({ ...sessionRef(session), title })
+      .then((result) => {
+        if (result.ok) return;
+        forget();
+        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+      })
+      .catch((cause: unknown) => {
+        forget();
+        props.onNote(cause instanceof Error ? cause.message : String(cause));
+      });
+  };
+  const deleteSession = (session: RemoteSessionSummary): void => {
+    void api.remote
+      .deleteSession(sessionRef(session))
+      .then((result) => {
+        if (result.ok) {
+          setDeletedIds((current) => new Set([...current, session.id]));
+          return;
+        }
+        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+      })
+      .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause)));
+  };
+  const listedSessions = deletedIds.size === 0 ? workspace.sessions : workspace.sessions.filter((s) => !deletedIds.has(s.id));
   const confirmRemove = (): void => {
     if (removing) return;
     setRemoving(true);
@@ -2048,9 +2103,9 @@ function SharedWorkspaceGroup(props: {
   // 收起时组头的进度只数我的（同伴在做什么归「队友」一行与同伴面板；归档了的副本不算，同本地：归档的不在主列表里）
   const agg =
     folded && me !== null
-      ? aggregateRunStates(workspace.sessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me, unreadOf(s))))
+      ? aggregateRunStates(listedSessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me, unreadOf(s))))
       : [];
-  const mine = me === null ? null : myRows(workspace.sessions, me, unreadOf);
+  const mine = me === null ? null : myRows(listedSessions, me, unreadOf);
   const summary = me === null ? null : teammatesSummary(workspace, me);
   const teammatesText = summary === null ? null : teammatesRowText(summary, t);
   const openTeammates = (tab?: "notes"): void => props.chat.onOpenTeammates(workspace.host, workspace.id, tab);
@@ -2086,19 +2141,28 @@ function SharedWorkspaceGroup(props: {
       ...(session.origin?.chat === true ? [t.teammates.chatTip] : []),
       ...(session.origin?.referred === true ? [t.teammates.referredTip] : []),
     ].join("\n");
+    const title = pendingTitles.get(session.id)?.title ?? session.title;
     return (
       <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
-        <NavRow
-          icon={null}
-          label={session.title}
-          hint={hint}
-          active={session.id === props.active.remote}
-          bar={pie ?? undefined}
-          barTitle={state}
-          onClick={() => openChat(session)}
-          onDragStart={(event) => startRefDrag(event, linkedDrag(linkedRefOf(workspace, session)))}
-          style={{ flex: 1, minWidth: 0 }}
-        />
+        {renamingId === session.id ? (
+          <span style={{ flex: 1, minWidth: 0, padding: "var(--space-1)" }}>
+            <InlineName editing value={title} onCommit={(value) => commitTitle(session, value)} onCancel={() => setRenamingId(null)} style={{ height: 22, fontSize: "var(--font-size-base)" }}>
+              {null}
+            </InlineName>
+          </span>
+        ) : (
+          <NavRow
+            icon={null}
+            label={title}
+            hint={hint}
+            active={session.id === props.active.remote}
+            bar={pie ?? undefined}
+            barTitle={state}
+            onClick={() => openChat(session)}
+            onDragStart={(event) => startRefDrag(event, linkedDrag(linkedRefOf(workspace, { ...session, title })))}
+            style={{ flex: 1, minWidth: 0 }}
+          />
+        )}
         <span className="task-row-tail">
           <span className="task-row-rest" aria-hidden="true">
             {session.origin?.referred === true && (
@@ -2122,6 +2186,9 @@ function SharedWorkspaceGroup(props: {
               </span>
             )}
             <span className="task-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, now, t)}</span>
+          </span>
+          <span className="task-row-acts">
+            <LinkedSessionMenu workspace={workspace} session={session} onRename={() => setRenamingId(session.id)} onDelete={() => deleteSession(session)} />
           </span>
         </span>
       </div>
@@ -2307,6 +2374,56 @@ function SharedWorkspaceGroup(props: {
         </div>
       )}
     </div>
+  );
+}
+
+/** 我的一条互联会话的「⋮」：同本地会话行的那一枚（悬停、键盘聚焦、菜单开着时浮出） */
+function LinkedSessionMenu(props: { workspace: RemoteWorkspace; session: RemoteSessionSummary; onRename: () => void; onDelete: () => void }) {
+  const t = useT();
+  const [step, setStep] = useState<LinkedSessionMenuStep>("main");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = window.setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const items = linkedSessionMenuItems({
+    workspace: props.workspace,
+    session: props.session,
+    t,
+    step,
+    idCopied: copied,
+    onCopyId: (id) => {
+      void navigator.clipboard.writeText(id);
+      setCopied(true);
+    },
+    onRename: props.onRename,
+    onStep: setStep,
+    onDelete: props.onDelete,
+  });
+  return (
+    <Menu
+      items={items}
+      align="end"
+      placement="right"
+      panelMinWidth={160}
+      panelMaxWidth={240}
+      onOpenChange={(open) => {
+        if (!open) setStep("main");
+      }}
+      trigger={({ open, toggle }) => (
+        <IconButton
+          label={t.sidebar.taskActions}
+          size={20}
+          ariaExpanded={open}
+          onClick={toggle}
+          className="reveal"
+          style={{ borderRadius: "var(--radius-xs)", color: open ? "var(--color-text-primary)" : "var(--color-text-tertiary)", opacity: open ? 1 : undefined }}
+        >
+          <Icon name="ellipsis-vertical" size={13} />
+        </IconButton>
+      )}
+    />
   );
 }
 

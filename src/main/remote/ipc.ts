@@ -11,6 +11,9 @@ import {
   isRemoteSendArgs,
   isRemoteSessionRef,
   isRemoteStopArgs,
+  isRemoteDeleteSessionArgs,
+  isRemoteRenameSessionArgs,
+  type RemoteSessionEditResult,
   isRemoteWorkspaceRef,
   remoteChannels,
   remoteChatChannels,
@@ -1142,6 +1145,20 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     const readOnly = fixture.readOnlyReason(raw);
     if (readOnly !== null) return { stopped: false, reason: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
     return fixture.stop(raw);
+  });
+  ipcMain.handle(remoteChatChannels.renameSession, async (_event, raw: unknown): Promise<RemoteSessionEditResult> => {
+    if (!isRemoteRenameSessionArgs(raw)) throw new Error("invalid remote rename args");
+    if (fixture === null) return chat?.renameSession(raw) ?? { ok: false, failure: "offline", detail: CHAT_OFF };
+    if (!known(raw)) return { ok: false, failure: "missing", detail: `${raw.host}:${raw.dir}` };
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return fixture.renameSession(raw);
+  });
+  ipcMain.handle(remoteChatChannels.deleteSession, async (_event, raw: unknown): Promise<RemoteSessionEditResult> => {
+    if (!isRemoteDeleteSessionArgs(raw)) throw new Error("invalid remote delete args");
+    if (fixture === null) return chat?.deleteSession(raw) ?? { ok: false, failure: "offline", detail: CHAT_OFF };
+    if (!known(raw)) return { ok: false, failure: "missing", detail: `${raw.host}:${raw.dir}` };
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.deleteSession(raw);
   });
   ipcMain.handle(remoteChatChannels.watch, (event, raw: unknown): void => {
     if (!isRemoteSessionRef(raw)) throw new Error("invalid remote session ref");

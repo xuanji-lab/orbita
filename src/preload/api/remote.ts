@@ -6,8 +6,10 @@ import {
   remotePushChannels,
   type RemoteReadArgs,
   type RemoteReadResult,
+  type RemoteRenameSessionArgs,
   type RemoteSendArgs,
   type RemoteSendResult,
+  type RemoteSessionEditResult,
   type RemoteSessionRef,
   type RemoteSnapshot,
   type RemoteStopArgs,
@@ -57,6 +59,9 @@ export const remoteApi = {
   send: (args: RemoteSendArgs): Promise<RemoteSendResult> => ipcRenderer.invoke(remoteChatChannels.send, args),
   /** 任何人都能停任何人的回合 */
   stop: (args: RemoteStopArgs): Promise<RemoteStopResult> => ipcRenderer.invoke(remoteChatChannels.stop, args),
+  /** 只有我开的；成功后主进程已经要了一份新快照 */
+  renameSession: (args: RemoteRenameSessionArgs): Promise<RemoteSessionEditResult> => ipcRenderer.invoke(remoteChatChannels.renameSession, args),
+  deleteSession: (args: RemoteSessionRef): Promise<RemoteSessionEditResult> => ipcRenderer.invoke(remoteChatChannels.deleteSession, args),
   /**
    * 看着一条会话：订阅即推一份全量，之后有新增才推；返回退订函数。一个窗口同时只看一条，
    * 看新的一条即隐式退订旧的——监听里按 sessionId 过滤，迟到的旧推送不会串到新会话上。

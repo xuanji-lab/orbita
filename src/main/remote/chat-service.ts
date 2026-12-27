@@ -11,7 +11,9 @@ import { agentLogVersion, engineOf, isAgentLogHeader, type LinkedPlace, type Rem
 import type {
   RemoteReadResult,
   RemoteRecord,
+  RemoteRenameSessionArgs,
   RemoteSendResult,
+  RemoteSessionEditResult,
   RemoteSessionRef,
   RemoteSnapshot,
   RemoteStopResult,
@@ -37,6 +39,7 @@ import { lastResultText, startTurn, stopTurn, tailTurn, type TurnOutcome } from 
 import { attributeTurns, fetchTranscript, recordsFromClaudeCodeLines, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
 import { startAgentTurn } from "./agent-turns.ts";
+import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import { installRunner, singleFlight, type RunnerInstallResult, type RunnerSource } from "./runner-install.ts";
 
 /** auth = Claude 登录失效，界面给单独指引；runner = 互联电脑上的执行器死了 */
@@ -179,6 +182,7 @@ const STALE_STATE_MS = 60_000;
 
 const NOT_MINE_SEND = "this session was not started by you; only the person who started it can send to it";
 const NOT_MINE_STOP = "this session was not started by you; only the person who started it can stop it";
+const NOT_MINE_EDIT = "only the person who started this session can rename or delete it; a copy follows its owner's own session";
 
 /** 越过任何真实文件的末尾：助手夹到末尾、不回内容 */
 const PAST_END = 2 ** 40;
@@ -1254,6 +1258,31 @@ export class RemoteChatService {
       if (error instanceof HelperCallError && error.code === "not-owner") return { stopped: false, reason: "read-only", detail: error.message };
       return { stopped: false, reason: "not-running", detail: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  /** 标题记在互联电脑上；侧栏、标题、交接与选择器都从下一份快照拿 */
+  renameSession(args: RemoteRenameSessionArgs): Promise<RemoteSessionEditResult> {
+    return this.editSession(args, (target, identityId) => renameRemoteSession(this.deps.exec, target, { sessionId: args.sessionId, title: args.title, identityId }));
+  }
+
+  /** 互联电脑上挪进回收的文件夹，三十天后才真删；正开着它的看到「已经不在了」 */
+  deleteSession(args: RemoteSessionRef): Promise<RemoteSessionEditResult> {
+    return this.editSession(args, (target, identityId) => deleteRemoteSession(this.deps.exec, target, { sessionId: args.sessionId, identityId }));
+  }
+
+  private async editSession(ref: RemoteSessionRef, call: (target: string, identityId: string) => Promise<void>): Promise<RemoteSessionEditResult> {
+    if (this.readOnlyReason(ref) !== null) return { ok: false, failure: "read-only", detail: NOT_MINE_EDIT };
+    const resolved = await this.resolve(ref);
+    if ("failure" in resolved) return { ok: false, failure: resolved.failure === "offline" ? "offline" : "missing", detail: resolved.detail };
+    const identityId = resolved.host.me?.id;
+    if (identityId === undefined) return { ok: false, failure: "read-only", detail: `no name chosen on ${resolved.host.name} yet` };
+    try {
+      await call(resolved.host.ssh, identityId);
+    } catch (error) {
+      return sessionEditFailure(error);
+    }
+    this.deps.requestSidebarSync();
+    return { ok: true };
   }
 
   /**

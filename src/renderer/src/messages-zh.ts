@@ -6641,4 +6641,19 @@ export const zh: Messages = {
     statusTip: (computer, workspace, state) => `已共享到 ${computer} 的「${workspace}」· ${state}`,
     removeArmedTip: "再点一次即移除。这个工作区正共享着：会停止共享并删掉互联电脑上的副本。文件夹和其中的任务都保留，任务移到「任务」下。",
   },
+  linkedEdit: {
+    rename: "改名",
+    deleteSession: "删除…",
+    deleteFact: "删掉之后，队友那边也没有了。",
+    deleteConfirm: "删除",
+    deleteRunning: "这条正在跑一轮，先停下再删。",
+    sessionFailed: {
+      offline: (computer) => `连不上${spaced(computer)}，什么都没改。`,
+      "read-only": () => "只有开这条会话的人能给它改名、删掉它。",
+      running: () => "这条正在跑一轮，先停下再删。",
+      missing: (computer) => `${lead(computer)}上已经没有这条会话了。`,
+      "old-helper": (computer) => `${lead(computer)}上的 Orbita 助手比这个应用旧，还做不了这件事；用这个应用重新连一次就会换成新的。`,
+      invalid: (computer) => `${lead(computer)}没有接受，什么都没改。`,
+    },
+  },
 };

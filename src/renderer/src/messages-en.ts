@@ -7022,6 +7022,21 @@ export const en = {
     statusTip: (computer: string, workspace: string, state: string) => `Shared to ${workspace} on ${computer} · ${state}`,
     removeArmedTip: "Click again to remove. This workspace is shared: sharing stops and the copy on the linked computer is deleted. The folder and its tasks stay — the tasks move to Tasks.",
   },
+  linkedEdit: {
+    rename: "Rename",
+    deleteSession: "Delete…",
+    deleteFact: "Teammates won't see it any more either.",
+    deleteConfirm: "Delete",
+    deleteRunning: "A turn is running in it. Stop it first, then delete.",
+    sessionFailed: {
+      offline: (computer: string) => `Can't reach ${computer}; nothing changed.`,
+      "read-only": (_computer: string) => "Only the person who started this session can rename or delete it.",
+      running: (_computer: string) => "A turn is running in this session. Stop it first, then delete.",
+      missing: (computer: string) => `This session is no longer on ${computer}.`,
+      "old-helper": (computer: string) => `The Orbita helper on ${computer} is older than this app and can't do this. Connecting again with this app replaces it.`,
+      invalid: (computer: string) => `${computer} didn't accept that. Nothing changed.`,
+    },
+  },
 };
 
 export type Messages = typeof en;
