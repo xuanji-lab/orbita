@@ -4,6 +4,8 @@
  */
 import type { LinkedSubAgentId, LinkedSubInfo } from "../../../../shared/linked-sub.ts";
 import type { RemoteSessionSummary, RemoteSnapshot } from "../../../../shared/remote-sessions.ts";
+import type { BuiltinProvider } from "@shared/agent-ipc";
+import { agentModelLook } from "../settings/agent-model-names.ts";
 import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
 
 const AGENT_NAME: Readonly<Record<LinkedSubAgentId, string>> = { "claude-code": "Claude Code" };
@@ -42,8 +44,12 @@ export function linkedSubTargetOf(snapshot: RemoteSnapshot | "loading" | null, s
   return null;
 }
 
-/** 「Claude Code · opus」：哪个智能体、哪个型号（默认型号只写智能体） */
-export function linkedSubWho(sub: Pick<LinkedSubInfo, "agent" | "model">): string {
+/**
+ * 「Claude Code · Claude Opus 4.5」：哪个智能体、哪个型号（默认型号只写智能体）。型号名按 Orbita 认得的写（agentModelLook，同选模型卡），
+ * 认不得的照那边报的
+ */
+export function linkedSubWho(sub: Pick<LinkedSubInfo, "agent" | "model">, catalog: readonly BuiltinProvider[], known: readonly string[]): string {
   const name = AGENT_NAME[sub.agent];
-  return sub.model === undefined || sub.model === "default" ? name : `${name} · ${sub.model}`;
+  if (sub.model === undefined || sub.model === "default") return name;
+  return `${name} · ${agentModelLook(sub.agent, { id: sub.model, label: sub.model }, catalog, known).name}`;
 }

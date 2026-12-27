@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { linkedSubRowState, linkedSubSecondLine } from "../chat/sub-sessions-rows.ts";
+import { orbitaKnownModelIds } from "../settings/agent-model-names.ts";
 import { linkedSubsOf, linkedSubTargetOf, linkedSubWho } from "./linked-sub-rows.ts";
 
 const ME = "me-id";
@@ -50,9 +51,11 @@ describe("互联电脑会话的子会话那一栏", () => {
   });
 
   it("每一行：状态原样四种；第一行标哪个智能体、哪个型号；第二行按状态说", () => {
-    strictEqual(linkedSubWho({ agent: "claude-code", model: "opus" }), "Claude Code · opus");
-    strictEqual(linkedSubWho({ agent: "claude-code" }), "Claude Code");
-    strictEqual(linkedSubWho({ agent: "claude-code", model: "default" }), "Claude Code");
+    const known = orbitaKnownModelIds([]);
+    strictEqual(linkedSubWho({ agent: "claude-code", model: "opus" }, [], known), "Claude Code · Claude Opus 5.5", "the alias gets Orbita's name, as in the model picker");
+    strictEqual(linkedSubWho({ agent: "claude-code", model: "mystery-1" }, [], known), "Claude Code · mystery-1", "an unknown id stays as reported");
+    strictEqual(linkedSubWho({ agent: "claude-code" }, [], known), "Claude Code");
+    strictEqual(linkedSubWho({ agent: "claude-code", model: "default" }, [], known), "Claude Code");
     for (const state of ["running", "done", "failed", "stopped"] as const) strictEqual(linkedSubRowState({ state }), state);
     const who = "Claude Code · opus";
     strictEqual(linkedSubSecondLine({ state: "running" }, who, en).text, "Claude Code · opus is working");

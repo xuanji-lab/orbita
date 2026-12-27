@@ -60,6 +60,7 @@ import {
 } from "./sub-sessions-rows";
 import type { SubSessionsView } from "./sub-sessions-state";
 import { linkedSubWho, type LinkedSubRow } from "../remote/linked-sub-rows.ts";
+import { orbitaKnownModelIds } from "../settings/agent-model-names.ts";
 import { ChatView } from "./ChatView";
 import { SubSessionRecoveryActions } from "./ChannelViews";
 import type { ChatSession, SessionEngine } from "./useChatSession";
@@ -345,6 +346,7 @@ function SubSessionList(props: {
     [session.usable, session.catalog],
   );
 
+  const knownModels = useMemo(() => orbitaKnownModelIds(session.catalog), [session.catalog]);
   const rows: PanelRow[] = children.map((meta) => {
     const records = tails.get(meta.id) ?? null;
     const activity = records === null ? null : childActivityOf(records);
@@ -399,7 +401,7 @@ function SubSessionList(props: {
   }
   // 交给命令行智能体的：状态与第二行按助手说的那一轮收尾；第一行的标签写哪个智能体、哪个型号
   for (const linked of props.linkedSubs) {
-    const who = linkedSubWho(linked.sub);
+    const who = linkedSubWho(linked.sub, session.catalog, knownModels);
     rows.push({
       key: linked.id,
       parentId: linked.sub.parent,
