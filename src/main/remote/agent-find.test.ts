@@ -46,8 +46,13 @@ describe("团队账号下的三家命令行智能体", () => {
       await tool(join(rig.home, ".local", "bin", "codex"));
       await tool(join(rig.home, ".kimi-code", "bin", "kimi"));
       await tool(join(rig.home, ".local", "bin", "agy"));
-      assert.deepEqual(await lines(rig, AGENT_FIND), ["tool:codex", "tool:kimi", "tool:agy"]);
-      assert.deepEqual(agentsFoundOf(await lines(rig, AGENT_FIND), null).tools, ["codex", "kimi", "antigravity"]);
+      const codex = join(rig.home, ".local", "bin", "codex");
+      const kimi = join(rig.home, ".kimi-code", "bin", "kimi");
+      const agy = join(rig.home, ".local", "bin", "agy");
+      assert.deepEqual(await lines(rig, AGENT_FIND), [`tool:codex:${codex}`, `tool:kimi:${kimi}`, `tool:agy:${agy}`]);
+      const found = agentsFoundOf(await lines(rig, AGENT_FIND), null);
+      assert.deepEqual(found.tools, ["codex", "kimi", "antigravity"]);
+      assert.deepEqual(found.paths, { codex, kimi, antigravity: agy });
       for (const path of [".local/bin/codex", ".kimi-code/bin/kimi", ".local/bin/agy"]) assert.equal(existsSync(join(rig.home, `${path}.ran`)), false, `${path} 被运行了`);
     } finally {
       await rig.cleanup();
@@ -59,10 +64,10 @@ describe("团队账号下的三家命令行智能体", () => {
     try {
       await writeFile(join(rig.home, ".npmrc"), 'registry=https://registry.example\nprefix = "~/.npm-global"\n');
       await tool(join(rig.home, ".npm-global", "bin", "codex"));
-      assert.deepEqual(await lines(rig, AGENT_FIND), ["tool:codex"]);
+      assert.deepEqual(await lines(rig, AGENT_FIND), [`tool:codex:${join(rig.home, ".npm-global", "bin", "codex")}`]);
       await writeFile(join(rig.home, ".npmrc"), "prefix=${HOME}/.npm-other\n");
       await tool(join(rig.home, ".npm-other", "bin", "kimi"));
-      assert.deepEqual(await lines(rig, AGENT_FIND), ["tool:kimi"]);
+      assert.deepEqual(await lines(rig, AGENT_FIND), [`tool:kimi:${join(rig.home, ".npm-other", "bin", "kimi")}`]);
     } finally {
       await rig.cleanup();
     }
@@ -83,10 +88,23 @@ describe("团队账号下的三家命令行智能体", () => {
       await tool(join(rig.sysroot, "opt", "homebrew", "bin", "kimi"));
       await tool(join(rig.home, ".local", "bin", "codex"), false);
       await mkdir(join(rig.sysroot, "usr", "local", "bin", "codex"), { recursive: true });
-      assert.deepEqual(await lines(rig, AGENT_FIND), ["tool:kimi", "tool:agy"]);
+      assert.deepEqual(
+        (await lines(rig, AGENT_FIND)).map((line) => line.split(":").slice(0, 2).join(":")),
+        ["tool:kimi", "tool:agy"],
+      );
+      assert.equal(agentsFoundOf(await lines(rig, AGENT_FIND), null).paths?.antigravity, join(rig.fakeBin, "agy"));
     } finally {
       await rig.cleanup();
     }
+  });
+});
+
+describe("agentsFoundOf：行里的路径", () => {
+  test("只有名字的行（旧的说法）照样算在，只是不知道路径；不是绝对路径的不收", () => {
+    const found = agentsFoundOf(["tool:codex", "tool:kimi:relative/kimi", "tool:agy:/opt/a:b/agy", "tool:agy:/second"], null);
+    assert.deepEqual(found.tools, ["codex", "kimi", "antigravity"]);
+    assert.deepEqual(found.paths, { antigravity: "/opt/a:b/agy" });
+    assert.equal(agentsFoundOf(["tool:codex"], null).paths, undefined);
   });
 });
 
@@ -138,7 +156,7 @@ describe("探测把它们带回来，不多一趟 ssh", () => {
       const probe = await setup.probe({ draft: { name: "x", ssh: "local", claudeConfigDir: null } });
       assert.ok(probe.reachable, JSON.stringify(probe));
       assert.equal(probe.python3, true);
-      assert.deepEqual(probe.agents, { tools: ["codex"], runner: true });
+      assert.deepEqual(probe.agents, { tools: ["codex"], runner: true, paths: { codex: join(rig.home, ".local", "bin", "codex") } });
       const carrying = commands.filter((command) => command.includes("tool:") || command.includes("runner:"));
       assert.equal(carrying.length, 1, "智能体那几样都在同一趟里");
       assert.ok(carrying[0]?.includes("printf 'home:"), "就是那一趟预检");

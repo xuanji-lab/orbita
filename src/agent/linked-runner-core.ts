@@ -60,6 +60,7 @@ export function linkedSubmit(input: RunnerTurnInput): Extract<AgentCommand, { ty
     compaction: { enabled: true, reservePercent: 20 },
     featuresOff: [...FEATURE_IDS],
     linked: true,
+    ...(input.place === undefined ? {} : { linkedPlace: input.place }),
   };
 }
 

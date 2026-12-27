@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { RUNNER_VERSION, runnerFileName } from "../../shared/remote-agent.ts";
+import { RUNNER_VERSION, runnerFileName, type LinkedPlace } from "../../shared/remote-agent.ts";
 import { cannedModel, runnerPackage, runnerScript, testProvider, TEST_KEY, type Step } from "./agent-test-rig.ts";
 import { startAgentTurn } from "./agent-turns.ts";
 import { followRequest, parseFollowEvent, type FollowEvent } from "./follow.ts";
@@ -118,7 +118,7 @@ async function assertKeyNowhere(rig: TestRig): Promise<number> {
   return files.length;
 }
 
-async function agentStart(rig: TestRig, runner: string, workDir: string, sessionId: string, prompt: string, url: string, who = ME) {
+async function agentStart(rig: TestRig, runner: string, workDir: string, sessionId: string, prompt: string, url: string, who = ME, place?: LinkedPlace) {
   return startAgentTurn(rig.exec, "local", {
     dir: workDir,
     sessionId,
@@ -129,6 +129,7 @@ async function agentStart(rig: TestRig, runner: string, workDir: string, session
     modelId: "canned-model",
     thinkingLevel: "off",
     ...who,
+    ...(place === undefined ? {} : { place }),
   });
 }
 
@@ -291,6 +292,52 @@ describe("用自己的模型跑的回合（真回合引擎 + 回环上的假模�
       await waitEnd(rig, SID2, whole.turnId);
       const scanned = await assertKeyNowhere(rig);
       assert.ok(scanned > 10);
+    } finally {
+      await model.close();
+      await rig.cleanup();
+    }
+  });
+
+  test("开轮时告诉它在哪：应用说的这台电脑经助手交到执行器，讲在系统提示开头；不说时照样起，讲「不知道」", async () => {
+    const rig = await makeTestRig();
+    const model = await cannedModel([[{ text: "好" }], [{ text: "好" }]]);
+    const place: LinkedPlace = {
+      computer: "labbox",
+      os: "linux",
+      account: "team",
+      home: "/home/team",
+      agents: [
+        { id: "claude-code", present: true, path: "/home/team/.local/bin/claude", loggedIn: true },
+        { id: "codex", present: true, path: "/home/team/.local/bin/codex" },
+        { id: "kimi", present: false },
+        { id: "antigravity", present: null },
+      ],
+    };
+    const systemOf = (body: string | undefined): string => {
+      const parsed = JSON.parse(body ?? "{}") as { messages?: { role: string; content: unknown }[] };
+      const system = parsed.messages?.find((message) => message.role === "system" || message.role === "developer");
+      return typeof system?.content === "string" ? system.content : JSON.stringify(system?.content ?? "");
+    };
+    try {
+      const workDir = await prepare(rig);
+      const runner = await install(rig);
+      const told = await agentStart(rig, runner, workDir, SID, "用服务器上的 Claude Code", model.url, ME, place);
+      assert.ok(told.started);
+      await waitEnd(rig, SID, told.turnId);
+      const first = systemOf(model.bodies[0]);
+      assert.ok(first.startsWith("<linked-computer>"), first.slice(0, 200));
+      assert.ok(first.includes('the linked computer (互联电脑) "labbox" (Linux), as the team account "team", home /home/team'));
+      assert.ok(first.includes(`Working folder: ${workDir}`));
+      assert.ok(first.includes("- Claude Code: /home/team/.local/bin/claude, logged in"));
+      assert.ok(first.includes("- Codex: /home/team/.local/bin/codex"));
+      assert.ok(first.includes("- Antigravity: unknown"));
+
+      const quiet = await agentStart(rig, runner, workDir, SID2, "说点什么", model.url);
+      assert.ok(quiet.started);
+      await waitEnd(rig, SID2, quiet.turnId);
+      const second = systemOf(model.bodies[1]);
+      assert.ok(second.startsWith("<linked-computer>\nYou run on a linked computer (互联电脑), as its team account"), second.slice(0, 200));
+      assert.ok(second.includes("- Claude Code: unknown"));
     } finally {
       await model.close();
       await rig.cleanup();

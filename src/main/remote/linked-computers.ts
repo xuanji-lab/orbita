@@ -16,6 +16,7 @@ import { computerLinks } from "../../shared/remote-links.ts";
 import type { LinkWords } from "../../shared/remote-link-words.ts";
 import { LINKED_READ_MAX_BYTES, LINKED_WRITE_MAX_BYTES, type LinkedAction, type LinkedOutcome } from "../../shared/linked-computer.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
+import { linkedAgentFacts } from "./linked-place.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import {
   commandTouchesProtected,
@@ -64,6 +65,7 @@ export function computerFacts(input: {
     line: { kind, address: computer.ssh },
     links: computerLinks({ kind: "saved", computer, probe, lastReachable: input.lastReachable ?? null }, { ownModel: input.ownModel }),
     workspaces,
+    agents: linkedAgentFacts(reached ?? input.lastReachable ?? null),
   };
 }
 

@@ -103,6 +103,7 @@ import { createMemoryTools, MEMORY_TOOL_NAMES } from "./memory-tools.ts";
 import { createReadOthersTool, createTaskTools } from "./task-tools.ts";
 import { createHandoffTools, HANDOFF_TOOL_NAMES } from "./handoff-tools.ts";
 import { createLinkedTools } from "./linked-tools.ts";
+import { linkedPlaceBlock } from "./linked-place-prompt.ts";
 import { LINKED_TOOL_NAMES } from "../shared/linked-computer.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
@@ -964,6 +965,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   const computerUsePlan = computerUseTurnPlan(command.computerUse);
   const chat = command.chat === true;
   const linked = "linked" in command && command.linked === true;
+  const linkedPlace = linked && "linkedPlace" in command ? (command.linkedPlace ?? null) : null;
   const chatFolders = chat ? chatFoldersOf(command) : null;
   const chatGate = chatFolders === null ? null : createChatPathGate(chatFolders, command.cwd, featuresOff, cloudSessions);
 
@@ -1097,25 +1099,28 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
                 cloudSessions,
                 featuresOff,
               );
-              const segments = orbitaSystemSegments({
-                piBase: adaptSystemPrompt(event.systemPrompt),
-                role,
-                workspace: command.workspaceId === null ? null : { name: command.workspaceName },
-                cwd: command.cwd,
-                directories: command.directories,
-                gitAttribution: command.gitAttribution ?? true,
-                attributionLanguage: command.attributionLanguage,
-                // 意图系统的上下文附件说明（实验功能）：只在开轮带着意图载荷时讲——
-                // 讲了它、这轮却没有上下文文件，模型会去找一个不存在的东西
-                intentGuideline: "intent" in command && command.intent !== undefined,
-                memoryToolsGuideline: memoryTools,
-                longTaskAutomationGuideline: automationTools,
-                subAgentsGuideline: subAgentTools,
-                ...(subAgentIdentity === undefined ? {} : { subAgent: subAgentIdentity }),
-                // 工具没注册就不讲它们（两段提示词吃这个同一个判定）
-                computerUse: computerUsePlan.tools ? command.computerUse : undefined,
-                featuresOff,
-              });
+              const segments = [
+                ...(linked ? [{ name: "linked-place", text: linkedPlaceBlock({ place: linkedPlace, cwd: command.cwd, attached: command.directories?.attached ?? [] }) }] : []),
+                ...orbitaSystemSegments({
+                  piBase: adaptSystemPrompt(event.systemPrompt),
+                  role,
+                  workspace: command.workspaceId === null ? null : { name: command.workspaceName },
+                  cwd: command.cwd,
+                  directories: command.directories,
+                  gitAttribution: command.gitAttribution ?? true,
+                  attributionLanguage: command.attributionLanguage,
+                  // 意图系统的上下文附件说明（实验功能）：只在开轮带着意图载荷时讲——
+                  // 讲了它、这轮却没有上下文文件，模型会去找一个不存在的东西
+                  intentGuideline: "intent" in command && command.intent !== undefined,
+                  memoryToolsGuideline: memoryTools,
+                  longTaskAutomationGuideline: automationTools,
+                  subAgentsGuideline: subAgentTools,
+                  ...(subAgentIdentity === undefined ? {} : { subAgent: subAgentIdentity }),
+                  // 工具没注册就不讲它们（两段提示词吃这个同一个判定）
+                  computerUse: computerUsePlan.tools ? command.computerUse : undefined,
+                  featuresOff,
+                }),
+              ];
               notePromptStability(command.sessionId, segments, [...ENABLED_BUILTIN_TOOLS, ...extra]);
               // 上下文面板的「规则与说明」组：每轮推一次最新清单。pi 基底单独计（它的估算
               // 含规则文件与技能索引），不进 segments，免得加重。推送失败不影响对话

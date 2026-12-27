@@ -7582,6 +7582,9 @@ def cmd_agent_start(args):
     book = newest_pi_book(os.path.join(sdir, "pi"))
     if book is not None:
         turn["piSessionFile"] = book
+    place = args.get("place")
+    if isinstance(place, dict) and len(json.dumps(place)) <= 8192:
+        turn["place"] = place
     read_fd, write_fd = os.pipe()
     with os.fdopen(open_private(os.path.join(runs, turn_id + ".log"), True), "ab") as out:
         proc = subprocess.Popen(

@@ -196,6 +196,7 @@ import { RemoteTreeFixture } from "./remote/fixture-tree.ts";
 import { PreviewCache } from "./remote/tree-files.ts";
 import { registerRemoteTreeIpc } from "./remote/tree-ipc.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
+import { linkedPlaceOf } from "./remote/linked-place.ts";
 import { TeamService } from "./remote/team-service.ts";
 import { broadcastTeams } from "./remote/team-ipc.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
@@ -781,6 +782,7 @@ void app.whenReady().then(async () => {
       ? bundledRunnerSource(process.resourcesPath)
       : devRunnerSource(app.getAppPath(), join(app.getPath("userData"), "runner-build")),
     onRunnerInstall: broadcastRunnerInstall,
+    placeOf: (host) => linkedPlaceOf(host, cloudSetup.cachedProbe(host.id)),
   });
   // 合成数据下可以演打包后的样子（只带 Linux 的两份），好看「这台放不了」那一句
   registerRunnerSupplyIpc(() =>
