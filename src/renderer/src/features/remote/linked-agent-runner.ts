@@ -38,9 +38,10 @@ function viewOf(probe: Reachable | null, agent: LinkedAgentId): { view: LinkedAg
   return { view: { installed: installedOf(probe, found), signedIn: found.signedIn }, path: found.copies[0]?.path ?? null };
 }
 
-export function useLinkedAgentRunner(host: string, agent: LinkedAgentId): LinkedAgentRunner {
+/** host null = 这里用不着（看别人的会话、副本）：什么都不问 */
+export function useLinkedAgentRunner(host: string | null, agent: LinkedAgentId): LinkedAgentRunner {
   const [computerId, setComputerId] = useState<string | null>(null);
-  const probe = useSyncExternalStore(linkedProbeStore.subscribe, () => linkedProbeStore.get(host));
+  const probe = useSyncExternalStore(linkedProbeStore.subscribe, () => (host === null ? null : linkedProbeStore.get(host)));
   const running = useSyncExternalStore(runningTurnsStore.subscribe, runningTurnsStore.get);
   const [models, setModels] = useState<readonly AgentModel[]>(AGENT_FALLBACK_MODELS);
   const [versions, setVersions] = useState<readonly AgentVersion[]>([]);
@@ -48,6 +49,8 @@ export function useLinkedAgentRunner(host: string, agent: LinkedAgentId): Linked
   const [refusal, setRefusal] = useState<AgentUpdateRefusal | null>(null);
 
   useEffect(() => {
+    setComputerId(null);
+    if (host === null) return;
     let live = true;
     void api.remoteSetup
       .get()
@@ -146,7 +149,7 @@ export function useLinkedAgentRunner(host: string, agent: LinkedAgentId): Linked
     version: inUseVersionOf(versions, agent, path),
     state,
     refusal,
-    busy: (running.get(host) ?? 0) > 0,
+    busy: host !== null && (running.get(host) ?? 0) > 0,
     update,
     setShown,
   };

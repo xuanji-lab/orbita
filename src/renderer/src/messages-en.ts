@@ -2017,6 +2017,7 @@ export const en = {
     noLevels: "No thinking levels for this model",
     agentDefault: "Default",
     agentDefaultSub: (agent: string) => `Follows ${agent}'s settings`,
+    agentDefaultNamed: (agent: string, model: string) => `Follows ${agent}'s settings · now ${model}`,
     levelDefault: "Default",
     runnersFoot: "Fixed after the first message",
     blocked: { "signed-out": "Signed out", unavailable: "Unavailable", "no-service": "No service" } as Record<"signed-out" | "unavailable" | "no-service", string>,

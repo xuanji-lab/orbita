@@ -155,6 +155,6 @@ describe("改名之后：开着的会话不重开", () => {
   });
   test("RemoteChat 里换了电脑名不清掉发出去的那句、这条会话里换过的引擎", () => {
     assert.match(chat, /useEffect\(\(\) => setOutgoing\(null\), \[target\.dir, target\.sessionId\]\);/);
-    assert.match(chat, /useEffect\(\(\) => setSessionPick\(null\), \[target\.dir, target\.sessionId\]\);/);
+    assert.match(chat, /useEffect\(\(\) => setSessionPick\([^;]*\), \[target\.dir, target\.sessionId, target\.isNew\]\);/);
   });
 });

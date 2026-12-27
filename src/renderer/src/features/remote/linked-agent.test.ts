@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
 import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
-import { effectiveEnginePick, pickerProvidersOf } from "./remote-engine-pick.ts";
+import { effectiveEnginePick, orbitaLevelFor, pickerProvidersOf } from "./remote-engine-pick.ts";
 import { accountOfSsh, AGENT_INSTALL_DONE, agentInstallEnded, agentInstallRemote, CLAUDE_INSTALL_ONLY, claudeCodeKnownOf, linkedPickerPlan, linkedProbeStore, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
 import type { MenuItem } from "../../shell/Menu";
 import { filterMenuItems } from "../../shell/menu-items.ts";
@@ -39,7 +39,7 @@ describe("选模型菜单：Claude Code 只在那个账号用得了时列出", (
   test("确知没有：不列 Claude Code，新开的会话直接落在我的模型上", () => {
     const plan = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode: false, engine: null });
     assert.equal(plan.claudeCode, false);
-    assert.deepEqual(effectiveEnginePick({ stored: null, plan, providers: [keyed], session: null }), {
+    assert.deepEqual(effectiveEnginePick({ stored: null, plan, providers: [keyed], session: null, levelFor: orbitaLevelFor([keyed], []) }), {
       kind: "orbita",
       choice: { providerId: "north", modelId: "north-a", thinkingLevel: "medium" },
     });
@@ -49,7 +49,7 @@ describe("选模型菜单：Claude Code 只在那个账号用得了时列出", (
     for (const claudeCode of [true, null]) {
       const plan = linkedPickerPlan({ providers: pickerProvidersOf([keyed]), claudeCode, engine: null });
       assert.equal(plan.claudeCode, true);
-      assert.deepEqual(effectiveEnginePick({ stored: null, plan, providers: [keyed], session: null }), { kind: "claude-code" });
+      assert.deepEqual(effectiveEnginePick({ stored: null, plan, providers: [keyed], session: null, levelFor: orbitaLevelFor([keyed], []) }), { kind: "claude-code" });
     }
   });
 

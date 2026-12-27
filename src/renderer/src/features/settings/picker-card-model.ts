@@ -55,16 +55,25 @@ export function runnerEntries(input: { orbita: RunnerBlock | null; agents: reado
   return [orbita, ...agents].slice(0, MAX_RUNNERS);
 }
 
-/** 命令行智能体的一个模型；id null = 跟着它自己的设置（默认）。levels 空 = 不分思考强度；「默认」那一档不在里面 */
+/**
+ * 命令行智能体的一个模型；id null = 跟着它自己的设置（默认）。levels 空 = 不分思考强度；「默认」那一档不在里面。
+ * resolves 只在「默认」那一行：智能体说它眼下指的型号
+ */
 export interface AgentModel {
   id: string | null;
   label: string;
   levels: readonly RemoteEffort[];
+  resolves?: string;
 }
 
 /** 智能体报来的表（或备用表）→ 卡片的行：isDefault 那一项是「默认」（不传 --model）；表里没有它时补在最前 */
 export function agentModelsFrom(models: readonly ReportedModel[]): AgentModel[] {
-  const rows = models.map((model): AgentModel => (model.isDefault ? { id: null, label: "", levels: [...model.levels] } : { id: model.id, label: model.name, levels: [...model.levels] }));
+  const rows = models.map(
+    (model): AgentModel =>
+      model.isDefault
+        ? { id: null, label: "", levels: [...model.levels], ...(model.resolves === undefined ? {} : { resolves: model.resolves }) }
+        : { id: model.id, label: model.name, levels: [...model.levels] },
+  );
   return rows.some((row) => row.id === null) ? rows : [{ id: null, label: "", levels: REMOTE_EFFORTS }, ...rows];
 }
 
@@ -195,6 +204,53 @@ export function agentEffortFor(wish: LevelId, levels: readonly RemoteEffort[]): 
   return isRemoteEffort(wish) && levels.includes(wish) ? wish : null;
 }
 
+/**
+ * 命令行智能体此刻生效的模型与档：记着的档这个模型不给（换过表、老版本记下的）就不传，落回「默认」。
+ * 触发键、档条与发出去的都按它，三处说的是同一件事
+ */
+export function agentChoiceInEffect(choice: { model: string | null; effort: RemoteEffort | null }, models: readonly AgentModel[]): { model: string | null; effort: RemoteEffort | null } {
+  return { model: choice.model, effort: choice.effort === null ? null : agentEffortFor(choice.effort, agentLevelsOf(choice.model, models)) };
+}
+
+/** 命令行智能体那一栏一行的字：主文字（认得的型号用 Orbita 的名字）、副行（发出去的 id 或别名；默认那行说跟着谁、指向哪个）、搜得到的字 */
+export interface AgentRowText {
+  label: string;
+  subLabel: string;
+  /** 副行是 id（等宽） */
+  subIsId: boolean;
+  searchText: string;
+  /** 头像按哪个型号取；null = 这家智能体的厂商标 */
+  avatarModelId: string | null;
+}
+
+export function agentRowText(input: {
+  agentName: string;
+  model: AgentModel;
+  look: (model: { id: string; label: string }) => { name: string; avatarModelId: string | null };
+  defaultTarget: (resolves: string | null) => string | null;
+  words: { defaultLabel: string; defaultSub: (agent: string) => string; defaultNamed: (agent: string, model: string) => string };
+}): AgentRowText {
+  const { model, agentName, words } = input;
+  if (model.id === null) {
+    const target = input.defaultTarget(model.resolves ?? null);
+    return {
+      label: words.defaultLabel,
+      subLabel: target === null ? words.defaultSub(agentName) : words.defaultNamed(agentName, target),
+      subIsId: false,
+      searchText: [target, agentName].filter((part): part is string => part !== null).join(" "),
+      avatarModelId: null,
+    };
+  }
+  const look = input.look({ id: model.id, label: model.label });
+  return {
+    label: look.name,
+    subLabel: model.id,
+    subIsId: true,
+    searchText: [model.id, model.label, agentName].join(" "),
+    avatarModelId: look.avatarModelId,
+  };
+}
+
 /** 触发键上的几段：只有模型名会被截；「默认」两个字从不出现 */
 export interface TriggerParts {
   runner: string | null;
@@ -204,6 +260,17 @@ export interface TriggerParts {
 
 export function triggerParts(input: { agentName: string | null; modelName: string | null; levelName: string | null }): TriggerParts {
   return { runner: input.agentName, model: input.modelName, level: input.levelName };
+}
+
+/** 命令行智能体跑时触发键的几段：模型名与那一行的主文字一样；档只在这个模型分档、且不是「默认」时写 */
+export function agentTriggerParts(input: { agentName: string; model: string | null; effort: RemoteEffort | null; models: readonly AgentModel[]; nameOf: (row: AgentModel) => string; levelName: (effort: RemoteEffort) => string }): TriggerParts {
+  const row = agentRows(input.models, input.model).find((model) => model.id === input.model);
+  const levels = agentLevelsOf(input.model, input.models);
+  return {
+    runner: input.agentName,
+    model: input.model === null ? null : row === undefined ? input.model : input.nameOf(row),
+    level: input.effort === null || levels.length === 0 ? null : input.levelName(input.effort),
+  };
 }
 
 export function triggerText(parts: TriggerParts, showLevel: boolean): string {

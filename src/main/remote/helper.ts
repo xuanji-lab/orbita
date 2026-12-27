@@ -7516,7 +7516,8 @@ def cmd_team_edit(args):
 #   runner/orbita-runner-v<版本>-<系统>-<处理器>-<sha16>     执行器（核对过 sha256 才改成这个名字，0700）
 #   runner/<名字>.gz.part                                   上传到一半的压缩包（只追加，断了从它的长度续传）
 #   runner/<名字>.lock                                      上传与收尾都持它（flock）：两个人同时传同一份不互相踩
-#   agent/<sid>/session.json   {sessionId, dir, title, createdAt, by, agent:{provider:{id,name,kind?}, modelId}}
+#   agent/<sid>/session.json   {sessionId, dir, title, createdAt, by, agent:{provider:{id,name,kind?}, modelId, thinkingLevel}}
+#                              agent 每一轮改写成这一轮用的（老助手写的只有第一轮的服务与型号、没有 thinkingLevel）
 #   agent/<sid>/log.jsonl      头一行 {"orbita":"session-jsonl","version":1}，之后每行一条 Orbita 的记录，只追加
 #   agent/<sid>/last.json      最近一轮的结局 {turnId, ok, at}
 #   agent/<sid>/pi/            pi 自己的本子；agent/<sid>/attachments/
@@ -7942,11 +7943,14 @@ def cmd_agent_start(args):
     os.ftruncate(lock_fd, 0)
     os.write(lock_fd, json.dumps({"by": by, "turnId": turn_id, "since": now_ms()}).encode("utf-8"))
     log = os.path.join(sdir, "log.jsonl")
+    agent = {"provider": dict(label, id=provider["id"]), "modelId": model_id, "thinkingLevel": thinking}
     if existing is None:
         write_private_json(os.path.join(sdir, "session.json"), {
             "sessionId": sid, "dir": real, "title": " ".join(prompt.split())[:80], "createdAt": now_ms(), "by": by,
-            "agent": {"provider": dict(label, id=provider["id"]), "modelId": model_id},
+            "agent": agent,
         })
+    elif existing.get("agent") != agent:
+        write_private_json(os.path.join(sdir, "session.json"), dict(existing, agent=agent))
     if not os.path.exists(log):
         with os.fdopen(open_private(log, True), "a", encoding="utf-8") as handle:
             handle.write(json.dumps(AGENT_LOG_HEADER) + "\n")

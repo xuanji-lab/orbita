@@ -115,10 +115,14 @@ export const RUNNER_CHUNK_BYTES = 4 * 1024 * 1024;
 /** 互联电脑上一条会话的引擎；摘要里缺 agent = Claude Code（老助手、老会话都是） */
 export type RemoteEngineKind = "claude-code" | "orbita";
 
-/** 摘要里的 agent：只有名字与型号，从不带地址与密钥。名字是开它的人起的，队友看到的是同一份 */
+/**
+ * 摘要里的 agent：只有名字与型号，从不带地址与密钥。名字是开它的人起的，队友看到的是同一份。
+ * 新助手每一轮都改写成这一轮用的服务、型号与思考档；老助手只记第一轮的服务与型号，没有 thinkingLevel
+ */
 export interface RemoteAgentInfo {
   provider: { id: string; name: string; kind?: string };
   modelId: string;
+  thinkingLevel?: ThinkingLevel;
 }
 
 const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
@@ -148,7 +152,8 @@ export function parseRemoteAgentInfo(raw: unknown): RemoteAgentInfo | null {
   const name = cleanLabel(Reflect.get(provider, "name"), 80);
   const kind = cleanLabel(Reflect.get(provider, "kind"), 80);
   if (!isAgentProviderId(id) || name === null) return null;
-  return { provider: { id, name, ...(kind === null ? {} : { kind }) }, modelId };
+  const thinkingLevel: unknown = Reflect.get(raw, "thinkingLevel");
+  return { provider: { id, name, ...(kind === null ? {} : { kind }) }, modelId, ...(isThinkingLevel(thinkingLevel) ? { thinkingLevel } : {}) };
 }
 
 export function engineOf(summary: { agent?: RemoteAgentInfo } | null | undefined): RemoteEngineKind {

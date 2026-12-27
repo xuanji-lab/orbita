@@ -49,13 +49,24 @@ import { initialRemoteDraft, setRemoteDraft } from "./remote-draft.ts";
 import { useTranscriptComments } from "./TranscriptComments.tsx";
 import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
 import { CommentStatusCard } from "./CommentStatusCard.tsx";
-import { installPercent, type RemoteAgentInfo, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
+import { installPercent, type RemoteAgentChoice, type RemoteAgentInfo, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
 import { linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
 import { LinkedPicker } from "./LinkedPicker";
+import { useLinkedAgentRunner } from "./linked-agent-runner.ts";
+import { agentChoiceInEffect } from "../settings/picker-card-model.ts";
 import { useClaudeCodeThere } from "./useClaudeCodeThere.ts";
 import type { ProviderDto } from "@shared/provider";
 import type { ModelPair } from "@shared/settings";
-import { effectiveEnginePick, pickerProvidersOf, storedEnginePick, storeEnginePick, type RemoteEnginePick } from "./remote-engine-pick.ts";
+import {
+  effectiveEnginePick,
+  orbitaLevelFor,
+  pickerProvidersOf,
+  rememberPick,
+  rememberSent,
+  sessionEnginePick,
+  storedEnginePick,
+  type RemoteEnginePick,
+} from "./remote-engine-pick.ts";
 import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine, useRunnerInstall, useRunnerSupply } from "./runner-install-store.ts";
 import { reportEnginePicks } from "../chat/handoff-store.ts";
 import { RemoteAgentLineContext, type RemoteAgentLine } from "./remote-agent-line.ts";
@@ -120,6 +131,8 @@ export function RemoteChat(props: {
     setRemoteChoice(target.host, target.dir, next);
     setChoiceState(next);
   };
+  const claude = useLinkedAgentRunner(choosable ? target.host : null, "claude-code");
+  const choiceNow = agentChoiceInEffect(choice, claude.models);
   const usable = props.base.usable;
   // 刚由这里开出来的会话，快照还没带上它的引擎
   const [startedAgent, setStartedAgent] = useState<RemoteAgentInfo | undefined>(undefined);
@@ -135,19 +148,23 @@ export function RemoteChat(props: {
   );
   const [storedPick, setStoredPick] = useState(() => storedEnginePick(target.host, target.dir));
   useEffect(() => setStoredPick(storedEnginePick(target.host, target.dir)), [target.host, target.dir]);
-  // 已开的会话默认用它自己的模型；在这条会话里换过的只管这条
-  const [sessionPick, setSessionPick] = useState<RemoteEnginePick | null>(null);
-  useEffect(() => setSessionPick(null), [target.dir, target.sessionId]);
+  // 已开的会话：这条会话记着的（发出的那句用的、在这条里换的），没有就用它自己上一轮的
+  const [sessionPick, setSessionPick] = useState(() => (target.isNew ? null : sessionEnginePick(target.host, target.dir, target.sessionId)));
+  useEffect(() => setSessionPick(target.isNew ? null : sessionEnginePick(target.host, target.dir, target.sessionId)), [target.dir, target.sessionId, target.isNew]);
+  const levelFor = useMemo(() => orbitaLevelFor(usable, props.base.catalog), [usable, props.base.catalog]);
   const pick = effectiveEnginePick({
     stored: target.isNew ? storedPick : sessionPick,
     plan,
     providers: usable,
     session: target.isNew ? null : { agent: sessionAgent ?? null },
+    levelFor,
   });
   const choosePick = (next: RemoteEnginePick): void => {
-    storeEnginePick(target.host, target.dir, next);
-    reportEnginePicks();
-    setStoredPick(next);
+    rememberPick(target, next);
+    if (target.isNew) {
+      reportEnginePicks();
+      setStoredPick(next);
+    }
     setSessionPick(next);
   };
   const install = useRunnerInstall(target.host, api.remote.onRunnerInstall);
@@ -224,17 +241,18 @@ export function RemoteChat(props: {
       setDraft("");
     }
     void api.remote
-      .send({ ...ref, isNew: target.isNew, text, ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choice)) })
+      .send({ ...ref, isNew: target.isNew, text, ...(pick.kind === "orbita" ? { agent: pick.choice } : choiceArgs(choiceNow)) })
       .then((result) => {
         if (result.started) {
-          noteSentChoice(ref, result.turnId, choice);
+          noteSentChoice(ref, result.turnId, choiceNow);
           // 画到互联电脑的记录里有了它为止，不先消失再出现
           setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
           setOutgoing(null);
           if (pick.kind !== "orbita") setDraft("");
-          if (target.isNew && pick.kind === "orbita") {
-            setStartedAgent(agentInfoOf(pick.choice.providerId, pick.choice.modelId, usable));
+          if (pick.kind === "orbita") {
+            rememberSent(ref, pick);
             setSessionPick(pick);
+            if (target.isNew) setStartedAgent(agentInfoOf(pick.choice, usable));
           }
           if (target.isNew) props.onCreated();
           // 不等下一拍轮询
@@ -332,6 +350,7 @@ export function RemoteChat(props: {
               onPick={choosePick}
               choice={choice}
               onChoice={choose}
+              claude={claude}
               newSessionModel={props.base.model}
               onOpenCloudSettings={props.onOpenCloudSettings}
               onOpenProviders={props.onOpenProviders}
@@ -373,7 +392,7 @@ export function RemoteChat(props: {
   );
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
-  const agentLine = useAgentLine(target, sessionAgent ?? (target.isNew && pick?.kind === "orbita" ? agentInfoOf(pick.choice.providerId, pick.choice.modelId, usable) : undefined));
+  const agentLine = useAgentLine(target, sessionAgent ?? (target.isNew && pick?.kind === "orbita" ? agentInfoOf(pick.choice, usable) : undefined));
   return (
     <RemoteAgentLineContext.Provider value={agentLine}>
     <RemoteAuthorsContext.Provider value={authors}>
@@ -390,11 +409,12 @@ export function RemoteChat(props: {
   );
 }
 
-function agentInfoOf(providerId: string, modelId: string, providers: readonly ProviderDto[]): RemoteAgentInfo {
-  const provider = providers.find((candidate) => candidate.id === providerId);
+function agentInfoOf(choice: RemoteAgentChoice, providers: readonly ProviderDto[]): RemoteAgentInfo {
+  const provider = providers.find((candidate) => candidate.id === choice.providerId);
   return {
-    provider: { id: providerId, name: provider?.displayName ?? providerId, ...(provider?.kind === undefined ? {} : { kind: provider.kind }) },
-    modelId,
+    provider: { id: choice.providerId, name: provider?.displayName ?? choice.providerId, ...(provider?.kind === undefined ? {} : { kind: provider.kind }) },
+    modelId: choice.modelId,
+    thinkingLevel: choice.thinkingLevel,
   };
 }
 

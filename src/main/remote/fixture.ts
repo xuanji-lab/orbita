@@ -239,13 +239,16 @@ const DDPM_UNSIGNED: readonly Row[] = [
   { title: "看一下 disk usage", ago: 5 * DAY },
 ];
 
-/** 用 Orbita 与自己的服务跑的（服务商是编的）：我的一条在跑、一条做完等我、一条执行器停了；Sam Lee 的一条在跑 */
+/**
+ * 用 Orbita 与自己的服务跑的（服务商是编的）：我的一条在跑、一条做完等我、一条执行器停了；Sam Lee 的一条在跑。
+ * 做完等我的那条是新助手记下的（带上一轮的思考档），其余是老助手的样子（没有档）
+ */
 const NORTHWIND: RemoteAgentInfo = { provider: { id: "northwind", name: "Northwind AI" }, modelId: "northwind-coder-2" };
 const KESTREL: RemoteAgentInfo = { provider: { id: "kestrel", name: "Kestrel" }, modelId: "kestrel-large" };
 const SAM_SERVICE: RemoteAgentInfo = { provider: { id: "harbor", name: "Harbor Models" }, modelId: "harbor-pro" };
 const AGENT_ME: readonly Row[] = [
   { title: "用自己的模型把 sampler.py 的注释改成英文", state: "running", ago: 1 * MIN, agent: NORTHWIND },
-  { title: "用自己的模型整理三张结果表", state: "waiting", ago: 7 * MIN, agent: NORTHWIND },
+  { title: "用自己的模型整理三张结果表", state: "waiting", ago: 7 * MIN, agent: { ...NORTHWIND, thinkingLevel: "high" } },
   { title: "用自己的模型重跑 eval 脚本", state: "failed", ago: 26 * MIN, agent: KESTREL },
 ];
 const AGENT_SAM: readonly Row[] = [{ title: "Check the data pipeline with my own model", state: "running", ago: 2 * MIN, agent: SAM_SERVICE }];

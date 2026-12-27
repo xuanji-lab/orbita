@@ -156,7 +156,8 @@ const DEFAULT_ID = "default";
 /**
  * Claude Code 回 list_models 的那一行（control_response）→ 模型表；别的样子、出错、空表一律 null（用备用表）。
  * 每项要 value（交给 --model 的，过不了 isRemoteModel 的不收）；名字取 displayName，没有就 resolvedModel，再没有就 value；
- * 思考档取 supportedEffortLevels 里认得的。value 为 default 的那项是「默认」（不传 --model）；表里没有就在最前面补一项
+ * 思考档取 supportedEffortLevels 里认得的。value 为 default 的那项是「默认」（不传 --model）；表里没有就在最前面补一项。
+ * 「默认」那项的 resolvedModel 是个 id 或别名时记成 resolves（它眼下指的型号）；写成别的样子的不记
  */
 export function parseClaudeModels(raw: unknown): AgentModel[] | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -171,7 +172,9 @@ export function parseClaudeModels(raw: unknown): AgentModel[] | null {
     if (typeof entry !== "object" || entry === null) continue;
     const id: unknown = Reflect.get(entry, "value");
     if (!isRemoteModel(id) || models.some((model) => model.id === id)) continue;
-    models.push({ id, name: nameOf(entry, id), levels: levelsOf(Reflect.get(entry, "supportedEffortLevels")), isDefault: id === DEFAULT_ID });
+    const resolves: unknown = Reflect.get(entry, "resolvedModel");
+    const pointed = id === DEFAULT_ID && isRemoteModel(resolves) && resolves !== DEFAULT_ID ? { resolves } : {};
+    models.push({ id, name: nameOf(entry, id), levels: levelsOf(Reflect.get(entry, "supportedEffortLevels")), isDefault: id === DEFAULT_ID, ...pointed });
     if (models.length >= MAX_MODELS) break;
   }
   if (models.length === 0) return null;
@@ -189,8 +192,9 @@ export function parseStoredModels(raw: unknown): AgentModel[] | null {
     const name: unknown = Reflect.get(entry, "name");
     const levels: unknown = Reflect.get(entry, "levels");
     const isDefault: unknown = Reflect.get(entry, "isDefault");
+    const resolves: unknown = Reflect.get(entry, "resolves");
     if (!isRemoteModel(id) || typeof name !== "string" || name === "" || !Array.isArray(levels) || typeof isDefault !== "boolean") return null;
-    models.push({ id, name: name.slice(0, MAX_MODEL_NAME), levels: levelsOf(levels), isDefault });
+    models.push({ id, name: name.slice(0, MAX_MODEL_NAME), levels: levelsOf(levels), isDefault, ...(isDefault && isRemoteModel(resolves) ? { resolves } : {}) });
   }
   return models.length > MAX_MODELS ? models.slice(0, MAX_MODELS) : models;
 }

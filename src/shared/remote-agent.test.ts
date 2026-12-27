@@ -93,6 +93,15 @@ describe("摘要里的 agent", () => {
     strictEqual(parseRemoteAgentInfo({ provider: { id: "x", name: "X" }, modelId: "has space" }), null);
     strictEqual(parseRemoteAgentInfo("nope"), null);
   });
+  it("新助手记的上一轮思考档读回来；老助手没有、或认不得的档都当没有，摘要照旧", () => {
+    deepStrictEqual(parseRemoteAgentInfo({ provider: { id: "acme", name: "Acme" }, modelId: "m", thinkingLevel: "max" }), {
+      provider: { id: "acme", name: "Acme" },
+      modelId: "m",
+      thinkingLevel: "max",
+    });
+    deepStrictEqual(parseRemoteAgentInfo({ provider: { id: "acme", name: "Acme" }, modelId: "m" }), { provider: { id: "acme", name: "Acme" }, modelId: "m" });
+    deepStrictEqual(parseRemoteAgentInfo({ provider: { id: "acme", name: "Acme" }, modelId: "m", thinkingLevel: "loud" }), { provider: { id: "acme", name: "Acme" }, modelId: "m" });
+  });
   it("引擎：缺 agent 就是 Claude Code", () => {
     strictEqual(engineOf({}), "claude-code");
     strictEqual(engineOf(null), "claude-code");

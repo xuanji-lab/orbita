@@ -199,7 +199,7 @@ describe("交给互联电脑：这个账号没有 Claude Code，用我自己的�
       const row = listed.workspaces.flatMap((workspace) => workspace.sessions).find((session) => session.id === sessionId);
       assert.equal(row?.byAgent, true, "teammates see it as started by the agent");
       assert.equal(row?.author?.id, ME_ID, "signed as the person");
-      assert.deepEqual(row?.agent, { provider: { name: "我的服务", kind: "openai", id: "canned" }, modelId: "canned-model" });
+      assert.deepEqual(row?.agent, { provider: { name: "我的服务", kind: "openai", id: "canned" }, modelId: "canned-model", thinkingLevel: "off" });
       const ledger = await readFile(join(h.rig.home, ".orbita-shared", "ledger.jsonl"), "utf8");
       assert.ok(ledger.split("\n").some((line) => line.includes(sessionId) && line.includes('"kind": "start"') && line.includes('"via": "agent"')), ledger);
 

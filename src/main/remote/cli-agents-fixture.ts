@@ -50,13 +50,19 @@ const UPDATES: Readonly<Record<string, Scripted>> = {
   nuc: { kind: "refuse", reason: "busy" },
 };
 
+/**
+ * 编的表，每一种对法各有一行：默认（说了指向哪个）、四个别名、Orbita 认得的具体 id、带快照日期的 id、[1m] 用法、Orbita 认不得的一个
+ */
 const AGENT_LIST: readonly AgentModel[] = [
-  { id: "default", name: "Default (recommended)", levels: ["low", "medium", "high", "xhigh", "max"], isDefault: true },
+  { id: "default", name: "Default (recommended)", levels: ["low", "medium", "high", "xhigh", "max"], isDefault: true, resolves: "claude-opus-5-5" },
   { id: "fable", name: "Fable", levels: ["low", "medium", "high", "xhigh", "max"], isDefault: false },
   { id: "opus", name: "Opus", levels: ["low", "medium", "high", "xhigh", "max"], isDefault: false },
   { id: "sonnet", name: "Sonnet", levels: ["low", "medium", "high"], isDefault: false },
   { id: "sonnet[1m]", name: "Sonnet (1M context)", levels: ["low", "medium", "high"], isDefault: false },
   { id: "haiku", name: "Haiku", levels: [], isDefault: false },
+  { id: "claude-opus-4-6", name: "claude-opus-4-6", levels: ["low", "medium", "high", "max"], isDefault: false },
+  { id: "claude-sonnet-5-5-20261120", name: "Sonnet 5.5 (2026-11-20)", levels: ["low", "medium", "high", "xhigh", "max"], isDefault: false },
+  { id: "kestrel-large", name: "Kestrel Large", levels: ["low", "high"], isDefault: false },
 ];
 
 const FROM_AGENT = new Set(["gpubox"]);

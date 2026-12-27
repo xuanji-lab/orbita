@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { RUNNER_VERSION, runnerFileName, type LinkedPlace } from "../../shared/remote-agent.ts";
+import type { ThinkingLevel } from "../../shared/thinking.ts";
 import { cannedModel, runnerPackage, runnerScript, testProvider, TEST_KEY, type Step } from "./agent-test-rig.ts";
 import { startAgentTurn } from "./agent-turns.ts";
 import { followRequest, parseFollowEvent, type FollowEvent } from "./follow.ts";
@@ -118,7 +119,7 @@ async function assertKeyNowhere(rig: TestRig): Promise<number> {
   return files.length;
 }
 
-async function agentStart(rig: TestRig, runner: string, workDir: string, sessionId: string, prompt: string, url: string, who = ME, place?: LinkedPlace) {
+async function agentStart(rig: TestRig, runner: string, workDir: string, sessionId: string, prompt: string, url: string, who = ME, place?: LinkedPlace, thinkingLevel: ThinkingLevel = "off") {
   return startAgentTurn(rig.exec, "local", {
     dir: workDir,
     sessionId,
@@ -127,7 +128,7 @@ async function agentStart(rig: TestRig, runner: string, workDir: string, session
     provider: testProvider(url),
     label: { name: "我的服务", kind: "openai" },
     modelId: "canned-model",
-    thinkingLevel: "off",
+    thinkingLevel,
     ...who,
     ...(place === undefined ? {} : { place }),
   });
@@ -353,7 +354,13 @@ describe("用自己的模型跑的回合（真回合引擎 + 回环上的假模�
       const one = await agentStart(rig, runner, workDir, SID, "第一句", model.url);
       assert.ok(one.started);
       await waitEnd(rig, SID, one.turnId);
-      const two = await agentStart(rig, runner, workDir, SID, "第二句", model.url);
+      const helperPath = await ensureHelper(rig.exec, "local");
+      const listed = async () =>
+        (await callHelper<{ workspaces: { sessions: { id: string; state: string; title: string; author: unknown; agent?: unknown }[] }[] }>(rig.exec, "local", helperPath, { cmd: "list", args: {} })).workspaces
+          .flatMap((workspace) => workspace.sessions)
+          .find((session) => session.id === SID);
+      assert.deepEqual((await listed())?.agent, { provider: { name: "我的服务", kind: "openai", id: "canned" }, modelId: "canned-model", thinkingLevel: "off" });
+      const two = await agentStart(rig, runner, workDir, SID, "第二句", model.url, ME, undefined, "high");
       assert.ok(two.started);
       await waitEnd(rig, SID, two.turnId);
       const log = (await readFile(join(rig.home, ".orbita-shared", "agent", SID, "log.jsonl"), "utf8")).trim().split("\n").slice(1);
@@ -362,11 +369,10 @@ describe("用自己的模型跑的回合（真回合引擎 + 回环上的假模�
       assert.ok(log[3]?.includes("第二句的回答"));
       const pi = await readdir(join(rig.home, ".orbita-shared", "agent", SID, "pi"), { recursive: true });
       assert.equal(pi.filter((name) => String(name).endsWith(".jsonl")).length, 1, "one pi book, continued");
-      const helperPath = await ensureHelper(rig.exec, "local");
-      const list = await callHelper<{ workspaces: { sessions: { id: string; state: string; author: unknown; agent?: unknown }[] }[] }>(rig.exec, "local", helperPath, { cmd: "list", args: {} });
-      const item = list.workspaces.flatMap((workspace) => workspace.sessions).find((session) => session.id === SID);
+      const item = await listed();
       assert.equal(item?.state, "waiting");
-      assert.deepEqual(item?.agent, { provider: { name: "我的服务", kind: "openai", id: "canned" }, modelId: "canned-model" });
+      assert.equal(item?.title, "第一句");
+      assert.deepEqual(item?.agent, { provider: { name: "我的服务", kind: "openai", id: "canned" }, modelId: "canned-model", thinkingLevel: "high" }, "the last turn's level");
       assert.ok(JSON.stringify(item?.author).includes(ME.identityId));
       await assertKeyNowhere(rig);
     } finally {

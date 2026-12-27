@@ -16,6 +16,7 @@ import { PickerCard, type PickerAgent } from "../settings/PickerCard";
 import { modelChipParts } from "../settings/model-menu";
 import {
   agentChoiceAtOpening,
+  agentChoiceInEffect,
   agentEntryOf,
   agentLineView,
   choiceOnRunner,
@@ -27,7 +28,7 @@ import {
 import { closedProvidersSummary, declaredThinkingLevels, enabledProviders, modelPreferenceById } from "../settings/providers-view-model.ts";
 import { agentUpdateLabels, agentUpdateWords } from "./agent-update-words.ts";
 import { openComputerAgents } from "./agents-open.ts";
-import { useLinkedAgentRunner } from "./linked-agent-runner.ts";
+import type { LinkedAgentRunner } from "./linked-agent-runner.ts";
 import type { RemoteChoice } from "./remote-choice.ts";
 import type { RemoteEnginePick } from "./remote-engine-pick.ts";
 import { runnerMemoryOf, setRunnerMemory } from "./runner-memory.ts";
@@ -68,6 +69,8 @@ export function LinkedPicker(props: {
   onPick: (next: RemoteEnginePick) => void;
   choice: RemoteChoice;
   onChoice: (next: RemoteChoice) => void;
+  /** 那台电脑上的 Claude Code（模型表、版本、更新）：会话那一层也按它的模型表算发出去的档 */
+  claude: LinkedAgentRunner;
   /** 新开一条本机会话会用的那个 */
   newSessionModel: ModelPair | null;
   onOpenCloudSettings: () => void;
@@ -77,7 +80,7 @@ export function LinkedPicker(props: {
   const { plan, pick, host } = props;
   const listed = useMemo(() => props.providers.filter((provider) => plan.providerIds.includes(provider.id)), [props.providers, plan.providerIds]);
   const [gone, setGone] = useState(false);
-  const claude = useLinkedAgentRunner(host, "claude-code");
+  const { claude } = props;
   const runner: RunnerId = pick?.kind === "claude-code" ? "claude-code" : "orbita";
   const levelsOf = (providerId: string, modelId: string) =>
     modelThinkingLevels(modelId, props.catalog, null, modelPreferenceById(listed, providerId), declaredThinkingLevels(listed, providerId, modelId));
@@ -93,7 +96,8 @@ export function LinkedPicker(props: {
 
   const chooseOrbita = (providerId: string, modelId: string, thinkingLevel: ReturnType<typeof defaultThinkingLevel>): void => {
     const choice = { providerId, modelId, thinkingLevel };
-    setRunnerMemory(host, "orbita", { kind: "orbita", choice });
+    // 已开的会话里换的只属于这条会话，不带到别的新会话里去
+    if (props.unsent) setRunnerMemory(host, "orbita", { kind: "orbita", choice });
     props.onPick({ kind: "orbita", choice });
   };
   const chooseClaude = (model: string | null, effort: RemoteEffort | null): void => {
@@ -118,8 +122,7 @@ export function LinkedPicker(props: {
             id: "claude-code",
             name: claudeName,
             models: claude.models,
-            model: props.choice.model,
-            effort: props.choice.effort,
+            ...agentChoiceInEffect(props.choice, claude.models),
             line: {
               fact: lineView.fact,
               raw: lineView.raw && words.failure !== null ? words.failure : null,
