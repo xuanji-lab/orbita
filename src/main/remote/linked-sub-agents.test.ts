@@ -48,5 +48,7 @@ describe("linkedSubAgentsOf：开那一轮前说清 Claude Code 能不能接子�
     const [agent] = linkedSubAgentsOf({ probe: probeOf(), host: { claudePath: "/opt/claude/bin/claude", claudeConfigDir: "/srv/claude-team" }, models });
     assert.equal(agent?.path, "/opt/claude/bin/claude");
     assert.equal(agent?.configDir, "/srv/claude-team");
+    const [relative] = linkedSubAgentsOf({ probe: probeOf(), host: { claudePath: "bin/claude", claudeConfigDir: null }, models });
+    assert.equal(relative?.path, undefined, "a relative path is not passed on");
   });
 });

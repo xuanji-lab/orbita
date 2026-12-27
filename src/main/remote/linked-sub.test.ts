@@ -306,4 +306,49 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await rig.cleanup();
     }
   });
+  test("助手只认对的请求：发起会话得是 Orbita 在这台上跑的、有署名的主人；只认登记过的智能体；接着的得是这条发起会话起的；查状态得是最近那一轮；出错的结果按失败报", async () => {
+    const rig = await makeTestRig();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((done) => (release = done));
+    const model = await cannedModel([[{ text: "等着" }, { hold: held }]]);
+    try {
+      const ctx = await prepare(rig);
+      await plan(rig, [
+        { session: { type: "user", message: { role: "user", content: "task" } } },
+        { out: { type: "result", subtype: "error_during_execution", is_error: true, result: "Credit balance is too low" } },
+      ]);
+      const call = (cmd: string, args: Record<string, unknown>) => callHelper<{ sessionId: string; turnId: string; state?: string; done?: boolean }>(rig.exec, "local", ctx.helper, { cmd, args });
+      const code = (want: string) => (error: unknown) => error instanceof HelperCallError && error.code === want;
+      const parent = await start(rig, ctx, PARENT, "起", model.url, [CLAUDE]);
+      assert.ok(parent.started);
+      await waitFor(async () => model.requests() >= 1, 20_000, "parent turn is live");
+      await assert.rejects(call("sub-start", { parentId: PARENT2, agent: "claude-code", task: "t" }), code("not-found"), "not a session Orbita runs here");
+      await assert.rejects(call("sub-start", { parentId: PARENT, agent: "codex", task: "t" }), code("invalid"), "only listed agents");
+      await assert.rejects(call("sub-start", { parentId: PARENT, agent: "claude-code", task: "t", continue: "cccccccc-3333-4333-8333-cccccccccccc" }), code("not-found"), "continue only what this parent started");
+      assert.equal(await exists(join(rig.root, "claude-argv.txt")), false, "none of these started anything");
+
+      const sub = await call("sub-start", { parentId: PARENT, agent: "claude-code", task: "会出错的活" });
+      await waitFor(async () => (await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId)?.sub?.state !== "running", 20_000, "the sub-session ended");
+      await assert.rejects(call("sub-state", { parentId: PARENT, sessionId: sub.sessionId, turnId: "000000000000" }), code("invalid"), "only its latest turn");
+      const state = await call("sub-state", { parentId: PARENT, sessionId: sub.sessionId, turnId: sub.turnId });
+      assert.equal(state.state, "failed", "an error result is a failure, not done");
+      assert.equal((await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId)?.sub?.state, "failed");
+
+      const shared = join(rig.home, ".orbita-shared");
+      const drop = async (file: string, keep: (line: string) => boolean) => {
+        const text = await readFile(join(shared, file), "utf8").catch(() => "");
+        await writeFile(join(shared, file), text.split("\n").filter(keep).join("\n"), "utf8");
+      };
+      await drop("ledger.jsonl", (line) => !line.includes(PARENT));
+      const owners = JSON.parse(await readFile(join(shared, "owners.json"), "utf8")) as { owners: { sessionId: string }[] };
+      await writeFile(join(shared, "owners.json"), JSON.stringify({ owners: owners.owners.filter((entry) => entry.sessionId !== PARENT) }), "utf8");
+      await assert.rejects(call("sub-start", { parentId: PARENT, agent: "claude-code", task: "t" }), code("not-owner"), "a parent nobody signed starts no sub-session");
+      release();
+      await waitEnd(rig, PARENT, parent.turnId);
+    } finally {
+      release();
+      await model.close();
+      await rig.cleanup();
+    }
+  });
 });

@@ -23,13 +23,13 @@ const sub = (id: string, state: "running" | "done" | "failed" | "stopped", paren
 describe("互联电脑会话的子会话那一栏", () => {
   const snapshot: RemoteSnapshot = {
     workspaces: [
-      workspace([row(PARENT), sub("s1", "running"), sub("s2", "done"), sub("s3", "failed"), sub("s4", "stopped", PARENT, { id: "sam", name: "Sam" }), sub("x", "done", OTHER)]),
       workspace([sub("elsewhere", "done")], "/other"),
+      workspace([row(PARENT), sub("s1", "running"), sub("s2", "done"), sub("s3", "failed"), sub("s4", "stopped", PARENT, { id: "sam", name: "Sam" }), sub("x", "done", OTHER)]),
     ],
   };
   const parent = { host: "gpubox", dir: "/w", sessionId: PARENT };
 
-  it("只列这条会话的、同一个工作区里的；每条带打开它的目标（队友开的那条只读）", () => {
+  it("只列这条会话的、同一个工作区里的（同一台电脑上别的工作区不算）；每条带打开它的目标（队友开的那条只读）", () => {
     const rows = linkedSubsOf(snapshot, parent);
     deepStrictEqual(rows.map((each) => [each.id, each.sub.state]), [["s1", "running"], ["s2", "done"], ["s3", "failed"], ["s4", "stopped"]]);
     strictEqual(rows[0]?.target.sessionId, "s1");
@@ -52,6 +52,7 @@ describe("互联电脑会话的子会话那一栏", () => {
   it("每一行：状态原样四种；第一行标哪个智能体、哪个型号；第二行按状态说", () => {
     strictEqual(linkedSubWho({ agent: "claude-code", model: "opus" }), "Claude Code · opus");
     strictEqual(linkedSubWho({ agent: "claude-code" }), "Claude Code");
+    strictEqual(linkedSubWho({ agent: "claude-code", model: "default" }), "Claude Code");
     for (const state of ["running", "done", "failed", "stopped"] as const) strictEqual(linkedSubRowState({ state }), state);
     const who = "Claude Code · opus";
     strictEqual(linkedSubSecondLine({ state: "running" }, who, en).text, "Claude Code · opus is working");

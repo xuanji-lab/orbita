@@ -56,7 +56,8 @@ describe("linked_subsession：交给那台电脑上的命令行智能体", () =>
       ["unknown", /does not know whether Claude Code is installed and signed in/],
       ["not-installed", /not installed for this account/],
     ] as const) {
-      const starter = fakeStarter([]);
+      const starter = fakeStarter([{ done: true, state: "done", text: "不该有" }]);
+      assert.throws(() => subRequestOf(subOf(state), { task: "做点事" }), why);
       await assert.rejects(run(subOf(state), starter, { task: "做点事" }), (error: Error) => why.test(error.message) && /Settings › Interconnect/.test(error.message) && /do not install it or sign in yourself/.test(error.message));
       assert.equal(starter.started.length, 0, state);
     }
