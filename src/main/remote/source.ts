@@ -193,7 +193,15 @@ function parseHelperWorkspace(raw: unknown): HelperWorkspace | null {
     const mirror = parseHelperMirror(entry);
     if (mirror !== null) mirrors.push(mirror);
   }
-  return { id, dir, name, missing: Reflect.get(raw, "missing") === true, sessions, mirrors, attached: parseHelperAttached(Reflect.get(raw, "attached")) };
+  return {
+    id,
+    dir,
+    name,
+    missing: Reflect.get(raw, "missing") === true,
+    sessions,
+    mirrors,
+    attached: parseHelperAttached(Reflect.get(raw, "attached")),
+  };
 }
 
 export interface RemoteSyncInput {
@@ -253,6 +261,8 @@ interface HostResult {
   /** 被移除的人（只用于给他们过去的留言署名；老助手不回：空） */
   former: RemoteAuthor[];
   notes: HostNotes;
+  /** 助手能给会话改名、删除（老助手不回） */
+  sessionEdits: boolean;
 }
 
 async function syncHost(
@@ -280,7 +290,8 @@ async function syncHost(
   const former = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "former") : null);
   const notes = parseHelperNotes(typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null, cachedNotes);
   await pictures?.syncHost(exec, host, helperPath, typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes };
+  const sessionEdits = typeof data === "object" && data !== null && Reflect.get(data, "sessionEdits") === true;
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -373,6 +384,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           ...(workspace.attached === null
             ? {}
             : { attached: workspace.attached.map((entry) => (entry.addedAt === 0 ? entry : { ...entry, addedAt: entry.addedAt - clock.skew })) }),
+          ...(synced.result.sessionEdits ? { sessionEdits: true as const } : {}),
           me,
           connection: { status: "online", syncedAt: now },
           sessions,

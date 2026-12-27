@@ -1231,10 +1231,14 @@ def cmd_list(args):
     for info in agent_list(home, now, authors, dirs, agent_sids):
         if len(by_dir[info["dir"]]) < MAX_SESSIONS_PER_WORKSPACE:
             by_dir[info["dir"]].append(info)
+    titles = session_titles(home)
     result = []
     for entry in workspaces:
         sessions = by_dir[entry["dir"]]
         sessions.sort(key=lambda item: item["lastActiveAt"], reverse=True)
+        for info in sessions:
+            if info["id"] in titles:
+                info["title"] = titles[info["id"]]
         result.append(
             {
                 "id": entry["id"],
@@ -1253,7 +1257,7 @@ def cmd_list(args):
     # 留言跟着 list 走：指纹（notesSig）没变只多一次 stat。名册每次都回：留言里只有 id，改名不必等留言文件变
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
     marks = picture_marks(read_entries_raw(home, "people"))
-    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud,
+    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
             "people": with_picture_marks(people_list(people), marks),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
 
@@ -8085,6 +8089,277 @@ def cmd_run_agent(lock_fd_text, read_fd_text, sid, turn_id):
     return 0
 
 
+# 改名与删除：只给开会话的人（owners.json 里记着的主人），镜像、别人的、未署名的都拒。
+#   titles.json   {"titles": [{"sessionId", "title", "by", "at"}]}：改过名的会话，list 拿它盖住自动的标题。
+#                 Claude Code 与 Orbita 的会话同一份，命令行智能体的文件与 agent/<sid>/session.json 都不动
+#   deleted/<sid>.<毫秒>/  删掉的会话：它的文件原样挪进来，deleted.json 记着各自从哪来、谁删的、何时删的；
+#                 DELETED_KEEP_MS 之后由随便哪一次助手调用顺手删掉（没有常驻进程）。deleted-list 列，session-restore 挪回去
+# 老助手不读 titles.json、不看 deleted/：老客户端看到的是自动的标题；删掉的会话的文件已经不在原处，老助手也列不出来
+DELETED_KEEP_MS = 30 * 24 * 3600 * 1000
+DELETED_MANIFEST = "deleted.json"
+DELETED_NAME_RE = re.compile(r"^([0-9a-fA-F-]{36})\.([0-9]{1,16})$")
+
+
+def deleted_root(home):
+    return os.path.join(shared_dir(home), "deleted")
+
+
+def session_titles(home):
+    out = {}
+    for entry in read_entries_raw(home, "titles"):
+        sid = entry.get("sessionId")
+        title = entry.get("title")
+        if is_uuid(sid) and isinstance(title, str) and title.strip():
+            out[sid] = clean_str(title, MAX_TITLE)
+    return out
+
+
+def clean_title(value):
+    if not isinstance(value, str):
+        raise HelperError("invalid", "title must be a string")
+    text = " ".join("".join(ch for ch in value if ch.isspace() or (ord(ch) >= 32 and ord(ch) != 127)).split())
+    if len(text) > MAX_TITLE:
+        raise HelperError("invalid", "title is over " + str(MAX_TITLE) + " characters")
+    return text
+
+
+def claude_session_paths(home, sid):
+    # 同一个 id 可能有几份（桌面应用分叉会复制历史）：全算这条会话的；旁边同名的文件夹是它的子智能体与工具结果
+    projects = os.path.join(home, ".claude", "projects")
+    try:
+        names = sorted(os.listdir(projects))
+    except OSError:
+        return []
+    found = []
+    for project in names:
+        path = os.path.join(projects, project, sid + ".jsonl")
+        if os.path.isfile(path) and not os.path.islink(path):
+            found.append(path)
+    return found
+
+
+def own_session(home, sid, identity_id):
+    # 回 (kind, 要挪走的路径们, 会话文件)；不在任何登记的工作区里的不认（不替别处的会话做主）
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    registered = [entry["dir"] for entry in read_workspaces(home)]
+    info = agent_session_info(home, sid)
+    log = os.path.join(agent_dir(home, sid), "log.jsonl")
+    if info is not None and os.path.isfile(log):
+        if workspace_of(info["dir"], registered) is None:
+            raise HelperError("not-found", "session is not inside any registered workspace")
+        require_owner(home, sid, identity_id, False)
+        return "agent", [agent_dir(home, sid)], log
+    paths = claude_session_paths(home, sid)
+    inside_any = None
+    for path in paths:
+        try:
+            head_objs, _tail = read_windows(path, os.path.getsize(path))
+        except OSError:
+            continue
+        cwd = pick_cwd(head_objs)
+        if cwd is not None and workspace_of(cwd, registered) is not None:
+            inside_any = path
+            break
+    if inside_any is None:
+        raise HelperError("not-found", "no session with this id in a shared workspace")
+    require_owner(home, sid, identity_id, False)
+    moved = []
+    for path in paths:
+        moved.append(path)
+        side = path[:-len(".jsonl")]
+        if os.path.isdir(side) and not os.path.islink(side):
+            moved.append(side)
+    return "claude", moved, inside_any
+
+
+def session_running(home, sid, kind, transcript):
+    if live_turn(home, sid) is not None:
+        return True
+    if kind != "claude":
+        return False
+    # 有人在终端里直接跑 claude：会话文件两分钟内动过、停在用户行或工具调用上
+    try:
+        size = os.path.getsize(transcript)
+        mtime = os.stat(transcript).st_mtime
+        head_objs, tail_objs = read_windows(transcript, size)
+    except OSError:
+        return False
+    return classify_state(last_message_line(tail_objs, head_objs), mtime, time.time()) == "running"
+
+
+def cmd_session_rename(args):
+    sid = args.get("sessionId")
+    title = clean_title(args.get("title"))
+    home = os.path.expanduser("~")
+    by = require_identity(home, args)
+    own_session(home, sid, by["id"])
+
+    def mutate(entries):
+        kept = [entry for entry in entries if entry.get("sessionId") != sid]
+        if title:
+            kept.append({"sessionId": sid, "title": title, "by": by["id"], "at": now_ms()})
+        return kept, {"title": title or None}
+
+    return mutate_entries(home, "titles", mutate)
+
+
+def move_path(source, target):
+    try:
+        os.rename(source, target)
+    except OSError:
+        shutil.move(source, target)
+
+
+def cmd_session_delete(args):
+    sid = args.get("sessionId")
+    home = os.path.expanduser("~")
+    by = require_identity(home, args)
+    kind, paths, transcript = own_session(home, sid, by["id"])
+    locks = os.path.join(shared_dir(home), "locks")
+    ensure_dir0700(locks)
+    # 回合的锁拿得到 = 此刻没有回合在跑，也挡住删到一半有人起回合（start / agent-start 拿不到锁回 busy）
+    lock_fd = os.open(os.path.join(locks, sid + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise HelperError("running", "a turn of this session is running; stop it first")
+        if session_running(home, sid, kind, transcript):
+            raise HelperError("running", "a turn of this session is running; stop it first")
+        runs = os.path.join(shared_dir(home), "runs", sid)
+        if os.path.isdir(runs) and not os.path.islink(runs):
+            paths = paths + [runs]
+        at = now_ms()
+        titles = session_titles(home)
+        ensure_dir0700(deleted_root(home))
+        folder = os.path.join(deleted_root(home), sid + "." + str(at))
+        os.mkdir(folder, 0o700)
+        moves = [{"from": path, "name": str(index) + "-" + os.path.basename(path)} for index, path in enumerate(paths)]
+        manifest = {"sessionId": sid, "kind": kind, "by": by["id"], "deletedAt": at, "moves": moves,
+                    "dir": "", "title": titles.get(sid, "")}
+        if kind == "agent":
+            info = agent_session_info(home, sid) or {}
+            manifest["dir"] = clean_str(info.get("dir"), 512)
+            manifest["title"] = manifest["title"] or clean_str(info.get("title"), MAX_TITLE)
+        else:
+            try:
+                head_objs, tail_objs = read_windows(transcript, os.path.getsize(transcript))
+                manifest["dir"] = pick_cwd(head_objs) or ""
+                manifest["title"] = manifest["title"] or pick_title(head_objs, tail_objs)
+            except OSError:
+                pass
+        write_private_json(os.path.join(folder, DELETED_MANIFEST), manifest)
+        for move in moves:
+            move_path(move["from"], os.path.join(folder, move["name"]))
+    finally:
+        os.close(lock_fd)
+    return {"deleted": sid, "purgeAt": at + DELETED_KEEP_MS}
+
+
+def deleted_entries(home):
+    try:
+        names = sorted(os.listdir(deleted_root(home)))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        match = DELETED_NAME_RE.match(name)
+        folder = os.path.join(deleted_root(home), name)
+        if match is None or not is_uuid(match.group(1)) or os.path.islink(folder) or not os.path.isdir(folder):
+            continue
+        manifest = read_small_json(os.path.join(folder, DELETED_MANIFEST))[0]
+        at = manifest.get("deletedAt") if isinstance(manifest, dict) else None
+        if not isinstance(at, int) or isinstance(at, bool) or at <= 0:
+            try:
+                at = int(os.stat(folder).st_mtime * 1000)
+            except OSError:
+                continue
+        out.append({"folder": folder, "sessionId": match.group(1), "deletedAt": at,
+                    "manifest": manifest if isinstance(manifest, dict) else None})
+    return out
+
+
+def sweep_deleted(home, now=None):
+    now = now_ms() if now is None else now
+    gone = []
+    for entry in deleted_entries(home):
+        if now - entry["deletedAt"] >= DELETED_KEEP_MS:
+            shutil.rmtree(entry["folder"], ignore_errors=True)
+            gone.append(entry["sessionId"])
+    if not gone:
+        return
+    left = set(entry["sessionId"] for entry in deleted_entries(home))
+    doomed = set(sid for sid in gone if sid not in left and not claude_session_paths(home, sid)
+                 and agent_session_info(home, sid) is None)
+    if not doomed:
+        return
+    titles = read_entries_raw(home, "titles")
+    if any(entry.get("sessionId") in doomed for entry in titles):
+        mutate_entries(home, "titles", lambda entries: ([entry for entry in entries if entry.get("sessionId") not in doomed], None))
+
+
+def cmd_deleted_list(args):
+    home = os.path.expanduser("~")
+    require_identity(home, args)
+    names = read_names(home)
+    out = []
+    for entry in deleted_entries(home):
+        manifest = entry["manifest"] or {}
+        out.append({
+            "sessionId": entry["sessionId"],
+            "deletedAt": entry["deletedAt"],
+            "purgeAt": entry["deletedAt"] + DELETED_KEEP_MS,
+            "title": clean_str(manifest.get("title"), MAX_TITLE),
+            "dir": clean_str(manifest.get("dir"), 512),
+            "by": me_of(names, manifest.get("by")),
+        })
+    out.sort(key=lambda item: item["deletedAt"], reverse=True)
+    return {"deleted": out}
+
+
+def restore_target_ok(home, path):
+    if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+        return False
+    real_parent = os.path.realpath(os.path.dirname(path))
+    roots = [os.path.realpath(os.path.join(home, ".claude", "projects")),
+             os.path.realpath(os.path.join(shared_dir(home), "agent")),
+             os.path.realpath(os.path.join(shared_dir(home), "runs"))]
+    return any(real_parent == root or real_parent.startswith(root + "/") for root in roots)
+
+
+def cmd_session_restore(args):
+    sid = args.get("sessionId")
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    home = os.path.expanduser("~")
+    by = require_identity(home, args)
+    candidates = [entry for entry in deleted_entries(home) if entry["sessionId"] == sid and entry["manifest"] is not None]
+    if not candidates:
+        raise HelperError("not-found", "nothing deleted with this id")
+    entry = max(candidates, key=lambda item: item["deletedAt"])
+    owner = session_owners(home, read_names(home)).get(sid)
+    if owner is None or owner["id"] != by["id"]:
+        raise HelperError("not-owner", "only the person who started this session can restore it")
+    moves = entry["manifest"].get("moves")
+    if not isinstance(moves, list):
+        raise HelperError("invalid", "the record of this deletion is damaged")
+    plan = []
+    for move in moves:
+        name = clean_str(move.get("name") if isinstance(move, dict) else None, 300)
+        source = os.path.join(entry["folder"], name)
+        target = move.get("from") if isinstance(move, dict) else None
+        if name in ("", ".", "..", DELETED_MANIFEST) or not restore_target_ok(home, target) or os.path.dirname(source) != entry["folder"] or not os.path.lexists(source):
+            raise HelperError("invalid", "the record of this deletion is damaged")
+        if os.path.lexists(target):
+            raise HelperError("exists", "something is already at " + target[:160])
+        plan.append((source, target))
+    for source, target in plan:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        move_path(source, target)
+    shutil.rmtree(entry["folder"], ignore_errors=True)
+    return {"restored": sid}
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--enrol":
         # authorized_keys 里临时钥那一行的固定命令（argv 只有本助手写进去的 id）；stdin 是一行公钥，回一行 JSON
@@ -8116,6 +8391,10 @@ def main():
         sweep_invites(os.path.expanduser("~"))
     except Exception:
         pass  # 收拾不成不挡这一次的请求，下次再收拾
+    try:
+        sweep_deleted(os.path.expanduser("~"))
+    except Exception:
+        pass
     # 第一行是请求；之后的字节是数据体（mirror-push），留在 sys.stdin.buffer 里给它读
     line = sys.stdin.buffer.readline(MAX_REQUEST_LINE + 1)
     if not line.endswith(b"\n"):
@@ -8193,6 +8472,10 @@ def main():
         "agent-read": cmd_agent_read,
         "sign-in-start": cmd_sign_in_start,
         "claude-models": cmd_claude_models,
+        "session-rename": cmd_session_rename,
+        "session-delete": cmd_session_delete,
+        "session-restore": cmd_session_restore,
+        "deleted-list": cmd_deleted_list,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)

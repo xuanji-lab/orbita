@@ -420,7 +420,7 @@ export type CloudRemovePersonResult =
 
 // 共享出去的只是只读副本：发话、停都只在主人这边。停止共享删掉互联电脑上的副本（别人已经看过的收不回）。
 
-/** id 取自侧栏快照的 RemoteWorkspace.id */
+/** id 取自侧栏快照的 RemoteWorkspace.id；localWorkspaceId 也可以是单独共享一条会话的关联键（cloud-mirror.ts 的 sessionLinkKey） */
 export interface CloudLinkArgs {
   localWorkspaceId: string;
   computerId: string;
@@ -429,7 +429,8 @@ export interface CloudLinkArgs {
 
 /**
  * - offline：没共享上，什么都没记
- * - already-linked：一个本地工作区至多共享到一处
+ * - already-linked：一个本地工作区（或单独共享的一条会话）至多共享到一处
+ * - not-found：本机没有这个工作区；单独共享时：没有这条会话，或它不能单独成一份副本（子会话），或它所在的工作区已经共享着
  * - invalid：互联电脑上的助手跑不了或回了意外的东西，detail 是原话
  */
 export type CloudLinkResult =
@@ -740,8 +741,9 @@ export function isPersonId(value: unknown): value is string {
 }
 
 /** 会拼进配置、日志，白名单比转义可靠 */
+/** 本机工作区的 id，或单独共享一条会话的关联键（cloud-mirror.ts 的 sessionLinkKey） */
 function isLocalWorkspaceId(value: unknown): value is string {
-  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+  return typeof value === "string" && /^(?:session:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 }
 
 export function isCloudLinkArgs(value: unknown): value is CloudLinkArgs {

@@ -41,8 +41,11 @@ import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
 import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
-import { moveTargetItems, referredSessionIds } from "./session-menu-items.ts";
+import { moveTargetItems, referredSessionIds, type LinkedShareScope } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
+import { shareStateLine } from "./share-text.ts";
+import { linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
+import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
 import { childDir, cloudFolderItems, nextHome } from "../features/remote/cloud-folder-menu.ts";
 import { fetchCloudFolder } from "../features/remote/cloud-folder-fetch.ts";
@@ -283,6 +286,8 @@ export function Sidebar(props: {
   const chatShare = { targets: chatShareTargets(cloudLinks, session.workspaces), onToTask: props.onChatToTask };
   // 被共享着的会话引用、开给了同伴的（不在共享着的工作区里）：行尾画「经引用」，菜单给「留在本地」
   const referredIds = useMemo(() => referredSessionIds(session.sessions, cloudLinks), [session.sessions, cloudLinks]);
+  const teams = useTeams();
+  const { onOpenCloudSettings } = props;
   // 收起态页头点「新任务」（App 发的 nonce 信号）：展开后 TASKS 组跟着展开，
   // 新会话不落进收着的组里（与工具栏左胶囊「新任务」同一条纪律，信号从 App 来）
   useEffect(() => {
@@ -625,8 +630,10 @@ export function Sidebar(props: {
     return null;
   }
 
+  const linkedShare: LinkedShareScope = { remote, teams, links: cloudLinks, now, onOpenCloudSettings };
   return (
     <ReferredContext.Provider value={referredIds}>
+    <LinkedShareContext.Provider value={linkedShare}>
     <aside
       ref={asideRef}
       className="sidebar"
@@ -1138,12 +1145,25 @@ export function Sidebar(props: {
         zIndex: 5,
       }}
     />
+    </LinkedShareContext.Provider>
     </ReferredContext.Provider>
   );
 }
 
+/** 会话行就地改名的输入框：高度不超过标题那一行，左右的内边距用负外边距抵掉，字与标题从同一处起 */
+const ROW_EDITOR_STYLE: React.CSSProperties = {
+  height: 20,
+  fontSize: "var(--font-size-base)",
+  padding: "0 4px",
+  margin: "0 -4px",
+  width: "calc(100% + 8px)",
+};
+
 /** 被共享着的会话引用、开给了同伴的会话 id（referredByLink）；Sidebar 根上给，会话行读 */
 const ReferredContext = createContext<ReadonlySet<string>>(new Set());
+
+/** 行菜单「共享到互联电脑…」要看的快照、团队与关联；Sidebar 根上给，会话行读。缺席 = 没有这一项 */
+const LinkedShareContext = createContext<LinkedShareScope | undefined>(undefined);
 
 /**
  * 一个工作区，连同它自己的会话。
@@ -2010,6 +2030,59 @@ function SharedWorkspaceGroup(props: {
   const [removeStep, setRemoveStep] = useState(false);
   /** 确认了、互联电脑还没回话：整组变灰、说正在移除，再按什么都不做 */
   const [removing, setRemoving] = useState(false);
+  /** 我的会话行：正在就地改名的那一条、改了名快照还没跟上的、删掉了快照还没跟上的 */
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [pendingTitles, setPendingTitles] = useState<ReadonlyMap<string, { title: string; from: string }>>(new Map());
+  const [deletedIds, setDeletedIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (pendingTitles.size === 0) return;
+    const current = new Map(workspace.sessions.map((s) => [s.id, s.title]));
+    const kept = [...pendingTitles].filter(([id, pending]) => current.get(id) === pending.from);
+    if (kept.length !== pendingTitles.size) setPendingTitles(new Map(kept));
+  }, [pendingTitles, workspace.sessions]);
+  useEffect(() => {
+    if (deletedIds.size === 0) return;
+    const still = new Set(workspace.sessions.map((s) => s.id));
+    if ([...deletedIds].every((id) => still.has(id))) return;
+    setDeletedIds(new Set([...deletedIds].filter((id) => still.has(id))));
+  }, [deletedIds, workspace.sessions]);
+  const sessionRef = (session: RemoteSessionSummary): { host: string; dir: string; sessionId: string } => ({ host: workspace.host, dir: workspace.dir, sessionId: session.id });
+  const commitTitle = (session: RemoteSessionSummary, value: string): void => {
+    setRenamingId(null);
+    const title = value.trim().split(/\s+/).join(" ");
+    if (title === session.title) return;
+    if (title !== "") setPendingTitles((current) => new Map([...current, [session.id, { title, from: session.title }]]));
+    const forget = (): void =>
+      setPendingTitles((current) => {
+        const next = new Map(current);
+        next.delete(session.id);
+        return next;
+      });
+    void api.remote
+      .renameSession({ ...sessionRef(session), title })
+      .then((result) => {
+        if (result.ok) return;
+        forget();
+        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+      })
+      .catch((cause: unknown) => {
+        forget();
+        props.onNote(cause instanceof Error ? cause.message : String(cause));
+      });
+  };
+  const deleteSession = (session: RemoteSessionSummary): void => {
+    void api.remote
+      .deleteSession(sessionRef(session))
+      .then((result) => {
+        if (result.ok) {
+          setDeletedIds((current) => new Set([...current, session.id]));
+          return;
+        }
+        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+      })
+      .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause)));
+  };
+  const listedSessions = deletedIds.size === 0 ? workspace.sessions : workspace.sessions.filter((s) => !deletedIds.has(s.id));
   const confirmRemove = (): void => {
     if (removing) return;
     setRemoving(true);
@@ -2048,9 +2121,9 @@ function SharedWorkspaceGroup(props: {
   // 收起时组头的进度只数我的（同伴在做什么归「队友」一行与同伴面板；归档了的副本不算，同本地：归档的不在主列表里）
   const agg =
     folded && me !== null
-      ? aggregateRunStates(workspace.sessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me, unreadOf(s))))
+      ? aggregateRunStates(listedSessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me, unreadOf(s))))
       : [];
-  const mine = me === null ? null : myRows(workspace.sessions, me, unreadOf);
+  const mine = me === null ? null : myRows(listedSessions, me, unreadOf);
   const summary = me === null ? null : teammatesSummary(workspace, me);
   const teammatesText = summary === null ? null : teammatesRowText(summary, t);
   const openTeammates = (tab?: "notes"): void => props.chat.onOpenTeammates(workspace.host, workspace.id, tab);
@@ -2086,19 +2159,25 @@ function SharedWorkspaceGroup(props: {
       ...(session.origin?.chat === true ? [t.teammates.chatTip] : []),
       ...(session.origin?.referred === true ? [t.teammates.referredTip] : []),
     ].join("\n");
+    const title = pendingTitles.get(session.id)?.title ?? session.title;
     return (
       <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
-        <NavRow
-          icon={null}
-          label={session.title}
-          hint={hint}
-          active={session.id === props.active.remote}
-          bar={pie ?? undefined}
-          barTitle={state}
-          onClick={() => openChat(session)}
-          onDragStart={(event) => startRefDrag(event, linkedDrag(linkedRefOf(workspace, session)))}
-          style={{ flex: 1, minWidth: 0 }}
-        />
+          <NavRow
+            editor={
+              renamingId === session.id ? (
+                <InlineName editing value={title} onCommit={(value) => commitTitle(session, value)} onCancel={() => setRenamingId(null)} style={ROW_EDITOR_STYLE} />
+              ) : undefined
+            }
+            icon={null}
+            label={title}
+            hint={hint}
+            active={session.id === props.active.remote}
+            bar={pie ?? undefined}
+            barTitle={state}
+            onClick={() => openChat(session)}
+            onDragStart={(event) => startRefDrag(event, linkedDrag(linkedRefOf(workspace, { ...session, title })))}
+            style={{ flex: 1, minWidth: 0 }}
+          />
         <span className="task-row-tail">
           <span className="task-row-rest" aria-hidden="true">
             {session.origin?.referred === true && (
@@ -2122,6 +2201,9 @@ function SharedWorkspaceGroup(props: {
               </span>
             )}
             <span className="task-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, now, t)}</span>
+          </span>
+          <span className="task-row-acts">
+            <LinkedSessionMenu workspace={workspace} session={session} onRename={() => setRenamingId(session.id)} onDelete={() => deleteSession(session)} />
           </span>
         </span>
       </div>
@@ -2307,6 +2389,56 @@ function SharedWorkspaceGroup(props: {
         </div>
       )}
     </div>
+  );
+}
+
+/** 我的一条互联会话的「⋮」：同本地会话行的那一枚（悬停、键盘聚焦、菜单开着时浮出） */
+function LinkedSessionMenu(props: { workspace: RemoteWorkspace; session: RemoteSessionSummary; onRename: () => void; onDelete: () => void }) {
+  const t = useT();
+  const [step, setStep] = useState<LinkedSessionMenuStep>("main");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = window.setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const items = linkedSessionMenuItems({
+    workspace: props.workspace,
+    session: props.session,
+    t,
+    step,
+    idCopied: copied,
+    onCopyId: (id) => {
+      void navigator.clipboard.writeText(id);
+      setCopied(true);
+    },
+    onRename: props.onRename,
+    onStep: setStep,
+    onDelete: props.onDelete,
+  });
+  return (
+    <Menu
+      items={items}
+      align="end"
+      placement="right"
+      panelMinWidth={160}
+      panelMaxWidth={240}
+      onOpenChange={(open) => {
+        if (!open) setStep("main");
+      }}
+      trigger={({ open, toggle }) => (
+        <IconButton
+          label={t.sidebar.taskActions}
+          size={20}
+          ariaExpanded={open}
+          onClick={toggle}
+          className="reveal"
+          style={{ borderRadius: "var(--radius-xs)", color: open ? "var(--color-text-primary)" : "var(--color-text-tertiary)", opacity: open ? 1 : undefined }}
+        >
+          <Icon name="ellipsis-vertical" size={13} />
+        </IconButton>
+      )}
+    />
   );
 }
 
@@ -2638,9 +2770,56 @@ function NavRow(props: {
   trailing?: React.ReactNode;
   /** 这一行是开合键（「我的全部 N 条」）：给读屏说展开着没有 */
   ariaExpanded?: boolean;
+  /** 就地改名：给了就在标题的位置画它（行不是按钮了），行高、状态槽、标题起点都不变 */
+  editor?: React.ReactNode;
 }) {
   const disabled = props.disabled === true;
   const clickable = !disabled && props.onClick !== undefined;
+  const rowStyle: React.CSSProperties = {
+    display: "flex",
+    alignItems: "center",
+    gap: "var(--space-2)",
+    width: "100%",
+    minHeight: "var(--control-height-md)",
+    margin: "2px 0",
+    padding: "var(--space-1) var(--space-2) var(--space-1) var(--space-1)",
+    border: 0,
+    borderRadius: "var(--radius-sm)",
+    fontFamily: "var(--font-family-base)",
+    fontSize: "var(--font-size-base)",
+    textAlign: "left",
+    cursor: disabled ? "not-allowed" : clickable ? "pointer" : "default",
+    ...props.style,
+  };
+  const slot = (
+    <span
+      title={props.bar !== undefined ? props.barTitle : props.iconTitle}
+      style={{
+        display: "grid",
+        placeItems: "center",
+        flex: "0 0 auto",
+        width: 14,
+        height: 14,
+        color: disabled ? "var(--color-text-tertiary)" : (props.tone ?? "var(--color-text-secondary)"),
+      }}
+    >
+      {props.leading !== undefined ? (
+        props.leading
+      ) : props.bar !== undefined ? (
+        <StatusPie state={props.bar} />
+      ) : props.icon === null ? null : (
+        <Icon name={props.icon} size={14} strokeWidth={1.8} spin={props.spin ?? false} />
+      )}
+    </span>
+  );
+  if (props.editor !== undefined) {
+    return (
+      <div className="option-row" data-active={props.active || undefined} style={{ ...rowStyle, cursor: "text" }}>
+        {slot}
+        <span style={{ flex: 1, minWidth: 0, display: "flex" }}>{props.editor}</span>
+      </div>
+    );
+  }
   return (
     <button
       type="button"
@@ -2655,44 +2834,11 @@ function NavRow(props: {
       onClick={props.onClick}
       draggable={props.onDragStart !== undefined || undefined}
       onDragStart={props.onDragStart}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "var(--space-2)",
-        width: "100%",
-        minHeight: "var(--control-height-md)",
-        margin: "2px 0",
-        padding: "var(--space-1) var(--space-2) var(--space-1) var(--space-1)",
-        border: 0,
-        borderRadius: "var(--radius-sm)",
-        fontFamily: "var(--font-family-base)",
-        fontSize: "var(--font-size-base)",
-        textAlign: "left",
-        cursor: disabled ? "not-allowed" : clickable ? "pointer" : "default",
-        ...props.style,
-      }}
+      style={rowStyle}
     >
       {/* 行首 14px 状态槽：亮着的状态饼优先（在跑 / 等你 / 跑完没看 / 出错没看），
           否则画静态标记（fork / pin），都没有就留空槽占位——标题才对得齐 */}
-      <span
-        title={props.bar !== undefined ? props.barTitle : props.iconTitle}
-        style={{
-          display: "grid",
-          placeItems: "center",
-          flex: "0 0 auto",
-          width: 14,
-          height: 14,
-          color: disabled ? "var(--color-text-tertiary)" : (props.tone ?? "var(--color-text-secondary)"),
-        }}
-      >
-        {props.leading !== undefined ? (
-          props.leading
-        ) : props.bar !== undefined ? (
-          <StatusPie state={props.bar} />
-        ) : props.icon === null ? null : (
-          <Icon name={props.icon} size={14} strokeWidth={1.8} spin={props.spin ?? false} />
-        )}
-      </span>
+      {slot}
       <span
         style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
       >
@@ -2735,12 +2881,13 @@ function SessionRow(props: {
   const { meta, session } = props;
   const [editing, setEditing] = useState(false);
   const referredIds = useContext(ReferredContext);
-  const { items, beforeToggle, localOnly, chatShared, referred } = useSessionMenu({
+  const linkedShare = useContext(LinkedShareContext);
+  const { items, beforeToggle, localOnly, chatShared, referred, singleShared, wide } = useSessionMenu({
     meta,
     session,
     moveIds: props.moveIds,
     onMove: props.onMove,
-    scope: { shared: props.shared, chatShare: props.chatShare, referred: referredIds.has(meta.id) },
+    scope: { shared: props.shared, chatShare: props.chatShare, referred: referredIds.has(meta.id), linked: linkedShare },
     onRename: () => setEditing(true),
     handoff: props.handoff,
   });
@@ -2769,23 +2916,21 @@ function SessionRow(props: {
 
   return (
     <div className="task-row" style={{ display: "flex", alignItems: "center", gap: 2 }}>
-      {editing ? (
-        <span style={{ flex: 1, minWidth: 0, padding: "var(--space-1)" }}>
-          <InlineName
-            editing
-            value={meta.title}
-            onCommit={(value) => {
-              setEditing(false);
-              session.renameSession(meta.id, value);
-            }}
-            onCancel={() => setEditing(false)}
-            style={{ height: 22, fontSize: "var(--font-size-base)" }}
-          >
-            {null}
-          </InlineName>
-        </span>
-      ) : (
-        <NavRow
+      <NavRow
+          editor={
+            editing ? (
+              <InlineName
+                editing
+                value={meta.title}
+                onCommit={(value) => {
+                  setEditing(false);
+                  session.renameSession(meta.id, value);
+                }}
+                onCancel={() => setEditing(false)}
+                style={ROW_EDITOR_STYLE}
+              />
+            ) : undefined
+          }
           icon={status?.icon ?? null}
           leading={
             props.checkbox === undefined ? undefined : (
@@ -2800,6 +2945,8 @@ function SessionRow(props: {
               ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}`
               : chatShared !== null
                 ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.chatSharedTip(chatShared.name)}`
+              : singleShared !== null
+                ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.share.statusTip(singleShared.computerName, singleShared.cloudWorkspaceName, shareStateLine(singleShared, Date.now(), t))}`
               : referred
                 ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.referredTip}`
                 : t.time.lastActiveAt(meta.updatedAt)
@@ -2818,7 +2965,6 @@ function SessionRow(props: {
           }
           style={{ flex: 1, minWidth: 0 }}
         />
-      )}
       {/**
         行尾是**叠在同一格里的两层**（2026-11-07 用户：「不 hover 的时候看不出会话是几天前的」）：
         - 静止层 `.task-row-rest`：已星标（常显的标记，accent）+ 「多久没动了」。
@@ -2845,6 +2991,12 @@ function SessionRow(props: {
             <span className="task-row-local task-row-shared-in" data-chat-shared-in={chatShared.workspaceId}>
               <Icon name="server" size={11} strokeWidth={1.8} />
               <span>{chatShared.name}</span>
+            </span>
+          )}
+          {singleShared !== null && (
+            <span className="task-row-local task-row-shared-in" data-single-shared={singleShared.cloudWorkspaceId}>
+              <Icon name="server" size={11} strokeWidth={1.8} />
+              <span>{singleShared.cloudWorkspaceName}</span>
             </span>
           )}
           {referred && (
@@ -2885,7 +3037,7 @@ function SessionRow(props: {
             // 200 装不下「Delete permanently」+ 工作台文件数 hint，label 会被截成半句
             placement="right"
             panelMinWidth={160}
-            panelMaxWidth={240}
+            panelMaxWidth={wide ? 320 : 240}
             trigger={({ open, toggle }) => (
               <IconButton
                 label={meta.kind === "chat" ? t.sidebar.chatActions : t.sidebar.taskActions}

@@ -40,6 +40,7 @@ export const FORMER_NAMES_KEEP = 8;
 export interface RemoteLinkConfig {
   /** `lk-` + 16 位十六进制：互联电脑上 mirrors/<linkId>/ */
   linkId: string;
+  /** 本机工作区的 id，或单独共享一条会话的关联键（session:<会话 id>） */
   localWorkspaceId: string;
   computerId: string;
   cloudWorkspaceId: string;
@@ -124,7 +125,8 @@ function parseMe(raw: unknown): CloudPerson | null {
   return { id, name: name.trim() };
 }
 
-const LOCAL_WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** 本机工作区的 id，或单独共享一条会话的关联键（shared/cloud-mirror.ts 的 sessionLinkKey） */
+const LOCAL_WORKSPACE_ID = /^(?:session:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>): RemoteLinkConfig | null {
   if (!isRecord(raw)) return null;

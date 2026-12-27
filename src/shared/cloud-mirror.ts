@@ -66,6 +66,21 @@ export function isReadableMirrorFormat(format: { name: string; version: number }
   return format.name === MIRROR_FORMAT.name && format.version <= MIRROR_FORMAT.version;
 }
 
+const SESSION_LINK_PREFIX = "session:";
+
+/**
+ * 单独共享一条会话（不经本机工作区）的关联：CloudLinkArgs / CloudLinkView 的 localWorkspaceId 记成这个键。
+ * 互联电脑那边与工作区共享的关联完全一样（link.json 不记本机的工作区），副本照常出现在目标共享工作区里
+ */
+export function sessionLinkKey(sessionId: string): string {
+  return SESSION_LINK_PREFIX + sessionId;
+}
+
+/** 单独共享一条会话的关联键 → 那条会话的 id；工作区共享的关联回 null */
+export function sessionOfLinkKey(key: string): string | null {
+  return key.startsWith(SESSION_LINK_PREFIX) ? key.slice(SESSION_LINK_PREFIX.length) : null;
+}
+
 /** 这条会话若要上传，归哪个本机工作区的共享关联：智能体会话看它所在的工作区，聊天只看用户把它放进了哪里 */
 export function mirrorWorkspaceOf(meta: SessionMeta): string | null {
   return meta.kind === "chat" ? (meta.sharedTo?.workspaceId ?? null) : meta.workspaceId;
@@ -74,10 +89,11 @@ export function mirrorWorkspaceOf(meta: SessionMeta): string | null {
 /**
  * 归档与否不论。上传侧（main/remote/mirror.ts）与共享前的「将上传多少条」（renderer）
  * 用同一条，两边的数对得上。linkId 是这次共享关联的 id（还没共享时是 null）：
- * 聊天只认放进来时记下的那一次关联
+ * 聊天只认放进来时记下的那一次关联；单独共享的那条（sessionLinkKey）只看它能不能单独成一份副本
  */
 export function isMirroredSession(meta: SessionMeta, localWorkspaceId: string, linkId: string | null): boolean {
   if (meta.parentId !== undefined || meta.backstage !== undefined) return false;
+  if (localWorkspaceId === sessionLinkKey(meta.id)) return standalone(meta);
   if (meta.kind === "chat") return linkId !== null && meta.sharedTo?.workspaceId === localWorkspaceId && meta.sharedTo.linkId === linkId;
   return meta.workspaceId === localWorkspaceId && meta.keepLocal !== true && rootSessions([meta]).length === 1;
 }
@@ -105,6 +121,8 @@ function standalone(meta: SessionMeta): boolean {
  * 记着的关联已经不是现在那次（停止共享过）就当没放进去
  */
 function ownLink<L extends ReferenceLink>(meta: SessionMeta, links: readonly L[]): L | undefined {
+  const single = links.find((candidate) => candidate.localWorkspaceId === sessionLinkKey(meta.id));
+  if (single !== undefined) return single;
   const workspaceId = mirrorWorkspaceOf(meta);
   if (workspaceId === null) return undefined;
   const link = links.find((candidate) => candidate.localWorkspaceId === workspaceId);

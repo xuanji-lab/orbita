@@ -101,6 +101,7 @@ import { installPercent, type LinkedAgentId, type RemoteAgentInfo, type RunnerIn
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
+import { sessionOfLinkKey } from "../../shared/cloud-mirror.ts";
 import { filesBlockOf } from "../../shared/prompt-attachments.ts";
 import { mismatchDetail, notFoundAfterWrite, sshFingerprint, type OfferedHostKey } from "./host-key.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
@@ -118,6 +119,8 @@ import type {
   RemoteRecord,
   RemoteSendArgs,
   RemoteSendResult,
+  RemoteRenameSessionArgs,
+  RemoteSessionEditResult,
   RemoteSessionRef,
   RemoteSessionState,
   RemoteSessionSummary,
@@ -744,8 +747,11 @@ function fixtureSnapshot(scene: RemoteFixtureScene, now: number): RemoteSnapshot
     const filled: RemoteWorkspace = {
       ...w,
       ...(attached === undefined ? {} : { attached }),
+      ...(w.host === OLD_HELPER_HOST ? {} : { sessionEdits: true as const }),
       me: meOn(w.host),
-      sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author), ...FIXTURE_LIVE.get(s.id) })),
+      sessions: w.sessions
+        .filter((s) => !FIXTURE_DELETED.has(s.id))
+        .map((s) => ({ ...s, author: resolveAuthor(w.host, s.author), ...FIXTURE_LIVE.get(s.id), ...(FIXTURE_TITLES.has(s.id) ? { title: FIXTURE_TITLES.get(s.id) ?? s.title } : {}) })),
       notes: notesOf(scene, w.host, w.dir, now),
     };
     return since !== null && w.host === HOST ? offlineWorkspace(filled, now, "timeout") : filled;
@@ -1223,6 +1229,11 @@ const FIXTURE_ADDED: RemoteWorkspace[] = [];
 const FIXTURE_REMOVED = new Set<string>();
 /** 新建文件夹建出来的：互联电脑上的绝对路径 */
 const FIXTURE_CREATED = new Set<string>();
+/** 改过名的会话（同助手的 titles.json） */
+const FIXTURE_TITLES = new Map<string, string>();
+/** 删掉的会话（同助手挪进 deleted/ 的） */
+const FIXTURE_DELETED = new Set<string>();
+
 /** 发过话、看着跑完的会话此刻的状态（同真实一支的助手在下一次列表里报的） */
 const FIXTURE_LIVE = new Map<string, { state: RemoteSessionSummary["state"]; lastActiveAt: number }>();
 
@@ -1958,6 +1969,7 @@ export class RemoteChatFixture {
   private readonly chats = new Map<string, ChatState>();
   private readonly summaries = new Map<string, RemoteSessionSummary>();
   private readonly timers = new Map<string, ReturnType<typeof setInterval>>();
+  private readonly emitters = new Map<string, () => void>();
 
   private readonly onSnapshot: (snapshot: RemoteSnapshot) => void;
 
@@ -2020,6 +2032,7 @@ export class RemoteChatFixture {
     if (FIXTURE_UNSHARED.has(ref.sessionId)) {
       return { ok: false, failure: "missing", detail: "the owner stopped sharing this session", fixture: true };
     }
+    if (FIXTURE_DELETED.has(ref.sessionId)) return { ok: false, failure: "missing", detail: "no transcript file for this session", fixture: true };
     if (state.failure !== undefined) return { ok: false, failure: state.failure.failure, detail: state.failure.detail, fixture: true };
     landPendingUser(state, Date.now());
     const mirror = this.mirrorInfo(ref);
@@ -2061,6 +2074,7 @@ export class RemoteChatFixture {
         this.live(ref.sessionId, now ? "running" : (this.chat(ref).turnFailure ?? null) !== null ? "failed" : "waiting");
       }
     };
+    this.emitters.set(ref.sessionId, emit);
     emit();
     // 变了推一份（连回来推整份，同真实一支的轮询恢复）
     let offline = fixtureHostOffline(this.scene, ref.host, Date.now());
@@ -2165,6 +2179,43 @@ export class RemoteChatFixture {
     const timer = this.timers.get(sessionId);
     if (timer !== undefined) clearInterval(timer);
     this.timers.delete(sessionId);
+    this.emitters.delete(sessionId);
+  }
+
+  /** 同真实一支：主进程按快照先拒别人的、镜像；空名回到自动的标题 */
+  renameSession(args: RemoteRenameSessionArgs): RemoteSessionEditResult {
+    const ref = fixtureRef(args);
+    const refused = this.editRefusal(ref);
+    if (refused !== null) return refused;
+    const title = args.title.trim().split(/\s+/).join(" ");
+    if (title === "") FIXTURE_TITLES.delete(ref.sessionId);
+    else FIXTURE_TITLES.set(ref.sessionId, title);
+    this.onSnapshot(remoteFixture(this.scene, Date.now()));
+    return { ok: true };
+  }
+
+  /** 在跑的拒；删掉之后开着它的那一处收到「已经不在了」 */
+  deleteSession(args: RemoteSessionRef): RemoteSessionEditResult {
+    const ref = fixtureRef(args);
+    const refused = this.editRefusal(ref);
+    if (refused !== null) return refused;
+    const summary = fixtureSnapshot(this.scene, Date.now()).workspaces.flatMap((w) => w.sessions).find((s) => s.id === ref.sessionId);
+    if (summary?.state === "running" || (this.chats.get(ref.sessionId)?.turn ?? null) !== null) {
+      return { ok: false, failure: "running", detail: "a turn of this session is running; stop it first" };
+    }
+    FIXTURE_DELETED.add(ref.sessionId);
+    this.emitters.get(ref.sessionId)?.();
+    this.onSnapshot(remoteFixture(this.scene, Date.now()));
+    return { ok: true };
+  }
+
+  private editRefusal(ref: RemoteSessionRef): Extract<RemoteSessionEditResult, { ok: false }> | null {
+    if (fixtureHostOffline(this.scene, ref.host, Date.now())) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT };
+    const workspace = fixtureSnapshot(this.scene, Date.now()).workspaces.find((w) => w.host === ref.host && w.dir === ref.dir);
+    if (workspace?.sessionEdits !== true) return { ok: false, failure: "old-helper", detail: "unknown-command: unknown cmd: session-rename" };
+    if (FIXTURE_DELETED.has(ref.sessionId) || !workspace.sessions.some((s) => s.id === ref.sessionId)) return { ok: false, failure: "missing", detail: "no session with this id in a shared workspace" };
+    if (this.readOnlyReason(ref) !== null) return { ok: false, failure: "read-only", detail: "only the person who started this session can rename or delete it" };
+    return null;
   }
 
   private readonly breaksTried = new Set<string>();
@@ -2670,8 +2721,10 @@ export class RemoteSetupFixture {
     const target = fixtureSnapshot(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === args.cloudWorkspaceId);
     if (target === undefined) return { ok: false, failure: "unknown-workspace", detail: args.cloudWorkspaceId };
     const linkId = `lk-${createHash("sha1").update(`orbita-fixture-local-link:${args.localWorkspaceId}:${String(++this.linkSeq)}`).digest("hex").slice(0, 16)}`;
-    FIXTURE_OWN_LINKS.set(target.id, linkId);
-    FIXTURE_LAST_OWN_LINKS.set(target.id, linkId);
+    if (sessionOfLinkKey(args.localWorkspaceId) === null) {
+      FIXTURE_OWN_LINKS.set(target.id, linkId);
+      FIXTURE_LAST_OWN_LINKS.set(target.id, linkId);
+    }
     this.linkViews.set(args.localWorkspaceId, {
       localWorkspaceId: args.localWorkspaceId,
       linkId,

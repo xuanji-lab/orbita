@@ -1706,9 +1706,9 @@ button.ws-fold {
 
 /*
  * 共享工作区（服务器上的会话，Sidebar.tsx 的 SharedWorkspaceGroup）。
- * 远程会话行没有悬停动作（没有星标 / 菜单 / 复制分叉：别人的会话只能看），行尾的「多久没动」悬停时也留着。
+ * 我的会话行同本地一样，悬停时行尾换成「⋮」；没有悬停动作的远程行（「队友」那一行），行尾悬停时也留着。
  */
-.task-row[data-remote] .task-row-rest {
+.task-row[data-remote]:not(:has(.task-row-acts)) .task-row-rest {
   opacity: 1;
 }
 /*

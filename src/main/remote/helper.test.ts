@@ -137,7 +137,7 @@ describe("helper 身份：名册、起名、改名", () => {
     assert.equal(typeof listedData["now"], "number"); // 互联电脑的钟（镜像会话判断主人在不在线用）
     assert.deepEqual(
       { ...listedData, now: 0 },
-      { workspaces: [], me: null, now: 0, people: [], former: [], notes: { sig: "none", items: [], truncated: false } },
+      { workspaces: [], me: null, now: 0, sessionEdits: true, people: [], former: [], notes: { sig: "none", items: [], truncated: false } },
     );
     const set = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: "  Alex Lin  " } }, env);
     assert.equal(set.code, 0);
@@ -291,7 +291,7 @@ describe("helper list", () => {
     assert.equal(reply.code, 0);
     const data = (reply.json as { data: Record<string, unknown> }).data;
     assert.ok(Math.abs(Number(data["now"]) - Date.now()) < 60_000);
-    assert.deepEqual({ ...data, now: 0 }, { workspaces: [], me: null, now: 0, people: [], former: [], notes: { sig: "none", items: [], truncated: false } });
+    assert.deepEqual({ ...data, now: 0 }, { workspaces: [], me: null, now: 0, sessionEdits: true, people: [], former: [], notes: { sig: "none", items: [], truncated: false } });
   });
 
   test("归属按会话的 cwd（不靠目录名转义猜），嵌套取最长；标题三级兜底；坏行跳过；非 UUID 跳过", async () => {

@@ -112,6 +112,8 @@ export interface RemoteWorkspace {
    * 界面不显示、也不提供添加；空数组 = 认识、只是一个都没加
    */
   attached?: RemoteAttachedDir[];
+  /** 这一端的助手能给我开的会话改名、删除。缺席 = 老助手：菜单里没有这两项 */
+  sessionEdits?: true;
 }
 
 /**
@@ -406,7 +408,28 @@ export const remoteChatChannels = {
   watch: "remote:watch",
   unwatch: "remote:unwatch",
   transcript: "remote:transcript",
+  renameSession: "remote:rename-session",
+  deleteSession: "remote:delete-session",
 } as const;
+
+/** 与互联电脑上助手的 MAX_TITLE 同一条；按码点数 */
+export const REMOTE_TITLE_MAX = 300;
+
+/**
+ * 改我开的一条互联会话的标题：记在互联电脑上 Orbita 自己的记录里（不动命令行智能体的文件），全队看到的都是它。
+ * title 去首尾空白后为空 = 回到自动的标题
+ */
+export interface RemoteRenameSessionArgs extends RemoteSessionRef {
+  title: string;
+}
+
+/**
+ * read-only = 不是我开的（别人的、未署名的、镜像）；running = 这条正有一轮在跑（只删除会这样）；
+ * missing = 互联电脑上已经没有这条；old-helper = 那边的助手不认识这个命令；invalid = 入参不对
+ */
+export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "old-helper" | "invalid";
+
+export type RemoteSessionEditResult = { ok: true } | { ok: false; failure: RemoteSessionEditFailure; detail: string };
 
 /** 「工作区必须在当前快照里」只有主进程知道，由 handler 再查一遍 */
 export function isRemoteSessionRef(value: unknown): value is RemoteSessionRef {
@@ -439,4 +462,15 @@ export function isRemoteStopArgs(value: unknown): value is RemoteStopArgs {
   if (!isRemoteSessionRef(value)) return false;
   const turnId: unknown = Reflect.get(value, "turnId");
   return typeof turnId === "string" && TURN_ID_RE.test(turnId);
+}
+
+/** 镜像会话跟着主人本机的那条走：不在这里改名、删除 */
+export function isRemoteDeleteSessionArgs(value: unknown): value is RemoteSessionRef {
+  return isRemoteSessionRef(value) && Reflect.get(value, "mirror") === undefined;
+}
+
+export function isRemoteRenameSessionArgs(value: unknown): value is RemoteRenameSessionArgs {
+  if (!isRemoteDeleteSessionArgs(value)) return false;
+  const title: unknown = Reflect.get(value, "title");
+  return typeof title === "string" && [...title.trim()].length <= REMOTE_TITLE_MAX;
 }
