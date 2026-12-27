@@ -1,7 +1,7 @@
 /**
  * 互联会话输入框里那张卡：谁来跑（第一句之前能换）、哪个模型、想多深。卡片本身是 PickerCard（与本机同一张），
  * 这里只把互联会话的几份状态接上：引擎（remote-engine-pick）、Claude Code 的模型与档（remote-choice）、
- * 每个跑的人在这台电脑上最后用的（runner-memory）。
+ * 每个跑的人在这台电脑上最后用的（runner-memory）、那台电脑上的 Claude Code 自己报的模型表、版本与更新（linked-agent-runner）。
  */
 import { useMemo, useState } from "react";
 import type { BuiltinProvider } from "@shared/agent-ipc";
@@ -15,34 +15,34 @@ import type { Messages } from "../../messages-en.ts";
 import { PickerCard, type PickerAgent } from "../settings/PickerCard";
 import { modelChipParts } from "../settings/model-menu";
 import {
-  AGENT_FALLBACK_MODELS,
   agentChoiceAtOpening,
+  agentEntryOf,
+  agentLineView,
   choiceOnRunner,
   runnerEntries,
   runnerNote,
-  type RunnerBlock,
   type RunnerId,
   type RunnerNote,
 } from "../settings/picker-card-model.ts";
 import { closedProvidersSummary, declaredThinkingLevels, enabledProviders, modelPreferenceById } from "../settings/providers-view-model.ts";
-import { handOffComputerCard } from "./computer-card-handoff.ts";
-import type { ClaudeCodeState } from "./linked-agent.ts";
+import { agentUpdateLabels, agentUpdateWords } from "./agent-update-words.ts";
+import { openComputerAgents } from "./agents-open.ts";
+import { useLinkedAgentRunner } from "./linked-agent-runner.ts";
 import type { RemoteChoice } from "./remote-choice.ts";
 import type { RemoteEnginePick } from "./remote-engine-pick.ts";
 import { runnerMemoryOf, setRunnerMemory } from "./runner-memory.ts";
 
-/** 用不了的跑的人去哪儿修：Orbita 去 设置 › 模型服务，命令行智能体去 设置 › 互联 里那台电脑的卡 */
-export function openRunnerFix(runner: RunnerId, host: string, go: { cloud: () => void; providers: () => void }): void {
+/** 用不了的跑的人去哪儿修：Orbita 去 设置 › 模型服务，命令行智能体去 设置 › 互联 里那台电脑的卡（停在「智能体」） */
+export function openRunnerFix(runner: RunnerId, computerId: string | null, go: { cloud: () => void; providers: () => void }): void {
   if (runner === "orbita") {
     go.providers();
     return;
   }
-  handOffComputerCard(host);
-  go.cloud();
-}
-
-function claudeBlock(state: ClaudeCodeState | null): RunnerBlock | null {
-  return state === "signed-out" ? "signed-out" : state === "unavailable" ? "unavailable" : null;
+  if (computerId === null) {
+    go.cloud();
+    return;
+  }
+  openComputerAgents(computerId);
 }
 
 function noteText(t: Messages, note: RunnerNote | null, plan: RemotePickerPlan, host: string): string | null {
@@ -61,7 +61,6 @@ export function LinkedPicker(props: {
   unsent: boolean;
   pick: RemoteEnginePick | null;
   plan: RemotePickerPlan;
-  claudeState: ClaudeCodeState | null;
   providers: readonly ProviderDto[];
   catalog: readonly BuiltinProvider[];
   starred: readonly ModelPair[];
@@ -78,6 +77,7 @@ export function LinkedPicker(props: {
   const { plan, pick, host } = props;
   const listed = useMemo(() => props.providers.filter((provider) => plan.providerIds.includes(provider.id)), [props.providers, plan.providerIds]);
   const [gone, setGone] = useState(false);
+  const claude = useLinkedAgentRunner(host, "claude-code");
   const runner: RunnerId = pick?.kind === "claude-code" ? "claude-code" : "orbita";
   const levelsOf = (providerId: string, modelId: string) =>
     modelThinkingLevels(modelId, props.catalog, null, modelPreferenceById(listed, providerId), declaredThinkingLevels(listed, providerId, modelId));
@@ -102,30 +102,44 @@ export function LinkedPicker(props: {
     if (pick?.kind !== "claude-code") props.onPick({ kind: "claude-code" });
   };
 
+  const claudeName = t.remoteAgent.claudeCode;
+  const words = agentUpdateWords({ agent: "claude-code", state: claude.state, refusal: claude.refusal, busy: claude.busy }, t);
+  const lineView = agentLineView({
+    name: claudeName,
+    version: claude.version,
+    note: runner === "claude-code" && gone ? t.picker.gone : null,
+    words,
+    separator: t.cloud.cards.separator,
+  });
   const agents: PickerAgent[] =
     plan.claudeCode
       ? [
           {
             id: "claude-code",
-            name: t.remoteAgent.claudeCode,
-            models: AGENT_FALLBACK_MODELS,
+            name: claudeName,
+            models: claude.models,
             model: props.choice.model,
             effort: props.choice.effort,
-            version: null,
+            line: {
+              fact: lineView.fact,
+              raw: lineView.raw && words.failure !== null ? words.failure : null,
+              button: lineView.button === null ? null : { ...lineView.button, widths: agentUpdateLabels(t), onPress: claude.update },
+            },
             onChoose: chooseClaude,
           },
         ]
       : [];
 
+  const claudeEntry = agentEntryOf(claude.view, plan.claudeCode);
   const entries = runnerEntries({
     orbita: listed.length === 0 ? "no-service" : null,
-    agents: [{ id: "claude-code", installed: props.claudeState === null ? true : props.claudeState !== "absent", block: claudeBlock(props.claudeState) }],
+    agents: [{ id: "claude-code", installed: claudeEntry.installed, block: claudeEntry.block }],
   });
 
   const onRunner = (id: RunnerId): void => {
     if (id === runner) return;
     const result = choiceOnRunner(id, runnerMemoryOf(host, id), {
-      agentModels: AGENT_FALLBACK_MODELS,
+      agentModels: claude.models,
       orbita: {
         offered,
         newSession: props.newSessionModel,
@@ -160,17 +174,18 @@ export function LinkedPicker(props: {
       t={t}
       runner={runner}
       agents={agents}
-      runners={props.unsent ? { entries, onRunner, onFix: (id) => openRunnerFix(id, host, { cloud: props.onOpenCloudSettings, providers: props.onOpenProviders }) } : null}
+      runners={props.unsent ? { entries, onRunner, onFix: (id) => openRunnerFix(id, claude.computerId, { cloud: props.onOpenCloudSettings, providers: props.onOpenProviders }) } : null}
       note={note}
       onConfigure={props.onOpenProviders}
       tip={parts === null ? t.remoteAgent.modelTip(host) : `${parts.name} · ${parts.detail}\n${t.remoteAgent.modelTip(host)}`}
       onOpenChange={(open) => {
+        claude.setShown(open);
         if (!open) {
           setGone(false);
           return;
         }
         if (runner !== "claude-code") return;
-        const opening = agentChoiceAtOpening(props.choice.model, AGENT_FALLBACK_MODELS);
+        const opening = agentChoiceAtOpening(props.choice.model, claude.models);
         if (!opening.gone) return;
         setGone(true);
         props.onChoice({ model: null, effort: props.choice.effort });

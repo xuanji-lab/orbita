@@ -67,13 +67,20 @@ export interface PickerOrbita {
   onLevel: (level: ThinkingLevel) => void;
 }
 
+/** 跑的人那一行（命令行智能体）：一句事实、看原话（没更新成时）、更新键（按最宽的字排） */
+export interface PickerAgentLine {
+  fact: string;
+  raw: { sentence: string; detail: string } | null;
+  button: { label: string; widths: readonly string[]; enabled: boolean; onPress: () => void } | null;
+}
+
 export interface PickerAgent {
   id: AgentRunnerId;
   name: string;
   models: readonly AgentModel[];
   model: string | null;
   effort: RemoteEffort | null;
-  version: string | null;
+  line: PickerAgentLine;
   onChoose: (model: string | null, effort: RemoteEffort | null) => void;
 }
 
@@ -97,7 +104,7 @@ export function PickerCard(props: {
   agents: readonly PickerAgent[];
   /** null = 没有跑的人一栏（本机会话、第一句之后） */
   runners: PickerRunners | null;
-  /** 跑的人那一行左边的一句；null = 没有（命令行智能体时写名字和版本） */
+  /** Orbita 跑时跑的人那一行左边的一句；null = 没有（命令行智能体的那一句在 PickerAgent.line 里） */
   note: string | null;
   onConfigure: () => void;
   /** 触发键的悬停说明 */
@@ -244,6 +251,20 @@ export function PickerCard(props: {
       chip?.avatar
     );
 
+  const [rawOpen, setRawOpen] = useState(false);
+  const raw = agent?.line.raw ?? null;
+  useEffect(() => {
+    if (!open || raw === null) setRawOpen(false);
+  }, [open, raw]);
+  const pressRef = useRef<HTMLButtonElement>(null);
+  const pressEnabled = agent?.line.button?.enabled ?? null;
+  useLayoutEffect(() => {
+    const button = pressRef.current;
+    if (pressEnabled !== false || button === null) return;
+    const lost = document.activeElement === null || document.activeElement === document.body || document.activeElement === button;
+    if (lost) button.closest(".picker-card")?.querySelector<HTMLInputElement>("input")?.focus();
+  }, [pressEnabled]);
+
   const triggerRef = useRef<HTMLSpanElement>(null);
   const messageBox = (): HTMLTextAreaElement | null =>
     triggerRef.current?.closest(".composer-card")?.querySelector<HTMLTextAreaElement>("textarea.composer-input") ?? null;
@@ -251,12 +272,23 @@ export function PickerCard(props: {
   const runnerLine = (close: () => void): React.ReactNode =>
     agent !== null ? (
       <div className="picker-runner-line">
-        <span className="picker-fact">{props.note ?? (agent.version === null ? agent.name : `${agent.name} ${agent.version}`)}</span>
-        <button type="button" className="notice-exit picker-button" disabled>
-          <span className="picker-button-label" data-ghost={t.picker.updating}>
-            {t.picker.update}
-          </span>
-        </button>
+        <span className="picker-fact">{agent.line.fact}</span>
+        {raw !== null && (
+          <button type="button" className="notice-exit picker-button" aria-expanded={rawOpen} onClick={() => setRawOpen((shown) => !shown)}>
+            {t.picker.showRaw}
+          </button>
+        )}
+        {agent.line.button !== null && (
+          <button ref={pressRef} type="button" className="notice-exit picker-button" disabled={!agent.line.button.enabled} onClick={agent.line.button.onPress}>
+            <span className="picker-button-stack">
+              {[agent.line.button.label, ...agent.line.button.widths.filter((each) => each !== agent.line.button?.label)].map((label, index) => (
+                <span key={label} aria-hidden={index === 0 ? undefined : true}>
+                  {label}
+                </span>
+              ))}
+            </span>
+          </button>
+        )}
       </div>
     ) : (
       <div className="picker-runner-line">
@@ -299,6 +331,16 @@ export function PickerCard(props: {
       card={{
         width: cardWidth(columns),
         returnFocus: () => messageBox()?.focus(),
+        ...(rawOpen && raw !== null
+          ? {
+              cover: (
+                <>
+                  <span className="picker-cover-sentence">{raw.sentence}</span>
+                  {raw.detail !== "" && <pre className="picker-cover-detail">{raw.detail}</pre>}
+                </>
+              ),
+            }
+          : {}),
         passThrough: (target) => messageBox()?.contains(target) === true,
         ...(columns.runners && entries !== null && props.runners !== null
           ? { side: (context) => <RunnerColumn t={t} entries={entries} chosen={props.runner} runners={props.runners as PickerRunners} context={context} /> }
@@ -392,6 +434,7 @@ function ThinkingStrip(props: {
   const { shape } = props;
   const rowRef = useRef<HTMLDivElement>(null);
   const segmentsRef = useRef<HTMLSpanElement>(null);
+  const labelRef = useRef<HTMLSpanElement>(null);
   const key = shape.kind === "segments" ? shape.levels.join(",") : shape.kind;
   const [labelFor, setLabelFor] = useState<{ key: string; shown: boolean } | null>(null);
   const showLabel = labelFor?.key === key ? labelFor.shown : true;
@@ -400,7 +443,7 @@ function ThinkingStrip(props: {
     const segments = segmentsRef.current;
     if (row === null) return;
     const width = row.clientWidth - 2 * PANE_INSET;
-    const shown = segments === null || stripShowsLabel({ width, label: props.labelSlot, segments: segments.scrollWidth });
+    const shown = segments === null || stripShowsLabel({ width, label: labelRef.current?.offsetWidth ?? props.labelSlot, segments: segments.scrollWidth });
     setLabelFor((current) => (current?.key === key && current.shown === shown ? current : { key, shown }));
   }, [key, props.labelSlot]);
   const move = (event: React.KeyboardEvent<HTMLSpanElement>): void => {
@@ -415,7 +458,7 @@ function ThinkingStrip(props: {
   return (
     <div ref={rowRef} className="picker-strip">
       {showLabel && (
-        <span className="picker-strip-label" style={{ width: props.labelSlot }}>
+        <span ref={labelRef} className="picker-strip-label" style={{ minWidth: props.labelSlot }}>
           {props.t.picker.thinking}
         </span>
       )}

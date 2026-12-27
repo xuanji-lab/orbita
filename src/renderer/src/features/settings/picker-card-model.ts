@@ -6,6 +6,8 @@
 import { THINKING_LEVELS, type ThinkingLevel } from "../../../../shared/thinking.ts";
 import { isRemoteEffort, REMOTE_EFFORTS, type RemoteEffort } from "../../../../shared/remote-sessions.ts";
 import type { RemoteAgentChoice } from "../../../../shared/remote-agent.ts";
+import { FALLBACK_CLAUDE_MODELS, type AgentModel as ReportedModel, type CliAgentView } from "../../../../shared/remote-cli-agents.ts";
+import type { AgentUpdateWords } from "../remote/agent-update-words.ts";
 
 export type AgentRunnerId = "claude-code" | "codex" | "kimi" | "antigravity";
 export type RunnerId = "orbita" | AgentRunnerId;
@@ -60,14 +62,14 @@ export interface AgentModel {
   levels: readonly RemoteEffort[];
 }
 
+/** 智能体报来的表（或备用表）→ 卡片的行：isDefault 那一项是「默认」（不传 --model）；表里没有它时补在最前 */
+export function agentModelsFrom(models: readonly ReportedModel[]): AgentModel[] {
+  const rows = models.map((model): AgentModel => (model.isDefault ? { id: null, label: "", levels: [...model.levels] } : { id: model.id, label: model.name, levels: [...model.levels] }));
+  return rows.some((row) => row.id === null) ? rows : [{ id: null, label: "", levels: REMOTE_EFFORTS }, ...rows];
+}
+
 /** 还没拿到那台电脑上的清单时用的：默认、Fable、Opus、Sonnet、Haiku（Haiku 不分档） */
-export const AGENT_FALLBACK_MODELS: readonly AgentModel[] = [
-  { id: null, label: "", levels: REMOTE_EFFORTS },
-  { id: "fable", label: "Fable", levels: REMOTE_EFFORTS },
-  { id: "opus", label: "Opus", levels: REMOTE_EFFORTS },
-  { id: "sonnet", label: "Sonnet", levels: REMOTE_EFFORTS },
-  { id: "haiku", label: "Haiku", levels: [] },
-];
+export const AGENT_FALLBACK_MODELS: readonly AgentModel[] = agentModelsFrom(FALLBACK_CLAUDE_MODELS);
 
 /** 不再列出的旧别名：存着它的会话照旧用它、照旧发出去，选中时列成一行 */
 export const LEGACY_AGENT_MODELS: readonly string[] = ["best", "opusplan", "opus[1m]", "sonnet[1m]"];
@@ -248,6 +250,44 @@ export function runnerNote(input: { runner: RunnerId; gone: boolean; withheld: b
   if (input.closed !== null) return { kind: "closed", models: input.closed };
   if (input.locked) return { kind: "locked" };
   return null;
+}
+
+/**
+ * 一个命令行智能体在跑的人一栏里的样子（cliAgentsOf 的那一项）：没探过 = 照旧列着、能用；
+ * 确知没登录 = 未登录；装了但那边跑不了（usable 为 false）= 用不了
+ */
+export function agentEntryOf(view: (Pick<CliAgentView, "signedIn"> & { installed: boolean }) | null, usable: boolean | null): { installed: boolean | null; block: RunnerBlock | null } {
+  if (view === null) return { installed: null, block: null };
+  if (view.signedIn === false) return { installed: view.installed, block: "signed-out" };
+  return { installed: view.installed, block: usable === false ? "unavailable" : null };
+}
+
+/** 跑的人那一行（命令行智能体）：左边一句、要不要「看原话」、右边那个键（null = 不出键：它没有能在这里按的更新） */
+export interface AgentLineView {
+  fact: string;
+  raw: boolean;
+  button: { label: string; enabled: boolean } | null;
+}
+
+export function agentLineView(input: { name: string; version: string | null; note: string | null; words: AgentUpdateWords; separator: string }): AgentLineView {
+  const { words } = input;
+  const named = input.version === null ? input.name : `${input.name} ${input.version}`;
+  if (words.button.action === "terminal") return { fact: input.note ?? named, raw: false, button: null };
+  const button = { label: words.button.label, enabled: words.button.enabled };
+  if (words.failure !== null) return { fact: words.status ?? "", raw: words.failure.detail !== "", button };
+  if (words.status !== null) return { fact: words.replacesVersion ? words.status : `${named}${input.separator}${words.status}`, raw: false, button };
+  return { fact: input.note ?? named, raw: false, button };
+}
+
+/** 跑完的结果（已更新、已是最新、没更新成）：卡片开着时看到过，关上时说一声看过了 */
+export function updateFinished(state: { state: string }): boolean {
+  return state.state === "updated" || state.state === "current" || state.state === "failed";
+}
+
+/** 在用的那一份的版本：探测知道路径就按路径对，不知道就取这个智能体的第一条 */
+export function inUseVersionOf(versions: readonly { agent: string; path: string; version: string | null }[], agent: string, path: string | null): string | null {
+  const found = versions.find((each) => each.agent === agent && (path === null || each.path === path));
+  return found?.version ?? null;
 }
 
 /** 窗口矮到装不下定高时：只有清单变短，至少三行 */

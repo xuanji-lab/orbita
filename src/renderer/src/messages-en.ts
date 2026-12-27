@@ -2020,9 +2020,8 @@ export const en = {
     levelDefault: "Default",
     runnersFoot: "Fixed after the first message",
     blocked: { "signed-out": "Signed out", unavailable: "Unavailable", "no-service": "No service" } as Record<"signed-out" | "unavailable" | "no-service", string>,
-    update: "Update",
-    updating: "Updating…",
     gone: "The model chosen earlier is gone",
+    showRaw: "Original message",
     withheld: {
       subscription: "Subscription services stay on this computer",
       local: (host: string) => `Local-address services don't reach ${host}`,

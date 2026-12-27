@@ -1918,9 +1918,8 @@ export const zh: Messages = {
     levelDefault: "默认",
     runnersFoot: "发出第一条后不能换",
     blocked: { "signed-out": "未登录 · 去设置", unavailable: "用不了 · 去设置", "no-service": "无可用服务 · 去配置" },
-    update: "更新",
-    updating: "正在更新…",
     gone: "之前选的模型已经不在了",
+    showRaw: "看原话",
     withheld: {
       subscription: "订阅登录的服务不列：登录只在这台电脑上",
       local: (host) => `本机地址的服务不列：在${spaced(host)}上它指的是自己`,

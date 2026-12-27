@@ -50,7 +50,7 @@ import { useTranscriptComments } from "./TranscriptComments.tsx";
 import { useCloudCommentSource, type CommentsBinding } from "./comment-sources.ts";
 import { CommentStatusCard } from "./CommentStatusCard.tsx";
 import { installPercent, type RemoteAgentInfo, type RunnerInstallState } from "../../../../shared/remote-agent.ts";
-import { claudeCodeStateOf, linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
+import { linkedPickerPlan, runnerKnownOf } from "./linked-agent.ts";
 import { LinkedPicker } from "./LinkedPicker";
 import { useClaudeCodeThere } from "./useClaudeCodeThere.ts";
 import type { ProviderDto } from "@shared/provider";
@@ -325,7 +325,6 @@ export function RemoteChat(props: {
               unsent={target.isNew}
               pick={pick}
               plan={plan}
-              claudeState={claudeCodeStateOf(target.host)}
               providers={usable}
               catalog={props.base.catalog}
               starred={props.starredModels}

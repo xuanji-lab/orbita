@@ -6,6 +6,11 @@ import {
   AGENT_FALLBACK_MODELS,
   agentChoiceAtOpening,
   agentEffortFor,
+  agentEntryOf,
+  agentLineView,
+  agentModelsFrom,
+  inUseVersionOf,
+  updateFinished,
   agentLevelIds,
   agentLevelsOf,
   agentRows,
@@ -34,7 +39,8 @@ import {
   wishAfter,
 } from "./picker-card-model.ts";
 import { renameRunnerMemoryHosts, runnerMemoryOf, setRunnerMemory } from "../remote/runner-memory.ts";
-import { handOffComputerCard, onComputerCardHandoff, takeHandedComputerCard } from "../remote/computer-card-handoff.ts";
+import { agentUpdateLabels, agentUpdateWords } from "../remote/agent-update-words.ts";
+import { FALLBACK_CLAUDE_MODELS } from "../../../../shared/remote-cli-agents.ts";
 import type { ChoiceStorage } from "../remote/remote-choice.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
@@ -321,25 +327,138 @@ describe("按电脑 + 跑的人记的模型与档", () => {
 });
 
 describe("去设置的那一步", () => {
-  test("交过去的电脑名只给一次；开着的设置页被叫到", () => {
-    let calls = 0;
-    const off = onComputerCardHandoff(() => calls++);
-    handOffComputerCard("gpubox");
-    assert.equal(calls, 1);
-    assert.equal(takeHandedComputerCard(), "gpubox");
-    assert.equal(takeHandedComputerCard(), null);
-    off();
-    handOffComputerCard("labbox");
-    assert.equal(calls, 1);
-    assert.equal(takeHandedComputerCard(), "labbox");
-  });
-  test("导航只在一处：Orbita 去模型服务，命令行智能体交出电脑名去互联", () => {
+  test("导航只在一处：Orbita 去模型服务，命令行智能体经 openComputerAgents 去那台电脑卡上的「智能体」", () => {
     const linked = readFileSync(new URL("../remote/LinkedPicker.tsx", import.meta.url), "utf8");
     const fn = linked.slice(linked.indexOf("export function openRunnerFix("));
     const body = fn.slice(0, fn.indexOf("\n}\n"));
     assert.match(body, /runner === "orbita"/);
-    assert.match(body, /handOffComputerCard\(host\)/);
-    assert.equal((linked.match(/handOffComputerCard\(/g) ?? []).length, 1);
+    assert.match(body, /openComputerAgents\(computerId\)/);
+    assert.equal((linked.match(/openComputerAgents\(/g) ?? []).length, 1);
+  });
+});
+
+describe("第二阶段：智能体自己报的表、版本与更新", () => {
+  test("报来的表：isDefault 那一项是「默认」（不传 --model），其余按 id；没有默认项时补在最前", () => {
+    const rows = agentModelsFrom([
+      { id: "default", name: "Default (recommended)", levels: ["low", "high"], isDefault: true },
+      { id: "sonnet[1m]", name: "Sonnet (1M context)", levels: ["low"], isDefault: false },
+    ]);
+    assert.deepEqual(rows, [
+      { id: null, label: "", levels: ["low", "high"] },
+      { id: "sonnet[1m]", label: "Sonnet (1M context)", levels: ["low"] },
+    ]);
+    const noDefault = agentModelsFrom([{ id: "opus", name: "Opus", levels: [], isDefault: false }]);
+    assert.equal(noDefault[0]?.id, null);
+    assert.deepEqual(noDefault.map((row) => row.id), [null, "opus"]);
+    assert.deepEqual(AGENT_FALLBACK_MODELS, agentModelsFrom(FALLBACK_CLAUDE_MODELS));
+  });
+  test("晚到的报来的表按 id 并进来：备用表的行不挪，新的接在后面", () => {
+    const late = agentModelsFrom([
+      { id: "default", name: "Default", levels: [...EFFORTS], isDefault: true },
+      { id: "opus", name: "Opus", levels: [...EFFORTS], isDefault: false },
+      { id: "sonnet[1m]", name: "Sonnet (1M context)", levels: ["low"], isDefault: false },
+    ]);
+    assert.deepEqual(
+      mergeLateList(AGENT_FALLBACK_MODELS, late).map((row) => row.id),
+      [null, "fable", "opus", "sonnet", "haiku", "sonnet[1m]"],
+    );
+  });
+  test("跑的人一栏里的命令行智能体：没探过照旧列着；确知没登录 = 未登录；装了但那边跑不了 = 用不了；没装不列", () => {
+    assert.deepEqual(agentEntryOf(null, true), { installed: null, block: null });
+    assert.deepEqual(agentEntryOf({ installed: true, signedIn: false }, false), { installed: true, block: "signed-out" });
+    assert.deepEqual(agentEntryOf({ installed: true, signedIn: null }, false), { installed: true, block: "unavailable" });
+    assert.deepEqual(agentEntryOf({ installed: true, signedIn: true }, true), { installed: true, block: null });
+    assert.deepEqual(agentEntryOf({ installed: true, signedIn: null }, true), { installed: true, block: null });
+    const absent = agentEntryOf({ installed: false, signedIn: null }, false);
+    assert.equal(runnerEntries({ orbita: null, agents: [{ id: "claude-code", ...absent }] }).length, 1);
+  });
+  test("在用那份的版本：按路径对；不知道路径取这个智能体的第一条", () => {
+    const versions = [
+      { agent: "claude-code", path: "/a/claude", version: "2.1.5" },
+      { agent: "claude-code", path: "/b/claude", version: "1.0.88" },
+      { agent: "codex", path: "/a/codex", version: "0.46.0" },
+    ];
+    assert.equal(inUseVersionOf(versions, "claude-code", "/b/claude"), "1.0.88");
+    assert.equal(inUseVersionOf(versions, "claude-code", null), "2.1.5");
+    assert.equal(inUseVersionOf(versions, "kimi", null), null);
+  });
+  test("跑完的才要说看过了", () => {
+    assert.equal(updateFinished({ state: "updated" }), true);
+    assert.equal(updateFinished({ state: "current" }), true);
+    assert.equal(updateFinished({ state: "failed" }), true);
+    assert.equal(updateFinished({ state: "running" }), false);
+    assert.equal(updateFinished({ state: "idle" }), false);
+  });
+
+  const line = (words: ReturnType<typeof agentUpdateWords>, version: string | null = "2.1.354", note: string | null = null) =>
+    agentLineView({ name: "Claude Code", version, note, words, separator: " · " });
+  const w = (state: Parameters<typeof agentUpdateWords>[0]["state"], extra: { refusal?: Parameters<typeof agentUpdateWords>[0]["refusal"]; busy?: boolean } = {}) =>
+    agentUpdateWords({ agent: "claude-code", state, refusal: extra.refusal ?? null, busy: extra.busy ?? false }, zh);
+
+  test("跑的人那一行：idle 写名字 + 版本，键「更新」；版本不知道只写名字", () => {
+    assert.deepEqual(line(w({ state: "idle" })), { fact: "Claude Code 2.1.354", raw: false, button: { label: "更新", enabled: true } });
+    assert.equal(line(w({ state: "idle" }), null).fact, "Claude Code");
+  });
+  test("有会话在跑：键按不下，那一句顶替版本", () => {
+    assert.deepEqual(line(w({ state: "idle" }, { busy: true })), { fact: "有会话在跑，跑完再更新", raw: false, button: { label: "更新", enabled: false } });
+    assert.deepEqual(line(w({ state: "idle" }, { refusal: "busy" })).fact, "有会话在跑，跑完再更新");
+  });
+  test("正在更新：键写「正在更新…」按不下，左边照旧名字 + 版本", () => {
+    assert.deepEqual(line(w({ state: "running", startedAt: 1 })), { fact: "Claude Code 2.1.354", raw: false, button: { label: "正在更新…", enabled: false } });
+  });
+  test("已更新 / 已是最新：那一句顶替版本，键按不下", () => {
+    assert.deepEqual(line(w({ state: "updated", from: "2.1.3", to: "2.1.9" })), { fact: "已更新到 2.1.9", raw: false, button: { label: "更新", enabled: false } });
+    assert.equal(line(w({ state: "current", version: "2.1.4" })).fact, "已是最新 2.1.4");
+  });
+  test("没更新成：左边「没更新成」，看原话（有原话时）与「重试」", () => {
+    assert.deepEqual(line(w({ state: "failed", detail: "EACCES" })), { fact: "没更新成", raw: true, button: { label: "重试", enabled: true } });
+    assert.equal(line(w({ state: "failed", detail: "" })).raw, false);
+  });
+  test("连不上 / 找不到它：版本后面接那一句，键还能按", () => {
+    assert.deepEqual(line(w({ state: "idle" }, { refusal: "unreachable" })), {
+      fact: "Claude Code 2.1.354 · 这台电脑现在连不上",
+      raw: false,
+      button: { label: "更新", enabled: true },
+    });
+  });
+  test("manual（登录不能用、没有更新命令）：不出键，只写名字 + 版本", () => {
+    assert.deepEqual(line(w({ state: "idle" }, { refusal: "manual" })), { fact: "Claude Code 2.1.354", raw: false, button: null });
+  });
+  test("之前选的模型不在了：idle 时那一句占名字的位置，有更新的话更新那一句优先", () => {
+    assert.equal(line(w({ state: "idle" }), "2.1.4", "之前选的模型已经不在了").fact, "之前选的模型已经不在了");
+    assert.equal(line(w({ state: "current", version: "2.1.4" }), "2.1.4", "之前选的模型已经不在了").fact, "已是最新 2.1.4");
+  });
+  test("键按最宽的那个字排：更新、正在更新…、重试都在宽度尺里", () => {
+    assert.deepEqual(agentUpdateLabels(zh), ["更新", "正在更新…", "重试"]);
+    assert.deepEqual(agentUpdateLabels(en), ["Update", "Updating…", "Retry"]);
+    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    assert.match(card, /className="picker-button-stack"/);
+  });
+  test("看原话盖在清单上，不改卡片大小：Menu 的 cover 放在清单那一块里", () => {
+    const shell = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+    assert.match(shell, /<div className="picker-body">[\s\S]*?\{card\.cover !== undefined && card\.cover !== null && <div className="picker-cover">\{card\.cover\}<\/div>\}/);
+    const css = readFileSync(new URL("./picker-card.css", import.meta.url), "utf8");
+    assert.match(css, /\.picker-cover \{\s*position: absolute;\s*inset: 0;/);
+  });
+  test("关卡片时开着时看到过的跑完结果说一声看过了；开着时没看到的留到下次", () => {
+    const hook = readFileSync(new URL("../remote/linked-agent-runner.ts", import.meta.url), "utf8");
+    assert.match(hook, /if \(shown\.open && shown\.finished && computerId !== null\) void agentsIpc\.updateSeen\(\{ computerId, agent \}\)/);
+    assert.doesNotMatch(hook, /window\.orbita|api\.remoteAgents/);
+  });
+  test("看原话用卡里自己的短字：英文两键并排时左边那句不被截", () => {
+    assert.equal(zh.picker.showRaw, "看原话");
+    assert.ok(en.picker.showRaw.length < en.cloud.showDetail.length);
+    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    assert.match(card, /\{t\.picker\.showRaw\}/);
+  });
+  test("键按下去变灰时焦点回到搜索框，不掉到页面上", () => {
+    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    assert.match(card, /if \(lost\) button\.closest\("\.picker-card"\)\?\.querySelector<HTMLInputElement>\("input"\)\?\.focus\(\)/);
+  });
+  test("「思考」比槽宽时槽跟着变宽，不压到分段上", () => {
+    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    assert.match(card, /className="picker-strip-label" style=\{\{ minWidth: props\.labelSlot \}\}/);
+    assert.match(card, /label: labelRef\.current\?\.offsetWidth \?\? props\.labelSlot/);
   });
 });
 

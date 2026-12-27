@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
 import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { effectiveEnginePick, pickerProvidersOf } from "./remote-engine-pick.ts";
-import { accountOfSsh, AGENT_INSTALL_DONE, agentInstallEnded, agentInstallRemote, CLAUDE_INSTALL_ONLY, claudeCodeKnownOf, claudeCodeStateOf, claudeCodeStateOfProbe, linkedPickerPlan, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
+import { accountOfSsh, AGENT_INSTALL_DONE, agentInstallEnded, agentInstallRemote, CLAUDE_INSTALL_ONLY, claudeCodeKnownOf, linkedPickerPlan, linkedProbeStore, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
 import type { MenuItem } from "../../shell/Menu";
 import { filterMenuItems } from "../../shell/menu-items.ts";
 import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine } from "./runner-install-store.ts";
@@ -117,15 +117,18 @@ describe("选模型卡片：链接会话接上的那几份状态", () => {
     assert.deepEqual(filterMenuItems(rows, "hidden").map((item) => item.label), ["Display"]);
   });
 
-  test("Claude Code 用不了的原因按电脑记：登录过期是未登录、缺 python3 是用不了、没装不列、没连上过当作能用", () => {
-    assert.equal(claudeCodeStateOfProbe(reachable("/home/x/.local/bin/claude")), "usable");
-    assert.equal(claudeCodeStateOfProbe({ ...reachable("/home/x/.local/bin/claude"), python3: false }), "unavailable");
-    assert.equal(claudeCodeStateOfProbe(reachable(null)), "absent");
-    const expired = { dir: "/home/x/.claude", state: "expired" as const, expiresAt: null };
-    assert.equal(claudeCodeStateOfProbe({ ...reachable("/home/x/.local/bin/claude"), loginDirs: [expired], loginDir: expired }), "signed-out");
-    noteClaudeCode("state-box", { ...reachable("/home/x/.local/bin/claude"), python3: false });
-    assert.equal(claudeCodeStateOf("state-box"), "unavailable");
-    assert.equal(claudeCodeStateOf("never-probed"), null);
+  test("连上时的整份探测按电脑名记，选模型卡片跟着它变；连不上的那次不改", () => {
+    let calls = 0;
+    const off = linkedProbeStore.subscribe(() => calls++);
+    assert.equal(linkedProbeStore.get("probe-box"), null);
+    const probe = reachable("/home/x/.local/bin/claude");
+    noteClaudeCode("probe-box", probe);
+    assert.equal(linkedProbeStore.get("probe-box"), probe);
+    assert.equal(calls, 1);
+    noteClaudeCode("probe-box", { reachable: false, reason: "timeout", detail: "" });
+    assert.equal(linkedProbeStore.get("probe-box"), probe);
+    assert.equal(calls, 1);
+    off();
   });
 
   test("两节的旧菜单与「是菜单还是标记」都没了；RemoteChat 只经 LinkedPicker 选", () => {

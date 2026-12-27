@@ -21,27 +21,29 @@ const claudeCodeByName = new Map<string, boolean>();
 /** 同一次连上时看到的系统 */
 const osByName = new Map<string, CloudOs>();
 
-/** 选模型卡片里 Claude Code 那一格：能用、没登录 / 登录过期、那边跑不了、没装 */
-export type ClaudeCodeState = "usable" | "signed-out" | "unavailable" | "absent";
-const claudeStateByName = new Map<string, ClaudeCodeState>();
-
-export function claudeCodeStateOfProbe(probe: Extract<CloudProbe, { reachable: true }>): ClaudeCodeState {
-  if (probe.claudePath === null) return "absent";
-  if (claudeCodeUsableOf(probe)) return "usable";
-  return probe.python3 ? "signed-out" : "unavailable";
-}
+type Reachable = Extract<CloudProbe, { reachable: true }>;
+/** 同一次连上时看到的整份探测：选模型卡片按它列跑的人（cliAgentsOf） */
+const probeByName = new Map<string, Reachable>();
+const probeListeners = new Set<() => void>();
 
 export function noteClaudeCode(name: string, probe: CloudProbe): void {
   if (!probe.reachable) return;
   claudeCodeByName.set(name, claudeCodeUsableOf(probe));
-  claudeStateByName.set(name, claudeCodeStateOfProbe(probe));
   osByName.set(name, probe.os);
+  probeByName.set(name, probe);
+  for (const listener of probeListeners) listener();
 }
 
-/** 这次运行里最近一次连上时看到的；没连上过是 null（照旧列着，当能用） */
-export function claudeCodeStateOf(name: string): ClaudeCodeState | null {
-  return claudeStateByName.get(name) ?? null;
-}
+/** 这次运行里最近一次连上那台时的探测；没连上过是 null */
+export const linkedProbeStore = {
+  get: (name: string): Reachable | null => probeByName.get(name) ?? null,
+  subscribe(listener: () => void): () => void {
+    probeListeners.add(listener);
+    return () => {
+      probeListeners.delete(listener);
+    };
+  },
+};
 
 export function claudeCodeKnownOf(name: string): boolean | null {
   return claudeCodeByName.get(name) ?? null;

@@ -103,6 +103,8 @@ export interface MenuCard {
   side?: (context: { query: string; clearQuery: () => void; close: () => void }) => React.ReactNode;
   /** 底部行下面那一条（思考档） */
   strip?: React.ReactNode;
+  /** 盖在清单（连左栏）上的一块，大小不变：在的时候清单看不见、也够不着 */
+  cover?: React.ReactNode;
   /** 每次关都把焦点交到这里（这条会话的输入框） */
   returnFocus: () => void;
   /** 点在这里的那一下照常落下去（这条会话的输入框：放光标）；别处的被卡片吃掉 */
@@ -848,7 +850,12 @@ export function Menu(props: {
                   </>
                 )}
                 <div className="picker-pane">
-                  {bodyNode}
+                  <div className="picker-body">
+                    <div className="picker-body-under" inert={card.cover !== undefined && card.cover !== null ? true : undefined}>
+                      {bodyNode}
+                    </div>
+                    {card.cover !== undefined && card.cover !== null && <div className="picker-cover">{card.cover}</div>}
+                  </div>
                   {props.footer !== undefined && <div className="picker-foot">{props.footer(close)}</div>}
                   {card.strip}
                 </div>
