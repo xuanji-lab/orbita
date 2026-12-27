@@ -56,6 +56,7 @@ import {
   type RelayTunnelTarget,
 } from "../../shared/remote-relay.ts";
 import { hostKeyFingerprint, hostKeyLine } from "./line-pins.ts";
+import { AGENT_FIND, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -91,6 +92,8 @@ export interface CloudSetupDeps {
   probeTtlMs?: number;
   /** 名册缓存已更新之后调 */
   onProbed?: (computerId: string, helperKnowsLines: boolean) => void;
+  /** 这个应用自己那几份执行器的文件名：探测据此说执行器放没放过。不传或 null = 不知道，按版本认 */
+  ownRunnerNames?: () => Promise<readonly string[] | null>;
 }
 
 const PROBE_TTL_MS = 5 * 60_000;
@@ -184,6 +187,8 @@ const PREFLIGHT = [
     `wait $p 2>/dev/null; s=$?; kill $w 2>/dev/null; ` +
     `if [ "$s" = 0 ] && [ "$(cat "$t" 2>/dev/null)" = orbita-py3-ok ]; then echo py3:yes; else echo py3:no; fi; rm -f "$t"`,
   `c=$(command -v claude 2>/dev/null); for p in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" "$c" /opt/homebrew/bin/claude /usr/local/bin/claude; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ]; then echo "claude:$p"; break; fi; done; true`,
+  AGENT_FIND,
+  RUNNER_LIST,
 ].join("; ");
 
 export class CloudSetupService {
@@ -211,6 +216,7 @@ export class CloudSetupService {
       probeTtlMs: deps.probeTtlMs ?? PROBE_TTL_MS,
       localKeys: deps.localKeys ?? (() => Promise.resolve([])),
       onProbed: deps.onProbed ?? (() => undefined),
+      ownRunnerNames: deps.ownRunnerNames ?? (() => Promise.resolve(null)),
     };
     this.roster = new RosterStore({ path: deps.rosterPath ?? null });
   }
@@ -511,10 +517,11 @@ export class CloudSetupService {
     };
     const home = field("home:") ?? "";
     const python3 = field("py3:") === "yes";
+    const agents = agentsFoundOf(preLines, await this.deps.ownRunnerNames().catch(() => null));
     if (!python3) {
       // 没有 python3：Orbita 的助手跑不了，名册与登录目录都查不出；连通性本身是好的
       const os = field("os:") === "Darwin" ? "macos" : "unknown";
-      return only({ reachable: true, me: null, people: [], home, claudePath: field("claude:"), python3: false, os, loginDirs: [], loginDir: null });
+      return only({ reachable: true, me: null, people: [], home, claudePath: field("claude:"), python3: false, os, loginDirs: [], loginDir: null, agents });
     }
     let data: unknown;
     try {
@@ -556,6 +563,7 @@ export class CloudSetupService {
       os: parseCloudOs(Reflect.get(data, "os")),
       loginDirs,
       loginDir,
+      agents,
       ...(retention === undefined ? {} : { retention }),
       ...(route === undefined ? {} : { route }),
       ...(lines === undefined ? {} : { lines }),

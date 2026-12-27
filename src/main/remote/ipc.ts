@@ -71,6 +71,7 @@ import type { PersonPictureStore } from "./pictures.ts";
 import { MeNames, remoteConfigMeBackend } from "./me-names.ts";
 import {
   isCloudAddNamedArgs,
+  parseSshAddress,
   isCloudAddWorkspaceArgs,
   isCloudAdoptArgs,
   isCloudRemovePersonArgs,
@@ -193,7 +194,7 @@ import {
 } from "../../shared/remote-outputs.ts";
 import { downloadOutput, type RemoteOutputsSource } from "./outputs.ts";
 import { RemoteOutputsFixture } from "./fixture-outputs.ts";
-import { remoteRunnerChannels, type RunnerInstallUpdate, type RunnerSupply } from "../../shared/remote-agent.ts";
+import { isRunnerPrepareArgs, remoteRunnerChannels, type RunnerInstallUpdate, type RunnerPrepareResult, type RunnerSupply } from "../../shared/remote-agent.ts";
 
 /** 不认识的当没开，并在主进程日志里说一句：不静默吞掉拼错的名字 */
 export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
@@ -1125,6 +1126,14 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
       return fixture.sendAgent(raw, (state) => broadcastRunnerInstall({ host, state }));
     }
     return fixture.send(raw);
+  });
+  ipcMain.handle(remoteRunnerChannels.prepare, async (_event, raw: unknown): Promise<RunnerPrepareResult> => {
+    if (!isRunnerPrepareArgs(raw) || !parseSshAddress(raw.ssh).ok) throw new Error("invalid runner prepare args");
+    const { ssh, name } = raw;
+    if (fixture !== null) return fixture.prepareRunner(name, (state) => broadcastRunnerInstall({ host: name, state }));
+    if (chat === null) return { ok: false, failure: "offline", detail: CHAT_OFF };
+    const result = await chat.prepareRunner({ ssh, name });
+    return result.ok ? { ok: true } : { ok: false, failure: result.failure, detail: result.detail };
   });
   ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {
     if (!isRemoteStopArgs(raw)) throw new Error("invalid remote stop args");

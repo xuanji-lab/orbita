@@ -126,3 +126,18 @@ export function devRunnerSource(appRoot: string, outDir: string, make: (target: 
     return next;
   };
 }
+
+/** 打包后随包带的那几份的文件名 */
+export async function bundledRunnerNames(resourcesPath: string): Promise<string[]> {
+  const found = await Promise.all(RUNNER_TARGETS.map((target) => packageIn(join(resourcesPath, "runner", runnerTargetKey(target)))));
+  return found.flatMap((pkg) => (pkg === null ? [] : [runnerFileName(pkg.build)]));
+}
+
+/** 从源码跑时已经做好的那几份（仓库里的，或上次现做留下的）；一份都没有是 null。不现做 */
+export async function devRunnerNames(appRoot: string, outDir: string): Promise<string[] | null> {
+  const found = await Promise.all(
+    RUNNER_TARGETS.map(async (target) => (await prebuiltRunner(appRoot, target)) ?? (await packageIn(join(outDir, runnerTargetKey(target))))),
+  );
+  const names = found.flatMap((pkg) => (pkg === null ? [] : [runnerFileName(pkg.build)]));
+  return names.length === 0 ? null : names;
+}
