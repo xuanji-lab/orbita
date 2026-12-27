@@ -149,7 +149,7 @@ export function agentsTabOf(input: AgentsTabInput, t: Messages): AgentsTabRow[] 
   return rows;
 }
 
-/** 第二行：谁登录的 · 什么时候 · 版本 · 更新到哪一步。版本还不知道就不写，到了接在后面 */
+/** 第二行：谁登录的 · 什么时候 · 版本 · 更新到哪一步。版本还不知道就不写，到了接在后面；没更新成由下面那一行说 */
 export function agentLineOf(row: AgentRow, t: Messages, now: number): string {
   const s = t.cloud.agentsTab.signIn;
   const parts: string[] = [];
@@ -161,7 +161,8 @@ export function agentLineOf(row: AgentRow, t: Messages, now: number): string {
   else if (signIn.kind === "signed-out") parts.push(s.signedOut);
   else parts.push(s.hidden);
   if (row.version !== null && !row.update.replacesVersion) parts.push(row.version);
-  if (row.update.status !== null) parts.push(row.update.status);
+  const saidBelow = row.update.failure !== null && row.update.status === t.cloud.agentUpdate.failed;
+  if (row.update.status !== null && !saidBelow) parts.push(row.update.status);
   return parts.join(t.cloud.cards.separator);
 }
 

@@ -243,7 +243,9 @@ describe("第二行：谁登录的 · 什么时候 · 版本", () => {
     equal(line(signIns, { versions, busy: true }), "Kai 登录的 · 12-27 · 有会话在跑，跑完再更新");
     equal(line(signIns, { versions, updates: state({ state: "updated", from: "2.1.4", to: "2.1.9" }) }), "Kai 登录的 · 12-27 · 已更新到 2.1.9");
     equal(line(signIns, { versions, updates: state({ state: "current", version: "2.1.4" }) }), "Kai 登录的 · 12-27 · 已是最新 2.1.4");
-    equal(line(signIns, { versions, updates: state({ state: "failed", detail: "" }) }), "Kai 登录的 · 12-27 · 2.1.4 · 没更新成");
+    equal(line(signIns, { versions, updates: state({ state: "failed", detail: "" }) }), "Kai 登录的 · 12-27 · 2.1.4");
+    equal(line(signIns, { versions, updates: state({ state: "failed", detail: "" }) }, "claude-code", en), "Signed in by Kai · 12-27 · 2.1.4");
+    equal(line(signIns, { versions, busy: true, updates: state({ state: "failed", detail: "" }) }), "Kai 登录的 · 12-27 · 有会话在跑，跑完再更新");
     const refusals = new Map<LinkedAgentId, AgentUpdateRefusal>([["claude-code", "unreachable"]]);
     equal(line(signIns, { versions, refusals }), "Kai 登录的 · 12-27 · 2.1.4 · 这台电脑现在连不上");
   });
