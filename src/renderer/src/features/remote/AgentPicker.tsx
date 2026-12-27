@@ -5,6 +5,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { CloudProbe } from "@shared/remote-setup";
 import { installPercent, type RunnerInstallState } from "@shared/remote-agent";
+import { isLinkedAgentId } from "@shared/remote-cli-agents";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
@@ -104,8 +105,19 @@ function progressText(state: RunnerInstallState, computer: string, t: ReturnType
   return t.remoteAgent.installing.preparing(computer);
 }
 
-/** computer = 互联电脑的名字：执行器的进度按它推，句子里也说它；asked = 问题已经由外面当标题画了 */
-export function AgentPicker(props: { ssh: string; computer: string; probe: Reachable; configDir: string | null; asked?: boolean; onRecheck: () => void }) {
+/**
+ * computer = 互联电脑的名字：执行器的进度按它推，句子里也说它；asked = 问题已经由外面当标题画了；
+ * computerId = 已经加好的那台：开终端装、登录时告诉那边是谁在登录（还没加完的那台不说）
+ */
+export function AgentPicker(props: {
+  ssh: string;
+  computer: string;
+  computerId?: string;
+  probe: Reachable;
+  configDir: string | null;
+  asked?: boolean;
+  onRecheck: () => void;
+}) {
   const t = useT();
   const w = t.cloud.cards;
   const p = w.agentPick;
@@ -149,6 +161,9 @@ export function AgentPicker(props: { ssh: string; computer: string; probe: Reach
       return;
     }
     if (remote === undefined || runIn === null) return;
+    if (remote !== null && chosen !== null && isLinkedAgentId(chosen) && props.computerId !== undefined) {
+      void api.remoteAgents.signInStart({ computerId: props.computerId, agent: chosen }).catch(() => undefined);
+    }
     runIn((shell) => build(shellKindOf(shell, api.platform)) ?? "");
     if (remote !== null) setArmed((n) => n + 1);
   };

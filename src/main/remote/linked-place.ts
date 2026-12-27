@@ -3,23 +3,17 @@
  * 只读探测结果，不为它另连一次；探测没看过的一律是 null（不知道）
  */
 import { LINKED_AGENT_IDS, type LinkedAgentFact, type LinkedAgentId, type LinkedPlace } from "../../shared/remote-agent.ts";
+import { claudeSignedInOf } from "../../shared/remote-cli-agents.ts";
 import { parseSshAddress, type CloudAgentTool, type CloudProbe } from "../../shared/remote-setup.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
 const TOOL_OF: Readonly<Record<Exclude<LinkedAgentId, "claude-code">, CloudAgentTool>> = { codex: "codex", kimi: "kimi", antigravity: "antigravity" };
 
-function claudeLoggedIn(probe: Reachable): boolean | null {
-  if (!probe.python3) return null;
-  const login = probe.loginDir;
-  if (login === null) return probe.loginDirs.length > 0 ? false : null;
-  return login.state === "usable" ? true : login.state === "expired" ? false : null;
-}
-
 function claudeFact(probe: Reachable | null): LinkedAgentFact {
   if (probe === null) return { id: "claude-code", present: null, loggedIn: null };
   if (probe.claudePath === null) return { id: "claude-code", present: probe.python3 ? false : null, loggedIn: null };
-  return { id: "claude-code", present: true, ...(probe.claudePath.startsWith("/") ? { path: probe.claudePath } : {}), loggedIn: claudeLoggedIn(probe) };
+  return { id: "claude-code", present: true, ...(probe.claudePath.startsWith("/") ? { path: probe.claudePath } : {}), loggedIn: claudeSignedInOf(probe) };
 }
 
 export function linkedAgentFacts(probe: CloudProbe | null): LinkedAgentFact[] {

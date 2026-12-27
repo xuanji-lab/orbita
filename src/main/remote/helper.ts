@@ -4223,6 +4223,7 @@ def cmd_probe(args):
     people = read_people(home)
     identity_id = args.get("identityId")
     keys = reported_keys(home, args) if me_of(people, identity_id) is not None else set()
+    agent_sign_ins = sign_in_facts(home, dirs)
     return {
         "me": me_of(people, identity_id),
         "people": read_members(home, identity_id, keys),
@@ -4235,7 +4236,390 @@ def cmd_probe(args):
         "route": read_route(home),
         "lines": read_lines(home),
         "invites": open_invites(read_entries_raw(home, "invites"), now_ms),
+        "agentSignIns": agent_sign_ins,
     }
+
+
+# 命令行智能体的登录记在 ~/.orbita-shared/sign-ins.json：
+#   {"records": {agent: {personId, name, at, dir?, account?}}, "pending": {agent: {personId, name, startedAt, fileAt, dir?}}}
+# 应用为某个智能体开登录终端时（sign-in-start）先记一条 pending，连同那一刻登录文件的修改时刻；之后哪一次探测看见登录文件变了，
+# 就转成 records 里的一条（最后一次为准）。at 是登录文件变了的时刻，两头都是这台电脑的钟。
+# account 只是账号 id 的摘要（令牌续期会改写登录文件、账号不变），比「还是不是同一个账号」用，从不回给客户端。
+# 令牌本身绝不出读它的那个函数。Antigravity 的登录在系统钥匙串里，这个账号看不见：只回 signedIn = None
+
+SIGN_IN_AGENTS = ("claude-code", "codex", "kimi", "antigravity")
+SIGN_IN_PENDING_MS = 2 * 3600 * 1000
+SIGN_IN_GRACE_MS = 5 * 60 * 1000
+SIGN_IN_FILE_MAX = 1 << 20
+CLAUDE_STATE_MAX = 32 << 20
+ACCOUNT_DIGEST_RE = re.compile(r"^[0-9a-f]{24}$")
+
+
+def sign_ins_path(home):
+    return os.path.join(shared_dir(home), "sign-ins.json")
+
+
+def read_capped_json(path, limit):
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(limit + 1)
+    except OSError:
+        return None
+    if len(raw) > limit:
+        return None
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def mtime_ms(path):
+    try:
+        return int(os.stat(path).st_mtime * 1000)
+    except OSError:
+        return None
+
+
+def account_digest(value):
+    if not isinstance(value, str) or value.strip() == "":
+        return None
+    return hashlib.sha256(("orbita-sign-in:" + value.strip()).encode("utf-8")).hexdigest()[:24]
+
+
+def env_home(name, fallback):
+    value = os.environ.get(name, "")
+    return value if value.startswith("/") else fallback
+
+
+def claude_credentials(directory):
+    return os.path.join(directory, ".credentials.json")
+
+
+def claude_account(home, directory):
+    # oauthAccount 在 .claude.json 里：默认的 ~/.claude 时在家目录下，设了 CLAUDE_CONFIG_DIR 时在那个目录里
+    default_dir = os.path.realpath(os.path.join(home, ".claude"))
+    state = os.path.join(home, ".claude.json") if os.path.realpath(directory) == default_dir else os.path.join(directory, ".claude.json")
+    data = read_capped_json(state, CLAUDE_STATE_MAX)
+    account = data.get("oauthAccount") if data is not None else None
+    return account_digest(account.get("accountUuid")) if isinstance(account, dict) else None
+
+
+def codex_dir(home):
+    return env_home("CODEX_HOME", os.path.join(home, ".codex"))
+
+
+def codex_sign_in(home):
+    # Codex 写 $CODEX_HOME/auth.json（默认 ~/.codex）：ChatGPT 登录在 tokens 里，API key 登录在 OPENAI_API_KEY 里。
+    # 配置成存在系统钥匙串（cli_auth_credentials_store = "keyring" / "auto"）又没有这个文件时，看不见
+    path = os.path.join(codex_dir(home), "auth.json")
+    at = mtime_ms(path)
+    data = read_capped_json(path, SIGN_IN_FILE_MAX)
+    if data is None:
+        if at is not None:
+            return {"signedIn": None, "at": at, "account": None}
+        config = ""
+        try:
+            with open(os.path.join(codex_dir(home), "config.toml"), "r", encoding="utf-8", errors="replace") as handle:
+                config = handle.read(262144)
+        except OSError:
+            pass
+        if re.search(r'^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"', config, re.M):
+            return {"signedIn": None, "at": None, "account": None}
+        return {"signedIn": False, "at": None, "account": None}
+    tokens = data.get("tokens")
+    has_tokens = isinstance(tokens, dict) and any(isinstance(tokens.get(key), str) and tokens.get(key).strip() != "" for key in ("access_token", "refresh_token", "id_token"))
+    api_key = data.get("OPENAI_API_KEY")
+    has_key = isinstance(api_key, str) and api_key.strip() != ""
+    account = account_digest(tokens.get("account_id")) if has_tokens else None
+    del tokens, api_key, data
+    return {"signedIn": has_tokens or has_key, "at": at, "account": account}
+
+
+def kimi_credentials(home):
+    # Kimi Code 写 $KIMI_CODE_HOME/credentials/kimi-code.json（没设时是 ~/.kimi-code）；配置里换了登录地址时文件名是 kimi-code-env-<摘要>.json，取最新的那份
+    directory = os.path.join(env_home("KIMI_CODE_HOME", os.path.join(home, ".kimi-code")), "credentials")
+    default = os.path.join(directory, "kimi-code.json")
+    if os.path.isfile(default):
+        return default
+    try:
+        names = [name for name in os.listdir(directory) if name.startswith("kimi-code-env-") and name.endswith(".json")]
+    except OSError:
+        return default
+    found = [os.path.join(directory, name) for name in names[:50]]
+    found = [path for path in found if mtime_ms(path) is not None]
+    return max(found, key=lambda path: mtime_ms(path) or 0) if found else default
+
+
+def kimi_sign_in(home):
+    path = kimi_credentials(home)
+    at = mtime_ms(path)
+    data = read_capped_json(path, SIGN_IN_FILE_MAX)
+    if data is None:
+        return {"signedIn": None if at is not None else False, "at": at, "account": None}
+    refresh = data.get("refresh_token")
+    access = data.get("access_token")
+    expires = data.get("expires_at")
+    has_refresh = isinstance(refresh, str) and refresh.strip() != ""
+    live_access = isinstance(access, str) and access.strip() != "" and (
+        not isinstance(expires, (int, float)) or isinstance(expires, bool) or expires * 1000 > now_ms()
+    )
+    del refresh, access, data
+    return {"signedIn": has_refresh or live_access, "at": at, "account": None}
+
+
+def sign_in_file_of(home, agent, directory):
+    if agent == "claude-code":
+        return claude_credentials(directory or os.path.join(home, ".claude"))
+    if agent == "codex":
+        return os.path.join(codex_dir(home), "auth.json")
+    if agent == "kimi":
+        return kimi_credentials(home)
+    return None
+
+
+def account_now(home, agent, directory):
+    if agent == "claude-code":
+        return claude_account(home, directory or os.path.join(home, ".claude"))
+    if agent == "codex":
+        return codex_sign_in(home)["account"]
+    return None
+
+
+def clean_sign_in_entry(raw, pending):
+    if not isinstance(raw, dict):
+        return None
+    person_id = raw.get("personId")
+    name = clean_person_name(raw.get("name"))
+    stamp = raw.get("startedAt" if pending else "at")
+    if not isinstance(person_id, str) or PERSON_ID_RE.match(person_id) is None or name is None or not is_count(stamp):
+        return None
+    entry = {"personId": person_id, "name": name, ("startedAt" if pending else "at"): stamp}
+    directory = clean_str(raw.get("dir"), 512)
+    if directory.startswith("/"):
+        entry["dir"] = directory
+    if pending:
+        entry["fileAt"] = raw.get("fileAt") if is_count(raw.get("fileAt")) else None
+    else:
+        account = raw.get("account")
+        if isinstance(account, str) and ACCOUNT_DIGEST_RE.match(account) is not None:
+            entry["account"] = account
+    return entry
+
+
+def read_sign_ins(home):
+    raw = read_capped_json(sign_ins_path(home), SIGN_IN_FILE_MAX) or {}
+    state = {"records": {}, "pending": {}}
+    for part, pending in (("records", False), ("pending", True)):
+        entries = raw.get(part)
+        for agent in SIGN_IN_AGENTS:
+            entry = clean_sign_in_entry(entries.get(agent), pending) if isinstance(entries, dict) else None
+            if entry is not None:
+                state[part][agent] = entry
+    return state
+
+
+def sign_in_lock(home):
+    ensure_dir0700(shared_dir(home))
+    lock = os.fdopen(os.open(os.path.join(shared_dir(home), "sign-ins.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    return lock
+
+
+def settle_pending(home, state, now):
+    # 登录文件在开始之后变了（出现了、或修改时刻变了）：转成记录；放了两小时还没变的丢掉。改了什么就回 True
+    changed = False
+    for agent in list(state["pending"].keys()):
+        entry = state["pending"][agent]
+        if now - entry["startedAt"] > SIGN_IN_PENDING_MS:
+            del state["pending"][agent]
+            changed = True
+            continue
+        path = sign_in_file_of(home, agent, entry.get("dir"))
+        at = mtime_ms(path) if path is not None else None
+        if at is None or at == entry["fileAt"] or at < entry["startedAt"] - 2000:
+            continue
+        account = account_now(home, agent, entry.get("dir"))
+        earlier = state["records"].get(agent)
+        del state["pending"][agent]
+        changed = True
+        # 登录终端开了又关、没登录，令牌自动续期改写了文件：还是记着的那个账号，记录不动
+        if earlier is not None and account is not None and earlier.get("account") == account:
+            continue
+        record = {"personId": entry["personId"], "name": entry["name"], "at": at}
+        if "dir" in entry:
+            record["dir"] = entry["dir"]
+        if account is not None:
+            record["account"] = account
+        state["records"][agent] = record
+    return changed
+
+
+def current_sign_ins(home):
+    state = read_sign_ins(home)
+    if not state["pending"]:
+        return state
+    lock = sign_in_lock(home)
+    try:
+        state = read_sign_ins(home)
+        if settle_pending(home, state, now_ms()):
+            write_shared_json(sign_ins_path(home), state)
+    finally:
+        lock.close()
+    return state
+
+
+def public_record(record):
+    return None if record is None else {"personId": record["personId"], "name": record["name"], "at": record["at"]}
+
+
+def same_account(home, agent, record, at, directory, account=None):
+    # 只在登录文件晚过宽限、真要靠账号分辨时才去读（.claude.json 可能很大）；比不了回 None
+    if record is None or at is None or at <= record["at"] + SIGN_IN_GRACE_MS or "account" not in record:
+        return None
+    current = account if account is not None else account_now(home, agent, directory)
+    return None if current is None else current == record["account"]
+
+
+def sign_in_facts(home, dirs):
+    # dirs = 探测里的登录目录（就地给每一项加上 signedAt / recorded / sameAccount）；Claude Code 用哪一个由客户端选
+    try:
+        state = current_sign_ins(home)
+    except OSError:
+        state = read_sign_ins(home)
+    records = state["records"]
+    claude = records.get("claude-code")
+    for entry in dirs:
+        at = mtime_ms(claude_credentials(entry["dir"]))
+        entry["signedAt"] = at
+        here = claude is not None and os.path.realpath(claude.get("dir") or os.path.join(home, ".claude")) == os.path.realpath(entry["dir"])
+        entry["recorded"] = here
+        if here:
+            same = same_account(home, "claude-code", claude, at, entry["dir"])
+            if same is not None:
+                entry["sameAccount"] = same
+    facts = {"claude-code": {"record": public_record(claude)}}
+    for agent, seen in (("codex", codex_sign_in(home)), ("kimi", kimi_sign_in(home))):
+        record = records.get(agent)
+        fact = {"signedIn": seen["signedIn"], "fileAt": seen["at"], "record": public_record(record)}
+        same = same_account(home, agent, record, seen["at"], None, seen["account"])
+        if same is not None:
+            fact["sameAccount"] = same
+        facts[agent] = fact
+    facts["antigravity"] = {"signedIn": None, "fileAt": None, "record": public_record(records.get("antigravity"))}
+    return facts
+
+
+def cmd_sign_in_start(args):
+    home = os.path.expanduser("~")
+    me = require_identity(home, args)
+    agent = args.get("agent")
+    if agent not in SIGN_IN_AGENTS:
+        raise HelperError("invalid", "agent must be one of " + ", ".join(SIGN_IN_AGENTS))
+    directory = clean_str(args.get("claudeConfigDir"), 512)
+    if agent != "claude-code" or not directory.startswith("/"):
+        directory = ""
+    name = read_people(home).get(me["id"])
+    path = sign_in_file_of(home, agent, directory)
+    entry = {"personId": me["id"], "name": name, "startedAt": now_ms(), "fileAt": mtime_ms(path) if path is not None else None}
+    if directory:
+        entry["dir"] = directory
+    lock = sign_in_lock(home)
+    try:
+        state = read_sign_ins(home)
+        state["pending"][agent] = entry
+        write_shared_json(sign_ins_path(home), state)
+    finally:
+        lock.close()
+    return {"agent": agent, "startedAt": entry["startedAt"]}
+
+
+# 问那台电脑上的 Claude Code 它认哪些模型：只写一行 list_models 控制请求就关 stdin，不发任何用户消息（不会有模型请求）；
+# 等到那一条的 control_response 或 20 秒，然后连同它起的子进程一起杀掉。回的是那一行原样（客户端再按不可信的解析），
+# 没等到时 response 为 None、reason 说为什么
+
+LIST_MODELS_TIMEOUT_SEC = 20
+LIST_MODELS_MAX_BYTES = 4 << 20
+
+
+def cmd_claude_models(args):
+    home = os.path.expanduser("~")
+    configured = clean_str(args.get("claudePath"), 512)
+    claude = configured if configured.startswith("/") and first_executable([configured]) else claude_for_run(home)
+    if not claude:
+        raise HelperError("not-found", "claude not found")
+    env = dict(os.environ)
+    env["PATH"] = path_with_system_dirs(env.get("PATH", ""))
+    directory = clean_str(args.get("claudeConfigDir"), 512)
+    if directory.startswith("/"):
+        env["CLAUDE_CONFIG_DIR"] = directory
+    # 登录不是 usable 时绝不起它：拿着不能用的登录起 Claude Code 清空过一份凭据
+    login = directory if directory.startswith("/") else os.path.join(home, ".claude")
+    if login_dir_state(login, now_ms())["state"] != "usable":
+        return {"response": None, "reason": "not-usable"}
+    request_id = "orbita-models-" + uuid.uuid4().hex[:16]
+    line = json.dumps({"type": "control_request", "request_id": request_id, "request": {"subtype": "list_models"}}) + "\n"
+    try:
+        proc = subprocess.Popen(
+            [claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=home, env=env, start_new_session=True,
+        )
+    except OSError as error:
+        raise HelperError("not-found", type(error).__name__)
+    found = None
+    reason = "exit"
+    try:
+        try:
+            proc.stdin.write(line.encode("utf-8"))
+            proc.stdin.close()
+        except OSError:
+            pass
+        fd = proc.stdout.fileno()
+        wait = args.get("timeoutSec")
+        wait = min(LIST_MODELS_TIMEOUT_SEC, wait) if is_count(wait) and wait >= 1 else LIST_MODELS_TIMEOUT_SEC
+        deadline = time.time() + wait
+        buffer = b""
+        total = 0
+        while found is None:
+            left = deadline - time.time()
+            if left <= 0:
+                reason = "timeout"
+                break
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                reason = "exit"
+                break
+            total += len(chunk)
+            if total > LIST_MODELS_MAX_BYTES:
+                reason = "too-large"
+                break
+            buffer += chunk
+            while found is None and b"\n" in buffer:
+                raw, buffer = buffer.split(b"\n", 1)
+                try:
+                    message = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if not isinstance(message, dict) or message.get("type") != "control_response":
+                    continue
+                response = message.get("response")
+                answered = response.get("request_id") if isinstance(response, dict) else None
+                if answered == request_id or message.get("request_id") == request_id:
+                    found = message
+                    reason = "answered"
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+    return {"response": found, "reason": reason}
 
 
 # 客户端校验过，这里再按同一条校验一遍（过了 ssh 边界都当不可信）：带选项前缀、私钥、多行、控制字符一律拒。
@@ -7803,6 +8187,8 @@ def main():
         "agent-start": cmd_agent_start,
         "agent-run": cmd_agent_run,
         "agent-read": cmd_agent_read,
+        "sign-in-start": cmd_sign_in_start,
+        "claude-models": cmd_claude_models,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)

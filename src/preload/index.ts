@@ -41,6 +41,7 @@ import { memoryApi } from "./api/memory.ts";
 import { panelUsageApi } from "./api/panel-usage.ts";
 import { remoteApi } from "./api/remote.ts";
 import { remoteSetupApi } from "./api/remote-setup.ts";
+import { remoteAgentsApi } from "./api/remote-agents.ts";
 import { remotePicturesApi } from "./api/remote-pictures.ts";
 import { remoteTeamApi } from "./api/remote-team.ts";
 import { meProfileApi } from "./api/me-profile.ts";
@@ -95,6 +96,7 @@ const api = {
   panelUsage: panelUsageApi,
   remote: remoteApi,
   remoteSetup: remoteSetupApi,
+  remoteAgents: remoteAgentsApi,
   remotePictures: remotePicturesApi,
   remoteTeam: remoteTeamApi,
   meProfile: meProfileApi,
