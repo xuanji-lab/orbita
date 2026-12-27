@@ -2,6 +2,7 @@
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { requirePosixDir } from "./validate.ts";
+import { cloudFolderNameProblem } from "../../shared/remote-setup.ts";
 
 export interface RemoteWorkspaceEntry {
   id: string;
@@ -27,21 +28,29 @@ function parseEntry(raw: unknown): RemoteWorkspaceEntry | null {
 
 /**
  * 登记一个共享工作区。同一目录（按 realpath）重复登记会吃 HelperCallError("duplicate")；
- * identityId 不在互联电脑的名册里（还没起名）吃 HelperCallError("no-identity")。
+ * identityId 不在互联电脑的名册里（还没起名）吃 HelperCallError("no-identity")；家目录外面吃 "outside-home"。
+ * create：dir 还不存在，在它的上一级里新建再登记（已经有了吃 "exists"，助手太旧吃 "unknown-command"）
  */
 export async function addRemoteWorkspace(
   exec: SshExecutor,
   target: string,
-  args: { dir: string; name: string; identityId: string },
+  args: { dir: string; name: string; identityId: string; create?: boolean },
 ): Promise<RemoteWorkspaceEntry> {
   const name = args.name.trim();
   if (name === "" || name.length > 80) throw new HelperCallError("invalid", "工作区名字空或超长");
   const dir = requirePosixDir(args.dir, "dir");
+  const cut = dir.lastIndexOf("/");
+  const folder = dir.slice(cut + 1);
+  if (args.create === true && cloudFolderNameProblem(args.dir.slice(args.dir.lastIndexOf("/") + 1)) !== null) throw new HelperCallError("invalid", "folder name not allowed");
   const helperPath = await ensureHelper(exec, target);
-  const data = await callHelper<unknown>(exec, target, helperPath, {
-    cmd: "workspace-add",
-    args: { dir, name, identityId: args.identityId },
-  });
+  const data = await callHelper<unknown>(
+    exec,
+    target,
+    helperPath,
+    args.create === true
+      ? { cmd: "workspace-create", args: { parent: cut === 0 ? "/" : dir.slice(0, cut), folder, name, identityId: args.identityId } }
+      : { cmd: "workspace-add", args: { dir, name, identityId: args.identityId } },
+  );
   const entry = parseEntry(data);
   if (entry === null) throw new Error("unexpected workspace-add result shape");
   return entry;
@@ -59,7 +68,7 @@ export async function removeRemoteWorkspace(exec: SshExecutor, target: string, w
 }
 
 /**
- * 列服务器上某个目录的子目录（新建流程的选目录用）；不跟软链跳出、隐藏目录不列、条数封顶。
+ * 列服务器上某个目录的子目录（新建流程的选目录用）；不跟软链跳出、隐藏目录不列、条数封顶，家目录外面的不列（"outside-home"）。
  * path 为 null = 登录用户的家目录（助手在服务器上展开）。entries 带「已登记成共享工作区」标记。
  * 目录不在吃 HelperCallError("missing")，没权限吃 HelperCallError("permission")
  */
@@ -67,7 +76,7 @@ export async function listRemoteDirs(
   exec: SshExecutor,
   target: string,
   path: string | null,
-): Promise<{ path: string; dirs: string[]; entries: { name: string; registered: boolean }[]; truncated: boolean }> {
+): Promise<{ path: string; dirs: string[]; entries: { name: string; registered: boolean }[]; truncated: boolean; home: string | null }> {
   const dir = path === null ? null : requirePosixDir(path, "path");
   const helperPath = await ensureHelper(exec, target);
   const data = await callHelper<unknown>(exec, target, helperPath, {
@@ -85,7 +94,9 @@ export async function listRemoteDirs(
     if (typeof name === "string") entries.push({ name, registered: Reflect.get(raw, "registered") === true });
   }
   const resolved = Reflect.get(data, "path");
+  const home = Reflect.get(data, "home");
   return {
+    home: typeof home === "string" && home.startsWith("/") ? home : null,
     path: typeof resolved === "string" ? resolved : (dir ?? ""),
     dirs,
     entries: entries.length === dirs.length ? entries : dirs.map((name) => ({ name, registered: false })),

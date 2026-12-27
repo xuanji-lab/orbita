@@ -79,7 +79,7 @@ async function registered(rig: TestRig, main: string, attached: readonly string[
 }
 
 async function dir(rig: TestRig, ...parts: string[]): Promise<string> {
-  const path = join(rig.root, ...parts);
+  const path = join(rig.home, ...parts);
   await mkdir(path, { recursive: true });
   return realpath(path);
 }

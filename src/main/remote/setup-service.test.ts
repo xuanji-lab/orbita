@@ -448,7 +448,7 @@ describe("设置页的探测在慢线路上多等、超时再试；发话前的�
 
 describe("自动登录目录与发话", () => {
   async function chatRig(rig: Rig, login: "ok" | "expired" | "no-file"): Promise<{ chat: RemoteChatService; workDir: string; host: string }> {
-    const workDir = join(rig.rig.root, "proj");
+    const workDir = join(rig.rig.home, "proj");
     await mkdir(workDir, { recursive: true });
     const id = await addNamed(rig);
     assert.ok((await rig.setup.addWorkspace({ computerId: id, dir: workDir, name: "ddpm" })).ok);
@@ -610,6 +610,35 @@ describe("共享工作区：列目录 / 登记 / 移除", () => {
   });
 });
 
+describe("共享工作区：家目录是顶；新建文件夹一步登记", () => {
+  test("列目录带回 home；家目录外面列不了、登记不了（outside-home）；新建文件夹建好登记，同名已有回 exists", async () => {
+    const { rig, setup, syncs } = await makeRig();
+    try {
+      const settings = await setup.add({ name: "本地", ssh: "local", claudeConfigDir: null });
+      const id = settings.computers[0]?.id ?? "";
+      assert.ok((await setup.setName({ computerId: id, name: "Alex" })).ok);
+      const top = await setup.listDirs({ computerId: id, path: null });
+      assert.ok(top.ok && top.home === top.path, JSON.stringify(top));
+      const outside = join(rig.root, "outside");
+      await mkdir(outside, { recursive: true });
+      const refusedList = await setup.listDirs({ computerId: id, path: outside });
+      assert.ok(!refusedList.ok && refusedList.failure === "outside-home", JSON.stringify(refusedList));
+      const refusedAdd = await setup.addWorkspace({ computerId: id, dir: outside, name: "外面" });
+      assert.ok(!refusedAdd.ok && refusedAdd.failure === "outside-home", JSON.stringify(refusedAdd));
+
+      const before = syncs();
+      const created = await setup.addWorkspace({ computerId: id, dir: join(rig.home, "新实验"), name: "新实验", create: true });
+      assert.deepEqual(created, { ok: true });
+      assert.equal(syncs(), before + 1);
+      assert.ok((await stat(join(rig.home, "新实验"))).isDirectory());
+      const exists = await setup.addWorkspace({ computerId: id, dir: join(rig.home, "新实验"), name: "新实验", create: true });
+      assert.ok(!exists.ok && exists.failure === "exists", JSON.stringify(exists));
+    } finally {
+      await rig.cleanup();
+    }
+  });
+});
+
 /** 按 ssh 目标分给不同的测试台：两台「互联电脑」各有各的 HOME（各有各的名册） */
 function routeExec(routes: Record<string, TestRig>): (request: SshExecRequest) => Promise<SshExecResult> {
   return (request) => {
@@ -722,7 +751,7 @@ describe("我在每台互联电脑上的名字（起名 / 改名 / 认领）", (
       const computerA = await addNamed(deviceA);
       const meA = (await deviceA.setup.get()).computers[0]?.me;
       assert.ok(meA !== null && meA !== undefined);
-      const workDir = join(deviceA.rig.root, "proj");
+      const workDir = join(deviceA.rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       assert.ok((await deviceA.setup.addWorkspace({ computerId: computerA, dir: workDir, name: "ddpm" })).ok);
       const configB = join(deviceA.rig.root, "device-b", "remote.json");

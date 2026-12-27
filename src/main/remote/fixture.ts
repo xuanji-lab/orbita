@@ -370,6 +370,11 @@ function mirrorRows(host: string, dir: string, author: RemoteAuthor, list: reado
     .filter((summary) => !FIXTURE_UNSHARED.has(summary.id));
 }
 
+function parentOf(dir: string): string {
+  const cut = dir.lastIndexOf("/");
+  return cut <= 0 ? "/" : dir.slice(0, cut);
+}
+
 function fixtureWorkspaceId(host: string, dir: string): string {
   return `ws-${createHash("sha1").update(`orbita-remote-fixture-ws:${host}:${dir}`).digest("hex").slice(0, 12)}`;
 }
@@ -696,7 +701,7 @@ function fixtureSnapshot(scene: RemoteFixtureScene, now: number): RemoteSnapshot
       ...w,
       ...(attached === undefined ? {} : { attached }),
       me: meOn(w.host),
-      sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author) })),
+      sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author), ...FIXTURE_LIVE.get(s.id) })),
       notes: notesOf(scene, w.host, w.dir, now),
     };
     return since !== null && w.host === HOST ? offlineWorkspace(filled, now, "timeout") : filled;
@@ -1172,6 +1177,10 @@ export class RemoteNotesFixture {
 
 const FIXTURE_ADDED: RemoteWorkspace[] = [];
 const FIXTURE_REMOVED = new Set<string>();
+/** 新建文件夹建出来的：互联电脑上的绝对路径 */
+const FIXTURE_CREATED = new Set<string>();
+/** 发过话、看着跑完的会话此刻的状态（同真实一支的助手在下一次列表里报的） */
+const FIXTURE_LIVE = new Map<string, { state: RemoteSessionSummary["state"]; lastActiveAt: number }>();
 
 interface FixtureAttached {
   dir: string;
@@ -1997,10 +2006,16 @@ export class RemoteChatFixture {
     ref = fixtureRef(ref);
     this.unwatch(ref.sessionId);
     let cursor: string | undefined;
+    let running = this.chat(ref).turn !== null;
     const emit = (): void => {
       const result = this.read(ref, cursor);
       if (result.ok) cursor = result.cursor;
       push(result);
+      const now = this.chat(ref).turn !== null;
+      if (now !== running && !this.isMirror(ref)) {
+        running = now;
+        this.live(ref.sessionId, now ? "running" : (this.chat(ref).turnFailure ?? null) !== null ? "failed" : "waiting");
+      }
     };
     emit();
     // 变了推一份（连回来推整份，同真实一支的轮询恢复）
@@ -2096,6 +2111,12 @@ export class RemoteChatFixture {
     return () => this.unwatch(ref.sessionId);
   }
 
+  private live(sessionId: string, state: RemoteSessionSummary["state"]): void {
+    if (!this.summaries.has(sessionId)) return;
+    FIXTURE_LIVE.set(sessionId, { state, lastActiveAt: Date.now() });
+    this.onSnapshot(remoteFixture(this.scene, Date.now()));
+  }
+
   private unwatch(sessionId: string): void {
     const timer = this.timers.get(sessionId);
     if (timer !== undefined) clearInterval(timer);
@@ -2176,6 +2197,7 @@ export class RemoteChatFixture {
     const fail = args.model === "fable" ? FIXTURE_MODEL_REFUSED : undefined;
     state.pendingUser = { id, text: args.text, author: me, at: now + FIXTURE_USER_DELAY_MS, ...(fail === undefined ? {} : { fail }) };
     state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + FIXTURE_USER_DELAY_MS + 1_500, 4, SEND_LEAD);
+    this.live(args.sessionId, "running");
     return { started: true, turnId };
   }
 
@@ -3145,6 +3167,7 @@ export class RemoteSetupFixture {
       return { ok: false, failure: "offline", detail: probe !== null && !probe.reachable ? probe.detail : "no such computer" };
     }
     const path = args.path ?? HOME;
+    if (path !== HOME && !path.startsWith(`${HOME}/`)) return { ok: false, failure: "outside-home", detail: `outside the home folder of this account: ${path}` };
     if (path === "/root" || path === `${HOME}/private`) return { ok: false, failure: "permission", detail: `ls: cannot open directory '${path}': Permission denied` };
     const host = fixtureOriginalName(entry.computer.name);
     const registered = new Set(fixtureSnapshot(this.scene, Date.now()).workspaces.filter((w) => w.host === host).map((w) => w.dir));
@@ -3155,13 +3178,15 @@ export class RemoteSetupFixture {
     else if (path === "/home") names = ["dev", "sam"];
     else if (path === "/home/shared") names = ["checkpoints", "datasets", "game-dev", "generative-models", "orbita", "paper"];
     else if (path === "/home/shared/datasets") names = ["celeba-64", "cifar10", "imagenet-subset"];
-    else names = ["src", "results", "figs"];
+    else names = FIXTURE_CREATED.has(path) ? [] : ["src", "results", "figs"];
+    const created = [...FIXTURE_CREATED].filter((dir) => parentOf(dir) === path).map((dir) => dir.slice(dir.lastIndexOf("/") + 1));
+    names = [...new Set([...names, ...created])].sort((a, b) => a.localeCompare(b));
     const truncated = names.length > 200;
     const dirs = names.slice(0, 200).map((name) => {
       const full = `${path === "/" ? "" : path}/${name}`;
       return { name, registered: registered.has(full) || registered.has(full.replace(`${HOME}/`, "/home/shared/")) };
     });
-    return { ok: true, path, dirs, truncated };
+    return { ok: true, path, dirs, truncated, home: HOME };
   }
 
   addWorkspace(args: CloudAddWorkspaceArgs): CloudWorkspaceResult {
@@ -3170,6 +3195,16 @@ export class RemoteSetupFixture {
     const probe = this.probeOf(entry);
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
     const host = fixtureOriginalName(entry.computer.name);
+    if (args.create === true) {
+      const parent = parentOf(args.dir);
+      if (parent !== HOME && !parent.startsWith(`${HOME}/`)) return { ok: false, failure: "outside-home", detail: parent };
+      const listed = this.listDirs({ computerId: args.computerId, path: parent });
+      const folder = args.dir.slice(args.dir.lastIndexOf("/") + 1);
+      if (!listed.ok) return { ok: false, failure: listed.failure === "outside-home" ? "outside-home" : listed.failure === "permission" ? "permission" : "missing", detail: listed.detail };
+      if (listed.dirs.some((dir) => dir.name === folder)) return { ok: false, failure: "exists", detail: `already exists: ${folder}` };
+      if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
+      FIXTURE_CREATED.add(args.dir);
+    }
     if (fixtureSnapshot(this.scene, Date.now()).workspaces.some((w) => w.host === host && w.dir === args.dir)) {
       return { ok: false, failure: "duplicate", detail: args.dir };
     }

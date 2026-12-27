@@ -114,7 +114,7 @@ describe("助手的请求只走 stdin（端到端，真 python3）", () => {
       const helperPath = await ensureHelper(exec, "local");
       await callHelper(exec, "local", helperPath, { cmd: "name-set", args: { identityId: me, name: myName } });
       await callHelper(exec, "local", helperPath, { cmd: "name-set", args: { identityId: sam, name: "Sam" } });
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       const ws = await addRemoteWorkspace(exec, "local", { dir: workDir, name: wsName, identityId: me });
 

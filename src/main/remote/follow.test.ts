@@ -66,7 +66,7 @@ interface Rig {
 
 async function makeRig(): Promise<Rig> {
   const rig = await makeTestRig();
-  const workDir = join(rig.root, "proj");
+  const workDir = join(rig.home, "proj");
   await mkdir(workDir, { recursive: true });
   const meId = testPersonId("a");
   await nameOnRig(rig, meId, "Alex");

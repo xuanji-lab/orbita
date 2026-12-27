@@ -104,7 +104,7 @@ async function makeHandoffRig(replies: Step[][], source: RunnerSource = async ()
   const model = await cannedModel(replies);
   const rig = await makeTestRig();
   const local = await mkdtemp(join(tmpdir(), "orbita-handoff-own-"));
-  const workDir = join(rig.root, "proj");
+  const workDir = join(rig.home, "proj");
   await mkdir(workDir, { recursive: true });
   await nameOnRig(rig, ME_ID, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });

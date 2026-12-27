@@ -87,7 +87,7 @@ describe("设置页改名", () => {
 /** 一台扮演的电脑，配置里已经改成 NEW、记着 OLD；快照两种：还是旧名字的，与换成新名字的 */
 async function renamedRig(options: { trail?: boolean } = {}) {
   const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
-  const workDir = join(rig.root, "proj");
+  const workDir = join(rig.home, "proj");
   await mkdir(workDir, { recursive: true });
   await nameOnRig(rig, ME_ID, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });

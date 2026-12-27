@@ -119,6 +119,8 @@ interface WatchView extends ViewData {
   failure: Extract<RemoteReadResult, { ok: false }> | null;
   /** 没人看了据此落盘放掉 */
   cacheKey: ViewCacheKey | null;
+  /** 上一次报给 onTurn 的（「running:<turnId>」之类）；null = 还没看到过一轮在跑，结束也就不报 */
+  reported: string | null;
 }
 
 interface Watcher {
@@ -139,6 +141,8 @@ export interface RemoteChatDeps {
   /** 还没同步过是 null */
   getSnapshot: () => RemoteSnapshot | null;
   requestSidebarSync: () => void;
+  /** 我的一条会话的回合起止，这台电脑一知道就报（侧栏据此先画，不等同步）。host 是互联电脑现在的名字 */
+  onTurn?: (ref: { host: string; dir: string; sessionId: string }, state: "running" | "waiting" | "failed", turnId: string | null) => void;
   now?: () => number;
   /** follow 不在线时的轮询间隔，默认 2000 */
   intervalMs?: number;
@@ -573,6 +577,7 @@ export class RemoteChatService {
         polling: null,
         failure: null,
         cacheKey: watcher.cacheKey,
+        reported: null,
       };
       this.watchViews.set(viewKey, view);
     }
@@ -580,6 +585,7 @@ export class RemoteChatService {
     // follow 已在线的视图不拉，直接把当前全量推给新订阅者
     if (view.stream?.currentState !== "live") await this.pollView(view);
     if (this.watchers.get(key) !== watcher) return;
+    this.reportTurn(view);
     this.pushTo(watcher, view, true);
     this.ensureStream(view);
   }
@@ -998,7 +1004,28 @@ export class RemoteChatService {
       clearTimeout(view.partialTimer);
       view.partialTimer = null;
     }
+    this.reportTurn(view);
     for (const watcher of this.watchersOf(view.key)) this.pushTo(watcher, view, false);
+  }
+
+  /** 只报看着它跑过的那一轮的结束：打开时就已经结束了的，侧栏本来就知道 */
+  private reportTurn(view: WatchView): void {
+    if (view.mirror !== null || view.failure !== null || this.deps.onTurn === undefined) return;
+    const ref = { host: view.host.name, dir: view.ref.dir, sessionId: view.ref.sessionId };
+    if (view.live !== null) {
+      const key = `running:${view.live.turnId}`;
+      if (view.reported === key) return;
+      view.reported = key;
+      this.deps.onTurn(ref, "running", view.live.turnId);
+      return;
+    }
+    if (view.reported === null) return;
+    const turnId = view.reported.slice(view.reported.indexOf(":") + 1);
+    const state = view.turnFailure !== null && view.turnFailure.turnId === turnId ? "failed" : "waiting";
+    const key = `${state}:${turnId}`;
+    if (view.reported === key) return;
+    view.reported = key;
+    this.deps.onTurn(ref, state, turnId);
   }
 
   private currentJson(view: WatchView): Map<string, string> {
@@ -1104,6 +1131,7 @@ export class RemoteChatService {
         ...(args.byAgent === true ? { via: "agent" as const } : {}),
       });
       if (!result.started) return { started: false, busy: result.busy };
+      this.deps.onTurn?.({ host: resolved.host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);
       this.afterTurnChanged();
       return { started: true, turnId: result.turnId };
     } catch (error) {
@@ -1176,6 +1204,7 @@ export class RemoteChatService {
           ...(byAgent ? { via: "agent" as const } : {}),
         });
         if (!result.started) return { started: false, busy: result.busy };
+        this.deps.onTurn?.({ host: host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);
         this.afterTurnChanged();
         return { started: true, turnId: result.turnId };
       } catch (error) {
@@ -1208,6 +1237,7 @@ export class RemoteChatService {
         identityId: resolved.host.me?.id ?? null,
       });
       if (!result.stopped) return { stopped: false, reason: "not-running", detail: result.reason ?? "not-running" };
+      this.deps.onTurn?.({ host: resolved.host.name, dir: args.dir, sessionId: args.sessionId }, "waiting", args.turnId);
       this.afterTurnChanged();
       return { stopped: true };
     } catch (error) {

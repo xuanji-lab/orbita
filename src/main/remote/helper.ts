@@ -1309,8 +1309,12 @@ def cmd_workspace_add(args):
     if not os.path.isdir(real):
         raise HelperError("missing", "directory does not exist: " + directory[:120])
     home = os.path.expanduser("~")
+    require_inside_home(home, real, directory)
     created_by = require_identity(home, args)
+    return register_workspace(home, real, name, created_by)
 
+
+def register_workspace(home, real, name, created_by):
     def mutate(entries):
         for entry in entries:
             existing = clean_str(entry.get("dir"), 512)
@@ -1327,6 +1331,67 @@ def cmd_workspace_add(args):
         return entries, entry
 
     return mutate_entries(home, "workspaces", mutate)
+
+
+def inside_home(home, real):
+    # 按真实路径比：家目录里一条指到外面的软链也算外面
+    top = os.path.realpath(home)
+    return real == top or real.startswith(top.rstrip("/") + "/")
+
+
+def require_inside_home(home, real, shown):
+    if not inside_home(home, real):
+        raise HelperError("outside-home", "outside the home folder of this account: " + shown[:120])
+
+
+def folder_name_problem(name):
+    if name == "":
+        return "empty"
+    if "/" in name:
+        return "slash"
+    if name in (".", ".."):
+        return "dots"
+    if len(name) > MAX_NAME:
+        return "too-long"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        return "control"
+    return None
+
+
+def cmd_workspace_create(args):
+    # 新建一个文件夹并登记成共享工作区：已经有同名的什么都不建；登记失败把刚建的空文件夹删掉
+    parent = clean_str(args.get("parent"), 512)
+    folder = args.get("folder")
+    name = clean_str(args.get("name"), MAX_NAME)
+    if not parent.startswith("/") or "\x00" in parent:
+        raise HelperError("invalid", "parent must be an absolute path")
+    if not isinstance(folder, str) or folder_name_problem(folder) is not None:
+        raise HelperError("invalid", "folder name not allowed")
+    if not name:
+        raise HelperError("invalid", "name must not be empty")
+    real_parent = os.path.realpath(parent)
+    if not os.path.isdir(real_parent):
+        raise HelperError("missing", "directory does not exist: " + parent[:120])
+    home = os.path.expanduser("~")
+    require_inside_home(home, real_parent, parent)
+    created_by = require_identity(home, args)
+    target = os.path.join(real_parent, folder)
+    if os.path.lexists(target):
+        raise HelperError("exists", "already exists: " + folder[:120])
+    try:
+        os.mkdir(target)
+    except FileExistsError:
+        raise HelperError("exists", "already exists: " + folder[:120])
+    except PermissionError:
+        raise HelperError("permission", "permission denied: " + parent[:120])
+    try:
+        return register_workspace(home, os.path.realpath(target), name, created_by)
+    except BaseException:
+        try:
+            os.rmdir(target)
+        except OSError:
+            pass
+        raise
 
 
 def cmd_workspace_remove(args):
@@ -1430,6 +1495,7 @@ def cmd_dirs(args):
         raise HelperError("invalid", "path must be an absolute path")
     if not os.path.isdir(path):
         raise HelperError("missing", "directory does not exist: " + path[:120])
+    require_inside_home(home, os.path.realpath(path), path)
     names = []
     truncated = False
     try:
@@ -1458,7 +1524,7 @@ def cmd_dirs(args):
     for name in names:
         full = os.path.join(path, name)
         entries.append({"name": name, "registered": full in registered or os.path.realpath(full) in registered})
-    return {"path": path, "dirs": names, "entries": entries, "truncated": truncated}
+    return {"path": path, "dirs": names, "entries": entries, "truncated": truncated, "home": home}
 
 
 def append_ledger(home, record):
@@ -7683,6 +7749,7 @@ def main():
         "picture-get": cmd_picture_get,
         "list": cmd_list,
         "workspace-add": cmd_workspace_add,
+        "workspace-create": cmd_workspace_create,
         "workspace-remove": cmd_workspace_remove,
         "workspace-attach": cmd_workspace_attach,
         "workspace-detach": cmd_workspace_detach,

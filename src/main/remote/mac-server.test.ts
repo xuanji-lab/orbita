@@ -145,7 +145,7 @@ describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之
   async function runOnce(rig: TestRig, sid: string): Promise<{ who: string; path: string }> {
     const record = join(rig.home, "which-claude.txt");
     await rm(record, { force: true });
-    const workDir = await realpath(join(rig.root, "proj"));
+    const workDir = await realpath(join(rig.home, "proj"));
     const started = await startTurn(rig.exec, "local", { dir: workDir, sessionId: sid, prompt: "hi", ...ME });
     assert.ok(started.started);
     await waitFor(async () => (await readFile(record, "utf8").catch(() => "")).includes("PATH="), 8000, "假 claude 跑起来");
@@ -167,7 +167,7 @@ describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之
   test("起回合：只有 Homebrew 的 claude 也能跑，它看到的 PATH 补上了 Homebrew 的目录（node 在那里）", async () => {
     const rig = await makeTestRig();
     try {
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await nameOnRig(rig, ME.identityId, "Alex");
       await addRemoteWorkspace(rig.exec, "local", { dir: await realpath(workDir), name: "w", ...ME });
@@ -186,7 +186,7 @@ describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之
   test("起回合的先后：~/.local/bin → PATH → ~/.claude/local → /opt/homebrew/bin → /usr/local/bin（Linux 原来的两样在前、不变）", async () => {
     const rig = await makeTestRig();
     try {
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await nameOnRig(rig, ME.identityId, "Alex");
       await addRemoteWorkspace(rig.exec, "local", { dir: await realpath(workDir), name: "w", ...ME });
@@ -217,7 +217,7 @@ describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之
   test("在却不可执行的 claude 不算：探测（助手与 shell 两支）与起回合都跳过它、用下一个", async () => {
     const rig = await makeTestRig();
     try {
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await nameOnRig(rig, ME.identityId, "Alex");
       await addRemoteWorkspace(rig.exec, "local", { dir: await realpath(workDir), name: "w", ...ME });

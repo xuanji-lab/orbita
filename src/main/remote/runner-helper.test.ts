@@ -172,7 +172,7 @@ describe("客户端上传循环：回执原地打转也会停", () => {
 
 describe("助手：开回合与收尾", () => {
   async function prepare(rig: TestRig): Promise<string> {
-    const workDir = join(rig.root, "proj");
+    const workDir = join(rig.home, "proj");
     await mkdir(workDir, { recursive: true });
     await nameOnRig(rig, ME.identityId, "Alex");
     await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", ...ME });

@@ -267,7 +267,7 @@ describe("helper 身份：名册、起名、改名", () => {
 
   test("写路径要名字：start / workspace-add 的 identityId 不在名册里 → no-identity，什么都不写", async () => {
     await writePeople([{ id: ID_SAM, name: "Sam Lee" }]);
-    const workDir = join(root, "needs-name");
+    const workDir = join(home, "needs-name");
     await mkdir(workDir, { recursive: true });
     const add = await runHelper({ cmd: "workspace-add", args: { dir: workDir, name: "要名字", identityId: ID_ME } });
     assert.equal(add.json?.error?.code, "no-identity");

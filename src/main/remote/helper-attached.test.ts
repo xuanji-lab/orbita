@@ -43,14 +43,14 @@ async function withRig(body: (rig: TestRig) => Promise<void>, env: Record<string
 async function prepare(rig: TestRig): Promise<{ id: string; main: string }> {
   await nameOnRig(rig, ME, "Alex");
   await nameOnRig(rig, SAM, "Sam");
-  const main = join(rig.root, "proj");
+  const main = join(rig.home, "proj");
   await mkdir(main, { recursive: true });
   const entry = await addRemoteWorkspace(rig.exec, "local", { dir: main, name: "proj", identityId: ME });
   return { id: entry.id, main: await realpath(main) };
 }
 
 async function folder(rig: TestRig, ...parts: string[]): Promise<string> {
-  const path = join(rig.root, ...parts);
+  const path = join(rig.home, ...parts);
   await mkdir(path, { recursive: true });
   return realpath(path);
 }

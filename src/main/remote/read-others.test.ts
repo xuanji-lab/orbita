@@ -462,7 +462,7 @@ describe("read_others 的花费（R8）：真助手（临时 HOME），数 ssh �
     const rig = await makeTestRig();
     try {
       const meId = testPersonId("a");
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await nameOnRig(rig, meId, "Alex");
       await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
@@ -530,7 +530,7 @@ describe("read_others 不在对话区服务里攒视图", () => {
     const rig = await makeTestRig();
     try {
       const meId = testPersonId("a");
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await nameOnRig(rig, meId, "Alex");
       await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
@@ -652,7 +652,7 @@ describe("read_others 不碰对话区的本机缓存", () => {
     const rig = await makeTestRig();
     try {
       const meId = testPersonId("a");
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await nameOnRig(rig, meId, "Alex");
       await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
