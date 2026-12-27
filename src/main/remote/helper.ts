@@ -673,6 +673,19 @@ def with_picture_marks(people, marks):
     return [dict(person, picture=marks[person["id"]]) if person["id"] in marks else person for person in people]
 
 
+# "pictureAt"：这张图是什么时候设的（文件的修改时间，毫秒）。同一个人的两台电脑各有一张图时，后设的那张算数
+def with_picture_times(home, people):
+    out = []
+    for person in people:
+        if "picture" in person:
+            try:
+                person = dict(person, pictureAt=int(os.stat(os.path.join(pictures_dir(home), person["id"])).st_mtime * 1000))
+            except OSError:
+                pass
+        out.append(person)
+    return out
+
+
 def decode_picture(raw):
     if not isinstance(raw, str) or len(raw) > (MAX_PICTURE_BYTES // 3 + 2) * 4:
         raise HelperError("invalid", "picture must be base64 of at most " + str(MAX_PICTURE_BYTES) + " bytes")
@@ -706,7 +719,12 @@ def cmd_picture_set(args):
         mine = own_entry(entries, identity_id)
         directory = pictures_dir(home)
         ensure_dir0700(directory)
-        write_bytes_atomic(os.path.join(directory, identity_id), data, 0o600)
+        path = os.path.join(directory, identity_id)
+        write_bytes_atomic(path, data, 0o600)
+        at = args.get("at")
+        if is_count(at):
+            stamp = min(at, now_ms()) / 1000.0
+            os.utime(path, (stamp, stamp))
         mine["picture"] = mark
         keep = set(entry["id"] for entry in roster_valid(entries))
         for name in os.listdir(directory):
@@ -1258,7 +1276,7 @@ def cmd_list(args):
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
     marks = picture_marks(read_entries_raw(home, "people"))
     return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
-            "people": with_picture_marks(people_list(people), marks),
+            "people": with_picture_times(home, with_picture_marks(people_list(people), marks)),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
 
 

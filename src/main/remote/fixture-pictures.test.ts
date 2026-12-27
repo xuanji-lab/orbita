@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { isPersonPictureBytes, PERSON_PICTURE_SIZE, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { PersonPicturesFixture, RemoteChatFixture, remoteFixture } from "./fixture.ts";
@@ -23,16 +26,31 @@ test("合成头像：Sam Lee 在他所在的每台互联电脑上都有图，是
   assert.ok(sam !== undefined && sam !== null && ids.has(sam.id));
 });
 
-test("合成头像：我换图、去掉图都推一份；不合格的字节不收", () => {
+test("合成头像：我换图、去掉图都推一份；不合格的字节不收", async () => {
   const pushed: PersonPictures[] = [];
   const fixture = new PersonPicturesFixture((p) => pushed.push(p));
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 1)]);
-  assert.ok(fixture.setMine(png).ok);
+  assert.ok((await fixture.setMine(png)).ok);
   assert.deepEqual(Buffer.from(fixture.view().mine ?? []), png);
-  assert.equal(fixture.setMine(Buffer.from("<svg/>")).ok, false);
-  assert.ok(fixture.clearMine().ok);
+  assert.equal((await fixture.setMine(Buffer.from("<svg/>"))).ok, false);
+  assert.ok((await fixture.clearMine()).ok);
   assert.equal(fixture.view().mine, null);
   assert.deepEqual(pushed.map((p) => p.mine === null), [false, true]);
+});
+
+test("合成头像：我的图存在文件里，重启（新建一个）还在；去掉了重启也没有", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "orbita-fixture-picture-"));
+  try {
+    const file = join(dir, "remote-picture-fixture.bin");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 2)]);
+    await new PersonPicturesFixture(() => undefined, file).setMine(png);
+    const again = new PersonPicturesFixture(() => undefined, file);
+    assert.deepEqual(Buffer.from(again.view().mine ?? []), png);
+    await again.clearMine();
+    assert.equal(new PersonPicturesFixture(() => undefined, file).view().mine, null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("合成会话：DINOv2 那条的四轮回答依次是 Opus、Opus（先跑了一步工具）、Sonnet、没写模型", () => {

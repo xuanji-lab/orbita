@@ -395,7 +395,7 @@ export function registerRemoteIpc(
           fixture: false,
         };
   registerRemoteNotesIpc(notesFixture, service, notes);
-  registerRemotePicturesIpc(scene, pictures);
+  registerRemotePicturesIpc(scene, pictures, join(dirname(configPath), "remote-picture-fixture.bin"));
   const carryRemote: CarryRemote =
     setupFixture !== null && notesFixture !== null
       ? {
@@ -545,8 +545,8 @@ export function broadcastPersonPictures(pictures: PersonPictures): void {
 
 const PICTURES_OFF: PersonPictures = { mine: null, people: [] };
 
-function registerRemotePicturesIpc(scene: RemoteFixtureScene | null, store: PersonPictureStore | null): void {
-  const fixture = scene === null ? null : new PersonPicturesFixture(broadcastPersonPictures);
+function registerRemotePicturesIpc(scene: RemoteFixtureScene | null, store: PersonPictureStore | null, fixtureFile: string): void {
+  const fixture = scene === null ? null : new PersonPicturesFixture(broadcastPersonPictures, fixtureFile);
   const invalid: PersonPictureResult = { ok: false, failure: "invalid", detail: "picture must be PNG, JPEG or WebP and at most the size limit" };
   ipcMain.handle(remotePictureChannels.get, (): PersonPictures | Promise<PersonPictures> =>
     fixture !== null ? fixture.view() : store === null ? PICTURES_OFF : store.view(),

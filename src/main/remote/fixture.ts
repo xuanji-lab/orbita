@@ -3,6 +3,8 @@
  * 时间都按「现在往前推」造，截图任何时候拍，行尾的「多久没动」都对得上场景。
  */
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import type { ImageContent, TranscriptItem } from "@earendil-works/pi-protocol";
 import type {
   CloudAddNamedArgs,
@@ -63,6 +65,7 @@ import type {
   CloudInviteRedeemResult,
   CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
+import { writeBytesAtomic } from "../atomic-write.ts";
 import { copyCloudRelayDraft, parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import {
@@ -3423,12 +3426,22 @@ const SAM_PICTURE = abstractPicturePng();
 
 const FIXTURE_PICTURE_HOSTS = [HOST, HOST_ORBITA, "gpu-lab", "mac-mini", "studio"];
 
+/** 我的图存在 file 里（fixture 另用一个文件），重启后还在；别人的图是合成的 */
 export class PersonPicturesFixture {
   private mine: Buffer | null = null;
   private readonly onChange: (pictures: PersonPictures) => void;
+  private readonly file: string | null;
 
-  constructor(onChange: (pictures: PersonPictures) => void) {
+  constructor(onChange: (pictures: PersonPictures) => void, file: string | null = null) {
     this.onChange = onChange;
+    this.file = file;
+    if (file === null) return;
+    try {
+      const bytes = readFileSync(file);
+      if (isPersonPictureBytes(bytes)) this.mine = bytes;
+    } catch {
+      this.mine = null;
+    }
   }
 
   view(): PersonPictures {
@@ -3439,13 +3452,16 @@ export class PersonPicturesFixture {
     return { mine: this.mine, people };
   }
 
-  setMine(bytes: Uint8Array): PersonPictureResult {
+  async setMine(bytes: Uint8Array): Promise<PersonPictureResult> {
     if (!isPersonPictureBytes(bytes)) return { ok: false, failure: "invalid", detail: "picture must be PNG, JPEG or WebP and at most the size limit" };
-    this.mine = Buffer.from(bytes);
+    const copy = Buffer.from(bytes);
+    if (this.file !== null) await writeBytesAtomic(this.file, copy);
+    this.mine = copy;
     return this.changed();
   }
 
-  clearMine(): PersonPictureResult {
+  async clearMine(): Promise<PersonPictureResult> {
+    if (this.file !== null) await rm(this.file, { force: true });
     this.mine = null;
     return this.changed();
   }
