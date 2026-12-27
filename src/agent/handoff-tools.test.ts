@@ -52,6 +52,23 @@ describe("交接工具", () => {
     assert.deepEqual(result.details, { handoff: card });
   });
 
+  test("runner 原样带；说明用两句讲谁来跑，只在用户点名时设 runner，不许让 worker 再装列着的命令行智能体", async () => {
+    const { requests, byName } = harness({ ok: true, text: "Handed off.", card });
+    await call(byName("handoff_to_cloud"), { workspace: "论文", title: "t", brief: "b", runner: "claude-code", model: "sonnet" });
+    assert.deepEqual(requests, [{ sessionId: "S", action: "start", workspace: "论文", title: "t", brief: "b", model: "sonnet", runner: "claude-code" }]);
+    const tool = byName("handoff_to_cloud");
+    assert.ok(
+      tool.description.includes(
+        "Who runs it: the one the user named (runner); else, when a model is named, the user's own model service that has it, otherwise Claude Code on that computer with that model. " +
+          "With no model named, the user's own model service on this session's model first, else Claude Code on that computer.",
+      ),
+    );
+    assert.ok(tool.description.includes("Never ask the worker to install a command-line agent that linked_computers already lists"));
+    const runner = (tool.parameters as unknown as { properties: Record<string, { enum?: string[]; description: string }> }).properties["runner"];
+    assert.deepEqual(runner?.enum, ["claude-code", "own"]);
+    assert.match(runner?.description ?? "", /only when the user named who must run it/);
+  });
+
   test("拒绝（主进程回 ok false）变成工具错误，不是崩溃；缺必填项当场报", async () => {
     const { byName, requests } = harness({ ok: false, error: "This session already has 3 unfinished hand-offs" });
     await assert.rejects(call(byName("handoff_to_cloud"), { workspace: "论文", title: "t", brief: "b" }), /already has 3/);
