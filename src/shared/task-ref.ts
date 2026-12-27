@@ -293,6 +293,38 @@ export function collapseTaskTags(message: string): { text: string; tasks: TaskRe
   return { text, tasks, linked };
 }
 
+/** 一条引用的键：本机会话 `task:<id>`，互联电脑上的 `linked:<cloud: 引用>`（与输入框上方那几行同一套） */
+export function refKeyOf(target: { kind: "task"; id: string } | { kind: "linked"; ref: string }): string {
+  return target.kind === "task" ? `task:${target.id}` : `linked:${target.ref}`;
+}
+
+const FILE_ATTRIBUTE = /\s+file="[^"]*"/g;
+
+function withFile(tag: string, path: string | undefined): string {
+  const bare = tag.replace(FILE_ATTRIBUTE, "");
+  return path === undefined ? bare : bare.replace(/\s*\/>$/, ` file="${encodeAttribute(path)}" />`);
+}
+
+/**
+ * 发往互联电脑之前（主进程）：每个引用标签带上那边的智能体读它的地方（file 属性，那台电脑上的绝对路径）。
+ * files 的键同 refKeyOf；没有的那颗不带 file（只给了名字）。正文里原有的 file 属性一律去掉，只认这里写的。
+ * 气泡折回 token 时不看 file，老客户端也不认它
+ */
+export function withRefFiles(message: string, files: ReadonlyMap<string, string>): string {
+  if (!message.includes(`<${TASK_REF_TAG}`) && !message.includes(`<${SESSION_REF_TAG}`)) return message;
+  return message
+    .replace(TAG, (whole, attrs: string) => {
+      const id = attribute(attrs, "id");
+      if (id === undefined) return whole;
+      const key = id.startsWith(CLOUD_REF_PREFIX) ? refKeyOf({ kind: "linked", ref: id }) : refKeyOf({ kind: "task", id });
+      return withFile(whole, files.get(key));
+    })
+    .replace(SESSION_TAG, (whole, attrs: string) => {
+      const ref = attribute(attrs, "ref");
+      return ref === undefined ? whole : withFile(whole, files.get(refKeyOf({ kind: "linked", ref })));
+    });
+}
+
 /** 拖拽 payload（JSON） */
 export function taskRefPayload(task: TaskRef): string {
   return JSON.stringify({ id: task.id, title: task.title });

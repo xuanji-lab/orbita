@@ -114,6 +114,11 @@ export interface RemoteWorkspace {
   attached?: RemoteAttachedDir[];
   /** 这一端的助手能给我开的会话改名、删除。缺席 = 老助手：菜单里没有这两项 */
   sessionEdits?: true;
+  /**
+   * 这一端的助手能把拖进输入框的会话交给那边的智能体读（ref-put / ref-locate，main/remote/linked-refs.ts）。
+   * 缺席 = 老助手：输入框照旧不收会话
+   */
+  sessionRefs?: true;
 }
 
 /**
@@ -350,6 +355,33 @@ export interface RemoteSendArgs extends RemoteSessionRef {
    * 会话的引擎在第一句定下：已经是 Claude Code 的会话带它会被拒（engine），反之亦然
    */
   agent?: RemoteAgentChoice;
+  /**
+   * 正文里那些引用标签（shared/task-ref.ts）各指哪条会话。主进程按它把会话交给那边的智能体：同一台上的就地指给它，
+   * 别的写成一份文字副本放进那台的 Orbita 记录里，再把位置写进标签的 file 属性。缺席 = 没有引用
+   */
+  refs?: RemoteSendRef[];
+}
+
+/**
+ * - task：我本机的一条会话。open = 输入框上方那一行留着「开给队友」（主进程按此刻的会话与共享关联再判一次，
+ *   shared/cloud-mirror.ts 的 linkedOpenOnSend）；
+ * - linked：互联电脑上的一条（cloud: 引用），我的或队友的
+ */
+export type RemoteSendRef = { kind: "task"; id: string; open?: true } | { kind: "linked"; ref: string };
+
+/** 一条消息最多带这么多颗会话引用 */
+export const REMOTE_SEND_REFS_MAX = 12;
+
+function isRemoteSendRef(value: unknown): value is RemoteSendRef {
+  if (typeof value !== "object" || value === null) return false;
+  const kind: unknown = Reflect.get(value, "kind");
+  if (kind === "task") {
+    const open: unknown = Reflect.get(value, "open");
+    return isUuid(Reflect.get(value, "id")) && (open === undefined || open === true);
+  }
+  if (kind !== "linked") return false;
+  const ref: unknown = Reflect.get(value, "ref");
+  return typeof ref === "string" && ref.startsWith("cloud:") && ref.length > "cloud:".length && ref.length <= 1024;
 }
 
 export type RemoteSendFailure =
@@ -376,8 +408,10 @@ export type RemoteSendFailure =
   | "provider"
   /** 这条会话的引擎与这次选的不一样（Claude Code 开的不能换成我的模型，反之亦然） */
   | "engine"
-  /** 互联电脑上的助手不认识用自己模型跑的命令 */
-  | "old-helper";
+  /** 互联电脑上的助手不认识用自己模型跑的命令，或不认识会话引用 */
+  | "old-helper"
+  /** 拖进来的一条会话读不出来、或交不到那台电脑上（detail 说是哪一条、为什么），这一句没发出去 */
+  | "ref";
 
 export type RemoteSendResult =
   | { started: true; turnId: string }
@@ -455,6 +489,8 @@ export function isRemoteSendArgs(value: unknown): value is RemoteSendArgs {
   if (model !== undefined && !isRemoteModel(model)) return false;
   if (effort !== undefined && !isRemoteEffort(effort)) return false;
   if (agent !== undefined && (!isRemoteAgentChoice(agent) || model !== undefined || effort !== undefined)) return false;
+  const refs: unknown = Reflect.get(value, "refs");
+  if (refs !== undefined && (!Array.isArray(refs) || refs.length > REMOTE_SEND_REFS_MAX || !refs.every(isRemoteSendRef))) return false;
   return new TextEncoder().encode(text).length <= REMOTE_PROMPT_MAX_BYTES;
 }
 
