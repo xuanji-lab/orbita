@@ -18,8 +18,8 @@ const TIP_DELAY_MS = 200;
  * 返回锚点属性与浮层：锚点可以是 info 图标（`InfoTip`），也可以是本身就有含义的
  * 元素（Theme 的 System 卡、Providers 的协议徽标），同一份说明机制不分两套。
  */
-export function useSettingTip<T extends HTMLElement>(text: React.ReactNode) {
-  const tip = useHoverTooltip<T>(TIP_DELAY_MS, true, { side: "below" });
+export function useSettingTip<T extends HTMLElement>(text: React.ReactNode, side: "above" | "below" = "below") {
+  const tip = useHoverTooltip<T>(TIP_DELAY_MS, true, { side });
   const id = useId();
   const anchor = {
     ref: tip.anchorRef,

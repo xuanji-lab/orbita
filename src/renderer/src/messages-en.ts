@@ -106,6 +106,8 @@ const grouped = (count: number): string => count.toLocaleString("en-US");
 /** 引文的两侧：英文用弯引号。中文表里是「」——写死这一对就会在另一种语言下露馅 */
 const wrapQuote = (text: string): string => `“${text}”`;
 
+const noRunnerEn = (host: string): string => `this Orbita carries no runner for the system of ${host}.`;
+
 export const en = {
   /** 花费的显示币种（utils/money.ts）：数据一律美元，英文界面原样显示 */
   currency: { symbol: "$", perUsd: 1 },
@@ -5514,7 +5516,7 @@ export const en = {
       subscription: "Services you sign in to with a subscription aren't listed: the sign-in stays on this computer.",
       local: (host: string) => `Services running on this computer aren't listed: on ${host} that address would mean ${host} itself.`,
       both: "Subscription services and services running on this computer aren't listed: they only work here.",
-      "no-runner": (host: string) => `Your own services aren't listed: this Orbita carries no runner for the system of ${host}.`,
+      "no-runner": (host: string) => `Your own services aren't listed: ${noRunnerEn(host)}`,
     },
     locked: "This session runs on your own service and stays that way. Start a new session to use Claude Code.",
     toolsNote: (host: string) => `On ${host} it can use files, the shell and search only. The browser, plugins and other tools of this computer don't come along.`,
@@ -5524,6 +5526,7 @@ export const en = {
       uploading: (host: string, percent: number) => `Putting Orbita on ${host} · ${percent}%`,
       verifying: (host: string) => `Checking Orbita on ${host}…`,
     },
+    noRunner: (host: string) => `This Orbita carries no runner for the system of ${host}.`,
     installFailed: {
       "unsupported-platform": (host: string) => `Orbita can't run on the system of ${host}.`,
       build: (host: string) => `This computer couldn't prepare Orbita for ${host}.`,
@@ -5744,14 +5747,14 @@ export const en = {
         mayDo: "What you may do here: ",
       },
       mayDo: (tools: string, terminal: string) =>
-        `if this conversation has the ${tools} tools, check these linked computers with them as the team account and fix what that account can fix itself, saying what you ran. Anything that needs sudo, a password or an interactive login: don't try; give the exact command and tell the person to run it in Orbita's terminal (the card's "${terminal}" buttons open it).`,
+        `if this conversation has the ${tools} tools, check these linked computers with them as the team account and fix what that account can fix itself, saying what you ran. Anything that needs sudo, a password or an interactive login: don't try; give the exact command and tell the person to run it in Orbita's terminal (the card's "${terminal}" buttons open it; picking "Other" under "which agent to install" and pressing "Install" also opens a terminal connected there).`,
       mayInstall: (computer: string, account: string | null, command: string, button: string, tool: string) =>
-        `Claude Code is missing for ${account === null ? "this account" : `the team account ${account}`} on ${computer}: you may install it with ${tool} by running \`${command}\` (no sudo; it lands in ~/.local/bin/claude). Do not start claude or its login through ${tool}. Then tell the person to sign in: press "${button}" on the card, or run claude in Orbita's terminal and type /login.`,
+        `Claude Code is missing for ${account === null ? "this account" : `the team account ${account}`} on ${computer}: you may install it with ${tool} by running \`${command}\` (no sudo; it lands in ~/.local/bin/claude). Do not start claude or its login through ${tool}. Then tell the person to sign in: pick Claude Code on the card and press "${button}", or run claude in Orbita's terminal and type /login.`,
       source: { invitation: "an invitation", legacy: "an older invitation", address: "just an address", command: "an ssh command" },
       role: { manager: "manager", member: "member" },
       offer: {
-        installClaude: (account: string | null) =>
-          `"Install Claude Code in the terminal": in Orbita's terminal, ssh in as ${account === null ? "this account" : `the team account ${account}`}, run the official Claude Code install script (no sudo), then open it and sign in in the same terminal. A Claude Code installed under another login doesn't count for this account.`,
+        installAgent: (account: string | null) =>
+          `"Which agent to install on this computer": pick one and press "Install". Orbita opens no terminal: it puts Orbita's runner there, and sessions run on the model services set up on this device. Claude Code, Codex, Kimi and Antigravity: in Orbita's terminal, ssh in as ${account === null ? "this account" : `the team account ${account}`}, run that tool's official install script (no sudo), then open it and sign in in the same terminal. "Other" only opens a terminal connected there; the person types the commands. Anything installed under another login doesn't count for this account.`,
         ownModel: (has: boolean) =>
           `Sessions here can also run without Claude Code, on this person's own provider; this device ${has ? "already has one that works on linked computers, so that link already counts as in place" : "has none that works on linked computers yet; one can be set up in Settings › Providers"}.`,
       },
@@ -5879,7 +5882,7 @@ export const en = {
         install: (computer: string, what: string) => `${what} isn't on ${computer}. Connect in the terminal and install it; this continues by itself.`,
         noClaude: LINK_WORDS_EN.noClaude,
         ownModel: (computer: string, account: string | null, why: "claude" | "login") =>
-          `${account === null ? "This account" : `The team account ${account}`} on ${computer} ${why === "login" ? "has an expired Claude Code sign-in" : "has no Claude Code (one under your own login doesn't count)"}, so sessions from this device run on your own provider; nothing to do. To use Claude Code, ${why === "login" ? "sign in" : "install it for this account"} in the terminal.`,
+          `${account === null ? "This account" : `The team account ${account}`} on ${computer} ${why === "login" ? "has an expired Claude Code sign-in" : "has no Claude Code (one under your own login doesn't count)"}, so sessions from this device run on your own provider; nothing to do.${why === "login" ? " To use Claude Code, sign in in the terminal." : ""}`,
         login: LINK_WORDS_EN.login,
       },
       action: {
@@ -5889,7 +5892,7 @@ export const en = {
         copyCommand: "Copy command",
         connectThere: "Connect in the terminal",
         loginThere: "Sign in in the terminal",
-        installClaude: "Install Claude Code in the terminal",
+        install: "Install",
         save: "Save",
         remove: "Remove",
       },
@@ -5897,6 +5900,13 @@ export const en = {
       lastSeen: (ago: string) => `Last connected ${ago}`,
       neverSeen: "No record of the last connection yet",
       ownModelRow: "Sessions run on your own model",
+      agentPick: {
+        question: "Which agent to install on this computer",
+        name: { orbita: "Orbita", "claude-code": "Claude Code", codex: "Codex", kimi: "Kimi", antigravity: "Antigravity", other: "Other" },
+        orbitaTip: "Can use every provider already set up in Orbita",
+        orbitaTipLabel: "About Orbita",
+        mark: { installed: "installed", "signed-out": "installed, not signed in", "signed-in": "signed in" },
+      },
       removeComputer: "Remove this computer",
       removeComputerDesc: "Only removes it from this device; sessions on it and your teammates are not affected.",
       removePending: "Stop adding it",
@@ -5967,7 +5977,12 @@ export const en = {
     rename: "Rename",
     nameInvalid: "A name can't be empty and has at most 40 characters.",
     claude: "Claude Code",
-    login: "Claude Code login",
+    agents: {
+      label: "Agents",
+      none: "None yet",
+      claude: { installed: "Claude Code", "signed-out": "Claude Code not signed in", "signed-in": "Claude Code signed in" },
+      open: "Install an agent",
+    },
     loginValid: (date: string) => `valid until ${date}`,
     loginValidNoDate: "signed in",
     loginExpired: (date: string, _computer: string) => `Expired (${date}). Log in to Claude Code again there.`,

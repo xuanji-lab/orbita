@@ -1,3 +1,4 @@
+import antigravity from "../../../../../design-system/assets/vendor-logos/antigravity.svg?raw";
 import anthropic from "../../../../../design-system/assets/vendor-logos/anthropic.svg?raw";
 import claude from "../../../../../design-system/assets/vendor-logos/claude.svg?raw";
 import copilot from "../../../../../design-system/assets/vendor-logos/copilot.svg?raw";
@@ -76,6 +77,7 @@ const LOGOS: Record<string, string> = {
   // 浏览器登录订阅：ChatGPT 用 OpenAI 的标，xAI 的订阅产品是 Grok，用 Grok 的标
   "openai-codex": openai,
   "github-copilot": copilot,
+  antigravity,
   xai: grok,
   /*
    * 基元律动：官网只发 PNG favicon（浅深两版、alpha 相同）——用 CSS mask 把它染成

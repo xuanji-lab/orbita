@@ -156,6 +156,17 @@ export interface CloudRetention {
   days: CloudRetentionDays;
 }
 
+/** Claude Code 之外、卡上「装哪种智能体」认得的命令行智能体（命令名依次是 codex、kimi、agy） */
+export type CloudAgentTool = "codex" | "kimi" | "antigravity";
+
+export const CLOUD_AGENT_TOOLS: readonly CloudAgentTool[] = ["codex", "kimi", "antigravity"];
+
+/** 团队账号下找得到的：tools = 那个命令在；runner = 这个应用要用的那份执行器已经放在那边 */
+export interface CloudAgentsFound {
+  tools: CloudAgentTool[];
+  runner: boolean;
+}
+
 export type CloudProbe =
   | { reachable: false; reason: CloudUnreachable; detail: string }
   | {
@@ -177,6 +188,8 @@ export type CloudProbe =
        * null = 自动且没有可选的：候选全是 expired（发话会被拒），或一个候选都没有（用 claude 的默认登录，不拒）
        */
       loginDir: CloudLoginDir | null;
+      /** 不在 = 没看（合成数据里没写的） */
+      agents?: CloudAgentsFound;
       /** 旧版助手不回、没有 python3、找不到可读的登录目录时没有 */
       retention?: CloudRetention;
       /** null = 还没定；不在 = 旧版助手不回这一项 */

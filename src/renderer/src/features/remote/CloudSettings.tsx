@@ -21,7 +21,6 @@ import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
 import {
-  loginStateOf,
   managersOf,
   membersOf,
   needsName,
@@ -35,14 +34,13 @@ import {
   statusLineOf,
   viewerOf,
   type CloudViewer,
-  type LoginState,
 } from "./cloud-view.ts";
 import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { Disclosure, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { askFactsOf, NO_LINES, type AskPageState } from "./ask-orbita.ts";
-import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
+import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginDirChoicesOf, agentsRowHasButton, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
 import { rowAvatarOf } from "./os-mark.ts";
 import { OsMark } from "./OsMark.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
@@ -50,7 +48,10 @@ import { ownModelRunsLinked } from "../../../../shared/remote-agent.ts";
 import type { ProviderDto } from "@shared/provider";
 import { pickerProvidersOf } from "./remote-engine-pick.ts";
 import { accountOfSsh, noteClaudeCode, OwnModelContext } from "./linked-agent.ts";
-import { InstallClaudeButton, TerminalButton } from "./JoinCloudComputer.tsx";
+import { TerminalButton } from "./JoinCloudComputer.tsx";
+import { AgentPicker } from "./AgentPicker.tsx";
+import { agentsFoundOf, installRunning } from "./agent-choices.ts";
+import { useRunnerInstall } from "./runner-install-store.ts";
 import { claudeLoginRemote, sshSessionCommand } from "./terminal-command.ts";
 import { ErrorActions } from "./ErrorActions.tsx";
 import { useLineCheck } from "./LineMeasure.tsx";
@@ -923,6 +924,7 @@ function SavedBody(props: {
   const reason = broken !== undefined && broken.state === "broken" ? broken.reason : null;
   const unreachable = probe !== undefined && !probe.reachable ? probe : null;
   const teach = agentTeachOf(reason);
+  const asksAgent = teach !== null && teach.kind === "install" && teach.missing === "claude";
   const reached = probe !== undefined && probe.reachable && probe.python3 ? probe : null;
   const claudeThere = reached?.claudePath ?? null;
   const ownModelWhy = links.links[4]?.ownModel === true && reached !== null ? (claudeThere === null ? "claude" : "login") : null;
@@ -941,11 +943,11 @@ function SavedBody(props: {
             <div className="cl-row cl-problem-row">
               <span className="cl-row-text">
                 <span className="cl-row-name" data-bad>
-                  {rows.linkBroken[reason]}
+                  {asksAgent ? w.agentPick.question : rows.linkBroken[reason]}
                 </span>
               </span>
               <div className="cl-row-under">
-                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} onRecheck={reprobe} />
+                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} asked={asksAgent} onRecheck={reprobe} />
               </div>
             </div>
           ) : (
@@ -993,16 +995,14 @@ function SavedBody(props: {
             </span>
             <div className="cl-row-under">
               <StepSay>{w.say.ownModel(computer.name, accountOfSsh(computer.ssh), ownModelWhy)}</StepSay>
-              <StepActions>
-                {claudeThere === null ? (
-                  <InstallClaudeButton ssh={computer.ssh} configDir={computer.claudeConfigDir} home={reached.home} onEnded={reprobe} />
-                ) : (
+              {claudeThere !== null && (
+                <StepActions>
                   <TerminalButton
                     label={w.action.loginThere}
                     build={(shell) => sshSessionCommand(computer.ssh, shell, claudeLoginRemote(claudeThere, reached.loginDir?.dir ?? reached.loginDirs[0]?.dir ?? null, reached.home))}
                   />
-                )}
-              </StepActions>
+                </StepActions>
+              )}
             </div>
           </div>
         </div>
@@ -1051,6 +1051,7 @@ function SavedBody(props: {
             actions={actions}
             removal={props.removal}
             teamName={props.teamName}
+            pickerAbove={asksAgent}
             onRemove={props.onRemove}
           />
         )}
@@ -1085,6 +1086,7 @@ function DetailsPanel(props: {
   actions: CardActions;
   removal: CardRemoval;
   teamName: string | null;
+  pickerAbove: boolean;
   onRemove: () => Promise<void>;
 }) {
   const t = useT();
@@ -1094,11 +1096,10 @@ function DetailsPanel(props: {
   const os = osOf(computer, probe);
   const reachable = probe !== undefined && probe.reachable ? probe : null;
   const retention = reachable !== null && reachable.python3 ? retentionRowOf(reachable.retention, props.viewer) : null;
-  const login = reachable !== null && reachable.python3 && reachable.claudePath !== null ? loginStateOf(reachable) : null;
-  const choices = reachable !== null && reachable.python3 ? loginChoicesOf(reachable.loginDirs) : null;
+  const choices = loginDirChoicesOf(reachable);
   const saved = (next: CloudSettings, reprobe: boolean): void => actions.apply(next, reprobe ? [computer.id] : []);
   const account = accountOfSsh(computer.ssh);
-  const shown = detailRowsOf({ account, os, login: reachable !== null && login !== null, retention: retention !== null, removal: props.removal !== null });
+  const shown = detailRowsOf({ account, os, agents: reachable !== null, loginDirs: choices !== null, retention: retention !== null, removal: props.removal !== null });
   return (
     <div className="cl-details">
       <NameField computer={computer} onSaved={(next) => saved(next, false)} />
@@ -1107,27 +1108,21 @@ function DetailsPanel(props: {
       )}
       <DetailRow label={t.cloud.address} row="address" value={<span className="cloud-secondary">{computer.ssh}</span>} />
       {shown.includes("os") && <DetailRow label={t.cloud.osLabel} row="os" value={<span className="cloud-secondary">{t.cloud.os[os]}</span>} />}
-      {shown.includes("login") && reachable !== null && login !== null && (
+      {shown.includes("agents") && reachable !== null && <AgentsRow computer={computer} probe={reachable} pickerAbove={props.pickerAbove} onRecheck={() => saved(props.settings, true)} />}
+      {shown.includes("login-dir") && choices !== null && (
         <DetailRow
-          label={t.cloud.login}
-          row="login"
-          title={choices === null && login.kind !== "expired" ? login.dir?.dir : undefined}
+          label={t.cloud.loginDirLabel}
+          row="login-dir"
           value={
-            choices === null ? (
-              <span className="cloud-secondary">
-                <LoginValue state={login} probe={reachable} computer={computer.name} now={props.now} t={t} />
-              </span>
-            ) : (
-              <LoginChoice
-                choices={choices}
-                current={computer.claudeConfigDir}
-                computer={computer.name}
-                now={props.now}
-                onPick={(dir) => {
-                  void api.remoteSetup.update({ id: computer.id, name: computer.name, ssh: computer.ssh, claudeConfigDir: dir }).then((next) => saved(next, true));
-                }}
-              />
-            )
+            <LoginChoice
+              choices={choices}
+              current={computer.claudeConfigDir}
+              computer={computer.name}
+              now={props.now}
+              onPick={(dir) => {
+                void api.remoteSetup.update({ id: computer.id, name: computer.name, ssh: computer.ssh, claudeConfigDir: dir }).then((next) => saved(next, true));
+              }}
+            />
           }
         />
       )}
@@ -1344,22 +1339,34 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
   );
 }
 
-/** 「Claude Code 登录」那一格的话；过期时那句话就是在告诉人到那边重新登录 */
-function LoginValue(props: { state: LoginState; probe: Reachable; computer: string; now: number; t: Messages }) {
-  const { t, state } = props;
-  if (state.kind === "ok") return <span>{state.dir.expiresAt === null ? t.cloud.loginValidNoDate : t.cloud.loginValid(shortDate(state.dir.expiresAt, props.now))}</span>;
-  // 看不出不报过期、不催登录，照样能发话
-  if (state.kind === "unknown") return <span>{props.probe.os === "macos" ? t.cloud.loginUnknownKeychain(props.computer) : t.cloud.loginUnknown}</span>;
+/** 「智能体」那一行：那边有什么；卡上方没有同一个问题时，行尾一个键就地打开「装哪种智能体」，Orbita 正放着或没放成就自己开着 */
+function AgentsRow(props: { computer: CloudComputer; probe: Reachable; pickerAbove: boolean; onRecheck: () => void }) {
+  const t = useT();
+  const a = t.cloud.agents;
+  const w = t.cloud.cards;
+  const { computer, probe } = props;
+  const install = useRunnerInstall(computer.name, api.remote.onRunnerInstall);
+  const [open, setOpen] = useState<boolean | null>(null);
+  const button = agentsRowHasButton({ pickerAbove: props.pickerAbove });
+  const shownOpen = button && (open ?? (installRunning(install) || install?.phase === "failed"));
+  const found = agentsFoundOf(probe, install);
+  const value = found.length === 0 ? a.none : found.map((each) => (each.id === "claude-code" ? a.claude[each.mark] : w.agentPick.name[each.id])).join(w.separator);
   return (
-    <>
-      <Icon name="triangle-alert" size={14} strokeWidth={1.8} />
-      <span>
-        {state.latest === null || state.latest.expiresAt === null
-          ? t.cloud.loginExpiredNoDate(props.computer)
-          : t.cloud.loginExpired(shortDate(state.latest.expiresAt, props.now), props.computer)}
-      </span>
-      {state.latest !== null && <span className="cloud-sub cloud-secondary">{state.latest.dir}</span>}
-    </>
+    <DetailRow
+      label={a.label}
+      row="agents"
+      value={
+        <>
+          <span className="cloud-secondary">{value}</span>
+          {button && (
+            <Disclosure open={shownOpen} onToggle={() => setOpen(!shownOpen)}>
+              {a.open}
+            </Disclosure>
+          )}
+        </>
+      }
+      under={shownOpen ? <AgentPicker ssh={computer.ssh} computer={computer.name} probe={probe} configDir={computer.claudeConfigDir} onRecheck={props.onRecheck} /> : null}
+    />
   );
 }
 

@@ -86,32 +86,47 @@ export function engineIsMenu(plan: RemotePickerPlan, models: number): boolean {
   return (plan.claudeCode ? 1 : 0) + (plan.providerIds.length === 0 ? 0 : models) > 1 || plan.withheld !== null;
 }
 
+/** 卡上「装哪种智能体」里经终端装的那几家；Orbita 不开终端，「其他」只连上去 */
+export type PresetAgent = "claude-code" | "codex" | "kimi" | "antigravity";
+
+/** 各家官方的一行安装（Linux、macOS，不用 sudo）与它装到的位置 */
+export const AGENT_INSTALLS: Readonly<Record<PresetAgent, { script: string; bin: string | null }>> = {
+  // https://code.claude.com/docs/en/setup
+  "claude-code": { script: "curl -fsSL https://claude.ai/install.sh | bash", bin: "$HOME/.local/bin/claude" },
+  // https://chatgpt.com/codex/install.sh：装到 ${CODEX_INSTALL_DIR:-$HOME/.local/bin}/codex，装完自己问「Start Codex now?」，这里不再打开一次
+  codex: { script: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", bin: null },
+  // https://code.kimi.ai/kimi-code/install.sh：装到 ${KIMI_INSTALL_DIR:-$HOME/.kimi-code}/bin/kimi
+  kimi: { script: "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash", bin: "$HOME/.kimi-code/bin/kimi" },
+  // https://antigravity.google/cli/install.sh：装到 $HOME/.local/bin/agy
+  antigravity: { script: "curl -fsSL https://antigravity.google/cli/install.sh | bash", bin: "$HOME/.local/bin/agy" },
+};
+
 /**
- * 「在终端里装 Claude Code」跑在团队账号下：先用官方安装脚本装（不用 sudo，装到 ~/.local/bin/claude），
- * 再把它打开，人就在同一个终端里登录。最后打出一行标记，卡看到它就自己再查一次。
+ * 跑在团队账号下：先用官方安装脚本装，再把它打开（Codex 的安装脚本自己会问要不要打开），人就在同一个终端里登录。最后打出一行标记，卡看到它就自己再查一次。
  * 标记用 $(echo done) 拼：终端回显的命令行里没有完整的标记，只有命令跑完才有
  */
-export const CLAUDE_INSTALL_DONE = "orbita-claude-install-done";
-
-export const CLAUDE_INSTALL_URL = "https://claude.ai/install.sh";
+export const AGENT_INSTALL_DONE = "orbita-agent-install-done";
 
 function posixWord(value: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 /** 只装、不打开：「问璇玑」的智能体经 linked_run 跑的就是这一段（登录要人在终端里自己来） */
-export const CLAUDE_INSTALL_ONLY = `curl -fsSL ${CLAUDE_INSTALL_URL} | bash`;
+export const CLAUDE_INSTALL_ONLY = AGENT_INSTALLS["claude-code"].script;
 
-export function claudeInstallRemote(configDir: string | null, home: string | null): string {
+/** 登录目录不是默认的那个时，Claude Code 要带着 CLAUDE_CONFIG_DIR 打开，登进去的才是这一份 */
+export function agentInstallRemote(agent: PresetAgent, configDir: string | null, home: string | null): string {
+  const { script, bin } = AGENT_INSTALLS[agent];
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
-  const env = standard ? "" : `CLAUDE_CONFIG_DIR=${posixWord(configDir)} `;
-  return `${CLAUDE_INSTALL_ONLY} && ${env}$HOME/.local/bin/claude; echo orbita-claude-install-$(echo done)`;
+  const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
+  const open = bin === null ? "" : ` && ${env}${bin}`;
+  return `${script}${open}; echo orbita-agent-install-$(echo done)`;
 }
 
 /** 终端输出里有一整行标记：那条命令跑完了 */
-export function claudeInstallEnded(output: string): boolean {
+export function agentInstallEnded(output: string): boolean {
   return output
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
     .split(/\r?\n|\r/)
-    .some((line) => line.trim() === CLAUDE_INSTALL_DONE);
+    .some((line) => line.trim() === AGENT_INSTALL_DONE);
 }

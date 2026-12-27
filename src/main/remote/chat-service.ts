@@ -1158,8 +1158,13 @@ export class RemoteChatService {
     return workspace?.sessions.find((candidate) => candidate.id === ref.sessionId);
   }
 
+  /** 设置页「装 Orbita」：不等发话现在就放；已经放着的那份由助手认出来，不重传 */
+  async prepareRunner(target: Pick<RemoteHostConfig, "ssh" | "name">): Promise<RunnerInstallResult> {
+    return this.ensureRunner(target, true);
+  }
+
   /** 执行器先放好（同一台互联电脑同一时刻只放一次），再起一轮；密钥只在这一趟 ssh 的 stdin 里 */
-  private async ensureRunner(host: RemoteHostConfig, fresh: boolean): Promise<RunnerInstallResult> {
+  private async ensureRunner(host: Pick<RemoteHostConfig, "ssh" | "name">, fresh: boolean): Promise<RunnerInstallResult> {
     const known = this.runners.get(host.ssh);
     if (known !== undefined && !fresh) return { ok: true, name: known };
     const source = this.deps.runnerSource;

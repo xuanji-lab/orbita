@@ -32,7 +32,7 @@ export const LINK_WORDS_EN: LinkWords = {
   },
   todoNamed: "Pick a name: it's what teammates see for you there.",
   noClaude: (computer: string, account: string | null) =>
-    `${account === null ? "This account" : `The team account ${account}`} on ${computer} has no Claude Code; one installed under your own login there doesn't count, the team account needs its own. Install it in the terminal and sign in, and this continues by itself. Or set up a provider that works on linked computers in Settings › Providers, and sessions run on your own model.`,
+    `${account === null ? "This account" : `The team account ${account}`} on ${computer} has no Claude Code; one installed under your own login there doesn't count, the team account needs its own. Pick Claude Code on the card and press "Install"; once it's installed and signed in, this continues by itself. Or set up a provider that works on linked computers in Settings › Providers, and sessions run on your own model.`,
   login: (computer: string) =>
     `Claude Code on ${computer} isn't signed in, or its login expired. Signing in needs a click in a browser that only you can do: open it in the terminal, type /login and follow along; this continues by itself.`,
 };
@@ -63,7 +63,7 @@ export const LINK_WORDS_ZH: LinkWords = {
   },
   todoNamed: "起个名字：队友在这台上看到的就是它。",
   noClaude: (computer: string, account: string | null) =>
-    `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}里没有 Claude Code，你自己的登录下装的不算，团队账号要单独装一份。在终端里装好、登录，这里会自己接着走；也可以在 设置 › 模型服务 里配一家能在互联电脑上用的服务，会话就用你自己的模型跑。`,
+    `${lead(computer)}上的${account === null ? "这个账号" : `团队账号 ${account} `}里没有 Claude Code，你自己的登录下装的不算，团队账号要单独装一份。在卡上选 Claude Code、按「装」，装好、登录，这里会自己接着走；也可以在 设置 › 模型服务 里配一家能在互联电脑上用的服务，会话就用你自己的模型跑。`,
   login: (computer: string) =>
     `${lead(computer)}上的 Claude Code 还没登录，或者登录过期了。登录要在浏览器里点一下，只有你能做：在终端里打开它，输入 /login，照着走，这里会自己接着走。`,
 };

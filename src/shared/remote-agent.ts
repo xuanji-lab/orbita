@@ -331,7 +331,24 @@ export const remoteRunnerChannels = {
   install: "remote:runner-install",
   /** 请求 / 响应：这个应用的执行器从哪来（RunnerSupply） */
   supply: "remote:runner-supply",
+  /** 请求 / 响应：不等发话，现在就把执行器放上这台互联电脑；进度照样经 install 推 */
+  prepare: "remote:runner-prepare",
 } as const;
+
+/** name = 互联电脑的名字（进度按它推）；还没加完的那台用加的时候起的名字 */
+export interface RunnerPrepareArgs {
+  ssh: string;
+  name: string;
+}
+
+export function isRunnerPrepareArgs(value: unknown): value is RunnerPrepareArgs {
+  if (typeof value !== "object" || value === null) return false;
+  const ssh: unknown = Reflect.get(value, "ssh");
+  const name: unknown = Reflect.get(value, "name");
+  return typeof ssh === "string" && ssh.trim() !== "" && ssh.length <= 512 && typeof name === "string" && name.trim() !== "" && name.length <= 80;
+}
+
+export type RunnerPrepareResult = { ok: true } | { ok: false; failure: RunnerInstallFailure; detail: string };
 
 /**
  * builds = 从源码跑的实例，要哪一份现做哪一份（或用仓库里 bun run build:runner 做好的）；

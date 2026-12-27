@@ -170,7 +170,7 @@ import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
 import { broadcastCloudLinks, broadcastPersonPictures, broadcastRunnerInstall, registerRemoteIpc, registerRunnerSupplyIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
 import { resolveAgentProvider } from "./remote/agent-provider.ts";
-import { bundledRunnerSource, bundledRunnerSupply, devRunnerSource } from "./remote/runner-source.ts";
+import { bundledRunnerNames, bundledRunnerSource, bundledRunnerSupply, devRunnerNames, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
 import { CommentCarry } from "./comments/carry.ts";
@@ -742,6 +742,7 @@ void app.whenReady().then(async () => {
       void remoteService.syncSoon();
     },
     onProbed: (id, helperKnowsLines) => remoteLines?.onProbed(id, helperKnowsLines),
+    ownRunnerNames: () => (app.isPackaged ? bundledRunnerNames(process.resourcesPath) : devRunnerNames(app.getAppPath(), join(app.getPath("userData"), "runner-build"))),
     // 移除一台互联电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），互联电脑上的副本不动；
     // 它下面的会话缓存、存着的上次同步名单删掉
     onComputerRemoved: (id) => {

@@ -42,6 +42,7 @@ import type {
   CloudRemovePersonArgs,
   CloudRemovePersonResult,
   CloudOs,
+  CloudAgentTool,
   CloudRoster,
   CloudSetMarkArgs,
   CloudSetMarkResult,
@@ -94,7 +95,7 @@ import {
 import { NO_NOTES } from "./notes.ts";
 import { encodePng, longSweepLines, pictureSessionLines, picturesMirrorRecords, type Rgb } from "./fixture-transcripts.ts";
 import { recordsFromClaudeCodeLines } from "./transcript.ts";
-import { installPercent, type RemoteAgentInfo, type RunnerInstallState } from "../../shared/remote-agent.ts";
+import { installPercent, type RemoteAgentInfo, type RunnerInstallState, type RunnerPrepareResult } from "../../shared/remote-agent.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
@@ -246,8 +247,46 @@ const AGENT_ME: readonly Row[] = [
   { title: "用自己的模型重跑 eval 脚本", state: "failed", ago: 26 * MIN, agent: KESTREL },
 ];
 const AGENT_SAM: readonly Row[] = [{ title: "Check the data pipeline with my own model", state: "running", ago: 2 * MIN, agent: SAM_SERVICE }];
-/** 这台上还没放过 Orbita：用自己的模型发第一句时演一遍上传 */
-const FIXTURE_NO_RUNNER = new Set([HOST_ORBITA]);
+/** 这几台上还没放过 Orbita：用自己的模型发第一句、或在设置里装 Orbita 时演一遍上传 */
+const FIXTURE_NO_RUNNER = new Set([HOST_ORBITA, "studio", "nuc", "lab-pc", "render-box"]);
+/** 在设置里装 Orbita：第一次传到一多半断掉，「重试」就成 */
+const FIXTURE_UPLOAD_BREAKS = new Set(["studio"]);
+const FIXTURE_RUNNER_PUT = new Set<string>();
+
+/** 演打包好的应用时 gpubox 报 macOS，这个应用给它放不了执行器，也就不算放过 */
+export function fixtureRunnerReady(name: string): boolean {
+  const host = fixtureOriginalName(name);
+  if (host === FIXTURE_MAC_HOST) return false;
+  return !FIXTURE_NO_RUNNER.has(host) || FIXTURE_RUNNER_PUT.has(host);
+}
+
+/** 本机备执行器、分段上传、核对：进度经 onInstall 推出去；breakAt = 传到这个百分比就断 */
+async function fixtureInstall(host: string, onInstall: (state: RunnerInstallState) => void, options: { buildTimesOut: boolean; breakAt: number | null }): Promise<RunnerPrepareResult> {
+  onInstall({ phase: "preparing" });
+  await new Promise((resolve) => setTimeout(resolve, 1_200));
+  onInstall({ phase: "local" });
+  await new Promise((resolve) => setTimeout(resolve, FIXTURE_LOCAL_PREP_MS));
+  if (options.buildTimesOut) {
+    const detail = "building the runner took longer than 300 s";
+    onInstall({ phase: "failed", failure: "build-timeout", detail });
+    return { ok: false, failure: "build-timeout", detail };
+  }
+  for (let step = 0; step <= FIXTURE_INSTALL_STEPS; step += 1) {
+    const state: RunnerInstallState = { phase: "uploading", sent: Math.floor((FIXTURE_RUNNER_BYTES * step) / FIXTURE_INSTALL_STEPS), total: FIXTURE_RUNNER_BYTES };
+    onInstall(state);
+    if (options.breakAt !== null && (installPercent(state) ?? 0) >= options.breakAt) {
+      const detail = "ssh: connection reset by peer (uploaded 24.1 MB of 40.1 MB; the next try resumes from there)";
+      onInstall({ phase: "failed", failure: "upload", detail });
+      return { ok: false, failure: "upload", detail };
+    }
+    await new Promise((resolve) => setTimeout(resolve, FIXTURE_INSTALL_STEP_MS));
+  }
+  onInstall({ phase: "verifying" });
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  FIXTURE_RUNNER_PUT.add(host);
+  onInstall({ phase: "ready" });
+  return { ok: true };
+}
 const FIXTURE_INSTALL_STEPS = 24;
 const FIXTURE_LOCAL_PREP_MS = 4_000;
 const FIXTURE_INSTALL_STEP_MS = 900;
@@ -2123,7 +2162,21 @@ export class RemoteChatFixture {
     this.timers.delete(sessionId);
   }
 
-  private readonly installed = new Set<string>();
+  private readonly breaksTried = new Set<string>();
+
+  /** 设置页「装 Orbita」：放过的那台只核对一下；studio 第一次传到一多半断掉 */
+  async prepareRunner(name: string, onInstall: (state: RunnerInstallState) => void): Promise<RunnerPrepareResult> {
+    const host = fixtureOriginalName(name);
+    if (fixtureRunnerReady(host)) {
+      onInstall({ phase: "preparing" });
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      onInstall({ phase: "ready" });
+      return { ok: true };
+    }
+    const breaks = FIXTURE_UPLOAD_BREAKS.has(host) && !this.breaksTried.has(host);
+    this.breaksTried.add(host);
+    return fixtureInstall(host, onInstall, { buildTimesOut: false, breakAt: breaks ? 60 : null });
+  }
 
   /**
    * 用自己的服务发话：没放过 Orbita 的那台先演一遍本机备执行器与上传（进度经 onInstall 推出去，约 25 秒），
@@ -2134,30 +2187,9 @@ export class RemoteChatFixture {
     args = fixtureRef(args);
     const agent = args.agent;
     if (agent === undefined) return this.send(args, options);
-    if (FIXTURE_NO_RUNNER.has(args.host) && !this.installed.has(args.host)) {
-      onInstall({ phase: "preparing" });
-      await new Promise((resolve) => setTimeout(resolve, 1_200));
-      onInstall({ phase: "local" });
-      await new Promise((resolve) => setTimeout(resolve, FIXTURE_LOCAL_PREP_MS));
-      if (args.text.includes("备不好")) {
-        const detail = "building the runner took longer than 300 s";
-        onInstall({ phase: "failed", failure: "build-timeout", detail });
-        return { started: false, failure: "runner", detail, install: "build-timeout" };
-      }
-      for (let step = 0; step <= FIXTURE_INSTALL_STEPS; step += 1) {
-        const state: RunnerInstallState = { phase: "uploading", sent: Math.floor((FIXTURE_RUNNER_BYTES * step) / FIXTURE_INSTALL_STEPS), total: FIXTURE_RUNNER_BYTES };
-        onInstall(state);
-        if (args.text.includes("放不上") && (installPercent(state) ?? 0) >= 60) {
-          const detail = "ssh: connection reset by peer (uploaded 24.1 MB of 40.1 MB; the next try resumes from there)";
-          onInstall({ phase: "failed", failure: "upload", detail });
-          return { started: false, failure: "runner", detail, install: "upload" };
-        }
-        await new Promise((resolve) => setTimeout(resolve, FIXTURE_INSTALL_STEP_MS));
-      }
-      onInstall({ phase: "verifying" });
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
-      this.installed.add(args.host);
-      onInstall({ phase: "ready" });
+    if (!fixtureRunnerReady(args.host)) {
+      const installed = await fixtureInstall(args.host, onInstall, { buildTimesOut: args.text.includes("备不好"), breakAt: args.text.includes("放不上") ? 60 : null });
+      if (!installed.ok) return { started: false, failure: "runner", detail: installed.detail, install: installed.failure };
     }
     const result = this.send(args, options);
     if (result.started) this.chat(args).agentModel = { provider: agent.providerId, id: agent.modelId };
@@ -2263,7 +2295,7 @@ function autoLoginDir(loginDirs: CloudLoginDir[]): CloudLoginDir | null {
 function okProbe(
   host: string,
   loginDirs: CloudLoginDir[],
-  extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention; os?: CloudOs },
+  extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention; os?: CloudOs; tools?: CloudAgentTool[] },
 ): CloudProbe {
   return {
     reachable: true,
@@ -2275,6 +2307,7 @@ function okProbe(
     os: extra?.os ?? (extra?.python3 === false ? "unknown" : osOf(host)),
     loginDirs,
     loginDir: autoLoginDir(loginDirs),
+    agents: { tools: extra?.tools ?? [], runner: false },
     ...(extra?.retention === undefined ? {} : { retention: extra.retention }),
   };
 }
@@ -2285,6 +2318,7 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     computer: { id: "gpubox", name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null, me: null, roster: null },
     probe: okProbe("gpubox", [good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, state: "expired", expiresAt: now - 3 * DAY_MS }], {
       retention: { dir: `${HOME}/.config/orca/claude-profiles/main/home`, days: 3650 },
+      tools: ["codex", "kimi"],
     }),
   };
   const labbox: FixtureComputer = {
@@ -2323,11 +2357,11 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     },
     {
       computer: { id: "lab-pc", name: "lab-pc", ssh: "dev@192.168.1.20", claudeConfigDir: null, me: null, roster: null },
-      probe: okProbe("lab-pc", [good("/home/dev/.claude", 30)]),
+      probe: okProbe("lab-pc", [good("/home/dev/.claude", 30)], { tools: ["codex", "antigravity"] }),
     },
     {
       computer: { id: "nuc", name: "nuc", ssh: "dev@nuc.lan", claudeConfigDir: null, me: null, roster: null },
-      probe: okProbe("nuc", [good("/home/dev/.claude", 30)]),
+      probe: okProbe("nuc", [good("/home/dev/.claude", 30)], { tools: ["kimi"] }),
     },
     {
       computer: { id: RELAY_OLD_HOST, name: RELAY_OLD_HOST, ssh: `dev@${RELAY_OLD_HOST}`, claudeConfigDir: null, me: null, roster: null },
@@ -2833,7 +2867,8 @@ export class RemoteSetupFixture {
     }
     const entry = this.computers.find((c) => c.computer.id === args.id);
     if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
-    const probe = this.probeOf(entry);
+    const seen = this.probeOf(entry);
+    const probe = seen.reachable ? { ...seen, agents: { tools: seen.agents?.tools ?? [], runner: seen.python3 && fixtureRunnerReady(entry.computer.name) } } : seen;
     if (!probe.reachable || !probe.python3) return probe;
     const host = fixtureOriginalName(entry.computer.name);
     const me = meOn(host);

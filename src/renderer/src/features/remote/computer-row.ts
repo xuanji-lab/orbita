@@ -137,21 +137,34 @@ export function nameSaveOf(draft: string, current: string, valid: (name: string)
  * 详情里摆哪几行。只有名字能就地改；账号与地址只读：手改地址能把这台指到同一台电脑上的另一个账号，
  * 线路由「线路」那一页管
  */
-export type DetailRowId = "name" | "account" | "address" | "os" | "login" | "retention" | "remove";
+export type DetailRowId = "name" | "account" | "address" | "os" | "agents" | "login-dir" | "retention" | "remove";
 
-export function detailRowsOf(input: { account: string | null; os: CloudOs; login: boolean; retention: boolean; removal: boolean }): DetailRowId[] {
+/** agents = 这次连上了（那边有什么、装一个都在这一行）；loginDirs = Claude Code 在、登录目录不止一个 */
+export function detailRowsOf(input: { account: string | null; os: CloudOs; agents: boolean; loginDirs: boolean; retention: boolean; removal: boolean }): DetailRowId[] {
   const rows: DetailRowId[] = ["name"];
   if (input.account !== null) rows.push("account");
   rows.push("address");
   if (input.os !== "unknown") rows.push("os");
-  if (input.login) rows.push("login");
+  if (input.agents) rows.push("agents");
+  if (input.agents && input.loginDirs) rows.push("login-dir");
   if (input.retention) rows.push("retention");
   if (input.removal) rows.push("remove");
   return rows;
 }
 
-/** 「Claude Code 登录」行尾的下拉：只有一个登录目录时没有；有就是「自动」加每一个目录 */
+/** 「Claude Code 登录目录」那一行的下拉：只有一个登录目录时没有这一行；有就是「自动」加每一个目录 */
 export function loginChoicesOf<D extends { dir: string }>(dirs: readonly D[]): ({ dir: null } | D)[] | null {
   if (dirs.length <= 1) return null;
   return [{ dir: null }, ...dirs];
+}
+
+/** 「Claude Code 登录目录」那一行的下拉：和改版前「Claude Code 登录」行里出下拉的条件一样，连得上、有 python3、找得到 Claude Code、不止一个登录目录 */
+export function loginDirChoicesOf<D extends { dir: string }>(probe: { python3: boolean; claudePath: string | null; loginDirs: readonly D[] } | null): ({ dir: null } | D)[] | null {
+  if (probe === null || !probe.python3 || probe.claudePath === null) return null;
+  return loginChoicesOf(probe.loginDirs);
+}
+
+/** 「智能体」那一行带不带「装智能体」键：卡上方那一块已经摆着同一个选择时不带，免得一张卡上有两个入口 */
+export function agentsRowHasButton(input: { pickerAbove: boolean }): boolean {
+  return !input.pickerAbove;
 }
