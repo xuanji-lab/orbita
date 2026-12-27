@@ -2,7 +2,7 @@
  * 「在这台电脑上装哪种智能体」：六个选择，一个「装」。Orbita 不开终端，走发第一句话时放执行器的同一条路；
  * 四家在 Orbita 的终端里以团队账号连上去跑各自的安装脚本，「其他」只连上去。
  */
-import { useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { CloudProbe } from "@shared/remote-setup";
 import { installPercent, type RunnerInstallState } from "@shared/remote-agent";
 import { isLinkedAgentId } from "@shared/remote-cli-agents";
@@ -105,9 +105,32 @@ function progressText(state: RunnerInstallState, computer: string, t: ReturnType
   return t.remoteAgent.installing.preparing(computer);
 }
 
+/** 开了跑安装那一行的终端之后 arm 一下：终端里打出结束标记时调 onEnded（再查一次那台电脑） */
+export function useInstallEnded(onEnded: () => void): () => void {
+  const [armed, setArmed] = useState(0);
+  const ended = useRef(onEnded);
+  ended.current = onEnded;
+  useEffect(() => {
+    if (armed === 0) return;
+    let output = "";
+    let done = false;
+    return api.terminal.onEvent((event) => {
+      if (done || event.type !== "output") return;
+      output = (output + event.event.data).slice(-INSTALL_TAIL);
+      if (!agentInstallEnded(output)) return;
+      done = true;
+      ended.current();
+    });
+  }, [armed]);
+  return useCallback(() => setArmed((n) => n + 1), []);
+}
+
+const PICK_ROW = 3;
+
 /**
  * computer = 互联电脑的名字：执行器的进度按它推，句子里也说它；asked = 问题已经由外面当标题画了；
- * computerId = 已经加好的那台：开终端装、登录时告诉那边是谁在登录（还没加完的那台不说）
+ * computerId = 已经加好的那台：开终端装、登录时告诉那边是谁在登录（还没加完的那台不说）；
+ * only = 只列这几种（其余照 AGENT_CHOICES 的顺序），question = 换一句问法
  */
 export function AgentPicker(props: {
   ssh: string;
@@ -116,6 +139,8 @@ export function AgentPicker(props: {
   probe: Reachable;
   configDir: string | null;
   asked?: boolean;
+  only?: readonly AgentChoiceId[];
+  question?: string;
   onRecheck: () => void;
 }) {
   const t = useT();
@@ -126,21 +151,14 @@ export function AgentPicker(props: {
   const [picked, setPicked] = useState<AgentChoiceId | null>(() => (installRunning(install) || install?.phase === "failed" ? "orbita" : null));
   const view = agentPickerOf({ probe: props.probe, supply, picked, install });
   const runIn = useContext(RunInTerminalContext);
-  const [armed, setArmed] = useState(0);
   const recheck = useRef(props.onRecheck);
   recheck.current = props.onRecheck;
-  useEffect(() => {
-    if (armed === 0) return;
-    let output = "";
-    let done = false;
-    return api.terminal.onEvent((event) => {
-      if (done || event.type !== "output") return;
-      output = (output + event.event.data).slice(-INSTALL_TAIL);
-      if (!agentInstallEnded(output)) return;
-      done = true;
-      recheck.current();
-    });
-  }, [armed]);
+  const arm = useInstallEnded(() => recheck.current());
+  const question = props.question ?? p.question;
+  const { only } = props;
+  const shown = only === undefined ? view.choices : view.choices.filter((choice) => only.includes(choice.id));
+  const rows: AgentChoiceView[][] = [];
+  for (let at = 0; at < shown.length; at += PICK_ROW) rows.push(shown.slice(at, at + PICK_ROW));
   const { ssh, computer } = props;
   const prepare = (): void => {
     void api.remote.prepareRunner({ ssh, name: computer }).then(
@@ -151,7 +169,7 @@ export function AgentPicker(props: {
       (cause: unknown) => applyRunnerInstall({ host: computer, state: { phase: "failed", failure: "upload", detail: errorText(cause) } }),
     );
   };
-  const chosen = view.choices.find((choice) => choice.picked)?.id ?? null;
+  const chosen = shown.find((choice) => choice.picked)?.id ?? null;
   const remote = chosen === null ? undefined : agentTerminalRemote(chosen, props.configDir, props.probe.home);
   const build = (shell: ShellKind): string | null => (remote === undefined ? null : sshSessionCommand(ssh, shell, remote));
   const copy = runIn === null && remote !== undefined ? build(shellKindOf("", api.platform)) : null;
@@ -165,18 +183,18 @@ export function AgentPicker(props: {
       void api.remoteAgents.signInStart({ computerId: props.computerId, agent: chosen }).catch(() => undefined);
     }
     runIn((shell) => build(shellKindOf(shell, api.platform)) ?? "");
-    if (remote !== null) setArmed((n) => n + 1);
+    if (remote !== null) arm();
   };
   return (
     <div className="cl-agent-pick" data-agent-pick>
-      {props.asked !== true && <StepSay>{p.question}</StepSay>}
-      <div className="cl-name-pick" role="group" aria-label={p.question}>
-        {[view.choices.slice(0, 3), view.choices.slice(3)].map((row, index) => (
+      {props.asked !== true && <StepSay>{question}</StepSay>}
+      <div className="cl-name-pick" role="group" aria-label={question}>
+        {rows.map((row, index) => (
           <div key={index} className="cl-agent-pick-row">
             {row.map((choice) => (
               <ChoiceButton key={choice.id} choice={choice} onPick={(clicked) => setPicked((prev) => pickAgentAfter(prev, clicked))} />
             ))}
-            {index === 1 &&
+            {index === rows.length - 1 &&
               (copy !== null ? (
                 <span className="cl-name-pick-confirm">
                   <CopyButton text={copy} label={w.action.copyCommand} />

@@ -123,6 +123,17 @@ export function agentInstallRemote(agent: PresetAgent, configDir: string | null,
   return `${script}${open}; echo orbita-agent-install-$(echo done)`;
 }
 
+/**
+ * 只为登录把它打开：装完时打开的就是这一个（Claude Code 同样带着登录目录）；退出后同样打出标记，卡再查一次。
+ * hint = 已经有人登录时先在终端里打一行，告诉人进去以后怎么换成自己的
+ */
+export function agentSignInRemote(agent: PresetAgent, path: string, configDir: string | null, home: string | null, hint: string | null = null): string {
+  const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
+  const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
+  const say = hint === null ? "" : `printf '%s\\n' ${posixWord(hint)}; `;
+  return `${say}${env}${posixWord(path)}; echo orbita-agent-install-$(echo done)`;
+}
+
 /** 终端输出里有一整行标记：那条命令跑完了 */
 export function agentInstallEnded(output: string): boolean {
   return output

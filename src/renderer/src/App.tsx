@@ -49,6 +49,8 @@ import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.t
 import { RemoteFilesPanel, type RemoteOpenRequest } from "./features/remote/RemoteFilesPanel.tsx";
 import { cloudWorkspaceOf } from "./features/remote/attached-dirs.ts";
 import { onInvitationHandoff } from "./features/remote/invite-handoff.ts";
+import { onComputerAgents } from "./features/remote/agents-open.ts";
+import { runningTurnsOf, runningTurnsStore } from "./features/remote/running-turns.ts";
 import { RemoteFileOpenContext, type RemoteFileOpener } from "./features/remote/remote-file-open.ts";
 import { rootOfPath } from "./features/remote/remote-tree-view.ts";
 import { NO_PANEL_CLAIM, claimOf, nextPanelClaim, releasePanelClaim, showsBackToLocal, startPanelClaim, type ClaimablePanel, type ClaimStart } from "./features/remote/panel-claim.ts";
@@ -433,6 +435,16 @@ export function App() {
     [],
   );
 
+  /** 选模型那张卡里「去登录」：设置 › 互联，那台电脑的卡开在「智能体」 */
+  useEffect(
+    () =>
+      onComputerAgents(() => {
+        setSettingsTab("cloud");
+        setOverlay("settings");
+      }),
+    [],
+  );
+
   /** 模型卡片底部「配置模型」的去处：设置面的服务商页（不是通用页） */
   const openProvidersTab = useCallback(() => {
     setSettingsTab("providers");
@@ -557,6 +569,7 @@ export function App() {
   }, []);
   // 输入框画会话胶囊、发送时展开、气泡里的胶囊都读这一份（linked-sessions.ts）
   useEffect(() => linkedSessionStore.set(linkedSessionsOf(remoteSnapshot)), [remoteSnapshot]);
+  useEffect(() => runningTurnsStore.set(runningTurnsOf(remoteSnapshot)), [remoteSnapshot]);
   // 我的远程会话「跑完没看」：主区开着、没被设置等盖住的那条记成看过（remote-seen.ts）
   useMarkRemoteSeen(remoteSnapshot, overlay === null ? (remoteChat?.sessionId ?? null) : null);
   // 侧栏与同伴面板不把交接开的会话列成行（handoff-rows.ts）；按 id 打开、读、引用的仍是整份快照

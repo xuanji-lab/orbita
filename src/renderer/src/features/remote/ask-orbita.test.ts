@@ -459,3 +459,34 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
     ok(!empty.includes(zh.cloud.ask.label.mayDo));
   });
 });
+
+describe("问璇玑的卡：「智能体」页上装了两份的那一行", () => {
+  const team = computer({ ssh: "orbita-1a2b3c4d@gpu-lab", claudeConfigDir: null });
+  const cardOf = (t: typeof zh, withCopies: boolean): string => {
+    const links = computerLinks({ kind: "saved", computer: team, probe: reachable }, { ownModel: false });
+    const facts = askFactsOf({ computer: team, probe: reachable, links, teamName: null, ownModel: false }, t);
+    const copies = [
+      { path: "/usr/bin/claude", inUse: true },
+      { path: "/home/dev/.local/bin/claude", inUse: false },
+    ];
+    const shown = withCopies ? { ...facts, copies: { agent: "Claude Code", copies } } : facts;
+    return askCardOf({ page: "list", computers: [{ computer: team, probe: reachable, status: "", facts: shown }], unfinished: [], loadError: null, editing: null, lines: NO_LINES }, t).text;
+  };
+
+  it("带着这台、这一种、每一份的完整路径与哪份在用，以及一种一份、不问不删那一句", () => {
+    const text = cardOf(zh, true);
+    ok(text.includes("- gpu-lab"), text);
+    ok(text.includes("  Claude Code 装了不止一份："), text);
+    ok(text.includes("    - /usr/bin/claude（在用）"), text);
+    ok(text.includes("    - /home/dev/.local/bin/claude\n"), text);
+    ok(text.includes(`  ${zh.cloud.ask.oneCopy}`));
+    ok(zh.cloud.ask.oneCopy.includes("只留一份") && zh.cloud.ask.oneCopy.includes("不要不问就删"));
+    const english = cardOf(en, true);
+    ok(english.includes("    - /usr/bin/claude (in use)"), english);
+    ok(english.includes(en.cloud.ask.oneCopy));
+  });
+
+  it("别处点的问璇玑不带这一段", () => {
+    ok(!cardOf(zh, false).includes(zh.cloud.ask.oneCopy));
+  });
+});

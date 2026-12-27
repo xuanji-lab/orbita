@@ -1,5 +1,5 @@
 /**
- * 卡上「在这台电脑上装哪种智能体」：六个选择各自标什么、能不能选，「装」按不按得下去；详情里「智能体」那一行列什么。
+ * 卡上「在这台电脑上装哪种智能体」：六个选择各自标什么、能不能选，「装」按不按得下去。
  * 第五格什么时候绿不归这里管（shared/remote-links.ts）。
  */
 import type { CloudAgentTool, CloudProbe } from "../../../../shared/remote-setup.ts";
@@ -81,18 +81,6 @@ export function agentPickerOf(input: { probe: Reachable; supply: RunnerSupply | 
   const choices = AGENT_CHOICES.map((id): AgentChoiceView => ({ id, mark: markOf(id, probe, install), blocked: id === "orbita" ? blocked : null, picked: id === picked }));
   const running = picked === "orbita" && installRunning(install);
   return { choices, install: { enabled: picked !== null && !running, spinning: running }, blocked };
-}
-
-/** 「智能体」那一行列出来的：Claude Code 带登录的样子，其余只有名字；顺序是 Claude Code、Codex、Kimi、Antigravity、Orbita */
-export type AgentFound = { id: "claude-code"; mark: AgentMark } | { id: "codex" | "kimi" | "antigravity" | "orbita" };
-
-export function agentsFoundOf(probe: Reachable, install: RunnerInstallState | null): AgentFound[] {
-  const found: AgentFound[] = [];
-  const claude = claudeMarkOf(probe);
-  if (claude !== null) found.push({ id: "claude-code", mark: claude });
-  for (const id of ["codex", "kimi", "antigravity"] as const) if (probe.agents?.tools.includes(id) === true) found.push({ id });
-  if (orbitaThere(probe, install)) found.push({ id: "orbita" });
-  return found;
 }
 
 /** 按「装」时交给终端、在那边跑的那一段；Orbita 不开终端（undefined），「其他」只连上去（null） */

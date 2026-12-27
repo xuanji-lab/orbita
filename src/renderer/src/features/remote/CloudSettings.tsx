@@ -6,6 +6,7 @@ import type { CloudComputer, CloudLoginDir, CloudNameResult, CloudPendingAdditio
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem, sameSshAddress } from "@shared/remote-setup";
 import { TEAM_NAME_MAX, teamComputerStatus, teamOfLocalComputer, type CloudTeam } from "@shared/remote-team";
 import type { LineCheckDone } from "@shared/remote-line";
+import type { LinkedAgentId } from "@shared/remote-agent";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
@@ -40,7 +41,7 @@ import { useMeProfile } from "./useMeProfile.ts";
 import { Disclosure, RetentionDetail, useLocalKey } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { askFactsOf, NO_LINES, type AskPageState } from "./ask-orbita.ts";
-import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginDirChoicesOf, agentsRowHasButton, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
+import { addressKey, bySeen, detailRowsOf, keyAfterMove, linksLabelOf, loginDirChoicesOf, nameSaveOf, rowBodyOf, rowNameOf, savedBodyOf, withMove, withSeen } from "./computer-row.ts";
 import { rowAvatarOf } from "./os-mark.ts";
 import { OsMark } from "./OsMark.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
@@ -49,9 +50,9 @@ import type { ProviderDto } from "@shared/provider";
 import { pickerProvidersOf } from "./remote-engine-pick.ts";
 import { accountOfSsh, noteClaudeCode, OwnModelContext } from "./linked-agent.ts";
 import { TerminalButton } from "./JoinCloudComputer.tsx";
-import { AgentPicker } from "./AgentPicker.tsx";
-import { agentsFoundOf, installRunning } from "./agent-choices.ts";
-import { useRunnerInstall } from "./runner-install-store.ts";
+import { AgentsPanel } from "./AgentsPanel.tsx";
+import { agentsIpc } from "./agents-ipc.ts";
+import { onComputerAgents, takeComputerAgents } from "./agents-open.ts";
 import { claudeLoginRemote, sshSessionCommand } from "./terminal-command.ts";
 import { ErrorActions } from "./ErrorActions.tsx";
 import { useLineCheck } from "./LineMeasure.tsx";
@@ -236,6 +237,22 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
     return onInvitationHandoff(take);
   }, []);
 
+  const [agentsAsk, setAgentsAsk] = useState<{ computerId: string; serial: number } | null>(null);
+  useEffect(() => {
+    const take = (): void => {
+      const computerId = takeComputerAgents();
+      if (computerId !== null) setAgentsAsk((current) => ({ computerId, serial: (current?.serial ?? 0) + 1 }));
+    };
+    take();
+    return onComputerAgents(take);
+  }, []);
+  const agentsComputer = agentsAsk === null || settings === null || teams === null ? undefined : finishedComputers(settings.computers).find((c) => c.id === agentsAsk.computerId);
+  useEffect(() => {
+    if (agentsComputer === undefined) return;
+    setOpen((current) => openIn(current, groupOfComputer(agentsComputer.id), keyOf({ kind: "saved", computer: agentsComputer })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentsComputer?.id, agentsAsk?.serial]);
+
   const onAddingTarget = useCallback((target: { ssh: string; name: string } | null) => setAddingSsh(target === null ? null : target.ssh), []);
 
   if (settings === null || teams === null) {
@@ -281,6 +298,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
       setAdding(null);
       setAddingSsh(null);
     } else focusBack.current = key;
+    setAgentsAsk(null);
     setOpen((current) => closeIn(current, group, key));
   };
   const removalOf = (computer: CloudComputer): CardRemoval => {
@@ -316,6 +334,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
           team={resume.team}
           teamJoin={resume.teamJoin}
           onTeamDone={teamDone}
+          agentsAsk={computer !== null && agentsAsk?.computerId === computer.id ? agentsAsk.serial : 0}
         />
       ),
     });
@@ -627,6 +646,8 @@ function ComputerCard(props: {
   teamJoin?: boolean;
   onTeamDone?: (done: TeamDone) => void;
   initialText?: string | undefined;
+  /** 别处要这台的「智能体」：每要一次加一 */
+  agentsAsk?: number;
 }) {
   const t = useT();
   const w = t.cloud.cards;
@@ -792,6 +813,7 @@ function ComputerCard(props: {
           now={props.now}
           actions={actions}
           opened={body.opened}
+          agentsAsk={props.agentsAsk ?? 0}
           onInUse={setMeasured}
           onMeasuring={setComparing}
           removal={removal}
@@ -865,7 +887,9 @@ function SavedBody(props: {
   settings: CloudSettings;
   now: number;
   actions: CardActions;
-  opened: "line" | null;
+  opened: "line" | "agents" | null;
+  /** 别处要这台的「智能体」：每要一次加一 */
+  agentsAsk: number;
   onInUse: (result: LineCheckDone) => void;
   onMeasuring: (measuring: boolean) => void;
   removal: CardRemoval;
@@ -879,9 +903,24 @@ function SavedBody(props: {
   const me = useMeProfile();
   const ownModel = useContext(OwnModelContext);
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
-  const [tab, setTab] = useState<CardTab>(cardTabOf(props.opened));
+  const [tab, setTab] = useState<CardTab>(cardTabOf(props.agentsAsk > 0 ? "agents" : props.opened));
   const [asked, setAsked] = useState(props.opened === "line");
   const takeAsk = useCallback(() => setAsked(false), []);
+  useEffect(() => {
+    if (props.agentsAsk > 0) setTab("agents");
+  }, [props.agentsAsk]);
+  const finishedShown = useRef(new Set<LinkedAgentId>());
+  const onFinishedShown = useCallback((agent: LinkedAgentId) => {
+    finishedShown.current.add(agent);
+  }, []);
+  useEffect(() => {
+    const shown = finishedShown.current;
+    const computerId = computer.id;
+    return () => {
+      for (const agent of shown) void agentsIpc.updateSeen({ computerId, agent }).catch(() => undefined);
+      shown.clear();
+    };
+  }, [computer.id]);
   const body = savedBodyOf(links, probe);
   const reprobe = (): void => actions.apply(props.settings, [computer.id]);
   const view = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
@@ -929,12 +968,13 @@ function SavedBody(props: {
   const claudeThere = reached?.claudePath ?? null;
   const ownModelWhy = links.links[4]?.ownModel === true && reached !== null ? (claudeThere === null ? "claude" : "login") : null;
   const seenAt = membersOf(probe, computer)?.staleSince ?? null;
-  const tabNames: Record<CardTab, string> = { lines: rows.line, details: rows.details };
+  const tabNames: Record<CardTab, string> = { lines: rows.line, details: rows.details, agents: rows.agents };
+  const loginDirChoices = loginDirChoicesOf(probe !== undefined && probe.reachable ? probe : null);
   const pick = (next: CardTab): void => {
     setTab(next);
     requestAnimationFrame(() => tabsRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus({ preventScroll: true }));
   };
-  const order: CardTab[] = ["details", "lines"];
+  const order: CardTab[] = ["details", "lines", "agents"];
   return (
     <>
       {reason !== null && reason !== "login-unknown" && (
@@ -1051,8 +1091,20 @@ function SavedBody(props: {
             actions={actions}
             removal={props.removal}
             teamName={props.teamName}
-            pickerAbove={asksAgent}
             onRemove={props.onRemove}
+          />
+        )}
+        {tab === "agents" && (
+          <AgentsPanel
+            computer={computer}
+            probe={probe !== undefined && probe.reachable ? probe : null}
+            checking={props.checking}
+            now={props.now}
+            pickerAbove={asksAgent}
+            loginDirRow={loginDirChoices === null ? null : <LoginDirRow computer={computer} choices={loginDirChoices} now={props.now} onSaved={(next) => actions.apply(next, [computer.id])} />}
+            snapshot={snapshot}
+            onFinishedShown={onFinishedShown}
+            onRecheck={reprobe}
           />
         )}
       </div>
@@ -1086,7 +1138,6 @@ function DetailsPanel(props: {
   actions: CardActions;
   removal: CardRemoval;
   teamName: string | null;
-  pickerAbove: boolean;
   onRemove: () => Promise<void>;
 }) {
   const t = useT();
@@ -1096,36 +1147,17 @@ function DetailsPanel(props: {
   const os = osOf(computer, probe);
   const reachable = probe !== undefined && probe.reachable ? probe : null;
   const retention = reachable !== null && reachable.python3 ? retentionRowOf(reachable.retention, props.viewer) : null;
-  const choices = loginDirChoicesOf(reachable);
-  const saved = (next: CloudSettings, reprobe: boolean): void => actions.apply(next, reprobe ? [computer.id] : []);
+  const saved = (next: CloudSettings): void => actions.apply(next, []);
   const account = accountOfSsh(computer.ssh);
-  const shown = detailRowsOf({ account, os, agents: reachable !== null, loginDirs: choices !== null, retention: retention !== null, removal: props.removal !== null });
+  const shown = detailRowsOf({ account, os, retention: retention !== null, removal: props.removal !== null });
   return (
     <div className="cl-details">
-      <NameField computer={computer} onSaved={(next) => saved(next, false)} />
+      <NameField computer={computer} onSaved={saved} />
       {shown.includes("account") && account !== null && (
         <DetailRow label={props.teamName === null ? t.cloud.accountLabel : t.cloud.teamAccountLabel} row="account" value={<span className="cloud-secondary">{account}</span>} />
       )}
       <DetailRow label={t.cloud.address} row="address" value={<span className="cloud-secondary">{computer.ssh}</span>} />
       {shown.includes("os") && <DetailRow label={t.cloud.osLabel} row="os" value={<span className="cloud-secondary">{t.cloud.os[os]}</span>} />}
-      {shown.includes("agents") && reachable !== null && <AgentsRow computer={computer} probe={reachable} pickerAbove={props.pickerAbove} onRecheck={() => saved(props.settings, true)} />}
-      {shown.includes("login-dir") && choices !== null && (
-        <DetailRow
-          label={t.cloud.loginDirLabel}
-          row="login-dir"
-          value={
-            <LoginChoice
-              choices={choices}
-              current={computer.claudeConfigDir}
-              computer={computer.name}
-              now={props.now}
-              onPick={(dir) => {
-                void api.remoteSetup.update({ id: computer.id, name: computer.name, ssh: computer.ssh, claudeConfigDir: dir }).then((next) => saved(next, true));
-              }}
-            />
-          }
-        />
-      )}
       {shown.includes("retention") && retention !== null && (
         <DetailRow
           label={t.cloud.retention.label}
@@ -1339,33 +1371,25 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
   );
 }
 
-/** 「智能体」那一行：那边有什么；卡上方没有同一个问题时，行尾一个键就地打开「装哪种智能体」，Orbita 正放着或没放成就自己开着 */
-function AgentsRow(props: { computer: CloudComputer; probe: Reachable; pickerAbove: boolean; onRecheck: () => void }) {
+/** 「Claude Code 登录目录」那一行：放在「智能体」页 Claude Code 那几行后面 */
+function LoginDirRow(props: { computer: CloudComputer; choices: ({ dir: null } | CloudLoginDir)[]; now: number; onSaved: (next: CloudSettings) => void }) {
   const t = useT();
-  const a = t.cloud.agents;
-  const w = t.cloud.cards;
-  const { computer, probe } = props;
-  const install = useRunnerInstall(computer.name, api.remote.onRunnerInstall);
-  const [open, setOpen] = useState<boolean | null>(null);
-  const button = agentsRowHasButton({ pickerAbove: props.pickerAbove });
-  const shownOpen = button && (open ?? (installRunning(install) || install?.phase === "failed"));
-  const found = agentsFoundOf(probe, install);
-  const value = found.length === 0 ? a.none : found.map((each) => (each.id === "claude-code" ? a.claude[each.mark] : w.agentPick.name[each.id])).join(w.separator);
+  const { computer } = props;
   return (
     <DetailRow
-      label={a.label}
-      row="agents"
+      label={t.cloud.loginDirLabel}
+      row="login-dir"
       value={
-        <>
-          <span className="cloud-secondary">{value}</span>
-          {button && (
-            <Disclosure open={shownOpen} onToggle={() => setOpen(!shownOpen)}>
-              {a.open}
-            </Disclosure>
-          )}
-        </>
+        <LoginChoice
+          choices={props.choices}
+          current={computer.claudeConfigDir}
+          computer={computer.name}
+          now={props.now}
+          onPick={(dir) => {
+            void api.remoteSetup.update({ id: computer.id, name: computer.name, ssh: computer.ssh, claudeConfigDir: dir }).then(props.onSaved);
+          }}
+        />
       }
-      under={shownOpen ? <AgentPicker ssh={computer.ssh} computer={computer.name} computerId={computer.id} probe={probe} configDir={computer.claudeConfigDir} onRecheck={props.onRecheck} /> : null}
     />
   );
 }

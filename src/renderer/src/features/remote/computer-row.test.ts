@@ -15,7 +15,6 @@ import {
   linksLabelOf,
   loginChoicesOf,
   loginDirChoicesOf,
-  agentsRowHasButton,
   nameSaveOf,
   rowBodyOf,
   rowNameOf,
@@ -239,7 +238,7 @@ describe("第五环成立的那一刻：这一行自己换成配好的样子", (
     ok(/if \(!props\.open\) \{\s*setJoining\(false\);\s*setFinished\(false\);/.test(page));
     ok(page.includes("links={props.heldLinks ?? props.links}"));
     ok(page.includes("opened={body.opened}"));
-    ok(page.includes("const [tab, setTab] = useState<CardTab>(cardTabOf(props.opened));"));
+    ok(page.includes('const [tab, setTab] = useState<CardTab>(cardTabOf(props.agentsAsk > 0 ? "agents" : props.opened));'));
     ok(page.includes('const [asked, setAsked] = useState(props.opened === "line");'));
   });
 });
@@ -252,24 +251,10 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
     deepStrictEqual(nameSaveOf("x".repeat(41), "gpubox", isCloudComputerName), { enabled: false, invalid: true });
   });
 
-  it("详情：名字、团队账号、地址在最前；账号看不出就不出那一行；系统未知、没连上、保留、移除各自才出", () => {
-    deepStrictEqual(detailRowsOf({ account: "orbita-1a2b3c4d", os: "linux", agents: true, loginDirs: true, retention: true, removal: true }), [
-      "name",
-      "account",
-      "address",
-      "os",
-      "agents",
-      "login-dir",
-      "retention",
-      "remove",
-    ]);
-    deepStrictEqual(detailRowsOf({ account: null, os: "unknown", agents: false, loginDirs: false, retention: false, removal: false }), ["name", "address"]);
-    deepStrictEqual(detailRowsOf({ account: "dev", os: "macos", agents: false, loginDirs: false, retention: false, removal: false }), ["name", "account", "address", "os"]);
-  });
-
-  it("「智能体」那一行取代了「Claude Code 登录」：连上了就有；登录目录不止一个才另起一行选它，没连上时也不出", () => {
-    deepStrictEqual(detailRowsOf({ account: "dev", os: "linux", agents: true, loginDirs: false, retention: false, removal: false }), ["name", "account", "address", "os", "agents"]);
-    deepStrictEqual(detailRowsOf({ account: "dev", os: "linux", agents: false, loginDirs: true, retention: false, removal: false }), ["name", "account", "address", "os"]);
+  it("详情：名字、团队账号、地址在最前；账号看不出就不出那一行；系统未知、保留、移除各自才出；智能体与登录目录不在详情里", () => {
+    deepStrictEqual(detailRowsOf({ account: "orbita-1a2b3c4d", os: "linux", retention: true, removal: true }), ["name", "account", "address", "os", "retention", "remove"]);
+    deepStrictEqual(detailRowsOf({ account: null, os: "unknown", retention: false, removal: false }), ["name", "address"]);
+    deepStrictEqual(detailRowsOf({ account: "dev", os: "macos", retention: false, removal: false }), ["name", "account", "address", "os"]);
   });
 
   it("详情里只有名字能改：团队账号和地址是只读的字，没有输入框", () => {
@@ -327,9 +312,3 @@ describe("「Claude Code 登录目录」那一行", () => {
   });
 });
 
-describe("「智能体」那一行的「装智能体」键", () => {
-  it("卡上方那一块已经摆着选择（第五格因没有智能体红着）时不带键，只有值；那一块不在时带键", () => {
-    strictEqual(agentsRowHasButton({ pickerAbove: true }), false);
-    strictEqual(agentsRowHasButton({ pickerAbove: false }), true);
-  });
-});
