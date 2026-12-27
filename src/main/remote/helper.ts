@@ -673,6 +673,21 @@ def with_picture_marks(people, marks):
     return [dict(person, picture=marks[person["id"]]) if person["id"] in marks else person for person in people]
 
 
+# "pictureRemovedAt"：这个人在哪一台上按了「去掉」、什么时候（毫秒）。没有这一条的「没有图」不算谁去掉过
+def picture_removals(entries):
+    removals = {}
+    for entry in roster_valid(entries):
+        mark = entry.get("picture")
+        at = entry.get("pictureRemovedAt")
+        if not (isinstance(mark, str) and PICTURE_MARK_RE.match(mark) is not None) and is_count(at):
+            removals[entry["id"]] = at
+    return removals
+
+
+def with_picture_removals(people, removals):
+    return [dict(person, pictureRemovedAt=removals[person["id"]]) if person["id"] in removals and "picture" not in person else person for person in people]
+
+
 # "pictureAt"：这张图是什么时候设的（文件的修改时间，毫秒）。同一个人的两台电脑各有一张图时，后设的那张算数
 def with_picture_times(home, people):
     out = []
@@ -726,6 +741,7 @@ def cmd_picture_set(args):
             stamp = min(at, now_ms()) / 1000.0
             os.utime(path, (stamp, stamp))
         mine["picture"] = mark
+        mine.pop("pictureRemovedAt", None)
         keep = set(entry["id"] for entry in roster_valid(entries))
         for name in os.listdir(directory):
             if PERSON_ID_RE.match(name) is not None and name not in keep:
@@ -744,6 +760,11 @@ def cmd_picture_remove(args):
     def mutate(entries):
         mine = own_entry(entries, identity_id)
         mine.pop("picture", None)
+        at = args.get("at")
+        if is_count(at):
+            mine["pictureRemovedAt"] = min(at, now_ms())
+        else:
+            mine.pop("pictureRemovedAt", None)
         drop_picture_file(home, identity_id)
         return entries, {"picture": None}
 
@@ -1274,9 +1295,10 @@ def cmd_list(args):
         item["mirrors"] = mirrors.get(item["id"], [])
     # 留言跟着 list 走：指纹（notesSig）没变只多一次 stat。名册每次都回：留言里只有 id，改名不必等留言文件变
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
-    marks = picture_marks(read_entries_raw(home, "people"))
+    roster = read_entries_raw(home, "people")
+    marks = picture_marks(roster)
     return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
-            "people": with_picture_times(home, with_picture_marks(people_list(people), marks)),
+            "people": with_picture_removals(with_picture_times(home, with_picture_marks(people_list(people), marks)), picture_removals(roster)),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
 
 

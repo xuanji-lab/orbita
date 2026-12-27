@@ -22,7 +22,10 @@ function pictureMark(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex").slice(0, 16);
 }
 
-/** list 名册里的一个人与他的图的版本号（没有图是 null；老助手不回这个键，也是 null）。at 是那张图设的时候，老助手不回 */
+/**
+ * list 名册里的一个人与他的图的版本号（没有图是 null；老助手不回这个键，也是 null）。
+ * at：有图时是那张图设的时候；没有图时是有人按了「去掉」的时候，没有这条记录（老客户端去掉的、老助手、文件丢了）是 null。老助手都不回
+ */
 interface PictureMark {
   id: string;
   picture: string | null;
@@ -35,10 +38,10 @@ function parsePictureMarks(raw: unknown): PictureMark[] {
     if (typeof entry !== "object" || entry === null) continue;
     const id: unknown = Reflect.get(entry, "id");
     const picture: unknown = Reflect.get(entry, "picture");
-    const at: unknown = Reflect.get(entry, "pictureAt");
     if (!isPersonId(id)) continue;
     const mark = typeof picture === "string" && MARK_RE.test(picture) ? picture : null;
-    out.push({ id, picture: mark, at: mark !== null && Number.isSafeInteger(at) && (at as number) >= 0 ? (at as number) : null });
+    const at: unknown = Reflect.get(entry, mark !== null ? "pictureAt" : "pictureRemovedAt");
+    out.push({ id, picture: mark, at: Number.isSafeInteger(at) && (at as number) >= 0 ? (at as number) : null });
   }
   return out;
 }
@@ -46,7 +49,7 @@ function parsePictureMarks(raw: unknown): PictureMark[] {
 /** 本机这一份：一张图；我按过「去掉」；或者这台装好以后从来没有过图（empty）。at = 设图 / 去掉的时候，不知道是 null */
 export type MineSide = { kind: "picture"; mark: string; at: number | null } | { kind: "removed"; at: number | null } | { kind: "empty" };
 
-/** 互联电脑上我的那张（mark null = 没有） */
+/** 互联电脑上我的那张（mark null = 没有；这时 at 不是 null 才是有人按了「去掉」） */
 export interface ThereSide {
   mark: string | null;
   at: number | null;
@@ -59,10 +62,18 @@ export type MineStep = "agree" | "push" | "adopt";
  * base 是上一次和这台互联电脑对上的那一份（undefined = 从没对上过）。
  * 从没有过图的这一台不会去删那边的图：拿那边的。上次对上之后只有一边变了，听变了的那边；
  * 两边都变了、或从没对上过，两边的时间都知道时后设的那张算数，不知道就传本机的。
+ * 那边没有图却没有「去掉」的记录：不是谁按的，传本机的回去；有记录也要比本机这一份晚才跟着去掉。
  */
 export function mineStepOf(local: MineSide, there: ThereSide, base: string | null | undefined): MineStep {
   const localMark = local.kind === "picture" ? local.mark : null;
   if (there.mark === localMark) return "agree";
+  if (there.mark === null) {
+    const removedAt = there.at;
+    if (removedAt === null || there.mark === base) return "push";
+    const localAt = local.kind === "empty" ? null : local.at;
+    if (localAt !== null) return removedAt > localAt ? "adopt" : "push";
+    return base !== undefined && localMark === base ? "adopt" : "push";
+  }
   if (local.kind === "empty") return "adopt";
   if (base !== undefined) {
     if (there.mark === base) return "push";
@@ -334,10 +345,12 @@ export class PersonPictureStore {
     const want = mine?.mark ?? null;
     const attempt = want ?? "none";
     if (this.refused.get(host.id) === attempt) return;
-    if (mine === null && !this.state.removed) return;
     if (mine === null) console.warn(`[remote] ${host.name}：去掉我在那台上的图（本机记着按过「去掉」）`);
     try {
-      if (mine === null) await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "picture-remove", args: { identityId: meId } });
+      if (mine === null) {
+        const args = { identityId: meId, ...(this.state.at === null ? {} : { at: this.state.at }) };
+        await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "picture-remove", args });
+      }
       else {
         const args = { identityId: meId, data: mine.bytes.toString("base64"), ...(this.state.at === null ? {} : { at: this.state.at }) };
         await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "picture-set", args });
