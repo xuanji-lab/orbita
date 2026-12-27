@@ -23,13 +23,14 @@ interface Rig {
   chat: RemoteChatService;
   workDir: string;
   sidebarSyncs: () => number;
+  turns: string[];
   snapshot: RemoteSnapshot;
   config: RemoteConfig;
 }
 
 async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: string } = {}): Promise<Rig> {
   const rig = await makeTestRig(options.fakeClaudeSleep === undefined ? {} : { FAKE_CLAUDE_SLEEP: options.fakeClaudeSleep });
-  const workDir = join(rig.root, "proj");
+  const workDir = join(rig.home, "proj");
   await mkdir(workDir, { recursive: true });
   await nameOnRig(rig, ME_ID, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
@@ -44,7 +45,11 @@ async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: st
     ],
   };
   let sidebarSyncs = 0;
+  const turns: string[] = [];
   const chat = new RemoteChatService({
+    onTurn: (ref, state, turnId) => {
+      turns.push(`${ref.sessionId === SID ? "SID" : ref.sessionId}:${state}:${turnId === null ? "-" : "t"}`);
+    },
     exec: rig.exec,
     loadConfig: () => Promise.resolve(config),
     getSnapshot: () => snapshot,
@@ -53,7 +58,12 @@ async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: st
     },
     intervalMs: 30,
   });
-  return { rig, chat, workDir, sidebarSyncs: () => sidebarSyncs, snapshot, config };
+  return { rig, chat, workDir, sidebarSyncs: () => sidebarSyncs, turns, snapshot, config };
+}
+
+/** 发话和打开都会报同一轮在跑；主进程那边同一轮同一状态只认一次，这里也只看变化 */
+function edges(turns: readonly string[]): string[] {
+  return turns.filter((turn, index) => index === 0 || turns[index - 1] !== turn);
 }
 
 function refOf(rig: Rig, sessionId: string): { host: string; dir: string; sessionId: string } {
@@ -333,6 +343,57 @@ describe("RemoteChatService 发话 / 停", () => {
       assert.deepEqual(await authorOfFirst(), { id: ME_ID, name: "Alex" });
       await nameOnRig(rig.rig, ME_ID, "Alexander");
       assert.deepEqual(await authorOfFirst(), { id: ME_ID, name: "Alexander" });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("onTurn：发出去被接住立刻报在跑；看着它跑完报一次跑完；停掉报跑完；打开时就已经结束的不报", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "1" });
+    try {
+      const ref = refOf(rig, SID);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "你好" });
+      assert.ok(sent.started);
+      assert.deepEqual(rig.turns, ["SID:running:t"]);
+      await appendSessionLines(rig, SID, [{ type: "user", message: { role: "user", content: "你好" } }]);
+      const key = {};
+      await rig.chat.watch(key, ref, () => undefined);
+      await waitFor(async () => rig.turns.includes("SID:waiting:t"), 8000, "跑完上报");
+      await sleep(120);
+      assert.deepEqual(edges(rig.turns), ["SID:running:t", "SID:waiting:t"]);
+      rig.chat.unwatch(key);
+      const seen = rig.turns.length;
+
+      const again = {};
+      await rig.chat.watch(again, ref, () => undefined);
+      await sleep(120);
+      assert.equal(rig.turns.length, seen, "打开时已经结束：不再报");
+      rig.chat.unwatch(again);
+
+      const second = await rig.chat.send({ ...ref, isNew: false, text: "再来" });
+      assert.ok(second.started);
+      const stopped = await rig.chat.stop({ ...ref, turnId: second.turnId });
+      assert.equal(stopped.stopped, true);
+      assert.deepEqual(edges(rig.turns.slice(seen)), ["SID:running:t", "SID:waiting:t"]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("onTurn：看着它出错收尾报 failed", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const claudePath = join(rig.rig.fakeBin, "claude");
+      await writeFile(claudePath, "#!/bin/sh\ncat > /dev/null\nsleep 1\necho 'Not logged in · Please run /login' >&2\nexit 1\n", "utf8");
+      const ref = refOf(rig, SID);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "你好" });
+      assert.ok(sent.started, JSON.stringify(sent));
+      await appendSessionLines(rig, SID, [{ type: "user", message: { role: "user", content: "你好" } }]);
+      const key = {};
+      await rig.chat.watch(key, ref, () => undefined);
+      await waitFor(async () => rig.turns.includes("SID:failed:t"), 8000, "收尾上报");
+      assert.deepEqual(edges(rig.turns), ["SID:running:t", "SID:failed:t"]);
+      rig.chat.unwatch(key);
     } finally {
       await rig.rig.cleanup();
     }

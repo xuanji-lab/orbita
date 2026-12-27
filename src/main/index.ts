@@ -739,7 +739,7 @@ void app.whenReady().then(async () => {
     homeExec: createSystemSshExecutor(),
     requestSidebarSync: () => {
       void remoteLines?.refreshRoutes().catch(() => undefined);
-      void remoteService.sync();
+      void remoteService.syncSoon();
     },
     onProbed: (id, helperKnowsLines) => remoteLines?.onProbed(id, helperKnowsLines),
     // 移除一台互联电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），互联电脑上的副本不动；
@@ -770,7 +770,8 @@ void app.whenReady().then(async () => {
     getSnapshot: () => remoteService.currentSnapshot,
     exec: routedExec,
     streamer: routedStreamer,
-    requestSidebarSync: () => void remoteService.sync(),
+    requestSidebarSync: () => void remoteService.syncSoon(),
+    onTurn: (ref, state, turnId) => remoteService.noteTurn(ref, state, turnId),
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
     cache: remoteViewCache,
     resolveAgentProvider: (providerId, modelId) =>

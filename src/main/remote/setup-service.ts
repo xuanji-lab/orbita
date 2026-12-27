@@ -861,11 +861,11 @@ export class CloudSetupService {
     const host = await this.hostById(args.computerId);
     if (host === null) return { ok: false, failure: "missing", detail: `no linked computer with id ${args.computerId}` };
     try {
-      const listing = await listRemoteDirs(this.deps.exec, host.ssh, args.path);
-      return { ok: true, path: listing.path, dirs: listing.entries, truncated: listing.truncated };
+      const listing = await listRemoteDirs(this.deps.exec, host.ssh, args.path, args.purpose ?? "attach");
+      return { ok: true, path: listing.path, dirs: listing.entries, truncated: listing.truncated, ...(listing.home === null ? {} : { home: listing.home }) };
     } catch (error) {
       if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
-      if (error instanceof HelperCallError && error.code === "permission") return { ok: false, failure: "permission", detail: error.message };
+      if (error instanceof HelperCallError && (error.code === "permission" || error.code === "outside-home")) return { ok: false, failure: error.code, detail: error.message };
       if (error instanceof HelperCallError && (error.code === "missing" || error.code === "invalid")) {
         return { ok: false, failure: "missing", detail: error.message };
       }
@@ -878,7 +878,7 @@ export class CloudSetupService {
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     try {
-      await addRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir, name: args.name.trim(), identityId: host.me.id });
+      await addRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir, name: args.name.trim(), identityId: host.me.id, create: args.create === true });
     } catch (error) {
       return workspaceFailure(error);
     }
@@ -1029,9 +1029,10 @@ function workspaceFailure(error: unknown): Extract<CloudWorkspaceResult, { ok: f
   if (error instanceof HelperCallError) {
     if (error.code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
     const code = error.code;
-    if (code === "duplicate" || code === "missing" || code === "invalid" || code === "not-found") {
+    if (code === "duplicate" || code === "missing" || code === "invalid" || code === "not-found" || code === "outside-home" || code === "exists" || code === "permission") {
       return { ok: false, failure: code, detail: error.message };
     }
+    if (code === "unknown-command") return { ok: false, failure: "unavailable", detail: error.message };
   }
   return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }

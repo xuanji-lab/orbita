@@ -24,7 +24,7 @@ const SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
 const SID2 = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
 
 async function prepare(rig: TestRig): Promise<string> {
-  const workDir = join(rig.root, "proj");
+  const workDir = join(rig.home, "proj");
   await mkdir(workDir, { recursive: true });
   await writeFile(join(workDir, "notes.txt"), "line one\n", "utf8");
   await nameOnRig(rig, ME.identityId, "Alex");

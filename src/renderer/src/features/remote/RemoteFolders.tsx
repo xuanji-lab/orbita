@@ -44,7 +44,7 @@ export function AttachFolderButton(props: { workspace: ShownWorkspace; edits: Fo
 
   const openFolder = (target: CloudComputer, path: string | null): void => {
     setFolder({ computer: target, path, listing: null });
-    void fetchCloudFolder(target, path).then((result) =>
+    void fetchCloudFolder(target, path, "attach").then((result) =>
       setFolder((current) => (current !== null && current.computer.id === target.id && current.path === path ? { computer: target, ...result } : current)),
     );
   };
@@ -81,6 +81,7 @@ export function AttachFolderButton(props: { workspace: ShownWorkspace; edits: Fo
       choose,
       chooseBlock: (here) => attachBlockText(attachChoiceOf(here, workspace), t),
       registered: "noted",
+      purpose: "attach",
     });
   } else if (computer === "loading") {
     items = [{ id: "loading", label: t.cloud.checking, icon: "loader-circle", fact: true }];

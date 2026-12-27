@@ -5,6 +5,7 @@ import {
   parsePublicKey,
   isCanonicalPublicKey,
   isCloudAddWorkspaceArgs,
+  cloudFolderNameProblem,
   isCloudAttachDirArgs,
   isCloudAuthorizeKeyArgs,
   isCloudHostKeyScanArgs,
@@ -122,12 +123,31 @@ describe("配置与新建的入参", () => {
     strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: null }), true);
     strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: "/home/dev" }), true);
     strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: "home" }), false);
+    strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: null, purpose: "workspace" }), true);
+    strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: "/srv", purpose: "attach" }), true);
+    strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: "/srv", purpose: "other" }), false);
   });
   it("登记 / 移除共享工作区", () => {
     strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: "/home/dev/orbita", name: "orbita" }), true);
     strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: "/home/dev/orbita", name: "" }), false);
+    strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: "/home/dev/新实验", name: "新实验", create: true }), true);
+    strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: "/home/dev/x", name: "x", create: false }), false);
+    strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: "/home/dev/..", name: "x", create: true }), false);
+    strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: "/home/dev/", name: "x", create: true }), false);
+    strictEqual(isCloudAddWorkspaceArgs({ computerId: "gpubox", dir: `/home/dev/${"x".repeat(81)}`, name: "x", create: true }), false);
     strictEqual(isCloudRemoveWorkspaceArgs({ host: "gpubox", dir: "/home/dev/orbita" }), true);
     strictEqual(isCloudRemoveWorkspaceArgs({ host: "", dir: "/x" }), false);
+  });
+  it("新建文件夹的名字：空、带斜杠、. 和 ..、超过 80 个字、控制字符都不行；按字数不按字节", () => {
+    strictEqual(cloudFolderNameProblem(""), "empty");
+    strictEqual(cloudFolderNameProblem("a/b"), "slash");
+    strictEqual(cloudFolderNameProblem("."), "dots");
+    strictEqual(cloudFolderNameProblem(".."), "dots");
+    strictEqual(cloudFolderNameProblem("x".repeat(81)), "too-long");
+    strictEqual(cloudFolderNameProblem("a\u0007b"), "control");
+    strictEqual(cloudFolderNameProblem("实".repeat(80)), null);
+    strictEqual(cloudFolderNameProblem(".hidden"), null);
+    strictEqual(cloudFolderNameProblem("新 实验"), null);
   });
   it("附加 / 拿掉一个附加文件夹：互联电脑名、工作区 id（ws- 加 12 位小写十六进制）、绝对路径", () => {
     strictEqual(isCloudAttachDirArgs({ host: "gpubox", workspaceId: "ws-0123456789ab", dir: "/srv/data" }), true);

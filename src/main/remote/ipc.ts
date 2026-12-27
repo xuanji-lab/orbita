@@ -428,6 +428,10 @@ export function registerRemoteIpc(
 
 const OUTPUTS_OFF = "shared workspace outputs not available";
 
+/** 演慢线路：登记要一会儿，移除要好几秒 */
+const FIXTURE_ADD_MS = 1_500;
+const FIXTURE_REMOVE_MS = 4_000;
+
 /**
  * 互联电脑上一条会话的产出（shared/remote-outputs.ts）：列、取一份到这台电脑。取的途中按 downloadId 记着可以取消；
  * 取完的记下存到了哪，「打开 / 在文件夹中显示」只认这里记的（界面从不传路径）。只活在这次运行里
@@ -725,14 +729,16 @@ function registerRemoteSetupIpc(
     await new Promise((resolve) => setTimeout(resolve, 400));
     return fixture.listDirs(raw);
   });
-  ipcMain.handle(remoteSetupChannels.addWorkspace, (_e, raw: unknown): CloudWorkspaceResult | Promise<CloudWorkspaceResult> => {
+  ipcMain.handle(remoteSetupChannels.addWorkspace, async (_e, raw: unknown): Promise<CloudWorkspaceResult> => {
     if (!isCloudAddWorkspaceArgs(raw)) throw new Error("invalid add-workspace args");
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.addWorkspace(raw);
+    await new Promise((resolve) => setTimeout(resolve, FIXTURE_ADD_MS));
     return fixture.addWorkspace(raw);
   });
-  ipcMain.handle(remoteSetupChannels.removeWorkspace, (_e, raw: unknown): CloudWorkspaceResult | Promise<CloudWorkspaceResult> => {
+  ipcMain.handle(remoteSetupChannels.removeWorkspace, async (_e, raw: unknown): Promise<CloudWorkspaceResult> => {
     if (!isCloudRemoveWorkspaceArgs(raw)) throw new Error("invalid remove-workspace args");
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removeWorkspace(raw);
+    await new Promise((resolve) => setTimeout(resolve, FIXTURE_REMOVE_MS));
     return fixture.removeWorkspace(raw);
   });
   ipcMain.handle(remoteSetupChannels.attachDir, async (_e, raw: unknown): Promise<CloudAttachDirResult> => {

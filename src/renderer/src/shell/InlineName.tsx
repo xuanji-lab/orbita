@@ -18,6 +18,8 @@ export function InlineName(props: {
   style?: React.CSSProperties;
   /** 编辑态的占位提示（新建场景：还没有值可显示） */
   placeholder?: string;
+  /** 框里的字每变一次 */
+  onDraftChange?: (value: string) => void;
 }) {
   const [draft, setDraft] = useState(props.value);
 
@@ -35,7 +37,10 @@ export function InlineName(props: {
       value={draft}
       placeholder={props.placeholder}
       onFocus={(event) => event.currentTarget.select()}
-      onChange={(event) => setDraft(event.target.value)}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        props.onDraftChange?.(event.target.value);
+      }}
       onBlur={commit}
       onKeyDown={(event) => {
         event.stopPropagation();

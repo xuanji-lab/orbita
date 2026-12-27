@@ -39,7 +39,7 @@ async function prepare(rig: TestRig): Promise<string> {
   await nameOnRig(rig, ME, "Alex");
   await nameOnRig(rig, SAM, "Sam");
   await nameOnRig(rig, JORDAN, "Jordan");
-  const dir = join(rig.root, "proj");
+  const dir = join(rig.home, "proj");
   await mkdir(dir, { recursive: true });
   const entry = await addRemoteWorkspace(rig.exec, "local", { dir, name: "测试工作区", identityId: ME });
   return entry.id;
@@ -637,7 +637,7 @@ describe("助手：评论串（comment-post / thread-mark）", () => {
           assert.deepEqual((await items(rig)).map((n) => n.id), []);
           const repeat = await helper<{ parked: ListedNote[] }>(rig, "mirror-unlink", { linkId: LINK, identityId: ME });
           assert.deepEqual(repeat.parked.map((n) => n.id), [root]);
-          const dir = join(rig.root, "proj2");
+          const dir = join(rig.home, "proj2");
           await mkdir(dir, { recursive: true });
           const elsewhere = (await addRemoteWorkspace(rig.exec, "local", { dir, name: "另一个", identityId: ME })).id;
           const ELSEWHERE_LINK = "lk-2222222222222222";

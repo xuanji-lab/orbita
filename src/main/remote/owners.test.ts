@@ -17,7 +17,7 @@ const LEDGER_TAIL_BYTES = 4 * 1024 * 1024;
 const notOwner = (error: unknown): boolean => error instanceof HelperCallError && error.code === "not-owner";
 
 async function prepare(rig: TestRig): Promise<{ workDir: string; claudePath: string; record: string }> {
-  const workDir = join(rig.root, "proj");
+  const workDir = join(rig.home, "proj");
   await mkdir(workDir, { recursive: true });
   await nameOnRig(rig, ME.identityId, "Alex");
   await nameOnRig(rig, SAM.identityId, "Sam");

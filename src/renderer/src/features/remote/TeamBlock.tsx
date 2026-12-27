@@ -240,7 +240,7 @@ function TeamRename(props: { team: CloudTeam; onDone: () => void }) {
         />
         <span className="wall-heading-end">
           <WallButton icon="x" label={w.cancel} disabled={busy} onClick={props.onDone} />
-          <WallButton icon="check" label={w.renameSave} disabled={!ready} data={{ "data-role": "save" }} onClick={save} />
+          <WallButton icon={busy ? "loader-circle" : "check"} label={busy ? w.renameSaving : w.renameSave} disabled={!ready} data={{ "data-role": "save" }} onClick={save} />
         </span>
       </div>
       {problem !== null && (

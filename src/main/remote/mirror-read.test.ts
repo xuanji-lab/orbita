@@ -227,6 +227,8 @@ function mirrorRows(snapshot: RemoteSnapshot | null): RemoteSnapshot["workspaces
 
 interface Reader {
   chat: RemoteChatService;
+  /** onTurn 报过的；看副本不该报任何回合 */
+  turns: string[];
   snapshot: RemoteSnapshot | null;
   refresh: () => Promise<void>;
 }
@@ -241,6 +243,7 @@ async function makeReader(config: RemoteConfig = TEAM, mirrorRecheckMs = RECHECK
   const reader: Reader = {
     snapshot: await snapshotFor(config),
     chat: null as unknown as RemoteChatService,
+    turns: [],
     refresh: async () => {
       reader.snapshot = await snapshotFor(config);
     },
@@ -251,6 +254,7 @@ async function makeReader(config: RemoteConfig = TEAM, mirrorRecheckMs = RECHECK
     loadConfig: () => Promise.resolve(config),
     getSnapshot: () => reader.snapshot,
     requestSidebarSync: () => undefined,
+    onTurn: (ref, state) => reader.turns.push(`${ref.sessionId}:${state}`),
     intervalMs: 150,
     followOptions: { backoffMs: [50, 100, 200], helperArgs: FOLLOW_FAST },
     mirrorRecheckMs,
@@ -491,6 +495,7 @@ describe("镜像会话：打开（行为 3）", () => {
     assert.equal((await reader.chat.stop({ ...bare, turnId: "t-1" })).stopped, false);
     assert.deepEqual(h.chatCalls.slice(before).filter((name) => name === "start" || name === "stop"), []);
     assert.equal(h.chatCalls.length, before, "发话 / 停没有产生任何助手调用");
+    assert.deepEqual(reader.turns, [], "看副本不报回合起止：侧栏里那一行不是我的");
   });
 });
 

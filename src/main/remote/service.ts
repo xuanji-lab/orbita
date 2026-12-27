@@ -10,6 +10,7 @@ import { findRemoteHost, loadRemoteConfig, renamedOf, sameHostIn, type RemoteCon
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
+import { LocalTurns, type LocalTurnRef, type LocalTurnState } from "./local-turns.ts";
 import type { PersonPictureStore } from "./pictures.ts";
 import { syncRemote, type HostListing } from "./source.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
@@ -65,6 +66,9 @@ export class RemoteService {
   private lastKey: string | null = null;
   private lastPushAt = 0;
   private inFlight: Promise<RemoteSnapshot | null> | null = null;
+  /** 在飞的那次开始得早、可能没看到刚发生的事：它落定后紧接着再同步一次 */
+  private again: Promise<RemoteSnapshot | null> | null = null;
+  private readonly local = new LocalTurns();
   /** 本机钟；还没同步过是 null */
   private syncedAt: number | null = null;
   /** 只给 read_others 说清楚，不进快照 */
@@ -168,6 +172,35 @@ export class RemoteService {
       this.inFlight = null;
     });
     return this.inFlight;
+  }
+
+  /**
+   * 刚改了互联电脑上的东西（发了一句、登记 / 移除了工作区）：要一份在这之后才开始的同步。
+   * 正在飞的那次不算——它开始得早，结果可能还是改之前的
+   */
+  syncSoon(): Promise<RemoteSnapshot | null> {
+    const flying = this.inFlight;
+    if (flying === null) return this.sync();
+    this.again ??= flying
+      .catch(() => null)
+      .then(() => {
+        this.again = null;
+        return this.sync();
+      });
+    return this.again;
+  }
+
+  /** 这台电脑刚知道我的一条会话的回合起止：立刻盖到手上的快照上推出去，不等同步 */
+  noteTurn(ref: LocalTurnRef, state: LocalTurnState, turnId: string | null): void {
+    if (!this.local.note(ref, state, turnId, this.deps.now())) return;
+    const current = this.snapshot;
+    if (!this.synced || current === null) return;
+    const next = this.local.apply(current, null, this.deps.now());
+    if (next === current) return;
+    this.snapshot = next;
+    this.lastKey = contentKey(next);
+    this.lastPushAt = this.deps.now();
+    this.broadcast(next);
   }
 
   /** 只写本机，不连互联电脑。 */
@@ -280,6 +313,7 @@ export class RemoteService {
       next = withSeen(next, config, this.seen);
       const renamed = renamedOf(config);
       if (renamed !== undefined) next = { ...next, renamed };
+      next = this.local.apply(next, now, this.deps.now());
     } catch (error) {
       // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug；别让定时器每 5 秒抛一次未处理的 rejection
       console.warn(`[remote] 同步出错了：${error instanceof Error ? error.message : String(error)}`);

@@ -29,7 +29,7 @@ interface AgentRig {
 
 async function makeAgentRig(url: string, source: RunnerSource = async () => runnerPackage(runnerScript())): Promise<AgentRig> {
   const rig = await makeTestRig();
-  const workDir = join(rig.root, "proj");
+  const workDir = join(rig.home, "proj");
   await mkdir(workDir, { recursive: true });
   await nameOnRig(rig, ME_ID, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });

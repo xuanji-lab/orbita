@@ -221,7 +221,7 @@ describe("RemoteReviewService", () => {
     try {
       const me = testPersonId("c");
       await nameOnRig(rig, me, "Alex");
-      const main = join(rig.root, "gen");
+      const main = join(rig.home, "gen");
       await mkdir(main, { recursive: true });
       const real = await realpath(main);
       const env = { PATH: "/usr/bin:/bin", HOME: rig.home, GIT_CONFIG_NOSYSTEM: "1" };

@@ -1773,6 +1773,14 @@ button.ws-fold {
 .ws-host[data-offline] {
   color: var(--color-danger);
 }
+/* 确认移除之后、互联电脑回话之前：整组变灰，什么都按不了（三个点也不出） */
+.workspace-group[data-removing] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.workspace-group[data-removing] .ws-head-acts {
+  display: none;
+}
 /*
  * 共享工作区的组头：一排弹性项（不是本地组头那种三列网格），挤不下时按顺序让位——先是「同步多久前 / 连不上」（整句拿掉），
  * 再是主机名（省略到只剩图标），再是工作区名（至少留 64px，超出省略号），最后才是「起名字」（那是这一行唯一的
@@ -11734,4 +11742,16 @@ a.latex-setup-action {
   width: 22px;
   height: 24px;
   color: var(--color-text-secondary);
+}
+/* 交给互联电脑之后：名字变灰、不能再改，行尾说正在做什么 */
+.shared-naming-busy {
+  min-width: 0;
+  padding: 0 var(--space-1);
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shared-naming[data-busy] .shared-naming-glyph {
+  color: var(--color-text-tertiary);
 }

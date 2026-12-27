@@ -14,7 +14,7 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
   test("登记 → list 与 syncRemote 都看得见（全链路）；createdBy 是名册里的身份 id；没起名登记不了", async () => {
     const rig = await makeTestRig();
     try {
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await assert.rejects(
         addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID }),
@@ -51,7 +51,7 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
   test("同一目录重复登记吃 duplicate；不存在的目录吃 missing、相对路径被拒；删两次吃 not-found", async () => {
     const rig = await makeTestRig();
     try {
-      const workDir = join(rig.root, "proj");
+      const workDir = join(rig.home, "proj");
       await mkdir(workDir, { recursive: true });
       await nameOnRig(rig, ME_ID, "Alex");
       const entry = await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
@@ -84,7 +84,7 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
   test("dirs 只列真子目录：跳过文件 / 软链 / 隐藏目录；超 200 封顶并标 truncated", async () => {
     const rig = await makeTestRig();
     try {
-      const base = join(rig.root, "browse");
+      const base = join(rig.home, "browse");
       await mkdir(join(base, "beta"), { recursive: true });
       await mkdir(join(base, "alpha"), { recursive: true });
       await mkdir(join(base, ".hidden"), { recursive: true });
@@ -93,7 +93,7 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
       const listing = await listRemoteDirs(rig.exec, "local", base);
       assert.deepEqual(listing.dirs, ["alpha", "beta"]);
       assert.equal(listing.truncated, false);
-      const many = join(rig.root, "many");
+      const many = join(rig.home, "many");
       await mkdir(many, { recursive: true });
       for (let index = 0; index < 201; index += 1) {
         await mkdir(join(many, `d${String(index).padStart(3, "0")}`));
