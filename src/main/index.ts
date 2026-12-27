@@ -200,6 +200,9 @@ import { linkedPlaceOf } from "./remote/linked-place.ts";
 import { TeamService } from "./remote/team-service.ts";
 import { broadcastTeams } from "./remote/team-ipc.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
+import { CliAgentsService } from "./remote/cli-agents.ts";
+import { CliAgentsFixture } from "./remote/cli-agents-fixture.ts";
+import { cliAgentsBroadcast, registerCliAgentsIpc } from "./remote/cli-agents-ipc.ts";
 import { RemoteService } from "./remote/service.ts";
 import { RemoteNotesService } from "./remote/notes.ts";
 import { PanelUsageStore } from "./panel-usage/store.ts";
@@ -878,6 +881,20 @@ void app.whenReady().then(async () => {
       : null,
   );
   remoteLines = remoteLinesService;
+  // 互联电脑上命令行智能体的版本、更新与模型表（remote-agents:*）：模型表另存一个小文件，下次启动也有；fixture 下全是合成的
+  registerCliAgentsIpc(
+    remoteScene !== null
+      ? new CliAgentsFixture((id) => linkedSource.probe(id, false), cliAgentsBroadcast)
+      : new CliAgentsService({
+          loadConfig: async () => (await loadRemoteConfig(join(configDir, "remote.json"))) ?? { hosts: [], links: [] },
+          exec: routedExec,
+          cachedProbe: (id) => cloudSetup.cachedProbe(id),
+          probe: (id) => cloudSetup.probe({ id, automatic: true }),
+          snapshot: () => remoteService.currentSnapshot,
+          push: cliAgentsBroadcast,
+          modelsPath: join(configDir, "remote-agent-models.json"),
+        }),
+  );
   meNames = remoteMe;
   registerRemoteReviewIpc(
     remoteScene === null

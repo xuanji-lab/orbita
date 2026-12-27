@@ -44,6 +44,7 @@ import type {
   CloudOs,
   CloudAgentTool,
   CloudAgentsFound,
+  CloudSignInFacts,
   CloudRoster,
   CloudSetMarkArgs,
   CloudSetMarkResult,
@@ -96,7 +97,7 @@ import {
 import { NO_NOTES } from "./notes.ts";
 import { encodePng, longSweepLines, pictureSessionLines, picturesMirrorRecords, type Rgb } from "./fixture-transcripts.ts";
 import { recordsFromClaudeCodeLines } from "./transcript.ts";
-import { installPercent, type RemoteAgentInfo, type RunnerInstallState, type RunnerPrepareResult } from "../../shared/remote-agent.ts";
+import { installPercent, type LinkedAgentId, type RemoteAgentInfo, type RunnerInstallState, type RunnerPrepareResult } from "../../shared/remote-agent.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
@@ -2299,31 +2300,60 @@ const FIXTURE_AGENT_PATHS: Readonly<Record<CloudAgentTool, string>> = {
   antigravity: `${HOME}/.local/bin/agy`,
 };
 
-function fixtureAgents(tools: readonly CloudAgentTool[]): CloudAgentsFound {
+function fixtureAgents(tools: readonly CloudAgentTool[], claude: readonly string[]): CloudAgentsFound {
   const paths: Partial<Record<CloudAgentTool, string>> = {};
   for (const tool of tools) paths[tool] = FIXTURE_AGENT_PATHS[tool];
-  return { tools: [...tools], runner: false, ...(tools.length === 0 ? {} : { paths }) };
+  return {
+    tools: [...tools],
+    runner: false,
+    ...(tools.length === 0 ? {} : { paths }),
+    copies: {
+      "claude-code": [...claude],
+      codex: tools.includes("codex") ? [FIXTURE_AGENT_PATHS.codex] : [],
+      kimi: tools.includes("kimi") ? [FIXTURE_AGENT_PATHS.kimi] : [],
+      antigravity: tools.includes("antigravity") ? [FIXTURE_AGENT_PATHS.antigravity] : [],
+    },
+  };
 }
 
-function okProbe(
-  host: string,
-  loginDirs: CloudLoginDir[],
-  extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention; os?: CloudOs; tools?: CloudAgentTool[] },
-): CloudProbe {
+interface FixtureProbeExtra {
+  claudePath?: string | null;
+  python3?: boolean;
+  retention?: CloudRetention;
+  os?: CloudOs;
+  tools?: CloudAgentTool[];
+  /** 不给 = 只有 claudePath 那一份 */
+  claudeCopies?: string[];
+  signIns?: Partial<Record<LinkedAgentId, CloudSignInFacts>>;
+}
+
+function okProbe(host: string, loginDirs: CloudLoginDir[], extra?: FixtureProbeExtra): CloudProbe {
+  const claudePath = extra?.claudePath === undefined ? `${HOME}/.local/bin/claude` : extra.claudePath;
   return {
     reachable: true,
     me: null,
     people: [],
     home: HOME,
-    claudePath: extra?.claudePath === undefined ? `${HOME}/.local/bin/claude` : extra.claudePath,
+    claudePath,
     python3: extra?.python3 ?? true,
     os: extra?.os ?? (extra?.python3 === false ? "unknown" : osOf(host)),
     loginDirs,
     loginDir: autoLoginDir(loginDirs),
-    agents: fixtureAgents(extra?.tools ?? []),
+    agents: fixtureAgents(extra?.tools ?? [], extra?.claudeCopies ?? (claudePath === null ? [] : [claudePath])),
     ...(extra?.retention === undefined ? {} : { retention: extra.retention }),
+    ...(extra?.signIns === undefined ? {} : { signIns: extra.signIns }),
   };
 }
+
+const SIGNED_AT = Date.now() - 3 * DAY_MS;
+
+/** 从 Orbita 登录、记在 who 名下；fileAfter = 登录文件比记录晚多久（超过五分钟就当在外面又登了一次） */
+function signedIn(who: RemoteAuthor | null, fileAfter = 0): CloudSignInFacts {
+  return { signedIn: true, fileAt: SIGNED_AT + fileAfter, record: who === null ? null : { personId: who.id, name: who.name, at: SIGNED_AT } };
+}
+
+const NOT_SIGNED_IN: CloudSignInFacts = { signedIn: false, fileAt: null, record: null };
+const KEYRING: CloudSignInFacts = { signedIn: null, fileAt: null, record: null };
 
 function fixtureComputers(kind: "empty" | "typical" | "full", now: number): FixtureComputer[] {
   const good = (dir: string, days: number): CloudLoginDir => ({ dir, state: "usable", expiresAt: now + days * DAY_MS });
@@ -2332,11 +2362,16 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     probe: okProbe("gpubox", [good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, state: "expired", expiresAt: now - 3 * DAY_MS }], {
       retention: { dir: `${HOME}/.config/orca/claude-profiles/main/home`, days: 3650 },
       tools: ["codex", "kimi"],
+      signIns: { "claude-code": signedIn(SAM, 60_000), codex: signedIn(KAI), kimi: NOT_SIGNED_IN, antigravity: KEYRING },
     }),
   };
   const labbox: FixtureComputer = {
     computer: { id: "labbox", name: "labbox", ssh: "dev@labbox", claudeConfigDir: null, me: null, roster: null },
-    probe: okProbe("labbox", [good(`${HOME}/.claude`, 9)], { retention: { dir: `${HOME}/.claude`, days: "default" } }),
+    // 登录文件比记录晚了一天：有人在 Orbita 外面又登了一次，不知道是谁
+    probe: okProbe("labbox", [good(`${HOME}/.claude`, 9)], {
+      retention: { dir: `${HOME}/.claude`, days: "default" },
+      signIns: { "claude-code": signedIn(LENA, DAY_MS), codex: NOT_SIGNED_IN, kimi: NOT_SIGNED_IN, antigravity: KEYRING },
+    }),
   };
   if (kind === "empty") return [];
   if (kind === "typical") return [gpubox, labbox];
@@ -2370,7 +2405,17 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     },
     {
       computer: { id: "lab-pc", name: "lab-pc", ssh: "dev@192.168.1.20", claudeConfigDir: null, me: null, roster: null },
-      probe: okProbe("lab-pc", [good("/home/dev/.claude", 30)], { tools: ["codex", "antigravity"] }),
+      // 团队账号下有两份 Claude Code：安装脚本装的那份在用，Homebrew 目录里的那份多出来
+      probe: okProbe("lab-pc", [good("/home/dev/.claude", 30)], {
+        tools: ["codex", "antigravity"],
+        claudeCopies: [`${HOME}/.local/bin/claude`, "/usr/local/bin/claude"],
+        signIns: {
+          "claude-code": signedIn(ME),
+          codex: signedIn(null),
+          kimi: NOT_SIGNED_IN,
+          antigravity: { signedIn: null, fileAt: null, record: { personId: THEO.id, name: THEO.name, at: SIGNED_AT } },
+        },
+      }),
     },
     {
       computer: { id: "nuc", name: "nuc", ssh: "dev@nuc.lan", claudeConfigDir: null, me: null, roster: null },
@@ -2881,7 +2926,7 @@ export class RemoteSetupFixture {
     const entry = this.computers.find((c) => c.computer.id === args.id);
     if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
     const seen = this.probeOf(entry);
-    const probe = seen.reachable ? { ...seen, agents: { tools: seen.agents?.tools ?? [], runner: seen.python3 && fixtureRunnerReady(entry.computer.name) } } : seen;
+    const probe = seen.reachable ? { ...seen, agents: { ...seen.agents, tools: seen.agents?.tools ?? [], runner: seen.python3 && fixtureRunnerReady(entry.computer.name) } } : seen;
     if (!probe.reachable || !probe.python3) return probe;
     const host = fixtureOriginalName(entry.computer.name);
     const me = meOn(host);
