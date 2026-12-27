@@ -14,7 +14,8 @@
  * 夹成 high（2026-10-24 实测：kimi-for-coding、OpenCode Go 的 deepseek-v4.1-flash）。
  */
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type Api, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import * as googleInteractionsApi from "@earendil-works/pi-ai/api/google-interactions";
 import type { BuiltinModel, BuiltinProvider } from "../shared/agent-ipc.ts";
 import type { ModelParams } from "../shared/known-models.ts";
 import {
@@ -100,11 +101,28 @@ export function toAuthConfig(provider: {
   api: string;
   headers?: Record<string, string>;
 }) {
-  return {
+  const auth = {
     apiKey: provider.apiKey,
     baseUrl: provider.baseUrl,
     api: provider.api,
     ...(provider.headers ? { headers: provider.headers } : {}),
+  };
+  if (provider.api !== "google-interactions") return auth;
+  /**
+   * ModelRuntime.registerProvider 会删掉同 id 的 registerNativeProvider。Ultra 第一次注册的
+   * 原生 provider 因此不能充当 stream 的备份：第二次注册必须把 Interactions 实现一起带上，
+   * 否则模型解析正常，真正发送时才报「No API provider registered for api: google-interactions」。
+   */
+  const hasAuthorization = Object.keys(provider.headers ?? {}).some((name) => name.toLowerCase() === "authorization");
+  return {
+    ...auth,
+    headers: {
+      ...provider.headers,
+      // Interactions 只读 Authorization，不读 apiKey；Orbita 的 OAuth access token 在这里转成 Bearer。
+      ...(hasAuthorization ? {} : { Authorization: `Bearer ${provider.apiKey}` }),
+    },
+    streamSimple: (model: Model<Api>, context: Context, options?: SimpleStreamOptions) =>
+      googleInteractionsApi.streamSimple({ ...model, api: "google-interactions", compat: undefined }, context, options),
   };
 }
 

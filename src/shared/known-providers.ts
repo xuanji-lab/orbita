@@ -460,6 +460,16 @@ export const KNOWN_PROVIDERS: KnownProvider[] = [
     note: "ChatGPT Plus / Pro 订阅，用 Codex 额度",
   },
   {
+    id: "google-ai-ultra",
+    label: "Google AI Ultra",
+    api: "google-interactions",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    billing: "plan",
+    auth: "oauth",
+    untested: true,
+    note: "个人 Google AI Ultra 套餐 · 官方限时试点，Orbita 仍需获批后才能登录",
+  },
+  {
     id: "github-copilot",
     label: "GitHub Copilot",
     protocolPerModel: true,

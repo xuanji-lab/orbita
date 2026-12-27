@@ -144,6 +144,8 @@ export const ipcChannels = {
    * 返回为准。
    */
   providerOauthDeviceCode: "provider:oauth-device-code",
+  /** 主进程 → renderer：OAuth 流程必须让用户看到的说明与官方链接（Google 的 Unpaid Services 条款） */
+  providerOauthInfo: "provider:oauth-info",
   settingsGet: "settings:get",
   settingsSet: "settings:set",
   /**
@@ -813,6 +815,15 @@ export interface OauthDeviceCode {
   userCode: string;
   /** 输入验证码的页面（主进程已经替用户打开过一次） */
   verificationUri: string;
+}
+
+/** OAuth 流程要求展示的说明（providerOauthInfo 的载荷）；不是错误，也不是进度转圈 */
+export interface OauthInfo {
+  /** 哪个 provider 的登录（OauthLoginInput.id） */
+  id: string;
+  message: string;
+  /** 只允许 https；非 https 链接在主进程就被丢掉 */
+  links: { label: string; url: string }[];
 }
 
 /**

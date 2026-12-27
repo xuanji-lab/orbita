@@ -1,14 +1,15 @@
 /**
  * 浏览器登录订阅的分派层：Claude 走我们手写的流程（oauth.ts），ChatGPT（Codex）/
- * GitHub Copilot / xAI 三家**复用 pi 自带的流程**（pi-ai 的 OAuthAuth：login / refresh /
+ * GitHub Copilot / xAI / Google AI Ultra 四家**复用 pi 自带的流程**（pi-ai 的 OAuthAuth：login / refresh /
  * toAuth）。纯流程模块，不依赖 Electron；凭据仍落我们自己的 ProviderStore / SecretsPort，
  * 不落 ~/.pi/agent。
  *
- * 为什么这三家能复用、Claude 当初没复用：pi 的 OAuthAuth 只要一个交互回调（prompt / notify），
+ * 为什么这四家能复用、Claude 当初没复用：pi 的 OAuthAuth 只要一个交互回调（prompt / notify），
  * 返回一份凭据对象，存哪里由调用方定——它不依赖 pi 的凭据存储。三家的协议细节（Codex 的
  * PKCE + 1455 端口回调、Copilot 与 xAI 的设备码、Copilot 令牌里的 proxy-ep 地址）都在 pi
  * 里，跟着 pi 升级；我们只把交互接到 Electron 上：
  *   - auth_url / device_code → 用系统浏览器打开；设备码另推给设置页显示；
+ *   - info → 推给设置页显示厂商说明与官方条款链接（Google 的 Unpaid Services 不能丢）；
  *   - select（Codex 问浏览器还是设备码）→ 选浏览器；text（Copilot 问企业域名）→ 留空 = github.com；
  *   - manual_code（Codex 的手工粘码兜底）→ 不提供，挂到流程自己取消为止。
  *
@@ -18,6 +19,7 @@
  */
 import type { AuthEvent, AuthPrompt, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
+import { createGoogleAiUltraRuntimeProvider } from "./google-ai-ultra.ts";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
@@ -26,9 +28,10 @@ import { refreshClaudeCredential } from "./oauth.ts";
 
 registerBunOAuthFlows();
 
-/** 复用 pi 流程的三家（目录条目 id → pi 的 provider 定义） */
+/** 复用 pi 流程的四家（目录条目 id → pi 的 provider 定义） */
 const PI_PROVIDERS = {
   "openai-codex": openaiCodexProvider,
+  "google-ai-ultra": createGoogleAiUltraRuntimeProvider,
   "github-copilot": githubCopilotProvider,
   xai: xaiProvider,
 } as const;
@@ -106,6 +109,8 @@ export interface PiLoginPorts {
   openExternal: (url: string) => Promise<void>;
   /** 设备码到了：设置页要把码显示出来（用户在浏览器里手输） */
   onDeviceCode: (code: { userCode: string; verificationUri: string }) => void;
+  /** 流程要求展示的说明与官方链接；Google 的 Unpaid Services 条款不能丢 */
+  onInfo: (info: { message: string; links: { label: string; url: string }[] }) => void;
   /** 用户点了取消 */
   signal: AbortSignal;
   /** 浏览器里逗留的上限（默认 15 分钟，与设备码的有效期同长） */
@@ -148,6 +153,15 @@ export function createInteraction(ports: PiLoginPorts, signal: AbortSignal) {
       if (event.type === "device_code") {
         ports.onDeviceCode({ userCode: event.userCode, verificationUri: event.verificationUri });
         void ports.openExternal(event.verificationUri).catch(() => undefined);
+        return;
+      }
+      if (event.type === "info") {
+        ports.onInfo({
+          message: event.message,
+          links: (event.links ?? [])
+            .filter((link) => link.url.startsWith("https://"))
+            .map((link) => ({ label: link.label ?? link.url, url: link.url })),
+        });
       }
     },
   };
@@ -168,8 +182,9 @@ export async function runPiOauthLogin(kind: string, ports: PiLoginPorts): Promis
   }
 }
 
-/** 续期：Claude 走我们的 token 端点，其余交给 pi 的流程。账号邮箱沿用（它不过期） */
+/** 续期：不在 pi 四家白名单里的按 Claude 兼容旧数据处理，明确在名单里的才走各自 pi 流程。 */
 export async function refreshOauthCredential(kind: string, credential: OauthCredential): Promise<OauthCredential> {
+  // 老 Claude 实例可能没有 kind，按协议认成 anthropic-compatible；必须继续落回 Claude，不能报未知流程。
   if (!isPiFlowKind(kind)) return refreshClaudeCredential(credential);
   const fresh = await piFlow(kind).refresh(toPiCredential(credential), AbortSignal.timeout(30_000));
   return fromPiCredential(fresh, credential.accountEmail ?? emailFromJwt(fresh.access));

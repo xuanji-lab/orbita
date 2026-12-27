@@ -8,6 +8,7 @@ import {
   ipcChannels,
   type BuiltinProvider,
   type OauthDeviceCode,
+  type OauthInfo,
   type OauthLoginInput,
 } from "../../shared/agent-ipc.ts";
 import type {
@@ -60,7 +61,7 @@ export const providerApi = {
   /**
    * Claude OAuth 登录：主进程开系统浏览器并等回调，返回时 provider 已连凭据落盘。
    * promise 会挂着等用户在浏览器里完成授权（上限 10 分钟）。
-   * 浏览器登录订阅（Claude / ChatGPT / GitHub Copilot / xAI）：主进程开系统浏览器并等授权，
+   * 浏览器登录订阅（Claude / ChatGPT / GitHub Copilot / xAI / Google AI Ultra）：主进程开系统浏览器并等授权，
    * 返回时 provider 已连凭据落盘。promise 会挂着等用户完成授权（上限 10–15 分钟）。
    */
   oauthLogin: (input: OauthLoginInput): Promise<UpsertResult> =>
@@ -72,6 +73,12 @@ export const providerApi = {
     const handler = (_e: unknown, code: OauthDeviceCode) => listener(code);
     ipcRenderer.on(ipcChannels.providerOauthDeviceCode, handler);
     return () => ipcRenderer.removeListener(ipcChannels.providerOauthDeviceCode, handler);
+  },
+  /** 登录流程要求展示的说明与官方条款链接；返回取消订阅 */
+  onOauthInfo: (listener: (info: OauthInfo) => void): (() => void) => {
+    const handler = (_e: unknown, info: OauthInfo) => listener(info);
+    ipcRenderer.on(ipcChannels.providerOauthInfo, handler);
+    return () => ipcRenderer.removeListener(ipcChannels.providerOauthInfo, handler);
   },
   discover: (input: {
     baseUrl: string;

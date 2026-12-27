@@ -31,6 +31,15 @@ const ALLOWED_LATIN = new Set([
   // 品牌
   "orbita",
   "GitHub",
+  // Google 官方第三方订阅接入：产品名、OAuth 协议名、运行时 Pi，以及登录必须展示的法律条款名
+  "Google",
+  "AI",
+  "Studio",
+  "Ultra",
+  "OAuth",
+  "Pi",
+  "Unpaid",
+  "Services",
   // Chrome DevTools Protocol：电脑使用的浏览器通道就靠它（computerUse.browserInfo 讲「启动到 CDP 就绪」）
   "CDP",
   // 电脑使用（cu/full）的专名：档位名与微软 / Windows 组件名

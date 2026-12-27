@@ -17,6 +17,7 @@ import {
   type KnownProviderGroup,
 } from "../../../../shared/known-providers.ts";
 import { formatTokens } from "../../utils/format-tokens.ts";
+import { ipcErrorText } from "../../utils/ipc-error.ts";
 import type { Messages } from "../../messages-en.ts";
 
 /** 弹窗数值输入的解析结果：undefined = 留空继承，"invalid" = 不是合法数字 */
@@ -231,6 +232,22 @@ export function hasCredentials(auth: ProviderDto["auth"]): boolean {
   return auth.scheme === "env" && auth.envKeys.length > 0;
 }
 
+/** OAuth 登录中的厂商说明：已知法律文案在 renderer 本地化，未知说明保留上游原文。 */
+export function oauthInfoText(message: string, t: Messages): string {
+  if (message.startsWith("Requests on the Google AI Ultra plan follow Google's Unpaid Services terms:")) {
+    return t.providers.oauthGoogleTerms;
+  }
+  return message;
+}
+
+/** OAuth 登录失败：稳定原因码在 renderer 本地化，其余技术原文只剥掉 IPC 包装。 */
+export function oauthLoginErrorText(cause: unknown, t: Messages): string {
+  if (cause instanceof Error && cause.message.includes("GOOGLE_AI_ULTRA_CLIENT_NOT_CONFIGURED")) {
+    return t.providers.googleAiUltraClientMissing;
+  }
+  return ipcErrorText(cause);
+}
+
 /**
  * 服务商开关的菜单口径：模型菜单只列**开着**的（isProviderEnabled，主进程解析器同一个判定），
  * 关着的折成菜单底部一行灰字「已关闭的服务 · N 个模型」。
@@ -320,6 +337,7 @@ export function urlSuffix(api: ProviderApi): string {
   if (api === "openai-responses") return "/responses";
   // pi 的 Codex 客户端在 baseUrl 后接 /codex/responses（openai-codex-responses.ts 的 resolveCodexUrl）
   if (api === "openai-codex-responses") return "/codex/responses";
+  if (api === "google-interactions") return "/interactions:createPerUserQuota";
   if (api === "google-generative-ai") return "/models";
   return "/chat/completions";
 }

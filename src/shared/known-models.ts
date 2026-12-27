@@ -168,6 +168,23 @@ const KIMI_K31_PRO_HIGHSPEED: ModelParams = {
   officialCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 },
 };
 
+/** Google AI Studio 的 Gemini 4 档位：Neon / Hydrogen 有 xhigh，Carbon 只到 high，Helium 另有 minimal */
+const GEMINI_4_XHIGH_LEVELS: ThinkingLevel[] = ["low", "medium", "high", "xhigh"];
+const GEMINI_4_CARBON_LEVELS: ThinkingLevel[] = ["low", "medium", "high"];
+const GEMINI_HELIUM_LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "xhigh"];
+
+/** Google AI Ultra 第三方 coding-agent 试点的固定目录（官方无 models list endpoint）。
+ * 出处（2026-12-27）：aistudio.google.com/docs/google-ai-plan-in-other-apps 的 Available models。
+ * 同时被 discoverModels 与 runtime factory 消费；不要把它当成 Google AI Studio 的全量目录。
+ */
+export const GOOGLE_AI_ULTRA_MODEL_IDS = [
+  "gemini-helium",
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-3.5-flash-lite",
+] as const;
+
 export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
   // ── DeepSeek ──
   /*
@@ -365,6 +382,53 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
     officialCost: { input: 0.834, output: 2.501, cacheRead: 0.042, cacheWrite: 0 },
   },
 
+  // ── Google AI Studio（Gemini API） ──
+  /*
+   * 2026-12-27 核对官方 AI Studio 型号页与 thinking 指南：四款都是 1,048,576 统一上下文、
+   * 默认同步输出 65,536（long decode 是另一条后台执行链，不写进 pi 的默认 maxTokens）。
+   * 当前 pi 0.84.3 的 google 目录没有这四条，窗口 / 输出 / 默认档 / 单价都要在这里补。
+   * 出处（2026-12-27）：aistudio.google.com/docs/models/<型号 id> 的 Token limits / Pricing；
+   * aistudio.google.com/docs/thinking 的 Controlling thinking 型号表。用户当次拍板：所有
+   * 默认值以 Google AI Studio 为准，Antigravity 的 Medium / High 差异不覆盖这里。
+   * 四款都只支持隐式缓存，不能显式创建缓存；cacheRead 是缓存命中输入价，cacheWrite 记 0。
+   * 官方价格页另列未来生效项（2026-12-27 查证）：2027-01-12 起 Gemini 4 缓存写入按输入价 1.25x
+   * 计费，届时再更新，不提前把未来价格算进当前成本。Carbon 的非流式单 hop 上限是 32,768；
+   * 这里的 65,536 只对应本实现使用的流式默认输出，不把两种执行方式混写。
+   * 官方还能读音频 / 视频 / 文档，但 ModelParams.input 只有 text/image，不写进去冒充 Orbita 已接入。
+   */
+  "gemini-4-neon": {
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+    reasoning: true,
+    thinkingLevels: GEMINI_4_XHIGH_LEVELS,
+    defaultThinkingLevel: "high",
+    officialCost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
+  },
+  "gemini-4-carbon": {
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+    reasoning: true,
+    thinkingLevels: GEMINI_4_CARBON_LEVELS,
+    defaultThinkingLevel: "medium",
+    officialCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
+  },
+  "gemini-4-hydrogen": {
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+    reasoning: true,
+    thinkingLevels: GEMINI_4_XHIGH_LEVELS,
+    defaultThinkingLevel: "high",
+    officialCost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+  },
+  "gemini-helium": {
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+    reasoning: true,
+    thinkingLevels: GEMINI_HELIUM_LEVELS,
+    defaultThinkingLevel: "high",
+    officialCost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+  },
+
   // ── Claude ──
   // claude 的思考档**按型号**，不按家族一刀切（wafo 2026-09-23；推翻 09-22「claude
   // 没有 off」——那条对 fable 成立，对其余型号不成立）。源：platform.claude.com 的
@@ -510,6 +574,11 @@ const MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   "claude-fable-5-2": "Claude Fable 5.2",
   // 同上：GLM 没有家族兜底，目录没收就只剩小写 id；名字取 Coding Plan 文档的写法（2026-11-23）。目录收录后可删
   "glm-5.4": "GLM-5.4",
+  // 当前 pi 的 google 目录没有这四款；名字取 AI Studio 型号页（2026-12-27）。目录收录后可删
+  "gemini-4-neon": "Gemini Neon",
+  "gemini-4-carbon": "Gemini Carbon",
+  "gemini-4-hydrogen": "Gemini Hydrogen",
+  "gemini-helium": "Gemini Helium",
 };
 
 /** 这个型号 id 在白名单里的显示名；没写返回 undefined（调用方接着查目录） */
@@ -531,6 +600,10 @@ export type ModelAvatarKey =
   | "deepseek-v4-pro"
   | "deepseek-v4.1-flash"
   | "step-5-preview"
+  | "gemini-neon"
+  | "gemini-carbon"
+  | "gemini-hydrogen"
+  | "gemini-helium"
   | "claude-fable"
   | "claude-opus"
   | "claude-sonnet"
@@ -563,6 +636,11 @@ const MODEL_AVATAR_IDS: Readonly<Record<string, ModelAvatarKey>> = {
   "deepseek-flash": "deepseek-v4.1-flash",
   "step-5-preview": "step-5-preview",
   "step-5-preview-free": "step-5-preview",
+  // Google 官方发布素材（2026-12-27 用户允许采用；主会话按已展示的 a 候选落地）
+  "gemini-4-neon": "gemini-neon",
+  "gemini-4-carbon": "gemini-carbon",
+  "gemini-4-hydrogen": "gemini-hydrogen",
+  "gemini-helium": "gemini-helium",
   "mimo-v2.6-pro": "mimo-v2.6-pro",
   "mimo-v2.6-pro-ultraspeed": "mimo-v2.6-pro",
   "mimo-v2.6-flash": "mimo-v2.6-flash",

@@ -8,6 +8,7 @@ import {
   isPiOauthKind,
   modelsFromCredential,
   oauthRequestAuth,
+  refreshOauthCredential,
   runPiOauthLogin,
   toPiCredential,
 } from "./oauth-flows.ts";
@@ -53,13 +54,16 @@ describe("交互回调：pi 流程的每一种提问都有去向（漏接一种�
   const ports = () => {
     const opened: string[] = [];
     const codes: { userCode: string; verificationUri: string }[] = [];
+    const infos: { message: string; links: { label: string; url: string }[] }[] = [];
     return {
       opened,
       codes,
+      infos,
       openExternal: async (url: string) => {
         opened.push(url);
       },
       onDeviceCode: (code: { userCode: string; verificationUri: string }) => codes.push(code),
+      onInfo: (info: { message: string; links: { label: string; url: string }[] }) => infos.push(info),
       signal: new AbortController().signal,
     };
   };
@@ -96,11 +100,32 @@ describe("交互回调：pi 流程的每一种提问都有去向（漏接一种�
     assert.deepEqual(p.opened, ["https://auth.openai.com/oauth/authorize?x=1", "https://github.com/login/device"]);
     assert.deepEqual(p.codes, [{ userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" }]);
   });
+
+  test("Google 的 Unpaid Services info 不再丢弃：消息与 https 条款链接都推给设置页", () => {
+    const p = ports();
+    const io = createInteraction(p, new AbortController().signal);
+    io.notify({
+      type: "info",
+      message: "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.",
+      links: [
+        { label: "Unpaid Services terms", url: "https://ai.google.dev/gemini-api/terms#unpaid-services" },
+        { label: "unsafe", url: "javascript:alert(1)" },
+      ],
+    });
+    io.notify({ type: "progress", message: "Finishing sign-in..." });
+    assert.deepEqual(p.infos, [
+      {
+        message: "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.",
+        links: [{ label: "Unpaid Services terms", url: "https://ai.google.dev/gemini-api/terms#unpaid-services" }],
+      },
+    ]);
+  });
 });
 
 describe("pi 流程的接线（不联网）", () => {
-  test("三家走 pi，Claude 不走", () => {
+  test("四家走 pi，Claude 不走", () => {
     assert.equal(isPiOauthKind("openai-codex"), true);
+    assert.equal(isPiOauthKind("google-ai-ultra"), true);
     assert.equal(isPiOauthKind("github-copilot"), true);
     assert.equal(isPiOauthKind("xai"), true);
     assert.equal(isPiOauthKind("claude"), false);
@@ -114,6 +139,7 @@ describe("pi 流程的接线（不联网）", () => {
         runPiOauthLogin("xai", {
           openExternal: async () => undefined,
           onDeviceCode: () => undefined,
+          onInfo: () => undefined,
           signal: controller.signal,
         }),
       /登录已取消/,
@@ -135,5 +161,30 @@ describe("pi 流程的接线（不联网）", () => {
     const credential = { accessToken: "tok", refreshToken: "r", expiresAt: Date.now() + 1000, accountEmail: null };
     assert.deepEqual(await oauthRequestAuth("claude", credential), { apiKey: "tok" });
     assert.deepEqual(await oauthRequestAuth("xai", credential), { apiKey: "tok" });
+  });
+
+  test("旧 Claude 实例按协议认成 anthropic-compatible：仍走 Claude 刷新与请求鉴权，不落进未知 pi 流程", async () => {
+    const credential = { accessToken: "old-token", refreshToken: "refresh-old", expiresAt: Date.now() + 1000, accountEmail: "old@example.com" };
+    assert.deepEqual(await oauthRequestAuth("anthropic-compatible", credential), { apiKey: "old-token" });
+
+    const originalFetch = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      calls.push(url);
+      const body = JSON.parse(String(init?.body)) as Record<string, string>;
+      assert.equal(body["grant_type"], "refresh_token");
+      assert.equal(body["refresh_token"], "refresh-old");
+      return Response.json({ access_token: "new-token", refresh_token: "refresh-new", expires_in: 3600 });
+    };
+    try {
+      const fresh = await refreshOauthCredential("anthropic-compatible", credential);
+      assert.equal(fresh.accessToken, "new-token");
+      assert.equal(fresh.refreshToken, "refresh-new");
+      assert.equal(fresh.accountEmail, "old@example.com");
+      assert.deepEqual(calls, ["https://platform.claude.com/v1/oauth/token"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

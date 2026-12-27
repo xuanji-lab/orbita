@@ -32,6 +32,7 @@ import {
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 import { writeJsonAtomic } from "../main/atomic-write.ts";
+import { registerGoogleAiUltraRuntime } from "../main/provider/google-ai-ultra.ts";
 import { CATALOG_CACHE_ENV } from "../shared/agent-ipc.ts";
 import { applyTokenrhythmFromCache, TOKENRHYTHM_CATALOG_ID, type FetchTokenrhythmResult } from "./tokenrhythm-catalog.ts";
 
@@ -124,6 +125,8 @@ export function catalogStore(): ModelsStore {
  */
 export async function createModelRuntime(store: ModelsStore = catalogStore()): Promise<ModelRuntime> {
   const runtime = await ModelRuntime.create({ modelsPath: null, modelsStore: store, credentials: new InMemoryCredentialStore() });
+  // 官方 Ultra 目录只在 Orbita 自己获批 client 已配置时注册；未配置不影响其它 provider。
+  registerGoogleAiUltraRuntime(runtime);
   applyTokenrhythmFromCache(runtime);
   return runtime;
 }

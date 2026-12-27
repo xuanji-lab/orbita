@@ -52,6 +52,7 @@ describe("knownProviderGroup —— 添加服务商目录的四个分区", () =>
   it("浏览器登录的订阅单独一区——不看计费口径（Claude 也是套餐计费，但不进套餐区）", () => {
     assert.equal(groupOf("claude"), "oauth");
     assert.equal(groupOf("openai-codex"), "oauth");
+    assert.equal(groupOf("google-ai-ultra"), "oauth");
     assert.equal(groupOf("github-copilot"), "oauth");
     assert.equal(groupOf("xai"), "oauth");
     for (const provider of KNOWN_PROVIDERS) {
@@ -245,6 +246,7 @@ describe("未实测 —— 还没用真实账号验证过的条目如实标出",
       "xiaomi-token-plan",
       "openai-responses-compatible",
       "openai-codex",
+      "google-ai-ultra",
       "github-copilot",
       "xai",
     ]) {
@@ -371,8 +373,8 @@ describe("knownProviderQuota —— 谁有可查的额度", () => {
 
   it("其余条目缺省是 none（整块不渲染，不留「—」）", () => {
     // 智谱标准 API（按量）没有实证过的余额端点：不声张，不猜
-    // 其余的浏览器登录订阅（ChatGPT / Copilot / xAI）也没接：Codex 的 wham/usage 要 accountId，没有真账号验证
-    for (const id of ["zhipu", "openai-codex", "github-copilot", "xai"]) {
+    // 其余的浏览器登录订阅（ChatGPT / Copilot / xAI / Google AI Ultra）也没接额度接口
+    for (const id of ["zhipu", "openai-codex", "google-ai-ultra", "github-copilot", "xai"]) {
       assert.equal(knownProviderQuota(p(id)), "none", id);
     }
   });

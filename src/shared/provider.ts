@@ -16,7 +16,7 @@ import { isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 export type ProviderId = string;
 
 /**
- * 端点协议。**六种 api 名只在这里定义一份**（提案 §2.2「一份 api 枚举」）——
+ * 端点协议。**七种 api 名只在这里定义一份**（提案 §2.2「一份 api 枚举」）——
  * 旧实现散落三份且把 google / mistral / codex 静默折叠成 openai-completions。
  * 内核不支持的种类应在装配时显式报错，不再静默降级。
  */
@@ -26,6 +26,7 @@ export const PROVIDER_APIS = [
   "openai-codex-responses",
   "anthropic-messages",
   "google-generative-ai",
+  "google-interactions",
   "mistral-conversations",
 ] as const;
 export type ProviderApi = (typeof PROVIDER_APIS)[number];
