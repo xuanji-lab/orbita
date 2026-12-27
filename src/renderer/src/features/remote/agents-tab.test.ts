@@ -132,9 +132,19 @@ describe("「智能体」页摆哪几行", () => {
     const rows = tab({ probe: full(), orbitaThere: true });
     const copies = rows.find((row): row is Extract<AgentsTabRow, { kind: "copies" }> => row.kind === "copies");
     ok(copies !== undefined);
-    equal(copiesLineOf(copies, zh), "这台上有两份 Claude Code：/usr/bin/claude（在用）、~/.local/bin/claude");
-    equal(copiesLineOf(copies, en), "Two copies of Claude Code on this computer: /usr/bin/claude (in use), ~/.local/bin/claude");
-    equal(copiesLineOf({ ...copies, copies: [...copies.copies, { path: "/opt/claude", inUse: false }] }, zh), "这台上有 3 份 Claude Code：/usr/bin/claude（在用）、~/.local/bin/claude、/opt/claude");
+    deepStrictEqual(copiesLineOf(copies, zh), {
+      title: "这台上有两份 Claude Code",
+      lines: [
+        { dirs: ["/", "usr/", "bin/"], last: "claude（在用）" },
+        { dirs: ["~/", ".local/", "bin/"], last: "claude" },
+      ],
+    });
+    const enLines = copiesLineOf(copies, en);
+    equal(enLines.title, "Two copies of Claude Code on this computer");
+    equal(enLines.lines[0]?.last, "claude (in use)");
+    const three = copiesLineOf({ ...copies, copies: [...copies.copies, { path: "/opt/claude", inUse: false }] }, zh);
+    equal(three.title, "这台上有 3 份 Claude Code");
+    deepStrictEqual(three.lines.map((line) => line.dirs.join("") + line.last), ["/usr/bin/claude（在用）", "~/.local/bin/claude", "/opt/claude"]);
   });
 
   it("家目录：只换开头那一段，换整段目录名，不换半截", () => {

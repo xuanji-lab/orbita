@@ -305,17 +305,30 @@ export function AgentsPanel(props: {
         />
       );
     if (row.kind === "failed") return <FailedLine key={`failed:${row.id}`} id={row.id} sentence={row.sentence} detail={row.detail} />;
-    if (row.kind === "copies")
+    if (row.kind === "copies") {
+      const copies = copiesLineOf(row, t);
       return (
         <div key={`copies:${row.id}`} className="cl-row" data-row="agent-copies" data-agent={row.id}>
           <span className="cl-row-text">
-            <span className="cl-row-name">{copiesLineOf(row, t)}</span>
+            <span className="cl-row-name">{copies.title}</span>
+            {copies.lines.map((line, index) => (
+              <span key={index} className="cl-row-desc cloud-secondary">
+                {line.dirs.map((dir, at) => (
+                  <Fragment key={at}>
+                    {dir}
+                    <wbr />
+                  </Fragment>
+                ))}
+                <span className="cl-agent-path-end">{line.last}</span>
+              </span>
+            ))}
           </span>
           <span className="cl-row-end">
             <ErrorActions retry={null} snapshot={askSnapshot(row.id)} />
           </span>
         </div>
       );
+    }
     if (row.kind === "login-dir") return <Fragment key="login-dir">{props.loginDirRow}</Fragment>;
     if (row.kind === "install")
       return (

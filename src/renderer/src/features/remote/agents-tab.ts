@@ -165,10 +165,19 @@ export function agentLineOf(row: AgentRow, t: Messages, now: number): string {
   return parts.join(t.cloud.cards.separator);
 }
 
-export function copiesLineOf(row: Extract<AgentsTabRow, { kind: "copies" }>, t: Messages): string {
+export interface CopyLine {
+  dirs: string[];
+  last: string;
+}
+
+export function copiesLineOf(row: Extract<AgentsTabRow, { kind: "copies" }>, t: Messages): { title: string; lines: CopyLine[] } {
   const w = t.cloud.agentsTab;
-  const paths = row.copies.map((copy) => (copy.inUse ? w.inUse(copy.path) : copy.path)).join(w.pathSep);
-  return w.copies(row.copies.length, t.cloud.cards.agentPick.name[row.id], paths);
+  const lines = row.copies.map((copy) => {
+    const parts = copy.path.split("/");
+    const last = parts.pop() ?? "";
+    return { dirs: parts.map((part) => `${part}/`), last: copy.inUse ? `${last}${w.inUse}` : last };
+  });
+  return { title: w.copies(row.copies.length, t.cloud.cards.agentPick.name[row.id]), lines };
 }
 
 export function loginConfirmBody(agent: LinkedAgentId, confirm: LoginConfirm, t: Messages): string {
