@@ -8,6 +8,7 @@ import { renameChoiceHosts } from "./remote-choice.ts";
 import { renameDraftHosts } from "./remote-draft.ts";
 import { renameEchoHosts } from "./remote-echo.ts";
 import { renameEngineHosts } from "./remote-engine-pick.ts";
+import { renameRunnerMemoryHosts } from "./runner-memory.ts";
 
 type Renamed = Readonly<Record<string, string>> | undefined;
 
@@ -25,6 +26,7 @@ export function migrateRenamedStores(renamed: Renamed): void {
   renameDraftHosts(renamed);
   renameEngineHosts(renamed);
   renameChoiceHosts(renamed);
+  renameRunnerMemoryHosts(renamed);
   renameMarginRefs(renamed);
   renameEchoHosts(renamed);
 }

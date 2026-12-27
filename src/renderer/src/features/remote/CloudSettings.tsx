@@ -67,6 +67,7 @@ import { clearGroup, closeIn, forgetCard, isOpenAnywhere, keepLive, openIn, open
 import { teamSource, useTeams } from "./team-source.ts";
 import { forgetPendingTeam, pendingTeamOf, resumeTeamOf } from "./pending-team.ts";
 import { onInvitationHandoff, takeHandedInvitation } from "./invite-handoff.ts";
+import { onComputerCardHandoff, takeHandedComputerCard } from "./computer-card-handoff.ts";
 import { createTeamReady, inviteComputerOf, provisionalReachedOf, teamBlockOf, teamComputerWaiting, teamsPageOf } from "./team-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
@@ -196,6 +197,21 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
     setOpen((current) => (openOf(current, group) === null ? openIn(current, group, keyOf({ kind: "saved", computer: first })) : current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needingKey]);
+
+  const [cardWanted, setCardWanted] = useState<string | null>(() => takeHandedComputerCard());
+  useEffect(() => onComputerCardHandoff(() => setCardWanted(takeHandedComputerCard())), []);
+  useEffect(() => {
+    if (cardWanted === null || settings === null || teams === null) return;
+    setCardWanted(null);
+    const computer = finishedComputers(settings.computers).find((each) => each.name === cardWanted);
+    if (computer === undefined) return;
+    const key = keyOf({ kind: "saved", computer });
+    setOpen((current) => openIn(current, groupOfComputer(computer.id), key));
+    requestAnimationFrame(() =>
+      Array.from(pageRef.current?.querySelectorAll<HTMLElement>(".cl-cell") ?? []).find((each) => each.dataset.key === key)?.scrollIntoView({ block: "nearest" }),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cardWanted, settings, teams]);
 
   const liveKeys =
     settings === null

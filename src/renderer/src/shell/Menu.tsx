@@ -4,6 +4,7 @@ import { Icon, type IconName } from "./Icon";
 import { isMenuDismissKey } from "./escape-key.ts";
 import { placeMenu, type MenuBox, type MenuPlacementSide } from "./menu-position";
 import { filterMenuItems } from "./menu-items.ts";
+import { listHeight } from "../features/settings/picker-card-model.ts";
 import { useT } from "../locale.ts";
 
 export interface MenuItem {
@@ -90,6 +91,39 @@ export interface MenuItem {
 /** 悬停打开的菜单：光标离开后多久关。够穿过那道缝，又不至于像粘住了 */
 const HOVER_GRACE_MS = 160;
 
+/** 卡片里行与行、左栏格与格之间的缝：悬停的那一行碰不到选中的那一行 */
+const CARD_ROW_GAP = 2;
+/** 窗口矮时清单最少留几行 */
+const CARD_MIN_ROWS = 3;
+
+export interface MenuCard {
+  /** 外宽（px），打开期间不变；仍夹一道 100vw − 48 */
+  width: number;
+  /** 清单左边那一栏（跑的人）；拿到搜索词、清空搜索与关卡片（不交还焦点：它要去别处） */
+  side?: (context: { query: string; clearQuery: () => void; close: () => void }) => React.ReactNode;
+  /** 底部行下面那一条（思考档） */
+  strip?: React.ReactNode;
+  /** 每次关都把焦点交到这里（这条会话的输入框） */
+  returnFocus: () => void;
+  /** 点在这里的那一下照常落下去（这条会话的输入框：放光标）；别处的被卡片吃掉 */
+  passThrough: (target: Node) => boolean;
+}
+
+/** 点外面关卡片的那一下：pointerdown 已拦下，紧跟的 click 也吃掉；没来就算了 */
+function swallowNextClick(): void {
+  const swallow = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    done();
+  };
+  const timer = setTimeout(() => done(), 800);
+  const done = () => {
+    clearTimeout(timer);
+    document.removeEventListener("click", swallow, true);
+  };
+  document.addEventListener("click", swallow, true);
+}
+
 /**
  * 下拉（必要时上拉）菜单。**本分支唯一的弹层原语**。
  *
@@ -154,11 +188,6 @@ export function Menu(props: {
    */
   rail?: React.ReactNode;
   /**
-   * 搜索框下、左栏与清单之上的一节，占满卡片宽：左栏只管下面的清单，这一节不归它管。
-   * 同样被搜索筛、键盘光标先走这一节再走清单。没有左栏时不必用它，直接放进 items
-   */
-  headItems?: readonly MenuItem[];
-  /**
    * 行清单的**定高**（显示几行的量）：给了它就是定高卡片。
    *
    * 为什么要有这一档：卡片的高度若跟着**内容**走，点一次左栏过滤就换一个尺寸——
@@ -194,6 +223,12 @@ export function Menu(props: {
    * 最需要随时可达——放进滚动清单里就会被一屏外的东西带走。
    */
   footer?: (close: () => void) => React.ReactNode;
+  /**
+   * 输入框底栏那张卡（谁来跑、哪个模型、想多深）。给了它：宽度定死、行与左栏格之间留 2px、
+   * 清单左边可以再放一栏（side）、底部行下面再钉一条（strip）；点外面关卡片时那一下不落到下面的东西上
+   * （落在这条会话的输入框里除外），每次关都把焦点交回输入框；回车只在搜索框与清单里选清单的行。
+   */
+  card?: MenuCard;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -211,6 +246,8 @@ export function Menu(props: {
   const listRef = useRef<HTMLDivElement>(null);
   /** 左栏容器：只为键盘切栏用 */
   const railRef = useRef<HTMLDivElement>(null);
+  /** 卡片左边那一栏（跑的人）：上下键在它的格子间走 */
+  const sideRef = useRef<HTMLDivElement>(null);
   /** 装 [左栏 | 清单] 的那一行：量自然高度要用它，不能只用清单 */
   const bodyRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -223,6 +260,15 @@ export function Menu(props: {
     setPosition(null);
     setQuery("");
   }, []);
+  const card = props.card;
+  const isCard = card !== undefined;
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  /** 卡片的关：关了把焦点交回这条会话的输入框 */
+  const dismiss = useCallback(() => {
+    close();
+    cardRef.current?.returnFocus();
+  }, [close]);
 
   const cancelLeave = () => {
     if (leaveTimer.current !== null) {
@@ -282,11 +328,12 @@ export function Menu(props: {
     const probes = rows.length > 0 ? rows : fallback === null || fallback === undefined ? [] : [fallback];
     const rowHeight = Math.max(0, ...probes.map((probe) => parseFloat(getComputedStyle(probe).minHeight) || 0));
     const fixed = props.listRows !== undefined;
+    const gap = cardRef.current === undefined ? 0 : CARD_ROW_GAP;
     const naturalHeight =
       body === null
         ? panelBox.height
         : fixed
-          ? chrome + (props.listRows ?? 0) * rowHeight
+          ? chrome + listHeight(props.listRows ?? 0, rowHeight, gap)
           : chrome + Math.max(listRef.current?.scrollHeight ?? 0, railRef.current?.scrollHeight ?? 0);
     /**
      * 交给定位的必须是**面板真会长成的高度**，不是内容高。
@@ -303,13 +350,14 @@ export function Menu(props: {
       width: anchor.width,
       height: anchor.height,
     };
-    const placed = placeMenu(
-      box,
-      { width: panelBox.width, height: requested },
-      props.align,
-      { width: window.innerWidth, height: window.innerHeight },
-      props.placement,
-    );
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const first = placeMenu(box, { width: panelBox.width, height: requested }, props.align, viewport, props.placement);
+    // 卡片：装不下定高时只有清单变短，至少三行；三行也装不下，按原来的落位规则挑一边
+    const least = cardRef.current === undefined || !fixed ? null : chrome + listHeight(CARD_MIN_ROWS, rowHeight, gap);
+    const placed =
+      least !== null && first.visible && first.maxHeight < Math.min(least, requested)
+        ? placeMenu(box, { width: panelBox.width, height: least }, props.align, viewport, props.placement)
+        : first;
     if (!placed.visible) {
       close();
       return;
@@ -327,7 +375,6 @@ export function Menu(props: {
   // 内容，不先量就只能猜。这一步必须在浏览器绘制前做完，否则会看到菜单跳一下。
   // 搜索过滤改变行数时同样要重量——deps 里的 visible.length 就是为此
   const visible = filterMenuItems(props.items, query.trim().toLowerCase());
-  const visibleHead = filterMenuItems(props.headItems ?? [], query.trim().toLowerCase());
   useLayoutEffect(() => {
     if (!open) return;
     positionMenu();
@@ -335,10 +382,11 @@ export function Menu(props: {
     // 打开就想打字，不该再点一下。滚动跟随不在这里走——焦点只在该拿到的那一刻
     // 给一次，跟着滚动反复 focus 会把用户的选区打飞
     if (byClickRef.current) {
+      if (isCard && menuRef.current?.contains(document.activeElement) === true) return;
       if (props.searchable === true) searchRef.current?.focus();
       else menuRef.current?.focus();
     }
-  }, [open, visible.length, visibleHead.length, positionMenu, props.searchable]);
+  }, [open, visible.length, positionMenu, props.searchable, isCard]);
 
   useEffect(() => {
     if (!open) return;
@@ -346,7 +394,19 @@ export function Menu(props: {
       const target = event.target as Node;
       if (menuRef.current?.contains(target) === true) return;
       if (anchorRef.current?.contains(target) === true) return;
-      close();
+      const held = cardRef.current;
+      if (held === undefined) {
+        close();
+        return;
+      }
+      if (held.passThrough(target)) {
+        close();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      swallowNextClick();
+      dismiss();
     };
     // 滚动与改窗口大小：追着重定位而不是关门。锚点跟着界面动了，菜单跟着锚点走；
     // 锚点整个出屏（placeMenu 判 visible=false）才关门——那时跟着走是挂在天上
@@ -356,6 +416,10 @@ export function Menu(props: {
       if (!isMenuDismissKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
+      if (cardRef.current !== undefined) {
+        dismiss();
+        return;
+      }
       // 焦点在面板里时，面板一卸掉焦点就掉到 body：交还给触发键，键盘用户接着从原处走
       const focusInPanel = menuRef.current?.contains(document.activeElement) === true;
       close();
@@ -371,7 +435,7 @@ export function Menu(props: {
       window.removeEventListener("resize", positionMenu);
       window.removeEventListener("scroll", positionMenu, true);
     };
-  }, [open, close, positionMenu]);
+  }, [open, close, dismiss, positionMenu]);
 
   /*
    * 面板的宽度在首次量完之后还可能长（宽度尺、字体、滚动条落定），而定位已经按
@@ -389,7 +453,7 @@ export function Menu(props: {
   }, [open, positionMenu]);
 
   // 键盘导航与渲染都走**过滤后**的清单——搜索时 cursor 与 Enter 只在可见项里打转
-  const enabled = [...visibleHead, ...visible].filter(
+  const enabled = visible.filter(
     (item) => item.disabled !== true && item.fact !== true && item.header !== true && item.rule !== true,
   );
   /** 打开时光标落在**当前项**上。落在第一项会让人以为选中的是第一项。 */
@@ -407,6 +471,12 @@ export function Menu(props: {
   useEffect(() => {
     setActive((current) => (current < enabled.length ? current : 0));
   }, [enabled.length]);
+
+  const rowsKey = `${enabled.map((item) => item.id).join("\n")}\n${enabled.find((item) => item.checked === true)?.id ?? ""}`;
+  useEffect(() => {
+    if (!isCard || query.trim() !== "") return;
+    setActive(Math.max(0, enabled.findIndex((item) => item.checked === true)));
+  }, [rowsKey, isCard]);
 
   /**
    * 光标走到哪儿，列表就跟到哪儿。
@@ -459,9 +529,106 @@ export function Menu(props: {
 
   const choose = (item: MenuItem) => {
     if (item.keepOpen !== true) close();
-    else setActive(0);
+    else if (card === undefined) setActive(0);
     item.onSelect?.();
   };
+  /** 卡片：回车与双击是「选这一行并关上」 */
+  const chooseAndDismiss = (item: MenuItem) => {
+    choose(item);
+    dismiss();
+  };
+  const inList = (node: EventTarget | null) => node instanceof Node && listRef.current?.contains(node) === true;
+  /** 焦点在清单里时光标挪到哪，焦点跟到哪（清单只有光标那一行能 Tab 进来） */
+  useEffect(() => {
+    if (!open || card === undefined || !inList(document.activeElement)) return;
+    listRef.current?.querySelector<HTMLElement>('button[data-cursor="true"]')?.focus({ preventScroll: true });
+  }, [open, active, card]);
+
+  const bodyNode = (
+            <div
+              ref={bodyRef}
+              style={{ display: "flex", flex: "1 1 auto", minWidth: 0, minHeight: 0, gap: "var(--space-1)" }}
+            >
+              {props.rail !== undefined && (
+                <div
+                  ref={railRef}
+                  style={{ flex: "none", display: "flex", flexDirection: "column", overflowY: "auto", ...(card === undefined ? null : { gap: CARD_ROW_GAP }) }}
+                >
+                  {props.rail}
+                </div>
+              )}
+              <div
+                ref={listRef}
+                style={{
+                  flex: "1 1 auto",
+                  minWidth: 0,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  /*
+                   * 滚动条也占宽：不 reserve 的话，「能滚」与「不能滚」差一个滚动条宽——
+                   * 而筛剩几条恰好决定了能不能滚，于是卡片宽度跟着过滤变（真机验收：
+                   * 全部 379 → 筛到一家 369，正好 10px）。只给带宽度尺的卡片钉住，
+                   * 其余菜单不能被白留一条 10px 的空缝。
+                   */
+                  ...(props.widthItems === undefined && card === undefined ? null : { scrollbarGutter: "stable" }),
+                  ...(card === undefined ? null : { gap: CARD_ROW_GAP }),
+                }}
+              >
+                {/*
+                  宽度尺：不过滤的全部行（同一套 MenuRow 画的），不可见也不占高。
+                  它们撑住面板宽度，所以左栏怎么筛都不换尺寸。
+                */}
+                {props.widthItems !== undefined && (
+                  <div aria-hidden style={{ height: 0, overflow: "hidden", visibility: "hidden" }}>
+                    {props.widthItems.map((item) => (
+                      <MenuRow
+                        key={`ruler:${item.id}`}
+                        item={item}
+                        cursor={false}
+                        onHover={() => {}}
+                        onSelect={() => {}}
+                      />
+                    ))}
+                  </div>
+                )}
+              {visible.length === 0 && (
+                <div
+                  style={{
+                    // 空态也占一行：卡片是定高的，空清单时它不能瘪下去
+                    minHeight: "var(--menu-row-height)",
+                    padding: "var(--space-2)",
+                    fontFamily: "var(--font-family-base)",
+                    fontSize: "var(--font-size-sm)",
+                    color: "var(--color-text-tertiary)",
+                  }}
+                >
+                  {(props.emptyText ?? (() => t.menu.noModels))(query)}
+                </div>
+              )}
+              {visible.map((item) =>
+                item.rule === true ? (
+                  <div key={item.id} role="separator" className="menu-rule" />
+                ) : (
+                  <MenuRow
+                    key={item.id}
+                    item={item}
+                    cursor={enabled[active]?.id === item.id}
+                    onHover={() => {
+                      const index = enabled.findIndex((candidate) => candidate.id === item.id);
+                      if (index >= 0) setActive(index);
+                    }}
+                    onSelect={() => choose(item)}
+                    {...(card === undefined
+                      ? {}
+                      : { tabbable: enabled[active]?.id === item.id, onDoubleSelect: () => chooseAndDismiss(item) })}
+                  />
+                ),
+              )}
+              </div>
+            </div>
+  );
 
   return (
     <>
@@ -492,6 +659,10 @@ export function Menu(props: {
               return;
             }
             byClickRef.current = true;
+            if (open && card !== undefined) {
+              dismiss();
+              return;
+            }
             setActive(cursorAtChecked());
             setOpen((value) => !value);
           },
@@ -506,13 +677,40 @@ export function Menu(props: {
             tabIndex={-1}
             // menu-panel：Menu 是唯一真正浮在任意内容之上的（position: fixed portal），
             // 实色面板见 styles.css 的注释
-            className="glass-card glass-float menu-panel"
+            className={card === undefined ? "glass-card glass-float menu-panel" : "glass-card glass-float menu-panel picker-card"}
             onPointerEnter={props.hoverOpen === true ? cancelLeave : undefined}
             onPointerLeave={props.hoverOpen === true ? scheduleLeave : undefined}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
-                close();
+                if (card !== undefined) dismiss();
+                else close();
+              }
+              if (card !== undefined && event.key === "Tab" && menuRef.current !== null) {
+                const stops = [...menuRef.current.querySelectorAll<HTMLElement>('input, button:not([disabled]):not([tabindex="-1"]), [tabindex="0"]')].filter(
+                  (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden",
+                );
+                const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
+                const wrapTo = event.shiftKey ? stops[stops.length - 1] : stops[0];
+                if (edge !== undefined && wrapTo !== undefined && document.activeElement === edge) {
+                  event.preventDefault();
+                  wrapTo.focus();
+                }
+                return;
+              }
+              // 卡片：上下与回车只在搜索框与清单里推清单；别处的键归那个控件自己（跑的人一栏、档条、按钮）
+              if (card !== undefined && event.target !== searchRef.current && !inList(event.target)) {
+                const column = sideRef.current;
+                if (column !== null && event.target instanceof Node && column.contains(event.target) && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                  event.preventDefault();
+                  const buttons = [...column.querySelectorAll<HTMLButtonElement>("button")];
+                  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  const next = at < 0 ? 0 : (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+                  buttons[next]?.focus();
+                  return;
+                }
+                const railEl = railRef.current;
+                if (!(railEl !== null && event.target instanceof Node && railEl.contains(event.target))) return;
               }
               /*
                * 键盘只认上下（2026-10-01 用户定）：左右不切栏，卡片里就只有一条轴。
@@ -542,9 +740,12 @@ export function Menu(props: {
               if (event.key === "Enter" || event.key === " ") {
                 // 焦点在搜索框时空格是打字，不是选择
                 if (event.key === " " && searchRef.current === document.activeElement) return;
+                if (card !== undefined && inRail) return;
                 event.preventDefault();
                 const item = enabled[active];
-                if (item !== undefined) choose(item);
+                if (item === undefined) return;
+                if (card !== undefined && event.key === "Enter") chooseAndDismiss(item);
+                else choose(item);
               }
             }}
             style={{
@@ -561,10 +762,10 @@ export function Menu(props: {
                   ? { height: position.cap }
                   : { maxHeight: position.cap }),
               zIndex: "var(--z-popover)",
-              minWidth: props.panelMinWidth ?? 180,
+              minWidth: card === undefined ? (props.panelMinWidth ?? 180) : `min(${card.width}px, calc(100vw - 48px))`,
               // 上限夹一道视口（面板是 fixed 的，100vw 就是可用宽）——
               // 窄窗下宁可窄、也不让右边半截出屏
-              maxWidth: `min(${props.panelMaxWidth ?? 320}px, calc(100vw - 48px))`,
+              maxWidth: `min(${card === undefined ? (props.panelMaxWidth ?? 320) : card.width}px, calc(100vw - 48px))`,
               padding: "var(--space-1)",
               display: "flex",
               flexDirection: "column",
@@ -620,111 +821,37 @@ export function Menu(props: {
               它也是量自然高度的那个元素：scrollHeight 不受封顶影响。
               有左栏时两栏并排：左栏是几个格子，自己也能滚（厂商多的人），但两栏滚的是各自的。
             */}
-            {visibleHead.length > 0 && (
-              <div style={{ flex: "none", display: "flex", flexDirection: "column" }}>
-                {visibleHead.map((item) => (
-                  <MenuRow
-                    key={item.id}
-                    item={item}
-                    cursor={enabled[active]?.id === item.id}
-                    onHover={() => {
-                      const index = enabled.findIndex((candidate) => candidate.id === item.id);
-                      if (index >= 0) setActive(index);
+            {card === undefined ? (
+              <>
+                {bodyNode}
+                {props.footer !== undefined && (
+                  <div
+                    style={{
+                      flex: "none",
+                      marginTop: "var(--space-1)",
+                      paddingTop: "var(--space-1)",
+                      borderTop: "1px solid var(--color-border-subtle)",
                     }}
-                    onSelect={() => choose(item)}
-                  />
-                ))}
-              </div>
-            )}
-            <div
-              ref={bodyRef}
-              style={{ display: "flex", flex: "1 1 auto", minWidth: 0, minHeight: 0, gap: "var(--space-1)" }}
-            >
-              {props.rail !== undefined && (
-                <div
-                  ref={railRef}
-                  style={{ flex: "none", display: "flex", flexDirection: "column", overflowY: "auto" }}
-                >
-                  {props.rail}
-                </div>
-              )}
-              <div
-                ref={listRef}
-                style={{
-                  flex: "1 1 auto",
-                  minWidth: 0,
-                  minHeight: 0,
-                  overflowY: "auto",
-                  display: "flex",
-                  flexDirection: "column",
-                  /*
-                   * 滚动条也占宽：不 reserve 的话，「能滚」与「不能滚」差一个滚动条宽——
-                   * 而筛剩几条恰好决定了能不能滚，于是卡片宽度跟着过滤变（真机验收：
-                   * 全部 379 → 筛到一家 369，正好 10px）。只给带宽度尺的卡片钉住，
-                   * 其余菜单不能被白留一条 10px 的空缝。
-                   */
-                  ...(props.widthItems === undefined ? null : { scrollbarGutter: "stable" }),
-                }}
-              >
-                {/*
-                  宽度尺：不过滤的全部行（同一套 MenuRow 画的），不可见也不占高。
-                  它们撑住面板宽度，所以左栏怎么筛都不换尺寸。
-                */}
-                {props.widthItems !== undefined && (
-                  <div aria-hidden style={{ height: 0, overflow: "hidden", visibility: "hidden" }}>
-                    {props.widthItems.map((item) => (
-                      <MenuRow
-                        key={`ruler:${item.id}`}
-                        item={item}
-                        cursor={false}
-                        onHover={() => {}}
-                        onSelect={() => {}}
-                      />
-                    ))}
+                  >
+                    {props.footer(close)}
                   </div>
                 )}
-              {visible.length === 0 && (query.trim() === "" || visibleHead.length === 0) && (
-                <div
-                  style={{
-                    // 空态也占一行：卡片是定高的，空清单时它不能瘪下去
-                    minHeight: "var(--menu-row-height)",
-                    padding: "var(--space-2)",
-                    fontFamily: "var(--font-family-base)",
-                    fontSize: "var(--font-size-sm)",
-                    color: "var(--color-text-tertiary)",
-                  }}
-                >
-                  {(props.emptyText ?? (() => t.menu.noModels))(query)}
+              </>
+            ) : (
+              <div style={{ display: "flex", flex: "1 1 auto", minHeight: 0 }}>
+                {card.side !== undefined && (
+                  <>
+                    <div ref={sideRef} className="picker-side">
+                      {card.side({ query, clearQuery: () => setQuery(""), close })}
+                    </div>
+                    <div className="picker-side-rule" aria-hidden="true" />
+                  </>
+                )}
+                <div className="picker-pane">
+                  {bodyNode}
+                  {props.footer !== undefined && <div className="picker-foot">{props.footer(close)}</div>}
+                  {card.strip}
                 </div>
-              )}
-              {visible.map((item) =>
-                item.rule === true ? (
-                  <div key={item.id} role="separator" className="menu-rule" />
-                ) : (
-                  <MenuRow
-                    key={item.id}
-                    item={item}
-                    cursor={enabled[active]?.id === item.id}
-                    onHover={() => {
-                      const index = enabled.findIndex((candidate) => candidate.id === item.id);
-                      if (index >= 0) setActive(index);
-                    }}
-                    onSelect={() => choose(item)}
-                  />
-                ),
-              )}
-              </div>
-            </div>
-            {props.footer !== undefined && (
-              <div
-                style={{
-                  flex: "none",
-                  marginTop: "var(--space-1)",
-                  paddingTop: "var(--space-1)",
-                  borderTop: "1px solid var(--color-border-subtle)",
-                }}
-              >
-                {props.footer(close)}
               </div>
             )}
           </div>,
@@ -761,6 +888,10 @@ function MenuRow(props: {
   cursor: boolean;
   onHover: () => void;
   onSelect: () => void;
+  /** 卡片：清单只有光标那一行能 Tab 进来；不给 = 每行照旧都能 */
+  tabbable?: boolean;
+  /** 卡片：双击 = 选中并关上 */
+  onDoubleSelect?: () => void;
 }) {
   const { item } = props;
   const fact = item.fact === true;
@@ -782,6 +913,8 @@ function MenuRow(props: {
       disabled={disabled}
       onMouseEnter={props.onHover}
       onClick={props.onSelect}
+      onDoubleClick={props.onDoubleSelect}
+      tabIndex={props.tabbable === undefined ? undefined : props.tabbable ? 0 : -1}
       style={{
         display: "grid",
         // 图标槽 14px：里面的图标就是 13px，16 的槽只是每行白多一道缝。
@@ -915,7 +1048,7 @@ function MenuRow(props: {
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",
-              color: "var(--color-text-tertiary)",
+              color: "var(--menu-sub-color, var(--color-text-tertiary))",
               // 副行是注脚（模型卡片的厂商名、路径卡片的全路径），比主行退两档
               fontSize: "var(--font-size-xs)",
               lineHeight: "var(--line-height-ui)",
@@ -937,7 +1070,7 @@ function MenuRow(props: {
               style={{
                 flex: "none",
                 whiteSpace: "nowrap",
-                color: "var(--color-text-tertiary)",
+                color: "var(--menu-sub-color, var(--color-text-tertiary))",
                 fontSize: "var(--font-size-xs)",
                 lineHeight: "var(--line-height-ui)",
               }}

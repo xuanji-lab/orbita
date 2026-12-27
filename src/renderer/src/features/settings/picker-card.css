@@ -1,0 +1,223 @@
+/*
+ * 输入框底栏那张卡（PickerCard.tsx）。面板、搜索框、左栏格、模型行的配方都是 Menu 与模型卡片原来那一份，
+ * 这里只管卡片自己的几样：跑的人一栏、两道发丝、跑的人那一行、思考档条、触发键。
+ *
+ * 字只有四种（字号 + 字重 + 颜色）：
+ * 1. base / 常规 / 一级墨：名字、档、标签、按钮字、搜索框里打的字；
+ * 2. base / 半粗 / 一级墨：选中的模型、跑的人、档；
+ * 3. base / 常规 / 三级墨：占位字、用不了的跑的人、停用的按钮、几句话；
+ * 4. xs / 常规 / 二级墨：行的第二行（id · 服务商）、徽标、原因、版本、那一句说明。
+ */
+.picker-card {
+  --menu-sub-color: var(--color-text-secondary);
+}
+.picker-card .pv-badge {
+  font-weight: var(--weight-regular);
+}
+:root .picker-card .option-row[aria-selected="true"] {
+  font-weight: var(--weight-semibold);
+}
+.picker-card input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.picker-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  width: 140px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.picker-side-rule {
+  flex: none;
+  width: 1px;
+  margin: 0 var(--space-1);
+  background: var(--color-border-subtle);
+}
+.picker-pane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 跑的人：140 × 32，标 20 + 缝 8 + 名字；用不了的 48 高、两行，名字三级墨，能点（去修） */
+.picker-runner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height-md);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.picker-runner[data-blocked="true"] {
+  min-height: var(--menu-row-height);
+  color: var(--color-text-tertiary);
+}
+.picker-runner-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+.picker-runner-name {
+  min-width: 0;
+  white-space: nowrap;
+}
+.picker-runner-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.picker-runner-why {
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.picker-runner-foot {
+  margin-top: auto;
+  padding: 0 var(--space-2) var(--space-1);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+}
+
+/* 跑的人那一行：上面一道发丝（同原来的底栏），行高 36；左边一句事实，右边一个框按钮 */
+.picker-foot {
+  flex: none;
+  margin-top: var(--space-1);
+  border-top: 1px solid var(--color-border-subtle);
+}
+.picker-runner-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--control-height-lg);
+  padding: 0 var(--space-2);
+}
+.picker-fact {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.notice-exit.picker-button {
+  flex: none;
+  margin: 0;
+  font-size: var(--font-size-base);
+}
+.notice-exit.picker-button:disabled {
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+/* 按钮按「正在更新…」那么宽排：换成那几个字时什么都不挪 */
+.picker-button-label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.picker-button-label::after {
+  content: attr(data-ghost);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+/* 思考档条：模型那一栏的最底下一行，上面不画线；标签槽的右缘就是模型名的左缘 */
+.picker-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--control-height-lg);
+  margin-top: 1px;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+}
+.picker-strip-label {
+  flex: none;
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+.picker-strip-sentence {
+  min-width: 0;
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+/* 分段：设置卡上「详情 | 线路」那一个（.cl-tabs / .cl-tab），未选的段用一级墨，选中的半粗 */
+.cl-tabs.picker-levels {
+  margin-bottom: 0;
+  align-self: center;
+}
+.picker-levels > .cl-tab {
+  padding: 0 var(--space-1-5);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-regular);
+}
+.picker-levels > .cl-tab[aria-checked="true"] {
+  background: var(--color-bg-active);
+  font-weight: var(--weight-semibold);
+}
+/* 每一段都按半粗的宽度排：选中挪到别的段时什么都不动 */
+.picker-level-label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.picker-level-label::after {
+  content: attr(data-ghost);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: var(--weight-semibold);
+}
+
+/* 触发键：没有下拉箭头；只有模型名会被截，跑的人与档不截 */
+.picker-trigger-host {
+  display: contents;
+}
+.picker-trigger .chip-label {
+  display: flex;
+}
+.picker-trigger-text {
+  display: flex;
+  min-width: 0;
+}
+.picker-trigger-fixed {
+  flex: none;
+}
+.picker-trigger-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picker-trigger-mark {
+  border-radius: var(--radius-xs);
+}
+@container (max-width: 260px) {
+  .composer-bottom-bar .picker-trigger-level {
+    display: none;
+  }
+}

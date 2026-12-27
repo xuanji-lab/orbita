@@ -1,0 +1,360 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import type { ThinkingLevel } from "../../../../shared/thinking.ts";
+import {
+  AGENT_FALLBACK_MODELS,
+  agentChoiceAtOpening,
+  agentEffortFor,
+  agentLevelIds,
+  agentLevelsOf,
+  agentRows,
+  cardColumns,
+  cardWidth,
+  choiceOnRunner,
+  DEFAULT_LEVEL,
+  LEGACY_AGENT_MODELS,
+  levelForModel,
+  listHeight,
+  MAX_RUNNERS,
+  mergeLateList,
+  orbitaLevelIds,
+  type OrbitaOffer,
+  PICKER_SIZES,
+  runnerEntries,
+  runnerNote,
+  searchOwner,
+  searchPickRunner,
+  stripShape,
+  stripShowsLabel,
+  TRIGGER_NAME_FLOOR,
+  triggerFit,
+  triggerParts,
+  triggerText,
+  wishAfter,
+} from "./picker-card-model.ts";
+import { renameRunnerMemoryHosts, runnerMemoryOf, setRunnerMemory } from "../remote/runner-memory.ts";
+import { handOffComputerCard, onComputerCardHandoff, takeHandedComputerCard } from "../remote/computer-card-handoff.ts";
+import type { ChoiceStorage } from "../remote/remote-choice.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+describe("卡片几栏、多宽", () => {
+  test("本机与发过第一句的会话：480；第一句之前的互联会话：629（加 140 一栏与 4/1/4）", () => {
+    const local = cardColumns({ linkedUnsent: false, runner: "orbita", entries: 1 });
+    assert.deepEqual(local, { runners: false, rail: true });
+    assert.equal(cardWidth(local), 480);
+    const linked = cardColumns({ linkedUnsent: true, runner: "claude-code", entries: 2 });
+    assert.deepEqual(linked, { runners: true, rail: false });
+    assert.equal(cardWidth(linked), 629);
+    const sent = cardColumns({ linkedUnsent: false, runner: "claude-code", entries: 2 });
+    assert.deepEqual(sent, { runners: false, rail: false });
+    assert.equal(cardWidth(sent), 480);
+  });
+  test("只有一个可列的跑的人：不出那一栏", () => {
+    assert.equal(cardColumns({ linkedUnsent: true, runner: "orbita", entries: 1 }).runners, false);
+  });
+  test("高 419：外框 10 + 搜索 33 + 六行清单 298 + 跑的人一行 41 + 档条 37", () => {
+    assert.equal(PICKER_SIZES.rows, 6);
+    assert.equal(listHeight(PICKER_SIZES.rows, 48, PICKER_SIZES.rowGap), 298);
+    assert.equal(PICKER_SIZES.chrome + 33 + listHeight(6, 48, 2) + 41 + 37, 419);
+    assert.equal(listHeight(PICKER_SIZES.minRows, 48, 2), 148);
+    assert.equal(listHeight(1, 48, 2), 48);
+    assert.equal(listHeight(0, 48, 2), 0);
+  });
+});
+
+describe("跑的人一栏", () => {
+  test("Orbita 在最前；确知没装的不列；不知道的列着；最多五个", () => {
+    const entries = runnerEntries({
+      orbita: null,
+      agents: [
+        { id: "claude-code", installed: null, block: null },
+        { id: "codex", installed: false, block: null },
+        { id: "kimi", installed: true, block: "signed-out" },
+      ],
+    });
+    assert.deepEqual(entries, [
+      { id: "orbita", block: null },
+      { id: "claude-code", block: null },
+      { id: "kimi", block: "signed-out" },
+    ]);
+    const many = runnerEntries({
+      orbita: "no-service",
+      agents: (["claude-code", "codex", "kimi", "antigravity", "claude-code"] as const).map((id) => ({ id, installed: true, block: null })),
+    });
+    assert.equal(many.length, MAX_RUNNERS);
+    assert.deepEqual(many[0], { id: "orbita", block: "no-service" });
+  });
+});
+
+describe("命令行智能体的模型", () => {
+  test("备用清单：默认、Fable、Opus、Sonnet、Haiku；Haiku 不分档，其余五档", () => {
+    assert.deepEqual(
+      AGENT_FALLBACK_MODELS.map((model) => model.id),
+      [null, "fable", "opus", "sonnet", "haiku"],
+    );
+    for (const model of AGENT_FALLBACK_MODELS) assert.deepEqual([...model.levels], model.id === "haiku" ? [] : [...EFFORTS]);
+    for (const legacy of ["best", "opusplan", "opus[1m]", "sonnet[1m]"]) {
+      assert.equal(AGENT_FALLBACK_MODELS.some((model) => model.id === legacy), false);
+      assert.ok(LEGACY_AGENT_MODELS.includes(legacy));
+    }
+  });
+  test("存着的旧别名不在清单里：选中时列成最后一行，档同默认；没选中不列", () => {
+    const rows = agentRows(AGENT_FALLBACK_MODELS, "opusplan");
+    assert.equal(rows.length, AGENT_FALLBACK_MODELS.length + 1);
+    assert.deepEqual(rows.at(-1), { id: "opusplan", label: "opusplan", levels: EFFORTS });
+    assert.equal(agentRows(AGENT_FALLBACK_MODELS, "opus").length, AGENT_FALLBACK_MODELS.length);
+    assert.equal(agentRows(AGENT_FALLBACK_MODELS, null).length, AGENT_FALLBACK_MODELS.length);
+  });
+  test("晚到的清单按 id 合并：已有的不挪位、新的接在后面、开着时什么都不删", () => {
+    const shown = AGENT_FALLBACK_MODELS;
+    const incoming = [
+      { id: "sonnet", label: "Sonnet 5", levels: ["low", "high"] as const },
+      { id: "new-one", label: "New", levels: [] },
+      { id: null, label: "", levels: EFFORTS },
+    ];
+    const merged = mergeLateList(shown, incoming);
+    assert.deepEqual(
+      merged.map((model) => model.id),
+      [null, "fable", "opus", "sonnet", "haiku", "new-one"],
+    );
+    assert.equal(merged[3]?.label, "Sonnet 5", "对上的行换成新数据");
+    assert.equal(merged[1]?.label, "Fable", "新清单里没有的也不删");
+  });
+  test("下次打开时选中的模型不在了：回默认、说一次；旧别名照留", () => {
+    const list = AGENT_FALLBACK_MODELS.filter((model) => model.id !== "fable");
+    assert.deepEqual(agentChoiceAtOpening("fable", list), { model: null, gone: true });
+    assert.deepEqual(agentChoiceAtOpening("opus", list), { model: "opus", gone: false });
+    assert.deepEqual(agentChoiceAtOpening("best", list), { model: "best", gone: false });
+    assert.deepEqual(agentChoiceAtOpening(null, list), { model: null, gone: false });
+  });
+  test("档条：分档的前面加「默认」；不分档的空", () => {
+    assert.deepEqual(agentLevelIds(EFFORTS), [DEFAULT_LEVEL, ...EFFORTS]);
+    assert.deepEqual(agentLevelIds([]), []);
+    assert.deepEqual([...agentLevelsOf("haiku", AGENT_FALLBACK_MODELS)], []);
+    assert.deepEqual([...agentLevelsOf(null, AGENT_FALLBACK_MODELS)], [...EFFORTS]);
+  });
+});
+
+describe("点一个跑的人带回什么", () => {
+  const offered = new Set(["north:a", "north:b", "south:c"]);
+  const levelCalls: [string, string, ThinkingLevel | null][] = [];
+  const orbita = (over: Partial<OrbitaOffer> = {}): OrbitaOffer => ({
+    offered: (providerId, modelId) => offered.has(`${providerId}:${modelId}`),
+    newSession: { providerId: "north", modelId: "b" },
+    first: { providerId: "north", modelId: "a" },
+    levelFor: (providerId, modelId, wish) => {
+      levelCalls.push([providerId, modelId, wish]);
+      return wish ?? "medium";
+    },
+    ...over,
+  });
+  const input = (over: Partial<OrbitaOffer> = {}) => ({ agentModels: AGENT_FALLBACK_MODELS, orbita: orbita(over) });
+
+  test("命令行智能体：记着的模型与档；没记过是默认", () => {
+    assert.deepEqual(choiceOnRunner("claude-code", { kind: "agent", model: "opus", effort: "high" }, input()), { kind: "agent", model: "opus", effort: "high", gone: false });
+    assert.deepEqual(choiceOnRunner("claude-code", null, input()), { kind: "agent", model: null, effort: null, gone: false });
+  });
+  test("命令行智能体：记着的模型没了 → 默认并说一次；记着的档这个模型没有 → 默认档", () => {
+    assert.deepEqual(
+      choiceOnRunner("claude-code", { kind: "agent", model: "gone-model", effort: "max" }, input()),
+      { kind: "agent", model: null, effort: "max", gone: true },
+    );
+    assert.deepEqual(choiceOnRunner("claude-code", { kind: "agent", model: "haiku", effort: "high" }, input()), { kind: "agent", model: "haiku", effort: null, gone: false });
+  });
+  test("Orbita：记着的还在就用它，档按它的模型重新落", () => {
+    const got = choiceOnRunner("orbita", { kind: "orbita", choice: { providerId: "south", modelId: "c", thinkingLevel: "high" } }, input());
+    assert.deepEqual(got, { kind: "orbita", choice: { providerId: "south", modelId: "c", thinkingLevel: "high" }, gone: false });
+  });
+  test("Orbita：没记过 → 新会话会用的那个；它不能在那台跑 → 第一个能跑的", () => {
+    assert.deepEqual(choiceOnRunner("orbita", null, input()), { kind: "orbita", choice: { providerId: "north", modelId: "b", thinkingLevel: "medium" }, gone: false });
+    assert.deepEqual(choiceOnRunner("orbita", null, input({ newSession: { providerId: "west", modelId: "z" } })), {
+      kind: "orbita",
+      choice: { providerId: "north", modelId: "a", thinkingLevel: "medium" },
+      gone: false,
+    });
+  });
+  test("Orbita：记着的没了 → 同样的退路，并说一次，档按记着的那档去落", () => {
+    const got = choiceOnRunner("orbita", { kind: "orbita", choice: { providerId: "west", modelId: "z", thinkingLevel: "low" } }, input());
+    assert.deepEqual(got, { kind: "orbita", choice: { providerId: "north", modelId: "b", thinkingLevel: "low" }, gone: true });
+  });
+  test("Orbita：一个能跑的都没有 → 不选", () => {
+    assert.deepEqual(choiceOnRunner("orbita", null, input({ newSession: null, first: null })), { kind: "orbita", choice: null, gone: false });
+  });
+  test("别的跑的人记着的不算", () => {
+    assert.deepEqual(choiceOnRunner("claude-code", { kind: "orbita", choice: { providerId: "north", modelId: "a", thinkingLevel: "high" } }, input()), {
+      kind: "agent",
+      model: null,
+      effort: null,
+      gone: false,
+    });
+  });
+});
+
+describe("想要的思考档跟着模型走", () => {
+  test("模型给这一档就用；不给就退它自己的", () => {
+    assert.equal(levelForModel("high", ["low", "high"], () => "low"), "high");
+    assert.equal(levelForModel("max", ["low", "high"], () => "low"), "low");
+  });
+  test("想要 max：换到没有 max 的模型显示实际的档，换回有 max 的模型 max 回来", () => {
+    let wish = wishAfter(null, "max");
+    const levelsA: ThinkingLevel[] = ["low", "medium", "max"];
+    const levelsB: ThinkingLevel[] = ["low", "medium"];
+    const onB = levelForModel(wish.wish, levelsB, () => "medium");
+    assert.equal(onB, "medium");
+    wish = { wish: wish.wish, shown: onB };
+    wish = wishAfter(wish, onB);
+    assert.equal(wish.wish, "max", "会话报回的档就是卡片落的那档：想要的不变");
+    assert.equal(levelForModel(wish.wish, levelsA, () => "low"), "max");
+  });
+  test("外面改了档（不是卡片落的那档）：想要的换成外面的", () => {
+    const wish = wishAfter({ wish: "max", shown: "medium" }, "low");
+    assert.deepEqual(wish, { wish: "low", shown: "low" });
+  });
+  test("落到命令行智能体：不分档不传；没有这一档用默认", () => {
+    assert.equal(agentEffortFor("high", EFFORTS), "high");
+    assert.equal(agentEffortFor("minimal", EFFORTS), null);
+    assert.equal(agentEffortFor(DEFAULT_LEVEL, EFFORTS), null);
+    assert.equal(agentEffortFor("high", []), null);
+  });
+  test("我的服务的档条：不知道就全列；只能关的算不分档", () => {
+    assert.equal(orbitaLevelIds(null).length, 7);
+    assert.deepEqual(orbitaLevelIds(["off"]), []);
+    assert.deepEqual(orbitaLevelIds(["off", "high"]), ["off", "high"]);
+  });
+  test("档条形状：不分档一句话、一档写名字、多档才分段", () => {
+    assert.deepEqual(stripShape([]), { kind: "none" });
+    assert.deepEqual(stripShape(["max"]), { kind: "one", level: "max" });
+    assert.deepEqual(stripShape(["low", "high"]), { kind: "segments", levels: ["low", "high"] });
+  });
+  test("放不下时丢标签不丢分段", () => {
+    assert.equal(stripShowsLabel({ width: 470, label: 76, segments: 380 }), true);
+    assert.equal(stripShowsLabel({ width: 470, label: 76, segments: 400 }), false);
+  });
+  test("字：不分档那一句、标签、默认", () => {
+    assert.equal(zh.picker.noLevels, "这个模型不分思考强度");
+    assert.equal(zh.picker.thinking, "思考");
+    assert.equal(zh.picker.runnersFoot, "发出第一条后不能换");
+    assert.equal(zh.picker.agentDefaultSub("Claude Code"), "跟随 Claude Code 的设置");
+    for (const words of [zh, en]) assert.equal(typeof words.picker.levelDefault, "string");
+  });
+});
+
+describe("触发键", () => {
+  test("本机 / Orbita：模型 · 档；命令行智能体：它的名字 · 模型 · 档；「默认」从不出现", () => {
+    assert.equal(triggerText(triggerParts({ agentName: null, modelName: "North A", levelName: "High" }), true), "North A · High");
+    assert.equal(triggerText(triggerParts({ agentName: "Claude Code", modelName: "Opus", levelName: "Max" }), true), "Claude Code · Opus · Max");
+    assert.equal(triggerText(triggerParts({ agentName: "Claude Code", modelName: null, levelName: null }), true), "Claude Code");
+    assert.equal(triggerText(triggerParts({ agentName: null, modelName: "North A", levelName: "High" }), false), "North A");
+  });
+  test("名字要被截到不足八个字之前档先让位；只在底栏变宽时放回来", () => {
+    const base = { hidden: false, at: 0 };
+    const roomy = { bar: 400, truncated: false, name: 20, floor: TRIGGER_NAME_FLOOR, hasModel: true, overflow: false };
+    assert.deepEqual(triggerFit(base, roomy), base);
+    assert.deepEqual(triggerFit(base, { ...roomy, truncated: true, name: 12 }), base, "截了但还有八个字以上：档留着");
+    const hidden = triggerFit(base, { ...roomy, bar: 200, truncated: true, name: 7 });
+    assert.deepEqual(hidden, { hidden: true, at: 200 });
+    assert.deepEqual(triggerFit(hidden, { ...roomy, bar: 200 }), hidden, "同样宽：不来回跳");
+    assert.deepEqual(triggerFit(hidden, { ...roomy, bar: 201 }), { hidden: false, at: 0 });
+    assert.deepEqual(triggerFit(base, { ...roomy, hasModel: false, overflow: true, bar: 150 }), { hidden: true, at: 150 });
+  });
+});
+
+describe("搜索与跑的人那一行", () => {
+  test("第二行写谁的：Claude Code / Orbita · 服务商", () => {
+    assert.equal(searchOwner("claude-code", { agentName: "Claude Code", provider: null }), "Claude Code");
+    assert.equal(searchOwner("orbita", { agentName: "Claude Code", provider: "North" }), "Orbita · North");
+    assert.equal(searchPickRunner({ runner: "claude-code", model: "opus" }), "claude-code");
+    assert.equal(searchPickRunner({ runner: "orbita", providerId: "n", modelId: "a" }), "orbita");
+  });
+  test("至多一句：模型没了最先；其余几句只在 Orbita 跑时说", () => {
+    const quiet = { runner: "orbita" as const, gone: false, withheld: false, closed: null, locked: false };
+    assert.equal(runnerNote(quiet), null);
+    assert.deepEqual(runnerNote({ ...quiet, gone: true, withheld: true, closed: 3, locked: true }), { kind: "gone" });
+    assert.deepEqual(runnerNote({ ...quiet, withheld: true, closed: 3, locked: true }), { kind: "withheld" });
+    assert.deepEqual(runnerNote({ ...quiet, closed: 3, locked: true }), { kind: "closed", models: 3 });
+    assert.deepEqual(runnerNote({ ...quiet, locked: true }), { kind: "locked" });
+    assert.equal(runnerNote({ ...quiet, runner: "claude-code", withheld: true, closed: 3, locked: true }), null);
+    assert.deepEqual(runnerNote({ ...quiet, runner: "claude-code", gone: true }), { kind: "gone" });
+  });
+});
+
+describe("按电脑 + 跑的人记的模型与档", () => {
+  const memoryStorage = (): ChoiceStorage & { raw: () => string | null } => {
+    let value: string | null = null;
+    return {
+      getItem: () => value,
+      setItem: (_key, next) => {
+        value = next;
+      },
+      raw: () => value,
+    };
+  };
+  test("写了读得回，两台电脑、两个跑的人互不相干", () => {
+    const storage = memoryStorage();
+    setRunnerMemory("gpubox", "claude-code", { kind: "agent", model: "opus", effort: "high" }, storage);
+    setRunnerMemory("gpubox", "orbita", { kind: "orbita", choice: { providerId: "north", modelId: "a", thinkingLevel: "low" } }, storage);
+    setRunnerMemory("labbox", "claude-code", { kind: "agent", model: null, effort: null }, storage);
+    assert.deepEqual(runnerMemoryOf("gpubox", "claude-code", storage), { kind: "agent", model: "opus", effort: "high" });
+    assert.deepEqual(runnerMemoryOf("gpubox", "orbita", storage), { kind: "orbita", choice: { providerId: "north", modelId: "a", thinkingLevel: "low" } });
+    assert.deepEqual(runnerMemoryOf("labbox", "claude-code", storage), { kind: "agent", model: null, effort: null });
+    assert.equal(runnerMemoryOf("labbox", "orbita", storage), null);
+  });
+  test("坏值当没记过；坏的档丢掉", () => {
+    const storage = memoryStorage();
+    storage.setItem("x", JSON.stringify({ [JSON.stringify(["gpubox", "orbita"])]: { providerId: 3 }, [JSON.stringify(["gpubox", "claude-code"])]: { model: "opus", effort: "huge" } }));
+    assert.equal(runnerMemoryOf("gpubox", "orbita", storage), null);
+    assert.deepEqual(runnerMemoryOf("gpubox", "claude-code", storage), { kind: "agent", model: "opus", effort: null });
+    storage.setItem("x", "not json");
+    assert.equal(runnerMemoryOf("gpubox", "orbita", storage), null);
+  });
+  test("电脑改名：记着的跟到新名字下", () => {
+    const storage = memoryStorage();
+    setRunnerMemory("old", "claude-code", { kind: "agent", model: "sonnet", effort: "low" }, storage);
+    renameRunnerMemoryHosts({ old: "new" }, storage);
+    assert.deepEqual(runnerMemoryOf("new", "claude-code", storage), { kind: "agent", model: "sonnet", effort: "low" });
+    assert.equal(runnerMemoryOf("old", "claude-code", storage), null);
+  });
+});
+
+describe("去设置的那一步", () => {
+  test("交过去的电脑名只给一次；开着的设置页被叫到", () => {
+    let calls = 0;
+    const off = onComputerCardHandoff(() => calls++);
+    handOffComputerCard("gpubox");
+    assert.equal(calls, 1);
+    assert.equal(takeHandedComputerCard(), "gpubox");
+    assert.equal(takeHandedComputerCard(), null);
+    off();
+    handOffComputerCard("labbox");
+    assert.equal(calls, 1);
+    assert.equal(takeHandedComputerCard(), "labbox");
+  });
+  test("导航只在一处：Orbita 去模型服务，命令行智能体交出电脑名去互联", () => {
+    const linked = readFileSync(new URL("../remote/LinkedPicker.tsx", import.meta.url), "utf8");
+    const fn = linked.slice(linked.indexOf("export function openRunnerFix("));
+    const body = fn.slice(0, fn.indexOf("\n}\n"));
+    assert.match(body, /runner === "orbita"/);
+    assert.match(body, /handOffComputerCard\(host\)/);
+    assert.equal((linked.match(/handOffComputerCard\(/g) ?? []).length, 1);
+  });
+});
+
+describe("Menu 的卡片模式（源码）", () => {
+  const shell = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+  test("行间 2px 算进定高；至少三行", () => {
+    assert.match(shell, /const CARD_ROW_GAP = 2;/);
+    assert.match(shell, /const CARD_MIN_ROWS = 3;/);
+    assert.match(shell, /listHeight\(/);
+  });
+  test("点外面关卡片：那一下不落到下面（除非点在输入框里）", () => {
+    assert.match(shell, /swallowNextClick\(\)/);
+    assert.match(shell, /passThrough\(/);
+  });
+  test("其它菜单不受影响：没有 card 时照旧画 footer", () => {
+    assert.match(shell, /card === undefined \? \(/);
+  });
+});

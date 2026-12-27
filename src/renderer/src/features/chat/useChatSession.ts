@@ -314,7 +314,8 @@ export interface ChatSession {
    * 活会话切换成功后由 `model` 事件回环对齐——不乐观，失败时 chip 不动。
    */
   model: { providerId: string; modelId: string } | null;
-  chooseModel: (providerId: string, modelId: string) => void;
+  /** level：选模型卡片算好的档（想要的那一档落到这个型号上的结果）；不给就按当前档与型号重算 */
+  chooseModel: (providerId: string, modelId: string, level?: ThinkingLevel) => void;
   /** 立刻压一次上下文（用量菜单里那一项）。只在 phase 为 idle 时可用 */
   compact: () => void;
   /** 落盘的会话列表，新的在前。侧栏 TASKS 节点列的就是它。 */
@@ -2982,7 +2983,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
    * 才落新模型默认档——且**不写** pickedThinkingRef，这不是用户直接选的档。
    */
   const chooseModel = useCallback(
-    (providerId: string, modelId: string) => {
+    (providerId: string, modelId: string, level?: ThinkingLevel) => {
       setModel({ providerId, modelId });
       // 启动恢复点跟随（bug A）：下次启动应用从这个模型开始
       void api.settings.set({ lastUsed: { providerId, modelId } }).catch(() => undefined);
@@ -2997,12 +2998,14 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         modelPreferenceById(engine.usable, providerId),
         declaredThinkingLevels(engine.usable, providerId, modelId),
       );
-      const reconciled = reconcileThinkingLevel(thinkingLevel, modelId, supported);
+      // 选模型卡片带着档来（人想要的那一档落到这个型号上的结果）：就用它，不再按当前档重算
+      const reconciled = level ?? reconcileThinkingLevel(thinkingLevel, modelId, supported);
       const switched = reconciled === thinkingLevel ? null : reconciled;
       // 盘上打开的旧会话按它的 id 记账与注入（理由见函数头）；首页新任务槽两者皆空
       const id = sessionRef.current ?? opened?.id ?? null;
       if (id === null) {
-        applyNewTaskThinking(providerId, modelId);
+        if (level === undefined) applyNewTaskThinking(providerId, modelId);
+        else setThinkingLevelState(level);
         return;
       }
       // 理由同会话级意图（sessionIntentRef）：模型也是「选给哪条会话」的，不能让后台会话的排队卡

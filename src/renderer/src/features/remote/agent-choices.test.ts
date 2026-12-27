@@ -163,11 +163,9 @@ describe("文案：中英都有", () => {
     equal(en.cloud.cards.action.install, "Install");
   });
 
-  it("选不了的原因用已有的句子：没有 python3 的短句、系统跑不了、没带执行器（选模型菜单里那一句的后半）", () => {
-    equal(zh.remoteAgent.withheld["no-runner"]("gpubox"), `我的服务不列：${zh.remoteAgent.noRunner("gpubox")}`);
+  it("选不了的原因用已有的句子：没有 python3 的短句、系统跑不了、没带执行器", () => {
     equal(zh.remoteAgent.noRunner("gpubox"), "这个 Orbita 没带能在 gpubox 的系统上跑的执行器。");
     match(en.remoteAgent.noRunner("gpubox"), /^This Orbita carries no runner for the system of gpubox\.$/);
-    equal(en.remoteAgent.withheld["no-runner"]("gpubox"), "Your own services aren't listed: this Orbita carries no runner for the system of gpubox.");
   });
 });
 

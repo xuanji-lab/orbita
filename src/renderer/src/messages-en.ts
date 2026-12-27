@@ -106,7 +106,6 @@ const grouped = (count: number): string => count.toLocaleString("en-US");
 /** 引文的两侧：英文用弯引号。中文表里是「」——写死这一对就会在另一种语言下露馅 */
 const wrapQuote = (text: string): string => `“${text}”`;
 
-const noRunnerEn = (host: string): string => `this Orbita carries no runner for the system of ${host}.`;
 
 export const en = {
   /** 花费的显示币种（utils/money.ts）：数据一律美元，英文界面原样显示 */
@@ -2013,6 +2012,27 @@ export const en = {
     openClosedServices: "Turn on in Model services",
   },
 
+  picker: {
+    thinking: "Thinking",
+    noLevels: "No thinking levels for this model",
+    agentDefault: "Default",
+    agentDefaultSub: (agent: string) => `Follows ${agent}'s settings`,
+    levelDefault: "Default",
+    runnersFoot: "Fixed after the first message",
+    blocked: { "signed-out": "Signed out", unavailable: "Unavailable", "no-service": "No service" } as Record<"signed-out" | "unavailable" | "no-service", string>,
+    update: "Update",
+    updating: "Updating…",
+    gone: "The model chosen earlier is gone",
+    withheld: {
+      subscription: "Subscription services stay on this computer",
+      local: (host: string) => `Local-address services don't reach ${host}`,
+      both: "Subscription and local services stay here",
+      "no-runner": (host: string) => `This Orbita can't run your services on ${host}`,
+    },
+    locked: "Runs on your service; can't switch to Claude Code",
+    orbitaOwner: (provider: string) => `Orbita · ${provider}`,
+  },
+
   providers: {
     fetchingModels: "Fetching models…",
     fetchFallback: (message: string, count: number) =>
@@ -2536,8 +2556,6 @@ export const en = {
     galaxyFigure: (name: string) => `The ${name} galaxy: one main star, its planets and a belt of sessions`,
     modelTip: "Model · applies from the next message",
     noModel: "No model",
-    thinkingOffTip: "Thinking · this model does not think",
-    thinkingTip: "Thinking · applies from the next message",
     compactConfirm: "Compress the conversation so far into a summary?",
     compactShort: "This conversation is still short — compacting now saves little. Compact anyway?",
     compactAnyway: "Compact anyway",
@@ -5457,11 +5475,6 @@ export const en = {
     marker: (host: string) => `Claude Code · ${host}`,
     markerTip: (workspace: string, host: string) => `${workspace} · ${host}. Not a local model: this runs Claude Code on ${host}.`,
     /** 模型与思考档的选择（我自己的互联电脑会话，2026-12-21）：默认 = 互联电脑的默认，什么都不传 */
-    modelDefault: "Default model",
-    modelMenuDefault: (host: string) => `${host}'s default`,
-    modelTip: (host: string) => `The model from your next message on: aliases Claude Code on ${host} accepts. Remembered on this computer only; teammates aren't affected.`,
-    effortDefault: "Default effort",
-    effortTip: "Thinking effort from your next message on: a level the model doesn't support falls back to a lower one it does. Remembered on this computer only; teammates aren't affected.",
     /** 失败的那一轮选过模型 / 思考档：what = 「opus · 高」这样的说法 */
     turnFailedChoice: (what: string, host: string) =>
       ` That turn used ${what}: Claude Code on ${host} may not accept that choice, or this login can't use it. Switch back to ${host}'s default and try again.`,
@@ -5507,18 +5520,9 @@ export const en = {
   remoteAgent: {
     claudeCode: "Claude Code",
     /** 选模型菜单的两节：那台互联电脑上的命令行智能体 / 我自己的模型服务 */
-    sectionThere: (host: string) => `On ${host}`,
-    sectionMine: "Your own services",
     markerTip: (workspace: string, host: string) => `${workspace} · ${host}. Runs Orbita on ${host} with your own model service.`,
     modelTip: (host: string) =>
       `The model from your next message on. Claude Code runs on ${host}; your own services run there through Orbita, and the key is used only for that turn.`,
-    withheld: {
-      subscription: "Services you sign in to with a subscription aren't listed: the sign-in stays on this computer.",
-      local: (host: string) => `Services running on this computer aren't listed: on ${host} that address would mean ${host} itself.`,
-      both: "Subscription services and services running on this computer aren't listed: they only work here.",
-      "no-runner": (host: string) => `Your own services aren't listed: ${noRunnerEn(host)}`,
-    },
-    locked: "This session runs on your own service and stays that way. Start a new session to use Claude Code.",
     toolsNote: (host: string) => `On ${host} it can use files, the shell and search only. The browser, plugins and other tools of this computer don't come along.`,
     installing: {
       preparing: (host: string) => `Getting Orbita ready for ${host}…`,
