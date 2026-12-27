@@ -447,6 +447,12 @@ export interface SessionMeta {
    * 只有这条会话本身在上传时才生效（shared/cloud-mirror.ts 的 referredByLink）
    */
   openedRefs?: string[];
+  /**
+   * 互联电脑上的会话引用了它、发送时留着「开给队友」：经哪条共享关联把只读副本传到那台（linkId），被哪几条引用着
+   * （`<互联电脑 id>/<会话 id>`，见 linkedReferrerKey）。被引用的会话自己记，因为引用它的会话不在本机。
+   * 只有那条关联还在、它还能单独上传时才生效（shared/cloud-mirror.ts 的 referredByLink）。缺席 = 没有
+   */
+  openedOnLinks?: OpenedOnLink[];
   /* 星标是**可选**字段：它落地前构造的 meta 字面量不写，落盘即缺席，读回 parse 补默认。 */
   /**
    * 星标：用户的价值标记，**与任务状态正交**——星一个会话说的是「值得回来翻」，
@@ -798,6 +804,55 @@ function parseOpenedRefs(raw: unknown): { openedRefs?: string[] } {
   return ids.length === 0 ? {} : { openedRefs: ids };
 }
 
+export interface OpenedOnLink {
+  linkId: string;
+  by: string[];
+}
+
+/** 一条会话最多被这么多条互联电脑上的会话开给队友；再多的不记（不开） */
+export const OPENED_ON_LINKS_MAX = 200;
+
+const OPENED_LINK_RE = /^lk-[0-9a-f]{16}$/;
+
+/** 互联电脑上那条引用者：电脑 id（改名不变）+ 会话 id */
+export function linkedReferrerKey(computerId: string, sessionId: string): string {
+  return `${computerId}/${sessionId}`;
+}
+
+function parseOpenedOnLinks(raw: unknown): { openedOnLinks?: OpenedOnLink[] } {
+  if (!Array.isArray(raw)) return {};
+  const out: OpenedOnLink[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const linkId: unknown = Reflect.get(entry, "linkId");
+    const by: unknown = Reflect.get(entry, "by");
+    if (typeof linkId !== "string" || !OPENED_LINK_RE.test(linkId) || !Array.isArray(by) || out.some((seen) => seen.linkId === linkId)) continue;
+    const keys = [...new Set(by.filter((key): key is string => typeof key === "string" && key.includes("/") && key.length <= 300))].slice(0, OPENED_ON_LINKS_MAX);
+    if (keys.length > 0) out.push({ linkId, by: keys });
+  }
+  return out.length === 0 ? {} : { openedOnLinks: out };
+}
+
+/** 记上一条引用者；已经记着回 null（调用方不写 meta） */
+export function withOpenedOnLink(current: readonly OpenedOnLink[] | undefined, linkId: string, referrer: string): OpenedOnLink[] | null {
+  if (!OPENED_LINK_RE.test(linkId)) return null;
+  const list = current ?? [];
+  const entry = list.find((candidate) => candidate.linkId === linkId);
+  if (entry?.by.includes(referrer) === true) return null;
+  if (entry === undefined) return [...list, { linkId, by: [referrer] }];
+  if (entry.by.length >= OPENED_ON_LINKS_MAX) return null;
+  return list.map((candidate) => (candidate === entry ? { linkId, by: [...candidate.by, referrer] } : candidate));
+}
+
+/** 去掉一条引用者（它被删了）；没记着它回 null。回空数组 = 这个键整个删掉 */
+export function withoutLinkedReferrer(current: readonly OpenedOnLink[] | undefined, referrer: string): OpenedOnLink[] | null {
+  if (current === undefined || !current.some((entry) => entry.by.includes(referrer))) return null;
+  return current.flatMap((entry) => {
+    const by = entry.by.filter((key) => key !== referrer);
+    return by.length === 0 ? [] : [{ linkId: entry.linkId, by }];
+  });
+}
+
 /** 已记的加上新的（去重、封顶）；没有新的回 null（调用方不写 meta） */
 export function mergeOpenedRefs(current: readonly string[] | undefined, added: readonly string[]): string[] | null {
   const have = new Set(current ?? []);
@@ -891,6 +946,7 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
     // 留在本地：缺席 / false = 照常共享；其余任何值（true 或坏值）都按留在本地——读不准就不上传
     ...(value["keepLocal"] === undefined || value["keepLocal"] === false ? {} : { keepLocal: true as const }),
     ...parseOpenedRefs(value["openedRefs"]),
+    ...parseOpenedOnLinks(value["openedOnLinks"]),
     // 电脑使用授权：坏值 / 缺席都当 unset——老会话不会因加字段就凭空获得桌面权限
     ...(computerUseConsent === "unset" ? {} : { computerUseConsent }),
     // 结局原因只随非 unset 的授权保留：unset 时它是上一局的残影，读出来只会误导

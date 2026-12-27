@@ -35,3 +35,28 @@ export const RemoteRefsContext = createContext<{ snapshot: RemoteSnapshot | "loa
 
 /** RemoteChat / RemoteReader 给：正开着的是哪份副本（不是副本的不给） */
 export const MirrorCopyContext = createContext<MirrorCopy | null>(null);
+
+export type CloudTaskRefOutcome =
+  | { kind: "open"; target: RemoteChatTarget }
+  /** 我本机的那条：同本机气泡里的胶囊 */
+  | { kind: "mine" }
+  /** 打不开：只剩名字 */
+  | { kind: "name" };
+
+/**
+ * 互联电脑上的会话（不是副本）里一颗本机会话胶囊：那条会话的只读副本在同一台上列着（它自己共享在那台、或被引用开给了队友）就点开它；
+ * 是看的人自己本机的那条画成普通胶囊；别的只剩名字
+ */
+export function cloudTaskRefOutcome(snapshot: RemoteSnapshot | "loading" | null, host: string, task: TaskRef, localIds: ReadonlySet<string>): CloudTaskRefOutcome {
+  if (snapshot !== null && snapshot !== "loading") {
+    for (const workspace of snapshot.workspaces) {
+      if (workspace.host !== host) continue;
+      const session = workspace.sessions.find((candidate) => candidate.id === task.id && candidate.origin !== undefined);
+      if (session !== undefined) return { kind: "open", target: remoteChatTarget(workspace, snapshot.fixture === true, session) };
+    }
+  }
+  return localIds.has(task.id) ? { kind: "mine" } : { kind: "name" };
+}
+
+/** RemoteChat / RemoteReader 给：正开着的互联电脑会话在哪台、看的人本机有哪些会话（气泡里的胶囊据此决定点开去哪） */
+export const CloudTaskRefsContext = createContext<{ host: string; localIds: ReadonlySet<string> } | null>(null);

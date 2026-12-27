@@ -1156,7 +1156,7 @@ def pick_title(head_objs, tail_objs):
         if obj.get("type") == "user" and obj.get("isSidechain") is not True:
             text = user_text_of(obj)
             if text:
-                first_prompt = text[:80]
+                first_prompt = ref_tags_as_titles(text)[:80]
                 break
     return custom or ai or first_prompt or "Untitled"
 
@@ -1286,6 +1286,7 @@ def cmd_list(args):
                 "missing": not os.path.isdir(entry["dir"]),
                 "sessions": sessions,
                 "attached": [attached_view(item, names) for item in entry["attached"]],
+                "sessionRefs": True,
             }
         )
     # now 是互联电脑的钟：客户端据此判断主人在不在线、换算多久前同步
@@ -1715,7 +1716,7 @@ def cmd_run(payload_path, lock_fd_text):
     started = time.time()
     start_record = {
         "t": int(started * 1000), "sessionId": sid, "turnId": turn_id, "kind": "start",
-        "by": payload["by"], "cwd": payload["dir"], "title": payload["prompt"][:80],
+        "by": payload["by"], "cwd": payload["dir"], "title": ref_tags_as_titles(payload["prompt"])[:80],
     }
     if payload.get("via") == "agent":
         start_record["via"] = "agent"
@@ -1778,7 +1779,7 @@ def cmd_run(payload_path, lock_fd_text):
         pass
     append_ledger(home, {
         "t": int(time.time() * 1000), "sessionId": sid, "turnId": turn_id, "kind": "turn",
-        "by": payload["by"], "cwd": payload["dir"], "title": payload["prompt"][:80],
+        "by": payload["by"], "cwd": payload["dir"], "title": ref_tags_as_titles(payload["prompt"])[:80],
         "exit": exit_code, "error": error_message, "durationMs": int((time.time() - started) * 1000),
     })
     _ = lock_fd
@@ -7990,7 +7991,7 @@ def cmd_agent_start(args):
     agent = {"provider": dict(label, id=provider["id"]), "modelId": model_id, "thinkingLevel": thinking}
     if existing is None:
         write_private_json(os.path.join(sdir, "session.json"), {
-            "sessionId": sid, "dir": real, "title": " ".join(prompt.split())[:80], "createdAt": now_ms(), "by": by,
+            "sessionId": sid, "dir": real, "title": " ".join(ref_tags_as_titles(prompt).split())[:80], "createdAt": now_ms(), "by": by,
             "agent": agent,
         })
     elif existing.get("agent") != agent:
@@ -7999,7 +8000,7 @@ def cmd_agent_start(args):
         with os.fdopen(open_private(log, True), "a", encoding="utf-8") as handle:
             handle.write(json.dumps(AGENT_LOG_HEADER) + "\n")
     started = now_ms()
-    run_info = {"sessionId": sid, "turnId": turn_id, "dir": real, "title": prompt[:80], "by": by, "startedAt": started, "runner": runner}
+    run_info = {"sessionId": sid, "turnId": turn_id, "dir": real, "title": ref_tags_as_titles(prompt)[:80], "by": by, "startedAt": started, "runner": runner}
     if via is not None:
         run_info["via"] = via
     write_private_json(os.path.join(runs, turn_id + ".json"), run_info)
@@ -8270,6 +8271,9 @@ def cmd_session_delete(args):
         runs = os.path.join(shared_dir(home), "runs", sid)
         if os.path.isdir(runs) and not os.path.islink(runs):
             paths = paths + [runs]
+        refs = refs_dir(home, sid.lower())
+        if os.path.isdir(refs) and not os.path.islink(refs):
+            paths = paths + [refs]
         at = now_ms()
         titles = session_titles(home)
         ensure_dir0700(deleted_root(home))
@@ -8364,7 +8368,8 @@ def restore_target_ok(home, path):
     real_parent = os.path.realpath(os.path.dirname(path))
     roots = [os.path.realpath(os.path.join(home, ".claude", "projects")),
              os.path.realpath(os.path.join(shared_dir(home), "agent")),
-             os.path.realpath(os.path.join(shared_dir(home), "runs"))]
+             os.path.realpath(os.path.join(shared_dir(home), "runs")),
+             os.path.realpath(os.path.join(shared_dir(home), "refs"))]
     return any(real_parent == root or real_parent.startswith(root + "/") for root in roots)
 
 
@@ -8399,6 +8404,115 @@ def cmd_session_restore(args):
         move_path(source, target)
     shutil.rmtree(entry["folder"], ignore_errors=True)
     return {"restored": sid}
+
+
+# 会话引用（契约在客户端 src/shared/task-ref.ts 与 src/main/remote/linked-refs.ts）：互联电脑上的会话里拖进来的别的会话，
+# 交给这里的智能体读。同一台上的就地指给它（ref-locate 只回路径，不复制）；别的由客户端写成文字副本：
+#
+#   refs/<会话 id>/<key>.txt        一条引用的全文（只读的文字，不含图片、附件与文件快照），属于这条会话
+#   refs/<会话 id>/<key>.txt.part   上传到一半（只追加，last 时改名）
+#
+# 这条会话删掉时 session-delete 把整个 refs/<会话 id>/ 同它的文件一起挪进 deleted/，恢复时一起回来。
+
+REF_KEY_RE = re.compile(r"^[0-9a-f]{16}$")
+REF_TEXT_MAX = 256 * 1024 * 1024
+REF_TAG_TITLE_RE = re.compile(r"<referenced_(?:task|session)\b[^>]*?\btitle=\"([^\"]*)\"[^>]*?/>")
+
+
+def ref_tags_as_titles(text):
+    def title_of(match):
+        value = match.group(1).replace("&quot;", "\"").replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&")
+        return value or "Untitled"
+    return REF_TAG_TITLE_RE.sub(title_of, text)
+
+
+def refs_dir(home, sid):
+    return os.path.join(shared_dir(home), "refs", sid)
+
+
+def require_ref_session(args):
+    sid = args.get("sessionId")
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    return sid.lower()
+
+
+def require_ref_key(raw):
+    if not isinstance(raw, str) or REF_KEY_RE.match(raw) is None:
+        raise HelperError("invalid", "key must be 16 lowercase hex characters")
+    return raw
+
+
+def cmd_ref_put(args, body):
+    home = os.path.expanduser("~")
+    require_identity(home, args)
+    sid = require_ref_session(args)
+    key = require_ref_key(args.get("key"))
+    offset = args.get("offset")
+    if not is_count(offset):
+        raise HelperError("invalid", "offset must be a non-negative integer")
+    if offset + len(body) > REF_TEXT_MAX:
+        raise HelperError("too-large", "a reference copy is at most " + str(REF_TEXT_MAX) + " bytes")
+    directory = refs_dir(home, sid)
+    ensure_dir0700(os.path.join(shared_dir(home), "refs"))
+    ensure_dir0700(directory)
+    part = os.path.join(directory, key + ".txt.part")
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if offset == 0 else 0), 0o600)
+    try:
+        size = os.fstat(fd).st_size
+        if size != offset:
+            raise HelperError("conflict", "the copy so far is " + str(size) + " bytes, not " + str(offset))
+        os.lseek(fd, offset, os.SEEK_SET)
+        write_all(fd, body)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    path = os.path.join(directory, key + ".txt")
+    if args.get("last") is True:
+        os.replace(part, path)
+    return {"path": path, "bytes": offset + len(body)}
+
+
+def cmd_ref_locate(args):
+    home = os.path.expanduser("~")
+    require_identity(home, args)
+    if args.get("mirror") is not None:
+        link_id, ws_id, sid = require_mirror_ref(args)
+        _link, sessions_dir, meta = mirror_locate(home, link_id, ws_id, sid)
+        path = os.path.join(sessions_dir, sid + ".g" + str(meta["generation"]) + ".jsonl")
+    else:
+        sid = args.get("sessionId")
+        if not is_uuid(sid):
+            raise HelperError("invalid", "sessionId must be a UUID")
+        path, _cwd = find_session_file(home, sid, [entry["dir"] for entry in read_workspaces(home)])
+    if path is None or not os.path.isfile(path):
+        raise HelperError("not-found", "that session is not on this computer")
+    return {"path": os.path.realpath(path)}
+
+
+def cmd_ref_drop(args):
+    home = os.path.expanduser("~")
+    sid = require_ref_session(args)
+    directory = refs_dir(home, sid)
+    keys = args.get("keys")
+    if keys is None:
+        shutil.rmtree(directory, ignore_errors=True)
+        return {"dropped": True}
+    if not isinstance(keys, list) or len(keys) > 64:
+        raise HelperError("invalid", "keys must be a list of at most 64 keys")
+    for raw in keys:
+        key = require_ref_key(raw)
+        for name in (key + ".txt", key + ".txt.part"):
+            try:
+                os.unlink(os.path.join(directory, name))
+            except OSError:
+                pass
+    try:
+        os.rmdir(directory)
+    except OSError:
+        pass
+    return {"dropped": True}
+
 
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--enrol":
@@ -8516,6 +8630,8 @@ def main():
         "session-delete": cmd_session_delete,
         "session-restore": cmd_session_restore,
         "deleted-list": cmd_deleted_list,
+        "ref-locate": cmd_ref_locate,
+        "ref-drop": cmd_ref_drop,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
@@ -8532,6 +8648,11 @@ def main():
         if len(body) > MIRROR_MAX_STDIN:
             emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
         commands["mirror-file-put"] = lambda put_args: cmd_mirror_file_put(put_args, body)
+    if cmd == "ref-put":
+        ref_body = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
+        if len(ref_body) > MIRROR_MAX_STDIN:
+            emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
+        commands["ref-put"] = lambda ref_args: cmd_ref_put(ref_args, ref_body)
     if cmd == "agent-write":
         content = sys.stdin.buffer.read(AGENT_WRITE_MAX + 1)
         commands["agent-write"] = lambda write_args: cmd_agent_write(write_args, content)

@@ -140,6 +140,15 @@ function ownLink<L extends ReferenceLink>(meta: SessionMeta, links: readonly L[]
 export function referredByLink(metas: readonly SessionMeta[], links: readonly ReferenceLink[]): Map<string, Set<string>> {
   const byId = new Map(metas.map((meta) => [meta.id, meta]));
   const out = new Map<string, Set<string>>();
+  for (const meta of metas) {
+    for (const entry of meta.openedOnLinks ?? []) {
+      const link = links.find((candidate) => candidate.linkId === entry.linkId && !candidate.pendingUnlink);
+      if (link === undefined || !isReferableSession(meta, links)) continue;
+      const set = out.get(link.localWorkspaceId) ?? new Set<string>();
+      set.add(meta.id);
+      out.set(link.localWorkspaceId, set);
+    }
+  }
   for (const link of links) {
     if (link.pendingUnlink) continue;
     for (const referrer of metas) {
@@ -220,6 +229,56 @@ export function openableOnSend(input: {
     }
   }
   return { open, unkeep };
+}
+
+/**
+ * 互联电脑上的会话（引用者在那台上，不在本机）里一颗本机会话胶囊的判定，从那台互联电脑看。句子与 ReferenceVerdict 同一套：
+ * - opens：发出去就经一条通往那台的共享关联把只读副本传上去（同 referredByLink 的被引用会话）；
+ * - already：它自己共享在那台上，或已经被开到那台上了；
+ * - kept-local：留在本地，默认只给名字，可以特意打开（打开即改回不留在本地）；
+ * - elsewhere：它自己共享到了另一台；
+ * - unavailable：子会话之类、或我没有任何通往那台的共享关联（没有地方放副本），只给名字
+ */
+export function linkedReferenceVerdict(input: {
+  target: SessionMeta;
+  computerId: string;
+  links: readonly ReferenceLinkAt[];
+  metas: readonly SessionMeta[];
+}): ReferenceVerdict {
+  const { target, computerId, links } = input;
+  if (!standalone(target)) return "unavailable";
+  const own = ownLink(target, links);
+  if (own !== undefined && own.computerId !== computerId) return "elsewhere";
+  const there = links.filter((link) => link.computerId === computerId && !link.pendingUnlink);
+  if (there.length === 0) return "unavailable";
+  if (target.keepLocal === true) return "kept-local";
+  if (own !== undefined) return own.pendingUnlink ? "unavailable" : "already";
+  const referred = referredByLink(input.metas, links);
+  return there.some((link) => referred.get(link.localWorkspaceId)?.has(target.id) === true) ? "already" : "opens";
+}
+
+/**
+ * 发送时主进程据实再判一次（不信界面）：open = 用户留着「开给队友」。回经哪条关联开（null = 不开，或它自己本来就在那台），
+ * 与要不要改回不留在本地（kept-local 被特意打开）。已经开在那台的那条关联优先，免得同一条传两份
+ */
+export function linkedOpenOnSend(input: {
+  target: SessionMeta;
+  computerId: string;
+  links: readonly ReferenceLinkAt[];
+  metas: readonly SessionMeta[];
+  open: boolean;
+}): { linkId: string | null; unkeep: boolean } {
+  const none = { linkId: null, unkeep: false };
+  if (!input.open) return none;
+  const verdict = linkedReferenceVerdict(input);
+  if (verdict !== "opens" && verdict !== "already" && verdict !== "kept-local") return none;
+  const own = ownLink(input.target, input.links);
+  if (own !== undefined) return none;
+  const there = input.links.filter((link) => link.computerId === input.computerId && !link.pendingUnlink).sort((a, b) => a.linkId.localeCompare(b.linkId));
+  const referred = referredByLink(input.metas, input.links);
+  const link = there.find((candidate) => referred.get(candidate.localWorkspaceId)?.has(input.target.id) === true) ?? there[0];
+  if (link === undefined) return none;
+  return { linkId: link.linkId, unkeep: verdict === "kept-local" };
 }
 
 /** 互联电脑上一份产出文件的上限：超过的只列名字与大小，不上传内容（读的一侧同一个上限） */

@@ -622,3 +622,42 @@ describe("老客户端 / 老助手", () => {
     assert.equal(h.calls.filter((cmd) => cmd === "mirror-file-put").length, tries, "不认识就不再反复试");
   });
 });
+
+describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）", () => {
+  const referrer = `${HOST}/99999999-9999-4999-8999-999999999999`;
+
+  test("开给那台的队友：commit 之前什么都不传；commit 之后经通往那台的关联上传、记在被引用那条上；留在本地的改回不留", async () => {
+    await h.store.ensureSession(meta(S4, null, { keepLocal: true }));
+    await h.store.record(S4, userItem("留在本地的"));
+    const linkId = await sharedAndPrivate();
+    const plan = await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: true });
+    assert.ok(plan !== null);
+    assert.equal(plan.keepLocal, false);
+    await settledWith(linkId, [S1]);
+    await plan.commit();
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S4), 8000, "referred copy uploaded");
+    await settledWith(linkId, [S1, S4]);
+    const after = (await h.store.list()).find((entry) => entry.id === S4);
+    assert.equal(after?.keepLocal, undefined);
+    assert.deepEqual(after?.openedOnLinks, [{ linkId, by: [referrer] }]);
+    await h.store.forgetLinkedReferrer(referrer);
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S4), 8000, "copy removed once nothing refers to it");
+  });
+
+  test("只给名字（open 为 false）：留在本地的仍留在本地，commit 不落任何账；没有通往那台的关联也什么都不开", async () => {
+    await h.store.ensureSession(meta(S4, null, { keepLocal: true }));
+    await h.store.record(S4, userItem("留在本地的"));
+    const linkId = await sharedAndPrivate();
+    const plan = await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: false });
+    assert.ok(plan !== null);
+    assert.equal(plan.keepLocal, true);
+    await plan.commit();
+    const elsewhere = await h.mirror.planOpenOnLinked({ computerId: "another-computer", referrer, id: S2, open: true });
+    await elsewhere?.commit();
+    await settledWith(linkId, [S1]);
+    const metas = await h.store.list();
+    assert.equal(metas.find((entry) => entry.id === S4)?.keepLocal, true);
+    assert.equal(metas.find((entry) => entry.id === S4)?.openedOnLinks, undefined);
+    assert.equal(metas.find((entry) => entry.id === S2)?.openedOnLinks, undefined);
+  });
+});

@@ -179,6 +179,8 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
       return `This cloud session runs on a different engine and can't be continued this way (${detail}). Nothing was started.`;
     case "old-helper":
       return `The helper on the linked computer ${quoted(host)} is too old for this (${detail}). Nothing was started.`;
+    case "ref":
+      return `A session referenced in the message could not be handed to the linked computer ${quoted(host)} (${detail}). Nothing was started.`;
   }
 }
 

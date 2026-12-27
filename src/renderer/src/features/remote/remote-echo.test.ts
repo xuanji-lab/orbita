@@ -250,3 +250,14 @@ describe("发话时手上的记录落后于互联电脑（D3）", () => {
     assert.equal(echoPhase(echo, data, T0 + 3_000), "delivered");
   });
 });
+
+describe("带会话引用的那一句", () => {
+  test("记录里的引用标签多了主进程写的 file：仍认得是刚发的那句", () => {
+    const sent = '对照 <referenced_task id="6b1c2d3e-1111-4111-8111-000000000001" title="对照表" share="name" />';
+    const landed = '对照 <referenced_task id="6b1c2d3e-1111-4111-8111-000000000001" title="对照表" share="name" file="/home/dev/.orbita-shared/refs/x/0123456789abcdef.txt" />';
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    const echo = send(data, sent);
+    data = mergeRemoteRead(data, read([...HISTORY, user("u1", landed, T0 + 3_000)], null));
+    assert.equal(echoPhase(echo, data, T0 + 3_000), "delivered");
+  });
+});

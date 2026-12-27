@@ -23,8 +23,8 @@ import { splitMarkdownBlocks } from "./markdown-blocks.ts";
 import { CITATION_MARKER } from "../../../../shared/pdf-quote.ts";
 import { Icon } from "../../shell/Icon";
 import { linkedKey, parseLinkedTokens, parseTaskTokens, type LinkedSessionRef, type TaskRef } from "@shared/task-ref";
-import { linkedChipName, linkedSessionStore } from "../remote/linked-sessions.ts";
-import { MirrorCopyContext, RemoteRefsContext, mirrorRefOutcome, type MirrorCopy } from "../remote/mirror-refs.ts";
+import { linkedChipName, linkedSessionStore, linkedTargetOf } from "../remote/linked-sessions.ts";
+import { CloudTaskRefsContext, MirrorCopyContext, RemoteRefsContext, cloudTaskRefOutcome, mirrorRefOutcome, type MirrorCopy } from "../remote/mirror-refs.ts";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { chipIconName, type ChipKind } from "../../shell/composer-chips.ts";
 import { pluginChipName } from "../plugins/plugin-names.ts";
@@ -487,10 +487,12 @@ function TaskRefChip(props: { token: string; classes: string[] }) {
   const t = useT();
   const titles = useContext(TaskTitlesContext);
   const copy = useContext(MirrorCopyContext);
+  const cloud = useContext(CloudTaskRefsContext);
   const prefix = parseTaskTokens(props.token)[0]?.prefix ?? "";
   const title = titles.get(prefix);
   if (title === undefined) return <>{props.token}</>;
   if (copy !== null) return <MirrorTaskRefChip prefix={prefix} title={title} copy={copy} classes={props.classes} />;
+  if (cloud !== null) return <CloudTaskRefChip prefix={prefix} title={title} cloud={cloud} classes={props.classes} />;
   return (
     <span className={props.classes.join(" ")} title={title}>
       <Icon name={FEATURE_ICON.taskRef} size={12} strokeWidth={1.8} className="bubble-chip-icon" />
@@ -548,6 +550,48 @@ function MirrorTaskRefChip(props: { prefix: string; title: string; copy: MirrorC
   );
 }
 
+/** 互联电脑上的会话里的任务胶囊：只读副本在那台上列着就点开它；看的人自己本机的画成普通胶囊；别的只剩名字（普通文字） */
+function CloudTaskRefChip(props: { prefix: string; title: string; cloud: { host: string; localIds: ReadonlySet<string> }; classes: string[] }) {
+  const t = useT();
+  const refs = useContext(TaskRefsContext);
+  const remote = useContext(RemoteRefsContext);
+  const task = refs.get(props.prefix);
+  const name = props.title === "" ? t.common.newTask : props.title;
+  const outcome = task === undefined ? ({ kind: "name" } as const) : cloudTaskRefOutcome(remote?.snapshot ?? null, props.cloud.host, task, props.cloud.localIds);
+  if (outcome.kind === "name") return <>{name}</>;
+  const chip = (
+    <>
+      <Icon name={FEATURE_ICON.taskRef} size={12} strokeWidth={1.8} className="bubble-chip-icon" />
+      <span className="bubble-chip-target">{name}</span>
+    </>
+  );
+  if (outcome.kind === "mine" || remote === null) {
+    return (
+      <span className={props.classes.join(" ")} title={name}>
+        {chip}
+      </span>
+    );
+  }
+  const open = (): void => remote.open(outcome.target);
+  return (
+    <span
+      className={props.classes.join(" ")}
+      title={t.remoteMirror.refOpenTip(name)}
+      role="button"
+      tabIndex={0}
+      data-ref-outcome="open"
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        open();
+      }}
+    >
+      {chip}
+    </span>
+  );
+}
+
 /** 这条用户消息里每个 [会话 xxxxxxxxxxxx] 指的会话（散列 → 标签里的事实，linkedChipRefs）。默认空 = 不画 */
 export const LinkedChipsContext = createContext<ReadonlyMap<string, LinkedSessionRef>>(new Map());
 
@@ -558,7 +602,18 @@ export const OpenLinkedSessionContext = createContext<((ref: string) => void) | 
 function LinkedRefChip(props: { token: string; classes: string[] }) {
   const t = useT();
   const refs = useContext(LinkedChipsContext);
-  const open = useContext(OpenLinkedSessionContext);
+  const local = useContext(OpenLinkedSessionContext);
+  const cloud = useContext(CloudTaskRefsContext);
+  const remote = useContext(RemoteRefsContext);
+  // 互联电脑上的会话里：同一个入口（我的在主对话区、队友的在右栏），按快照现找
+  const open =
+    local ??
+    (cloud === null || remote === null
+      ? null
+      : (ref: string) => {
+          const target = linkedTargetOf(remote.snapshot, ref);
+          if (target !== null) remote.open(target);
+        });
   const listed = useSyncExternalStore(linkedSessionStore.subscribe, linkedSessionStore.get);
   const key = parseLinkedTokens(props.token)[0]?.prefix ?? "";
   const linked = refs.get(key);
