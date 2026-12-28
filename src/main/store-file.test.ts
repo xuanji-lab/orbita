@@ -158,6 +158,17 @@ describe("每份本机账：读不出来不写，坏了留原件再当空", () =
     });
   });
 
+  test("经引用会话抄下来的评论：这一次读不出来不记住，下一次照常读", { skip: DENY_READ }, async () => {
+    await withDir(async (dir) => {
+      const denied = await deniedFile(dir, "kept-comments.json", `${JSON.stringify({ version: 1, entries: [], marked: {} })}\n`);
+      const store = new KeptCommentStore(denied.path);
+      await assert.rejects(store.list(SESSION));
+      await chmod(denied.path, 0o600);
+      await store.parked({ computerId: "h1", cloudWorkspaceId: "ws-0123456789ab", linkId: "lk-0123456789abcdef", owner: "a".repeat(32) }, [NOTE]);
+      assert.equal((await store.list(SESSION)).length, 1);
+    });
+  });
+
   test("团队缓存", { skip: DENY_READ }, async () => {
     await withDir(async (dir) => {
       const denied = await deniedFile(dir, "remote-teams.json", '{"v":1,"teams":[]}\n');

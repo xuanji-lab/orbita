@@ -1028,6 +1028,34 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     assert.equal((await onDisk(id))?.["turnId"], "turn-2");
   });
 
+  it("新交接：起来之后写账失败、账本又问不到：同一个进程里按记着的回合 id 接上，不去问账本", { skip: CHMOD_DENIES }, async () => {
+    const svc = service();
+    cloud.afterStart = lockStoreDir;
+    cloud.ledgerDown = true;
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    cloud.afterStart = null;
+    assert.equal(outcome.ok, true);
+    if (!outcome.ok || outcome.card === null) return;
+    await unlockStoreDir();
+    assert.equal(await svc.checkAll(true), true);
+    assert.equal(cloud.ledgerAsked, 0);
+    assert.deepEqual(cloud.asked, ["turn-1"]);
+    assert.equal((await onDisk(outcome.card.handoffId))?.["turnId"], "turn-1");
+  });
+
+  it("续一轮被拒（连不上）：发之前那一笔撤掉，马上再续照常发、不说「没法确认」", async () => {
+    const svc = service();
+    const id = await doneOne(svc);
+    cloud.nextSend = { started: false, failure: "offline", detail: "ssh: connect timed out" };
+    const refused = await svc.reply(PARENT, id, "再跑一组", "user");
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.doesNotMatch(refused.error, /could not confirm/);
+    assert.equal((await onDisk(id))?.["sending"], undefined);
+    const again = await svc.reply(PARENT, id, "再跑一组", "user");
+    assert.equal(again.ok, true, again.ok ? "" : again.error);
+    assert.equal(cloud.sent.length, 3);
+  });
+
   it("新交接：起来之后写账失败——回成功（不让模型再起一条）；重启后按账本接上", { skip: CHMOD_DENIES }, async () => {
     const svc = service();
     cloud.afterStart = lockStoreDir;
