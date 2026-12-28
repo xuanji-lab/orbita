@@ -43,6 +43,19 @@ export function createInterconnectSwitch(initial: boolean): InterconnectSwitchCo
   };
 }
 
+/** 开着就现在做；关着就等第一次打开时做一次 */
+export function onceOn(gate: InterconnectSwitch, run: () => void): void {
+  if (gate.on()) {
+    run();
+    return;
+  }
+  const unwatch = gate.onChange((on) => {
+    if (!on) return;
+    unwatch();
+    run();
+  });
+}
+
 export const ALWAYS_ON: InterconnectSwitch = { on: () => true, onChange: () => () => undefined };
 
 export const INTERCONNECT_OFF_DETAIL = "Interconnect is turned off (Settings › Features)";

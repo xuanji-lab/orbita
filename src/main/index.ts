@@ -913,6 +913,7 @@ void app.whenReady().then(async () => {
           interconnect,
         })
       : null,
+    interconnect,
   );
   remoteLines = remoteLinesService;
   // 互联电脑上命令行智能体的版本、更新与模型表（remote-agents:*）：模型表另存一个小文件，下次启动也有；fixture 下全是合成的

@@ -73,8 +73,8 @@ describe("主进程接线：一个开关，设置一改就跟着走", () => {
     assert.equal((index.match(/createSystemSshExecutor\(/g) ?? []).length, 2, "没有不过开关的 ssh");
     assert.equal(
       (index.match(/^\s+interconnect,$/gm) ?? []).length,
-      5,
-      "RemoteService、RemoteChatService、MirrorService、TeamService、HandoffService 都拿到开关",
+      6,
+      "RemoteService、RemoteChatService、MirrorService、TeamService、HandoffService、registerRemoteIpc 都拿到开关",
     );
     assert.match(index, /const interconnect = createInterconnectSwitch\([^\n]*\);\s*gateAllSsh\(interconnect\);/, "开关一建好就接到本进程每一个起 ssh 的地方");
     assert.match(index, /requestSidebarSync: \(\) => void remoteService\.syncSoon\(\),\s*interconnect,/);

@@ -479,6 +479,7 @@ export class MirrorService {
   async start(): Promise<void> {
     // 刚关又开：等关的那次放完（在飞的那次落地），新的运行时才接手，不与旧的同时传
     await this.releasing;
+    if (this.stopped || !this.deps.interconnect.on()) return;
     await this.applyUnlinkIntents();
     const config = await loadRemoteConfig(this.deps.configPath).catch(() => null);
     if (config === null || this.stopped || !this.deps.interconnect.on()) return;
