@@ -2,13 +2,13 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MIRROR_FILE_MAX_BYTES } from "../../shared/cloud-mirror.ts";
+import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
 import { emptyStatusDigestState, type StatusDigestState } from "../../shared/status-digest.ts";
 import type { SessionMeta } from "../../shared/session.ts";
-import { localOutputs, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput } from "./mirror-files.ts";
+import { localOutputs, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const KID = "22222222-2222-4222-8222-222222222222";
@@ -70,14 +70,20 @@ describe("localOutputs：与状态卡「产出」同一个口径", () => {
       },
       meta(S, "主"),
     );
+    const readable = out.filter((file): file is ReadableOutput => file.missing === undefined);
     assert.deepEqual(
-      out.map((file) => [file.name, file.kind, file.by]).sort(),
+      readable.map((file) => [file.name, file.kind, file.by]).sort(),
       [
         ["chart.png", "image", "画图的子会话"],
         ["report.md", "doc", null],
       ],
     );
-    const report = out.find((file) => file.name === "report.md");
+    assert.deepEqual(
+      out.filter((file) => file.missing !== undefined).map((file) => file.missing),
+      ["known", "known", "known"],
+      "外面的（软链出去的是同一份）、目录、不在了的：确知这一轮不在 index 里",
+    );
+    const report = readable.find((file) => file.name === "report.md");
     assert.equal(report?.id, outputIdOf(join(work, "report.md")));
     assert.equal(report?.size, Buffer.byteLength("报告"));
   });
@@ -93,7 +99,7 @@ describe("localOutputs：与状态卡「产出」同一个口径", () => {
 describe("syncSessionFiles：变了的才传", () => {
   const sha = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 
-  async function local(name: string, data: string | null, size?: number): Promise<LocalOutput> {
+  async function local(name: string, data: string | null, size?: number): Promise<ReadableOutput> {
     const path = join(work, name);
     await writeFile(path, data ?? "");
     if (size !== undefined) await truncate(path, size);
@@ -166,5 +172,230 @@ describe("syncSessionFiles：变了的才传", () => {
     const result = await syncSessionFiles({ sessionId: S, local: [small], cloud: undefined, call, budget: 1e9 });
     assert.deepEqual(calls.map((entry) => entry.cmd), []);
     assert.deepEqual(result.index?.files, []);
+  });
+});
+
+const PERMISSION_BITS: string | false = process.platform === "win32" ? "靠 chmod 000 造出读不出来，Windows 上权限位不起作用" : false;
+
+describe("读不出来不等于不在了：index 只因确知不在了才少一项", () => {
+  /** 状态卡的产出是新的在前：paths 按状态卡的顺序给，摘要里记的是反过来的先后 */
+  const outputsOf = (paths: readonly string[], roots: readonly string[]): Promise<LocalOutput[]> =>
+    localOutputs({ digests: async () => ({ [S]: digest({ docs: [...paths].reverse() }) }), children: async () => [], roots: async () => roots }, meta(S, "主"));
+
+  function helperLike() {
+    const sets: string[][] = [];
+    const call = (async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "mirror-file-put") return { done: true, partBytes: args["size"] };
+      const files = args["files"] as { name: string }[];
+      sets.push(files.map((file) => file.name));
+      return { files };
+    }) as FilesSyncCall;
+    return { sets, call };
+  }
+
+  async function sync(paths: readonly string[], roots: readonly string[], cloud: MirrorFilesIndex | undefined, call: FilesSyncCall): Promise<MirrorFilesIndex | undefined> {
+    const result = await syncSessionFiles({ sessionId: S, local: await outputsOf(paths, roots), cloud, call, budget: 1e12 });
+    return result.index ?? undefined;
+  }
+
+  const names = (index: MirrorFilesIndex | undefined): string[] => (index?.files ?? []).map((file) => file.name);
+
+  async function locked<T>(dir: string, run: () => Promise<T>): Promise<T> {
+    await chmod(dir, 0o000);
+    try {
+      return await run();
+    } finally {
+      await chmod(dir, 0o755);
+    }
+  }
+
+  test("根解析不了（同步盘把文件夹改了名 / 盘没挂上 / 没权限）：根下面的一项都不少，一次 mirror-files-set 都不发", async () => {
+    const ws = join(root, "ws");
+    const project = join(ws, "project");
+    await mkdir(project, { recursive: true });
+    const paths = [join(project, "a.md"), join(project, "b.md")];
+    for (const path of paths) await writeFile(path, path);
+    const { sets, call } = helperLike();
+    const first = await sync(paths, [project], undefined, call);
+    assert.deepEqual(names(first), ["a.md", "b.md"]);
+    await rename(project, join(ws, "project (renamed)"));
+    const missing = await outputsOf(paths, [project]);
+    assert.deepEqual(missing.map((file) => file.missing), ["unknown", "unknown"]);
+    const renamed = await sync(paths, [project], first, call);
+    assert.deepEqual(names(renamed), ["a.md", "b.md"]);
+    await rename(join(ws, "project (renamed)"), project);
+    if (process.platform !== "win32") {
+      const denied = await locked(ws, () => sync(paths, [project], renamed, call));
+      assert.deepEqual(names(denied), ["a.md", "b.md"]);
+    }
+    assert.equal(sets.length, 1, "只有第一次");
+  });
+
+  test("一份读不出来（上级目录没权限、内容读不了）：沿用 index 里记着的那一项；别的照常换", { skip: PERMISSION_BITS }, async () => {
+    const sub = join(work, "sub");
+    await mkdir(sub);
+    const a = join(work, "a.md");
+    const b = join(sub, "b.md");
+    const c = join(work, "c.md");
+    await writeFile(a, "甲");
+    await writeFile(b, "乙");
+    await writeFile(c, "丙");
+    const { sets, call } = helperLike();
+    const first = await sync([a, b, c], [work], undefined, call);
+    const before = first?.files.find((file) => file.name === "b.md");
+    await writeFile(a, "甲改过了");
+    await utimes(a, new Date(), new Date(Date.now() + 5000));
+    const second = await locked(sub, () => sync([a, b, c], [work], first, call));
+    assert.deepEqual(names(second), ["a.md", "b.md", "c.md"]);
+    assert.deepEqual(second?.files.find((file) => file.name === "b.md"), before, "b 的那一项原样留着");
+    await writeFile(c, "丙也改过了，长一点");
+    await utimes(c, new Date(), new Date(Date.now() + 9000));
+    const third = await locked(c, () => sync([a, b, c], [work], second, call));
+    assert.deepEqual(third?.files.find((file) => file.name === "c.md"), second?.files.find((file) => file.name === "c.md"), "读不了内容：沿用旧的那一项");
+    assert.deepEqual(sets.at(-1), ["a.md", "b.md", "c.md"]);
+  });
+
+  test("传到一半本机那份变了（大小对不上）：沿用 index 里记着的那一项，不从 index 里去掉", async () => {
+    const a = join(work, "a.md");
+    await writeFile(a, "原来的");
+    const { sets, call } = helperLike();
+    const first = await sync([a], [work], undefined, call);
+    await writeFile(a, "改过的");
+    await utimes(a, new Date(), new Date(Date.now() + 5000));
+    const listed = await outputsOf([a], [work]);
+    await writeFile(a, "又改了，长了很多很多");
+    const second = await syncSessionFiles({ sessionId: S, local: listed, cloud: first, call, budget: 1e12 });
+    assert.deepEqual(second.index, first);
+    assert.equal(sets.length, 1);
+  });
+
+  test("真删了的（根读得到、文件自己 ENOENT，连上级目录一起删也算）：下一次就从 index 里去掉；全删了发空清单", async () => {
+    const sub = join(work, "sub");
+    await mkdir(sub);
+    const a = join(work, "a.md");
+    const b = join(work, "b.md");
+    const c = join(sub, "c.md");
+    for (const path of [a, b, c]) await writeFile(path, path);
+    const { sets, call } = helperLike();
+    const first = await sync([a, b, c], [work], undefined, call);
+    await rm(b);
+    await rm(sub, { recursive: true });
+    const second = await sync([a, b, c], [work], first, call);
+    assert.deepEqual(names(second), ["a.md"]);
+    await rm(a);
+    const third = await sync([a, b, c], [work], second, call);
+    assert.deepEqual(names(third), []);
+    assert.deepEqual(sets, [["a.md", "b.md", "c.md"], ["a.md"], []]);
+  });
+
+  test("经软链进来的那一份、软链指向的盘不在了：不知道，不去掉；那个盘是一个根、文件夹还在也一样", async () => {
+    const usb = join(root, "usb");
+    await mkdir(usb);
+    await symlink(usb, join(work, "drive"), "junction");
+    const x = join(work, "drive", "x.pdf");
+    const a = join(work, "a.md");
+    await writeFile(x, "pdf");
+    await writeFile(a, "a");
+    const { sets, call } = helperLike();
+    const first = await sync([a, x], [work, usb], undefined, call);
+    assert.deepEqual(names(first), ["a.md", "x.pdf"]);
+    await rename(usb, join(root, "usb-away"));
+    assert.deepEqual((await outputsOf([a, x], [work, usb])).map((file) => file.missing ?? "readable"), ["readable", "unknown"]);
+    const second = await sync([a, x], [work, usb], first, call);
+    assert.deepEqual(names(second), ["a.md", "x.pdf"]);
+    const project = join(root, "mnt", "disk", "project");
+    await mkdir(project, { recursive: true });
+    const y = join(project, "y.md");
+    await writeFile(y, "y");
+    const third = await sync([a, y], [root, project], undefined, call);
+    await rm(project, { recursive: true });
+    assert.deepEqual((await outputsOf([a, y], [root, project])).map((file) => file.missing ?? "readable"), ["readable", "unknown"], "y 落在解析不了的根下面：哪怕上一级在、外层的根读得到");
+    const fourth = await sync([a, y], [root, project], third, call);
+    assert.deepEqual(names(fourth), ["a.md", "y.md"]);
+    assert.equal(sets.length, 2, "只有两次第一次");
+  });
+
+  test(`超过 ${String(MIRROR_FILES_MAX)} 份：读不出来的占着它那一格，后面的挤不进来；真删了才让出来，之后两轮都不再变`, { skip: PERMISSION_BITS }, async () => {
+    const paths: string[] = [];
+    for (let index = 0; index < MIRROR_FILES_MAX + 2; index += 1) {
+      const dir = join(work, String(index).padStart(3, "0"));
+      await mkdir(dir);
+      const path = join(dir, `${String(index).padStart(3, "0")}.md`);
+      await writeFile(path, String(index));
+      paths.push(path);
+    }
+    const { sets, call } = helperLike();
+    const first = await sync(paths, [work], undefined, call);
+    assert.equal(first?.files.length, MIRROR_FILES_MAX);
+    assert.equal(first?.files.at(-1)?.name, `${String(MIRROR_FILES_MAX - 1).padStart(3, "0")}.md`, "顺序：状态卡的顺序（新的在前），前 200 份");
+    const third = join(work, "003");
+    const second = await locked(third, () => sync(paths, [work], first, call));
+    assert.deepEqual(second, first);
+    await writeFile(paths[0] ?? "", "第一份改过了");
+    await utimes(paths[0] ?? "", new Date(), new Date(Date.now() + 5000));
+    const edited = await locked(third, () => sync(paths, [work], second, call));
+    assert.equal(sets.length, 2, "读不出来的那一份占着格子，别的改动照常提交");
+    assert.deepEqual(names(edited), names(first));
+    const back = await sync(paths, [work], edited, call);
+    assert.deepEqual(back, edited);
+    await rm(third, { recursive: true });
+    const after = await sync(paths, [work], back, call);
+    assert.equal(after?.files.length, MIRROR_FILES_MAX);
+    assert.ok(!names(after).includes("003.md"));
+    assert.equal(after?.files.at(-1)?.name, `${String(MIRROR_FILES_MAX).padStart(3, "0")}.md`, "第 201 份补进来");
+    assert.deepEqual(await sync(paths, [work], after, call), after);
+    assert.deepEqual(await sync(paths, [work], after, call), after);
+    assert.equal(sets.length, 3);
+  });
+
+  test("有一个根解析不了：realpath 落在所有读得到的根外面的那一份也可能在它下面，不去掉", async () => {
+    const elsewhere = join(root, "elsewhere");
+    await mkdir(elsewhere);
+    const q = join(elsewhere, "q.md");
+    const a = join(work, "a.md");
+    await writeFile(q, "q");
+    await writeFile(a, "a");
+    const { sets, call } = helperLike();
+    const first = await sync([a, q], [work, elsewhere], undefined, call);
+    assert.deepEqual(names(first), ["a.md", "q.md"]);
+    const gone = join(root, "drive-not-mounted");
+    assert.deepEqual((await outputsOf([a, q], [work, gone])).map((file) => file.missing ?? "readable"), ["readable", "unknown"]);
+    assert.deepEqual((await outputsOf([a, q], [work])).map((file) => file.missing ?? "readable"), ["readable", "known"], "根都读得到：确知不在根里");
+    assert.deepEqual(await sync([a, q], [work, gone], first, call), first);
+    assert.equal(sets.length, 1);
+  });
+
+  test("读不出来、又对不上 index 里哪一项（经软链进来的、真身那边没权限）：index 里没被确知去掉的一项都不少", { skip: PERMISSION_BITS }, async () => {
+    const real = join(work, "real");
+    await mkdir(real);
+    await symlink(real, join(work, "via"), "junction");
+    const z = join(work, "via", "z.md");
+    const a = join(work, "a.md");
+    const b = join(work, "b.md");
+    await writeFile(z, "z");
+    await writeFile(a, "a");
+    await writeFile(b, "b");
+    const { sets, call } = helperLike();
+    const first = await sync([z, a, b], [work], undefined, call);
+    assert.deepEqual(names(first), ["z.md", "a.md", "b.md"]);
+    await rm(b);
+    const second = await locked(real, () => sync([z, a, b], [work], first, call));
+    assert.deepEqual(names(second), ["a.md", "z.md"], "z 留着（排到后面），删了的 b 去掉");
+    assert.deepEqual(sets.at(-1), ["a.md", "z.md"]);
+  });
+
+  test(`对不上的都留着、凑出来超过 ${String(MIRROR_FILES_MAX)} 份：这一轮不换 index`, async () => {
+    const cloud: MirrorFilesIndex = {
+      v: 1,
+      files: Array.from({ length: MIRROR_FILES_MAX }, (_, index) => ({ id: index.toString(16).padStart(16, "0"), name: `${String(index)}.mp4`, kind: "video" as const, size: MIRROR_FILE_MAX_BYTES + 1, mtime: 1, sha256: null, by: null })),
+    };
+    const big = join(work, "new.mp4");
+    await writeFile(big, "");
+    await truncate(big, MIRROR_FILE_MAX_BYTES + 1);
+    const local: LocalOutput[] = [{ id: "f".repeat(16), missing: "unknown" }, { id: outputIdOf(big), name: "new.mp4", kind: "video", size: MIRROR_FILE_MAX_BYTES + 1, mtime: 2, by: null, path: big }];
+    const { sets, call } = helperLike();
+    const result = await syncSessionFiles({ sessionId: S, local, cloud, call, budget: 1e12 });
+    assert.deepEqual(sets, []);
+    assert.equal(result.index, cloud);
   });
 });

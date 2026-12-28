@@ -4,20 +4,22 @@
  *
  * 「产出」与状态卡同一个口径：状态摘要的 digestOutputs（演示文稿、文档、导出的 Word / PDF / PPTX、点了名的网页与音视频、
  * 写过的图片），加上它的子会话的（by = 子会话标题）；看板不是文件，不算。路径只信落在这条会话能读的根里的
- * （文件面板同一道白名单 resolveFileRoots，realpath 之后判前缀），且是普通文件；别的一律当它不在。
+ * （文件面板同一道白名单 resolveFileRoots，realpath 之后判前缀），且是普通文件；别的不传。
  *
  * 「变了」= 大小或修改时刻和互联电脑上记的不同；一样就沿用记着的 sha256，不重读。内容相同的（sha256 一样）不重传。
+ * 读不出来不等于不在：index 只因确知不在了才少一项（localOutputs 的 missing、syncSessionFiles）。
  */
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { open, realpath, stat, type FileHandle } from "node:fs/promises";
-import { basename, isAbsolute, resolve, sep } from "node:path";
+import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { isNotFound } from "../fs-errors.ts";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, parseMirrorFilesIndex, type MirrorFileEntry, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
 import { remoteOutputKindOf, REMOTE_OUTPUT_CHUNK_BYTES, type RemoteOutputKind } from "../../shared/remote-outputs.ts";
 import { digestOutputs, type StatusDigestState, type StatusOutputKind } from "../../shared/status-digest.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 
-export interface LocalOutput {
+export interface ReadableOutput {
   id: string;
   name: string;
   kind: RemoteOutputKind;
@@ -26,7 +28,19 @@ export interface LocalOutput {
   by: string | null;
   /** realpath 之后的 */
   path: string;
+  missing?: undefined;
 }
+
+/**
+ * 这一轮不在结果里的候选。known = 确知它这一轮不该在 index 里（文件不在了而它所在的根读得到、不在根里、不是普通文件、
+ * 排在 MIRROR_FILES_MAX 之后）；unknown = 读不出来，对它一无所知（id 是按路径猜的，可能对不上 index 里的那一项）
+ */
+export interface MissingOutput {
+  id: string;
+  missing: "known" | "unknown";
+}
+
+export type LocalOutput = ReadableOutput | MissingOutput;
 
 export interface LocalOutputsDeps {
   digests: (ids: readonly string[]) => Promise<Record<string, StatusDigestState | null>>;
@@ -40,8 +54,7 @@ export function outputIdOf(path: string): string {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
 }
 
-function kindOf(kind: StatusOutputKind, name: string): RemoteOutputKind | null {
-  if (kind === "board") return null;
+function kindOf(kind: Exclude<StatusOutputKind, "board">, name: string): RemoteOutputKind {
   if (kind === "file") return remoteOutputKindOf(name);
   return kind;
 }
@@ -50,38 +63,84 @@ function within(path: string, root: string): boolean {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-/** 读不到的、不在根里的、不是普通文件的都不在结果里 */
+/**
+ * 文件自己确实不在（ENOENT）时它原先的 realpath：从还在的最近一级上级目录的 realpath 拼回去。
+ * 途中哪一级读不出来、或是一条断了的软链（盘没挂上、同步盘改了名）→ null，不知道
+ */
+async function realOfMissing(absolute: string): Promise<string | null> {
+  const rest: string[] = [];
+  let path = absolute;
+  for (;;) {
+    const present = await lstat(path).then(
+      () => true,
+      (error: unknown) => (isNotFound(error) ? false : null),
+    );
+    if (present === null) return null;
+    if (present) {
+      const real = await realpath(path).catch(() => null);
+      return real === null ? null : join(real, ...rest);
+    }
+    const parent = dirname(path);
+    if (parent === path) return null;
+    rest.unshift(basename(path));
+    path = parent;
+  }
+}
+
+/**
+ * 读得到的（在根里的普通文件）在前后顺序里各占一格，至多 MIRROR_FILES_MAX 格；读不出来的同样占它那一格（unknown），
+ * 不让排在后面的挤进来、等它读得到了再把别的挤出去。顺序：这条会话自己的产出（状态卡的顺序），再按子会话的创建先后。
+ * 不知道 ≠ 不在：根解析不了，根下面的一律 unknown；只有根读得到、文件自己 ENOENT 才算确知不在了
+ */
 export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): Promise<LocalOutput[]> {
   const kids = await deps.children(meta.id);
   const digests = await deps.digests([meta.id, ...kids.map((kid) => kid.id)]);
-  const candidates: { path: string; kind: StatusOutputKind; by: string | null; cwd: string }[] = [];
-  const own = digests[meta.id];
-  if (own !== null && own !== undefined) for (const output of digestOutputs(own)) candidates.push({ path: output.path, kind: output.kind, by: null, cwd: meta.cwd });
-  for (const kid of kids) {
-    const digest = digests[kid.id];
-    if (digest === null || digest === undefined) continue;
-    for (const output of digestOutputs(digest)) candidates.push({ path: output.path, kind: output.kind, by: kid.title, cwd: kid.cwd });
-  }
+  const candidates: { path: string; kind: Exclude<StatusOutputKind, "board">; by: string | null; cwd: string }[] = [];
+  const add = (digest: StatusDigestState | null | undefined, by: string | null, cwd: string): void => {
+    if (digest === null || digest === undefined) return;
+    for (const output of digestOutputs(digest)) if (output.kind !== "board") candidates.push({ path: output.path, kind: output.kind, by, cwd });
+  };
+  add(digests[meta.id], null, meta.cwd);
+  for (const kid of kids) add(digests[kid.id], kid.title, kid.cwd);
   if (candidates.length === 0) return [];
-  const roots: string[] = [];
+  const resolved: string[] = [];
+  const unresolved: string[] = [];
   for (const root of await deps.roots(meta)) {
     const real = await realpath(root).catch(() => null);
-    if (real !== null) roots.push(real);
+    if (real === null) unresolved.push(resolve(root));
+    else resolved.push(real, resolve(root));
   }
+  const underUnresolved = (path: string): boolean => unresolved.some((root) => within(path, root));
+  const inResolved = (path: string): boolean => resolved.some((root) => within(path, root));
   const out: LocalOutput[] = [];
   const seen = new Set<string>();
+  let slots = 0;
   for (const candidate of candidates) {
-    if (out.length >= MIRROR_FILES_MAX) break;
     const absolute = isAbsolute(candidate.path) ? candidate.path : resolve(candidate.cwd, candidate.path);
-    const real = await realpath(absolute).catch(() => null);
-    if (real === null || seen.has(real) || !roots.some((root) => within(real, root))) continue;
-    const info = await stat(real).catch(() => null);
-    if (info === null || !info.isFile()) continue;
-    const name = basename(real);
-    const kind = kindOf(candidate.kind, name);
-    if (kind === null) continue;
-    seen.add(real);
-    out.push({ id: outputIdOf(real), name, kind, size: info.size, mtime: Math.floor(info.mtimeMs), by: candidate.by, path: real });
+    let output: LocalOutput;
+    try {
+      const real = await realpath(absolute);
+      const id = outputIdOf(real);
+      const info = inResolved(real) ? await stat(real).catch(() => null) : undefined;
+      if (info === undefined) output = { id, missing: unresolved.length === 0 ? "known" : "unknown" };
+      else if (info === null) output = { id, missing: "unknown" };
+      else if (!info.isFile()) output = { id, missing: "known" };
+      else {
+        const name = basename(real);
+        output = { id, name, kind: kindOf(candidate.kind, name), size: info.size, mtime: Math.floor(info.mtimeMs), by: candidate.by, path: real };
+      }
+    } catch (error) {
+      const was = isNotFound(error) ? await realOfMissing(absolute) : null;
+      const known = was !== null && !underUnresolved(absolute) && !underUnresolved(was) && (inResolved(was) || unresolved.length === 0);
+      output = { id: outputIdOf(was ?? absolute), missing: known ? "known" : "unknown" };
+    }
+    if (seen.has(output.id)) continue;
+    seen.add(output.id);
+    if (output.missing !== "known") {
+      if (slots >= MIRROR_FILES_MAX) output = { id: output.id, missing: "known" };
+      else slots += 1;
+    }
+    out.push(output);
   }
   return out;
 }
@@ -93,7 +152,7 @@ export async function sha256OfFile(path: string): Promise<string> {
 }
 
 /** 互联电脑上那份 index 里能沿用的：同 id、同大小、同修改时刻 */
-function unchanged(local: LocalOutput, cloud: MirrorFilesIndex | undefined): MirrorFileEntry | undefined {
+function unchanged(local: ReadableOutput, cloud: MirrorFilesIndex | undefined): MirrorFileEntry | undefined {
   return cloud?.files.find((entry) => entry.id === local.id && entry.size === local.size && entry.mtime === local.mtime && entry.sha256 !== null);
 }
 
@@ -109,8 +168,10 @@ export interface FilesSyncResult {
 }
 
 /**
- * 一条副本的产出对一次账。call 抛出的错原样往外抛（连不上、助手拒了由调用方按关联级处理）；
- * 本机这边读文件出错的那一份这一轮跳过（index 里也不写它，下一轮再试）。
+ * 一条副本的产出对一次账。call 抛出的错原样往外抛（连不上、助手拒了由调用方按关联级处理）。
+ * 助手按新 index 删掉它没提到的内容，所以 index 里少一项只能是因为确知它不该在了（missing = known、或不再是产出）：
+ * 读不出来、算不出 sha256、传到一半变了的，沿用互联电脑上记着的那一项（没记过的这一轮不写，下一轮再试）；
+ * 有读不出来、又对不上 index 里哪一项的，index 里没被确知去掉的一项都不少。那样凑出来超过 MIRROR_FILES_MAX 就这一轮不换 index。
  * budget = 这一轮还能传多少字节；超了的文件这一轮不传、index 不提交——返回 index 为 null，调用方下一轮再来
  */
 export async function syncSessionFiles(input: {
@@ -122,27 +183,52 @@ export async function syncSessionFiles(input: {
 }): Promise<FilesSyncResult> {
   const { local, cloud, call } = input;
   const entries: MirrorFileEntry[] = [];
+  const placed = new Set<string>();
+  const known = new Set<string>();
+  let unsure = false;
+  const keepPrevious = (id: string): boolean => {
+    const previous = cloud?.files.find((entry) => entry.id === id);
+    if (previous === undefined || placed.has(id)) return false;
+    entries.push(previous);
+    placed.add(id);
+    return true;
+  };
   const present = new Set((cloud?.files ?? []).flatMap((entry) => (entry.sha256 === null ? [] : [entry.sha256])));
   let uploaded = 0;
   for (const file of local) {
+    if (file.missing !== undefined) {
+      if (file.missing === "known") known.add(file.id);
+      else if (!keepPrevious(file.id)) unsure = true;
+      continue;
+    }
     if (file.size > MIRROR_FILE_MAX_BYTES) {
       entries.push({ id: file.id, name: file.name, kind: file.kind, size: file.size, mtime: file.mtime, sha256: null, by: file.by });
+      placed.add(file.id);
       continue;
     }
     let digest = unchanged(file, cloud)?.sha256 ?? null;
     if (digest === null) {
       digest = await sha256OfFile(file.path).catch(() => null);
-      if (digest === null) continue;
+      if (digest === null) {
+        keepPrevious(file.id);
+        continue;
+      }
     }
     if (!present.has(digest)) {
       if (uploaded + file.size > input.budget && uploaded > 0) return { index: null, uploaded };
       const sent = await uploadFile(input.sessionId, file, digest, call);
-      if (!sent) continue;
+      if (!sent) {
+        keepPrevious(file.id);
+        continue;
+      }
       uploaded += file.size;
       present.add(digest);
     }
     entries.push({ id: file.id, name: file.name, kind: file.kind, size: file.size, mtime: file.mtime, sha256: digest, by: file.by });
+    placed.add(file.id);
   }
+  if (unsure) for (const entry of cloud?.files ?? []) if (!placed.has(entry.id) && !known.has(entry.id)) entries.push(entry);
+  if (entries.length > MIRROR_FILES_MAX) return { index: cloud ?? null, uploaded };
   if (cloud !== undefined && sameEntries(cloud.files, entries)) return { index: cloud, uploaded };
   if (cloud === undefined && entries.length === 0) return { index: { v: 1, files: [] }, uploaded };
   const data = await call("mirror-files-set", { sessionId: input.sessionId, files: entries });
@@ -155,7 +241,7 @@ function sameEntries(a: readonly MirrorFileEntry[], b: readonly MirrorFileEntry[
 }
 
 /** false = 本机这一份读的途中变了 / 不在了：这一轮跳过 */
-async function uploadFile(sessionId: string, file: LocalOutput, digest: string, call: FilesSyncCall): Promise<boolean> {
+async function uploadFile(sessionId: string, file: ReadableOutput, digest: string, call: FilesSyncCall): Promise<boolean> {
   let handle: FileHandle;
   try {
     handle = await open(file.path, "r");
