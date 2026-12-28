@@ -34,6 +34,8 @@ type FileState =
 
 export function SearchPalette(props: {
   open: boolean;
+  /** modal = 居中弹层；inline = 左侧栏内嵌（不遮挡中间、Tab 不设陷阱） */
+  variant?: "modal" | "inline";
   onClose: () => void;
   commands: readonly SearchCommand[];
   sessions: readonly SessionMeta[];
@@ -46,6 +48,7 @@ export function SearchPalette(props: {
   onOpenFile: (path: string) => void;
 }) {
   const t = useT();
+  const inline = props.variant === "inline";
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SearchScope>("all");
   const [limits, setLimits] = useState<Partial<Record<SearchResultKind, number>>>({});
@@ -55,10 +58,13 @@ export function SearchPalette(props: {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const previousFocus = useRef<Element | null>(null);
+  /** Esc / 点遮罩取消时回焦；选中结果打开新页面时不回焦，避免 Enter 又触发入口按钮 */
+  const restoreFocus = useRef(true);
 
   useEffect(() => {
     if (!props.open) return;
     previousFocus.current = document.activeElement;
+    restoreFocus.current = true;
     setQuery("");
     setScope("all");
     setLimits({});
@@ -67,7 +73,7 @@ export function SearchPalette(props: {
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => {
       cancelAnimationFrame(frame);
-      if (previousFocus.current instanceof HTMLElement) previousFocus.current.focus();
+      if (restoreFocus.current && previousFocus.current instanceof HTMLElement) previousFocus.current.focus();
     };
   }, [props.open]);
 
@@ -147,6 +153,8 @@ export function SearchPalette(props: {
       return;
     }
     const result = entry.result;
+    restoreFocus.current = false;
+    previousFocus.current = null;
     props.onClose();
     switch (result.kind) {
       case "commands":
@@ -181,9 +189,15 @@ export function SearchPalette(props: {
     }
   };
 
+  const changeScope = (next: SearchScope): void => {
+    setScope(next);
+    // 点范围页签后连续输入 / Enter 仍属于搜索框，而不是留在页签按钮上
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
   const onKeyDown = (event: React.KeyboardEvent): void => {
     if (event.key === "Tab") {
-      trapTab(event);
+      if (!inline) trapTab(event);
       return;
     }
     if (event.nativeEvent.isComposing) return;
@@ -209,15 +223,12 @@ export function SearchPalette(props: {
   };
 
   if (!props.open) return null;
-  return createPortal(
-    <div className="search-palette-backdrop" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) props.onClose();
-    }}>
+  const dialog = (
       <div
         ref={dialogRef}
-        className="search-palette"
-        role="dialog"
-        aria-modal="true"
+        className={`search-palette${inline ? " search-palette-inline" : ""}`}
+        role={inline ? "region" : "dialog"}
+        aria-modal={inline ? undefined : true}
         aria-label={t.search.title}
         onKeyDown={onKeyDown}
       >
@@ -254,7 +265,7 @@ export function SearchPalette(props: {
                 role="tab"
                 aria-selected={scope === item}
                 className="quiet-control search-palette-scope"
-                onClick={() => setScope(item)}
+                onClick={() => changeScope(item)}
               >
                 {item === "all" ? t.search.all : t.search.groups[item]}
               </button>
@@ -330,7 +341,12 @@ export function SearchPalette(props: {
           <span><kbd>esc</kbd>{t.search.close}</span>
         </div>
       </div>
-    </div>,
+  );
+  if (inline) return dialog;
+  return createPortal(
+    <div className="search-palette-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) props.onClose();
+    }}>{dialog}</div>,
     document.body,
   );
 }

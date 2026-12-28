@@ -169,14 +169,16 @@ export function App() {
   const [providersError, setProvidersError] = useState<string | null>(null);
   /** 中卡盖着哪个面（聊天 / 设置）——与右侧面板是**两个独立状态**，不是一个枚举 */
   const [overlay, setOverlay] = useState<Overlay>(null);
-  /** 全局搜索：Cmd/Ctrl+K 与侧栏顶部入口共用这一份开关 */
-  const [searchOpen, setSearchOpen] = useState(false);
+  /** 全局搜索：Cmd/Ctrl+K 开居中弹层；侧栏入口开内嵌版，两种形态互斥 */
+  const [searchMode, setSearchMode] = useState<"modal" | "inline" | null>(null);
+  const searchOpen = searchMode === "modal";
+  const searchInline = searchMode === "inline";
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       if (event.key.toLocaleLowerCase() !== "k") return;
       event.preventDefault();
-      setSearchOpen((current) => !current);
+      setSearchMode((current) => (current === "modal" ? null : "modal"));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1988,7 +1990,11 @@ export function App() {
         <Sidebar
           session={session}
           overlay={overlay}
-          onOpenSearch={() => setSearchOpen(true)}
+          searchInline={searchInline}
+          onSearchInlineChange={(next) => setSearchMode(next ? "inline" : null)}
+          searchCommands={searchCommands}
+          onSearchFiles={searchFiles}
+          fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
           settingsTab={settingsTab}
           onSettingsTab={setSettingsTab}
           onOverlay={setOverlay}
@@ -2425,7 +2431,7 @@ export function App() {
       </div>
       <SearchPalette
         open={searchOpen}
-        onClose={() => setSearchOpen(false)}
+        onClose={() => setSearchMode(null)}
         commands={searchCommands}
         sessions={session.sessions}
         workspaces={session.workspaces}

@@ -263,6 +263,47 @@
   line-height: 1;
 }
 
+/* 左侧栏内嵌：同一组件、同一数据；去掉浮层边框与阴影，结果直接坐在原列表的位置 */
+.search-palette-inline {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.search-palette-inline .search-palette-head {
+  padding: 0 0 var(--space-2);
+}
+
+.search-palette-inline .search-palette-input-wrap {
+  height: var(--control-height-md);
+  padding: 0 var(--space-2);
+}
+
+.search-palette-inline .search-palette-scopes {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  padding-bottom: var(--space-1);
+}
+
+.search-palette-inline .search-palette-list {
+  padding: 0;
+}
+
+.search-palette-inline .search-palette-group-title,
+.search-palette-inline .search-palette-row,
+.search-palette-inline .search-palette-more {
+  padding-inline: var(--space-2);
+}
+
+.search-palette-inline .search-palette-row-trailing,
+.search-palette-inline .search-palette-foot {
+  display: none;
+}
+
 @media (max-width: 560px) {
   .search-palette-backdrop {
     padding: calc(var(--titlebar-row) + var(--space-2)) var(--space-2) var(--space-2);
