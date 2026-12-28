@@ -1,6 +1,7 @@
 /**
- * 团队里移除一个人：这台上删掉了他的钥匙才算这台删干净；一把他的钥匙都没删到（名册里没记、或记着的不在 authorized_keys 里）
- * 也不再有可做的，pending 照样去掉这台，但记进 unkeyed，客户端据此照实说。改不了 authorized_keys 的留在 pending 里。
+ * 团队里移除一个人：这台上一把对方的钥匙都不在（名册里没记、或记着的不在 authorized_keys 里）也不再有可做的，
+ * pending 照样去掉这台，但记进 unkeyed，客户端据此照实说。钥匙在、因为留下的人也在用而留着的不算 unkeyed。
+ * 改不了 authorized_keys 的留在 pending 里。
  * 对临时 HOME 调真的助手。
  */
 import { after, describe, test } from "node:test";
@@ -64,11 +65,12 @@ function ok(reply: Reply): Record<string, unknown> {
 const akPath = (rig: TestRig): string => join(rig.home, ".ssh", "authorized_keys");
 
 /** Alex（管理员，钥匙记在名下）与 Sam；samKey = Sam 起名时报来的钥匙（那时 authorized_keys 里得有它才记得下） */
-async function team(rig: TestRig, run: (cmd: string, args: Record<string, unknown>) => Promise<Reply>, samKey: boolean): Promise<string> {
+async function team(rig: TestRig, run: (cmd: string, args: Record<string, unknown>) => Promise<Reply>, samKey: boolean | "shared"): Promise<string> {
   await mkdir(join(rig.home, ".ssh"), { recursive: true, mode: 0o700 });
   await writeFile(akPath(rig), `${ALEX_KEY} alex\n${SAM_KEY} sam\n`, { mode: 0o600 });
   ok(await run("name-set", { identityId: ALEX, name: "Alex", keys: [ALEX_KEY] }));
-  ok(await run("name-set", { identityId: SAM, name: "Sam", ...(samKey ? { keys: [SAM_KEY] } : {}) }));
+  const samKeys = samKey === "shared" ? [ALEX_KEY] : samKey ? [SAM_KEY] : null;
+  ok(await run("name-set", { identityId: SAM, name: "Sam", ...(samKeys === null ? {} : { keys: samKeys }) }));
   return String(ok(await run("team-get", { identityId: ALEX, keys: [ALEX_KEY], seedName: "lab" }))["self"]);
 }
 
@@ -80,7 +82,7 @@ async function removeSam(run: (cmd: string, args: Record<string, unknown>) => Pr
   return { removal, team: data["team"] as Record<string, unknown> };
 }
 
-describe("助手：团队移除一个人，这台上一把他的钥匙都没删到", { skip: POSIX_ONLY }, () => {
+describe("助手：团队移除一个人，这台上一把对方的钥匙都不在", { skip: POSIX_ONLY }, () => {
   test("名册里没记他的钥匙：pending 去掉这台，unkeyed 记下这台；authorized_keys 不动", async () => {
     const { rig, run } = await box();
     const self = await team(rig, run, false);
@@ -107,6 +109,15 @@ describe("助手：团队移除一个人，这台上一把他的钥匙都没删�
     assert.deepEqual(removal.pending, []);
     assert.equal(removal.unkeyed, undefined);
     assert.ok(!(await readFile(akPath(rig), "utf8")).includes(SAM_KEY));
+  });
+
+  test("对方的钥匙在、可留下的 Alex 也用这把：钥匙留着，pending 去掉这台，不记 unkeyed", async () => {
+    const { rig, run } = await box();
+    await team(rig, run, "shared");
+    const { removal } = await removeSam(run);
+    assert.deepEqual(removal.pending, []);
+    assert.equal(removal.unkeyed, undefined);
+    assert.ok((await readFile(akPath(rig), "utf8")).includes(ALEX_KEY));
   });
 
   test("改不了 authorized_keys：这台留在 pending 里，不记 unkeyed", async () => {

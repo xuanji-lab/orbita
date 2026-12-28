@@ -6732,7 +6732,7 @@ export const en = {
     removeConfirm: "Remove",
     pending: (name: string, computers: string) => `${name} is not yet removed on ${computers}. It finishes by itself once connected.`,
     removedNoKey: (name: string, computers: string) =>
-      `${name} is off the roster, but no key of theirs was found on ${computers}, so nothing was deleted there. If they still hold a key that works, it still works; to cut them off, remove their public key there by hand.`,
+      `${name} is off the roster, but no key of theirs was found on ${computers}, so nothing was deleted there; to cut them off, remove their public key there by hand.`,
     listSeparator: ", ",
     contact: {
       online: "Reachable.",

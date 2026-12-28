@@ -7382,7 +7382,7 @@ def team_project(home, record, entries):
 
 
 def team_apply_keys(home, record, spared=frozenset()):
-    # 回 (这台改成了没有, 这一次从 authorized_keys 里删掉的钥)。只动团队记录里认得的钥
+    # 回 (这台改成了没有, authorized_keys 里见到的被移除者的钥，删了的和因为别人也在用而留下的都算)。只动团队记录里认得的钥
     wanted = set()
     for member in record["members"]:
         for line in member["keys"]:
@@ -7395,37 +7395,37 @@ def team_apply_keys(home, record, spared=frozenset()):
             parsed = clean_public_key(line)
             if parsed is not None:
                 doomed.add((parsed[0], parsed[1]))
+    theirs = set(doomed)
     doomed -= wanted | set(spared)
-    hit = set()
+    seen = set()
 
     def drop(line):
         key = authorized_line_key(line)
-        if key in doomed:
-            hit.add(key)
-            return True
-        return False
+        if key in theirs:
+            seen.add(key)
+        return key in doomed
 
     try:
-        if doomed:
+        if theirs:
             rewrite_authorized(home, drop)
         for key_type, body in sorted(wanted):
             append_authorized(home, key_type, body, key_type + " " + body + " orbita-team-" + record["id"][3:])
     except (OSError, HelperError):
-        return False, hit
-    return True, hit
+        return False, seen
+    return True, seen
 
 
 def team_finish(home, record, entries, spared=frozenset()):
     team_ensure_manager(record)
     new_entries = team_project(home, record, entries)
-    applied, hit = team_apply_keys(home, record, spared)
+    applied, seen = team_apply_keys(home, record, spared)
     if applied:
         for item in record["removed"]:
             if record["self"] in item["pending"]:
                 item["pending"] = [each for each in item["pending"] if each != record["self"]]
-                # 这台再没有可做的，可一把他的钥匙都没删到（没记过、或已经不在）：他手里要是还有能连上的钥匙，照样连得上
+                # 这台上一把对方的钥匙都不在（没记过、或已经被删）：对方手里要是另有能连上的钥匙，照样连得上
                 theirs = set((parsed[0], parsed[1]) for parsed in (clean_public_key(line) for line in item["keys"]) if parsed is not None)
-                if not theirs & hit:
+                if not theirs & seen:
                     item["unkeyed"] = sorted(set(item.get("unkeyed", [])) | {record["self"]})
     record["removed"] = record["removed"][-MAX_TEAM_REMOVED:]
     return new_entries

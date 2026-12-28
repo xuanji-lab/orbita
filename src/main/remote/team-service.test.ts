@@ -267,7 +267,10 @@ describe("团队：角色与移除", { skip: POSIX_ONLY }, () => {
     const joined = ok(await jo.service.join({ name: "gpubox", ssh: base.gpu.ssh, claudeConfigDir: null }, "Jo"));
     const joId = only(joined.teams).me;
     assert.ok(joId !== null);
-    ok(await base.alex.service.removeMember(base.teamId, joId));
+    const removed = ok(await base.alex.service.removeMember(base.teamId, joId));
+    assert.deepEqual(removed.noKey, []);
+    assert.deepEqual(removed.pending, []);
+    assert.equal((await authorized(base.gpu)).includes(ALEX_KEY), true);
     const after = ok(await jo.service.sync());
     assert.deepEqual(after.teams.teams, []);
     assert.deepEqual((await loadRemoteConfig(jo.configPath))?.hosts, []);

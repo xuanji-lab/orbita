@@ -69,7 +69,7 @@ export interface TeamServiceDeps {
   dropTeamInvite?: () => Promise<void>;
 }
 
-/** 助手在 removed 那一项上记下的：删的时候在哪几台上没找到他的钥匙 */
+/** 助手在 removed 那一项上记下的：删的时候哪几台上一把对方的钥匙都不在 */
 function unkeyedOn(record: TeamRecord, personId: string): string[] {
   const removed = record["removed"];
   if (!Array.isArray(removed)) return [];
