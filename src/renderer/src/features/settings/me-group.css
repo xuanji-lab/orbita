@@ -4,6 +4,10 @@
   display: flex;
 }
 
+.set-me-row > .set-row-ctl {
+  align-self: center;
+}
+
 .set-me-picture {
   position: relative;
   display: inline-grid;
