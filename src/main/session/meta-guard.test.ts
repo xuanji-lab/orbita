@@ -7,7 +7,7 @@
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -159,6 +159,21 @@ describe("清得掉：用户在新版里去掉的，记录不会让它复活", (
     await store.ensureSession(meta(ID, { keepLocal: true }));
     await store.remove(ID);
     assert.deepEqual((await readdir(sessions)).filter((name) => name.startsWith(ID)), []);
+  });
+
+  test("这几项没变就不重写记录：留在本地的会话改名、记消息、归档，记录还是原来那个文件", async () => {
+    const store = new SessionStore(sessions);
+    await store.ensureSession(meta(ID, { keepLocal: true }));
+    const before = await stat(guardPath(ID));
+    await store.rename(ID, "改个名");
+    await store.record(ID, userItem("一句"));
+    await store.record(ID, userItem("又一句"));
+    await store.setArchived(ID, true);
+    const after = await stat(guardPath(ID));
+    // Windows 上 stat 的 ino 不可靠，那里只看修改时刻
+    if (process.platform !== "win32") assert.equal(after.ino, before.ino);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+    assert.equal((await rawMeta(ID))["title"], "改个名");
   });
 
   test("没有这几项的会话不留记录（一条消息不多写一次盘）", async () => {
