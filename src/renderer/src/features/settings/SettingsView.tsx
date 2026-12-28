@@ -1762,14 +1762,9 @@ function ImportedSitesList(props: { sites: BrowserImportedSite[]; onRemove: (sit
               <Icon name="triangle-alert" size={12} /> {t.settings.loginImportedStale}
             </span>
           )}
-          <button
-            type="button"
-            className="mg-textbtn"
-            title={t.settings.loginImportedRemoveTitle(entry.site)}
-            onClick={() => props.onRemove(entry.site)}
-          >
+          <PanelButton title={t.settings.loginImportedRemoveTitle(entry.site)} onClick={() => props.onRemove(entry.site)}>
             {t.settings.loginImportedRemove}
-          </button>
+          </PanelButton>
         </li>
       ))}
     </ul>
@@ -1818,16 +1813,11 @@ function LoginSitesPanel(props: {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        {/* 全选 / 全不选：只作用于当前显示的网站（login-sites.ts）。沿用 Migration 页的文字按钮样式 mg-textbtn */}
+        {/* 全选 / 全不选：只作用于当前显示的网站（login-sites.ts） */}
         {shown.length > 1 && (
-          <button
-            type="button"
-            className="mg-textbtn"
-            disabled={props.busy}
-            onClick={() => setTicked((before) => setShown(before, shownNames, !allTicked))}
-          >
+          <PanelButton disabled={props.busy} onClick={() => setTicked((before) => setShown(before, shownNames, !allTicked))}>
             {allTicked ? t.settings.loginImportDeselectAll : t.settings.loginImportSelectAll}
-          </button>
+          </PanelButton>
         )}
       </div>
       <div className="login-sites-list" role="group" aria-label={t.settings.loginImportSitesAria}>
