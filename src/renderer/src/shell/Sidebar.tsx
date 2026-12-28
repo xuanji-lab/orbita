@@ -244,8 +244,8 @@ export function Sidebar(props: {
   const subSessionsOn = useFeature("sub-sessions");
   // 每分钟重渲染一次：行尾「刚刚 / N 分钟」与时间范围都在渲染时按 Date.now() 现算（理由见 use-minute-tick.ts）
   useMinuteTick();
-  // 编排列表：滚动条不占行宽（内容右缘不随滚动条左移）、没滚到底时底部渐隐；单智能体的列表原样
-  const listEdges = useScrollEdges(true);
+  // 每个页签的列表都量滚动条宽（.sidebar-list 的右内边距减掉它，内容右缘不随滚动条挪）；底部渐隐只在编排页
+  const listEdges = useScrollEdges();
   const asideRef = useRef<HTMLElement | null>(null);
   /** 拖宽中禁掉 width 过渡——实时跟手（同右侧面板的 .dragging 纪律） */
   const [resizing, setResizing] = useState(false);

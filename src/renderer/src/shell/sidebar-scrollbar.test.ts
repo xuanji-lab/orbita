@@ -142,4 +142,10 @@ describe("侧栏滚动条落在侧栏右边的缝里（读样式算几何）", (
     ok(zoneRight <= geometry(10).scrollRight - 10, "热区压到滚动条轨道上了");
     ok(zoneRight <= panelLeft && zoneLeft >= geometry(0).cardRight, "热区压到对话面或卡片上了");
   });
+
+  it("每个页签都量滚动条宽、交给 .sidebar-list：不只编排页", () => {
+    ok(sidebar.includes("const listEdges = useScrollEdges();"), "量滚动条宽又只在某些页签开");
+    ok(sidebar.includes('className="scroll sidebar-list"'));
+    ok(sidebar.includes('"--sidebar-scrollbar": `${listEdges.edges.gap}px`'), "--sidebar-scrollbar 不再无条件取量出来的宽");
+  });
 });
