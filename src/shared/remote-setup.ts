@@ -4,6 +4,7 @@
  */
 import { isCloudWorkspaceId } from "./cloud-mirror.ts";
 import type { LinkedAgentId } from "./remote-agent.ts";
+import { hasRefusedNameChar } from "./name-chars.ts";
 
 export interface CloudComputer {
   /** 本机生成的稳定 id */
@@ -635,7 +636,7 @@ export function sameSshAddress(a: string, b: string): boolean {
 }
 
 export function isCloudComputerName(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "" && value.trim().length <= 40;
+  return typeof value === "string" && value.trim() !== "" && value.trim().length <= 40 && !hasRefusedNameChar(value);
 }
 
 export function isPosixAbsPath(value: unknown): value is string {
@@ -644,7 +645,7 @@ export function isPosixAbsPath(value: unknown): value is string {
 
 /** 与互联电脑上的助手同一条 */
 export function isSharedWorkspaceName(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "" && value.trim().length <= 80;
+  return typeof value === "string" && value.trim() !== "" && value.trim().length <= 80 && !hasRefusedNameChar(value);
 }
 
 function isId(value: unknown): value is string {
@@ -715,18 +716,24 @@ export function isCloudAttachDirArgs(value: unknown): value is CloudAttachDirArg
 export const PERSON_NAME_MAX = 40;
 
 /**
- * 与互联电脑上助手的 clean_person_name 同一条：
- * - bad-char：控制字符、落单的代理项（写不成 UTF-8）、改写文字方向的控制符（会把名字周围的界面文字倒过来显示）；
+ * 新起一个名字时，与互联电脑上助手的 name-set 同一条：
+ * - bad-char：name-chars.ts 那张表里的字（控制字符、行 / 段分隔符、改写文字方向的控制符、落单的代理项）；
  * - invisible：去掉格式字符与空白后没有看得见的字。
  * 格式字符本身不拒（零宽连接符是 emoji 序列与一些文字的正当组成）；查重时助手忽略它们，所以造不出「看着一样」的新名字
  */
 export type PersonNameProblem = "empty" | "bad-char" | "too-long" | "invisible";
 
 export function personNameProblem(value: string): PersonNameProblem | null {
+  return nameShapeProblem(value, hasRefusedNameChar);
+}
+
+// eslint-disable-next-line no-control-regex
+const STORED_BAD_CHAR = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|\p{Cs}/u;
+
+function nameShapeProblem(value: string, refused: (text: string) => boolean): PersonNameProblem | null {
   const trimmed = value.trim();
   if (trimmed === "") return "empty";
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|\p{Cs}/u.test(trimmed)) return "bad-char";
+  if (refused(trimmed)) return "bad-char";
   if ([...trimmed].length > PERSON_NAME_MAX) return "too-long";
   if (trimmed.replace(/[\p{Cf}\s]/gu, "") === "") return "invisible";
   return null;
@@ -741,8 +748,14 @@ export function personNameKey(name: string): string {
   return name.normalize("NFKC").replace(/[\p{Cf}\s]/gu, "").toUpperCase().toLowerCase();
 }
 
-export function isPersonName(value: unknown): value is string {
+/** 要新起、要交给助手写下的名字 */
+export function isNewPersonName(value: unknown): value is string {
   return typeof value === "string" && personNameProblem(value) === null;
+}
+
+/** 读回来的名字（助手的 clean_person_name 同一条）：比新起名字宽，早先存下的带行分隔符等的名字照常认 */
+export function isPersonName(value: unknown): value is string {
+  return typeof value === "string" && nameShapeProblem(value, (text) => STORED_BAD_CHAR.test(text)) === null;
 }
 
 /** 客户端用随机数生成；与互联电脑上的助手同一条 */
@@ -772,7 +785,7 @@ export function isCloudUnlinkArgs(value: unknown): value is CloudUnlinkArgs {
 
 export function isCloudSetNameArgs(value: unknown): value is CloudSetNameArgs {
   if (typeof value !== "object" || value === null) return false;
-  return isId(Reflect.get(value, "computerId")) && isPersonName(Reflect.get(value, "name"));
+  return isId(Reflect.get(value, "computerId")) && isNewPersonName(Reflect.get(value, "name"));
 }
 
 export function isCloudAdoptArgs(value: unknown): value is CloudAdoptArgs {
@@ -1163,7 +1176,7 @@ export function isCloudAddNamedArgs(value: unknown): value is CloudAddNamedArgs 
   if (typeof value !== "object" || value === null) return false;
   const identity: unknown = Reflect.get(value, "identity");
   if (typeof identity !== "object" || identity === null) return false;
-  const named = "name" in identity && !("personId" in identity) && isPersonName(Reflect.get(identity, "name"));
+  const named = "name" in identity && !("personId" in identity) && isNewPersonName(Reflect.get(identity, "name"));
   const adopted = "personId" in identity && !("name" in identity) && isPersonId(Reflect.get(identity, "personId"));
   const run: unknown = Reflect.get(value, "run");
   return isCloudComputerDraft(Reflect.get(value, "draft")) && (named || adopted) && (run === undefined || isProgressRunId(run));

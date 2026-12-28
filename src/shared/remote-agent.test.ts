@@ -20,7 +20,6 @@ import {
   remotePickerPlan,
   runnableProviderIds,
   runnerFileName,
-  runnersToRemove,
   runnerTargetOfUname,
   runnerCoversOs,
   AGENT_LOG_HEADER,
@@ -62,23 +61,6 @@ describe("执行器的文件名", () => {
     ok(!isRunnerBuild({ version: 1, target: { os: "win32", arch: "x64" }, sha256: SHA, bytes: 10, gzSha256: SHA, gzBytes: 5 }));
     ok(!isRunnerBuild({ version: 1, target: { os: "linux", arch: "x64" }, sha256: "zz", bytes: 10, gzSha256: SHA, gzBytes: 5 }));
     ok(!isRunnerBuild({ version: 1, target: { os: "linux", arch: "x64" }, sha256: SHA, bytes: 0, gzSha256: SHA, gzBytes: 5 }));
-  });
-});
-
-describe("runnersToRemove：装好我这份之后删哪些", () => {
-  const v = (version: number, sha: string): string => runnerFileName({ version, target: { os: "linux", arch: "x64" }, sha256: sha.repeat(64).slice(0, 64) });
-  const mine = v(2, "b");
-  it("没有回合在用、版本不高于我的别的份都删", () => {
-    deepStrictEqual(runnersToRemove([v(1, "a"), v(2, "c"), mine], mine, new Set()), [v(1, "a"), v(2, "c")]);
-  });
-  it("还有回合在用的那份留着：那一轮在旧份上跑完", () => {
-    deepStrictEqual(runnersToRemove([v(1, "a"), mine], mine, new Set([v(1, "a")])), []);
-  });
-  it("更新的应用传上来的更高版本留着，认不出的名字不碰", () => {
-    deepStrictEqual(runnersToRemove([v(3, "d"), "notes.txt", mine], mine, new Set()), []);
-  });
-  it("我自己的名字认不出就什么都不删", () => {
-    deepStrictEqual(runnersToRemove([v(1, "a")], "garbage", new Set()), []);
   });
 });
 

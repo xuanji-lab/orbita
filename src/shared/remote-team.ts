@@ -8,9 +8,10 @@
  */
 import {
   isCloudComputerDraft,
+  isNewPersonName,
   isPersonId,
-  isPersonName,
   isProgressRunId,
+  personNameProblem,
   type CloudComputer,
   type CloudComputerDraft,
   type CloudUnreachable,
@@ -39,7 +40,7 @@ export function isTeamComputerId(value: unknown): value is string {
 export const TEAM_NAME_MAX = 40;
 
 export function isTeamName(value: unknown): value is string {
-  return typeof value === "string" && isPersonName(value) && [...value.trim()].length <= TEAM_NAME_MAX;
+  return typeof value === "string" && personNameProblem(value) === null && [...value.trim()].length <= TEAM_NAME_MAX;
 }
 
 export interface TeamMember {
@@ -294,7 +295,8 @@ export type TeamAddComputerResult =
 
 /** 删干净了的电脑 / 还没删的电脑（连不上），都是团队电脑 id */
 export type TeamRemoveMemberResult =
-  | { ok: true; teams: CloudTeams; done: string[]; pending: string[] }
+  /** noKey = 删过了、可那台上没找到对方的钥匙（什么都没删）；对方要是另有能连上的钥匙，照样能连 */
+  | { ok: true; teams: CloudTeams; done: string[]; pending: string[]; noKey: string[] }
   | { ok: false; failure: TeamFailure; detail: string };
 
 export interface TeamInvite {
@@ -341,7 +343,7 @@ export function isTeamSyncArgs(value: unknown): value is TeamSyncArgs {
 }
 
 export function isTeamCreateArgs(value: unknown): value is TeamCreateArgs {
-  return isObject(value) && isTeamName(Reflect.get(value, "name")) && isPersonName(Reflect.get(value, "myName"));
+  return isObject(value) && isTeamName(Reflect.get(value, "name")) && isNewPersonName(Reflect.get(value, "myName"));
 }
 
 export function isTeamRenameArgs(value: unknown): value is TeamRenameArgs {
@@ -379,7 +381,7 @@ export function isTeamInviteWithdrawArgs(value: unknown): value is TeamInviteWit
 export function isTeamJoinArgs(value: unknown): value is TeamJoinArgs {
   if (!isObject(value)) return false;
   const run: unknown = Reflect.get(value, "run");
-  return isCloudComputerDraft(Reflect.get(value, "draft")) && isPersonName(Reflect.get(value, "name")) && (run === undefined || isProgressRunId(run));
+  return isCloudComputerDraft(Reflect.get(value, "draft")) && isNewPersonName(Reflect.get(value, "name")) && (run === undefined || isProgressRunId(run));
 }
 
 // ---- 页面用的纯函数（brief 39 只依赖这些） ----

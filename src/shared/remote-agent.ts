@@ -3,7 +3,7 @@
  *
  * 跑它的是「执行器」（runner）：本应用的回合引擎打成的单个可执行文件，按内容哈希命名放在那个账号的
  * `~/.orbita-shared/runner/` 下。每个应用只认自己带的那一份，所以新旧应用各用各的；新的那份传上去之后，
- * 没有回合在用、版本不高于它的旧份才删。
+ * 助手删掉没有回合在用、版本更低的；同一版本、内容不同的（别的构建）最近用过的留着，规则在助手的 prune_runners。
  *
  * 一条会话的引擎在开它时定下，之后不换：Claude Code 开的只接着用 Claude Code，用自己模型开的只接着用自己的模型。
  * 密钥随每一轮经 ssh 的标准输入交给那一轮的进程，只在它的内存里；助手从不把它写进文件、命令行或环境。
@@ -94,20 +94,6 @@ export function parseRunnerFileName(name: string): ParsedRunnerName | null {
   const [, version, os, arch, shaPrefix] = match;
   if (version === undefined || os === undefined || arch === undefined || shaPrefix === undefined) return null;
   return { version: Number(version), target: { os: os as RunnerOs, arch: arch as RunnerArch }, shaPrefix };
-}
-
-/**
- * 装好我这一份之后删哪些：没有回合在用、版本不高于我的别的份。更新的应用传上来的更高版本留着——
- * 删了它，那个应用下一次发话又得重传。认不出的名字不碰。
- */
-export function runnersToRemove(installed: readonly string[], mine: string, inUse: ReadonlySet<string>): string[] {
-  const own = parseRunnerFileName(mine);
-  if (own === null) return [];
-  return installed.filter((name) => {
-    if (name === mine || inUse.has(name)) return false;
-    const parsed = parseRunnerFileName(name);
-    return parsed !== null && parsed.version <= own.version;
-  });
 }
 
 /** 一次传多少（压缩后的字节）。base64 之后约 5.6 MB 一次 ssh，远在助手 16 MiB 的上限以内 */
