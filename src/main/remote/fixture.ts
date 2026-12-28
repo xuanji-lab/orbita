@@ -2387,17 +2387,18 @@ export class RemoteChatFixture {
 
   private readonly breaksTried = new Set<string>();
 
-  /** 设置页「装 Orbita」：放过的那台只核对一下；studio 第一次传到一多半断掉 */
+  /** 设置页「装 Orbita」：放过的那台只核对一下；studio 第一次传到一多半断掉；名字带 putbreaks 的（加电脑时用）每次都断 */
   async prepareRunner(name: string, onInstall: (state: RunnerInstallState) => void): Promise<RunnerPrepareResult> {
     const host = fixtureOriginalName(name);
     FIXTURE_STANDING_DONE.add(host);
-    if (fixtureRunnerReady(host)) {
+    const alwaysBreaks = host.includes("putbreaks");
+    if (fixtureRunnerReady(host) && !alwaysBreaks) {
       onInstall({ phase: "preparing" });
       await new Promise((resolve) => setTimeout(resolve, 800));
       onInstall({ phase: "ready" });
       return { ok: true };
     }
-    const breaks = FIXTURE_UPLOAD_BREAKS.has(host) && !this.breaksTried.has(host);
+    const breaks = alwaysBreaks || (FIXTURE_UPLOAD_BREAKS.has(host) && !this.breaksTried.has(host));
     this.breaksTried.add(host);
     return fixtureInstall(host, onInstall, { buildTimesOut: false, breakAt: breaks ? 60 : null });
   }

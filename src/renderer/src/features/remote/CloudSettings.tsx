@@ -1006,7 +1006,7 @@ function SavedBody(props: {
                 </span>
               </span>
               <div className="cl-row-under">
-                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} asked={asksAgent} onRecheck={reprobe} />
+                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} asked={asksAgent} orbitaRow={tab === "agents"} onRecheck={reprobe} />
               </div>
             </div>
           ) : (

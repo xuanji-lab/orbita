@@ -474,7 +474,8 @@ describe("页面：照卡上已有的行、键与样子", () => {
 
   it("选择器只列给它的那几种，三个一排，「装」在最后一排的右端", () => {
     const picker = readSource(new URL("./AgentPicker.tsx", import.meta.url));
-    ok(picker.includes("only.includes(choice.id)"));
+    ok(picker.includes("{ only: props.only }"));
+    ok(readSource(new URL("./agent-choices.ts", import.meta.url)).includes("only.includes(choice.id)"));
     ok(picker.includes("{index === rows.length - 1 &&"));
   });
 
@@ -483,12 +484,24 @@ describe("页面：照卡上已有的行、键与样子", () => {
     ok(/\.cl-row\[data-agent="orbita"\] > \.cl-row-text \{\s*flex-basis: 16em;/.test(css));
   });
 
-  it("电脑卡上那块「装哪种智能体」也是一条规矩：有 Orbita 那一行就不列 Orbita，进度与出错只在那一行上", () => {
+  it("电脑卡上那块「装哪种智能体」也是一条规矩：Orbita 那一行就在眼前（开着「智能体」页）才不列 Orbita，进度与出错只在那一行上；别的页、加电脑的流程里看不到那一行，选择器自己说、自己重试", () => {
+    const settings = readSource(new URL("./CloudSettings.tsx", import.meta.url));
+    ok(/<AgentTeachStep [^>]*\borbitaRow=\{tab === "agents"\}[^>]*\/>/.test(settings), "电脑卡上那块只在开着「智能体」页时说有 Orbita 那一行");
+    ok(/\{tab === "agents" && \(\s*<AgentsPanel/.test(settings), "Orbita 那一行只在「智能体」页上");
+    const panel = readSource(new URL("./AgentsPanel.tsx", import.meta.url));
+    ok(/<AgentPicker[^>]*\n\s*orbitaRow\n/.test(panel), "「智能体」页里的选择器要说有 Orbita 那一行");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
+    const flow = join.slice(join.indexOf("<AgentTeachStep"), join.indexOf("/>", join.indexOf("<AgentTeachStep")));
+    ok(!flow.includes("orbitaRow"), "加电脑的流程里没有 Orbita 那一行");
+    ok(join.includes("orbitaRow={props.orbitaRow === true}"));
     const picker = readSource(new URL("./AgentPicker.tsx", import.meta.url));
     const body = picker.slice(picker.indexOf("export function AgentPicker("));
-    ok(/const orbitaRow = orbitaStateOf\(props\.probe, /.test(body));
-    ok(body.includes('!(orbitaRow && choice.id === "orbita")'));
-    ok(!body.includes("progressText(") && !body.includes("installFailedText("));
+    ok(body.includes("orbitaRow: props.orbitaRow === true"));
+    ok(/view\.orbita === "failed" && [^\n]*<StepSay bad>\{installFailedText\(install, computer, supply, t\)\}<\/StepSay>/.test(body), "没放成的原因在选择下面一行");
+    ok(/view\.orbita === "installing" && [^\n]*progressText\(install, computer, t\)/.test(body), "正在放的进度在选择下面一行");
+    ok(/const run = \(\): void => \{\s*if \(chosen === "orbita"\) \{\s*prepare\(\);/.test(body), "同一个「装」对 Orbita 就是再放一次");
+    ok(/disabled=\{!view\.install\.enabled\} onClick=\{run\}/.test(body));
+    ok(body.includes("onPick={(clicked) => setPicked(pickInView(view, clicked.id))}"), "点一下从眼前当选的那个算起（pickInView）");
   });
 
   it("跑完的更新在卡收起时才告诉主进程看过了", () => {
