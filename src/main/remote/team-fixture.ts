@@ -36,8 +36,8 @@ const NIGHT_LAB = "pc-0f0f0f0f0003";
 /** 「Night Shift」在 labbox 上的那个账号在本机的 id（设置页的 fixture 里没有它：那份名单是按旧的一台一个账号列的） */
 export const FIXTURE_NIGHT_LOCAL_ID = "labbox-night";
 
-function member(seed: string, name: string, role: TeamRole): TeamMember {
-  return { id: fixturePersonId(seed), name, role, picture: null, hasKey: true };
+function member(seed: string, name: string, role: TeamRole, hasKey = true): TeamMember {
+  return { id: fixturePersonId(seed), name, role, picture: null, hasKey };
 }
 
 function byName<T extends { name: string; id: string }>(items: T[]): T[] {
@@ -56,7 +56,7 @@ export class TeamFixture {
       {
         id: FIXTURE_TEAM_ONE,
         name: "Orbit Lab",
-        members: byName([member("me", "Alex Lin", "manager"), member("sam", "Sam Lee", "inviter"), member("zhou", "周航", "member"), member("jordan", "jordan", "member")]),
+        members: byName([member("me", "Alex Lin", "manager"), member("sam", "Sam Lee", "inviter"), member("zhou", "周航", "member"), member("jordan", "jordan", "member", false)]),
         computers: [{ id: GPU, name: "gpubox", account: "dev", addresses: ["dev@100.64.0.10"], localId: "gpubox", contact: online }, lab],
         removals: [{ personId: fixturePersonId("kai"), name: "Kai", removedAt: now - HOUR_MS, pending: [LAB] }],
         conflicts: [],
@@ -175,7 +175,7 @@ export class TeamFixture {
       members: team.members.filter((each) => each.id !== personId),
       removals: pending.length === 0 ? team.removals : [...team.removals, { personId, name: target.name, removedAt: Date.now(), pending }],
     });
-    return { ok: true, teams: this.changed(), done, pending };
+    return { ok: true, teams: this.changed(), done, pending, noKey: target.hasKey ? [] : done };
   }
 
   removeComputer(teamId: string, computerId: string): TeamResult {

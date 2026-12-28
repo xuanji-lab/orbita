@@ -13,6 +13,7 @@ import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { CloudTeams } from "../../shared/remote-team.ts";
 import { teamOfLocalComputer } from "../../shared/remote-team.ts";
 import { computerLinks } from "../../shared/remote-links.ts";
+import { oneLineName } from "../../shared/name-chars.ts";
 import type { LinkWords } from "../../shared/remote-link-words.ts";
 import { LINKED_READ_MAX_BYTES, LINKED_WRITE_MAX_BYTES, type LinkedAction, type LinkedOutcome } from "../../shared/linked-computer.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -47,6 +48,7 @@ export function computerFacts(input: {
   ownModel: boolean;
 }): LinkedComputerFacts {
   const { computer, probe } = input;
+  const teamName = input.teams === null ? undefined : teamOfLocalComputer(input.teams, computer.id)?.team.name;
   const parsed = parseSshAddress(computer.ssh);
   const reached = probe !== null && probe.reachable ? probe : null;
   const lines = reached?.lines ?? computer.roster?.lines ?? [];
@@ -54,12 +56,12 @@ export function computerFacts(input: {
   const kind = lines.find((line) => sameSshAddress(line.address, computer.ssh))?.kind ?? (route !== null && sameSshAddress(route.address, computer.ssh) ? route.kind : null);
   const workspaces: LinkedWorkspace[] = (input.snapshot?.workspaces ?? [])
     .filter((workspace) => workspace.host === computer.name && workspace.missing !== true)
-    .map((workspace) => ({ name: workspace.name, dir: workspace.dir, attached: (workspace.attached ?? []).map((entry) => entry.dir) }));
+    .map((workspace) => ({ name: oneLineName(workspace.name), dir: workspace.dir, attached: (workspace.attached ?? []).map((entry) => entry.dir) }));
   return {
     id: computer.id,
-    name: computer.name,
+    name: oneLineName(computer.name),
     ssh: computer.ssh,
-    team: input.teams === null ? null : (teamOfLocalComputer(input.teams, computer.id)?.team.name ?? null),
+    team: teamName === undefined ? null : oneLineName(teamName),
     account: parsed.ok ? parsed.address.user : null,
     os: reached !== null && reached.python3 ? reached.os : (computer.roster?.os ?? "unknown"),
     line: { kind, address: computer.ssh },
@@ -241,7 +243,7 @@ export class LinkedComputersService {
     if (this.deps.exec === null) return { ok: true, text: fixtureRead(computer, path) };
     const place = path.startsWith("/") ? workspacePlace(computer.workspaces, path) : null;
     if (place !== null) {
-      const data = await this.call(computer, "tree-read", { dir: place.dir, root: place.root, path, offset: 0, length: LINKED_READ_MAX_BYTES }, 60_000);
+      const data = await this.call(computer, "tree-read", { dir: place.dir, root: place.root, path, offset: 0, length: LINKED_READ_MAX_BYTES, via: "agent" }, 60_000);
       const encoded = typeof data === "object" && data !== null ? Reflect.get(data, "data") : null;
       const size = typeof data === "object" && data !== null ? Reflect.get(data, "size") : null;
       const bytes = Buffer.from(typeof encoded === "string" ? encoded : "", "base64");

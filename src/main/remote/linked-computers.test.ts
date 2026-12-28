@@ -181,6 +181,9 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
   test("点了不碰的地方：不连那台电脑就拒；cwd 落在那里也拒", async () => {
     const before = rig.calls();
     assert.equal(await fails(service(rig.exec).handle(run("cat ~/.orbita-shared/people.json"))), PROTECTED_REFUSAL);
+    for (const command of ["ls ~/.ssh", 'cat "$HOME/.ssh/id_ed25519"', "tar czf /tmp/k.tgz /home/team/.ssh"]) {
+      assert.equal(await fails(service(rig.exec).handle(run(command))), PROTECTED_REFUSAL, command);
+    }
     assert.equal(await fails(service(rig.exec).handle(run("ls", { cwd: "~/.ssh" }))), PROTECTED_REFUSAL);
     assert.equal(rig.calls(), before);
   });
@@ -331,6 +334,34 @@ describe("助手自己按 realpath 拒 ~/.ssh 与 Claude Code 的会话记录（
       assert.equal(await helperCode("agent-write", fresh, "x"), "protected", `${what}（新建）`);
       assert.equal(await readFile(existing, "utf8"), before, what);
       await assert.rejects(stat(fresh), what);
+    }
+  });
+
+  test("共享工作区就是家目录、或把 ~/.ssh 附加进来：智能体经 tree-read 读那里同样 protected；文件面板（人）照旧能读", async () => {
+    await writeFile(join(rig.home, ".ssh", "id_test"), "PRIVATE\n");
+    const shared = join(rig.home, ".orbita-shared", "workspaces.json");
+    const before = await readFile(shared, "utf8");
+    try {
+      await writeFile(
+        shared,
+        JSON.stringify({ workspaces: [{ id: "ws-0123456789ab", dir: rig.home, name: "home", attached: [{ dir: join(rig.home, ".ssh"), addedBy: { id: "aa".repeat(16) }, addedAt: 1 }] }] }),
+      );
+      const homeFacts = (): LinkedComputerFacts => ({ ...facts(), workspaces: [{ name: "home", dir: rig.home, attached: [join(rig.home, ".ssh")] }] });
+      const recorder = recording(rig.exec);
+      const svc = new LinkedComputersService({ facts: async () => [homeFacts()], exec: recorder.exec, words: async () => LINK_WORDS_EN });
+      for (const [path, workspace] of [[join(rig.home, ".ssh", "id_test"), undefined], [".ssh/id_test", "home"], [join(rig.home, ".claude", "projects", "-p", "s.jsonl"), undefined]] as const) {
+        const error = await fails(svc.handle({ action: "read", computer: "gpu-box", path, ...(workspace === undefined ? {} : { workspace }) }));
+        assert.equal(error, PROTECTED_REFUSAL, path);
+      }
+      assert.ok(recorder.helperCalls.includes("tree-read"), "went through tree-read, not refused by the literal check");
+      const helper = await ensureHelper(rig.exec, SSH);
+      const asPerson = await callHelper<{ data: string }>(rig.exec, SSH, helper, {
+        cmd: "tree-read",
+        args: { dir: rig.home, root: join(rig.home, ".ssh"), path: join(rig.home, ".ssh", "id_test"), offset: 0, length: 100 },
+      });
+      assert.equal(Buffer.from(asPerson.data, "base64").toString("utf8"), "PRIVATE\n");
+    } finally {
+      await writeFile(shared, before);
     }
   });
 

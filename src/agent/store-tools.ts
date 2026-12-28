@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PreferenceWriteOutcome } from "../shared/agent-ipc.ts";
+import { oneLineName } from "../shared/name-chars.ts";
 import { RequestBroker } from "./request-broker.ts";
 
 /**
@@ -50,7 +51,7 @@ export function storeToolsGuideline(
       ? 'This session does NOT belong to any workspace (it was not opened inside one): create_skill with scope "workspace" will be rejected — use "global".'
       : workspace.name === undefined
         ? 'This session belongs to a workspace whose name is not available here; scope "workspace" is allowed.'
-        : `This session belongs to workspace "${workspace.name}"; skills with scope "workspace" are listed only in that workspace's sessions.`;
+        : `This session belongs to workspace "${oneLineName(workspace.name)}"; skills with scope "workspace" are listed only in that workspace's sessions.`;
   // 常驻规则落点：有工作区 = cwd 下的 AGENTS.md（文件不存在也要把路径写进提示词，
   // 并说明可以新建）；无工作区 = 没有项目规则文件，让模型问用户，别自己挑地方
   const rulesDestination =

@@ -73,9 +73,12 @@ export function protectedPathText(path: string): boolean {
   return first.startsWith(".claude") && second === "projects";
 }
 
-/** 命令里点了不碰的地方的名字：一眼看得出的拦下（拦不住变着法写的，报告里照实说） */
+/** ~/.ssh、$HOME/.ssh、${HOME}/.ssh 或一个绝对路径里的 /.ssh，后面是路径的结尾或下一段 */
+const SSH_DIR_IN_COMMAND = /(?:^|[\s'"`=:;|&(<>])(?:~|\$HOME|\$\{HOME\}|\/[^\s'"`;|&()<>]*)?\/\.ssh(?=$|[/\s'"`;|&()<>])/;
+
+/** 命令里照直写出了不碰的地方：拦下这几种明显的失误。不是沙箱，变着法写的拦不住，工具说明里照实说 */
 export function commandTouchesProtected(command: string): boolean {
-  return /\.orbita-shared/.test(command) || /\.claude[^\s/'"]*\/projects/.test(command) || /authorized_keys/.test(command);
+  return /\.orbita-shared/.test(command) || /\.claude[^\s/'"]*\/projects/.test(command) || /authorized_keys/.test(command) || SSH_DIR_IN_COMMAND.test(command);
 }
 
 export const PROTECTED_REFUSAL =

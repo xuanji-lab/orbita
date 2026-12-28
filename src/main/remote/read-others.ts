@@ -20,6 +20,7 @@ import {
   type RemoteWorkspace,
 } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
+import { oneLineName } from "../../shared/name-chars.ts";
 import { briefingText, numberRounds, roundsText, type MyCloudSessionsReader } from "../session/read-task.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
@@ -133,19 +134,20 @@ export function ago(ms: number): string {
 
 /** 别人写的字符串（标题、名字）一律按 JSON 字符串引起来：换行、引号都转义，不会断开我们的格式 */
 const quoted = (text: string): string => JSON.stringify(text);
+const named = (text: string): string => quoted(oneLineName(text));
 
 const isMine = isMyRemoteSession;
 
 function authorPhrase(workspace: RemoteWorkspace, session: RemoteSessionSummary): string {
   if (session.author === null) return "unsigned (no name recorded; started through Orca or the command line)";
-  if (isMine(workspace, session)) return `by you (${quoted(session.author.name)})`;
-  return `by ${quoted(session.author.name)}`;
+  if (isMine(workspace, session)) return `by you (${named(session.author.name)})`;
+  return `by ${named(session.author.name)}`;
 }
 
 function wherePhrase(workspace: RemoteWorkspace, session: RemoteSessionSummary, now: number): string {
   const origin = session.origin;
   if (origin === undefined) return "runs on the linked computer";
-  const whose = isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s computer`;
+  const whose = isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${named(session.author.name)}'s computer`;
   const copy = `read-only copy from ${whose}, synced ${ago(now - origin.syncedAt)}, owner ${origin.ownerOnline ? "online" : "offline"}${origin.archived === true ? `, ${ARCHIVED_SHORT}` : ""}${origin.chat === true ? `, ${CHAT_SHORT}` : ""}`;
   return origin.readable ? copy : `${copy}, ${UNSUPPORTED_SHORT}`;
 }
@@ -228,7 +230,7 @@ function groupedLines(
       const shown = here.filter((entry) => kept.has(entry.ref)).sort(listingOrder);
       const missing = workspace.missing === true ? " · its folder no longer exists on the linked computer" : "";
       const unnamed = workspace.me === null || workspace.me === "" ? " · you have not chosen a name on this linked computer, so none of its sessions are marked as yours" : "";
-      lines.push(`  Shared workspace ${quoted(workspace.name)} (${quoted(workspace.dir)}) · ${countLabel(here.length)}${missing}${unnamed}`);
+      lines.push(`  Shared workspace ${named(workspace.name)} (${quoted(workspace.dir)}) · ${countLabel(here.length)}${missing}${unnamed}`);
       for (const entry of shown) lines.push(sessionLine(entry, now));
       if (shown.length < here.length) lines.push(`    (+${here.length - shown.length} older not listed)`);
     }
@@ -251,7 +253,7 @@ export function buildCloudIndex(listing: CloudListing, now: number, person?: str
     const names = [...new Set(others.flatMap((entry) => (entry.session.author === null ? [] : [entry.session.author.name])))];
     lines.push(
       `No teammate's session on the linked computers is signed by a name containing ${quoted(person)}.` +
-        (names.length === 0 ? " No teammate's session here carries a name at all." : ` Names that do appear: ${names.map(quoted).join(", ")}.`) +
+        (names.length === 0 ? " No teammate's session here carries a name at all." : ` Names that do appear: ${names.map(named).join(", ")}.`) +
         " If that person's work is not here, it was not shared to a linked computer.",
     );
     if (mineCount > 0) lines.push(MINE_ELSEWHERE(mineCount));
@@ -283,16 +285,16 @@ function hostHeading(host: string, workspaces: readonly RemoteWorkspace[], listi
   const offline = workspaces.find((workspace) => workspace.connection.status === "offline");
   if (workspaces.length === 0) {
     return failure === undefined
-      ? `Linked computer ${quoted(host)}: no shared workspaces on it.`
-      : `Linked computer ${quoted(host)} could not be reached — ${failurePhrase(failure.reason, failure.detail)}. Nothing from it has been synced, so its sessions cannot be listed.`;
+      ? `Linked computer ${named(host)}: no shared workspaces on it.`
+      : `Linked computer ${named(host)} could not be reached — ${failurePhrase(failure.reason, failure.detail)}. Nothing from it has been synced, so its sessions cannot be listed.`;
   }
   if (offline !== undefined && offline.connection.status === "offline") {
     const reason = failure === undefined ? failurePhrase(offline.connection.reason, "") : failurePhrase(failure.reason, failure.detail);
     const last = offline.connection.syncedAt === null ? "never synced" : `from the last successful sync ${ago(now - offline.connection.syncedAt)}`;
-    return `Linked computer ${quoted(host)} could not be reached — ${reason}. The sessions below are ${last} and cannot be read until it is reachable again.`;
+    return `Linked computer ${named(host)} could not be reached — ${reason}. The sessions below are ${last} and cannot be read until it is reachable again.`;
   }
   const synced = workspaces[0]?.connection;
-  return `Linked computer ${quoted(host)}${synced?.status === "online" ? ` (synced ${ago(now - synced.syncedAt)})` : ""}`;
+  return `Linked computer ${named(host)}${synced?.status === "online" ? ` (synced ${ago(now - synced.syncedAt)})` : ""}`;
 }
 
 /** person 收窄落空时也要说清各台互联电脑的连接状态：漏的可能只是连不上的那台上的 */
@@ -305,17 +307,17 @@ function hostStatusLines(listing: CloudListing, now: number): string[] {
 
 function sessionHeader(entry: Entry, roundCount: number, now: number, fixture: boolean, token: string): string {
   const { workspace, session } = entry;
-  const who = session.author === null ? "an unsigned author (no name recorded)" : isMine(workspace, session) ? `you (${quoted(session.author.name)})` : quoted(session.author.name);
+  const who = session.author === null ? "an unsigned author (no name recorded)" : isMine(workspace, session) ? `you (${named(session.author.name)})` : named(session.author.name);
   const origin = session.origin;
   const runs =
     origin === undefined
       ? `Runs on the linked computer · state: ${session.state}`
-      : `Runs on ${isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s own computer`}; this is a read-only copy synced ${ago(now - origin.syncedAt)} (${iso(origin.syncedAt)}) · owner ${origin.ownerOnline ? "online" : "offline — the copy may be behind what they have"}${origin.archived === true ? ` · ${ARCHIVED_SHORT}` : ""}${origin.chat === true ? ` · ${CHAT_SHORT}` : ""}`;
+      : `Runs on ${isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${named(session.author.name)}'s own computer`}; this is a read-only copy synced ${ago(now - origin.syncedAt)} (${iso(origin.syncedAt)}) · owner ${origin.ownerOnline ? "online" : "offline — the copy may be behind what they have"}${origin.archived === true ? ` · ${ARCHIVED_SHORT}` : ""}${origin.chat === true ? ` · ${CHAT_SHORT}` : ""}`;
   return [
     `Session on a linked computer · read-only, not imported${fixture ? " · development fixture data" : ""}.`,
     `Title: ${quoted(session.title)}`,
-    `Author: ${session.author === null ? "unsigned (started through Orca or the command line)" : isMine(workspace, session) ? `you (${quoted(session.author.name)})` : quoted(session.author.name)}`,
-    `Linked computer: ${quoted(workspace.host)} · Shared workspace: ${quoted(workspace.name)} (${quoted(workspace.dir)})`,
+    `Author: ${session.author === null ? "unsigned (started through Orca or the command line)" : isMine(workspace, session) ? `you (${named(session.author.name)})` : named(session.author.name)}`,
+    `Linked computer: ${named(workspace.host)} · Shared workspace: ${named(workspace.name)} (${quoted(workspace.dir)})`,
     runs,
     `Last activity ${iso(session.lastActiveAt)} (${ago(now - session.lastActiveAt)}) · ${roundCount} rounds · ref: ${entry.ref}`,
     `Read from the linked computer as of ${iso(now)}; the session may have progressed since.`,

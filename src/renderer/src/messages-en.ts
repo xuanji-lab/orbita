@@ -6731,6 +6731,8 @@ export const en = {
     removeAsk: (name: string) => `Remove ${name} from the team? Their keys are deleted on every computer of the team. Sessions they started stay.`,
     removeConfirm: "Remove",
     pending: (name: string, computers: string) => `${name} is not yet removed on ${computers}. It finishes by itself once connected.`,
+    removedNoKey: (name: string, computers: string) =>
+      `${name} is off the roster, but no key of theirs was found on ${computers}, so nothing was deleted there; to cut them off, remove their public key there by hand.`,
     listSeparator: ", ",
     contact: {
       online: "Reachable.",

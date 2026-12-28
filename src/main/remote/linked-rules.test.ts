@@ -94,10 +94,24 @@ describe("不碰的地方：~/.orbita-shared、~/.claude*/projects、~/.ssh", ()
   });
 
   test("命令：点了那几个名字的拦下，平常的命令放行", () => {
-    for (const command of ["cat ~/.orbita-shared/people.json", "rm -rf ~/.claude/projects/-x", "echo k >> ~/.ssh/authorized_keys", "ls $HOME/.claude-team/projects"]) {
+    for (const command of [
+      "cat ~/.orbita-shared/people.json",
+      "rm -rf ~/.claude/projects/-x",
+      "echo k >> ~/.ssh/authorized_keys",
+      "ls $HOME/.claude-team/projects",
+      "cat ~/.ssh/config",
+      "ls ~/.ssh",
+      "cat ~/.ssh/id_ed25519",
+      'cat "$HOME/.ssh/id_ed25519"',
+      "tar czf k.tgz ${HOME}/.ssh",
+      "cd /home/lab/.ssh && ls",
+      "cp /root/.ssh/id_rsa .",
+      "ls -la ~/.ssh;",
+      "find / -path '*/x' -o -path /home/lab/.ssh/",
+    ]) {
       assert.equal(commandTouchesProtected(command), true, command);
     }
-    for (const command of ["ls ~/.claude", "cat ~/.ssh/config", "python3 train.py", "ls ~/projects"]) {
+    for (const command of ["ls ~/.claude", "python3 train.py", "ls ~/projects", "cat ~/work/.sshx", "ls ~/notes/.sshrc", "echo build.ssh", "ssh-keygen -l -f key.pub", "ls /etc/ssh"]) {
       assert.equal(commandTouchesProtected(command), false, command);
     }
   });

@@ -6,8 +6,8 @@
  * authorized_keys 与中转站的转发钥匙 orbita_relay（没有才生成，从不覆盖）：加公钥只追加；邀请码的临时钥那一行只能跑登记命令，用掉、撤回、过期就删；
  * 移除一个人只删只记在他名下的钥的行。改写时其余行逐字节不动、先留备份。不读私钥；
  * 不碰 ~/.claude 里除 sessions 外的任何文件。各台主机的家目录可以不同：远端路径都在这里展开 ~，客户端从不传家目录。
- * 例外是 agent-run / agent-read / agent-write：本机智能体以这个账号的身份动手，命令原样交给 /bin/sh -c（不经拼接），
- * 读写拒掉助手自己的数据、Claude Code 的会话记录与 ~/.ssh。
+ * 例外是 agent-run / agent-read / agent-write：本机智能体以这个账号的身份动手，命令原样交给 /bin/sh -c（不经拼接、不查内容，
+ * 有这个账号的全部权限；照直点了不碰的地方的几种明显失误由客户端拦），agent-read / agent-write 拒掉助手自己的数据、Claude Code 的会话记录与 ~/.ssh。
  */
 
 /** 改它 = 改哈希 = 服务器上多一个新文件，旧的留着不碍事 */
@@ -151,6 +151,13 @@ def harden_permissions(home):
 
 # 改写文字方向的控制符（LRE/RLE/PDF/LRO/RLO、LRI/RLI/FSI/PDI）：会把名字周围的界面文字倒过来显示，整名拒收
 BIDI_CONTROLS = frozenset(chr(code) for code in list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)))
+NAME_REFUSED_EXTRA = frozenset((chr(0x2028), chr(0x2029)))
+
+
+def name_refused(name):
+    # 新起的名字（人、团队、电脑、工作区）不收：控制字符、落单的代理项、行 / 段分隔符、改写方向的控制符
+    # （客户端 name-chars.ts 同一张表）。读回早先存下的名字不过它：那些照常认，客户端拼进给模型的字之前收成一行
+    return any(unicodedata.category(ch) in ("Cc", "Cs") or ch in BIDI_CONTROLS or ch in NAME_REFUSED_EXTRA for ch in name)
 
 
 def name_key(name):
@@ -424,7 +431,7 @@ def cmd_name_set(args):
     if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
         raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
     name = clean_person_name(args.get("name"))
-    if name is None:
+    if name is None or name_refused(name):
         raise HelperError("invalid", "name must be 1-40 characters with something visible and no control characters")
     key = name_key(name)
     home = os.path.expanduser("~")
@@ -522,16 +529,27 @@ def rewrite_authorized(home, drop, spared=frozenset(), add_line=None):
     # 删掉 drop(行) 为真的行，add_line（校验过的一行 ASCII，不带换行）不在就补在末尾；一次原子替换，别的行逐字节原样、顺序不变。
     # 回 (删了几行, 留下的行里钥匙在 spared 里的有几行, 补没补上)；文件不在回 None。
     # 是符号链接就改它指向的那个文件（链接本身不动，备份与临时文件都在它旁边）；指向的不是普通文件就不碰
-    path = os.path.realpath(authorized_keys_path(home))
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)  # 只读开就能加锁；文件本身只读（0400）也照样能整份替换
-    except FileNotFoundError:
-        return None
-    try:
+    while True:
+        path = os.path.realpath(authorized_keys_path(home))
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)  # 只读开就能加锁；文件本身只读（0400）也照样能整份替换
+        except FileNotFoundError:
+            return None
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
             raise OSError("~/.ssh/authorized_keys is not a regular file")
-        fcntl.flock(fd, fcntl.LOCK_EX)  # 与 authorize-key 的追加串行（它拿到锁后会核对文件还是不是这一个）
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        # 等锁的时候别人可能已经把文件整份换掉：锁住的是旧的那份，照它改写会丢掉新加的钥、写回刚删的行
+        try:
+            current = os.stat(path)
+            same = (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino)
+        except FileNotFoundError:
+            same = False
+        if same:
+            break
+        os.close(fd)
+    try:
         info = os.fstat(fd)
         if info.st_size > MAX_AUTHORIZED_KEYS_BYTES:
             raise OSError("~/.ssh/authorized_keys is too large")
@@ -1312,15 +1330,22 @@ def attached_view(item, names):
     return view
 
 
+def unreadable_file(name):
+    return HelperError("unreadable-file", "~/.orbita-shared/" + name + " exists but could not be read; it was left as it is")
+
+
 def read_entries_raw(home, stem):
+    # 不在 = 空；在却读不出、解不开、骨架不对：整条命令失败，原件不动（当成空写回去等于把它清掉）
     try:
         with open(os.path.join(shared_dir(home), stem + ".json"), "r", encoding="utf-8") as handle:
             raw = json.load(handle)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError):
+        raise unreadable_file(stem + ".json")
     entries = raw.get(stem) if isinstance(raw, dict) else None
     if not isinstance(entries, list):
-        return []
+        raise unreadable_file(stem + ".json")
     return [entry for entry in entries if isinstance(entry, dict)]
 
 
@@ -1349,8 +1374,8 @@ def cmd_workspace_add(args):
     name = clean_str(args.get("name"), MAX_NAME)
     if not directory.startswith("/"):
         raise HelperError("invalid", "dir must be an absolute path")
-    if not name:
-        raise HelperError("invalid", "name must not be empty")
+    if not name or name_refused(name):
+        raise HelperError("invalid", "name must not be empty or carry control or text-direction characters")
     real = os.path.realpath(directory)
     if not os.path.isdir(real):
         raise HelperError("missing", "directory does not exist: " + directory[:120])
@@ -1413,8 +1438,8 @@ def cmd_workspace_create(args):
         raise HelperError("invalid", "parent must be an absolute path")
     if not isinstance(folder, str) or folder_name_problem(folder) is not None:
         raise HelperError("invalid", "folder name not allowed")
-    if not name:
-        raise HelperError("invalid", "name must not be empty")
+    if not name or name_refused(name):
+        raise HelperError("invalid", "name must not be empty or carry control or text-direction characters")
     real_parent = os.path.realpath(parent)
     if not os.path.isdir(real_parent):
         raise HelperError("missing", "directory does not exist: " + parent[:120])
@@ -3778,8 +3803,11 @@ def cmd_tree_list(args):
 
 
 def cmd_tree_read(args):
-    # length 为 0 = 只问大小与时刻（预览缓存判断那份还新不新）
+    # length 为 0 = 只问大小与时刻（预览缓存判断那份还新不新）。via = agent：本机智能体经 linked_read_file 来读，
+    # 与 agent-read 拒同样的地方（工作区就是家目录、或把 ~/.ssh 附加进来时也一样）；人的文件面板不带它，照旧
     real, _reals = tree_target(args)
+    if args.get("via") == "agent" and agent_protected(real, os.path.expanduser("~")):
+        raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
     offset = args.get("offset")
     length = args.get("length")
     if not is_count(offset) or not is_count(length) or length > MIRROR_FILE_CHUNK:
@@ -3809,8 +3837,9 @@ def cmd_tree_read(args):
     }
 
 
-# 本机智能体经「互联」直接动手（agent-run / agent-read / agent-write）：以这个账号的身份、非交互。
-# 助手自己的数据（~/.orbita-shared）、Claude Code 的会话记录（~/.claude*/projects）与 ~/.ssh 不经这几件读写：
+# 本机智能体经「互联」直接动手（agent-run / agent-read / agent-write，以及带 via = agent 的 tree-read）：以这个账号的身份、非交互。
+# agent-run 不看命令写了什么：它不是沙箱，命令有这个账号的全部权限。
+# 助手自己的数据（~/.orbita-shared）、Claude Code 的会话记录（~/.claude*/projects）与 ~/.ssh 不经 agent-read / agent-write / tree-read 读写：
 # 队友的会话对别人只读，读它们走 transcript / mirror-transcript；团队的钥匙由名册管
 AGENT_RUN_MAX_TIMEOUT = 600
 AGENT_RUN_KEEP = 32768
@@ -6900,6 +6929,11 @@ def team_clean_name(value):
     return name if name is not None and len(name) <= MAX_TEAM_NAME else None
 
 
+def team_new_name(value):
+    name = team_clean_name(value)
+    return None if name is None or name_refused(name) else name
+
+
 def team_clean_keys(raw):
     keys = []
     for item in raw if isinstance(raw, list) else []:
@@ -6980,6 +7014,9 @@ def team_clean_record(raw):
             "keys": team_clean_keys(item.get("keys")),
             "pending": sorted(set(pending)),
         })
+        unkeyed = [each for each in item.get("unkeyed", []) if isinstance(each, str) and TEAM_PC_RE.match(each) is not None] if isinstance(item.get("unkeyed"), list) else []
+        if unkeyed:
+            removed[-1]["unkeyed"] = sorted(set(unkeyed))[:MAX_TEAM_COMPUTERS]
     members = []
     seen = set()
     for item in raw.get("members") if isinstance(raw.get("members"), list) else []:
@@ -7040,12 +7077,18 @@ def team_clean_record(raw):
 
 
 def read_team(home):
+    # 不在 = 还没有团队；在却读不出、或不是这一版认得的团队记录（可能是更新的 Orbita 写的）：失败，不另起一个团队盖掉它
     try:
         with open(team_path(home), "r", encoding="utf-8") as handle:
             raw = json.load(handle)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return team_clean_record(raw)
+    except (OSError, ValueError):
+        raise unreadable_file("team.json")
+    record = team_clean_record(raw)
+    if record is None:
+        raise unreadable_file("team.json")
+    return record
 
 
 def team_stamp(record, value):
@@ -7100,6 +7143,9 @@ def team_merge(mine, theirs):
             continue
         have["keys"] = team_clean_keys(have["keys"] + item["keys"])
         have["pending"] = sorted(set(have["pending"]) & set(item["pending"]))
+        unkeyed = set(have.get("unkeyed", [])) | set(item.get("unkeyed", []))
+        if unkeyed:
+            have["unkeyed"] = sorted(unkeyed)[:MAX_TEAM_COMPUTERS]
         have["at"] = min(have["at"], item["at"]) if have["at"] and item["at"] else max(have["at"], item["at"])
         if not have["by"]:
             have["by"] = item["by"]
@@ -7229,7 +7275,7 @@ def team_migrate(home, entries, seed_name):
     self_id = team_new_id("pc-", 6)
     record = {"v": TEAM_FORMAT, "id": team_new_id("tm-", 8), "self": self_id, "members": [], "removed": [], "computers": [],
               "dropped": [], "clock": {}, "conflicts": [], "projected": {}}
-    name = team_clean_name(seed_name) or team_clean_name(platform.node().split(".")[0]) or "Orbita"
+    name = team_new_name(seed_name) or team_new_name(platform.node().split(".")[0]) or "Orbita"
     record["name"] = team_stamp(record, name)
     record["computers"].append({"id": self_id, "addedAt": now_ms(), "name": team_stamp(record, name)})
     has_manager = any(entry.get("manager") is True for entry in valid)
@@ -7336,7 +7382,7 @@ def team_project(home, record, entries):
 
 
 def team_apply_keys(home, record, spared=frozenset()):
-    # 回这台删干净了没有。只动团队记录里认得的钥
+    # 回 (这台改成了没有, authorized_keys 里见到的被移除者的钥，删了的和因为别人也在用而留下的都算)。只动团队记录里认得的钥
     wanted = set()
     for member in record["members"]:
         for line in member["keys"]:
@@ -7349,24 +7395,38 @@ def team_apply_keys(home, record, spared=frozenset()):
             parsed = clean_public_key(line)
             if parsed is not None:
                 doomed.add((parsed[0], parsed[1]))
+    theirs = set(doomed)
     doomed -= wanted | set(spared)
+    seen = set()
+
+    def drop(line):
+        key = authorized_line_key(line)
+        if key in theirs:
+            seen.add(key)
+        return key in doomed
+
     try:
-        if doomed:
-            rewrite_authorized(home, lambda line: authorized_line_key(line) in doomed)
+        if theirs:
+            rewrite_authorized(home, drop)
         for key_type, body in sorted(wanted):
             append_authorized(home, key_type, body, key_type + " " + body + " orbita-team-" + record["id"][3:])
     except (OSError, HelperError):
-        return False
-    return True
+        return False, seen
+    return True, seen
 
 
 def team_finish(home, record, entries, spared=frozenset()):
     team_ensure_manager(record)
     new_entries = team_project(home, record, entries)
-    if team_apply_keys(home, record, spared):
+    applied, seen = team_apply_keys(home, record, spared)
+    if applied:
         for item in record["removed"]:
             if record["self"] in item["pending"]:
                 item["pending"] = [each for each in item["pending"] if each != record["self"]]
+                # 这台上一把对方的钥匙都不在（没记过、或已经被删）：对方手里要是另有能连上的钥匙，照样连得上
+                theirs = set((parsed[0], parsed[1]) for parsed in (clean_public_key(line) for line in item["keys"]) if parsed is not None)
+                if not theirs & seen:
+                    item["unkeyed"] = sorted(set(item.get("unkeyed", [])) | {record["self"]})
     record["removed"] = record["removed"][-MAX_TEAM_REMOVED:]
     return new_entries
 
@@ -7467,7 +7527,7 @@ def cmd_team_put(args):
     join = args.get("join")
     if join is not None:
         computer_id = join.get("computerId") if isinstance(join, dict) else None
-        computer_name = team_clean_name(join.get("name")) if isinstance(join, dict) else None
+        computer_name = team_new_name(join.get("name")) if isinstance(join, dict) else None
         if not isinstance(computer_id, str) or TEAM_PC_RE.match(computer_id) is None or computer_name is None:
             raise HelperError("invalid", "join needs computerId and name")
 
@@ -7516,7 +7576,7 @@ def cmd_team_edit(args):
         caller = team_require_member(record, identity_id, manager=True)
         managers = [item for item in record["members"] if item["role"]["v"] == "manager"]
         if kind == "rename":
-            name = team_clean_name(edit.get("name"))
+            name = team_new_name(edit.get("name"))
             if name is None:
                 raise HelperError("invalid", "team name must be 1-40 visible characters")
             record["name"] = team_stamp(record, name)
@@ -7578,6 +7638,8 @@ RUNNER_NAME_RE = re.compile(r"^orbita-runner-v([1-9][0-9]{0,5})-(linux|darwin)-(
 AGENT_LOG_HEADER = {"orbita": "session-jsonl", "version": 1}
 RUNNER_MAX_GZ = 512 * 1024 * 1024
 RUNNER_PIPE_DEADLINE_SEC = 10
+RUNNER_SIBLINGS_KEPT = 2
+RUNNER_SIBLING_IDLE_SEC = 14 * 24 * 3600
 AGENT_PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
 AGENT_MODEL_RE = re.compile(r"^[^\s\x00-\x1f]{1,160}$")
 AGENT_THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -7599,10 +7661,10 @@ def require_runner_name(args):
     return name
 
 
-def runner_lock(home, name):
+def runner_lock(home, name, shared=False):
     ensure_dir0700(runner_dir(home))
     fd = os.open(os.path.join(runner_dir(home), name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
     return fd
 
 
@@ -7705,23 +7767,52 @@ def live_runner_names(home):
     return names
 
 
-def prune_runners(home, mine):
-    # 没有回合在用、版本不高于我的别的份才删（客户端 runnersToRemove 同一条）；更新的应用传的留着
+def runner_used_at(home, name):
+    # 执行器的 mtime = 最近一次有回合用它起步（agent-start 每次都摸一下），没摸过的是装上的时刻
+    try:
+        return os.stat(os.path.join(runner_dir(home), name)).st_mtime
+    except OSError:
+        return 0
+
+
+def prune_doomed(home, mine):
     own = RUNNER_NAME_RE.match(mine)
-    removed = []
     if own is None:
-        return removed
+        return []
     live = live_runner_names(home)
     try:
         entries = os.listdir(runner_dir(home))
     except OSError:
-        return removed
+        return []
+    doomed = []
+    siblings = []
     for entry in entries:
         match = RUNNER_NAME_RE.match(entry)
-        if match is None or entry == mine or entry in live or int(match.group(1)) > int(own.group(1)):
+        if match is None or entry == mine or entry in live:
             continue
+        version = int(match.group(1))
+        if version < int(own.group(1)):
+            doomed.append(entry)
+        elif version == int(own.group(1)):
+            siblings.append(entry)
+    # 同一版本、内容不同的是别的构建（另一位队友的应用）：最近用过的留着，它们的人下一轮就不用重传整份
+    now = time.time()
+    siblings.sort(key=lambda entry: runner_used_at(home, entry), reverse=True)
+    for index, entry in enumerate(siblings):
+        if index >= RUNNER_SIBLINGS_KEPT or now - runner_used_at(home, entry) > RUNNER_SIBLING_IDLE_SEC:
+            doomed.append(entry)
+    return doomed
+
+
+def prune_runners(home, mine):
+    # 没有回合在用、版本低于我的别的份删；同一版本的别的份按 prune_doomed 留几份；更新的应用传的留着
+    removed = []
+    for entry in prune_doomed(home, mine):
         lock = runner_lock(home, entry)
         try:
+            # 拿到锁再看一遍：刚起步的回合在 agent-start 里持着它的共享锁，放开时 run-info 已经在了
+            if entry in live_runner_names(home) or entry not in prune_doomed(home, mine):
+                continue
             for suffix in ("", ".gz.part", ".tmp"):
                 try:
                     os.unlink(os.path.join(runner_dir(home), entry + suffix))
@@ -7956,58 +8047,67 @@ def cmd_agent_start(args):
     provider = clean_agent_provider(args.get("provider"))
     label = clean_agent_label(args.get("label"))
     home = os.path.expanduser("~")
-    if not runner_ready(home, runner):
-        raise HelperError("no-runner", "the runner is not on this computer")
-    real = os.path.realpath(directory)
-    workspaces = read_workspaces(home)
-    home_dir = workspace_of(real, [entry["dir"] for entry in workspaces])
-    if home_dir is None or not os.path.isdir(real):
-        raise HelperError("unknown-workspace", "dir is not inside any registered workspace")
-    owning = next(entry for entry in workspaces if entry["dir"] == home_dir)
-    by = require_identity(home, args)
-    existing = agent_session_info(home, sid)
-    if existing is None and session_used(home, sid, ""):
-        raise HelperError("engine", "this session is run by Claude Code; it cannot continue with your own model")
-    via = "agent" if args.get("via") == "agent" else None
-    require_owner(home, sid, by["id"], existing is None, via)
-    sdir = agent_dir(home, sid)
-    runs = os.path.join(shared_dir(home), "runs", sid)
-    locks = os.path.join(shared_dir(home), "locks")
-    for path in (sdir, os.path.join(sdir, "pi"), os.path.join(sdir, "attachments"), runs, locks):
-        ensure_dir0700(path)
-    lock_path = os.path.join(locks, sid + ".lock")
-    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    # 从核对执行器在不在到 run-info 落盘：持着它的共享锁，收尾删旧份的那位（拿排他锁）只能等 run-info 在了再看
+    runner_hold = runner_lock(home, runner, shared=True)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        holder = None
+        if not runner_ready(home, runner):
+            raise HelperError("no-runner", "the runner is not on this computer")
         try:
-            with open(lock_path, "r", encoding="utf-8") as handle:
-                holder = sanitize_author(json.load(handle).get("by"), read_names(home))
-        except (OSError, ValueError):
+            os.utime(os.path.join(runner_dir(home), runner))
+        except OSError:
             pass
-        os.close(lock_fd)
-        return {"started": False, "busy": holder}
-    turn_id = uuid.uuid4().hex[:12]
-    os.ftruncate(lock_fd, 0)
-    os.write(lock_fd, json.dumps({"by": by, "turnId": turn_id, "since": now_ms()}).encode("utf-8"))
-    log = os.path.join(sdir, "log.jsonl")
-    agent = {"provider": dict(label, id=provider["id"]), "modelId": model_id, "thinkingLevel": thinking}
-    if existing is None:
-        write_private_json(os.path.join(sdir, "session.json"), {
-            "sessionId": sid, "dir": real, "title": " ".join(ref_tags_as_titles(prompt).split())[:80], "createdAt": now_ms(), "by": by,
-            "agent": agent,
-        })
-    elif existing.get("agent") != agent:
-        write_private_json(os.path.join(sdir, "session.json"), dict(existing, agent=agent))
-    if not os.path.exists(log):
-        with os.fdopen(open_private(log, True), "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(AGENT_LOG_HEADER) + "\n")
-    started = now_ms()
-    run_info = {"sessionId": sid, "turnId": turn_id, "dir": real, "title": ref_tags_as_titles(prompt)[:80], "by": by, "startedAt": started, "runner": runner}
-    if via is not None:
-        run_info["via"] = via
-    write_private_json(os.path.join(runs, turn_id + ".json"), run_info)
+        real = os.path.realpath(directory)
+        workspaces = read_workspaces(home)
+        home_dir = workspace_of(real, [entry["dir"] for entry in workspaces])
+        if home_dir is None or not os.path.isdir(real):
+            raise HelperError("unknown-workspace", "dir is not inside any registered workspace")
+        owning = next(entry for entry in workspaces if entry["dir"] == home_dir)
+        by = require_identity(home, args)
+        existing = agent_session_info(home, sid)
+        if existing is None and session_used(home, sid, ""):
+            raise HelperError("engine", "this session is run by Claude Code; it cannot continue with your own model")
+        via = "agent" if args.get("via") == "agent" else None
+        require_owner(home, sid, by["id"], existing is None, via)
+        sdir = agent_dir(home, sid)
+        runs = os.path.join(shared_dir(home), "runs", sid)
+        locks = os.path.join(shared_dir(home), "locks")
+        for path in (sdir, os.path.join(sdir, "pi"), os.path.join(sdir, "attachments"), runs, locks):
+            ensure_dir0700(path)
+        lock_path = os.path.join(locks, sid + ".lock")
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            holder = None
+            try:
+                with open(lock_path, "r", encoding="utf-8") as handle:
+                    holder = sanitize_author(json.load(handle).get("by"), read_names(home))
+            except (OSError, ValueError):
+                pass
+            os.close(lock_fd)
+            return {"started": False, "busy": holder}
+        turn_id = uuid.uuid4().hex[:12]
+        os.ftruncate(lock_fd, 0)
+        os.write(lock_fd, json.dumps({"by": by, "turnId": turn_id, "since": now_ms()}).encode("utf-8"))
+        log = os.path.join(sdir, "log.jsonl")
+        agent = {"provider": dict(label, id=provider["id"]), "modelId": model_id, "thinkingLevel": thinking}
+        if existing is None:
+            write_private_json(os.path.join(sdir, "session.json"), {
+                "sessionId": sid, "dir": real, "title": " ".join(ref_tags_as_titles(prompt).split())[:80], "createdAt": now_ms(), "by": by,
+                "agent": agent,
+            })
+        elif existing.get("agent") != agent:
+            write_private_json(os.path.join(sdir, "session.json"), dict(existing, agent=agent))
+        if not os.path.exists(log):
+            with os.fdopen(open_private(log, True), "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(AGENT_LOG_HEADER) + "\n")
+        started = now_ms()
+        run_info = {"sessionId": sid, "turnId": turn_id, "dir": real, "title": ref_tags_as_titles(prompt)[:80], "by": by, "startedAt": started, "runner": runner}
+        if via is not None:
+            run_info["via"] = via
+        write_private_json(os.path.join(runs, turn_id + ".json"), run_info)
+    finally:
+        os.close(runner_hold)
     turn = {
         "sessionId": sid, "turnId": turn_id, "text": prompt, "cwd": real,
         "attached": dirs_for_run(os.path.realpath(home_dir), real, owning["attached"]),

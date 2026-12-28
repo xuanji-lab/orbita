@@ -69,6 +69,15 @@ export interface TeamServiceDeps {
   dropTeamInvite?: () => Promise<void>;
 }
 
+/** 助手在 removed 那一项上记下的：删的时候哪几台上一把对方的钥匙都不在 */
+function unkeyedOn(record: TeamRecord, personId: string): string[] {
+  const removed = record["removed"];
+  if (!Array.isArray(removed)) return [];
+  const item: unknown = removed.find((each: unknown) => isObject(each) && each["id"] === personId);
+  if (!isObject(item) || !Array.isArray(item["unkeyed"])) return [];
+  return item["unkeyed"].filter((id: unknown): id is string => typeof id === "string");
+}
+
 function newPersonId(): string {
   return randomBytes(16).toString("hex");
 }
@@ -456,7 +465,8 @@ export class TeamService {
       const view = recordView(result.stored.record);
       const pending = view.removals.find((removal) => removal.personId === personId)?.pending ?? [];
       const done = view.computers.map((computer) => computer.id).filter((id) => !pending.includes(id));
-      return { ok: true, teams: await this.changed(), done, pending: pending.filter((id) => view.computers.some((computer) => computer.id === id)) };
+      const present = (id: string): boolean => view.computers.some((computer) => computer.id === id);
+      return { ok: true, teams: await this.changed(), done, pending: pending.filter(present), noKey: unkeyedOn(result.stored.record, personId).filter(present) };
     });
   }
 

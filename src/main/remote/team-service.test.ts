@@ -230,6 +230,7 @@ describe("团队：角色与移除", { skip: POSIX_ONLY }, () => {
     const removed = ok(await alex.service.removeMember(teamId, samId));
     assert.equal(removed.pending.length, 1);
     assert.equal(removed.done.length, 1);
+    assert.deepEqual(removed.noKey, []);
     assert.equal((await authorized(gpu)).includes(SAM_KEY), false);
     assert.equal((await authorized(lab)).includes(SAM_KEY), true);
     const progress = removalProgress(only(removed.teams), samId);
@@ -244,6 +245,21 @@ describe("团队：角色与移除", { skip: POSIX_ONLY }, () => {
     assert.deepEqual(samView.computers.map((c) => c.contact.state), ["offline", "offline"]);
   });
 
+  test("移除时 gpubox 上已经没有他的钥匙：结果里说这台什么都没删，labbox 照常删掉、不算没删完", async () => {
+    const { alex, teamId, gpu, lab, samId } = await withSam();
+    const path = join(gpu.rig.home, ".ssh", "authorized_keys");
+    const lines = (await readFile(path, "utf8")).split("\n");
+    await writeFile(path, lines.filter((line) => !line.includes(SAM_KEY.split(" ")[1] ?? "?")).join("\n"));
+    const removed = ok(await alex.service.removeMember(teamId, samId));
+    const team = only(removed.teams);
+    const nameOf = (id: string): string | undefined => team.computers.find((computer) => computer.id === id)?.name;
+    assert.deepEqual(removed.noKey.map(nameOf), ["gpubox"]);
+    assert.deepEqual(removed.pending, []);
+    assert.equal(removed.done.length, 2);
+    assert.equal((await authorized(lab)).includes(SAM_KEY), false);
+    assert.equal(removalProgress(team, samId).finished, true);
+  });
+
   test("被移除的人的钥匙还连得上（和留下的人共用一把）：他的设备下次连上就不再显示这个团队", async () => {
     const base = await alexTeam();
     ok(await base.alex.service.inviteCreate(base.teamId));
@@ -251,7 +267,10 @@ describe("团队：角色与移除", { skip: POSIX_ONLY }, () => {
     const joined = ok(await jo.service.join({ name: "gpubox", ssh: base.gpu.ssh, claudeConfigDir: null }, "Jo"));
     const joId = only(joined.teams).me;
     assert.ok(joId !== null);
-    ok(await base.alex.service.removeMember(base.teamId, joId));
+    const removed = ok(await base.alex.service.removeMember(base.teamId, joId));
+    assert.deepEqual(removed.noKey, []);
+    assert.deepEqual(removed.pending, []);
+    assert.equal((await authorized(base.gpu)).includes(ALEX_KEY), true);
     const after = ok(await jo.service.sync());
     assert.deepEqual(after.teams.teams, []);
     assert.deepEqual((await loadRemoteConfig(jo.configPath))?.hosts, []);
