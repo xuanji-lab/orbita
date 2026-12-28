@@ -106,7 +106,7 @@ export interface FileSearchRequest extends FileRootsRequest {
 }
 
 export interface FileSearchHit {
-  /** realpath 后的绝对路径；打开预览仍走 fs:read 的白名单 */
+  /** 与请求根同一前缀的绝对路径（保留 symlink 写法）；打开预览仍由 fs:read realpath 后过白名单 */
   path: string;
   name: string;
   /** 相对搜索根、统一为 `/` 分隔，界面直接显示 */
@@ -118,6 +118,8 @@ export interface FileSearchResponse {
   hits: FileSearchHit[];
   /** 命中或扫描量到上限：结果只是前一部分，界面如实说明 */
   truncated: boolean;
+  /** 目录 / 文件扫描预算耗尽：继续缩小关键词也不会让未扫的目录凭空出现 */
+  scanStopped?: true;
   /** renderer 主动取消：不是错误，也不是「搜不到」 */
   cancelled?: true;
 }

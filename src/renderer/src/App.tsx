@@ -4,6 +4,7 @@ import { LocaleContext, messagesOf } from "./locale.ts";
 import { ExperimentalFeaturesContext } from "./experimental.ts";
 import { api } from "./api";
 import type { ProviderDto } from "@shared/provider";
+import type { FileSearchResponse } from "@shared/files";
 import { DEFAULT_SETTINGS, effectiveLanguage, type AppSettings, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
 import { childSessions, rootSessions } from "@shared/session";
 import type { ChimeReason } from "@shared/notify";
@@ -175,8 +176,11 @@ export function App() {
   const searchInline = searchMode === "inline";
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.repeat) return;
       if (event.key.toLocaleLowerCase() !== "k") return;
+      // Ctrl+K 在终端里是 readline kill-line，与 Ctrl+\\ 一样不抢 xterm 的键。
+      const target = event.target;
+      if (target instanceof Element && target.closest(".xterm") !== null) return;
       event.preventDefault();
       setSearchMode((current) => (current === "modal" ? null : "modal"));
     };
@@ -756,18 +760,20 @@ export function App() {
    */
   const mainOpenId = session.sessionId ?? session.opened?.id ?? "";
   const mainOpenMeta = session.sessions.find((m) => m.id === mainOpenId) ?? session.opened;
-  const searchWorkspaceId = mainOpenMeta?.workspaceId ?? session.workspaceId;
+  const searchWorkspaceId = mainOpenMeta !== undefined && mainOpenMeta !== null ? mainOpenMeta.workspaceId : session.workspaceId;
   const searchWorkspace = session.workspaces.find((workspace) => workspace.id === searchWorkspaceId);
   /** 文件搜索只扫当前会话所在的工作区；会话与工作区列表仍是全局的 */
-  const searchFiles = useCallback(async (query: string, signal: AbortSignal) => {
+  const searchFiles = useCallback(async (query: string, signal: AbortSignal): Promise<FileSearchResponse> => {
     const base = { sessionId: mainOpenId === "" ? null : mainOpenId, workspaceId: searchWorkspaceId };
-    const roots = await api.files.roots(base);
-    const root = roots.find((item) => item.kind === "workspace" && item.exists);
-    if (root === undefined) return { hits: [], truncated: false };
     const requestId = crypto.randomUUID();
     const cancel = (): void => api.files.cancelSearch(requestId);
+    // roots 也要等 IPC；监听必须在 await 之前挂，且 await 后补查，否则这段时间的 Esc / 新输入会漏取消。
     signal.addEventListener("abort", cancel, { once: true });
     try {
+      const roots = await api.files.roots(base);
+      if (signal.aborted) return { hits: [], truncated: false, cancelled: true };
+      const root = roots.find((item) => item.kind === "workspace" && item.exists);
+      if (root === undefined) return { hits: [], truncated: false };
       return await api.files.search({ ...base, requestId, root: root.path, query, limit: 200 });
     } finally {
       signal.removeEventListener("abort", cancel);
@@ -2429,29 +2435,31 @@ export function App() {
           }}
         />
       </div>
-      <SearchPalette
-        open={searchOpen}
-        onClose={() => setSearchMode(null)}
-        commands={searchCommands}
-        sessions={session.sessions}
-        workspaces={session.workspaces}
-        fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
-        onSearchFiles={searchFiles}
-        onOpenSession={(id) => {
-          setOverlay(null);
-          void session.openSession(id);
-        }}
-        onOpenWorkspace={(id) => {
-          const workspace = session.workspaces.find((item) => item.id === id);
-          if (workspace === undefined) return;
-          setOverlay(null);
-          session.newTaskIn(workspace);
-        }}
-        onOpenFile={(path) => {
-          setOverlay(null);
-          focus.openFile(path);
-        }}
-      />
+      {searchOpen && (
+        <SearchPalette
+          open={searchOpen}
+          onClose={() => setSearchMode(null)}
+          commands={searchCommands}
+          sessions={session.sessions}
+          workspaces={session.workspaces}
+          fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
+          onSearchFiles={searchFiles}
+          onOpenSession={(id) => {
+            setOverlay(null);
+            void session.openSession(id);
+          }}
+          onOpenWorkspace={(id) => {
+            const workspace = session.workspaces.find((item) => item.id === id);
+            if (workspace === undefined) return;
+            setOverlay(null);
+            session.newTaskIn(workspace);
+          }}
+          onOpenFile={(path) => {
+            setOverlay(null);
+            focus.openFile(path);
+          }}
+        />
+      )}
       {/* 第一次离电进省电档且在首页：不打扰的轻提示，只出一次（点「设置」去外观页改） */}
       {powerNotice && (
         <div className="power-notice" role="status">

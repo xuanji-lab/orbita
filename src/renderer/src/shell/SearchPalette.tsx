@@ -29,7 +29,7 @@ type Entry =
 type FileState =
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "ready"; hits: FileSearchHit[]; truncated: boolean }
+  | { status: "ready"; hits: FileSearchHit[]; truncated: boolean; scanStopped: boolean }
   | { status: "error"; message: string };
 
 export function SearchPalette(props: {
@@ -78,6 +78,33 @@ export function SearchPalette(props: {
   }, [props.open]);
 
   useEffect(() => {
+    if (!props.open || inline) return;
+    const onTab = (event: KeyboardEvent): void => {
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (dialog === null) return;
+      const focusable = dialog.querySelectorAll<HTMLElement>(
+        'input, button:not([disabled]):not([tabindex="-1"]), [tabindex="0"]',
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      const outside = active === null || !dialog.contains(active);
+      if (event.shiftKey && (outside || active === first)) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && (outside || active === last)) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    // capture：焦点真跑到弹层外时，keydown 不会经过弹层自己的 React onKeyDown。
+    document.addEventListener("keydown", onTab, true);
+    return () => document.removeEventListener("keydown", onTab, true);
+  }, [props.open, inline]);
+
+  useEffect(() => {
     if (!props.open || query.trim() === "" || (scope !== "all" && scope !== "files")) {
       setFiles({ status: "idle" });
       return;
@@ -88,7 +115,7 @@ export function SearchPalette(props: {
       void props.onSearchFiles(query.trim(), controller.signal)
         .then((response) => {
           if (controller.signal.aborted || response.cancelled === true) return;
-          setFiles({ status: "ready", hits: response.hits, truncated: response.truncated });
+          setFiles({ status: "ready", hits: response.hits, truncated: response.truncated, scanStopped: response.scanStopped === true });
         })
         .catch((cause: unknown) => {
           if (controller.signal.aborted) return;
@@ -131,10 +158,13 @@ export function SearchPalette(props: {
     });
   }, [groups, limits, query, scope]);
   const entries = useMemo(() => entriesByGroup.flatMap(({ entries: groupEntries }) => groupEntries), [entriesByGroup]);
+  const entryIndexes = useMemo(() => new Map(entries.map((entry, index) => [entry.key, index] as const)), [entries]);
 
   useEffect(() => {
     setSelected(0);
-  }, [query, scope, files.status]);
+    setLimits({});
+    // 文件组在最后，晚到不会移动前项下标；不要因 files.status 把用户已选的第 N 条跳回第一条。
+  }, [query, scope]);
   useEffect(() => {
     if (selected < entries.length) return;
     setSelected(Math.max(0, entries.length - 1));
@@ -172,23 +202,6 @@ export function SearchPalette(props: {
     }
   };
 
-  const trapTab = (event: React.KeyboardEvent): void => {
-    const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
-      'input, button:not([disabled]), [tabindex="0"]',
-    );
-    if (focusable === undefined || focusable.length === 0) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first?.focus();
-    }
-  };
-
   const changeScope = (next: SearchScope): void => {
     setScope(next);
     // 点范围页签后连续输入 / Enter 仍属于搜索框，而不是留在页签按钮上
@@ -196,11 +209,8 @@ export function SearchPalette(props: {
   };
 
   const onKeyDown = (event: React.KeyboardEvent): void => {
-    if (event.key === "Tab") {
-      if (!inline) trapTab(event);
-      return;
-    }
-    if (event.nativeEvent.isComposing) return;
+    // 与 composer 同一判据：部分输入法只给 keyCode 229；确认候选词的 Enter 不能打开结果。
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -209,6 +219,8 @@ export function SearchPalette(props: {
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      // 即使焦点刚从结果按钮 / 页签过来，也交回 combobox，随后 Enter 永远走高亮条目。
+      inputRef.current?.focus();
       if (entries.length > 0) {
         const delta = event.key === "ArrowDown" ? 1 : -1;
         setSelected((current) => (current + delta + entries.length) % entries.length);
@@ -281,7 +293,7 @@ export function SearchPalette(props: {
                 <span className="row-trailing">{group.results.length}</span>
               </div>
               {groupEntries.map((entry) => {
-                const index = entries.indexOf(entry);
+                const index = entryIndexes.get(entry.key) ?? 0;
                 const active = index === selected;
                 if (entry.type !== "result") {
                   return (
@@ -309,6 +321,7 @@ export function SearchPalette(props: {
                     role="option"
                     aria-selected={active}
                     className={`search-palette-row${result.subtitle === undefined ? " is-single" : ""}`}
+                    tabIndex={-1}
                     onMouseMove={() => setSelected(index)}
                     onClick={() => runEntry(entry)}
                   >
@@ -327,7 +340,9 @@ export function SearchPalette(props: {
               })}
               {group.kind === "files" && files.status === "loading" && <PanelEmpty busy>{t.search.loading}</PanelEmpty>}
               {group.kind === "files" && files.status === "error" && <PanelEmpty tone="danger">{t.search.loadFailed(files.message)}</PanelEmpty>}
-              {group.kind === "files" && files.status === "ready" && files.truncated && <div className="search-palette-note">{t.search.truncated}</div>}
+              {group.kind === "files" && files.status === "ready" && files.truncated && (
+                <div className="search-palette-note">{files.scanStopped ? t.search.scanStopped : t.search.truncated}</div>
+              )}
             </section>
           ))}
           {entries.length === 0 && files.status !== "loading" && files.status !== "error" && (

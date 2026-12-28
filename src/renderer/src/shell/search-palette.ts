@@ -154,7 +154,8 @@ export function groupCap(scope: SearchScope, kind: SearchResultKind, queryEmpty:
 export function highlightSegments(text: string, rawQuery: string): { text: string; hit: boolean }[] {
   const query = normalizeSearchText(rawQuery);
   if (query === "") return [{ text, hit: false }];
-  const normalized = normalizeSearchText(text);
+  // 查询仍 trim；原文不能 trim，否则归一化下标会相对原文左移，行首有空格时高亮错位。
+  const normalized = text.toLocaleLowerCase().replaceAll("\\", "/");
   const out: { text: string; hit: boolean }[] = [];
   let from = 0;
   while (from < text.length) {

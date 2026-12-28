@@ -893,6 +893,7 @@ export const en = {
     loading: "Searching files…",
     loadFailed: (message: string) => `Couldn't search files: ${message}`,
     truncated: "Showing only some matches. Narrow the search to see more.",
+    scanStopped: "Large workspace: only some directories were searched.",
     clear: "Clear search",
     select: "Select",
     open: "Open",

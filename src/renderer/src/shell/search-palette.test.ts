@@ -74,4 +74,12 @@ test("高亮按大小写与路径分隔符匹配，不拼 HTML", () => {
     { text: "C:\\", hit: false },
     { text: "repo\\orbita", hit: true },
   ]);
+  assert.deepEqual(highlightSegments("  hello world", "world"), [
+    { text: "  hello ", hit: false },
+    { text: "world", hit: true },
+  ]);
+  assert.deepEqual(highlightSegments("  文件预览白名单", "白名单"), [
+    { text: "  文件预览", hit: false },
+    { text: "白名单", hit: true },
+  ]);
 });

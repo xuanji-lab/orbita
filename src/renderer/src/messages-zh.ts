@@ -813,6 +813,7 @@ export const zh: Messages = {
     loading: "正在搜索文件…",
     loadFailed: (message) => `没能搜索文件：${message}`,
     truncated: "只显示部分结果，再输入一些字缩小范围。",
+    scanStopped: "工作区较大，只扫描了部分目录。",
     clear: "清空搜索",
     select: "选择",
     open: "打开",
