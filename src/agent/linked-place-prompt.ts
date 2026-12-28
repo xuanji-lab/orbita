@@ -4,7 +4,7 @@
  */
 import { LINKED_AGENT_IDS, LINKED_AGENT_TOOLS, type LinkedAgentFact, type LinkedAgentId, type LinkedPlace, type LinkedPlaceOs } from "../shared/remote-agent.ts";
 import { LINKED_SUB_TOOL, linkedSubToolOn, type LinkedSubEarlier, type RunnerSub } from "../shared/linked-sub.ts";
-import { oneLineName } from "../shared/name-chars.ts";
+import { oneLineName, oneLinePath } from "../shared/name-chars.ts";
 
 const OS_NAME: Readonly<Record<LinkedPlaceOs, string>> = { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "system unknown" };
 
@@ -14,7 +14,7 @@ function agentLine(fact: LinkedAgentFact | undefined, id: LinkedAgentId): string
   const name = AGENT_NAME[id];
   if (fact === undefined || fact.present === null) return `- ${name}: unknown`;
   if (!fact.present) return `- ${name}: not installed`;
-  const where = fact.path ?? "installed, path unknown";
+  const where = fact.path === undefined ? "installed, path unknown" : oneLinePath(fact.path);
   if (id !== "claude-code") return `- ${name}: ${where}`;
   const login = fact.loggedIn === true ? "logged in" : fact.loggedIn === false ? "not logged in" : "login unknown";
   return `- ${name}: ${where}, ${login}`;
@@ -38,14 +38,14 @@ export function linkedPlaceBlock(input: { place: LinkedPlace | null; cwd: string
   const place = input.place;
   const computer = place === null ? "a linked computer (互联电脑)" : `the linked computer (互联电脑) "${oneLineName(place.computer)}"`;
   const system = place === null ? "" : ` (${OS_NAME[place.os]})`;
-  const account = place?.account === null || place?.account === undefined ? "its team account" : `the team account "${place.account}"`;
-  const home = place?.home === null || place?.home === undefined ? "" : `, home ${place.home}`;
-  const attached = input.attached.length === 0 ? "" : `, plus its attached folders ${input.attached.join(", ")}`;
+  const account = place?.account === null || place?.account === undefined ? "its team account" : `the team account "${oneLineName(place.account)}"`;
+  const home = place?.home === null || place?.home === undefined ? "" : `, home ${oneLinePath(place.home)}`;
+  const attached = input.attached.length === 0 ? "" : `, plus its attached folders ${input.attached.map(oneLinePath).join(", ")}`;
   const sub = linkedSubToolOn(input.sub) ? input.sub : null;
   const head = [
     "<linked-computer>",
     `You run on ${computer}${system}, as ${account}${home}, through Orbita.`,
-    `Working folder: ${input.cwd}, this shared workspace's folder${attached}. Work there unless the user says otherwise; never ask the user which directory to use.`,
+    `Working folder: ${oneLinePath(input.cwd)}, this shared workspace's folder${attached}. Work there unless the user says otherwise; never ask the user which directory to use.`,
     "Commands and file edits run without asking; never ask the user to grant permissions.",
     "Command-line agents for this account:",
     ...LINKED_AGENT_IDS.map((id) => agentLine(place?.agents.find((fact) => fact.id === id), id)),

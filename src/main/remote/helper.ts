@@ -1380,6 +1380,8 @@ def cmd_workspace_add(args):
     if not name or name_refused(name):
         raise HelperError("invalid", "name must not be empty or carry control or text-direction characters")
     real = os.path.realpath(directory)
+    if name_refused(directory) or name_refused(real):
+        raise HelperError("invalid", "the folder path carries a line break, control or text-direction character")
     if not os.path.isdir(real):
         raise HelperError("missing", "directory does not exist: " + directory[:120])
     home = os.path.expanduser("~")
@@ -1450,6 +1452,8 @@ def cmd_workspace_create(args):
     require_inside_home(home, real_parent, parent)
     created_by = require_identity(home, args)
     target = os.path.join(real_parent, folder)
+    if name_refused(parent) or name_refused(target):
+        raise HelperError("invalid", "the folder path carries a line break, control or text-direction character")
     if os.path.lexists(target):
         raise HelperError("exists", "already exists: " + folder[:120])
     try:
@@ -1518,6 +1522,8 @@ def raw_workspace(entries, ws_id):
 def cmd_workspace_attach(args):
     ws_id, directory = require_attach_args(args)
     real = os.path.realpath(directory)
+    if name_refused(directory) or name_refused(real):
+        raise HelperError("invalid", "the folder path carries a line break, control or text-direction character")
     problem = attached_problem(real)
     if problem is not None:
         raise HelperError(problem, problem + ": " + directory[:120])

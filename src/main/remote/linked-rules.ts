@@ -7,6 +7,7 @@ import { firstLinkSentence, type LinkWords } from "../../shared/remote-link-word
 import type { CloudOs, CloudRouteKind } from "../../shared/remote-setup.ts";
 import { LINKED_OUTPUT_MAX_CHARS } from "../../shared/linked-computer.ts";
 import type { LinkedAgentFact, LinkedAgentId } from "../../shared/remote-agent.ts";
+import { oneLinePath } from "../../shared/name-chars.ts";
 
 export interface LinkedWorkspace {
   name: string;
@@ -127,7 +128,7 @@ export function runText(computer: string, command: string, result: RunResult, ti
   const half = Math.floor(LINKED_OUTPUT_MAX_CHARS / 2);
   const out = capText(result.stdout, result.stderr === "" ? LINKED_OUTPUT_MAX_CHARS : half);
   const err = capText(result.stderr, result.stdout === "" ? LINKED_OUTPUT_MAX_CHARS : half);
-  const lines = [`On ${computer} in ${result.cwd}: ${command}`, `${status} (${String(Math.round(result.ms / 100) / 10)} s)`];
+  const lines = [`On ${computer} in ${oneLinePath(result.cwd)}: ${command}`, `${status} (${String(Math.round(result.ms / 100) / 10)} s)`];
   lines.push(out === "" ? "stdout: (empty)" : `stdout:\n${out}`);
   if (err !== "") lines.push(`stderr:\n${err}`);
   if (/sudo: (a terminal is required|a password is required|interactive authentication is required)/.test(result.stderr)) {
@@ -137,7 +138,8 @@ export function runText(computer: string, command: string, result: RunResult, ti
 }
 
 function workspaceLine(workspace: LinkedWorkspace): string {
-  return workspace.attached.length === 0 ? `${workspace.name} (${workspace.dir})` : `${workspace.name} (${workspace.dir}; also ${workspace.attached.join(", ")})`;
+  const dir = oneLinePath(workspace.dir);
+  return workspace.attached.length === 0 ? `${workspace.name} (${dir})` : `${workspace.name} (${dir}; also ${workspace.attached.map(oneLinePath).join(", ")})`;
 }
 
 const AGENT_NAME: Readonly<Record<LinkedAgentId, string>> = { "claude-code": "Claude Code", codex: "Codex", kimi: "Kimi", antigravity: "Antigravity" };
@@ -146,7 +148,7 @@ function agentFactText(fact: LinkedAgentFact): string {
   const name = AGENT_NAME[fact.id];
   if (fact.present === null) return `${name} unknown`;
   if (!fact.present) return `${name} not installed`;
-  const where = fact.path ?? "installed, path unknown";
+  const where = fact.path === undefined ? "installed, path unknown" : oneLinePath(fact.path);
   if (fact.id !== "claude-code") return `${name} ${where}`;
   return `${name} ${where} (${fact.loggedIn === true ? "logged in" : fact.loggedIn === false ? "not logged in" : "login unknown"})`;
 }
@@ -183,8 +185,9 @@ export interface ReadResult {
 }
 
 export function readText(computer: string, result: ReadResult): string {
-  if (result.binary) return `${result.path} on ${computer} is a binary file (${String(result.size)} bytes); it is not shown as text.`;
-  const head = `${result.path} on ${computer} (${String(result.size)} bytes)`;
+  const path = oneLinePath(result.path);
+  if (result.binary) return `${path} on ${computer} is a binary file (${String(result.size)} bytes); it is not shown as text.`;
+  const head = `${path} on ${computer} (${String(result.size)} bytes)`;
   const cut = result.size > result.shown ? `\n[… only the first ${String(result.shown)} bytes are shown; read the rest with linked_run (for example sed -n or tail) …]` : "";
   return `${head}:\n${result.text}${cut}`;
 }
