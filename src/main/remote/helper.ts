@@ -64,18 +64,21 @@ PERSON_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 class HelperError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, extra=None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.extra = extra
 
 
 def emit_ok(data):
     print(json.dumps({"ok": True, "data": data}))
 
 
-def emit_fail(code, message):
-    print(json.dumps({"ok": False, "error": {"code": code, "message": str(message)[:300]}}))
+def emit_fail(code, message, extra=None):
+    error = dict(extra or {})
+    error.update({"code": code, "message": str(message)[:300]})
+    print(json.dumps({"ok": False, "error": error}))
     sys.exit(1)
 
 
@@ -6285,6 +6288,8 @@ def cmd_comment_restore(args):
 #   别处用过了：这台的还开着就记成 tied——那一行留着，只认用掉它的那一把钥（那个人在这台上把加入走完，不算第二次）；别处撤回了：这台也撤回。
 #   uses 是全队见过的每一次用（按钥去重，取最早的 at）。不止一次 = 两台在互相知道之前各被一个人用了：at 最早的（一样按钥的字面）留下，
 #   别的、且当时是这一次才把钥加进 authorized_keys 的（added），从名册移除，同管理员移除一样随团队记录带到每台、钥匙删掉。
+#   这台上那一次用输了：这台的记录改回 tied 到赢的那把、临时钥那一行装回来。输的人再拿码来问，登记命令回 used 并带 "taken": true——
+#   客户端只把这个当作「被别人先用了」的证据（老助手只回 used，不带 taken）。
 #   at 是各台自己的钟。没人连得上的那台在被连上或到期之前，那一份照旧开着。
 
 INVITE_TTL_MS = 24 * 3600 * 1000
@@ -6510,6 +6515,9 @@ def cmd_enrol(invite_id, stream):
         if not invite_is_live(entry, now):
             raise HelperError("expired", "this invitation has expired")
         if entry["state"] == "tied" and invite_winner(entry) != key_type + " " + body:
+            raise HelperError("used", "this invitation has been used by someone else", {"taken": True})
+        # 赢的那位在别处加入之后又被移出了团队：同一份码不能把他的钥再装回来
+        if entry["state"] == "tied" and key_type + " " + body in team_removed_keys(home):
             raise HelperError("used", "this invitation has been used")
         # 登记一把临时钥 = 让那份邀请消息永远能登录
         if (key_type, body) in invite_keys(entries):
@@ -6639,7 +6647,7 @@ def team_invite_exchange(home, incoming):
     if not os.path.exists(os.path.join(shared_dir(home), "invites.json")):
         return [], invite_losers(invite_merge_facts(incoming)), set()
 
-    def take(entries, now):
+    def take(entries, now, apply):
         kept, _live = settle_invites(entries, now)
         changed = False
         for entry in kept:
@@ -6647,6 +6655,16 @@ def team_invite_exchange(home, incoming):
             for fact in incoming:
                 if key is not None and fact["key"] == key[0] + " " + key[1] and invite_take_fact(entry, fact, now):
                     changed = True
+            # 这台上那一次用输了：临时钥那一行装回来、只认赢的那把，输的人再拿码来问，听到的是「被别人用了」（taken）
+            winner = invite_winner(entry)
+            if entry["state"] == "used" and isinstance(entry.get("by"), str) and winner not in (None, entry["by"]) and now < entry["expiresAt"]:
+                if apply:
+                    try:
+                        append_authorized(home, key[0], key[1], invite_line(entry["id"], key[0] + " " + key[1]))
+                    except (OSError, HelperError):
+                        continue
+                entry["state"] = "tied"
+                changed = True
         return kept, changed
 
     try:
@@ -6656,11 +6674,11 @@ def team_invite_exchange(home, incoming):
             raise
         # 读不出的 invites.json 原样留着，这台这一次不收也不报事实；它在的时候登记命令一样读不出，谁也登记不了，团队同步照常
         return [], invite_losers(invite_merge_facts(incoming)), set()
-    preview, changed = take([dict(entry) for entry in raw], now_ms())
+    preview, changed = take([dict(entry) for entry in raw], now_ms(), False)
     entries = preview
     if changed:
         def mutate(current):
-            kept, _changed = take(current, now_ms())
+            kept, _changed = take(current, now_ms(), True)
             try:
                 rewrite_authorized(home, stale_invite_line(set(entry["id"] for entry in kept if entry["state"] in INVITE_LIVE_STATES)))
             except OSError:
@@ -6687,6 +6705,11 @@ def team_drop_invite_losers(record, losers):
     if lost:
         team_stamp(record, None)
     return lost
+
+
+def team_removed_keys(home):
+    record = read_team(home)
+    return set(key for item in (record or {}).get("removed", []) for key in item["keys"])
 
 
 def team_drop_stray_keys(home, record, stray):
@@ -9301,7 +9324,7 @@ def main():
         try:
             emit_ok(cmd_enrol(sys.argv[2], sys.stdin.buffer))
         except HelperError as error:
-            emit_fail(error.code, error.message)
+            emit_fail(error.code, error.message, error.extra)
         except Exception as error:
             emit_fail("internal", type(error).__name__)
         return

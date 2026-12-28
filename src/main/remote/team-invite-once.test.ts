@@ -14,7 +14,8 @@ import type { CloudInviteRedeemResult } from "../../shared/remote-setup.ts";
 import type { CloudTeams } from "../../shared/remote-team.ts";
 import { loadRemoteConfig, saveRemoteConfig } from "./config.ts";
 import { inviteKeyPair } from "./invite-keys.ts";
-import { redeemOutcome } from "./invite-redeem.ts";
+import { redeemOutcome, takenByAnother } from "./invite-redeem.ts";
+import type { LocalRunResult } from "./local-run.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { TeamService } from "./team-service.ts";
 import { makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
@@ -92,9 +93,16 @@ async function redeem(at: Computer | undefined, code: string, key: string): Prom
   const decoded = decodeInviteCode(code);
   assert.ok(decoded !== null);
   if (at === undefined || at.offline) return { ok: false, failure: "offline", detail: "timeout" };
+  return redeemOutcome(await runInvite(at, code, key), decoded.expiresAt, Date.now());
+}
+
+/** 拿临时钥连那台：那一行不在 = sshd 拒；在就跑它的固定命令，stdin 是公钥 */
+async function runInvite(at: Computer, code: string, key: string): Promise<LocalRunResult> {
+  const decoded = decodeInviteCode(code);
+  assert.ok(decoded !== null);
   const temp = bodyOf(inviteKeyPair(decoded.secret).publicLine);
   const line = (await authorized(at)).split("\n").find((each) => each.includes(temp) && each.startsWith("restrict,command="));
-  if (line === undefined) return redeemOutcome({ code: 255, stdout: "", stderr: "Permission denied (publickey).", timedOut: false, spawnError: null }, decoded.expiresAt, Date.now());
+  if (line === undefined) return { code: 255, stdout: "", stderr: "Permission denied (publickey).", timedOut: false, spawnError: null };
   const match = /^restrict,command="((?:[^"\\]|\\.)*)" /.exec(line);
   assert.ok(match !== null);
   const command = (match[1] ?? "").replace(/\\(.)/g, "$1");
@@ -108,7 +116,7 @@ async function redeem(at: Computer | undefined, code: string, key: string): Prom
     child.on("close", (exit) => resolve({ code: exit, stdout, stderr }));
     child.stdin.end(`${key}\n`);
   });
-  return redeemOutcome({ ...result, timedOut: false, spawnError: null }, decoded.expiresAt, Date.now());
+  return { ...result, timedOut: false, spawnError: null };
 }
 
 interface Device {
@@ -150,7 +158,15 @@ async function device(computers: Computer[], key: string, code: string | null = 
       const config = await loadRemoteConfig(configPath);
       if (config !== null) await saveRemoteConfig(configPath, { hosts: config.hosts.filter((host) => host.id !== id), links: [] });
     },
-    ...(code === null ? {} : { redeemTeamInvite: (ssh: string) => redeem(computers.find((each) => each.ssh === ssh), code, key) }),
+    ...(code === null
+      ? {}
+      : {
+          redeemTeamInvite: (ssh: string) => redeem(computers.find((each) => each.ssh === ssh), code, key),
+          inviteTaken: async (ssh: string) => {
+            const at = computers.find((each) => each.ssh === ssh);
+            return at !== undefined && !at.offline && takenByAnother(await runInvite(at, code, key));
+          },
+        }),
   });
   return { service, storePath: join(dir, "remote-teams.json") };
 }
@@ -331,10 +347,57 @@ describe("团队的邀请码：全队一次", { skip: POSIX_ONLY }, () => {
     assert.equal((await authorized(lab)).includes(bodyOf(JO_KEY)), true);
     ok(await alex.service.sync());
     assert.equal((await authorized(lab)).includes(bodyOf(JO_KEY)), false);
+    assert.deepEqual((await invites(lab)).map((each) => each.state), ["tied"]);
     const jo = await device(computers, JO_KEY, code);
     const joResult = await joinAt(lab, "Jo", jo);
     assert.deepEqual([joResult.ok, joResult.ok ? null : joResult.failure], [false, "used"]);
     assert.deepEqual(await roster(lab), ["Alex"]);
+  });
+
+  test("抢输的人再拿码去问输掉的那台：被拒、回 taken，钥不会再装回去；赢的人去问不算第二次用", async () => {
+    const { gpu, lab, alex, code } = await setup();
+    ok(await redeem(gpu, code, SAM_KEY));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    ok(await redeem(lab, code, JO_KEY));
+    ok(await alex.service.sync());
+    const again = await runInvite(lab, code, JO_KEY);
+    assert.equal(takenByAnother(again), true);
+    assert.deepEqual(redeemOutcome(again, Date.now() + 60_000, Date.now()).ok, false);
+    assert.equal((await authorized(lab)).includes(bodyOf(JO_KEY)), false);
+    const before = (await invites(lab))[0]?.uses;
+    assert.deepEqual(before?.map((use) => use.by), [SAM_KEY, JO_KEY]);
+    const winner = await runInvite(lab, code, SAM_KEY);
+    assert.equal(takenByAnother(winner), false);
+    ok(redeemOutcome(winner, Date.now() + 60_000, Date.now()));
+    assert.deepEqual((await invites(lab))[0]?.uses, before);
+    assert.equal((await authorized(lab)).includes(bodyOf(JO_KEY)), false);
+  });
+
+  test("刚登记上的钥被拒、哪儿都没有抢（权限、sshd 读的不是这份文件……）：照原来说连不上，不说用过了", async () => {
+    const { gpu, computers, code } = await setup();
+    ok(await redeem(gpu, code, SAM_KEY));
+    const keys = await authorized(gpu);
+    await writeFile(join(gpu.rig.home, ".ssh", "authorized_keys"), keys.split("\n").filter((line) => !line.includes(bodyOf(SAM_KEY))).join("\n"));
+    const sam = await device(computers, SAM_KEY, code);
+    const result = await joinAt(gpu, "Sam", sam);
+    assert.deepEqual([result.ok, result.ok ? null : result.failure], [false, "offline"]);
+  });
+
+  test("赢的人在别处加入、又被管理员移出了团队：拿同一份码到还 tied 着的那台，钥不会装回去", async () => {
+    const { gpu, lab, computers, alex, teamId, code } = await setup();
+    lab.offline = true;
+    ok(await redeem(gpu, code, SAM_KEY));
+    const sam = await device(computers, SAM_KEY, code);
+    ok(await joinAt(gpu, "Sam", sam));
+    ok(await alex.service.sync());
+    const samId = (await alex.service.list()).teams[0]?.members.find((member) => member.name === "Sam")?.id;
+    assert.ok(samId !== undefined);
+    ok(await alex.service.removeMember(teamId, samId));
+    lab.offline = false;
+    ok(await alex.service.sync());
+    assert.deepEqual((await invites(lab)).map((each) => each.state), ["tied"]);
+    assert.equal((await redeem(lab, code, SAM_KEY)).ok, false);
+    assert.equal((await authorized(lab)).includes(bodyOf(SAM_KEY)), false);
   });
 
   test("用码时那把钥本来就在（已经是成员）：抢输了也不把那个人移走", async () => {
@@ -481,6 +544,19 @@ describe("团队的邀请码：读不出的文件", { skip: POSIX_ONLY }, () => 
 });
 
 describe("团队的邀请码：新老混着", { skip: POSIX_ONLY }, () => {
+  test("抢输的人的钥被删了，可那台的登记命令是老的（只说 used、不带 taken）：不当作证据，加入照原来说连不上", async () => {
+    const { gpu, lab, computers, alex, code } = await setup();
+    ok(await redeem(gpu, code, SAM_KEY));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    ok(await redeem(lab, code, JO_KEY));
+    ok(await alex.service.sync());
+    await writeFile(join(lab.rig.home, ".orbita-shared", "bin", "invite-enrol.py"), oldHelperSource(), { mode: 0o600 });
+    const jo = await device(computers, JO_KEY, code);
+    const joResult = await joinAt(lab, "Jo", jo);
+    assert.deepEqual([joResult.ok, joResult.ok ? null : joResult.failure], [false, "offline"]);
+    assert.equal((await authorized(lab)).includes(bodyOf(JO_KEY)), false);
+  });
+
   test("labbox 上是老助手：同步照常（它不认 closedInvites），那一台的码照旧各自一次；gpubox 照样全队一次", async () => {
     const { gpu, lab, computers, alex, code } = await setup({ lab: true });
     lab.offline = true;
@@ -523,5 +599,15 @@ describe("团队的邀请码：新老混着", { skip: POSIX_ONLY }, () => {
     ok(await sam.service.sync());
     assert.deepEqual((await invites(lab)).map((each) => each.state), ["used", "tied"]);
     assert.equal((await redeem(lab, second, ed25519(4))).ok, false);
+  });
+});
+
+describe("团队的邀请码：再问一次的回答", () => {
+  test("老助手对用过了的那一份只回 used（不带 taken）：不算别人先用了的证据；新助手的 taken 才算", () => {
+    const reply = (error: Record<string, unknown>): LocalRunResult => ({ code: 1, stdout: `${JSON.stringify({ ok: false, error })}\n`, stderr: "", timedOut: false, spawnError: null });
+    assert.equal(takenByAnother(reply({ code: "used", message: "this invitation has been used" })), false);
+    assert.equal(takenByAnother(reply({ code: "not-found", message: "no such invitation" })), false);
+    assert.equal(takenByAnother(reply({ code: "used", message: "this invitation has been used by someone else", taken: true })), true);
+    assert.equal(takenByAnother({ code: 255, stdout: "", stderr: "Permission denied (publickey).", timedOut: false, spawnError: null }), false);
   });
 });

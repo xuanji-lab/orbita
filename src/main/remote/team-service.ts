@@ -68,6 +68,8 @@ export interface TeamServiceDeps {
   trustHost?: (ssh: string, fingerprints: readonly string[]) => Promise<void>;
   /** 被邀请方：用团队邀请的临时钥匙在这台上登记本机公钥；没有那把钥匙了回 null */
   redeemTeamInvite?: (ssh: string) => Promise<CloudInviteRedeemResult | null>;
+  /** 被邀请方：再拿团队邀请的临时钥匙去问一次这台，那边明说这份码被别人先用掉了才回 true */
+  inviteTaken?: (ssh: string) => Promise<boolean>;
   /** 加入流程走完（成没成）之后：删掉团队邀请的临时钥匙 */
   dropTeamInvite?: () => Promise<void>;
 }
@@ -145,7 +147,7 @@ export class TeamService {
   }
 
   /** 邀请码与主机密钥那几样在 IPC 那一层才有 */
-  attach(extra: Pick<TeamServiceDeps, "trustHost" | "redeemTeamInvite" | "dropTeamInvite">): void {
+  attach(extra: Pick<TeamServiceDeps, "trustHost" | "redeemTeamInvite" | "inviteTaken" | "dropTeamInvite">): void {
     this.deps = { ...this.deps, ...extra };
   }
 
@@ -637,8 +639,10 @@ export class TeamService {
       if (!isObject(named) || named["id"] !== identityId) return { ok: false, failure: "invalid", detail: "name-set returned an unexpected shape" };
       reply = parseReply(await this.call(target, "team-get", { identityId, keys, seedName: migratedTeamName(draft.name), address: draft.ssh }));
     } catch (error) {
-      // 刚用码登记上的钥又进不去了：这份码在团队的另一台上先被别人用了，那边的同步删掉了这把钥
-      if (error instanceof HelperTransportError && error.unreachable === "no-key") return { ok: false, failure: "used", detail: error.detail };
+      // 刚用码登记上的钥又被拒：只有那边明说这份码被别人先用掉了才说「用过了」，别的（权限、sshd 读的不是这份文件……）照原来
+      if (error instanceof HelperTransportError && error.unreachable === "no-key" && (await this.deps.inviteTaken?.(draft.ssh)) === true) {
+        return { ok: false, failure: "used", detail: error.detail };
+      }
       return { ok: false, ...failureOf(error) };
     }
     if (reply === null) return { ok: false, failure: "invalid", detail: "team-get returned an unexpected shape" };
@@ -664,10 +668,12 @@ export class TeamService {
     const withHosts = await this.addMissingHosts(saved);
     const after = await this.config();
     const computers: TeamJoinComputer[] = [{ computerId: reply.self, outcome: "joined" }];
+    let sawUsed = false;
     for (const { computerId, host } of this.mappedHosts(withHosts, after)) {
       if (computerId === reply.self) continue;
       await this.deps.trustHost?.(host.ssh, recordFingerprints(team, computerId));
       const redeemed = (await this.deps.redeemTeamInvite?.(host.ssh)) ?? null;
+      if (redeemed?.ok === false && redeemed.failure === "used") sawUsed = true;
       computers.push({ computerId, outcome: redeemed?.ok === true ? "joined" : "waiting" });
     }
     for (const computer of recordView(team).computers) {
@@ -675,7 +681,7 @@ export class TeamService {
     }
     await this.syncTeam(team.id);
     this.deps.requestSidebarSync?.();
-    if ((await this.teamOf(team.id))?.me !== identityId) {
+    if (sawUsed && (await this.teamOf(team.id))?.me !== identityId) {
       await this.changed();
       return { ok: false, failure: "used", detail: "someone else used this invitation first" };
     }

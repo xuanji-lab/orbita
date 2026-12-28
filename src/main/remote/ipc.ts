@@ -179,7 +179,7 @@ import { InviteKeyStore } from "./invite-keys.ts";
 import { TeamFixture } from "./team-fixture.ts";
 import { broadcastTeams, registerRemoteTeamIpc } from "./team-ipc.ts";
 import type { TeamService } from "./team-service.ts";
-import { HeldInvites, redeemWithKey } from "./invite-redeem.ts";
+import { askTakenWithKey, HeldInvites, redeemWithKey } from "./invite-redeem.ts";
 import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
 import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
@@ -373,6 +373,12 @@ export function registerRemoteIpc(
         const own = (await personPublicKeys())[0];
         if (held === null || own === undefined) return null;
         return redeemWithKey({ run: runLocalWithInput }, ssh, held.path, own.line, held.expiresAt);
+      },
+      inviteTaken: async (ssh) => {
+        const held = await inviteKeys.teamKey(Date.now());
+        const own = (await personPublicKeys())[0];
+        if (held === null || own === undefined) return false;
+        return askTakenWithKey({ run: runLocalWithInput }, ssh, held.path, own.line);
       },
       dropTeamInvite: () => inviteKeys.dropTeamKey(),
     });

@@ -98,15 +98,36 @@ export interface InviteRedeemDeps {
 }
 
 /** 连上之前超时的再试一次（还没认证，什么都没发生）；认证之后的不重试 */
-export async function redeemWithKey(deps: InviteRedeemDeps, target: string, keyPath: string, publicKey: string, expiresAt: number): Promise<CloudInviteRedeemResult> {
+function runWithKey(deps: InviteRedeemDeps, target: string, keyPath: string, publicKey: string): Promise<LocalRunResult> | null {
   const args = inviteSshArgs(target, keyPath, deps.platform);
-  if (args === null) return { ok: false, failure: "failed", detail: "the invitation key path cannot be passed to ssh" };
-  const result = await retryOnceOnTimeout((timeoutMs) => deps.run("ssh", args, `${publicKey}\n`, timeoutMs), {
+  if (args === null) return null;
+  return retryOnceOnTimeout((timeoutMs) => deps.run("ssh", args, `${publicKey}\n`, timeoutMs), {
     perTryMs: PER_TRY_MS,
     budgetMs: PATIENT_BUDGET_MS,
     isTimeout: (each) => isConnectTimeout(each) && lastJson(each.stdout) === undefined,
   });
-  return redeemOutcome(result, expiresAt, (deps.now ?? Date.now)());
+}
+
+export async function redeemWithKey(deps: InviteRedeemDeps, target: string, keyPath: string, publicKey: string, expiresAt: number): Promise<CloudInviteRedeemResult> {
+  const running = runWithKey(deps, target, keyPath, publicKey);
+  if (running === null) return { ok: false, failure: "failed", detail: "the invitation key path cannot be passed to ssh" };
+  return redeemOutcome(await running, expiresAt, (deps.now ?? Date.now)());
+}
+
+/**
+ * 那边明说这份码被另一把钥先用掉了（新助手回 used 并带 taken）。连不上、临时钥那一行不在、老助手只说 used、登记成了，都不算：
+ * 加入时刚登记上的钥被拒，只有这个回答才说成「用过了」，别的照原来的连不上处理
+ */
+export function takenByAnother(result: LocalRunResult): boolean {
+  const reply = lastJson(result.stdout);
+  if (typeof reply !== "object" || reply === null || Reflect.get(reply, "ok") !== false) return false;
+  const error: unknown = Reflect.get(reply, "error");
+  return typeof error === "object" && error !== null && Reflect.get(error, "code") === "used" && Reflect.get(error, "taken") === true;
+}
+
+export async function askTakenWithKey(deps: InviteRedeemDeps, target: string, keyPath: string, publicKey: string): Promise<boolean> {
+  const running = runWithKey(deps, target, keyPath, publicKey);
+  return running === null ? false : takenByAnother(await running);
 }
 
 /** 用过了 / 撤回了 / 过期了 / 成了：这份临时钥匙再也没用，删 */
