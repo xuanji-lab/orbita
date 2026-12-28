@@ -292,3 +292,90 @@ describe("路径行：路径让位，说明不被挤成窄条", () => {
     assert.doesNotMatch(path, /max-width/, "路径自己不再设宽度上限：截不截只由行里给说明留下 200px 之后的余量决定");
   });
 });
+
+/**
+ * 设置页的三种版式：行（SettingRow）、卡片墙（WallToolbar + .wall）、图选（PicturedQuestion）。
+ * 三种共用页框（.set-page 与 SettingGroup 的组名栏），各自只认自己那套部件。
+ */
+const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const PAGE_TYPES = {
+  rows: ["./GuideSettings.tsx", "./PreferencesSettings.tsx", "./LatexSettings.tsx", "./OfficeFilesSettings.tsx", "./MigrationView.tsx"],
+  wall: ["./FeaturesSettings.tsx", "./ProvidersView.tsx", "../plugins/PluginsView.tsx", "../memory/MemoryLibraryView.tsx"],
+  pictured: ["./LayoutSettings.tsx"],
+} as const;
+const pickSource = read("./PicturedChoice.tsx");
+const pickCss = read("./pictured-choice.css");
+
+describe("设置页的三种版式", () => {
+  it("每页只用自己版式的部件：行页用 SettingRow，墙页用 WallToolbar，图选页用 PicturedQuestion", () => {
+    for (const path of PAGE_TYPES.rows) {
+      const text = read(path);
+      assert.match(text, /<SettingRow\b/, `${path} 是行页`);
+      assert.doesNotMatch(text, /<WallToolbar\b|<PicturedQuestion\b/, path);
+    }
+    for (const path of PAGE_TYPES.wall) {
+      const text = read(path);
+      assert.match(text, /<WallToolbar\b/, `${path} 是墙页`);
+      assert.doesNotMatch(text, /<PicturedQuestion\b/, path);
+    }
+    for (const path of PAGE_TYPES.pictured) {
+      const text = read(path);
+      assert.match(text, /<PicturedQuestion\b/, `${path} 是图选页`);
+      assert.doesNotMatch(text, /<SettingRow\b|<WallToolbar\b/, path);
+    }
+  });
+
+  it("图选页与行页同一个页框：套 .set-page，分组走 SettingGroup（组名进左栏、同一种字）", () => {
+    for (const path of PAGE_TYPES.pictured) {
+      const text = read(path);
+      assert.match(text, /<div className="set-page">/);
+      assert.match(text, /<SettingGroup /);
+    }
+  });
+
+  it("图选的问题名与行名同一种字（.set-row-name），独占一行；下面的格子列数 = 选项数、等宽铺满", () => {
+    assert.match(pickSource, /<div className="pick-question">\s*<span className="set-row-name">\{props\.name\}<\/span>\s*<div\s+className="pick-grid"/);
+    assert.match(pickSource, /"--pick-columns": props\.options\.length/);
+    const question = ruleBody(pickCss, ".pick-question");
+    assert.match(question, /display:\s*grid/);
+    assert.doesNotMatch(question, /grid-template-columns/);
+    assert.match(ruleBody(pickCss, ".pick-grid"), /grid-template-columns:\s*repeat\(var\(--pick-columns\),\s*minmax\(0,\s*1fr\)\)/);
+  });
+
+  it("页上唯一的框是图：问题与格子不画边、不铺底、不加阴影", () => {
+    for (const selector of [".pick-question", ".pick-grid", ".pick-card"]) {
+      const body = ruleBody(pickCss, selector);
+      assert.doesNotMatch(body, /box-shadow|border(-[a-z]+)?:\s*(?!0[;\s])[^\s;]/, `${selector} 画了框`);
+      const bg = /background(-color)?:\s*([^;]+)/.exec(body);
+      if (bg !== null) assert.equal(bg[2]?.trim(), "transparent", `${selector} 铺了底色`);
+    }
+  });
+
+  it("图区至少 180 高、三行同高；图里的字不接指针、不进读屏，卡的名字只剩选项名", () => {
+    const picture = ruleBody(pickCss, ".pick-picture");
+    const height = Number(/(?:^|[;\s])height:\s*(\d+)px/.exec(picture)?.[1]);
+    assert.ok(height >= 180, `图高 ${height}`);
+    assert.equal([...pickCss.matchAll(/(?:^|[;\s])height:\s*\d+px/g)].length, 2, "图高只写一处（另一处是勾）");
+    assert.match(picture, /pointer-events:\s*none/);
+    assert.match(pickSource, /<span className="pick-picture" aria-hidden="true">/);
+    assert.match(pickSource, /<span className="pick-check" aria-hidden="true">/);
+    assert.match(pickSource, /<span className="pick-name">\{option\.name\}<\/span>/);
+  });
+
+  it("选中 = accent 细环 + 勾；悬停只改自己的边色，不加会漫到邻卡的阴影；卡间距大于勾的外伸", () => {
+    assert.match(pickSource, /aria-pressed=\{props\.value === option\.value\}/);
+    assert.match(pickSource, /onClick=\{\(\) => props\.onChange\(option\.value\)\}/);
+    assert.match(ruleBody(pickCss, '.pick-card[aria-pressed="true"] .pick-picture'), /0 0 0 1px var\(--color-accent\)/);
+    assert.match(ruleBody(pickCss, '.pick-card[aria-pressed="true"] .pick-check'), /display:\s*inline-flex/);
+    const hover = ruleBody(pickCss, ".pick-card:hover .pick-picture");
+    assert.doesNotMatch(hover, /box-shadow|transform|outline/);
+    const reach = Number(/right:\s*-(\d+)px/.exec(ruleBody(pickCss, ".pick-check"))?.[1]);
+    assert.ok(reach > 0 && px(declOf(ruleBody(pickCss, ".pick-grid"), "gap")) > reach);
+  });
+
+  it("主题行（通用）仍是 100×64 的小卡，不跟图选共用样式", () => {
+    assert.match(ruleBody(settingsCss, ".theme-card-thumb"), /width:\s*100px;[\s\S]*height:\s*64px;/);
+    assert.doesNotMatch(pickCss, /theme-/);
+    assert.doesNotMatch(pickSource, /theme-card|PictureCard/);
+  });
+});
