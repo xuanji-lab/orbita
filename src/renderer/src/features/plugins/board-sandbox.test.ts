@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { CARD_IFRAME_SANDBOX } from "./board-card.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 /**
  * 每张卡一只沙箱 iframe：沙箱属性与消息来源校验在这里钉；响应头 CSP 在 main/plugin/panel-frame.test.ts 钉（所有卡走同一个协议与同一份 CSP）。
  * 真实的五种攻击（模板联网、外链图片、跳顶层、弹窗、读宿主）在真实例里用恶意模板验过（见 PR 描述）；
  * 这里把静态能验的钉住：属性、CSP、以及 BoardGrid 里的 iframe 只有这一处、没有别的放行。
  */
-const source = readFileSync(new URL("./BoardGrid.tsx", import.meta.url), "utf8");
+const source = readSource(new URL("./BoardGrid.tsx", import.meta.url));
 
 describe("卡片 iframe 的沙箱", () => {
   test("sandbox 只有 allow-scripts：不给同源 / 顶层导航 / 弹窗 / 表单 / 模态 / 下载", () => {

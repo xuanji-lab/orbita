@@ -1,9 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const css = readFileSync(new URL("./slides-editor.css", import.meta.url), "utf8");
-const editor = readFileSync(new URL("./SlidesEditor.tsx", import.meta.url), "utf8");
+const css = readSource(new URL("./slides-editor.css", import.meta.url));
+const editor = readSource(new URL("./SlidesEditor.tsx", import.meta.url));
 
 function ruleBody(selector: string): string {
   const start = css.indexOf(`${selector} {`);

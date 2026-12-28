@@ -6,10 +6,10 @@
  * 量不到真实宽度，这里钉住源码里这一行，防止以后重写根容器时把它丢掉。
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const source = readFileSync(new URL("./SettingsView.tsx", import.meta.url), "utf8");
+const source = readSource(new URL("./SettingsView.tsx", import.meta.url));
 
 describe("设置面根栅格", () => {
   it("显式写了 gridTemplateColumns: minmax(0,1fr)，主槽变窄时内容跟着缩、不溢出到右栏下", () => {
@@ -24,9 +24,9 @@ describe("设置面根栅格", () => {
  * （Mac overlay 滚动条下同样超出 14px，只是落在 20px 内边距里量不出来）。同类：模型服务页 .pv-wall
  * 被工具条撑出 26px。
  */
-const settingsCss = readFileSync(new URL("./settings-view.css", import.meta.url), "utf8");
-const providersCss = readFileSync(new URL("./providers-view.css", import.meta.url), "utf8");
-const wallCss = readFileSync(new URL("./card-wall.css", import.meta.url), "utf8");
+const settingsCss = readSource(new URL("./settings-view.css", import.meta.url));
+const providersCss = readSource(new URL("./providers-view.css", import.meta.url));
+const wallCss = readSource(new URL("./card-wall.css", import.meta.url));
 
 function ruleBody(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -51,13 +51,13 @@ describe("设置页内部 grid 的列宽可收", () => {
  * 「只有通用、浏览器、语音的版式是对的……全都要像那三页」）。真实宽度单测量不到，这里钉住
  * 决定几何的那几处源码；量出来的 x 见验收报告。
  */
-const guideSource = readFileSync(new URL("./GuideSettings.tsx", import.meta.url), "utf8");
-const latexSource = readFileSync(new URL("./LatexSettings.tsx", import.meta.url), "utf8");
-const migrationSource = readFileSync(new URL("./MigrationView.tsx", import.meta.url), "utf8");
+const guideSource = readSource(new URL("./GuideSettings.tsx", import.meta.url));
+const latexSource = readSource(new URL("./LatexSettings.tsx", import.meta.url));
+const migrationSource = readSource(new URL("./MigrationView.tsx", import.meta.url));
 const migrationParts = ["./MigrationView.tsx", "./MigrationSkills.tsx", "./MigrationMcp.tsx", "./MigrationStep.tsx"].map(
-  (path) => readFileSync(new URL(path, import.meta.url), "utf8"),
+  (path) => readSource(new URL(path, import.meta.url)),
 );
-const migrationCss = readFileSync(new URL("./migration-view.css", import.meta.url), "utf8");
+const migrationCss = readSource(new URL("./migration-view.css", import.meta.url));
 const settingsView = source;
 
 function rulesOf(css: string): { selector: string; body: string }[] {
@@ -175,7 +175,7 @@ describe("迁移页：不画框，字样不超过四种", () => {
  * （量法是验收时的 CDP 脚本），这里钉住决定它的三处：名字列只留名字的宽、卡两张一组折行、
  * 列数不挂在页宽断点上。
  */
-const themeSource = readFileSync(new URL("./ThemeCard.tsx", import.meta.url), "utf8");
+const themeSource = readSource(new URL("./ThemeCard.tsx", import.meta.url));
 
 describe("主题行：四张卡放得下就一行", () => {
   it("主题行挂 set-theme-row，名字列下限是名字本身的宽，不是 150px 保底", () => {
@@ -211,7 +211,7 @@ describe("主题行：四张卡放得下就一行", () => {
  * 行名取更宽的 en「Theme」：Manrope 500 14px 实测 45.23px（字体随应用打包，Mac 上同宽）。
  * 节名栏、间距、卡宽从 CSS 与 token 里读，任何一项改了而断点没跟着改，这里就报。
  */
-const spacingCss = readFileSync(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url), "utf8");
+const spacingCss = readSource(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url));
 const EN_THEME_NAME_PX = 45.23;
 
 function px(value: string): number {
@@ -297,7 +297,7 @@ describe("路径行：路径让位，说明不被挤成窄条", () => {
  * 设置页的三种版式：行（SettingRow）、卡片墙（WallToolbar + .wall）、图选（PicturedQuestion）。
  * 三种共用页框（.set-page 与 SettingGroup 的组名栏），各自只认自己那套部件。
  */
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const PAGE_TYPES = {
   rows: ["./GuideSettings.tsx", "./PreferencesSettings.tsx", "./LatexSettings.tsx", "./OfficeFilesSettings.tsx", "./MigrationView.tsx"],
   wall: ["./FeaturesSettings.tsx", "./ProvidersView.tsx", "../plugins/PluginsView.tsx", "../memory/MemoryLibraryView.tsx"],

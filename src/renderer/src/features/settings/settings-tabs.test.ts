@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { GUIDE } from "../onboarding/onboarding-pages.ts";
 import { officeTabGroups, SETTINGS_TABS, settingsTabShown } from "./settings-tabs.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 describe("设置页签：新手引导是「通用」之后的独立一页", () => {
   test("登记在 general 之后第二个位置，图标走 FEATURE_ICON", () => {
@@ -42,7 +42,7 @@ describe("设置页签：新手引导是「通用」之后的独立一页", () =
   });
 
   test("「通用」里原来那行「再看一遍」已移除：入口只留新页签一处", () => {
-    const view = readFileSync(new URL("./SettingsView.tsx", import.meta.url), "utf8");
+    const view = readSource(new URL("./SettingsView.tsx", import.meta.url));
     assert.ok(!view.includes("onboardingReplay"));
     assert.ok(!view.includes("t.settings.onboarding"));
     assert.ok(view.includes("<GuideSettings"));
@@ -82,7 +82,7 @@ describe("设置导航：「布局」页签", () => {
     assert.equal(layout?.icon, "panels-top-left");
     assert.equal(SETTINGS_TABS.filter((tab) => tab.icon === "panels-top-left").length, 1);
     assert.ok(!(Object.values(FEATURE_ICON) as string[]).includes("panels-top-left"));
-    const icons = readFileSync(new URL("../../shell/Icon.tsx", import.meta.url), "utf8");
+    const icons = readSource(new URL("../../shell/Icon.tsx", import.meta.url));
     assert.match(icons, /"panels-top-left": panelsTopLeft,/);
   });
 
@@ -94,7 +94,7 @@ describe("设置导航：「布局」页签", () => {
       "../../shell/Sidebar.tsx",
       "../../messages-zh.ts",
       "../../messages-en.ts",
-    ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8"));
+    ].map((path) => readSource(new URL(path, import.meta.url)));
     const stale = /(通用|外观|General|Appearance)\s*›\s*(过程显示|互联在侧栏里|状态卡|Agent's work|Interconnect in the sidebar|Status card)|「状态」卡（设置 › 外观/;
     for (const text of places) assert.doesNotMatch(text, stale);
     assert.match(places[0] ?? "", /「状态」卡（设置 › 布局里的开关）/);
@@ -131,9 +131,9 @@ describe("设置导航：「Office 文件」页签", () => {
   });
 
   test("页签藏起来时退回通用页（与 LaTeX 论文同一个退法）；导航与内容用同一份开关", () => {
-    const view = readFileSync(new URL("./SettingsView.tsx", import.meta.url), "utf8");
-    const sidebar = readFileSync(new URL("../../shell/Sidebar.tsx", import.meta.url), "utf8");
-    const page = readFileSync(new URL("./OfficeFilesSettings.tsx", import.meta.url), "utf8");
+    const view = readSource(new URL("./SettingsView.tsx", import.meta.url));
+    const sidebar = readSource(new URL("../../shell/Sidebar.tsx", import.meta.url));
+    const page = readSource(new URL("./OfficeFilesSettings.tsx", import.meta.url));
     assert.match(view, /SETTINGS_TABS\.find\(\(tab\) => tab\.id === props\.tab && settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, office: officeOn, browser: browserOn \}\)\) \?\?\s*SETTINGS_TABS\[0\]/);
     assert.match(view, /props\.tab === "office" && settingsTabShown\("office", \{ computerUse, paper: paperOn, office: officeOn, browser: browserOn \}\) \? \([\s\S]{0,300}<OfficeFilesSettings settings=\{props\.settings\} onChange=\{props\.onSettingsChange\} \/>/);
     assert.match(view, /const officeOn = featureOn\(props\.settings, "office"\);/);
@@ -145,7 +145,7 @@ describe("设置导航：「Office 文件」页签", () => {
   });
 
   test("通用页不再有这两组；通用读作 我 · 外观 · 智能体 · 数据 · 软件更新", () => {
-    const view = readFileSync(new URL("./SettingsView.tsx", import.meta.url), "utf8");
+    const view = readSource(new URL("./SettingsView.tsx", import.meta.url));
     assert.doesNotMatch(view, /WordExportSettings|OfficeCliSection|t\.settings\.office\./);
     const general = view.slice(view.indexOf("function General("), view.indexOf("function ExperimentalSettings("));
     const order = [...general.matchAll(/<MeGroup \/>|<SettingGroup label=\{t\.settings\.(\w+)\}>|<UpdateCard \/>/g)].map((m) => m[1] ?? m[0]);

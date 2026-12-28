@@ -1,5 +1,4 @@
 import { deepStrictEqual, doesNotMatch, match, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CloudComputer, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
@@ -29,6 +28,7 @@ import {
   type JoinProgress,
   type JoinTarget,
 } from "./join-flow.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const FP = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
 const candidate: JoinTarget = { ssh: "dev@gpubox:2201", name: "gpubox", fingerprints: [FP], invited: true, computerId: null };
@@ -298,8 +298,8 @@ describe("第 4 步（起个名字）：一句话问，名字从左排，选了�
   });
 
   it("界面照它摆：没有实心主按钮；名字与「确认」在同一排里，「确认」在最后；没有「我是 X」与取消，选了也不多出一句", () => {
-    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
-    const settings = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
+    const settings = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     strictEqual(join.match(/pv-btn accent/g), null);
     ok(settings.includes('className="pv-btn line" data-role="save"'));
     const picker = join.slice(join.indexOf("export function NamePicker("), join.indexOf("/** 新加的起好名字才写进本机配置"));
@@ -323,7 +323,7 @@ describe("第 4 步（起个名字）：一句话问，名字从左排，选了�
   });
 
   it("排版：名字从左排、隔 8、按需折行，长名字在键里截断；「确认」推到右端；旧的确认块样式没了", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const block = (selector: string): string => {
       const at = css.indexOf(`${selector} {`);
       ok(at >= 0, selector);

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { minimatch } from "minimatch";
 import { afterPack, BUNDLED_RUNNER_TARGETS, resourcesDirOf, runnerBundleProblems } from "./runner-bundle.mjs";
+import { readSource } from "../src/shared/source-text.test-util.ts";
 
-const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const pkg = JSON.parse(readSource(new URL("../package.json", import.meta.url)));
 
 function layRunner(dir, key, { gzBytes, name = `orbita-runner-v1-${key}-0123456789abcdef` } = {}) {
   const [os, arch] = key.split("-");

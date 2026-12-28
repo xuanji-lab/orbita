@@ -1,8 +1,8 @@
 import { ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
-const sidebar = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
+const sidebar = readSource(new URL("./Sidebar.tsx", import.meta.url));
 const between = (source: string, from: string, to: string): string => {
   const start = source.indexOf(from);
   ok(start >= 0, from);

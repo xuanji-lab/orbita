@@ -1,9 +1,9 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { describe, test } from "node:test";
-import { readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { visibleTexts } from "../shared/ui-text-scan.test-util.ts";
+import { readSource } from "../shared/source-text.test-util.ts";
 
 /**
  * 主进程写进界面的文字：汉字与全角标点必须为零。
@@ -73,7 +73,7 @@ describe("主进程写进界面的文字走 messages / 只回事实（英文界�
     const offenders: string[] = [];
     for (const { file } of MODULES) {
       const path = join(REPO_ROOT, file);
-      for (const hit of visibleTexts(path, readFileSync(path, "utf8"))) {
+      for (const hit of visibleTexts(path, readSource(path))) {
         offenders.push(`${relPath(path)}:${hit.line}: ${hit.text}`);
       }
     }

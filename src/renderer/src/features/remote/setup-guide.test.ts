@@ -29,6 +29,7 @@ import {
   hostKeyPlanOf,
 } from "./setup-guide.ts";
 import { readInvitation } from "../../../../shared/invitation.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 
@@ -445,14 +446,14 @@ describe("第 2 步（主机指纹）：没有可比的就一句话加「继续�
   });
 
   it("界面照这些走：变了那一屏不调记下指纹；添加时把邀请里的指纹交给第 2 步", () => {
-    const help = readFileSync(new URL("./ConnectHelp.tsx", import.meta.url), "utf8");
+    const help = readSource(new URL("./ConnectHelp.tsx", import.meta.url));
     const changed = help.slice(help.indexOf("function ChangedHostKey("), help.indexOf("function portHint("));
     doesNotMatch(changed, /hostKeyTrust|onTrusted|onConfirmed/);
     ok(changed.includes('hostKeyActionsOf("changed"'));
     const mismatch = help.slice(help.indexOf("export function HostKeyMismatch("), help.indexOf("/**\n * onTrusted"));
     doesNotMatch(mismatch, /hostKeyTrust|onTrusted/);
     ok(help.includes('hostKeyPlanOf("host-key", props.expected ?? [], props.invited === true)'));
-    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
     ok(join.includes("expected={target.fingerprints}") && join.includes("invited={target.invited}"));
   });
 

@@ -12,6 +12,7 @@ import { hostKeyFingerprint, LinePins } from "./line-pins.ts";
 import { LineCheckService } from "./line-service.ts";
 import { LineStore } from "./line-store.ts";
 import { LinesService, type LineEditOutcome, type LinesComputer, type LinesDeps } from "./lines.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const ID = "c1";
 const RELAY: CloudRoute = { kind: "relay", address: "dev@relay.example.net:2223", relay: { host: "relay.example.net", port: 2223, account: "tunnel" } };
@@ -368,7 +369,7 @@ describe("主机公钥：只认这台已经记下的，从不自动接受", () =
   test("写出来的 ssh 选项（新代码里的每一处）都不放松主机密钥检查", async () => {
     const files = ["lines.ts", "line-pins.ts", "line-check.ts", "ssh-exec.ts", "line-fixture.ts", "line-store.ts", "line-service.ts"];
     for (const file of files) {
-      const text = await readFile(join(import.meta.dirname, file), "utf8");
+      const text = readSource(join(import.meta.dirname, file));
       assert.doesNotMatch(text, /StrictHostKeyChecking\s*=\s*(no|off|ask|accept-new)|[="'`]accept-new|UpdateHostKeys\s*=\s*(yes|ask)/i, file);
     }
   });

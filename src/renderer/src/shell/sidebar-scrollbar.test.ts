@@ -4,10 +4,10 @@
  * 滑块在滚动条轨道里离轨道左缘 2px（Chromium 的细滚动条），macOS 浮层滚动条量出来是 0 宽。
  */
 import { ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const css = read("../styles.css");
 const sidebar = read("./Sidebar.tsx");
 const spacing = read("../../../../design-system/tokens/spacing.css");

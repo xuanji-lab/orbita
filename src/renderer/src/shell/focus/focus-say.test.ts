@@ -1,12 +1,12 @@
 /**
  * 星云气泡状态机的测试（focus-say.ts）。
  */
-import { readFileSync } from "node:fs";
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { cardPopsAtDone, focusSayOf } from "./focus-say.ts";
 import type { FocusStatus, FocusSummary } from "./use-focus.ts";
 import type { FocusRun } from "./focus-timer.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const run: FocusRun = { workspaceId: "ws", startedAt: 0, totalMs: 1, endsAt: 1 };
 const status = (kind: FocusStatus["kind"]): FocusStatus => ({ kind, run }) as FocusStatus;
@@ -61,24 +61,24 @@ describe("cardPopsAtDone", () => {
 });
 
 test("气泡里的键要能点：.usage-pet 关了 pointer-events，气泡里的按钮必须开回来", () => {
-  const css = readFileSync(new URL("./focus.css", import.meta.url), "utf8");
+  const css = readSource(new URL("./focus.css", import.meta.url));
   assert.match(css, /\.usage-say \.usage-say-act,\s*\.usage-say \.usage-say-x\s*\{\s*pointer-events:\s*auto/);
 });
 
 test("工作区选项是 button：必须清掉默认边框，名字单行省略", () => {
-  const css = readFileSync(new URL("./focus.css", import.meta.url), "utf8");
+  const css = readSource(new URL("./focus.css", import.meta.url));
   assert.match(css, /\.focus-wsopt \{[^}]*border:\s*0/s);
   assert.match(css, /\.focus-wsopt \.focus-wsopt-name \{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/s);
 });
 
 test("工作区会话行：清默认边框，选中不加描边（只认淡底）", () => {
-  const css = readFileSync(new URL("./focus.css", import.meta.url), "utf8");
+  const css = readSource(new URL("./focus.css", import.meta.url));
   assert.match(css, /\.focus-wsrow \{\s*border:\s*0/);
   assert.doesNotMatch(css, /\.focus-wsrow\[data-active[^{]*\{[^}]*outline/);
 });
 
 test("左栏文件行复用右栏 .file-row：不许内联 background（会压过悬停与选中）", () => {
-  const tsx = readFileSync(new URL("./WorkspaceFiles.tsx", import.meta.url), "utf8");
+  const tsx = readSource(new URL("./WorkspaceFiles.tsx", import.meta.url));
   assert.equal((tsx.match(/className="file-row focus-frow"/g) ?? []).length, 2, "目录行与文件行都要挂 .file-row");
   assert.equal((tsx.match(/className="file-hover-host"/g) ?? []).length, 2, "两种行都要包 .file-hover-host（悬停底在它的 :hover 上）");
   assert.match(tsx, /aria-selected=\{props\.selected\}/, "选中态走 aria-selected，与右栏同一条规则");
@@ -87,7 +87,7 @@ test("左栏文件行复用右栏 .file-row：不许内联 background（会压�
 });
 
 test("胶囊浮层的结束行：标签与动作同一个判据（done || ending → onEnd）", () => {
-  const tsx = readFileSync(new URL("./FocusControl.tsx", import.meta.url), "utf8");
+  const tsx = readSource(new URL("./FocusControl.tsx", import.meta.url));
   assert.match(tsx, /\{done \|\| ending \? t\.focus\.endFocus : t\.focus\.endEarly\}/);
   assert.match(tsx, /if \(done \|\| ending\) props\.onEnd\(\);\s*else props\.onEarlyEnd\(\);/, "ending 相位显示「结束专注」却调 onEarlyEnd = 空转，退不出专注");
 });

@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import { deepStrictEqual, equal, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import type { CloudProbe, CloudSignInFacts } from "../../../../shared/remote-setup.ts";
 import type { LinkedAgentId } from "../../../../shared/remote-agent.ts";
 import type { AgentUpdateRefusal, AgentUpdateState, AgentVersion } from "../../../../shared/remote-cli-agents.ts";
@@ -27,6 +26,7 @@ import { agentSignInRemote } from "./linked-agent.ts";
 import { onComputerAgents, openComputerAgents, takeComputerAgents } from "./agents-open.ts";
 import { runningTurnsOf, runningTurnsStore } from "./running-turns.ts";
 import { cardTabOf } from "./card-wall.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -362,7 +362,7 @@ describe("「登录」要不要先问", () => {
     deepStrictEqual(Object.keys(zh.cloud.agentsTab.switchHint), ["claude-code"]);
     deepStrictEqual(Object.keys(en.cloud.agentsTab.switchHint), ["claude-code"]);
     ok(en.cloud.agentsTab.switchHint["claude-code"].includes("/login"));
-    const panel = readFileSync(new URL("./AgentsPanel.tsx", import.meta.url), "utf8");
+    const panel = readSource(new URL("./AgentsPanel.tsx", import.meta.url));
     ok(panel.includes('row.signIn.kind === "signed-out" || row.signIn.kind === "hidden" ? null'));
   });
 });
@@ -422,8 +422,8 @@ describe("从别处打开这一页", () => {
 });
 
 describe("页面：照卡上已有的行、键与样子", () => {
-  const panel = readFileSync(new URL("./AgentsPanel.tsx", import.meta.url), "utf8");
-  const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+  const panel = readSource(new URL("./AgentsPanel.tsx", import.meta.url));
+  const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
 
   it("每一行都是「从团队里去掉」那一种：cl-row，字在 cl-row-text，键在 cl-row-end；没有别的行", () => {
     ok(!panel.includes("DetailRow"));
@@ -458,13 +458,13 @@ describe("页面：照卡上已有的行、键与样子", () => {
   });
 
   it("「更新」的几个字叠在同一格，只露当前那个：键的宽度从一开始就是最宽的字", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     ok(/\.cl-agent-update > span \{\s*grid-area: 1 \/ 1;\s*visibility: hidden;\s*\}/.test(css));
     ok(/\.cl-agent-update > span\[data-shown\] \{\s*visibility: visible;\s*\}/.test(css));
   });
 
   it("「更新」不被 .pv-btn 的 inline-flex 盖掉（样式表先后不定）：两个类的规则把它排成一格、字居中、没有空隙", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const at = css.indexOf(".pv-btn.cl-agent-update {");
     ok(at >= 0);
     const rule = css.slice(at, css.indexOf("}", at));
@@ -473,18 +473,18 @@ describe("页面：照卡上已有的行、键与样子", () => {
   });
 
   it("选择器只列给它的那几种，三个一排，「装」在最后一排的右端", () => {
-    const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
+    const picker = readSource(new URL("./AgentPicker.tsx", import.meta.url));
     ok(picker.includes("only.includes(choice.id)"));
     ok(picker.includes("{index === rows.length - 1 &&"));
   });
 
   it("Orbita 没放成时「重试」「问璇玑」换到下一行，不把名字挤成一字一行", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     ok(/\.cl-row\[data-agent="orbita"\] > \.cl-row-text \{\s*flex-basis: 16em;/.test(css));
   });
 
   it("电脑卡上那块「装哪种智能体」也是一条规矩：有 Orbita 那一行就不列 Orbita，进度与出错只在那一行上", () => {
-    const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
+    const picker = readSource(new URL("./AgentPicker.tsx", import.meta.url));
     const body = picker.slice(picker.indexOf("export function AgentPicker("));
     ok(/const orbitaRow = orbitaStateOf\(props\.probe, /.test(body));
     ok(body.includes('!(orbitaRow && choice.id === "orbita")'));

@@ -2,7 +2,7 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
-import { readFileSync, rmSync, symlinkSync } from "node:fs";
+import { rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import { whitelistedPath } from "./list.ts";
 import { resolveFileRoots, resolvePanelRoots, workspaceScopeRoots, workspaceSessionIds } from "./roots.ts";
 import { listWorkspaceFiles, WORKSPACE_FILES_LIMIT_MAX, workspaceFiles } from "./workspace-files.ts";
 import { creditsOf, WriteRecordIndex } from "./write-records.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const A1 = "a1111111-2222-3333-4444-555555555555";
 const A2 = "a2222222-2222-3333-4444-555555555555";
@@ -311,7 +312,7 @@ describe("边界：符号链接不跟，别的工作区一个文件都不进", (
   test("成员会话只来自本机的 SessionStore：根清单的代码够不着互联电脑那边的会话", () => {
     const here = dirname(fileURLToPath(import.meta.url));
     for (const name of ["roots.ts", "workspace-files.ts", "write-records.ts"]) {
-      const source = readFileSync(join(here, name), "utf8");
+      const source = readSource(join(here, name));
       const imports = [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1] ?? "");
       assert.deepEqual(
         imports.filter((spec) => /\/(remote|handoff)\//.test(spec) || spec.includes("remote-sessions") || spec.includes("cloud-mirror")),
@@ -319,7 +320,7 @@ describe("边界：符号链接不跟，别的工作区一个文件都不进", (
         `${name} 引了互联 / 交接的模块：队友的会话可能混进「整个工作区」的根清单`,
       );
     }
-    const roots = readFileSync(join(here, "roots.ts"), "utf8");
+    const roots = readSource(join(here, "roots.ts"));
     const body = roots.slice(roots.indexOf("export async function workspaceScopeRoots"), roots.indexOf("export async function resolvePanelRoots"));
     assert.match(body, /const metas = await sessions\.list\(\);/);
     assert.equal((body.match(/workspaceSessionIds\(/g) ?? []).length, 1);

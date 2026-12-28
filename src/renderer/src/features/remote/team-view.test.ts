@@ -1,5 +1,4 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CloudTeam, CloudTeams, TeamComputer, TeamContact, TeamMember, TeamResult } from "../../../../shared/remote-team.ts";
 import { teamMemberRows } from "../../../../shared/remote-team.ts";
@@ -26,6 +25,7 @@ import {
   teamWithdrawAsCloud,
   teamsPageOf,
 } from "./team-view.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -106,7 +106,7 @@ describe("改团队名", () => {
   it("升级后还没同步过的团队：我是管理员也没有改名键", () => {
     strictEqual(team({ provisional: true }).members.find((each) => each.id === ME)?.role, "manager");
     strictEqual(teamBlockOf(team({ provisional: true })).rename, false);
-    const source = readFileSync(new URL("./team-view.ts", import.meta.url), "utf8");
+    const source = readSource(new URL("./team-view.ts", import.meta.url));
     ok(source.includes("rename: powers.mayManage && team.provisional !== true,"), "改名自己也挡住还没同步的团队，不只靠 teamPowers");
   });
 
@@ -152,7 +152,7 @@ describe("改团队名", () => {
   });
 
   it("组头：管理员看到改名键，改名时整行换成输入框、取消、保存，没存成的那句在旁边；存成了直接换上整份团队", () => {
-    const block = readFileSync(new URL("./TeamBlock.tsx", import.meta.url), "utf8");
+    const block = readSource(new URL("./TeamBlock.tsx", import.meta.url));
     ok(block.includes('{view.rename && <WallButton icon="pencil-line" label={w.rename}'));
     const rename = block.slice(block.indexOf("function TeamRename("), block.indexOf("type Asking"));
     ok(rename.includes("showTeams(outcome.teams);"));

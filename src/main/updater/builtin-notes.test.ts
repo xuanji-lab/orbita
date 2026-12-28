@@ -8,12 +8,13 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { builtinNotes } from "./builtin-notes.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 describe("builtinNotes —— 当前版本的应用内说明", () => {
   const notes = builtinNotes() ?? [];
-  const iconSource = readFileSync(new URL("../../renderer/src/shell/Icon.tsx", import.meta.url), "utf8");
+  const iconSource = readSource(new URL("../../renderer/src/shell/Icon.tsx", import.meta.url));
 
   test("package.json 写了说明，且是纯文本（不是从 Release 页抄来的 markdown / HTML）", () => {
     assert.ok(notes.length > 0, "build.releaseInfo.releaseNotes 为空：软件里这一版会没有说明");

@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { initialRemoteDraft, remoteDraftOf, setRemoteDraft, type DraftStorage } from "./remote-draft.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 function memory(): DraftStorage & { raw: () => string | null; put: (value: string) => void } {
   const map = new Map<string, string>();
@@ -88,7 +88,7 @@ describe("互联会话的草稿", () => {
 
 // 仓里没有 renderer 组件测试设施（没有 jsdom），接线只能按源码文本钉住
 describe("RemoteChat 的接线", () => {
-  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "RemoteChat.tsx"), "utf8").replace(/\r\n/g, "\n");
+  const source = readSource(join(dirname(fileURLToPath(import.meta.url)), "RemoteChat.tsx")).replace(/\r\n/g, "\n");
   const body = source.slice(source.indexOf("export function RemoteChat("), source.indexOf("export function RemoteReader("));
 
   test("草稿的初值来自 initialRemoteDraft(target)", () => {

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { SIDEBAR_INTERCONNECT_LAYOUTS } from "../../../../shared/settings.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -17,8 +16,9 @@ import {
   type ThumbSidePart,
   type ThumbSpec,
 } from "./layout-choices.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const settingsView = read("./SettingsView.tsx");
 const layoutView = read("./LayoutSettings.tsx");
 const settingsCss = read("./settings-view.css");

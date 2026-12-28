@@ -7,12 +7,12 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const read = (path: string): string => readFileSync(join(here, path), "utf8");
+const read = (path: string): string => readSource(join(here, path));
 
 describe("自动化面板的 focus 用完即清", () => {
   it("面板在打开详情的那个 effect 里回调 onFocusConsumed", () => {

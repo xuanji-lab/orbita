@@ -17,11 +17,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FEATURE_ICON } from "./feature-icons.ts";
 import { THINKING_ICON } from "../features/chat/thinking-icon.ts";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // <repo>/src/renderer/src/shell
 const RENDERER_SRC = join(HERE, "..");
@@ -99,7 +100,7 @@ test("功能图标字面量只许出现在登记处（Icon.tsx / feature-icons.t
   for (const file of walk(RENDERER_SRC)) {
     const rel = repoRel(file);
     if (rel === repoRel(SELF_PATH) || OK_FILES.has(rel)) continue;
-    const lines = stripComments(readFileSync(file, "utf8")).split("\n");
+    const lines = stripComments(readSource(file)).split("\n");
     for (const [i, line] of lines.entries()) {
       for (const name of TABLE_VALUES) {
         if (GENERIC_ICON_NAMES.has(name)) continue;
@@ -123,7 +124,7 @@ test("THINKING_ICON：思考不与任何功能共用图标", () => {
 });
 
 function literalCount(rel: string, name: string): number {
-  const text = stripComments(readFileSync(join(RENDERER_SRC, rel), "utf8"));
+  const text = stripComments(readSource(join(RENDERER_SRC, rel)));
   return text.match(new RegExp(`["']${name}["']`, "g"))?.length ?? 0;
 }
 
@@ -144,7 +145,7 @@ test("思考的图标只从 THINKING_ICON 取：灯泡字面量只剩不表示�
       "features/memory/MemoryEntryCard.tsx": 1,
     },
   );
-  const chatView = stripComments(readFileSync(join(RENDERER_SRC, "features/chat/ChatView.tsx"), "utf8"));
+  const chatView = stripComments(readSource(join(RENDERER_SRC, "features/chat/ChatView.tsx")));
   const uses = chatView.match(/\bTHINKING_ICON\b/g)?.length ?? 0;
   assert.equal(uses, 6, "ChatView 里思考行与过程视图的四处都该用 THINKING_ICON（另加一行 import）");
 });
