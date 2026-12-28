@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
@@ -14,6 +14,7 @@ import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine } from "./runne
 import { sshSessionCommand } from "./terminal-command.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const keyed = {
   id: "north",
@@ -74,7 +75,7 @@ describe("选模型菜单：Claude Code 只在那个账号用得了时列出", (
   });
 
   test("RemoteChat 用这个口径，不再写死 claudeCodeUsable: true", () => {
-    const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
+    const chat = readSource(new URL("./RemoteChat.tsx", import.meta.url));
     assert.match(chat, /const claudeCodeThere = useClaudeCodeThere\(target\.host, target\.isNew\);/);
     assert.match(chat, /linkedPickerPlan\(\{ providers: pickerProvidersOf\(usable\), claudeCode: claudeCodeThere, engine: engineNow, runner: runnerThere \}\)/);
     assert.match(chat, /const runnerThere = runnerKnownOf\(target\.host, supply\);/);
@@ -132,9 +133,9 @@ describe("选模型卡片：链接会话接上的那几份状态", () => {
   });
 
   test("两节的旧菜单与「是菜单还是标记」都没了；RemoteChat 只经 LinkedPicker 选", () => {
-    const agent = readFileSync(new URL("./linked-agent.ts", import.meta.url), "utf8");
+    const agent = readSource(new URL("./linked-agent.ts", import.meta.url));
     assert.doesNotMatch(agent, /linkedEngineMenu|engineIsMenu/);
-    const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
+    const chat = readSource(new URL("./RemoteChat.tsx", import.meta.url));
     assert.doesNotMatch(chat, /EngineChooser|RemoteChoosers|ModelPickerMenu|remote-engine-marker/);
     assert.match(chat, /<LinkedPicker\b/);
     for (const words of [zh, en]) {
@@ -146,7 +147,7 @@ describe("选模型卡片：链接会话接上的那几份状态", () => {
   });
 
   test("定高卡片按最高的那一档行量：排在最前的组头、单行行不把六行的卡片压矮", () => {
-    const shell = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+    const shell = readSource(new URL("../../shell/Menu.tsx", import.meta.url));
     assert.match(shell, /const rows = \[\.\.\.\(listRef\.current\?\.querySelectorAll<HTMLElement>\("button"\) \?\? \[\]\)\];/);
     assert.match(shell, /const rowHeight = Math\.max\(0, \.\.\.probes\.map\(/);
     assert.doesNotMatch(shell, /headItems|visibleHead/);
@@ -154,7 +155,7 @@ describe("选模型卡片：链接会话接上的那几份状态", () => {
 });
 
 describe("链接会话的输入栏：与本机输入栏同一个顺序，没有「发出去直接执行」", () => {
-  const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
+  const chat = readSource(new URL("./RemoteChat.tsx", import.meta.url));
   const bar = chat.slice(chat.indexOf("function RemoteBar("));
   test("先是电脑那一格，再是选模型卡片的芯片", () => {
     const marker = bar.indexOf('className="remote-marker"');
@@ -163,7 +164,7 @@ describe("链接会话的输入栏：与本机输入栏同一个顺序，没有�
   });
   test("那句话和它的两条悬停说明都没了，字表里也删了；思考档芯片的样式跟着走了", () => {
     assert.doesNotMatch(chat, /autoExec|remote-autoexec/);
-    const css = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+    const css = readSource(new URL("../../styles.css", import.meta.url));
     assert.doesNotMatch(css, /remote-autoexec|chip-think|remote-engine-/);
     assert.match(css, /\.remote-bar \{\s*display: contents;\s*\}/);
     for (const words of [zh, en]) {
@@ -321,7 +322,7 @@ describe("文案：说清是谁的账号", () => {
 
   test("账号那个问题下面一句：团队有自己的账号、和自己的登录分开、文件在它的家目录", () => {
     assert.equal(zh.cloud.teamAccount.explain, "团队在这台电脑上有一个自己的账号，和你自己的登录分开；团队的文件都放在这个账号的家目录里。");
-    const step = readFileSync(new URL("./TeamAccountStep.tsx", import.meta.url), "utf8");
+    const step = readSource(new URL("./TeamAccountStep.tsx", import.meta.url));
     assert.match(step, /<StepSay>\{w\.question\}<\/StepSay>\s*<StepSay>\{w\.explain\}<\/StepSay>\s*<div className="cl-name-pick">/);
   });
 });

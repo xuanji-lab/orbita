@@ -7,6 +7,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readCommandCard, readOpenPanel } from "../shared/builtin-command.ts";
 import { createDocTools, outlineOf } from "./doc-tools.ts";
 import { RequestBroker } from "./request-broker.ts";
+import { NO_SYMLINKS } from "../shared/test-env.test-util.ts";
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -93,7 +94,7 @@ describe("doc_open", () => {
     await assert.rejects(run("doc_open", {}), /required/);
   });
 
-  it("工作区在 symlink 下：openPanel 与卡带的是面板认得的路径（用户挂的根下的原样路径），不是解析后的真实路径", async () => {
+  it("工作区在 symlink 下：openPanel 与卡带的是面板认得的路径（用户挂的根下的原样路径），不是解析后的真实路径", { skip: NO_SYMLINKS }, async () => {
     // 实测：~/x/Home → Home-real，agent 返回真实路径，文件面板找不到所在的根，报「超出能看到的目录」、不开文档
     const base = await realpath(await mkdtemp(join(tmpdir(), "doc-tools-link-")));
     try {
@@ -145,7 +146,7 @@ describe("doc_insert_image", () => {
     assert.equal(await readFile(join(dir, "周报", "w.md"), "utf8"), before);
   });
 
-  it("图片来源闸：../ 越界、工作区外绝对路径、symlink 指到外面都拒，且不拷进 attachments", async () => {
+  it("图片来源闸：../ 越界、工作区外绝对路径、symlink 指到外面都拒，且不拷进 attachments", { skip: NO_SYMLINKS }, async () => {
     await writeFile(join(outside, "secret.png"), PNG);
     await writeFile(join(dir, "周报", "g.md"), "# g\n");
     const before = await readFile(join(dir, "周报", "g.md"), "utf8");

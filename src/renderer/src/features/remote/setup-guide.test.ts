@@ -29,6 +29,8 @@ import {
   hostKeyPlanOf,
 } from "./setup-guide.ts";
 import { readInvitation } from "../../../../shared/invitation.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
+import { NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 
@@ -139,7 +141,7 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
 
   // 假 HOME，不碰真实 ~/.claude
   const pythonOk = process.platform !== "win32" && spawnSync("python3", ["-c", "pass"]).status === 0;
-  it("在假 HOME 里跑：建目录与文件、保留别的键与权限、坏文件一字不动、软链不跟、跑两遍一样、跟随别的登录目录", { skip: !pythonOk }, () => {
+  it("在假 HOME 里跑：建目录与文件、保留别的键与权限、坏文件一字不动、软链不跟、跑两遍一样、跟随别的登录目录", { skip: !pythonOk || NO_SYMLINKS }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-retention-test-"));
     try {
       const home = join(root, "home");
@@ -445,14 +447,14 @@ describe("第 2 步（主机指纹）：没有可比的就一句话加「继续�
   });
 
   it("界面照这些走：变了那一屏不调记下指纹；添加时把邀请里的指纹交给第 2 步", () => {
-    const help = readFileSync(new URL("./ConnectHelp.tsx", import.meta.url), "utf8");
+    const help = readSource(new URL("./ConnectHelp.tsx", import.meta.url));
     const changed = help.slice(help.indexOf("function ChangedHostKey("), help.indexOf("function portHint("));
     doesNotMatch(changed, /hostKeyTrust|onTrusted|onConfirmed/);
     ok(changed.includes('hostKeyActionsOf("changed"'));
     const mismatch = help.slice(help.indexOf("export function HostKeyMismatch("), help.indexOf("/**\n * onTrusted"));
     doesNotMatch(mismatch, /hostKeyTrust|onTrusted/);
     ok(help.includes('hostKeyPlanOf("host-key", props.expected ?? [], props.invited === true)'));
-    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
     ok(join.includes("expected={target.fingerprints}") && join.includes("invited={target.invited}"));
   });
 

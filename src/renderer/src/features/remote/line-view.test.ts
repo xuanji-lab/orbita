@@ -1,10 +1,10 @@
 import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { lineVerdict, summarizeEchoes, type LineCheckResult, type LineMeasured } from "../../../../shared/remote-line.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { lineStateOf, lineViewOf, type LineState, type LineView } from "./line-view.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const AT = 1_766_000_000_000;
 
@@ -140,7 +140,7 @@ describe("体检结果到屏上那一句（fixture 表里每一种）", () => {
   }
 
   it("抄本与 fixture 表一致", () => {
-    const table = readFileSync(new URL("../../../../main/remote/line-fixture.ts", import.meta.url), "utf8");
+    const table = readSource(new URL("../../../../main/remote/line-fixture.ts", import.meta.url));
     for (const [key, times, , tailscale] of COPY_ROWS) {
       const row = `"${key.split(" ")[0] ?? key}",`;
       ok(table.includes(row), row);

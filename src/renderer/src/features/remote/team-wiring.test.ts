@@ -1,9 +1,9 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { setTeamFolded, teamCardKey } from "../../shell/sidebar-interconnect.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const block = read("./TeamBlock.tsx");
 const page = read("./CloudSettings.tsx");
 const sidebar = read("../../shell/Sidebar.tsx");

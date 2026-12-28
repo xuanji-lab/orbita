@@ -16,9 +16,10 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // HERE = <repo>/src/renderer/src —— 上三层到仓库根
@@ -70,7 +71,7 @@ function stripLineComments(text: string): string {
 }
 
 function readClean(path: string, isTs: boolean): string {
-  let text = readFileSync(path, "utf8");
+  let text = readSource(path);
   text = stripBlockComments(text);
   if (isTs) text = stripLineComments(text);
   return text;
@@ -425,7 +426,7 @@ describe("design-tokens —— 渲染层不许有裸 hex 颜色", () => {
 describe("型号头像：每个文件都在 model-avatars/NOTICE 里登记", () => {
   test("目录里的 png / svg 全部有条目", () => {
     const dir = join(REPO_ROOT, "design-system/assets/model-avatars");
-    const notice = readFileSync(join(dir, "NOTICE"), "utf8");
+    const notice = readSource(join(dir, "NOTICE"));
     const listed = new Set(
       notice
         .split("\n")
@@ -537,7 +538,7 @@ describe("design-tokens —— z 轴走层", () => {
 });
 
 describe("design-tokens —— 等宽字体栈带中文回退", () => {
-  const css = readFileSync(join(TOKENS_DIR, "typography.css"), "utf8");
+  const css = readSource(join(TOKENS_DIR, "typography.css"));
   const stack = /--font-family-mono:\s*([^;]+);/.exec(css)?.[1] ?? "";
   const families = stack.split(",").map((each) => each.trim().replace(/^"|"$/g, ""));
 

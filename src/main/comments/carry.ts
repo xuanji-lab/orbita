@@ -48,14 +48,14 @@ export function localCopyOf(note: RemoteNote, me: string): LocalComment | null {
 
 /**
  * 删副本之前助手回的那几条副本上的全部评论（comment-collect）存进本机。名字按快照里那个共享工作区查（名册，再加上快照里
- * 评论署过的名，被移除的人也认得）；钟差不计。有一条抄不成本机的样子就抛：交给助手的 known 里有它，删下去就没了
+ * 评论署过的名，被移除的人也认得）；钟差不计。有一条抄不成本机的样子就抛。回重新读盘确认在本机的 id：只有它们能交给助手删
  */
 export async function keepTakenBack(
   store: Pick<LocalCommentStore, "keep">,
   raw: readonly unknown[],
   link: Pick<RemoteLinkConfig, "cloudWorkspaceId" | "ownerId">,
   snapshot: RemoteSnapshot | null,
-): Promise<void> {
+): Promise<Set<string>> {
   const workspace = snapshot?.workspaces.find((candidate) => candidate.id === link.cloudWorkspaceId);
   const names = new Map<string, string>();
   for (const note of workspace?.notes.items ?? []) if (note.from.name !== null) names.set(note.from.id, note.from.name);
@@ -67,7 +67,7 @@ export async function keepTakenBack(
     return copy === null ? [] : [copy];
   });
   if (copies.length !== raw.length) throw new Error(`${String(raw.length - copies.length)} of ${String(raw.length)} comments could not be copied to this computer`);
-  await store.keep(copies);
+  return store.keep(copies);
 }
 
 export class CommentCarry {

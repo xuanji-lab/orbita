@@ -575,6 +575,14 @@ function resolveAuthor(host: string, author: RemoteAuthor | null): RemoteAuthor 
   return name === undefined ? null : { id: author.id, name };
 }
 
+/** 同助手的 people_list：按 name_key 的码位排、再按 id，不随这台机器的语言变 */
+function helperOrder(a: { id: string; name: string }, b: { id: string; name: string }): number {
+  const left = personNameKey(a.name);
+  const right = personNameKey(b.name);
+  if (left !== right) return left < right ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 /** 与 source.ts 的口径一致：名册里没有 = 没起名 */
 function meOn(host: string): string | null {
   const identity = identityOf(host);
@@ -582,7 +590,7 @@ function meOn(host: string): string | null {
 }
 
 function peopleOf(host: string): CloudPerson[] {
-  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => personNameKey(a.name).localeCompare(personNameKey(b.name)));
+  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort(helperOrder);
 }
 
 function membersOf(name: string): CloudMember[] {
@@ -1638,24 +1646,25 @@ function initialAgentChat(summary: RemoteSessionSummary, now: number): ChatState
 }
 
 /** 互联电脑那份记录里的会话引用落在哪（同真实一支：同一台上的就地，别的是这条会话名下的文字副本） */
-function fixtureRefPath(sessionId: string, key: string, inPlace: { sessionId: string } | null): string {
-  return inPlace === null ? `/home/dev/.orbita-shared/refs/${sessionId}/${refFileKey(key)}.txt` : `/home/dev/.claude/projects/-home-shared/${inPlace.sessionId}.jsonl`;
+function fixtureRefPath(sessionId: string, key: string, send: string, inPlace: { sessionId: string } | null): string {
+  return inPlace === null ? `/home/dev/.orbita-shared/refs/${sessionId}/${refFileKey(key, send)}.txt` : `/home/dev/.claude/projects/-home-shared/${inPlace.sessionId}.jsonl`;
 }
 
 function fixtureWithRefFiles(args: RemoteSendArgs, scene: RemoteFixtureScene): RemoteSendArgs {
   if (args.refs === undefined || args.refs.length === 0) return args;
   const snapshot = remoteFixture(scene, Date.now());
   const files = new Map<string, string>();
+  const send = String(Date.now());
   for (const ref of args.refs) {
     const key = refKeyOf(ref);
     if (ref.kind === "task") {
-      files.set(key, fixtureRefPath(args.sessionId, key, null));
+      files.set(key, fixtureRefPath(args.sessionId, key, send, null));
       continue;
     }
     const wanted = currentCloudRef(snapshot.renamed, ref.ref);
     const here = snapshot.workspaces.find((w) => w.host === args.host && w.sessions.some((session) => cloudRefOf(w, session) === wanted));
     const session = here?.sessions.find((candidate) => here !== undefined && cloudRefOf(here, candidate) === wanted);
-    files.set(key, fixtureRefPath(args.sessionId, key, session === undefined ? null : { sessionId: session.id }));
+    files.set(key, fixtureRefPath(args.sessionId, key, send, session === undefined ? null : { sessionId: session.id }));
   }
   return { ...args, text: withRefFiles(args.text, files) };
 }
@@ -2378,17 +2387,18 @@ export class RemoteChatFixture {
 
   private readonly breaksTried = new Set<string>();
 
-  /** 设置页「装 Orbita」：放过的那台只核对一下；studio 第一次传到一多半断掉 */
+  /** 设置页「装 Orbita」：放过的那台只核对一下；studio 第一次传到一多半断掉；名字带 putbreaks 的（加电脑时用）每次都断 */
   async prepareRunner(name: string, onInstall: (state: RunnerInstallState) => void): Promise<RunnerPrepareResult> {
     const host = fixtureOriginalName(name);
     FIXTURE_STANDING_DONE.add(host);
-    if (fixtureRunnerReady(host)) {
+    const alwaysBreaks = host.includes("putbreaks");
+    if (fixtureRunnerReady(host) && !alwaysBreaks) {
       onInstall({ phase: "preparing" });
       await new Promise((resolve) => setTimeout(resolve, 800));
       onInstall({ phase: "ready" });
       return { ok: true };
     }
-    const breaks = FIXTURE_UPLOAD_BREAKS.has(host) && !this.breaksTried.has(host);
+    const breaks = alwaysBreaks || (FIXTURE_UPLOAD_BREAKS.has(host) && !this.breaksTried.has(host));
     this.breaksTried.add(host);
     return fixtureInstall(host, onInstall, { buildTimesOut: false, breakAt: breaks ? 60 : null });
   }
@@ -3135,7 +3145,7 @@ export class RemoteSetupFixture {
       }
       if (probe.reachable && host.includes("teambox")) {
         const people = [ME, SAM].map((p) => ({ id: p.id, name: p.name, manager: p.id === SAM.id, mayInvite: false, hasKey: false }));
-        return { ...probe, people: people.sort((a, b) => a.name.localeCompare(b.name)) };
+        return { ...probe, people: people.sort(helperOrder) };
       }
       return probe;
     }

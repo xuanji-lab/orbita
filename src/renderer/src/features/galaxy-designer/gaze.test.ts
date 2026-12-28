@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import {
   BLINK_MS,
@@ -18,6 +17,7 @@ import {
   tiltTarget,
   type Mind,
 } from "./gaze.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const TICK = 50;
 
@@ -190,21 +190,21 @@ describe("眼睛的心思（假随机数播种）", () => {
     assert.equal(nextBlinkStart(mind, 0), 1000);
     assert.equal(nextBlinkStart(mind, 1100), 5000);
     assert.ok(BLINK_MS <= 220);
-    const css = readFileSync(new URL("./galaxy-designer.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./galaxy-designer.css", import.meta.url));
     assert.doesNotMatch(css, /gd-blink/);
   });
 
   test("按拍走、不用 CSS 过渡：位移一拍走一半，倾角慢一些（源码级）", () => {
-    const source = readFileSync(new URL("./gaze-runtime.ts", import.meta.url), "utf8");
+    const source = readSource(new URL("./gaze-runtime.ts", import.meta.url));
     assert.match(source, /const GAZE_TICK_MS = 50;/);
     assert.match(source, /const EASE_SHARE = 0\.5;/);
     assert.match(source, /const TILT_SHARE = 0\.18;/);
-    const css = readFileSync(new URL("./galaxy-designer.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./galaxy-designer.css", import.meta.url));
     assert.doesNotMatch(css, /\.gd-gaze \{[^}]*transition/);
   });
 
   test("减少动效 / 失焦 / 隐藏 / 离电省电时停下，回静止姿势（正视、按性格歪向初始一侧）；只写 CSS transform（源码级）", () => {
-    const source = readFileSync(new URL("./gaze-runtime.ts", import.meta.url), "utf8");
+    const source = readSource(new URL("./gaze-runtime.ts", import.meta.url));
     assert.match(source, /prefers-reduced-motion: reduce/);
     assert.match(source, /function active\(\): boolean \{\s*return document\.visibilityState === "visible" && document\.hasFocus\(\) && !reduced\(\) && !suspended;/);
     assert.match(source, /export function setGazeSuspended\(value: boolean\): void \{[\s\S]*?if \(value\) \{\s*stop\(\);\s*resetAll\(\);/);

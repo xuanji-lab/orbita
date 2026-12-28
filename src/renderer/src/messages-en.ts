@@ -1796,6 +1796,19 @@ export const en = {
     sidebarInterconnect: "Interconnect in the sidebar",
     sidebarInterconnectTogether: "With this computer",
     sidebarInterconnectApart: "Apart",
+    layoutSample: {
+      prompt: "Learning-rate warmup in the training script does nothing. Find out why, fix it and run the tests.",
+      say1: "Reading the training script first.",
+      say2: "The config sets warmup steps but the scheduler ignores them. Switching to linear warmup, then cosine.",
+      answer: "Fixed: the scheduler went straight into cosine decay and never read the warmup steps from the config. It now ramps up linearly for 500 steps, then follows the cosine curve. All 4 tests pass.",
+      title: "Warmup does nothing",
+      localTitle2: "Tidy this week's runs",
+      localTitle3: "Plot the loss curve",
+      team: "Star Map group",
+      sharedWorkspace: "Paper draft",
+      linkedTitle: "Unify notation in section 2",
+      plan: ["Read the training script", "Linear warmup, then cosine", "Run the tests"],
+    },
     completionSound: "Completion sound",
     completionSoundAria: "Completion sound",
     completionSoundInfo:
@@ -7022,6 +7035,8 @@ export const en = {
       failing: (reason: string) => `Not syncing (${reason}). Work here is unaffected; it retries by itself.`,
       "target-missing": (computer: string) => `That workspace was removed on ${computer}. Nothing more is uploaded; stop sharing to clean up.`,
       "pending-unlink": (computer: string) => `Sharing stopped. The copy on ${computer} will be deleted as soon as ${computer} is reachable.`,
+      /** 停止共享在等，卡住的是本机这边（reason 是 localReason 里的一句） */
+      unlinkFailing: (computer: string, reason: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: ${reason}. It retries by itself.`,
     },
     rejected: (count: number, computer: string) =>
       `${computer} rejected ${count} task${count === 1 ? "" : "s"}; ${count === 1 ? "it is" : "they are"} skipped for now while the rest keep syncing. Retried in an hour, or use Sync now.`,
@@ -7029,6 +7044,12 @@ export const en = {
       offline: (computer: string) => `can't reach ${computer}`,
       "no-name": (computer: string) => `your name is no longer on ${computer}`,
       helper: (computer: string) => `the helper on ${computer} reported an error`,
+    },
+    /** 本机这边的失败（CloudLinkFailure 的 local），填进 failing / unlinkFailing */
+    localReason: {
+      "no-space": "this computer's disk is full",
+      "no-permission": "this computer won't let Orbita read or write one of its files",
+      other: "something went wrong on this computer",
     },
     chooseName: "Choose a name",
     syncNow: "Sync now",

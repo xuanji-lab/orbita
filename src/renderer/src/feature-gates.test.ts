@@ -5,10 +5,10 @@
  * 这里就红。设置面两张页的版式（功能页是卡片墙、偏好页是设置行）也一并钉住。
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 
 const app = read("./App.tsx");
 const sidebar = read("./shell/Sidebar.tsx");

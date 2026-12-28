@@ -1,5 +1,4 @@
 import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { LINES_MAX, lineVerdict, type LineCheckDone, type LineKind, type LineSwitch, type LinesView, type LineView } from "../../../../shared/remote-line.ts";
 import type { CloudRoute } from "../../../../shared/remote-setup.ts";
@@ -25,6 +24,7 @@ import {
   switchLineOf,
 } from "./lines-panel.ts";
 import { adviceOf, eventsOfResults, lineFactOf, lineFactText, measureStep, NO_MEASURE, panelAdviceOf } from "./line-progress.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const NOW = 1_800_000_000_000;
 const HOME = "dev@100.64.0.10";
@@ -288,8 +288,8 @@ describe("加 / 删没成时的话", () => {
 });
 
 describe("页面接线（读源码）", () => {
-  const panel = readFileSync(new URL("./LinesPanel.tsx", import.meta.url), "utf8");
-  const settings = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+  const panel = readSource(new URL("./LinesPanel.tsx", import.meta.url));
+  const settings = readSource(new URL("./CloudSettings.tsx", import.meta.url));
   const between = (from: string, to: string): string => {
     const start = panel.indexOf(from);
     const end = panel.indexOf(to, start + from.length);
@@ -557,7 +557,7 @@ describe("终端与列表同一个先后；删了一条之后终端怎么画", (
   });
 
   it("删掉、走这条之后从剩下的结果重画并重算那一句（读源码）", () => {
-    const panel = readFileSync(new URL("./LinesPanel.tsx", import.meta.url), "utf8");
+    const panel = readSource(new URL("./LinesPanel.tsx", import.meta.url));
     match(panel, /if \(result\.ok\) \{\s*setView\(result\.view\);\s*const redraw = redrawOf\(result\.view, computer\.ssh\);\s*if \(redraw\.measure\) measure\(\);\s*else show\(redraw\.results, result\.view\);/);
     match(panel, /setAdvice\(panelAdviceOf\(results, next\.inUse, t\.cloud\.rows, m\)\);/);
     match(panel, /setAdvice\(panelAdviceOf\(order, next\?\.inUse \?\? null, t\.cloud\.rows, m\)\);/);
@@ -565,7 +565,7 @@ describe("终端与列表同一个先后；删了一条之后终端怎么画", (
   });
 
   it("走这条、换回去成了：终端照上次的结果重画，那一句跟着新的正在用的那条（读源码）", () => {
-    const panel = readFileSync(new URL("./LinesPanel.tsx", import.meta.url), "utf8");
+    const panel = readSource(new URL("./LinesPanel.tsx", import.meta.url));
     const start = panel.indexOf("const chosen = (result: LineChooseResult): void => {");
     const end = panel.indexOf("const choose = (address: string): void => {");
     ok(start >= 0 && end > start);
@@ -577,7 +577,7 @@ describe("终端与列表同一个先后；删了一条之后终端怎么画", (
 });
 
 describe("「再量一次」", () => {
-  const settings = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+  const settings = readSource(new URL("./CloudSettings.tsx", import.meta.url));
   const home = "dev@192.168.1.20";
   const fresh = (): LinesView => viewOf([entry(home, { recorded: false, inUse: true, last: { ...result(home, "direct", 51), measuredAt: NOW - 60_000 } }), entry("dev@10.0.0.7", { last: { ...result("dev@10.0.0.7", "direct", 60), measuredAt: NOW - 60_000 } })]);
 
@@ -595,7 +595,7 @@ describe("「再量一次」", () => {
   });
 
   it("接线：最后一行常驻（成员、管理员都有，不看身份），在量时点不了，点了就量每一条", () => {
-    const panel = readFileSync(new URL("./LinesPanel.tsx", import.meta.url), "utf8");
+    const panel = readSource(new URL("./LinesPanel.tsx", import.meta.url));
     const last = panel.slice(panel.indexOf('data-row="advice"'), panel.indexOf("</ul>", panel.indexOf('data-row="advice"')));
     ok(last.includes("data-remeasure"));
     ok(last.includes("disabled={!remeasureEnabled(measuring, false) || busy !== null} onClick={measure}"));

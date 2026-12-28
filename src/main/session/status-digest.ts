@@ -78,6 +78,8 @@ interface Entry {
   timer: ReturnType<typeof setTimeout> | null;
   /** 最近一次被摸的时刻（逐出用） */
   touchedAt: number;
+  /** 上一次补扫时日志不在盘上：摘要只是上次记下的，说不准现在有什么 */
+  logMissing: boolean;
 }
 
 /** 盘上形状（sessions/<id>.status.json） */
@@ -116,6 +118,7 @@ export class StatusDigestStore {
         dirty: false,
         timer: null,
         touchedAt: Date.now(),
+        logMissing: false,
       };
       this.entries.set(id, entry);
     }
@@ -173,6 +176,36 @@ export class StatusDigestStore {
           return;
         }
         out[id] = entry.state;
+      }),
+    );
+    return out;
+  }
+
+  /**
+   * 给上传产出用的三态：摘要；null = 会话没了（meta 与日志都不在）；"unknown" = 此刻读不出日志（meta 还在、日志暂时不在，
+   * 或读的时候出错）——不知道它有哪些产出，不是「没有产出」
+   */
+  async outputDigests(ids: readonly string[]): Promise<Record<string, StatusDigestState | null | "unknown">> {
+    const out: Record<string, StatusDigestState | null | "unknown"> = {};
+    await Promise.all(
+      ids.map(async (id) => {
+        if (!isSessionId(id)) {
+          out[id] = null;
+          return;
+        }
+        try {
+          await this.enqueue(id, async (entry) => {
+            await this.ensureLoaded(id, entry);
+            await this.catchUp(id, entry);
+          });
+        } catch {
+          out[id] = "unknown";
+          return;
+        }
+        const entry = this.entries.get(id);
+        if (entry === undefined) out[id] = null;
+        else if (!entry.logMissing) out[id] = entry.state;
+        else out[id] = (await this.gone(id)) ? null : "unknown";
       }),
     );
     return out;
@@ -248,9 +281,11 @@ export class StatusDigestStore {
         throw cause;
       });
     if (logSize === null) {
-      // 没有日志：空摘要（新会话还没说话 / 会话已删——digests 另判 gone）
-      entry.state = emptyStatusDigestState();
-      entry.logOffset = 0;
+      // 没有日志（新会话还没说话 / 会话已删——digests 另判 gone / 日志暂时不在）：有上次记下的就先用它
+      entry.logMissing = true;
+      const kept = await this.readStatusFile(id);
+      entry.state = kept?.state ?? emptyStatusDigestState();
+      entry.logOffset = kept?.logOffset ?? 0;
       return;
     }
     const parsed = await this.readStatusFile(id);
@@ -297,7 +332,8 @@ export class StatusDigestStore {
         if (isNotFound(cause)) return null;
         throw cause;
       });
-    if (size === null) return; // 日志没了（会话刚删）：保持现状，remove 会收
+    entry.logMissing = size === null;
+    if (size === null) return; // 日志没了（会话刚删、暂时不在）：保持现状，remove 会收
     if (size < entry.logOffset) {
       await this.recompute(id, entry);
       return;

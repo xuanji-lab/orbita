@@ -10,6 +10,7 @@ import { BOARD_MAX_EXPANDED_CARDS } from "../../shared/plugin-board.ts";
 import { PanelFrames } from "./panel-frame.ts";
 import { DRAFT_FULL_SCAN_MS, PluginPanels, expandDecl, type PanelPluginSource } from "./panel-service.ts";
 import type { PluginRecord } from "./records.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 /** 示例夹具：文献追踪的三张卡（今日一篇 2x1、本周新进 1x1、在追的主线 1x2），只在测试与自检里用，不进产品。 */
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "lit-tracker");
@@ -398,7 +399,7 @@ describe("loadDraftBoard 草稿预览（看板）", () => {
     }
   });
 
-  test("符号链接走出工作区：目录链接、指向工作区外插件的链接都拒", async () => {
+  test("符号链接走出工作区：目录链接、指向工作区外插件的链接都拒", { skip: NO_SYMLINKS }, async () => {
     await cp(FIXTURE, join(dir, "outside-plugin"), { recursive: true });
     await symlink(join(dir, "outside-plugin"), join(workspaceRoot, "sneaky"));
     await mkdir(join(workspaceRoot, "plugins", "viaDir"), { recursive: true });

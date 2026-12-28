@@ -1,11 +1,11 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { encodeInviteCode } from "../../../../shared/invite-code.ts";
 import type { ComposerPasteBlock } from "../../shell/paste-blocks.ts";
 import { draftWithoutInvitation, handOffInvitation, invitationInDraft, onInvitationHandoff, takeHandedInvitation } from "./invite-handoff.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const FP = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
 const code = (team?: string): string => encodeInviteCode({ secret: new Uint8Array(16).fill(3), expiresAt: Date.UTC(2026, 11, 27), ...(team === undefined ? {} : { team }) });
@@ -84,7 +84,7 @@ describe("交给设置页", () => {
 });
 
 describe("接线（读源码）", () => {
-  const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+  const read = (path: string): string => readSource(new URL(path, import.meta.url));
   const chat = read("../chat/ChatView.tsx");
   const page = read("./CloudSettings.tsx");
   const app = read("../../App.tsx");

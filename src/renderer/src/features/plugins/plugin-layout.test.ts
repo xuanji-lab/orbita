@@ -1,6 +1,6 @@
 import { deepStrictEqual, match, ok } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 /**
  * 「一套组件两种排法」的合同：排法只看容器宽度，所以 CSS 里
@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
  */
 
 // 注释里会提到 @container / @media 字样：先剥掉再对账
-const css = readFileSync(new URL("./plugins.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const css = readSource(new URL("./plugins.css", import.meta.url)).replace(/\/\*[\s\S]*?\*\//g, "");
 
 /** 取 `@container pl (…) {…}` 的块体（花括号配平） */
 function containerBlocks(source: string): { query: string; body: string }[] {

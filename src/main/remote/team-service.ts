@@ -30,7 +30,7 @@ import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, type Remot
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { ALWAYS_ON, interconnectActive, type InterconnectSwitch } from "./interconnect-switch.ts";
+import { ALWAYS_ON, INTERCONNECT_OFF_DETAIL, interconnectActive, type InterconnectSwitch } from "./interconnect-switch.ts";
 import {
   localTeamRecord,
   mergeInviteFacts,
@@ -121,6 +121,14 @@ function failureOf(error: unknown): { failure: TeamFailure; detail: string } {
   return { failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }
 
+/** 总开关在一轮同步中途关了：这一轮到此为止，不算谁连不上 */
+class SwitchedOff extends HelperTransportError {
+  constructor() {
+    super("unknown", INTERCONNECT_OFF_DETAIL);
+    this.name = "SwitchedOff";
+  }
+}
+
 function uniqueName(base: string, taken: ReadonlySet<string>): string {
   if (!taken.has(base)) return base;
   for (let n = 2; ; n += 1) {
@@ -192,7 +200,11 @@ export class TeamService {
   startSchedule(firstMs: number, everyMs: number): () => void {
     this.schedule = { firstMs, everyMs, ticked: false, timer: null };
     const unwatch = onRemoteConfigWritten(this.deps.configPath, () => void this.reschedule());
-    const unwatchSwitch = this.interconnect().onChange(() => void this.reschedule());
+    const unwatchSwitch = this.interconnect().onChange((on) => {
+      if (!on) return this.unschedule();
+      this.unschedule();
+      void this.reschedule(true);
+    });
     void this.reschedule();
     return () => {
       unwatch();
@@ -214,8 +226,10 @@ export class TeamService {
     schedule.timer = null;
   }
 
-  private async reschedule(): Promise<void> {
+  /** soon：刚开回来，马上同步一轮（关着那段时间里记着的连接情况都不作数） */
+  private async reschedule(soon = false): Promise<void> {
     if (this.schedule === null) return;
+    if (!this.interconnect().on()) return this.unschedule();
     // 读不出不等于没配：照有配置排下一轮，只有确实读到「没有电脑也没有团队」才停
     const [config, store] = await Promise.all([this.config(), this.store.read()]).catch(() => [null, null] as const);
     const schedule = this.schedule;
@@ -231,7 +245,7 @@ export class TeamService {
           .catch((error: unknown) => console.warn(`[remote] 团队同步失败：${error instanceof Error ? error.message : String(error)}`))
           .then(() => this.reschedule());
       },
-      schedule.ticked ? schedule.everyMs : schedule.firstMs,
+      soon ? 0 : schedule.ticked ? schedule.everyMs : schedule.firstMs,
     );
     schedule.timer.unref?.();
   }
@@ -253,7 +267,23 @@ export class TeamService {
       this.note(host.id, true);
       return data;
     } catch (error) {
+      if (error instanceof HelperTransportError && !this.interconnect().on()) throw new SwitchedOff();
       this.note(host.id, !(error instanceof HelperTransportError), error);
+      throw error;
+    }
+  }
+
+  private stopIfOff(): void {
+    if (!this.interconnect().on()) throw new SwitchedOff();
+  }
+
+  /** false = 被总开关停在半路：本机这份不改、不广播，开回来再同步 */
+  private async syncTeamUnlessOff(teamId: string): Promise<boolean> {
+    try {
+      await this.syncTeam(teamId);
+      return true;
+    } catch (error) {
+      if (error instanceof SwitchedOff) return false;
       throw error;
     }
   }
@@ -283,10 +313,15 @@ export class TeamService {
   /** 全部：先把还没连上过的旧互联电脑迁过来，再同步每个团队 */
   sync(teamId?: string): Promise<TeamResult> {
     return this.serial(async () => {
-      if (!this.interconnect().on()) return { ok: true, teams: await this.list() };
+      const off = async (): Promise<TeamResult> => ({ ok: true, teams: await this.list() });
+      if (!this.interconnect().on()) return off();
       if (teamId === undefined || isProvisionalTeamId(teamId)) await this.migrate(teamId === undefined ? null : teamId.slice(3));
+      if (!this.interconnect().on()) return off();
       const store = await this.store.read();
-      for (const team of store.teams) if (teamId === undefined || team.record.id === teamId) await this.syncTeam(team.record.id);
+      for (const team of store.teams) {
+        if (teamId !== undefined && team.record.id !== teamId) continue;
+        if (!(await this.syncTeamUnlessOff(team.record.id))) return off();
+      }
       return { ok: true, teams: await this.changed() };
     });
   }
@@ -300,6 +335,7 @@ export class TeamService {
     if (unclaimed.length === 0) return;
     const keys = await this.keys();
     for (const host of unclaimed) {
+      if (!this.interconnect().on()) return;
       let data: unknown;
       try {
         data = await this.call(host, "team-get", { ...(host.me === null ? {} : { identityId: host.me.id, keys }), seedName: migratedTeamName(host.name), address: host.ssh });
@@ -347,7 +383,9 @@ export class TeamService {
     const gone: string[] = [];
     let removed = false;
     for (const { computerId, host } of this.mappedHosts(stored, config)) {
+      this.stopIfOff();
       if (this.contacts.get(host.id)?.ok !== true) await this.deps.trustHost?.(host.ssh, recordFingerprints(current, computerId));
+      this.stopIfOff();
       try {
         const data = await this.call(host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, address: host.ssh, closedInvites: facts });
         const reply = parseReply(data);
@@ -361,6 +399,7 @@ export class TeamService {
       }
     }
     for (const each of reached) {
+      this.stopIfOff();
       if (sameRecord(each.got, current) && each.facts === JSON.stringify(facts)) continue;
       try {
         await this.call(each.host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, closedInvites: facts });
@@ -368,6 +407,7 @@ export class TeamService {
         // 下一次同步再交
       }
     }
+    this.stopIfOff();
     if (removed) {
       await this.forgetTeam(stored);
       return;
@@ -446,7 +486,7 @@ export class TeamService {
         if (reply === null) return { ok: false, failure: "invalid", detail: "team-edit returned an unexpected shape" };
         const next = { ...stored, record: reply.team, seenAt: this.now() };
         await this.putTeam(next);
-        await this.syncTeam(teamId);
+        await this.syncTeamUnlessOff(teamId);
         return { ok: true, stored: (await this.teamOf(teamId)) ?? next };
       } catch (error) {
         last = failureOf(error);
@@ -549,7 +589,7 @@ export class TeamService {
         return { ...now, hosts: [...now.hosts, host] };
       }, { deliberate: true });
       await this.putTeam({ ...stored, record: reply.team, hosts: { ...stored.hosts, [reply.self]: hostId }, seenAt: this.now() });
-      await this.syncTeam(teamId);
+      await this.syncTeamUnlessOff(teamId);
       this.deps.requestSidebarSync?.();
       return { ok: true, teams: await this.changed(), computerId: reply.self, localId: hostId };
     });
@@ -693,7 +733,7 @@ export class TeamService {
     for (const computer of recordView(team).computers) {
       if (!computers.some((each) => each.computerId === computer.id)) computers.push({ computerId: computer.id, outcome: "waiting" });
     }
-    await this.syncTeam(team.id);
+    await this.syncTeamUnlessOff(team.id);
     this.deps.requestSidebarSync?.();
     if (sawUsed && (await this.teamOf(team.id))?.me !== identityId) {
       await this.changed();

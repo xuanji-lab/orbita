@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileRoot } from "../../shared/files.ts";
 import { DocWatchers, createDoc, hashText, listDocs, readDoc, resolveDocPath, writeDoc } from "./service.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let dir: string;
 let outside: string;
@@ -23,7 +24,7 @@ after(async () => {
 const target = (path: string) => ({ sessionId: null, workspaceId: null, path });
 
 describe("白名单", () => {
-  it("根外的 .md、软链接跳板、非 .md、不存在的文件都拒", async () => {
+  it("根外的 .md、软链接跳板、非 .md、不存在的文件都拒", { skip: NO_SYMLINKS }, async () => {
     await writeFile(join(outside, "secret.md"), "x");
     await assert.rejects(readDoc(roots, join(outside, "secret.md")), /不在这条会话允许/);
     await symlink(join(outside, "secret.md"), join(dir, "link.md"));

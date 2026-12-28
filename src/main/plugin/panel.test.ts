@@ -18,6 +18,7 @@ import {
   statDataFile,
   type PanelPathContext,
 } from "./panel.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let dir = "";
 let root = "";
@@ -121,7 +122,7 @@ describe("resolveDataPath 只许读允许的目录", () => {
     assert.equal((await resolveDataPath("a\u0000b", context())).ok, false);
   });
 
-  test("符号链接：数据目录里的链接指到根外，真实位置不在允许的目录里就拒", async () => {
+  test("符号链接：数据目录里的链接指到根外，真实位置不在允许的目录里就拒", { skip: NO_SYMLINKS }, async () => {
     const outside = join(dir, "outside");
     await mkdir(outside);
     await writeFile(join(outside, "secret.json"), '{"secret":1}');
@@ -133,7 +134,7 @@ describe("resolveDataPath 只许读允许的目录", () => {
     assert.equal((await resolveDataPath("${CLAUDE_PLUGIN_DATA}/linked/secret.json", context())).ok, false);
   });
 
-  test("链接指回允许的目录之内是可以的", async () => {
+  test("链接指回允许的目录之内是可以的", { skip: NO_SYMLINKS }, async () => {
     await mkdir(join(dataDir, "real"));
     await symlink(join(dataDir, "real"), join(dataDir, "alias"));
     assert.equal((await resolveDataPath("${CLAUDE_PLUGIN_DATA}/alias/p.json", context())).ok, true);
@@ -165,7 +166,7 @@ describe("locatePanelFile：template", () => {
     if (result.ok) assert.equal(result.abs, join(root, "panel", "index.html"));
   });
 
-  test("`..`、绝对路径、符号链接逃逸报 template-escape；不存在报 template-missing；目录报 unreadable；超限报 too-large", async () => {
+  test("`..`、绝对路径、符号链接逃逸报 template-escape；不存在报 template-missing；目录报 unreadable；超限报 too-large", { skip: NO_SYMLINKS }, async () => {
     await writeFile(join(dir, "outside.html"), "x");
     await symlink(join(dir, "outside.html"), join(root, "link.html"));
     await mkdir(join(root, "d"));
@@ -187,7 +188,7 @@ describe("locatePanelFile：template", () => {
 });
 
 describe("locatePanelFile：spec 与 sample 走和模板同一条路径规则", () => {
-  test("逃逸（`..`、绝对路径、符号链接）/ 缺失 / 目录 / 超限，各报自己那一档的分类", async () => {
+  test("逃逸（`..`、绝对路径、符号链接）/ 缺失 / 目录 / 超限，各报自己那一档的分类", { skip: NO_SYMLINKS }, async () => {
     await writeFile(join(dir, "outside.md"), "x");
     await symlink(join(dir, "outside.md"), join(root, "link.md"));
     await mkdir(join(root, "d"));

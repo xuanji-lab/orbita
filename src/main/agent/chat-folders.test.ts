@@ -20,6 +20,7 @@ import { SessionStore } from "../session/store.ts";
 import { WorkspaceStore } from "../workspace/store.ts";
 import { filesBlockOf } from "../../shared/prompt-attachments.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const CHAT = "11111111-2222-3333-4444-555555555555";
 const TASK = "66666666-7777-8888-9999-000000000000";
@@ -300,7 +301,7 @@ describe("分支与删除（C10）", () => {
 });
 
 describe("main 里聊天文件夹的接线（C4 / C5 / C11）", () => {
-  const squash = async (file: string) => (await readFile(new URL(file, import.meta.url), "utf8")).replace(/\s+/g, " ");
+  const squash = async (file: string) => (readSource(new URL(file, import.meta.url))).replace(/\s+/g, " ");
 
   test("内置浏览器开本地网页：聊天只给它能读的范围", async () => {
     const text = await squash("../index.ts");

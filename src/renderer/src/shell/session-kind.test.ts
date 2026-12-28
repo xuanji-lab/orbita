@@ -1,5 +1,5 @@
 import { deepStrictEqual, doesNotMatch, equal, match, notEqual, ok } from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
@@ -8,10 +8,11 @@ import { zh } from "../messages-zh.ts";
 import { CHAT_ICON } from "../features/remote/remote-chat.ts";
 import { FEATURE_ICON } from "./feature-icons.ts";
 import { remoteSessionKindOf, remoteStaysOnMode, sessionKindIcon, sessionKindOf } from "./session-kind.ts";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RENDERER_SRC = join(HERE, "..");
-const read = (path: string): string => readFileSync(join(RENDERER_SRC, path), "utf8");
+const read = (path: string): string => readSource(join(RENDERER_SRC, path));
 
 const MIRROR = { linkId: "l", owner: "o", mine: true, readable: true, ownerOnline: true, syncedAt: 0 };
 
@@ -97,7 +98,7 @@ describe("编排与队友的会话不加类别图标", () => {
 describe("类别文字标签与标题下拉都没有了", () => {
   it("渲染层里没有 cap-kind 标签、sessionKindLabel、标题下拉的组件与文案", () => {
     for (const file of sources(RENDERER_SRC, [".ts", ".tsx", ".css"])) {
-      const text = readFileSync(file, "utf8");
+      const text = readSource(file);
       const where = relative(RENDERER_SRC, file);
       doesNotMatch(text, /\bcap-kind\b(?!-mark)|sessionKindLabel|TitleAfter|cap-menu|cap-after/, `${where} 里还留着类别标签或标题下拉`);
     }
@@ -123,7 +124,7 @@ describe("类别图标是记号，不是控件", () => {
     match(rule, /color:\s*var\(--color-text-secondary\)/);
     doesNotMatch(rule, /font|border|box-shadow|background/);
     for (const file of sources(RENDERER_SRC, [".css"])) {
-      doesNotMatch(readFileSync(file, "utf8"), /\.cap-kind-mark[^{}]*:(?:hover|focus)/, `${relative(RENDERER_SRC, file)} 给类别图标加了悬停 / 聚焦样式`);
+      doesNotMatch(readSource(file), /\.cap-kind-mark[^{}]*:(?:hover|focus)/, `${relative(RENDERER_SRC, file)} 给类别图标加了悬停 / 聚焦样式`);
     }
   });
 });
@@ -135,7 +136,7 @@ describe("顶栏只有图标与标题：「转交给智能体」搬进侧栏聊�
     const app = read("App.tsx");
     doesNotMatch(app, /cap-handoff|trailing=\{/, "顶栏又挂回了转交键");
     for (const file of sources(RENDERER_SRC, [".css"])) {
-      doesNotMatch(readFileSync(file, "utf8"), /\.cap-handoff\b/, `${relative(RENDERER_SRC, file)} 还留着顶栏转交键的样式`);
+      doesNotMatch(readSource(file), /\.cap-handoff\b/, `${relative(RENDERER_SRC, file)} 还留着顶栏转交键的样式`);
     }
     equal("handoffTip" in en.chat, false);
   });

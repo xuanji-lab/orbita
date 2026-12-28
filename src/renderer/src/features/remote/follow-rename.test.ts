@@ -1,6 +1,5 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import type { RemoteSnapshot, RemoteWorkspace } from "../../../../shared/remote-sessions.ts";
 import { marginOn, rememberMargin } from "./comments.ts";
 import { followRenamedTarget, migrateRenamedStores } from "./follow-rename.ts";
@@ -11,6 +10,7 @@ import { remoteDraftOf, renameDraftHosts, setRemoteDraft } from "./remote-draft.
 import { echoOf, renameEchoHosts, setEchoOf } from "./remote-echo.ts";
 import { renameEngineHosts, storedEnginePick, storeEnginePick } from "./remote-engine-pick.ts";
 import { renamedEntries } from "./renamed-keys.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const OLD = "old-box";
 const NEW = "lab";
@@ -146,8 +146,8 @@ describe("改名之后：带旧名字的会话胶囊", () => {
 });
 
 describe("改名之后：开着的会话不重开", () => {
-  const app = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
-  const chat = readFileSync(new URL("./RemoteChat.tsx", import.meta.url), "utf8");
+  const app = readSource(new URL("../../App.tsx", import.meta.url));
+  const chat = readSource(new URL("./RemoteChat.tsx", import.meta.url));
   test("主对话区那条用开它时的键；先搬本机记着的，再换开着的", () => {
     assert.match(app, /key=\{remoteChatKey\(remoteChat\)\}/);
     assert.match(app, /migrateRenamedStores\(renamedNow\);\s*reportEnginePicks\(\);\s*setRemoteChat\(/);

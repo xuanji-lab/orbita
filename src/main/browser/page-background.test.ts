@@ -4,10 +4,10 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PAGE_BACKGROUNDS, pageBackgroundColor } from "./page-background.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const COLORS_CSS = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -21,7 +21,7 @@ const COLORS_CSS = join(
 
 /** 取某一档 token 块里的 --color-bg-app。light 的块挂在 `:root,` 上，其余在 `:root[data-theme="…"]` */
 function bgAppOf(theme: string): string {
-  const css = readFileSync(COLORS_CSS, "utf8");
+  const css = readSource(COLORS_CSS);
   const selector = theme === "light" ? ":root,\\s*\\[data-theme-preview=\"light\"\\]" : `:root\\[data-theme="${theme}"\\]`;
   const match = css.match(new RegExp(`${selector}[^{]*\\{([\\s\\S]*?)\\}`));
   assert.ok(match !== null, `colors.css 里找不到 ${theme} 的 token 块`);

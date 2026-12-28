@@ -1,0 +1,104 @@
+/*
+ * 图选（PicturedChoice.tsx）：设置页的第三种版式。页框（.set-page、组名栏）与行页签共用；
+ * 问题本身不画框、不铺底，名字用行名的字（.set-row-name），唯一的框是图。
+ */
+.pick-question {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  /* 与行页签的行同一个上下留白，名字与左栏组名同一条基线 */
+  padding: var(--space-2) 0;
+}
+
+.pick-question + .pick-question {
+  margin-top: var(--space-4);
+}
+
+/* 列数 = 选项数，等宽、铺满内容列；永远一行。间距大于勾的外伸（.pick-check 的 -7px），勾不碰邻卡 */
+.pick-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--pick-columns), minmax(0, 1fr));
+  gap: var(--space-4);
+  padding-top: var(--space-1);
+}
+
+.pick-card {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+  justify-items: center;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pick-picture {
+  width: 100%;
+  height: 224px;
+  display: flex;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--duration-instant) var(--ease-standard);
+}
+
+/* 悬停只改自己的边色，不加外扩的阴影——阴影会漫进旁边那张 */
+.pick-card:hover .pick-picture {
+  border-color: var(--color-text-tertiary);
+}
+
+/* 选中：与主题卡同一种记号——accent 细环 + 角上的勾 */
+.pick-card[aria-pressed="true"] .pick-picture {
+  border-color: var(--color-accent);
+  box-shadow:
+    0 0 0 1px var(--color-accent),
+    var(--shadow-card);
+}
+
+.pick-card:focus-visible {
+  outline: none;
+}
+.pick-card:focus-visible .pick-picture {
+  outline: 2px solid var(--color-accent);
+  outline-offset: var(--space-0-5);
+}
+
+.pick-check {
+  display: none;
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  box-shadow: var(--shadow-popover);
+}
+
+.pick-card[aria-pressed="true"] .pick-check {
+  display: inline-flex;
+}
+
+.pick-name {
+  max-width: 100%;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.pick-card[aria-pressed="true"] .pick-name {
+  color: var(--color-text-primary);
+  font-weight: var(--weight-semibold);
+}

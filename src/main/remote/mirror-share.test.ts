@@ -5,11 +5,11 @@
  *   被引用的那条「留在本地」或引用者自己不再共享 → 副本删掉。
  * - 它的产出文件：≤ 上限的连内容一起传、超过的只列名字与大小；没变的不重传；留在本地的什么都不传；副本删了产出跟着没。
  */
-import { describe, test, beforeEach, afterEach } from "node:test";
+import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { MIRROR_FILE_MAX_BYTES, parseMirrorFilesIndex, sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
@@ -22,7 +22,10 @@ import { LocalCommentStore } from "../comments/local-store.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
+import { LinkedReferrerSweep } from "./linked-referrers.ts";
+import { RemoteService } from "./service.ts";
 import { CloudSetupService } from "./setup-service.ts";
+import { createInterconnectSwitch, type InterconnectSwitch } from "./interconnect-switch.ts";
 import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
@@ -105,8 +108,17 @@ interface Harness {
   localComments: LocalCommentStore;
   /** true = 本机存评论失败（盘满） */
   keepFails: boolean;
+  /** true = 存的那一步没报错，重新读盘却一条都确认不了 */
+  keepUnconfirmed: boolean;
   /** onChange 每次报的第一条关联的状态，按先后 */
   seen: string[];
+  /** 这几条会话的 meta 读不出来（不在索引里、readMeta 回 null），日志照旧在 */
+  hiddenMeta: Set<string>;
+  /** 这几条会话的日志 stat 出的错不是「不在」（路径里带 NUL：Node 直接拒，同 EACCES / EIO） */
+  unstatableLog: Set<string>;
+  /** 每次助手调用的命令与参数，按先后 */
+  requests: { cmd: string; args: Record<string, unknown> }[];
+  exec: SshExecutor;
 }
 
 let h: Harness;
@@ -140,11 +152,17 @@ async function makeHarness(): Promise<Harness> {
     offline: false,
     localComments: new LocalCommentStore(join(rig.root, "taken-back-comments.json")),
     keepFails: false,
+    keepUnconfirmed: false,
     seen: [],
+    hiddenMeta: new Set<string>(),
+    unstatableLog: new Set<string>(),
+    requests: [],
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
     if (cmd !== undefined) harness.calls.push(cmd);
+    const sent = helperRequestOf(request);
+    if (sent !== null) harness.requests.push(sent);
     if (harness.offline) return { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
     if (cmd !== undefined && cmd === harness.helperFailure?.cmd) {
       const stdout = `${JSON.stringify({ ok: false, error: { code: harness.helperFailure.code, message: `unknown cmd: ${cmd}` } })}\n`;
@@ -158,6 +176,7 @@ async function makeHarness(): Promise<Harness> {
     if (cmd !== undefined) await harness.afterCall(cmd);
     return result;
   };
+  harness.exec = exec;
   let current: MirrorService | null = null;
   const live = (): MirrorService | null => (harness.muted ? null : current);
   harness.store = new SessionStore(join(rig.root, "local", "sessions"), undefined, undefined, {
@@ -167,9 +186,17 @@ async function makeHarness(): Promise<Harness> {
     onRemoved: (id) => live()?.onRemoved(id),
     onMetaWritten: (id) => live()?.onMetaWritten(id),
   });
+  const store = harness.store;
   harness.mirror = new MirrorService({
     configPath,
-    sessions: harness.store,
+    sessions: {
+      list: () => store.list(),
+      indexedMeta: (id) => (harness.hiddenMeta.has(id) ? undefined : store.indexedMeta(id)),
+      readMeta: async (id) => (harness.hiddenMeta.has(id) ? null : store.readMeta(id)),
+      recordPath: (id) => (harness.unstatableLog.has(id) ? `${store.recordPath(id)}\0` : store.recordPath(id)),
+      workbenchPath: (id) => store.workbenchPath(id),
+      unknownGuards: () => store.unknownGuards(),
+    },
     writer: harness.store,
     hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
     clientVersion: "0.0.0-test",
@@ -192,8 +219,9 @@ async function makeHarness(): Promise<Harness> {
       restored: () => (harness.restoredCalls += 1),
     },
     takeBack: async (link, notes) => {
-      if (harness.keepFails) throw new Error("ENOSPC: no space left on device");
-      await keepTakenBack(harness.localComments, notes, link, null);
+      if (harness.keepFails) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      const kept = await keepTakenBack(harness.localComments, notes, link, null);
+      return harness.keepUnconfirmed ? new Set<string>() : kept;
     },
     tuning: FAST,
   });
@@ -672,6 +700,178 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
     await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S4), 8000, "copy removed once nothing refers to it");
   });
 
+  /** 那台上一条真的 Claude Code 会话（在共享工作区的目录里），同步时 list 列得出来 */
+  async function referrerOnCloud(id: string): Promise<string> {
+    const dir = await realpath(await mkdir(join(h.rig.home, "game"), { recursive: true }).then(() => join(h.rig.home, "game")));
+    await writeFile(join(h.rig.home, ".orbita-shared", "workspaces.json"), JSON.stringify({ workspaces: [{ id: CLOUD_WS, dir, name: "game", createdBy: { id: ME }, createdAt: 1 }] }));
+    const folder = join(h.rig.home, ".claude", "projects", dir.replace(/[^A-Za-z0-9]/g, "-"));
+    await mkdir(folder, { recursive: true });
+    const path = join(folder, `${id}.jsonl`);
+    await writeFile(path, `${JSON.stringify({ uuid: "r-0", parentUuid: null, timestamp: new Date(1_800_000_000_000).toISOString(), cwd: dir, type: "user", message: { role: "user", content: "引用了本机那条" } })}\n`);
+    return path;
+  }
+
+  test("引用者在那台上没了（别处删的、删除回执丢了）：列全了的同步里一直没有它、过了宽限，才不再开给队友、副本删掉", async () => {
+    const referrerId = "99999999-9999-4999-8999-999999999999";
+    const referrerFile = await referrerOnCloud(referrerId);
+    await h.store.ensureSession(meta(S4, null));
+    await h.store.record(S4, userItem("被引用的"));
+    const linkId = await sharedAndPrivate();
+    const plan = await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: true });
+    await plan?.commit();
+    await settledWith(linkId, [S1, S4]);
+    const grace = 60_000;
+    let clock = 1_000_000;
+    let offline = false;
+    let observed = Promise.resolve();
+    const sweep = new LinkedReferrerSweep({ metas: () => h.store.list(), forget: (key) => h.store.forgetLinkedReferrer(key), graceMs: grace });
+    const remote = new RemoteService({
+      configPath: h.configPath,
+      exec: (request) => (offline ? Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null }) : h.rig.exec(request)),
+      now: () => clock,
+      onHostsListed: (listed, at, failed) => {
+        observed = sweep.observe(listed, at, failed);
+      },
+    });
+    const syncAt = async (at: number): Promise<void> => {
+      clock = at;
+      await remote.sync();
+      await observed;
+    };
+    try {
+      await syncAt(1_000_000);
+      assert.ok((await remote.list())?.workspaces[0]?.sessions.some((session) => session.id === referrerId), "那台列得出引用者");
+      await rm(referrerFile);
+      const kept = async (why: string): Promise<void> =>
+        assert.deepEqual((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, [{ linkId, by: [referrer] }], why);
+      const t0 = 1_010_000;
+      await syncAt(t0);
+      offline = true;
+      await syncAt(t0 + 2 * grace);
+      offline = false;
+      await kept("连不上的那一次什么都不忘");
+      await syncAt(t0 + 2 * grace + 1);
+      await kept("连不上之后重新计时：紧接着那一次成功的同步还不忘");
+      const workspaces = join(h.rig.home, ".orbita-shared", "workspaces.json");
+      const good = await readFile(workspaces, "utf8");
+      await writeFile(workspaces, "{ not json");
+      await syncAt(t0 + 4 * grace);
+      assert.equal((await remote.list())?.workspaces.length, 1, "名单读不出：list 失败，留着上一次的工作区");
+      await writeFile(workspaces, good);
+      await kept("名单读不出的那一次什么都不忘");
+      await syncAt(t0 + 4 * grace + 1);
+      await kept("名单读不出之后重新计时");
+      await writeFile(workspaces, JSON.stringify({ workspaces: [] }));
+      await syncAt(t0 + 6 * grace);
+      assert.equal((await remote.list())?.workspaces.length, 0, "名单读得出、一个工作区都没有");
+      await writeFile(workspaces, good);
+      await kept("一个工作区都没列出来的那一次什么都不忘");
+      await syncAt(t0 + 6 * grace + 1);
+      await kept("一个工作区都没有之后重新计时");
+      await settledWith(linkId, [S1, S4]);
+      await syncAt(t0 + 8 * grace);
+      assert.equal((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, undefined);
+      await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S4), 8000, "copy removed once the referrer is gone");
+      await settledWith(linkId, [S1]);
+    } finally {
+      remote.stop();
+    }
+  });
+
+  test("引用者在那台上好好的、列得出来：列全了的同步过了好几个宽限，派生共享照旧", async () => {
+    const referrerId = "99999999-9999-4999-8999-999999999999";
+    await referrerOnCloud(referrerId);
+    await h.store.ensureSession(meta(S4, null));
+    await h.store.record(S4, userItem("被引用的"));
+    const linkId = await sharedAndPrivate();
+    await (await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: true }))?.commit();
+    await settledWith(linkId, [S1, S4]);
+    const grace = 60_000;
+    let clock = 1_000_000;
+    let observed = Promise.resolve();
+    const sweep = new LinkedReferrerSweep({ metas: () => h.store.list(), forget: (key) => h.store.forgetLinkedReferrer(key), graceMs: grace });
+    const remote = new RemoteService({
+      configPath: h.configPath,
+      exec: h.rig.exec,
+      now: () => clock,
+      onHostsListed: (listed, at, failed) => {
+        observed = sweep.observe(listed, at, failed);
+      },
+    });
+    try {
+      for (let step = 0; step <= 4; step += 1) {
+        clock = 1_000_000 + step * grace;
+        await remote.sync();
+        await observed;
+      }
+      assert.ok((await remote.list())?.workspaces[0]?.sessions.some((session) => session.id === referrerId));
+      assert.deepEqual((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, [{ linkId, by: [referrer] }]);
+      await settledWith(linkId, [S1, S4]);
+    } finally {
+      remote.stop();
+    }
+  });
+
+  test("引用者的文件在那台上读不出来（权限）、或还没有 cwd：过了宽限也不算没了，派生共享照旧", { skip: process.getuid?.() === 0 }, async () => {
+    const referrerId = "99999999-9999-4999-8999-999999999999";
+    const referrerFile = await referrerOnCloud(referrerId);
+    await h.store.ensureSession(meta(S4, null));
+    await h.store.record(S4, userItem("被引用的"));
+    const linkId = await sharedAndPrivate();
+    const plan = await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: true });
+    await plan?.commit();
+    await settledWith(linkId, [S1, S4]);
+    const grace = 60_000;
+    let clock = 1_000_000;
+    let observed = Promise.resolve();
+    const sweep = new LinkedReferrerSweep({ metas: () => h.store.list(), forget: (key) => h.store.forgetLinkedReferrer(key), graceMs: grace });
+    const remote = new RemoteService({
+      configPath: h.configPath,
+      exec: h.rig.exec,
+      now: () => clock,
+      onHostsListed: (listed, at, failed) => {
+        observed = sweep.observe(listed, at, failed);
+      },
+    });
+    const syncAt = async (at: number): Promise<void> => {
+      clock = at;
+      await remote.sync();
+      await observed;
+    };
+    try {
+      await syncAt(1_000_000);
+      await chmod(referrerFile, 0o000);
+      for (let step = 1; step <= 4; step += 1) await syncAt(1_000_000 + step * grace);
+      assert.ok(!(await remote.list())?.workspaces[0]?.sessions.some((session) => session.id === referrerId), "读不出来的那条确实没列出来");
+      await chmod(referrerFile, 0o600);
+      await writeFile(referrerFile, `${JSON.stringify({ uuid: "r-0", parentUuid: null, timestamp: new Date(1_800_000_000_000).toISOString(), type: "user", message: { role: "user", content: "还没有 cwd" } })}\n`);
+      for (let step = 5; step <= 8; step += 1) await syncAt(1_000_000 + step * grace);
+      assert.deepEqual((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, [{ linkId, by: [referrer] }]);
+      await settledWith(linkId, [S1, S4]);
+    } finally {
+      await chmod(referrerFile, 0o600).catch(() => undefined);
+      remote.stop();
+    }
+  });
+
+  test("助手 list 的 unreadable：在盘上但读不出 / 还没有 cwd 的会话（Claude Code 与 Orbita 自己的）列在里面；不在了、在别的目录下的不列；都没有就不带这个键", async () => {
+    const helperPath = await ensureHelper(h.rig.exec, "local");
+    const list = () => callHelper<{ unreadable?: string[] }>(h.rig.exec, "local", helperPath, { cmd: "list", args: { identityId: ME } });
+    const claudeFile = await referrerOnCloud(S1);
+    assert.equal(Object.hasOwn(await list(), "unreadable"), false, "都读得出来：不带这个键（老客户端看到的与以前一样）");
+    await writeFile(claudeFile, `${JSON.stringify({ uuid: "r-0", type: "user", message: { role: "user", content: "还没有 cwd" } })}\n`);
+    const elsewhere = join(h.rig.home, ".claude", "projects", "-elsewhere", `${S2}.jsonl`);
+    await mkdir(dirname(elsewhere), { recursive: true });
+    await writeFile(elsewhere, `${JSON.stringify({ uuid: "e-0", cwd: "/not/a/shared/dir", type: "user", message: { role: "user", content: "别处的" } })}\n`);
+    const agentDir = join(h.rig.home, ".orbita-shared", "agent", S3);
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, "session.json"), "{ not json");
+    assert.deepEqual((await list()).unreadable, [S1, S3].sort());
+    await rm(claudeFile);
+    await rm(agentDir, { recursive: true });
+    assert.equal(Object.hasOwn(await list(), "unreadable"), false, "删掉了的不列");
+  });
+
   test("只给名字（open 为 false）：留在本地的仍留在本地，commit 不落任何账；没有通往那台的关联也什么都不开", async () => {
     await h.store.ensureSession(meta(S4, null, { keepLocal: true }));
     await h.store.record(S4, userItem("留在本地的"));
@@ -986,6 +1186,8 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual(await local(S2), []);
     assert.deepEqual((await local(S1)).map((entry) => entry.id), [own]);
     assert.deepEqual((h.parked.at(-1) as { id: string }[]).map((note) => note.id), [quoted]);
+    const known = h.requests.filter((request) => request.cmd === "mirror-unlink").at(-1)?.args["known"];
+    assert.ok(Array.isArray(known) && known.includes(quoted) && known.includes(own), "经引用的那条上的评论也作为 known 交给助手（它挪开，不删）");
   });
 
   test("移除互联电脑时还有等着删的副本：连得上就先删（评论先到本机）；连不上就留在那边，本机记录照样丢掉", async () => {
@@ -1005,6 +1207,211 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual(await sessionsOnCloud(linkId), []);
     assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
     assert.deepEqual((await loadRemoteConfig(h.configPath))?.links, []);
+  });
+
+  /** 同一个家、同一份 remote.json 上另起一个上传服务（重启 / 互联关着），评论照样收进 h.localComments */
+  function another(store: SessionStore, extra: { interconnect?: InterconnectSwitch; now?: () => number; views?: (views: CloudLinkView[]) => void } = {}): MirrorService {
+    return new MirrorService({
+      configPath: h.configPath,
+      sessions: store,
+      writer: store,
+      hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
+      clientVersion: "0.0.0-test",
+      exec: h.exec,
+      onChange: (views) => extra.views?.(views),
+      takeBack: (link, notes) => keepTakenBack(h.localComments, notes, link, null),
+      tuning: FAST,
+      ...(extra.interconnect === undefined ? {} : { interconnect: extra.interconnect }),
+      ...(extra.now === undefined ? {} : { now: extra.now }),
+    });
+  }
+
+  const intentsFile = (): string => join(dirname(h.configPath), "remote-unlinks.json");
+  const exists = async (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
+
+  test("收回的评论第一次没写进本机盘：重试不当成已经收下、不请助手删；盘好了才删，重开读得到", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const file = join(h.rig.root, "taken-back-comments.json");
+    assert.deepEqual(await h.localComments.list(S1), [], "先读过一次：之后坏的只是写");
+    await mkdir(file);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    await waitFor(async () => h.calls.filter((cmd) => cmd === "comment-collect").length >= 3, 8000, "retried twice");
+    assert.ok(!h.calls.includes("mirror-unlink"), "重试时内存里那份不算收下");
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    await rm(file, { recursive: true });
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted once it is on disk");
+    assert.deepEqual((await new LocalCommentStore(file).list(S1)).map((entry) => entry.id), [theirs]);
+  });
+
+  test("存的那一步没报错、读盘却确认不了：不请助手删，副本与评论都留着", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.keepUnconfirmed = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.ok(!h.calls.includes("mirror-unlink"));
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.equal(h.views[0]?.failure?.reason, "local");
+    h.keepUnconfirmed = false;
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted once confirmed");
+  });
+
+  test("会话的 meta 读不出来、日志还在：停止共享时它的评论不抄也不删，副本留着并说是本机的原因；读得出来了才收回再删", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.hiddenMeta.add(S1);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.ok(!h.calls.includes("mirror-unlink"));
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.equal(h.views[0]?.state, "pending-unlink");
+    assert.equal(h.views[0]?.failure?.reason, "local");
+    assert.match(h.views[0]?.failure?.detail ?? "", new RegExp(S1));
+    h.hiddenMeta.delete(S1);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted once the meta reads");
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+  });
+
+  test("meta 读不出来、日志 stat 出的错不是「不在」：同样算读不出来，评论不删、副本留着", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.hiddenMeta.add(S1);
+    h.unstatableLog.add(S1);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.ok(!h.calls.includes("mirror-unlink"));
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.equal(h.views[0]?.failure?.reason, "local");
+  });
+
+  test("停止共享卡在本机（盘满）：那一行带本机的原因，不当成等连上；同一个失败只记一次日志；好了照常删。离开共享的单条也说本机，不说助手", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const logged = mock.method(console, "error", () => undefined);
+    try {
+      h.keepFails = true;
+      await h.store.setKeepLocal(S3, true);
+      await waitFor(async () => h.views[0]?.state === "failing", 8000, "leaving one fails");
+      assert.deepEqual(h.views[0]?.failure === null || h.views[0]?.failure === undefined ? null : { reason: h.views[0].failure.reason, cause: Reflect.get(h.views[0].failure, "cause") }, { reason: "local", cause: "no-space" });
+      assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+      assert.equal(h.views[0]?.state, "pending-unlink");
+      assert.equal(h.views[0]?.failure?.reason, "local");
+      const before = h.calls.filter((cmd) => cmd === "comment-collect").length;
+      await waitFor(async () => h.calls.filter((cmd) => cmd === "comment-collect").length >= before + 2, 8000, "retried on the backoff");
+      const mirrorLines = logged.mock.calls.filter((call) => String(call.arguments[0]).startsWith("[mirror]"));
+      assert.equal(mirrorLines.length, 1, "同一个失败（盘满）重试多少次、换成停止共享也只记一笔");
+      h.keepFails = false;
+      await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after the disk has room");
+      assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+    } finally {
+      logged.mock.restore();
+    }
+  });
+
+  for (const [what, damaged] of [["不是 JSON", "{坏了"], ["JSON 却不是对象", "[]"]] as const) {
+    test(`根会话的 guard 坏了（${what}），openedRefs 只有它记着（旧版写 meta 时丢了）：重启之后它与它引用开的那条副本都留着，坏的那份留档并记日志`, async () => {
+      const linkId = await sharedAndPrivate();
+      await h.mirror.openOnSend(S1, [S2]);
+      await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+      await settledIdle();
+      await h.mirror.stop();
+      const dir = join(h.rig.root, "local", "sessions");
+      const metaPath = join(dir, `${S1}.meta.json`);
+      const { openedRefs: _dropped, ...stripped } = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
+      await writeFile(metaPath, JSON.stringify(stripped));
+      await writeFile(join(dir, `${S1}.guard.json`), damaged);
+      const warned = mock.method(console, "warn", () => undefined);
+      const store = new SessionStore(dir);
+      let views: CloudLinkView[] = [];
+      const mirror = another(store, { views: (next) => (views = next) });
+      const since = h.calls.length;
+      try {
+        await mirror.start();
+        await waitFor(async () => views[0]?.state === "synced", 8000, "synced after restart");
+        await sleep(200);
+        assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort());
+        assert.ok(!h.calls.slice(since).includes("mirror-remove") && !h.calls.slice(since).includes("comment-collect"));
+        assert.ok((await readdir(dir)).some((name) => name.startsWith(`${S1}.guard.json.damaged-`)), "坏的那份留在旁边");
+        assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(`${S1}.guard.json`)), "日志里说了一次");
+        assert.deepEqual([...store.unknownGuards()], [S1]);
+      } finally {
+        warned.mock.restore();
+        await mirror.stop();
+      }
+    });
+  }
+
+  test("互联关着、remote.json 坏了：移除共享着的工作区，停止共享记在 remote-unlinks.json，坏的 remote.json 不动；修好、开回来就收回再删", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    await h.mirror.stop();
+    const good = await readFile(h.configPath, "utf8");
+    await writeFile(h.configPath, "{ not json");
+    const interconnect = createInterconnectSwitch(false);
+    const warned = mock.method(console, "warn", () => undefined);
+    const mirror = another(h.store, { interconnect });
+    try {
+      await h.mirror.stop();
+      await mirror.onWorkspaceRemoved(WS_SHARED);
+      assert.ok(await exists(intentsFile()));
+      assert.equal(await readFile(h.configPath, "utf8"), "{ not json");
+      assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(intentsFile())), "日志里说记在哪");
+      interconnect.set(true);
+      await sleep(300);
+      assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "remote.json 还坏着：什么都不删，意图留着");
+      assert.ok(await exists(intentsFile()));
+      interconnect.set(false);
+      await writeFile(h.configPath, good);
+      interconnect.set(true);
+      await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
+      assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+      assert.ok(!(await exists(intentsFile())));
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link record dropped");
+    } finally {
+      warned.mock.restore();
+      await mirror.stop();
+    }
+  });
+
+  test("互联关着、remote.json 坏了：删掉单独共享的会话，同样记下；之后才共享的不被那条旧的意图停掉", async () => {
+    await withSam();
+    await h.store.ensureSession(meta(S1, WS_PRIVATE));
+    await h.store.record(S1, userItem("单独共享的"));
+    assert.deepEqual(await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+    const linkId = (await loadRemoteConfig(h.configPath))?.links[0]?.linkId ?? "";
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S1), 8000, "single copy uploaded");
+    await h.mirror.stop();
+    const good = await readFile(h.configPath, "utf8");
+    await writeFile(h.configPath, "{ not json");
+    let clock = Date.now();
+    const interconnect = createInterconnectSwitch(false);
+    const warned = mock.method(console, "warn", () => undefined);
+    const mirror = another(h.store, { interconnect, now: () => (clock += 1000) });
+    try {
+      h.muted = true;
+      await h.store.remove(S1);
+      mirror.onRemoved(S1);
+      await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
+      await writeFile(h.configPath, good);
+      interconnect.set(true);
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link removed");
+      assert.deepEqual(await sessionsOnCloud(linkId), []);
+      assert.ok(!(await exists(intentsFile())));
+      await h.store.ensureSession(meta(S2, WS_PRIVATE));
+      await h.store.record(S2, userItem("后来共享的"));
+      assert.deepEqual(await mirror.link({ localWorkspaceId: sessionLinkKey(S2), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+      interconnect.set(false);
+      await writeFile(intentsFile(), JSON.stringify({ version: 1, items: [{ localWorkspaceId: sessionLinkKey(S2), at: clock - 10_000 }] }));
+      interconnect.set(true);
+      await sleep(300);
+      assert.equal((await loadRemoteConfig(h.configPath))?.links.find((link) => link.localWorkspaceId === sessionLinkKey(S2))?.pendingUnlink, false);
+      assert.ok(!(await exists(intentsFile())), "补过了：那条旧意图丢掉");
+    } finally {
+      h.muted = false;
+      warned.mock.restore();
+      await mirror.stop();
+    }
   });
 
   test("移除互联电脑时连不上：等不过几秒就移除，副本留在那台上", async () => {

@@ -6,10 +6,10 @@
  * 量不到真实宽度，这里钉住源码里这一行，防止以后重写根容器时把它丢掉。
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const source = readFileSync(new URL("./SettingsView.tsx", import.meta.url), "utf8");
+const source = readSource(new URL("./SettingsView.tsx", import.meta.url));
 
 describe("设置面根栅格", () => {
   it("显式写了 gridTemplateColumns: minmax(0,1fr)，主槽变窄时内容跟着缩、不溢出到右栏下", () => {
@@ -24,9 +24,9 @@ describe("设置面根栅格", () => {
  * （Mac overlay 滚动条下同样超出 14px，只是落在 20px 内边距里量不出来）。同类：模型服务页 .pv-wall
  * 被工具条撑出 26px。
  */
-const settingsCss = readFileSync(new URL("./settings-view.css", import.meta.url), "utf8");
-const providersCss = readFileSync(new URL("./providers-view.css", import.meta.url), "utf8");
-const wallCss = readFileSync(new URL("./card-wall.css", import.meta.url), "utf8");
+const settingsCss = readSource(new URL("./settings-view.css", import.meta.url));
+const providersCss = readSource(new URL("./providers-view.css", import.meta.url));
+const wallCss = readSource(new URL("./card-wall.css", import.meta.url));
 
 function ruleBody(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -51,13 +51,13 @@ describe("设置页内部 grid 的列宽可收", () => {
  * 「只有通用、浏览器、语音的版式是对的……全都要像那三页」）。真实宽度单测量不到，这里钉住
  * 决定几何的那几处源码；量出来的 x 见验收报告。
  */
-const guideSource = readFileSync(new URL("./GuideSettings.tsx", import.meta.url), "utf8");
-const latexSource = readFileSync(new URL("./LatexSettings.tsx", import.meta.url), "utf8");
-const migrationSource = readFileSync(new URL("./MigrationView.tsx", import.meta.url), "utf8");
+const guideSource = readSource(new URL("./GuideSettings.tsx", import.meta.url));
+const latexSource = readSource(new URL("./LatexSettings.tsx", import.meta.url));
+const migrationSource = readSource(new URL("./MigrationView.tsx", import.meta.url));
 const migrationParts = ["./MigrationView.tsx", "./MigrationSkills.tsx", "./MigrationMcp.tsx", "./MigrationStep.tsx"].map(
-  (path) => readFileSync(new URL(path, import.meta.url), "utf8"),
+  (path) => readSource(new URL(path, import.meta.url)),
 );
-const migrationCss = readFileSync(new URL("./migration-view.css", import.meta.url), "utf8");
+const migrationCss = readSource(new URL("./migration-view.css", import.meta.url));
 const settingsView = source;
 
 function rulesOf(css: string): { selector: string; body: string }[] {
@@ -175,7 +175,7 @@ describe("迁移页：不画框，字样不超过四种", () => {
  * （量法是验收时的 CDP 脚本），这里钉住决定它的三处：名字列只留名字的宽、卡两张一组折行、
  * 列数不挂在页宽断点上。
  */
-const themeSource = readFileSync(new URL("./ThemeCard.tsx", import.meta.url), "utf8");
+const themeSource = readSource(new URL("./ThemeCard.tsx", import.meta.url));
 
 describe("主题行：四张卡放得下就一行", () => {
   it("主题行挂 set-theme-row，名字列下限是名字本身的宽，不是 150px 保底", () => {
@@ -211,7 +211,7 @@ describe("主题行：四张卡放得下就一行", () => {
  * 行名取更宽的 en「Theme」：Manrope 500 14px 实测 45.23px（字体随应用打包，Mac 上同宽）。
  * 节名栏、间距、卡宽从 CSS 与 token 里读，任何一项改了而断点没跟着改，这里就报。
  */
-const spacingCss = readFileSync(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url), "utf8");
+const spacingCss = readSource(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url));
 const EN_THEME_NAME_PX = 45.23;
 
 function px(value: string): number {
@@ -290,5 +290,92 @@ describe("路径行：路径让位，说明不被挤成窄条", () => {
     assert.match(path, /white-space:\s*nowrap;/);
     assert.match(path, /text-overflow:\s*ellipsis;/);
     assert.doesNotMatch(path, /max-width/, "路径自己不再设宽度上限：截不截只由行里给说明留下 200px 之后的余量决定");
+  });
+});
+
+/**
+ * 设置页的三种版式：行（SettingRow）、卡片墙（WallToolbar + .wall）、图选（PicturedQuestion）。
+ * 三种共用页框（.set-page 与 SettingGroup 的组名栏），各自只认自己那套部件。
+ */
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
+const PAGE_TYPES = {
+  rows: ["./GuideSettings.tsx", "./PreferencesSettings.tsx", "./LatexSettings.tsx", "./OfficeFilesSettings.tsx", "./MigrationView.tsx"],
+  wall: ["./FeaturesSettings.tsx", "./ProvidersView.tsx", "../plugins/PluginsView.tsx", "../memory/MemoryLibraryView.tsx"],
+  pictured: ["./LayoutSettings.tsx"],
+} as const;
+const pickSource = read("./PicturedChoice.tsx");
+const pickCss = read("./pictured-choice.css");
+
+describe("设置页的三种版式", () => {
+  it("每页只用自己版式的部件：行页用 SettingRow，墙页用 WallToolbar，图选页用 PicturedQuestion", () => {
+    for (const path of PAGE_TYPES.rows) {
+      const text = read(path);
+      assert.match(text, /<SettingRow\b/, `${path} 是行页`);
+      assert.doesNotMatch(text, /<WallToolbar\b|<PicturedQuestion\b/, path);
+    }
+    for (const path of PAGE_TYPES.wall) {
+      const text = read(path);
+      assert.match(text, /<WallToolbar\b/, `${path} 是墙页`);
+      assert.doesNotMatch(text, /<PicturedQuestion\b/, path);
+    }
+    for (const path of PAGE_TYPES.pictured) {
+      const text = read(path);
+      assert.match(text, /<PicturedQuestion\b/, `${path} 是图选页`);
+      assert.doesNotMatch(text, /<SettingRow\b|<WallToolbar\b/, path);
+    }
+  });
+
+  it("图选页与行页同一个页框：套 .set-page，分组走 SettingGroup（组名进左栏、同一种字）", () => {
+    for (const path of PAGE_TYPES.pictured) {
+      const text = read(path);
+      assert.match(text, /<div className="set-page">/);
+      assert.match(text, /<SettingGroup /);
+    }
+  });
+
+  it("图选的问题名与行名同一种字（.set-row-name），独占一行；下面的格子列数 = 选项数、等宽铺满", () => {
+    assert.match(pickSource, /<div className="pick-question">\s*<span className="set-row-name">\{props\.name\}<\/span>\s*<div\s+className="pick-grid"/);
+    assert.match(pickSource, /"--pick-columns": props\.options\.length/);
+    const question = ruleBody(pickCss, ".pick-question");
+    assert.match(question, /display:\s*grid/);
+    assert.doesNotMatch(question, /grid-template-columns/);
+    assert.match(ruleBody(pickCss, ".pick-grid"), /grid-template-columns:\s*repeat\(var\(--pick-columns\),\s*minmax\(0,\s*1fr\)\)/);
+  });
+
+  it("页上唯一的框是图：问题与格子不画边、不铺底、不加阴影", () => {
+    for (const selector of [".pick-question", ".pick-grid", ".pick-card"]) {
+      const body = ruleBody(pickCss, selector);
+      assert.doesNotMatch(body, /box-shadow|border(-[a-z]+)?:\s*(?!0[;\s])[^\s;]/, `${selector} 画了框`);
+      const bg = /background(-color)?:\s*([^;]+)/.exec(body);
+      if (bg !== null) assert.equal(bg[2]?.trim(), "transparent", `${selector} 铺了底色`);
+    }
+  });
+
+  it("图区至少 180 高、三行同高；图里的字不接指针、不进读屏，卡的名字只剩选项名", () => {
+    const picture = ruleBody(pickCss, ".pick-picture");
+    const height = Number(/(?:^|[;\s])height:\s*(\d+)px/.exec(picture)?.[1]);
+    assert.ok(height >= 180, `图高 ${height}`);
+    assert.equal([...pickCss.matchAll(/(?:^|[;\s])height:\s*\d+px/g)].length, 2, "图高只写一处（另一处是勾）");
+    assert.match(picture, /pointer-events:\s*none/);
+    assert.match(pickSource, /<span className="pick-picture" aria-hidden="true">/);
+    assert.match(pickSource, /<span className="pick-check" aria-hidden="true">/);
+    assert.match(pickSource, /<span className="pick-name">\{option\.name\}<\/span>/);
+  });
+
+  it("选中 = accent 细环 + 勾；悬停只改自己的边色，不加会漫到邻卡的阴影；卡间距大于勾的外伸", () => {
+    assert.match(pickSource, /aria-pressed=\{props\.value === option\.value\}/);
+    assert.match(pickSource, /onClick=\{\(\) => props\.onChange\(option\.value\)\}/);
+    assert.match(ruleBody(pickCss, '.pick-card[aria-pressed="true"] .pick-picture'), /0 0 0 1px var\(--color-accent\)/);
+    assert.match(ruleBody(pickCss, '.pick-card[aria-pressed="true"] .pick-check'), /display:\s*inline-flex/);
+    const hover = ruleBody(pickCss, ".pick-card:hover .pick-picture");
+    assert.doesNotMatch(hover, /box-shadow|transform|outline/);
+    const reach = Number(/right:\s*-(\d+)px/.exec(ruleBody(pickCss, ".pick-check"))?.[1]);
+    assert.ok(reach > 0 && px(declOf(ruleBody(pickCss, ".pick-grid"), "gap")) > reach);
+  });
+
+  it("主题行（通用）仍是 100×64 的小卡，不跟图选共用样式", () => {
+    assert.match(ruleBody(settingsCss, ".theme-card-thumb"), /width:\s*100px;[\s\S]*height:\s*64px;/);
+    assert.doesNotMatch(pickCss, /theme-/);
+    assert.doesNotMatch(pickSource, /theme-card|PictureCard/);
   });
 });

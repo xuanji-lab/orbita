@@ -1128,6 +1128,8 @@ export function AgentTeachStep(props: {
   onRecheck: () => void;
   /** 「装哪种智能体」这个问题已经由外面当标题画了（电脑卡上那一块） */
   asked?: boolean;
+  /** 同一张卡上有 Orbita 自己那一行（电脑卡的「智能体」页） */
+  orbitaRow?: boolean;
 }) {
   const t = useT();
   const w = t.cloud.cards;
@@ -1139,7 +1141,7 @@ export function AgentTeachStep(props: {
   return (
     <>
       {noClaude ? (
-        <AgentPicker ssh={props.ssh} computer={props.computer} probe={probe} configDir={props.configDir} asked={props.asked === true} onRecheck={props.onRecheck} />
+        <AgentPicker ssh={props.ssh} computer={props.computer} probe={probe} configDir={props.configDir} asked={props.asked === true} orbitaRow={props.orbitaRow === true} onRecheck={props.onRecheck} />
       ) : (
         <StepSay bad>{say}</StepSay>
       )}

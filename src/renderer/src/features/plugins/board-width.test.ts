@@ -1,6 +1,6 @@
 import { doesNotMatch, match, ok } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 /**
  * 「看板宽度只听外面、不被里面撑开」的合同。
@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
  */
 
 function rule(file: string, selector: string): string {
-  const css = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readSource(new URL(file, import.meta.url)).replace(/\/\*[\s\S]*?\*\//g, "");
   const escaped = selector.replace(/[.[\]"=()]/g, "\\$&");
   const found = new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
   ok(found !== null, `${file} 里没有 ${selector} 规则`);

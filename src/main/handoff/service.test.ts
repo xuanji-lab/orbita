@@ -70,6 +70,8 @@ class FakeCloud implements HandoffCloud {
   outcomes = new Map<string, TurnOutcome>();
   asked: string[] = [];
   nextSend: RemoteSendResult | null = null;
+  /** nextSend 回失败时，助手那边其实已经起了这一轮（cmd_start 先起进程、回话超时） */
+  startedAnyway = false;
   nextStop: RemoteStopResult = { stopped: true };
   hostDown = new Set<string>();
   renamed: Record<string, string> = {};
@@ -96,6 +98,10 @@ class FakeCloud implements HandoffCloud {
     if (this.nextSend !== null) {
       const result = this.nextSend;
       this.nextSend = null;
+      if (this.startedAnyway) {
+        this.turn += 1;
+        this.ledger.set(ref.sessionId, [...(this.ledger.get(ref.sessionId) ?? []), `turn-${this.turn}`]);
+      }
       return Promise.resolve(result);
     }
     this.turn += 1;
@@ -222,7 +228,6 @@ describe("起一条交接", () => {
     for (const [result, pattern] of [
       [{ started: false, failure: "no-name", detail: "" }, /not chosen a name/],
       [{ started: false, busy: null }, /busy/],
-      [{ started: false, failure: "offline", detail: "timeout" }, /can't be reached/],
       [{ started: false, failure: "unknown-workspace", detail: "" }, /no longer a registered shared workspace/],
     ] as const) {
       cloud.nextSend = result;
@@ -483,6 +488,39 @@ describe("连不上", () => {
     cloud.hostDown.clear();
     await svc.checkAll(true);
     assert.equal((await svc.views(PARENT))[0]?.unreachableSince, null);
+  });
+
+  it("关着总开关时问不到：不记连不上、不起提醒的钟、不退避；开回来马上照常问", async () => {
+    const interconnect = createInterconnectSwitch(true);
+    const svc = new HandoffService({
+      store: new HandoffStore(join(dir, "handoffs.json")),
+      cloud,
+      channels,
+      sessions: { readMeta: (id) => Promise.resolve(metas.get(id) ?? null), recordPath: (id) => join(dir, "sessions", `${id}.jsonl`) },
+      broadcastChannel: (event) => channelEvents.push(event),
+      broadcast: (event) => events.push(event),
+      interconnect,
+      now: () => clock,
+      newId: () => {
+        ids += 1;
+        return `00000000-0000-4000-8000-${String(ids).padStart(12, "0")}`;
+      },
+    });
+    await startOne(svc);
+    interconnect.set(false);
+    cloud.hostDown.add("gpubox");
+    const changes = events.length;
+    clock += NOTICE_MS;
+    await svc.checkAll(false);
+    await svc.checkAll(false);
+    const view = (await svc.views(PARENT))[0];
+    assert.equal(view?.unreachableSince, null);
+    assert.equal(events.slice(changes).filter((event) => event.type === "unreachable-notice").length, 0);
+    interconnect.set(true);
+    const asked = cloud.asked.length;
+    await svc.checkAll(false);
+    assert.equal(cloud.asked.length, asked + 1, "没有因为关着那几次退避");
+    assert.equal((await svc.views(PARENT))[0]?.unreachableSince, clock, "开着连不上照记，从开着之后算");
   });
 
   it("退避按台翻倍：连续连不上之后两分钟内不问、过了再问", async () => {
@@ -1045,10 +1083,10 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     assert.equal((await onDisk(outcome.card.handoffId))?.["turnId"], "turn-1");
   });
 
-  it("续一轮被拒（连不上）：发之前那一笔撤掉，马上再续照常发、不说「没法确认」", async () => {
+  it("续一轮被明确拒了（没起名）：发之前那一笔撤掉，马上再续照常发、不说「没法确认」", async () => {
     const svc = service();
     const id = await doneOne(svc);
-    cloud.nextSend = { started: false, failure: "offline", detail: "ssh: connect timed out" };
+    cloud.nextSend = { started: false, failure: "no-name", detail: "no name chosen on gpubox yet" };
     const refused = await svc.reply(PARENT, id, "再跑一组", "user");
     assert.equal(refused.ok, false);
     if (!refused.ok) assert.doesNotMatch(refused.error, /could not confirm/);
@@ -1056,6 +1094,66 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     const again = await svc.reply(PARENT, id, "再跑一组", "user");
     assert.equal(again.ok, true, again.ok ? "" : again.error);
     assert.equal(cloud.sent.length, 3);
+  });
+
+  for (const failure of ["offline", "spawn"] as const) {
+    it(`新交接回 ${failure}：那边其实已经起了——记录留着、不重发，看守问账本接上那一轮、结局照常交回`, async () => {
+      const svc = service();
+      cloud.nextSend = { started: false, failure, detail: "ssh: Connection reset by peer" };
+      cloud.startedAnyway = true;
+      const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+      cloud.startedAnyway = false;
+      assert.equal(outcome.ok, false);
+      if (!outcome.ok) {
+        assert.match(outcome.error, /could not confirm whether a turn started/);
+        assert.match(outcome.error, /Do not hand it off again/);
+      }
+      const views = await svc.views(PARENT);
+      assert.equal(views.length, 1, "记录没删");
+      const id = views[0]?.id ?? "";
+      assert.deepEqual((await onDisk(id))?.["sending"], { at: clock, after: null });
+      assert.equal(await svc.checkAll(true), true);
+      assert.equal(cloud.ledgerAsked, 1);
+      assert.equal((await onDisk(id))?.["turnId"], "turn-1");
+      assert.equal((await onDisk(id))?.["sending"], undefined);
+      cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+      await svc.checkAll(true);
+      assert.equal((await svc.views(PARENT))[0]?.state, "done");
+      assert.equal(reports().length, 1);
+      assert.equal(cloud.sent.length, 1, "没有再发一次");
+    });
+  }
+
+  it("新交接回 offline、账本里确实没有那一轮：过了宽限才删，删之前不重发", async () => {
+    const svc = service();
+    cloud.nextSend = { started: false, failure: "offline", detail: "ssh: connect timed out" };
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT)).length, 1, "宽限里还留着");
+    clock += HANDOFF_SENDING_GRACE_MS + 1;
+    await svc.checkAll(true);
+    assert.deepEqual(await svc.views(PARENT), []);
+    assert.equal(cloud.sent.length, 1);
+  });
+
+  it("续一轮回 offline、那边其实已经起了：sending 留着，再续被拒（免得跑两遍），看守接上那一轮", async () => {
+    const svc = service();
+    const id = await doneOne(svc);
+    cloud.nextSend = { started: false, failure: "offline", detail: "ssh: Connection reset by peer" };
+    cloud.startedAnyway = true;
+    const replied = await svc.reply(PARENT, id, "再跑一组", "user");
+    cloud.startedAnyway = false;
+    assert.equal(replied.ok, false);
+    if (!replied.ok) assert.match(replied.error, /could not confirm whether a turn started/);
+    assert.deepEqual((await onDisk(id))?.["sending"], { at: clock, after: "turn-1" });
+    assert.equal((await svc.reply(PARENT, id, "再跑一组", "user")).ok, false);
+    assert.equal(cloud.sent.length, 2);
+    await svc.checkAll(true);
+    const saved = await onDisk(id);
+    assert.equal(saved?.["turnId"], "turn-2");
+    assert.equal(saved?.["state"], "running");
+    assert.equal(saved?.["sending"], undefined);
   });
 
   it("新交接：起来之后写账失败——回成功（不让模型再起一条）；重启后按账本接上", { skip: CHMOD_DENIES }, async () => {

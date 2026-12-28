@@ -138,7 +138,7 @@ import {
 import type { CloudTeams } from "../../shared/remote-team.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import { generatePersonKey, personPublicKeys } from "./ssh-identity.ts";
-import { HostKeyService } from "./host-key.ts";
+import { HostKeyService, trustRecordedHost } from "./host-key.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
 import { removeLineAndTunnel, RouteService } from "./route.ts";
 import { createLineCheckDuplexer, measureLine, testLine } from "./line-check.ts";
@@ -181,6 +181,7 @@ import { broadcastTeams, registerRemoteTeamIpc } from "./team-ipc.ts";
 import type { TeamService } from "./team-service.ts";
 import { askTakenWithKey, HeldInvites, redeemWithKey } from "./invite-redeem.ts";
 import { loadRemoteConfig } from "./config.ts";
+import { ALWAYS_ON, onceOn, type InterconnectSwitch } from "./interconnect-switch.ts";
 import type { MirrorService } from "./mirror.ts";
 import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
 import type { CloudSetupService } from "./setup-service.ts";
@@ -234,6 +235,7 @@ export function registerRemoteIpc(
   /** 「我」的名字存在哪（settings.json 的 myName）；fixture 开着时不用它，名字只在内存里 */
   myName: MyNameStore = memoryMyName(),
   team: TeamService | null = null,
+  interconnect: InterconnectSwitch = ALWAYS_ON,
 ): {
   reader: CloudSessionsReader;
   handoffCloud: HandoffCloud;
@@ -358,16 +360,13 @@ export function registerRemoteIpc(
       for (const host of setupFixture.meHosts()) if (host.rename?.state === "waiting") void me.reached(host.id);
     }, Math.max(0, backAt - Date.now()) + 100).unref();
   }
-  void me.refresh().catch((error: unknown) => console.warn(`[remote] 「我」的名字没读出来：${error instanceof Error ? error.message : String(error)}`));
-  const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, dirname(configPath), carry, onLineSwitched, me);
+  // 启动时按 remote.json 补「我」的名字、按 remote-lines.json 重写线路公钥：互联关着就等打开时再做（关着不读互联的记录、不写）
+  onceOn(interconnect, () => void me.refresh().catch((error: unknown) => console.warn(`[remote] 「我」的名字没读出来：${error instanceof Error ? error.message : String(error)}`)));
+  const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, dirname(configPath), carry, onLineSwitched, me, interconnect);
   if (setupFixture === null && team !== null) {
     const hostKeys = new HostKeyService({ home: homedir() });
     team.attach({
-      trustHost: async (ssh, fingerprints) => {
-        if (fingerprints.length === 0 || (await hostKeys.recorded(ssh, fingerprints)).kind !== "unknown") return;
-        const scanned = await hostKeys.scan(ssh);
-        if (scanned.ok) await hostKeys.trust(scanned.key.token, fingerprints);
-      },
+      trustHost: trustRecordedHost(hostKeys),
       redeemTeamInvite: async (ssh) => {
         const held = await inviteKeys.teamKey(Date.now());
         const own = (await personPublicKeys())[0];
@@ -600,6 +599,7 @@ function registerRemoteSetupIpc(
   carry: () => CommentCarry | null,
   onLineSwitched: () => void,
   me: MeNames,
+  interconnect: InterconnectSwitch,
 ): { links: () => Promise<CloudLinkView[]>; lines: LinesService | null } {
   const relayDraftsPath = join(configDir, "remote-relay-drafts.json");
   let lines: LinesService | null = null;
@@ -940,7 +940,8 @@ function registerRemoteSetupIpc(
       onSwitched: broadcastSwitched,
       onLineInUse: (id, inUse, line) => void reporter.report(id, inUse, line),
     });
-    void lines.init().catch((error: unknown) => console.warn(`[remote] 线路初始化失败：${error instanceof Error ? error.message : String(error)}`));
+    const started = lines;
+    onceOn(interconnect, () => void started.init().catch((error: unknown) => console.warn(`[remote] 线路初始化失败：${error instanceof Error ? error.message : String(error)}`)));
   }
   registerLinesIpc(lines);
   ipcMain.handle(remoteSetupChannels.relayKey, async (_e, raw: unknown): Promise<RelayKeyResult> => {

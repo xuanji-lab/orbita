@@ -9,6 +9,7 @@ import { mergeMcpConfigs, resolveServersForWorkspace } from "../../shared/mcp.ts
 import type { PluginInstallResult, PluginPreview, PluginScope } from "../../shared/plugin.ts";
 import { runGit, type GitRunner } from "./install.ts";
 import { PluginStore } from "./store.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 class FakeSecrets implements SecretsPort {
   readonly map = new Map<string, string>();
@@ -151,7 +152,7 @@ describe("预览", () => {
 });
 
 describe("复制时的符号链接与大小", () => {
-  test("指到插件根之外的符号链接：拒绝复制并列出路径，不留暂存", async () => {
+  test("指到插件根之外的符号链接：拒绝复制并列出路径，不留暂存", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     const outside = join(base, "outside");
     await mkdir(outside, { recursive: true });
@@ -161,14 +162,14 @@ describe("复制时的符号链接与大小", () => {
     assert.deepEqual(await readdir(join(configDir, "plugins-staging")), []);
   });
 
-  test("绝对路径的符号链接即使指向根内也拒绝（副本里它仍指回源目录）", async () => {
+  test("绝对路径的符号链接即使指向根内也拒绝（副本里它仍指回源目录）", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     await symlink(join(source, "server.js"), join(source, "abs-link"));
     const result = await store.preview({ source: { kind: "folder", path: source }, mode: "copy" });
     assert.equal(!result.ok && result.error.kind, "symlink-escape");
   });
 
-  test("根内的相对符号链接保留为相对链接：副本与源脱钩", async () => {
+  test("根内的相对符号链接保留为相对链接：副本与源脱钩", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     await symlink("server.js", join(source, "alias.js"));
     const { result } = await installFolder(source, "copy");
@@ -179,7 +180,7 @@ describe("复制时的符号链接与大小", () => {
     assert.equal((await readFile(join(copy, "alias.js"), "utf8")), "// server");
   });
 
-  test("相对链接 ../ 逃出根也拒绝", async () => {
+  test("相对链接 ../ 逃出根也拒绝", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     await symlink("../../outside-file", join(source, "up"));
     const result = await store.preview({ source: { kind: "folder", path: source }, mode: "copy" });
@@ -683,7 +684,7 @@ describe("git 来源", () => {
     assert.deepEqual(await readdir(join(configDir, "plugins-staging")), []);
   });
 
-  test("克隆下来的仓库里有指到根外的符号链接：拒绝", async () => {
+  test("克隆下来的仓库里有指到根外的符号链接：拒绝", { skip: NO_SYMLINKS }, async () => {
     const fake: GitRunner = async (args) => {
       if (args[0] === "clone") {
         const target = args[args.length - 1] ?? "";
@@ -848,7 +849,7 @@ describe("内置插件（随应用带，默认对所有工作区启用，可停�
     await assert.rejects(withBuiltin.skillFile("ghost", "x"), /No such plugin/);
   });
 
-  test("skillFile：SKILL.md 本身是指到插件之外的符号链接 → 拒绝（renderer 传来的名字不可信）", async () => {
+  test("skillFile：SKILL.md 本身是指到插件之外的符号链接 → 拒绝（renderer 传来的名字不可信）", { skip: NO_SYMLINKS }, async () => {
     const secret = join(base, "secret.txt");
     await writeFile(secret, "---\nname: evil\ndescription: d\n---\nTOP SECRET", "utf8");
     const source = join(base, "sources", "evil");
