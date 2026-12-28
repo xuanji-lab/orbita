@@ -10,6 +10,7 @@ import type { SessionMeta } from "../../shared/session.ts";
 import { SessionStore } from "../session/store.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
+import { INTERCONNECT_OFF_DETAIL, createInterconnectSwitch, gateExecutor, type InterconnectSwitchControl } from "./interconnect-switch.ts";
 import { mirrorLine } from "./mirror-transform.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
@@ -103,8 +104,12 @@ interface Harness {
   /** 只对 mirror-push：真执行完之后再晚这么久才回（提交了、回执在路上）；同样在发出时定 */
   pushReplyDelayMs: number;
   inFlight: number;
+  /** 同时在飞的命令最多几条（一个关联只该有一个上传者：一条） */
+  peakInFlight: number;
   /** 按命令名：真执行完之后再晚这么久才回（慢的网络往返；在发出时定） */
   replyDelayMs: Partial<Record<string, number>>;
+  /** 按命令名：真执行完之后等这个 promise 落定才回（测试自己决定回执什么时候到；在发出时定） */
+  holdReply: Partial<Record<string, Promise<void>>>;
   /** 只对 mirror-push：带了 when 认的会话就不执行，回助手的确定性报错 code（整批拒，与真助手的校验失败同形） */
   pushFailure: { code: string; when: (ids: string[]) => boolean } | null;
   pushes: string[][];
@@ -112,6 +117,11 @@ interface Harness {
   pushRunning: string[][];
   requests: string[];
   restart: (tuning?: MirrorTuning, sessions?: MirrorDeps["sessions"]) => Promise<void>;
+  interconnect: InterconnectSwitchControl;
+  /** 互联关着时想发、被总开关挡下的命令（与 index 一样在 ssh 前挡） */
+  blocked: string[];
+  /** onChange 推过的每个关联状态，按推的先后 */
+  states: string[];
 }
 
 let h: Harness;
@@ -136,12 +146,17 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
     dropPushReply: 0,
     pushReplyDelayMs: 0,
     inFlight: 0,
+    peakInFlight: 0,
     replyDelayMs: {},
+    holdReply: {},
     pushFailure: null,
     pushes: [],
     running: [],
     pushRunning: [],
     requests: [],
+    interconnect: createInterconnectSwitch(true),
+    blocked: [],
+    states: [],
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     harness.sent.push(commandOf(request));
@@ -161,16 +176,24 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
     // 故障按发出时的布置定：之后再改布置，不影响已经在飞的这一次
     const isPush = commandOf(request) === "mirror-push";
     const delayMs = (isPush ? harness.pushReplyDelayMs : 0) + (harness.replyDelayMs[commandOf(request)] ?? 0);
+    const hold = harness.holdReply[commandOf(request)];
     const drop = isPush && harness.dropPushReply > 0;
     if (drop) harness.dropPushReply -= 1;
     harness.inFlight += 1;
+    harness.peakInFlight = Math.max(harness.peakInFlight, harness.inFlight);
     try {
       const result = await rig.exec(request);
       if (delayMs > 0) await sleep(delayMs);
+      if (hold !== undefined) await hold;
       return drop ? { ...result, code: null, stdout: "", timedOut: true } : result;
     } finally {
       harness.inFlight -= 1;
     }
+  };
+  const passing = gateExecutor(harness.interconnect, exec);
+  const gated: SshExecutor = (request) => {
+    if (!harness.interconnect.on()) harness.blocked.push(commandOf(request));
+    return passing(request);
   };
   let current: MirrorService | null = null;
   harness.store = new SessionStore(sessionsDir, undefined, undefined, {
@@ -186,10 +209,14 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
       sessions,
       hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
       clientVersion: "0.0.0-test",
-      exec,
+      exec: gated,
       running: () => harness.running,
-      onChange: (views) => (harness.views = views),
+      onChange: (views) => {
+        harness.views = views;
+        harness.states.push(...views.map((view) => view.state));
+      },
       tuning: t,
+      interconnect: harness.interconnect,
     });
   harness.mirror = build(tuning);
   current = harness.mirror;
@@ -215,6 +242,13 @@ afterEach(async () => {
     await h.rig.cleanup();
   }
 });
+
+/** 这条命令的回执先压着，返回放行的函数（只压之后发出的；发出后可以 delete 掉，后面的不再压） */
+function held(command: string): () => void {
+  let release = (): void => undefined;
+  h.holdReply[command] = new Promise<void>((resolve) => (release = resolve));
+  return release;
+}
 
 async function linkShared(): Promise<string> {
   const result = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
@@ -582,6 +616,212 @@ async function cloudArchived(linkId: string, id: string): Promise<boolean | null
   const m = await cloudMeta(linkId, id);
   return m === null ? null : m["archived"] === true;
 }
+
+describe("共享上传：互联总开关", { skip: POSIX_ONLY }, () => {
+  test("关着：会话怎么写都不连互联电脑、不排定时器；开回来不用重启，关着时写的从对账接着传上去", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    h.interconnect.set(false);
+    await sleep(50);
+    const before = h.sent.length;
+    await h.store.record(S1, userItem("关着时写的"));
+    await h.store.rename(S1, "关着时改的标题");
+    await sleep(400);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.deepEqual(h.blocked, [], "关着时连想发都不想发");
+    assert.ok(!(await cloud(linkId, S1))?.text.includes("关着时写的"));
+    assert.equal((await loadRemoteConfig(h.configPath))?.links[0]?.linkId, linkId, "关联留着");
+    h.interconnect.set(true);
+    await waitFor(() => inSync(linkId, S1), 5000, "caught up after turning back on");
+    assert.ok((await cloud(linkId, S1))?.text.includes("关着时写的"));
+  });
+
+  test("正传着关了、马上又开：等那次落地才接手，同时只有一个上传者，不重传；开回来的那个一直在传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const reply = held("mirror-push");
+    const pushesBefore = h.pushes.length;
+    await h.store.record(S1, userItem("关之前正在传的"));
+    await waitFor(async () => h.pushes.length > pushesBefore && h.inFlight > 0, 5000, "push in flight");
+    delete h.holdReply["mirror-push"];
+    h.peakInFlight = h.inFlight;
+    const pushesAtOff = h.pushes.length;
+    h.interconnect.set(false);
+    h.interconnect.set(true);
+    await sleep(300);
+    assert.ok(h.peakInFlight <= 1, "那次还没回来时，新的运行时一条也没发");
+    reply();
+    await waitFor(async () => h.inFlight === 0 && h.views[0]?.state === "synced" && (await inSync(linkId, S1)), 5000, "synced after off and on");
+    await sleep(200);
+    assert.ok(h.peakInFlight <= 1, "新的运行时没有与旧的那次同时连");
+    assert.deepEqual(h.pushes.slice(pushesAtOff).flat(), [], "落地了的不再传一遍");
+    assert.equal(h.views.length, 1);
+    const pushesAfter = h.pushes.length;
+    await h.store.record(S1, userItem("开回来之后写的"));
+    await settled(linkId, S1);
+    assert.deepEqual(h.pushes.slice(pushesAfter), [[S1]], "一次改动只传一次：没有第二个上传者");
+  });
+
+  test("启动那次与「打开互联」那次撞上（第二次 start 时第一次建的正传着）：不另建上传者、不再对账", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const reply = held("mirror-push");
+    const pushesBefore = h.pushes.length;
+    await h.store.record(S1, userItem("正在传的"));
+    await waitFor(async () => h.pushes.length > pushesBefore && h.inFlight > 0, 5000, "push in flight");
+    delete h.holdReply["mirror-push"];
+    h.peakInFlight = h.inFlight;
+    const before = h.sent.length;
+    await h.mirror.start();
+    await sleep(300);
+    assert.ok(h.peakInFlight <= 1, "那次还没回来时，第二次 start 一条也没发");
+    reply();
+    await waitFor(async () => h.inFlight === 0 && h.views[0]?.state === "synced" && (await inSync(linkId, S1)), 5000, "synced");
+    await sleep(200);
+    assert.ok(h.peakInFlight <= 1, "没有第二个上传者与它同时连");
+    assert.ok(!h.sent.slice(before).includes("mirror-state"), "没有第二个运行时去对账");
+    assert.equal(h.views.length, 1);
+  });
+
+  test("启动时就关着：不建运行时、不连；开回来照常开始传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.store.record(S1, userItem("重启前写的"));
+    h.interconnect.set(false);
+    await h.restart();
+    const before = h.sent.length;
+    await sleep(300);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.deepEqual(h.blocked, []);
+    h.interconnect.set(true);
+    await waitFor(() => inSync(linkId, S1), 5000, "uploaded after turning on");
+  });
+
+  test("共享到一半关了：关联记下，关着时不开始传；开回来从对账开始传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const reply = held("mirror-link");
+    const linking = h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    await waitFor(async () => h.sent.includes("mirror-link"), 5000, "mirror-link sent");
+    h.interconnect.set(false);
+    const statesAtOff = h.states.length;
+    reply();
+    assert.deepEqual(await linking, { ok: true });
+    const linkId = (await loadRemoteConfig(h.configPath))?.links[0]?.linkId;
+    assert.ok(linkId !== undefined);
+    const before = h.sent.length;
+    await sleep(300);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.ok(!h.states.slice(statesAtOff).includes("failing"), "关着时被挡下的不算连不上");
+    h.interconnect.set(true);
+    await waitFor(() => inSync(linkId, S1), 5000, "uploaded after turning back on");
+  });
+
+  test("关了之后才共享：共享那一步不发出去，回连不上（说是互联关着），不记关联、不建运行时；开回来再共享就成", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    h.interconnect.set(false);
+    const before = h.sent.length;
+    const result = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.failure, "offline");
+      assert.equal(result.detail, INTERCONNECT_OFF_DETAIL);
+    }
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links ?? [], []);
+    assert.deepEqual(await h.mirror.links(), [], "没有运行时");
+    h.interconnect.set(true);
+    const linkId = await linkShared();
+    await waitFor(() => inSync(linkId, S1), 5000, "uploaded after sharing again");
+  });
+
+  test("等着连上才删的停止共享：关着时不去删；开回来删掉，本机关联跟着去掉", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    h.offline = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    h.interconnect.set(false);
+    h.offline = false;
+    await sleep(50);
+    const before = h.sent.length;
+    await sleep(400);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.equal((await loadRemoteConfig(h.configPath))?.links[0]?.pendingUnlink, true);
+    assert.ok((await cloud(linkId, S1)) !== null, "关着时云端副本不动");
+    h.interconnect.set(true);
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 5000, "pending unshare finished");
+  });
+
+  test("关着时移除互联电脑前先删一次：不连，回还没删的个数（不当成删掉了），关联照旧记着", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    h.offline = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    h.interconnect.set(false);
+    h.offline = false;
+    await sleep(50);
+    const before = h.sent.length;
+    assert.equal(await h.mirror.settlePendingUnlinks(HOST, 2000), 1);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.deepEqual(h.blocked, []);
+    assert.ok((await cloud(linkId, S1)) !== null, "副本留在那台上");
+    assert.equal((await loadRemoteConfig(h.configPath))?.links[0]?.pendingUnlink, true);
+  });
+
+  test("关着时移除共享着的工作区：不连，在 remote.json 里记下要删（不回删掉了）；开回来副本删掉、关联去掉", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem(SECRET));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    h.interconnect.set(false);
+    await sleep(50);
+    const before = h.sent.length;
+    await h.mirror.onWorkspaceRemoved(WS_SHARED);
+    assert.equal((await loadRemoteConfig(h.configPath))?.links[0]?.pendingUnlink, true);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_PRIVATE }), { ok: true, deleted: true }, "没共享的照旧回删掉了");
+    await sleep(200);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.deepEqual(h.blocked, []);
+    assert.equal((await loadRemoteConfig(h.configPath))?.links[0]?.pendingUnlink, true);
+    assert.ok((await cloud(linkId, S1)) !== null);
+    h.interconnect.set(true);
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 5000, "unshared after turning back on");
+    assert.ok(!(await everythingOnCloud()).includes(SECRET));
+  });
+
+  test("关着时删了单独共享的会话：记下要删；开回来副本删掉、关联去掉", async () => {
+    await h.store.ensureSession(meta(S1, null));
+    await h.store.record(S1, userItem(SECRET));
+    assert.deepEqual(await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+    const linkId = (await loadRemoteConfig(h.configPath))?.links[0]?.linkId;
+    assert.ok(linkId !== undefined);
+    await settled(linkId, S1);
+    h.interconnect.set(false);
+    await sleep(50);
+    const before = h.sent.length;
+    await h.store.remove(S1);
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links[0]?.pendingUnlink === true, 5000, "marked while off");
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.deepEqual(h.blocked, []);
+    h.interconnect.set(true);
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 5000, "unshared after turning back on");
+    assert.ok(!(await everythingOnCloud()).includes(SECRET));
+  });
+});
 
 describe("共享上传：归档不影响副本（2026-12-19）", { skip: POSIX_ONLY }, () => {
   test("归档 / 取消归档：副本的日志逐字节不变、代号不变，只有 meta 的 archived 跟着变；从头到尾读者没有一刻读不到", async () => {

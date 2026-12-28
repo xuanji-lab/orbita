@@ -106,7 +106,6 @@ import { BoardTemplateStore, PluginBoards, boardPluginsIn } from "./plugin/board
 import { registerChatEmbedIpc } from "./chat-embed/ipc.ts";
 import { registerBoardIpc } from "./plugin/board-ipc.ts";
 import { BOARD_TEMPLATES_DIR } from "../shared/plugin-board.ts";
-import { builtinPluginsOff } from "../shared/plugin.ts";
 import { registerPluginIpc } from "./plugin/ipc.ts";
 import { PanelFrames, isPanelFrameUrl } from "./plugin/panel-frame.ts";
 import { installPanelProtocol, registerPanelScheme } from "./plugin/panel-protocol.ts";
@@ -173,6 +172,7 @@ import { resolveAgentProvider } from "./remote/agent-provider.ts";
 import { bundledRunnerNames, bundledRunnerSource, bundledRunnerSupply, devRunnerNames, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
+import { createInterconnectSwitch, gateExecutor, gateStreamer } from "./remote/interconnect-switch.ts";
 import { CommentCarry, keepTakenBack } from "./comments/carry.ts";
 import { broadcastKeptComments, broadcastLocalComments, registerKeptCommentIpc, registerLocalCommentIpc } from "./comments/ipc.ts";
 import { LocalCommentStore } from "./comments/local-store.ts";
@@ -596,7 +596,10 @@ void app.whenReady().then(async () => {
   // 设置写入的观察：「阻止睡眠」设置变了按当前在跑数重对一次（keepAwake 在后面定义；
   // 设置写入只发生在窗口起来之后，那时已就绪）。记忆服务与自动化 2026-11-06 转正，
   // 不再随设置开关拉起 / 停
+  // 互联的总开关（设置 › 功能 的互联卡）：改了不用重启，侧栏、团队、上传、交接、连互联电脑的 ssh 都跟着它
+  const interconnect = createInterconnectSwitch(featureOn(await settings.read(), "interconnect"));
   registerSettingsIpc(settings, (next) => {
+    interconnect.set(featureOn(next, "interconnect"));
     void keepAwake.sync().catch(() => undefined);
     // 切了语言，电脑使用那批文案下一条回执就跟上（与 consent 文本同一套「现读」纪律）
     setComputerUseUiLanguage(effectiveLanguage(next.language));
@@ -722,8 +725,8 @@ void app.whenReady().then(async () => {
   // 「我」的名字（me-names.ts）同样建在 registerRemoteIpc 里
   let meNames: MeNames | null = null;
   const lineRoute: SshRoute = (target) => remoteLines?.route(target) ?? { target, options: [] };
-  const routedExec = createSystemSshExecutor({ route: lineRoute });
-  const routedStreamer = createSystemSshStreamer({ route: lineRoute });
+  const routedExec = gateExecutor(interconnect, createSystemSshExecutor({ route: lineRoute }));
+  const routedStreamer = gateStreamer(interconnect, createSystemSshStreamer({ route: lineRoute }));
   const remoteService = new RemoteService({
     configPath: join(configDir, "remote.json"),
     exec: routedExec,
@@ -734,6 +737,7 @@ void app.whenReady().then(async () => {
     onHostReached: (host) => {
       if (host.meRename?.state === "waiting") void meNames?.reached(host.id);
     },
+    interconnect,
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
   // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
@@ -747,7 +751,7 @@ void app.whenReady().then(async () => {
     // 起名 / 认领 / 探测时报给助手的本机公钥（ssh 默认身份的 *.pub，与添加引导里列的同一份）：记在我名下，移除我时据此删钥
     localKeys: async () => (await personPublicKeys()).map((key) => key.line),
     exec: routedExec,
-    homeExec: createSystemSshExecutor(),
+    homeExec: gateExecutor(interconnect, createSystemSshExecutor()),
     requestSidebarSync: () => {
       void remoteLines?.refreshRoutes().catch(() => undefined);
       void remoteService.syncSoon();
@@ -786,6 +790,7 @@ void app.whenReady().then(async () => {
     exec: routedExec,
     streamer: routedStreamer,
     requestSidebarSync: () => void remoteService.syncSoon(),
+    interconnect,
     onTurn: (ref, state, turnId) => remoteService.noteTurn(ref, state, turnId),
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
     cache: remoteViewCache,
@@ -838,6 +843,7 @@ void app.whenReady().then(async () => {
       clientVersion: app.getVersion(),
       running: () => [...phases].filter(([, phase]) => phase !== "idle").map(([id]) => id),
       onChange: broadcastCloudLinks,
+      interconnect,
       outputs: (meta) =>
         localOutputs(
           {
@@ -901,6 +907,7 @@ void app.whenReady().then(async () => {
           requestSidebarSync: () => void remoteService.sync(),
           removeHost: async (id) => void (await cloudSetup.remove(id)),
           onChanged: broadcastTeams,
+          interconnect,
         })
       : null,
   );
@@ -974,7 +981,7 @@ void app.whenReady().then(async () => {
     providers: () => providers.list(),
     onRunning: () => handoffWatcher.ensure(),
   });
-  const handoffWatcher = new HandoffWatcher(handoffs);
+  const handoffWatcher = new HandoffWatcher(handoffs, undefined, interconnect);
   registerHandoffIpc(handoffs);
   powerMonitor.on("resume", () => handoffWatcher.kick(true));
   app.on("before-quit", () => handoffWatcher.stop());
@@ -1988,7 +1995,7 @@ void app.whenReady().then(async () => {
       return;
     }
     if (event.type === "readTaskRequest") {
-      void applyReadTask(sessions, event, workspaces, channels, externalSessions, myCloudSessions)
+      void applyReadTask(sessions, event, workspaces, channels, externalSessions, interconnect.on() ? myCloudSessions : undefined)
         .then((result) => agentHost.answerReadTask(event.requestId, result))
         .catch((cause: unknown) =>
           agentHost.answerReadTask(event.requestId, {
@@ -2477,7 +2484,7 @@ void app.whenReady().then(async () => {
     workspaces,
     reloadMcp: () => agentHost.mcpReload(),
     agentRequests: pluginAgent,
-    pluginsOff: async () => builtinPluginsOff(featuresOff(await settings.read())),
+    featuresOff: async () => featuresOff(await settings.read()),
     listDrafts: () =>
       scanDrafts({
         workspaces: () => workspaces.list(),

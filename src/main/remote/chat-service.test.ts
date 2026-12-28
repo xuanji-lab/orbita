@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { RemoteAuthor, RemoteSessionSummary, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
 import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
+import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { POSIX_ONLY, helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { NO_NOTES } from "./notes.ts";
@@ -247,6 +248,45 @@ describe("RemoteChatService 发话 / 停", { skip: POSIX_ONLY }, () => {
       assert.equal(rig.sidebarSyncs(), 2);
       const again = await rig.chat.stop({ ...ref, turnId: sent.turnId });
       assert.deepEqual(again, { stopped: false, reason: "not-running", detail: "not-running" });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("停的那次回来时互联已经关了：不因回合变了去看关着时打开的会话，开回来才看", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "30" });
+    try {
+      const interconnect = createInterconnectSwitch(true);
+      const ref = refOf(rig, SID);
+      const shown: string[] = [];
+      let afterOff = 0;
+      let chat: RemoteChatService | null = null;
+      const exec: typeof rig.rig.exec = async (request) => {
+        if (!interconnect.on()) afterOff += 1;
+        const result = await rig.rig.exec(request);
+        if (helperRequestOf(request)?.cmd === "stop") {
+          interconnect.set(false);
+          await chat?.watch({}, ref, (update) => shown.push(update.result.ok ? "ok" : update.result.failure));
+        }
+        return result;
+      };
+      chat = new RemoteChatService({
+        exec,
+        loadConfig: () => Promise.resolve(rig.config),
+        getSnapshot: () => rig.snapshot,
+        requestSidebarSync: () => undefined,
+        intervalMs: 30,
+        interconnect,
+      });
+      const sent = await chat.send({ ...ref, isNew: true, text: "你好" });
+      assert.ok(sent.started);
+      assert.deepEqual(await chat.stop({ ...ref, turnId: sent.turnId }), { stopped: true });
+      await sleep(200);
+      assert.equal(afterOff, 0);
+      assert.deepEqual(shown, ["offline"]);
+      interconnect.set(true);
+      await waitFor(async () => shown.includes("ok"), 10_000, "开回来照常看");
+      chat.stopAll();
     } finally {
       await rig.rig.cleanup();
     }

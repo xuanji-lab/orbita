@@ -2,8 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { HANDOFF_CHECK_MS } from "./service.ts";
 import { HandoffWatcher } from "./watcher.ts";
+import { createInterconnectSwitch, type InterconnectSwitch } from "../remote/interconnect-switch.ts";
 
-function rig(results: boolean[]) {
+function rig(results: boolean[], interconnect?: InterconnectSwitch) {
   const timers: { run: () => void; ms: number; cleared: boolean }[] = [];
   const calls: boolean[] = [];
   const service = {
@@ -21,7 +22,7 @@ function rig(results: boolean[]) {
     clear: (handle) => {
       (handle as { cleared: boolean }).cleared = true;
     },
-  });
+  }, interconnect);
   const live = () => timers.filter((timer) => !timer.cleared);
   return { watcher, calls, live };
 }
@@ -136,5 +137,33 @@ describe("HandoffWatcher：一轮正在问时又来了 kick", () => {
     await settle();
     assert.deepEqual(calls, [false, true]);
     assert.deepEqual(timers.filter((timer) => !timer.cleared).map((timer) => timer.ms), [HANDOFF_CHECK_MS]);
+  });
+
+  it("互联关着：启动、唤醒、ensure 都不问也不排；关的那一刻撤掉排着的；开回来立刻问一轮（force）并照旧排", async () => {
+    const interconnect = createInterconnectSwitch(true);
+    const { watcher, calls, live } = rig([true, true], interconnect);
+    watcher.ensure();
+    assert.equal(live().length, 1);
+    interconnect.set(false);
+    assert.equal(live().length, 0);
+    watcher.kick(true);
+    watcher.ensure();
+    await settle();
+    assert.deepEqual(calls, []);
+    assert.equal(live().length, 0);
+    interconnect.set(true);
+    await settle();
+    assert.deepEqual(calls, [true]);
+    assert.equal(live().length, 1);
+  });
+
+  it("问到一半关了：那一轮回来不再排下一轮", async () => {
+    const interconnect = createInterconnectSwitch(true);
+    const { watcher, calls, live } = rig([true], interconnect);
+    watcher.kick(true);
+    interconnect.set(false);
+    await settle();
+    assert.deepEqual(calls, [true]);
+    assert.equal(live().length, 0);
   });
 });

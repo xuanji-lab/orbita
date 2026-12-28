@@ -30,6 +30,7 @@ import {
   isBlockingMcpProblem,
   pluginViewId,
   scopeApplies,
+  switchedByFeature,
   type PluginArchiveEntry,
   type PluginConfigField,
   type PluginConfigState,
@@ -168,7 +169,9 @@ export class PluginStore {
       const own = stored.find((record) => record.name === name && record.source.kind === "builtin");
       // 同名的非内置记录（旧版本里用户自己装过同名插件）占着名字：不再合成，免得两条同名
       if (own === undefined && rest.some((record) => record.name === name)) continue;
-      out.push(own ?? defaultBuiltinRecord(name));
+      const record = own ?? defaultBuiltinRecord(name);
+      // 开关就是功能卡的：哪儿都可用，开没开由功能卡定（装配时按功能卡去掉）
+      out.push(switchedByFeature(name) === null ? record : { ...record, scope: { kind: "global" }, placement: { kind: "global" } });
     }
     return out.sort(byName);
   }

@@ -1,12 +1,17 @@
 import { describe, it } from "node:test";
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { FEATURE_IDS } from "../../shared/settings.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { FEATURE_SWITCHES, matchingPreset, presetPatch, panelSwitchedOff } from "./feature-switches.ts";
+import { SETTINGS_TABS, type SettingsTab } from "./features/settings/settings-tabs.ts";
+import { FEATURE_ICON } from "./shell/feature-icons.ts";
 
-const BUILT = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office", "terminal", "browser"];
+const PRESET_KEYS = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office", "terminal", "browser"];
+const BUILT = [...PRESET_KEYS, "interconnect"];
 
 describe("功能表（设置 › 功能）", () => {
-  it("一行一个 FEATURE_IDS，顺序相同；做好的是八项，标题与一句话中英都有", () => {
+  it("一行一个 FEATURE_IDS，顺序相同；做好的是九项（含互联），标题与一句话中英都有", () => {
     deepStrictEqual(
       FEATURE_SWITCHES.map((feature) => feature.id),
       [...FEATURE_IDS],
@@ -32,6 +37,7 @@ describe("功能表（设置 › 功能）", () => {
     strictEqual(line("office"), "读写 Word、Excel、PPT 文件。");
     strictEqual(line("terminal"), "智能体跑的命令开在你看得见的终端里。");
     strictEqual(line("browser"), "让智能体用内置浏览器查网页、点页面。");
+    strictEqual(line("interconnect"), "把别的电脑接进来，让智能体在那边干活。");
   });
 });
 
@@ -74,10 +80,10 @@ describe("presetPatch：预设只写做好了的八项，成员开、其余关",
   });
   it("全部打开：八项都开；没做好的键一个不碰", () => {
     const all = presetPatch("all");
-    deepStrictEqual(Object.keys(all), BUILT);
+    deepStrictEqual(Object.keys(all), PRESET_KEYS);
     ok(Object.values(all).every((value) => value === true));
     for (const preset of ["code", "paper", "office"] as const) {
-      deepStrictEqual(Object.keys(presetPatch(preset)), BUILT);
+      deepStrictEqual(Object.keys(presetPatch(preset)), PRESET_KEYS);
     }
   });
 });
@@ -105,7 +111,52 @@ describe("matchingPreset：预设键亮哪一个", () => {
     strictEqual(matchingPreset({ features: { ...presetPatch("code"), browser: false } }), null);
   });
 
-  it("没做好的键不影响判定", () => {
+  it("没做好的键与互联都不影响判定：预设不写互联，关了互联预设键照样亮", () => {
     strictEqual(matchingPreset({ features: { ...presetPatch("paper"), interconnect: false, "skills-plugins": false } }), "paper");
+    strictEqual(matchingPreset({ features: { interconnect: false } }), "all");
+    for (const preset of ["code", "paper", "office", "all"] as const) ok(!("interconnect" in presetPatch(preset)), preset);
+  });
+});
+
+describe("功能卡的图标 = 这个功能在别处入口的图标", () => {
+  const source = (path: string): string => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+  const rail = source("./shell/RightRail.tsx") + source("./App.tsx");
+  /** 右栏入口：id 那一行之后、下一个 id 之前写的 FEATURE_ICON 键 */
+  const railIcon = (id: string): string | undefined => {
+    const at = rail.search(new RegExp(`id: "${id}"`));
+    if (at < 0) return undefined;
+    const rest = rail.slice(at + 1);
+    const next = rest.search(/id: "/);
+    const key = /icon: FEATURE_ICON\.(\w+)/.exec(next < 0 ? rest : rest.slice(0, next))?.[1];
+    return key === undefined ? undefined : (FEATURE_ICON as Record<string, string>)[key];
+  };
+  const tabIcon = (id: SettingsTab): string | undefined => SETTINGS_TABS.find((tab) => tab.id === id)?.icon;
+  const card = (id: string): string | undefined => FEATURE_SWITCHES.find((feature) => feature.id === id)?.icon;
+
+  it("设置页签：记忆、浏览器、LaTeX 论文、互联", () => {
+    deepStrictEqual(
+      [card("memory"), card("browser"), card("paper"), card("interconnect")],
+      [tabIcon("memory"), tabIcon("browser"), tabIcon("latex"), tabIcon("cloud")],
+    );
+    strictEqual(card("interconnect"), "blend");
+  });
+
+  it("做好的卡两两不同图标", () => {
+    const built = FEATURE_SWITCHES.filter((feature) => feature.built);
+    strictEqual(new Set(built.map((feature) => feature.icon)).size, built.length, built.map((feature) => `${feature.id}:${feature.icon}`).join(" "));
+  });
+
+  it("右栏入口：自动化、子会话、文档、终端、浏览器", () => {
+    deepStrictEqual(
+      [card("automation"), card("sub-sessions"), card("docs-slides"), card("terminal"), card("browser")],
+      [railIcon("automation"), railIcon("subsessions"), railIcon("docs"), railIcon("terminal"), railIcon("browser")],
+    );
+  });
+
+  it("功能卡与入口都从 FEATURE_ICON 取；设置页签「互联」读表，不写字面量", () => {
+    for (const feature of FEATURE_SWITCHES.filter((each) => each.built)) {
+      ok((Object.values(FEATURE_ICON) as string[]).includes(feature.icon), feature.id);
+    }
+    ok(/\{ id: "cloud", icon: FEATURE_ICON\.interconnect \}/.test(source("./features/settings/settings-tabs.ts")));
   });
 });

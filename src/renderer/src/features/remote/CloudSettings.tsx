@@ -16,6 +16,7 @@ import { PanelEmpty } from "../../shell/PanelEmpty";
 import { relativeTime } from "../../shell/relative-time.ts";
 import { useCloudLinks } from "../../shell/use-cloud-links.ts";
 import { WallButton, WallGroupHead, WallToolbar } from "../settings/WallToolbar";
+import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -112,6 +113,23 @@ interface Adding {
 type TeamDone = { teamId: string; computerId: string | null; localId: string | null };
 
 type CardRemoval = { kind: "team"; teamId: string; computerId: string } | { kind: "local" } | null;
+
+/** 互联关着：只有这一句和打开它的键，不读设置、不探测（一个连接都不发） */
+export function CloudSettingsOff(props: { onTurnOn: () => void }) {
+  const t = useT();
+  return (
+    <div className="wall-page cloud-page" data-interconnect-off>
+      <div className="wall">
+        <WallToolbar label={t.cloud.title}>
+          <span className="cl-toolbar-end">
+            <WallButton icon={FEATURE_ICON.interconnect} label={t.cloud.turnOn} onClick={props.onTurnOn} />
+          </span>
+        </WallToolbar>
+        <p className="cl-lead">{t.cloud.off}</p>
+      </div>
+    </div>
+  );
+}
 
 export function CloudSettingsView(props: { now?: number; providers?: readonly ProviderDto[] }) {
   const t = useT();

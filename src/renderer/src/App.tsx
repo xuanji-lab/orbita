@@ -554,7 +554,15 @@ export function App() {
    * 订阅推送：主进程有订阅者、配了互联电脑时每 5 秒同步、变了推过来；fixture 模式（ORBITA_REMOTE_FIXTURE）订阅即推一份。
    * 放在 App：侧栏与留言视图、远程会话里的留言标记读同一份（原先在侧栏里）
    */
-  const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteSnapshot | null | "loading">("loading");
+  const [syncedSnapshot, setRemoteSnapshot] = useState<RemoteSnapshot | null | "loading">("loading");
+  // 互联关着：各处入口照「没配互联」那样不出现，开着的远程会话收起；主进程那份快照留着，开回来就有
+  const interconnectOn = featureOn(settings, "interconnect");
+  const remoteSnapshot = interconnectOn ? syncedSnapshot : null;
+  useEffect(() => {
+    if (interconnectOn) return;
+    setRemoteChat(null);
+    setDrawerReading(null);
+  }, [interconnectOn]);
   /** 读了超过 400ms 还没回才画「读取中」：没配互联电脑的人那边订阅即推 null，侧栏不能闪一下「共享工作区」 */
   const [remoteSlow, setRemoteSlow] = useState(false);
   useEffect(() => {
@@ -2891,6 +2899,7 @@ export function App() {
                   currentWorkspaceId={session.workspaceId}
                   onMakeWithAgent={makePluginWithAgent}
                   onOpenBoard={(name) => openPlugin(name, true)}
+                  onFeature={(id, on) => changeSettings({ features: { [id]: on } })}
                   onOpenCloudSettings={() => {
                     setSettingsTab("cloud");
                     setOverlay("settings");

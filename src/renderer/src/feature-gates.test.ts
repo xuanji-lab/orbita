@@ -140,3 +140,33 @@ describe("设置面版式：功能页是卡片墙，偏好页是设置行", () =
     assert.doesNotMatch(preferencesPage, /chevron|<select/);
   });
 });
+
+describe("互联关了：入口照「没配互联」那样不出现，设置 › 互联留着一句和打开它的键", () => {
+  const cloudLinks = read("./shell/use-cloud-links.ts");
+  const cloudSettings = read("./features/remote/CloudSettings.tsx");
+  const pluginsView = read("./features/plugins/PluginsView.tsx");
+  const pluginDetail = read("./features/plugins/PluginDetail.tsx");
+  it("侧栏、输入框、会话菜单读的快照关着时是 null；开着的远程会话与抽屉收起", () => {
+    assert.match(app, /const interconnectOn = featureOn\(settings, "interconnect"\);\s*const remoteSnapshot = interconnectOn \? syncedSnapshot : null;/);
+    gated(app, /if \(interconnectOn\) return;/, "setRemoteChat(null);\n    setDrawerReading(null);", 120);
+  });
+  it("共享着的工作区标记：关着时一个都不算", () => {
+    assert.match(cloudLinks, /const on = useFeature\("interconnect"\);/);
+    assert.match(cloudLinks, /return on \? links : NONE;/);
+  });
+  it("设置 › 互联：关着时换成只有一句与「打开互联」的页，键在页面工具条的右端，一个请求都不发", () => {
+    assert.match(settingsView, /featureOn\(props\.settings, "interconnect"\) \? \(\s*<CloudSettingsView providers=\{props\.providers\} \/>\s*\) : \(\s*<CloudSettingsOff onTurnOn=\{\(\) => props\.onSettingsChange\(\{ features: \{ interconnect: true \} \}\)\} \/>/);
+    const off = cloudSettings.slice(cloudSettings.indexOf("export function CloudSettingsOff"), cloudSettings.indexOf("export function CloudSettingsView"));
+    assert.match(off, /<WallToolbar label=\{t\.cloud\.title\}>\s*<span className="cl-toolbar-end">\s*<WallButton icon=\{FEATURE_ICON\.interconnect\} label=\{t\.cloud\.turnOn\} onClick=\{props\.onTurnOn\} \/>/);
+    assert.match(off, /<p className="cl-lead">\{t\.cloud\.off\}<\/p>/);
+    assert.doesNotMatch(off, /api\.|useEffect/);
+  });
+  it("能力页：互联那一行的开关与详情里的范围改的是功能卡，详情里没有「只在某些工作区」", () => {
+    gated(pluginsView, /const feature = parsed === null \|\| parsed\.origin !== "plugin" \? null : switchedByFeature\(parsed\.key\);/, "props.onFeature(feature, scope.kind !== \"off\");", 300);
+    assert.match(pluginsView, /await setScope\(view\.id, toggleTarget\(view\)\);/);
+    assert.match(pluginsView, /onScope=\{\(scope\) => setScope\(selected\.id, scope\)\}/);
+    assert.match(pluginDetail, /global=\{isInterconnectView\(view\)\}/);
+    assert.match(settingsView, /onFeature=\{\(id, on\) => props\.onSettingsChange\(\{ features: \{ \[id\]: on \} \}\)\}/);
+    assert.match(app, /onFeature=\{\(id, on\) => changeSettings\(\{ features: \{ \[id\]: on \} \}\)\}/);
+  });
+});

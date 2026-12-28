@@ -12,6 +12,8 @@ import type { RemoteSendResult, RemoteSessionRef, RemoteStopResult, RemoteWorksp
 import type { SessionMeta } from "../../shared/session.ts";
 import { ChannelStore } from "../channel/store.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
+import { createInterconnectSwitch } from "../remote/interconnect-switch.ts";
+import { HandoffWatcher } from "./watcher.ts";
 import { HANDOFF_SENDING_GRACE_MS, HandoffService, pickOwnModel, validEnginePicks, type HandoffCloud, type LinkedClaudeCode } from "./service.ts";
 
 const NOTICE_MS = 24 * 60 * 60_000;
@@ -1109,6 +1111,27 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
       (await restarted.views(PARENT)).map((view) => view.title),
       ["起了"],
     );
+  });
+
+  it("互联关着时过了宽限：看守那段时间没看，开回来照账本认——起了就接上，不因为关过就当没起来", async () => {
+    const svc = service();
+    cloud.afterStart = () => Promise.reject(new Error("进程在这里没了"));
+    await assert.rejects(svc.handle(PARENT, { action: "start", workspace: "论文", title: "起了", brief: "b" }));
+    cloud.afterStart = null;
+    const interconnect = createInterconnectSwitch(false);
+    const restarted = service();
+    const watcher = new HandoffWatcher(restarted, undefined, interconnect);
+    watcher.kick(true);
+    clock += HANDOFF_SENDING_GRACE_MS * 10;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(cloud.ledgerAsked, 0);
+    assert.deepEqual((await restarted.views(PARENT)).map((view) => [view.title, view.state]), [["起了", "running"]]);
+    interconnect.set(true);
+    for (let i = 0; i < 1000 && cloud.asked.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    watcher.stop();
+    assert.equal(cloud.ledgerAsked, 1);
+    assert.deepEqual(cloud.asked, ["turn-1"]);
+    assert.deepEqual((await restarted.views(PARENT)).map((view) => [view.title, view.state]), [["起了", "running"]]);
   });
 
   it("续的那一轮没起来：过了宽限回到发之前，可以再续；问不到账本就一直等着，不猜", async () => {

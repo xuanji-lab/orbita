@@ -19,6 +19,7 @@ import bookmark from "../../../../design-system/assets/icons/lucide/bookmark.svg
 import bookOpen from "../../../../design-system/assets/icons/lucide/book-open.svg?raw";
 import bot from "../../../../design-system/assets/icons/lucide/bot.svg?raw";
 import brain from "../../../../design-system/assets/icons/lucide/brain.svg?raw";
+import briefcaseBusiness from "../../../../design-system/assets/icons/lucide/briefcase-business.svg?raw";
 import alarmClock from "../../../../design-system/assets/icons/lucide/alarm-clock.svg?raw";
 import clipboard from "../../../../design-system/assets/icons/lucide/clipboard.svg?raw";
 import clipboardList from "../../../../design-system/assets/icons/lucide/clipboard-list.svg?raw";
@@ -57,6 +58,7 @@ import presentation from "../../../../design-system/assets/icons/lucide/presenta
 import save from "../../../../design-system/assets/icons/lucide/save.svg?raw";
 import typeIcon from "../../../../design-system/assets/icons/lucide/type.svg?raw";
 import shapes from "../../../../design-system/assets/icons/lucide/shapes.svg?raw";
+import sigma from "../../../../design-system/assets/icons/lucide/sigma.svg?raw";
 import table from "../../../../design-system/assets/icons/lucide/table.svg?raw";
 import circle from "../../../../design-system/assets/icons/lucide/circle.svg?raw";
 import triangle from "../../../../design-system/assets/icons/lucide/triangle.svg?raw";
@@ -201,6 +203,7 @@ const ICONS = {
   "arrow-up-right": arrowUpRight,
   bot,
   brain,
+  "briefcase-business": briefcaseBusiness,
   "alarm-clock": alarmClock,
   clipboard,
   "clipboard-list": clipboardList,
@@ -347,6 +350,7 @@ const ICONS = {
   // 演示文稿编辑器（2026-11-07）：工具条 / 形状菜单 / 文字样式
   "type": typeIcon,
   "shapes": shapes,
+  sigma,
   "table": table,
   "circle": circle,
   "triangle": triangle,

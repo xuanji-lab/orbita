@@ -30,6 +30,7 @@ import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, type Remot
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
+import { ALWAYS_ON, interconnectActive, type InterconnectSwitch } from "./interconnect-switch.ts";
 import {
   localTeamRecord,
   mergeInviteFacts,
@@ -72,6 +73,8 @@ export interface TeamServiceDeps {
   inviteTaken?: (ssh: string) => Promise<boolean>;
   /** 加入流程走完（成没成）之后：删掉团队邀请的临时钥匙 */
   dropTeamInvite?: () => Promise<void>;
+  /** 不给 = 一直开着 */
+  interconnect?: InterconnectSwitch;
 }
 
 /** 助手在 removed 那一项上记下的：删的时候哪几台上一把对方的钥匙都不在 */
@@ -189,13 +192,26 @@ export class TeamService {
   startSchedule(firstMs: number, everyMs: number): () => void {
     this.schedule = { firstMs, everyMs, ticked: false, timer: null };
     const unwatch = onRemoteConfigWritten(this.deps.configPath, () => void this.reschedule());
+    const unwatchSwitch = this.interconnect().onChange(() => void this.reschedule());
     void this.reschedule();
     return () => {
       unwatch();
+      unwatchSwitch();
       const timer = this.schedule?.timer ?? null;
       if (timer !== null) clearTimeout(timer);
       this.schedule = null;
     };
+  }
+
+  private interconnect(): InterconnectSwitch {
+    return this.deps.interconnect ?? ALWAYS_ON;
+  }
+
+  private unschedule(): void {
+    const schedule = this.schedule;
+    if (schedule === null) return;
+    if (schedule.timer !== null) clearTimeout(schedule.timer);
+    schedule.timer = null;
   }
 
   private async reschedule(): Promise<void> {
@@ -204,11 +220,8 @@ export class TeamService {
     const [config, store] = await Promise.all([this.config(), this.store.read()]).catch(() => [null, null] as const);
     const schedule = this.schedule;
     if (schedule === null) return;
-    if (config !== null && store !== null && config.hosts.length === 0 && store.teams.length === 0) {
-      if (schedule.timer !== null) clearTimeout(schedule.timer);
-      schedule.timer = null;
-      return;
-    }
+    const configured = config === null || store === null || config.hosts.length > 0 || store.teams.length > 0;
+    if (!interconnectActive(this.interconnect().on(), configured)) return this.unschedule();
     if (schedule.timer !== null) return;
     schedule.timer = setTimeout(
       () => {
@@ -270,6 +283,7 @@ export class TeamService {
   /** 全部：先把还没连上过的旧互联电脑迁过来，再同步每个团队 */
   sync(teamId?: string): Promise<TeamResult> {
     return this.serial(async () => {
+      if (!this.interconnect().on()) return { ok: true, teams: await this.list() };
       if (teamId === undefined || isProvisionalTeamId(teamId)) await this.migrate(teamId === undefined ? null : teamId.slice(3));
       const store = await this.store.read();
       for (const team of store.teams) if (teamId === undefined || team.record.id === teamId) await this.syncTeam(team.record.id);

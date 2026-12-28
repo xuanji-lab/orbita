@@ -9,7 +9,9 @@
 import { BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import {
+  builtinPluginsHidden,
   parsePluginViewId,
+  switchedByFeature,
   type PluginConfigValue,
   type PluginArchiveEntry,
   type PluginDraftEntry,
@@ -24,7 +26,9 @@ import {
   type PluginScope,
   type PluginSkillFile,
   type PluginSource,
+  type PluginView,
 } from "../../shared/plugin.ts";
+import type { FeatureId } from "../../shared/settings.ts";
 import type {
   PluginBoardCardRef,
   PluginBoardSnapshot,
@@ -55,7 +59,7 @@ export function registerPluginIpc(deps: {
   agentRequests: PluginAgentRequests;
   /** 「正在做」列表：所有工作区里有清单、还没安装的插件文件夹（drafts.ts 的 scanDrafts，host 注入端口） */
   listDrafts: () => Promise<PluginDraftEntry[]>;
-  pluginsOff: () => Promise<readonly string[]>;
+  featuresOff: () => Promise<readonly FeatureId[]>;
 }): void {
   const { plugins, panels, skills, mcp, workspaces } = deps;
 
@@ -68,9 +72,10 @@ export function registerPluginIpc(deps: {
       // mcp.json 读不出来：其余照常列，错误原文贴在页上（不说成「你没有 MCP」）
       mcpError = error instanceof Error ? error.message : String(error);
     }
-    const [real, userSkills, workspaceList] = await Promise.all([plugins.listViews(await deps.pluginsOff()), skills.list(), workspaces.list()]);
+    const off = await deps.featuresOff();
+    const [real, userSkills, workspaceList] = await Promise.all([plugins.listViews(builtinPluginsHidden(off)), skills.list(), workspaces.list()]);
     return {
-      plugins: [...real, ...skillViews(userSkills, skills.storeRoot()), ...mcpViews(servers, workspaceList)],
+      plugins: [...real.map((view) => withFeatureSwitch(view, off)), ...skillViews(userSkills, skills.storeRoot()), ...mcpViews(servers, workspaceList)],
       mcpError,
     };
   });
@@ -103,6 +108,7 @@ export function registerPluginIpc(deps: {
     if (parsed === null) throw new Error(`Invalid plugin id: ${String(rawId)}`);
     const scope: PluginScope | null = parseScope(rawScope);
     if (scope === null) throw new Error("Invalid scope");
+    if (parsed.origin === "plugin" && switchedByFeature(parsed.key) !== null) throw new Error(`${parsed.key} is switched on and off in Settings › Features`);
     if (parsed.origin === "plugin") return plugins.setScope(parsed.key, scope);
     if (parsed.origin === "user-skill") {
       const meta = (await skills.list()).find((each) => each.slug === parsed.key);
@@ -229,4 +235,12 @@ function requirePreviewRequest(raw: unknown): PluginPreviewRequest {
   else if (source["kind"] === "git") checked = { kind: "git", url: requireString(source["url"], "url") };
   else throw new Error("Invalid source");
   return { source: checked, mode };
+}
+
+/** 开关就是功能卡的那几个内置插件：范围照功能卡显示（开 = 所有工作区，关 = 停用），不看存着的范围 */
+function withFeatureSwitch(view: PluginView, featuresOff: readonly FeatureId[]): PluginView {
+  const parsed = parsePluginViewId(view.id);
+  const feature = parsed === null || parsed.origin !== "plugin" ? null : switchedByFeature(parsed.key);
+  if (feature === null) return view;
+  return { ...view, scope: featuresOff.includes(feature) ? { kind: "off" } : { kind: "global" } };
 }
