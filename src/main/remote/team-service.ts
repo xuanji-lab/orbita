@@ -516,7 +516,7 @@ export class TeamService {
         const name = uniqueName(draft.name.trim(), new Set(now.hosts.map((host) => host.name)));
         const host: RemoteHostConfig = { id: hostId, name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: { id: me.id, name: me.name } };
         return { ...now, hosts: [...now.hosts, host] };
-      });
+      }, { deliberate: true });
       await this.putTeam({ ...stored, record: reply.team, hosts: { ...stored.hosts, [reply.self]: hostId }, seenAt: this.now() });
       await this.syncTeam(teamId);
       this.deps.requestSidebarSync?.();
@@ -638,7 +638,7 @@ export class TeamService {
         me: { id: me.id, name: me.name },
       };
       return { ...now, hosts: [...now.hosts, host] };
-    });
+    }, { deliberate: true });
     const existing = await this.teamOf(team.id);
     await this.putTeam({ record: team, me: identityId, hosts: { ...(existing?.hosts ?? {}), [reply.self]: hostId }, seenAt: this.now(), writer: existing?.writer ?? newTeamComputerId(), invites: existing?.invites ?? [] });
     const saved = await this.teamOf(team.id);

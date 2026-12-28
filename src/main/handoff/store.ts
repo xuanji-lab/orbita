@@ -2,9 +2,8 @@
  * 账放主进程、不放 renderer 的 localStorage：那边重载 / 清缓存就丢了，而「合上电脑、明天再开」正是这件功能的用法。
  * 纯模块：不 import electron，node --test 直接加载。
  */
-import { readFile } from "node:fs/promises";
 import { writeJsonAtomic } from "../atomic-write.ts";
-import { isNotFound } from "../fs-errors.ts";
+import { readStoreFile } from "../store-file.ts";
 import { parseChannelMessage, type ChannelMessage } from "../../shared/channel.ts";
 import type { HandoffFailureCode, HandoffState } from "../../shared/handoff.ts";
 import { isRemoteAgentChoice, type RemoteAgentChoice } from "../../shared/remote-agent.ts";
@@ -142,25 +141,9 @@ export class HandoffStore {
 
   async list(): Promise<HandoffRecord[]> {
     if (this.cache !== null) return this.cache;
-    let raw: string;
-    try {
-      raw = await readFile(this.path, "utf8");
-    } catch (cause) {
-      if (isNotFound(cause)) {
-        this.cache = [];
-        return this.cache;
-      }
-      throw cause;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      // 原子写不会留半截；读不出来只能是手改坏了——当空，不让看守崩（下次写会整份换掉）
-      console.error("[handoff] handoffs.json 读不出来，当作没有");
-      parsed = null;
-    }
-    const list = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "handoffs") : null;
+    // 坏了的当空、不让看守崩；原件由 readStoreFile 留在旁边，下次写整份换掉的只是坏的那份
+    const read = await readStoreFile(this.path);
+    const list = read.state === "ok" ? read.value["handoffs"] : null;
     this.cache = Array.isArray(list) ? list.map(parseHandoffRecord).filter((record): record is HandoffRecord => record !== null) : [];
     return this.cache;
   }

@@ -269,8 +269,8 @@ export class CloudSetupService {
   }
 
   /** 串行（共享上传写 links 也排在同一条写入链上）：两次快速点击、设置与共享之间不互相覆盖 */
-  private async mutate(change: (config: RemoteConfig) => RemoteConfig): Promise<CloudSettings> {
-    const next = await mutateRemoteConfig(this.deps.configPath, change);
+  private async mutate(change: (config: RemoteConfig) => RemoteConfig, deliberate = false): Promise<CloudSettings> {
+    const next = await mutateRemoteConfig(this.deps.configPath, change, { deliberate });
     this.deps.requestSidebarSync();
     return this.toSettings(next);
   }
@@ -281,7 +281,7 @@ export class CloudSetupService {
       if (config.hosts.some((host) => host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: null };
       return withRename({ ...config, hosts: [...config.hosts, host] }, host.id, name);
-    });
+    }, true);
   }
 
   async update(update: CloudComputerUpdate): Promise<CloudSettings> {
@@ -416,7 +416,7 @@ export class CloudSetupService {
         me: person,
       };
       return { ...config, hosts: [...config.hosts, host] };
-    });
+    }, true);
     await this.roster.seen(id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.get() };
   }

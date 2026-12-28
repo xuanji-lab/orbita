@@ -7,7 +7,7 @@
  *   "writer": "pc-…"（还没有电脑的团队在本机改名时用的写者 id）, "invites": [{"id", "expiresAt", "at": {"<团队电脑 id>": "<那台的邀请 id>"}}]}]}
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   isTeamComputerId,
@@ -25,6 +25,7 @@ import {
   type TeamRole,
 } from "../../shared/remote-team.ts";
 import { isPersonId, type CloudMember, type CloudPerson, type CloudUnreachable } from "../../shared/remote-setup.ts";
+import { readStoreFile } from "../store-file.ts";
 
 export const TEAM_STORE_VERSION = 1;
 
@@ -305,12 +306,10 @@ export function teamsView(store: TeamStoreFile, hosts: readonly LocalHost[], ros
   return { teams };
 }
 
+/** 读的规矩同 readStoreFile：读不出来抛错，mutate 因此不写 */
 export async function loadTeamStore(path: string): Promise<TeamStoreFile> {
-  try {
-    return parseTeamStore(JSON.parse(await readFile(path, "utf8")) as unknown);
-  } catch {
-    return { teams: [] };
-  }
+  const read = await readStoreFile(path);
+  return read.state === "ok" ? parseTeamStore(read.value) : { teams: [] };
 }
 
 export function serializeTeamStore(store: TeamStoreFile): string {
