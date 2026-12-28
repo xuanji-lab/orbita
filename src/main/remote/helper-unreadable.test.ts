@@ -4,7 +4,7 @@
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
@@ -171,5 +171,19 @@ describe("助手：读不出的名单文件不当空、不被盖掉", { skip: PO
     await mkdir(join(rig.home, "proj"));
     ok(await run("workspace-add", { dir: join(rig.home, "proj"), name: "proj", identityId: ALEX }));
     ok(await run("team-get", { identityId: ALEX, seedName: "lab" }));
+  });
+});
+
+describe("助手：工作区名单、子会话记录、关联记录读不出时同样不当空", { skip: POSIX_ONLY }, () => {
+  test("workspaces.json 解不开、或骨架不对：list 失败（unreadable-file），不回空名单；原件不动", async () => {
+    const { shared, run } = await box();
+    ok(await run("name-set", { identityId: ALEX, name: "Alex" }));
+    const path = join(shared, "workspaces.json");
+    for (const damaged of ['{"workspaces": [{"id": "ws-0123456789ab", "dir": "/srv/a"', JSON.stringify({ workspaces: { id: "ws-0123456789ab" } })]) {
+      await writeFile(path, damaged);
+      const before = await snapshot(path);
+      unreadable(await run("list", { identityId: ALEX }), "workspaces.json");
+      assert.deepEqual(await snapshot(path), before);
+    }
   });
 });

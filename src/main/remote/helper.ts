@@ -874,20 +874,9 @@ def sanitize_author(raw, people):
 
 
 def read_workspaces(home):
-    path = os.path.join(shared_dir(home), "workspaces.json")
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
-        return []
-    entries = raw.get("workspaces") if isinstance(raw, dict) else None
-    if not isinstance(entries, list):
-        return []
     workspaces = []
     seen_dirs = set()
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
+    for entry in read_entries_raw(home, "workspaces"):
         ws_id = clean_str(entry.get("id"), 40)
         directory = clean_str(entry.get("dir"), 512)
         name = clean_str(entry.get("name"), MAX_NAME)
