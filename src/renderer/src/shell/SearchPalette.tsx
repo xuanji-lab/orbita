@@ -4,6 +4,7 @@ import type { FileSearchHit, FileSearchResponse } from "@shared/files";
 import type { SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
 import { useT } from "../locale.ts";
+import { api } from "../api";
 import { Icon } from "./Icon";
 import { PanelEmpty } from "./PanelEmpty";
 import {
@@ -43,6 +44,8 @@ export function SearchPalette(props: {
   /** 文件结果来自哪个工作区；只用于给文件组名交代范围 */
   fileWorkspaceName: string;
   onSearchFiles: (query: string, signal: AbortSignal) => Promise<FileSearchResponse>;
+  /** 显式进入慢速语义检索 / 软件问答；只有点击或 Cmd/Ctrl+Enter 才触发，不随按键自动调模型 */
+  onAskAgent: (query: string, scope: SearchScope) => void;
   onOpenSession: (id: string) => void;
   onOpenWorkspace: (id: string) => void;
   onOpenFile: (path: string) => void;
@@ -202,6 +205,15 @@ export function SearchPalette(props: {
     }
   };
 
+  const runAgentSearch = (): void => {
+    const text = query.trim();
+    if (text === "") return;
+    restoreFocus.current = false;
+    previousFocus.current = null;
+    props.onClose();
+    props.onAskAgent(text, scope);
+  };
+
   const changeScope = (next: SearchScope): void => {
     setScope(next);
     // 点范围页签后连续输入 / Enter 仍属于搜索框，而不是留在页签按钮上
@@ -225,6 +237,11 @@ export function SearchPalette(props: {
         const delta = event.key === "ArrowDown" ? 1 : -1;
         setSelected((current) => (current + delta + entries.length) % entries.length);
       }
+      return;
+    }
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && query.trim() !== "") {
+      event.preventDefault();
+      runAgentSearch();
       return;
     }
     if (event.key === "Enter" && event.target === inputRef.current) {
@@ -349,6 +366,27 @@ export function SearchPalette(props: {
             <PanelEmpty icon="search">{query.trim() === "" && scope === "files" ? t.search.emptyFiles : t.search.noResults}</PanelEmpty>
           )}
         </div>
+
+        {query.trim() !== "" && (
+          <button
+            type="button"
+            className="search-palette-agent"
+            aria-label={`${t.search.agentAction}「${query.trim()}」`}
+            onClick={runAgentSearch}
+          >
+            <span className="search-palette-agent-icon"><Icon name="bot" size={16} strokeWidth={1.8} /></span>
+            <span className="search-palette-agent-main">
+              <span className="search-palette-agent-title">
+                {t.search.agentAction}<span className="search-palette-agent-query">「{query.trim()}」</span>
+              </span>
+              <span className="search-palette-agent-subtitle">
+                <span className="search-palette-agent-description-full">{t.search.agentDescription}</span>
+                <span className="search-palette-agent-description-compact">{t.search.agentDescriptionCompact}</span>
+              </span>
+            </span>
+            <kbd className="search-palette-agent-shortcut">{api.platform === "darwin" ? "⌘↵" : "Ctrl↵"}</kbd>
+          </button>
+        )}
 
         <div className="search-palette-foot" aria-hidden="true">
           <span><kbd><Icon name="arrow-up" size={12} /><Icon name="arrow-down" size={12} /></kbd>{t.search.select}</span>

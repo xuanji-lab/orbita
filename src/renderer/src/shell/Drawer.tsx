@@ -80,9 +80,9 @@ export function Drawer(props: {
     if (id === null || activeTab !== NEW_TASK_TAB) return;
     props.onDockedChange(adoptNewTab(props.docked, id));
     setActiveTab(id);
-    // 只在「从无到有拿到 id」这一刻需要跑
+    // id 先到、NEW_TASK_TAB 后到的顺序也要收编：搜索面的 agent 动作会并发开面板与发首轮。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.view.sessionId]);
+  }, [props.view.sessionId, activeTab]);
 
   // 标签晚于面板到位（设置异步载入）时，activeTab 初值是 null、docked 随后才有内容：
   // 过去标签条一直在，用户点一下就进去了；现在标签住胶囊、选择器态胶囊里没有它们，

@@ -42,7 +42,7 @@ import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { SearchPalette } from "./shell/SearchPalette";
-import type { SearchCommand } from "./shell/search-palette.ts";
+import type { SearchCommand, SearchScope } from "./shell/search-palette.ts";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
@@ -1208,6 +1208,17 @@ export function App() {
     setDrawerFocus({ tab: id, token: drawerFocusTokenRef.current });
     setRightPanel("drawer");
   };
+  /** 慢速语义检索 / 软件问答：只重置辅助槽，主 ChatView 继续停在原会话。 */
+  const startAgentSearch = (query: string, scope: SearchScope): void => {
+    const scopeLabel = scope === "all" ? t.search.all : t.search.groups[scope];
+    const prompt = t.search.agentPrompt(query, scopeLabel);
+    const text = t.search.agentUserPrompt(query);
+    setOverlay(null);
+    drawerFocusTokenRef.current += 1;
+    setDrawerFocus({ tab: NEW_TASK_TAB, token: drawerFocusTokenRef.current });
+    setRightPanel("drawer");
+    void drawerView.startTaskAndSend(searchWorkspace ?? null, text, prompt);
+  };
   /**
    * 意图条目的「打开会话」（2026-10-14 用户裁决）：在**辅助对话**（右栏 drawer）里
    * 打开那条来源会话——主槽不动，右栏从「意图」切过去。存在性在渲染时就判定
@@ -2000,6 +2011,7 @@ export function App() {
           onSearchInlineChange={(next) => setSearchMode(next ? "inline" : null)}
           searchCommands={searchCommands}
           onSearchFiles={searchFiles}
+          onAskAgent={startAgentSearch}
           fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
           settingsTab={settingsTab}
           onSettingsTab={setSettingsTab}
@@ -2444,6 +2456,7 @@ export function App() {
           workspaces={session.workspaces}
           fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
           onSearchFiles={searchFiles}
+          onAskAgent={startAgentSearch}
           onOpenSession={(id) => {
             setOverlay(null);
             void session.openSession(id);

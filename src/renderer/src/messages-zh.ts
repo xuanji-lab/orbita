@@ -820,6 +820,12 @@ export const zh: Messages = {
     close: "关闭",
     currentFiles: (name) => `文件 · ${name}`,
     emptyFiles: "输入内容，搜索这个工作区里的文件。",
+    agentAction: "让智能体找 / 问",
+    agentUserPrompt: (query) => `请帮我找 / 回答：「${query}」`,
+    agentDescription: "后台检索，回答与出处发到辅助对话",
+    agentDescriptionCompact: "后台 · 辅助对话",
+    agentPrompt: (query, scope) =>
+      `请帮用户完成这次 Orbita 检索或问答，不要修改任何文件。\n\n用户输入：「${query}」\n所选范围：${scope}。\n\n- 如果是在找过去的会话或讨论，先用不带参数的 read_task 看当前工作区的会话索引，再只读最相关的会话与轮次；用户给了准确标题或 id 时可以直接读。不要声称搜过所有会话，也不要把没读到的内容当事实。\n- 如果是在问软件怎么用，给出具体步骤和对应的界面入口。\n- 如果是在找文件，在当前工作区使用只读工具查找。\n\n先给结论，再列证据（会话标题 + 轮号），最后给有用的下一步。没有证据就明确说没找到，不要编。`,
   },
 
   board: {

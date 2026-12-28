@@ -3,7 +3,7 @@ import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { PanelEmpty } from "./PanelEmpty";
 import { SearchPalette } from "./SearchPalette";
-import type { SearchCommand } from "./search-palette.ts";
+import type { SearchCommand, SearchScope } from "./search-palette.ts";
 import type { FileSearchResponse } from "@shared/files";
 import { FEATURE_ICON } from "./feature-icons.ts";
 import { Chip } from "./Chip";
@@ -125,6 +125,7 @@ export function Sidebar(props: {
   onSearchInlineChange: (next: boolean) => void;
   searchCommands: readonly SearchCommand[];
   onSearchFiles: (query: string, signal: AbortSignal) => Promise<FileSearchResponse>;
+  onAskAgent: (query: string, scope: SearchScope) => void;
   fileWorkspaceName: string;
   /**
    * Archived 子视图的开关由 App 持有（2026-09-22：入口迁到右栏
@@ -701,6 +702,7 @@ export function Sidebar(props: {
             workspaces={session.workspaces}
             fileWorkspaceName={props.fileWorkspaceName}
             onSearchFiles={props.onSearchFiles}
+            onAskAgent={props.onAskAgent}
             onOpenSession={open}
             onOpenWorkspace={(id) => {
               const workspace = session.workspaces.find((item) => item.id === id);

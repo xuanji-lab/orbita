@@ -230,6 +230,88 @@
   font-size: var(--font-size-sm);
 }
 
+.search-palette-agent {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--list-item-rich);
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-top: 1px solid var(--color-border-subtle);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-palette-agent:hover {
+  background: var(--option-active-bg);
+}
+
+.search-palette-agent:focus-visible {
+  outline: none;
+  box-shadow: inset var(--focus-ring);
+}
+
+.search-palette-agent-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-secondary);
+}
+
+.search-palette-agent-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.search-palette-agent-title,
+.search-palette-agent-subtitle,
+.search-palette-agent-query {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-palette-agent-title {
+  display: flex;
+  min-width: 0;
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--line-height-ui);
+}
+
+.search-palette-agent-query {
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-regular);
+}
+
+.search-palette-agent-subtitle {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+}
+
+.search-palette-agent-description-compact {
+  display: none;
+}
+
+.search-palette-agent-shortcut {
+  flex: none;
+  padding: var(--space-0-5) var(--space-1);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+}
+
 .search-palette-foot {
   flex: none;
   display: flex;
@@ -297,6 +379,21 @@
 .search-palette-inline .search-palette-row,
 .search-palette-inline .search-palette-more {
   padding-inline: var(--space-2);
+}
+
+.search-palette-inline .search-palette-agent {
+  min-height: var(--list-item-rich);
+  padding: var(--space-2);
+}
+
+.search-palette-inline .search-palette-agent-query,
+.search-palette-inline .search-palette-agent-description-full,
+.search-palette-inline .search-palette-agent-shortcut {
+  display: none;
+}
+
+.search-palette-inline .search-palette-agent-description-compact {
+  display: inline;
 }
 
 .search-palette-inline .search-palette-row-trailing,

@@ -68,6 +68,15 @@ test("分组顺序固定，首屏小限量、单类 50，长清单不一次铺�
   assert.deepEqual(groups.map((group) => group.kind), ["sessions"]);
 });
 
+test("智能体检索提示词带用户输入、范围与只读证据纪律", () => {
+  const prompt = en.search.agentPrompt("上次为什么否决预览", "Tasks");
+  assert.match(prompt, /上次为什么否决预览/);
+  assert.match(prompt, /Selected scope: Tasks/);
+  assert.match(prompt, /read_task with no arguments/);
+  assert.match(prompt, /Do not modify any files/);
+  assert.match(prompt, /Say plainly when evidence is missing/);
+});
+
 test("高亮按大小写与路径分隔符匹配，不拼 HTML", () => {
   assert.deepEqual(highlightSegments("Proma", "pro"), [{ text: "Pro", hit: true }, { text: "ma", hit: false }]);
   assert.deepEqual(highlightSegments("C:\\repo\\orbita", "repo/orbita"), [

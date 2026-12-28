@@ -900,6 +900,12 @@ export const en = {
     close: "Close",
     currentFiles: (name: string) => `Files · ${name}`,
     emptyFiles: "Type to search files in this workspace.",
+    agentAction: "Ask the agent to find / answer",
+    agentUserPrompt: (query: string) => `Help me find / answer: “${query}”`,
+    agentDescription: "Runs in the background; the answer and sources open in the side chat",
+    agentDescriptionCompact: "Background · side chat",
+    agentPrompt: (query: string, scope: string) =>
+      `Help the user with this Orbita search or question. Do not modify any files.\n\nUser input: "${query}"\nSelected scope: ${scope}.\n\n- For past tasks or discussions, call read_task with no arguments first to inspect the current workspace index, then read only the most relevant tasks and rounds. If the user gives an exact title or id, read it directly. Never claim to have searched every task or read content you did not read.\n- For software help, answer with concrete steps and the relevant UI entry points.\n- For files, use read-only tools in the current workspace.\n\nRespond with the conclusion first, then evidence (task title + round numbers), then useful next actions. Say plainly when evidence is missing.`,
   },
 
   board: {

@@ -2112,12 +2112,15 @@ async function echoAndPrompt(
   const gate = await runIntentGate(command, opened.intentAbort, turnId === "" ? randomUUID() : turnId);
   if (gate.injection === null) return;
   const finalPrompt = composeIntentPrompt(gate.injection, promptText);
+  const prompted = command.type === "submit" && command.instructions !== undefined
+    ? `${command.instructions}\n\n${finalPrompt}`
+    : finalPrompt;
   // 两本账对齐：失败轮留下的 user 尾巴补记进 pi 本子，必须在 prompt 之前
   flushBackfill(opened.session, command.backfill);
-  // **回声对账记最终发给 pi 的那份**（有意图时是注入块 + 原话）：pi 随后 emit 的
+  // **回声对账记最终发给 pi 的那份**（隐藏指令 + 意图注入 + 原话）：pi 随后 emit 的
   // user message_start 是它，命中即丢；转录里落的仍是原话（回显已在上面发生）
-  note.echoed.add(finalPrompt);
-  await opened.session.prompt(finalPrompt, {
+  note.echoed.add(prompted);
+  await opened.session.prompt(prompted, {
     expandPromptTemplates: false,
     ...(images.length > 0 ? { images: forModel(images) } : {}),
   });
