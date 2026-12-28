@@ -1,12 +1,15 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { runLocal, type LocalRunner } from "./local-run.ts";
+
+/** Windows 上没有开发者模式建不了文件软链（EPERM） */
+const FILE_LINKS: string | false = process.platform === "win32" ? "Windows 上建文件软链要开发者模式" : false;
 
 /** 本进程现生成；不碰真实 ~/.ssh */
 function publicLine(comment: string): string {
@@ -56,7 +59,7 @@ describe("本机公钥（假 HOME）", () => {
     ]);
   });
 
-  it("软链不跟：指向 ~/.ssh 外面的公钥、指向私钥的，都当没有", async () => {
+  it("软链不跟：指向 ~/.ssh 外面的公钥、指向私钥的，都当没有", { skip: FILE_LINKS }, async () => {
     const home = join(root, "home-b");
     const ssh = join(home, ".ssh");
     await mkdir(ssh, { recursive: true });
@@ -75,7 +78,7 @@ describe("本机公钥（假 HOME）", () => {
     await mkdir(real);
     const ed = publicLine("dotfiles");
     await writeFile(join(real, "id_ed25519.pub"), ed);
-    await symlink(real, join(home, ".ssh"));
+    await symlink(real, join(home, ".ssh"), "junction");
     deepStrictEqual(await readLocalPublicKeys(home), [{ file: "id_ed25519.pub", line: ed }]);
   });
 
@@ -112,8 +115,10 @@ describe("没有密钥时生成一把（真 ssh-keygen，假 HOME）", () => {
     const result = await generateLocalKey(home);
     ok(result.ok, JSON.stringify(result));
     const ssh = join(home, ".ssh");
-    strictEqual((await stat(ssh)).mode & 0o777, 0o700);
-    strictEqual((await stat(join(ssh, "id_ed25519"))).mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      strictEqual((await stat(ssh)).mode & 0o777, 0o700);
+      strictEqual((await stat(join(ssh, "id_ed25519"))).mode & 0o777, 0o600);
+    }
     const pub = (await readFile(join(ssh, "id_ed25519.pub"), "utf8")).trim();
     strictEqual(result.key.file, "id_ed25519.pub");
     ok(pub.startsWith(result.key.line.split(" ").slice(0, 2).join(" ")));
@@ -135,6 +140,7 @@ describe("没有密钥时生成一把（真 ssh-keygen，假 HOME）", () => {
       ["only-public", async (ssh: string) => writeFile(join(ssh, "id_ed25519.pub"), "PUBLIC-ORIGINAL\n")],
       ["symlink", async (ssh: string) => symlink(join(root, "nowhere"), join(ssh, "id_ed25519"))],
     ] as const) {
+      if (name === "symlink" && FILE_LINKS !== false) continue;
       const home = join(root, name);
       const ssh = join(home, ".ssh");
       await mkdir(ssh, { recursive: true });
@@ -167,11 +173,11 @@ describe("没有密钥时生成一把（真 ssh-keygen，假 HOME）", () => {
     const home = join(root, "other-keys");
     const ssh = join(home, ".ssh");
     await mkdir(ssh, { recursive: true, mode: 0o755 });
-    execFileSync("chmod", ["755", ssh]);
+    await chmod(ssh, 0o755);
     await writeFile(join(ssh, "id_rsa"), "RSA-PRIVATE\n", { mode: 0o600 });
     const result = await generateLocalKey(home);
     ok(result.ok);
-    strictEqual((await stat(ssh)).mode & 0o777, 0o755);
+    if (process.platform !== "win32") strictEqual((await stat(ssh)).mode & 0o777, 0o755);
     strictEqual(await readFile(join(ssh, "id_rsa"), "utf8"), "RSA-PRIVATE\n");
   });
 

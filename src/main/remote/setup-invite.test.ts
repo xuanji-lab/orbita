@@ -6,7 +6,7 @@ import { decodeInviteCode } from "../../shared/invite-code.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import { inviteKeyPair } from "./invite-keys.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 async function withService(run: (rig: TestRig, setup: CloudSetupService, id: string) => Promise<void>, exec?: (rig: TestRig) => SshExecutor): Promise<void> {
   const rig = await makeTestRig();
@@ -22,7 +22,7 @@ async function withService(run: (rig: TestRig, setup: CloudSetupService, id: str
   }
 }
 
-describe("邀请码：设置服务经真助手开、列、撤", () => {
+describe("邀请码：设置服务经真助手开、列、撤", { skip: POSIX_ONLY }, () => {
   test("开一份：码解得开、推出的公钥就是装进 authorized_keys 的那一行（带 restrict 与固定命令）；探测列出它；撤回后行与列表都没了", async () => {
     await withService(async (rig, setup, id) => {
       const made = await setup.inviteCreate(id);

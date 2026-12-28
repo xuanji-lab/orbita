@@ -18,7 +18,7 @@ import {
 } from "./me-names.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
-import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 
 const ID = (seed: string): string => testPersonId(seed);
 
@@ -310,7 +310,7 @@ function routeExec(routes: Record<string, TestRig>, down: Set<string>): (request
   };
 }
 
-describe("跟着「我」的名字改各台（真的助手）", () => {
+describe("跟着「我」的名字改各台（真的助手）", { skip: POSIX_ONLY }, () => {
   test("跟着的改、别名的不动、名字被占的留旧名字；连不上的连上再改；在成员页改了的那台从此不跟", async () => {
     const boxA = await makeTestRig();
     const boxB = await makeTestRig();

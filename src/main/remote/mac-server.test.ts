@@ -12,7 +12,7 @@ import { HELPER_SOURCE } from "./helper.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import { startTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const run = promisify(execFile);
 const ME = { identityId: testPersonId("a") };
@@ -37,7 +37,7 @@ async function probeOf(rig: TestRig): Promise<Extract<Awaited<ReturnType<CloudSe
 /** macOS 没装命令行工具时 /usr/bin/python3 的样子：往 stderr 打一句提示安装，退出码非 0 */
 const XCODE_STUB = 'echo "xcode-select: note: No developer tools were found, requesting install." >&2\nexit 1';
 
-describe("python3 真跑一下才算有", () => {
+describe("python3 真跑一下才算有", { skip: POSIX_ONLY }, () => {
   test("空壳（提示安装后报错）：算没有；uname 说 Darwin 时系统是 macos，否则 unknown", async () => {
     const rig = await makeTestRig();
     try {
@@ -93,7 +93,7 @@ describe("python3 真跑一下才算有", () => {
   });
 });
 
-describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之后", () => {
+describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之后", { skip: POSIX_ONLY }, () => {
   const brew = (rig: TestRig): string => join(rig.sysroot, "opt", "homebrew", "bin", "claude");
   const local = (rig: TestRig): string => join(rig.sysroot, "usr", "local", "bin", "claude");
 
@@ -256,7 +256,7 @@ async function inHelper<T>(home: string, code: string): Promise<T> {
   return JSON.parse(stdout) as T;
 }
 
-describe("登录：文件说了的才算数，没有文件是看不出", () => {
+describe("登录：文件说了的才算数，没有文件是看不出", { skip: POSIX_ONLY }, () => {
   test("login_dir_state：有效到哪天 / 有刷新令牌 / 明确过期 / 没有文件 / 读不了 / 读不懂；令牌不出函数", async () => {
     const rig = await makeTestRig();
     try {

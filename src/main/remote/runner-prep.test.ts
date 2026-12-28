@@ -14,7 +14,7 @@ import { RUNNER_VERSION, runnerFileName, type RunnerInstallState, type RunnerTar
 import { runnerPackage, runnerScript } from "./agent-test-rig.ts";
 import { installRunner, RunnerBuildTimeout } from "./runner-install.ts";
 import { bundledRunnerSource, bundledRunnerSupply, devRunnerSource, prebuiltRunner } from "./runner-source.ts";
-import { makeTestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig } from "./test-rig.ts";
 
 const LINUX_X64: RunnerTarget = { os: "linux", arch: "x64" };
 const LINUX_ARM64: RunnerTarget = { os: "linux", arch: "arm64" };
@@ -55,7 +55,7 @@ async function scratch(): Promise<{ dir: string; done: () => Promise<void> }> {
   return { dir, done: () => rm(dir, { recursive: true, force: true }) };
 }
 
-describe("放执行器的进度：本机在备那一步", () => {
+describe("放执行器的进度：本机在备那一步", { skip: POSIX_ONLY }, () => {
   test("先问那台电脑，再在本机备（备的时候停在 local），然后才上传", async () => {
     const rig = await makeTestRig();
     try {

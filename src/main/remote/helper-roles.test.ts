@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -78,7 +78,7 @@ async function readRoster(): Promise<Record<string, unknown>[]> {
   return raw.people;
 }
 
-describe("助手：第一个起名的人是管理员", () => {
+describe("助手：第一个起名的人是管理员", { skip: POSIX_ONLY }, () => {
   test("空名册上第一个起名的是管理员；后来的是成员；改名不改角色", async () => {
     const first = members(await run("name-set", { identityId: ALEX, name: "Alex Lin" }));
     assert.deepEqual(first, [{ id: ALEX, name: "Alex Lin", manager: true, mayInvite: false, hasKey: false }]);
@@ -93,7 +93,7 @@ describe("助手：第一个起名的人是管理员", () => {
   });
 });
 
-describe("助手：改版前的名册补上一位管理员，只定一次", () => {
+describe("助手：改版前的名册补上一位管理员，只定一次", { skip: POSIX_ONLY }, () => {
   test("没记过管理员：选 createdAt 最早的，写回名册；之后再读还是他", async () => {
     await writeRoster([
       { id: SAM, name: "Sam Lee", createdAt: 200, updatedAt: 200 },
@@ -151,7 +151,7 @@ function marks(list: Member[]): string[] {
   return list.map((m) => `${m.name}${m.manager ? " 管理员" : ""}${m.mayInvite ? " 可以邀请" : ""}`);
 }
 
-describe("助手：设上 / 去掉标记", () => {
+describe("助手：设上 / 去掉标记", { skip: POSIX_ONLY }, () => {
   test("设为、取消管理员；最后一位取消不了；点的人要有名字，还得是管理员", async () => {
     await run("name-set", { identityId: ALEX, name: "Alex Lin" });
     await run("name-set", { identityId: SAM, name: "Sam Lee" });
@@ -244,7 +244,7 @@ describe("助手：设上 / 去掉标记", () => {
   });
 });
 
-describe("助手：新老客户端混用", () => {
+describe("助手：新老客户端混用", { skip: POSIX_ONLY }, () => {
   test("名册条目里不认识的键改名时原样留着；老助手追加的、不带标记的条目是成员", async () => {
     await writeRoster([{ id: ALEX, name: "Alex Lin", createdAt: 10, updatedAt: 10, manager: true, invite: true, futureField: { x: 1 } }]);
     // 老版本助手起名：只追加 id / name / createdAt / updatedAt（同它的 name-set）

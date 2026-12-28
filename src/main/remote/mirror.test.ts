@@ -12,7 +12,7 @@ import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
 import { mirrorLine } from "./mirror-transform.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
-import { helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 /** 构造参数里的两样（mirror.ts 不为测试导出类型） */
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
@@ -312,7 +312,7 @@ async function everythingOnCloud(): Promise<string> {
   return out.join("\n");
 }
 
-describe("共享上传：什么时候传、传什么", () => {
+describe("共享上传：什么时候传、传什么", { skip: POSIX_ONLY }, () => {
   test("没共享的工作区：它的会话怎么动都不产生任何助手调用，互联电脑上没有它的 id、内容或字节", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("公开的一句"));
@@ -375,7 +375,7 @@ describe("共享上传：什么时候传、传什么", () => {
   });
 });
 
-describe("共享上传：副本恰好等于本地（断网、回执丢失、崩溃、重启、整份替换）", () => {
+describe("共享上传：副本恰好等于本地（断网、回执丢失、崩溃、重启、整份替换）", { skip: POSIX_ONLY }, () => {
   test("断网期间照常写；连回来补上的恰好是缺口，不重不漏不乱序；状态 failing → synced", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("在线 1"));
@@ -483,7 +483,7 @@ describe("共享上传：副本恰好等于本地（断网、回执丢失、崩�
   });
 });
 
-describe("共享上传：删副本", () => {
+describe("共享上传：删副本", { skip: POSIX_ONLY }, () => {
   test("迁出 / 删除：云端副本当场删；归档的同时在场，副本不动；迁回来再传上去", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
@@ -583,7 +583,7 @@ async function cloudArchived(linkId: string, id: string): Promise<boolean | null
   return m === null ? null : m["archived"] === true;
 }
 
-describe("共享上传：归档不影响副本（2026-12-19）", () => {
+describe("共享上传：归档不影响副本（2026-12-19）", { skip: POSIX_ONLY }, () => {
   test("归档 / 取消归档：副本的日志逐字节不变、代号不变，只有 meta 的 archived 跟着变；从头到尾读者没有一刻读不到", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED, { title: "长期项目" }));
     await h.store.record(S1, userItem("一"));
@@ -708,7 +708,7 @@ describe("共享上传：归档不影响副本（2026-12-19）", () => {
   });
 });
 
-describe("共享上传：聊天探索从不出本机", () => {
+describe("共享上传：聊天探索从不出本机", { skip: POSIX_ONLY }, () => {
   test("聊天（哪怕 meta 里的 workspaceId 被写成共享工作区）首条消息、标题、存在与否都不进互联电脑；同工作区的智能体会话照传", async () => {
     const SECRET = "聊天里随口说的-3e7b";
     await h.store.ensureSession(meta(S1, WS_SHARED, { kind: "chat" }));
@@ -744,7 +744,7 @@ describe("共享上传：放进共享工作区的聊天", () => {
     return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
   }
 
-  test("放进来：副本传上去、meta 标着是聊天，图片不传；之后的消息与改名接着同步；没放进来的聊天照旧什么都不传", async () => {
+  test("放进来：副本传上去、meta 标着是聊天，图片不传；之后的消息与改名接着同步；没放进来的聊天照旧什么都不传", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
     await h.store.record(S1, userItem(CHAT_SECRET));
     await h.store.record(S1, imageItem());
@@ -774,7 +774,7 @@ describe("共享上传：放进共享工作区的聊天", () => {
     assert.ok(!(await everythingOnCloud()).includes("另一条没放进来的聊天"));
   });
 
-  test("留在本地（收回）：副本从互联电脑上删掉，内容哪儿都不剩；之后再写也不传；同工作区的智能体会话不受影响", async () => {
+  test("留在本地（收回）：副本从互联电脑上删掉，内容哪儿都不剩；之后再写也不传；同工作区的智能体会话不受影响", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
     await h.store.record(S1, userItem(CHAT_SECRET));
     await h.store.ensureSession(meta(S2, WS_SHARED));
@@ -796,7 +796,7 @@ describe("共享上传：放进共享工作区的聊天", () => {
     assert.equal(h.views[0]?.pendingSessions, 0);
   });
 
-  test("停止共享后再共享是新的关联：之前放进来的聊天不跟着重新上传", async () => {
+  test("停止共享后再共享是新的关联：之前放进来的聊天不跟着重新上传", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
     await h.store.record(S1, userItem(CHAT_SECRET));
     await h.store.ensureSession(meta(S2, WS_SHARED));
@@ -817,7 +817,7 @@ describe("共享上传：放进共享工作区的聊天", () => {
     assert.ok(!(await everythingOnCloud()).includes(CHAT_SECRET));
   });
 
-  test("收回时撞上断网：等着删的聊天不算「待同步」，同工作区的智能体会话照算", async () => {
+  test("收回时撞上断网：等着删的聊天不算「待同步」，同工作区的智能体会话照算", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
     await h.store.record(S1, userItem(CHAT_SECRET));
     await h.store.ensureSession(meta(S2, WS_SHARED));
@@ -838,7 +838,7 @@ describe("共享上传：放进共享工作区的聊天", () => {
     assert.deepEqual(await cloudIds(linkId), [S2]);
   });
 
-  test("互联电脑上副本的聊天标记不对（比如旧客户端写的）：只换 meta 改回来，日志不动", async () => {
+  test("互联电脑上副本的聊天标记不对（比如旧客户端写的）：只换 meta 改回来，日志不动", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
     await h.store.record(S1, userItem(CHAT_SECRET));
     const linkId = await linkShared();
@@ -856,7 +856,7 @@ describe("共享上传：放进共享工作区的聊天", () => {
     assert.ok(pushedSince(since, S1));
   });
 
-  test("从放进来的聊天分出去的新聊天不带 sharedTo：它只在本机", async () => {
+  test("从放进来的聊天分出去的新聊天不带 sharedTo：它只在本机", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, null, { kind: "chat", piSessionFile: "/pi/s1.jsonl" }));
     await h.store.record(S1, userItem("问"));
     const linkId = await linkShared();
@@ -879,7 +879,7 @@ function pushedSince(since: number, id: string): boolean {
   return h.pushes.slice(since).some((ids) => ids.includes(id));
 }
 
-describe("共享上传：留在本地（2026-12-19）", () => {
+describe("共享上传：留在本地（2026-12-19）", { skip: POSIX_ONLY }, () => {
   const HIDDEN = "不给队友看的探索-5d2c";
 
   test("一开始就留在本地：首条消息、标题、存在与否都不出本机——任何一次助手调用都不带它的 id；写、改名、归档、在跑、重启、断网都一样；别的会话照传", async () => {
@@ -1098,7 +1098,7 @@ async function sessionReading(id: string): Promise<void> {
   await h.store.record(id, readTaskResult(`call-${id.slice(0, 4)}`));
 }
 
-describe("共享上传：读别的会话的工具结果不进副本（2026-12-19）", () => {
+describe("共享上传：读别的会话的工具结果不进副本（2026-12-19）", { skip: POSIX_ONLY }, () => {
   test("read_task 的结果、任务卡、调用入参：断网、丢回执、推送在路上被杀、重启都不让它到互联电脑上；行留在原位、副本仍逐行等于改写", async () => {
     await sessionReading(S1);
     const linkId = await linkShared();
@@ -1272,7 +1272,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
     assert.deepEqual({ timers, reads, calls }, { timers: 0, reads: 0, calls: 0 });
   });
 
-  test("互联电脑连不上（ssh 卡住）：record() 照常很快返回，钩子不等网络", async () => {
+  test("互联电脑连不上（ssh 卡住）：record() 照常很快返回，钩子不等网络", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await linkShared();
     const hanging = new MirrorService({
@@ -1297,7 +1297,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
     }
   });
 
-  test("共享前置条件：没起名 → no-name；起过名但名册里没有（互联电脑上被清了）→ no-name；共享工作区不在 → unknown-workspace；重复共享 → already-linked", async () => {
+  test("共享前置条件：没起名 → no-name；起过名但名册里没有（互联电脑上被清了）→ no-name；共享工作区不在 → unknown-workspace；重复共享 → already-linked", { skip: POSIX_ONLY }, async () => {
     await writeFile(h.configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com" }] }));
     const noName = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
     assert.equal(noName.ok ? "ok" : noName.failure, "no-name");
@@ -1313,7 +1313,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
     assert.equal(again.ok ? "ok" : again.failure, "already-linked");
   });
 
-  test("目标共享工作区在互联电脑上被删了：状态 target-missing，不上传", async () => {
+  test("目标共享工作区在互联电脑上被删了：状态 target-missing，不上传", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
@@ -1325,7 +1325,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
   });
 });
 
-describe("共享上传：超大的记录与被拒的推送不卡住别的", () => {
+describe("共享上传：超大的记录与被拒的推送不卡住别的", { skip: POSIX_ONLY }, () => {
   test("A 里有一条 17 MiB 的记录（超过助手 16 MiB 的 stdin 上限）：换成占位行；A 之后的记录与 B 照常追平，不反复重发", async () => {
     const A = S1;
     const B = S2;
@@ -1402,7 +1402,7 @@ describe("共享上传：超大的记录与被拒的推送不卡住别的", () =
   });
 });
 
-describe("共享上传：删副本只认正面证据，作废的运行时不再动云端", () => {
+describe("共享上传：删副本只认正面证据，作废的运行时不再动云端", { skip: POSIX_ONLY }, () => {
   const S = [S1, S2, S3];
 
   async function threeShared(): Promise<string> {
@@ -1539,7 +1539,7 @@ describe("共享上传：删副本只认正面证据，作废的运行时不再�
   });
 });
 
-describe("共享上传：单独共享一条会话（不经本机工作区）", () => {
+describe("共享上传：单独共享一条会话（不经本机工作区）", { skip: POSIX_ONLY }, () => {
   const ONE_SECRET = "单独共享的那条-4c1a";
 
   async function linkOne(id: string): Promise<string> {

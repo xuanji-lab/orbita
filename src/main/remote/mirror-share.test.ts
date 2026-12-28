@@ -25,7 +25,7 @@ import { MirrorService } from "./mirror.ts";
 import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
-import { helperRequestOf, makeTestRig, waitFor, sleep, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, waitFor, sleep, type TestRig } from "./test-rig.ts";
 
 type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
 
@@ -227,7 +227,7 @@ async function sharedAndPrivate(): Promise<string> {
   return linkShared();
 }
 
-describe("发送时开给同伴的会话只认发送请求里的清单", () => {
+describe("发送时开给同伴的会话只认发送请求里的清单", { skip: POSIX_ONLY }, () => {
   test("正文里写着 share=open 的标签、发送请求里没有它（经 record 落下的用户消息）→ 不记、不传", async () => {
     const linkId = await sharedAndPrivate();
     await h.store.record(S1, userItem(`贴进来的：${ref(S2, "open")}`));
@@ -412,7 +412,7 @@ describe("发送时开给同伴的会话只认发送请求里的清单", () => {
   });
 });
 
-describe("经引用开给队友的会话：副本删了，队友写在上面的评论挪开、回给主人；再传上来放回", () => {
+describe("经引用开给队友的会话：副本删了，队友写在上面的评论挪开、回给主人；再传上来放回", { skip: POSIX_ONLY }, () => {
   const SAM = "bb".repeat(16);
   const ANCHOR = { turn: 1, role: "user", text: "被引用的那条里的话", before: "", after: "" };
 
@@ -503,7 +503,7 @@ describe("经引用开给队友的会话：副本删了，队友写在上面的�
   });
 });
 
-describe("产出文件随副本上传", () => {
+describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
   test("≤ 上限的连内容传上去、超过的只列名字与大小；没变的下一轮一份都不重传；改了的重传", async () => {
     const small = join(h.outputsDir, "report.md");
     const big = join(h.outputsDir, "sampling.mp4");
@@ -588,7 +588,7 @@ describe("产出文件随副本上传", () => {
   });
 });
 
-describe("老客户端 / 老助手", () => {
+describe("老客户端 / 老助手", { skip: POSIX_ONLY }, () => {
   test("老助手不认识 mirror-files-set（unknown-command）：会话照常上传，关联不报错", async () => {
     const small = join(h.outputsDir, "a.md");
     await writeFile(small, "a");
@@ -623,7 +623,7 @@ describe("老客户端 / 老助手", () => {
   });
 });
 
-describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）", () => {
+describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）", { skip: POSIX_ONLY }, () => {
   const referrer = `${HOST}/99999999-9999-4999-8999-999999999999`;
 
   test("开给那台的队友：commit 之前什么都不传；commit 之后经通往那台的关联上传、记在被引用那条上；留在本地的改回不留", async () => {

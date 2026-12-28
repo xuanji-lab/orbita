@@ -43,6 +43,7 @@ let attachments = "";
 let grantedDir = "";
 let grantedFile = "";
 let outside = "";
+let fileLink = false;
 
 before(async () => {
   root = await mkdtemp(join(tmpdir(), "orbita-chat-tools-"));
@@ -59,9 +60,9 @@ before(async () => {
   await writeFile(grantedFile, "pdf");
   await writeFile(join(outside, "secret.txt"), "secret");
   await writeFile(join(root, "papers-extra.txt"), "neighbour");
-  await symlink(join(outside, "secret.txt"), join(own, "link.txt"));
-  await symlink(outside, join(own, "linkdir"));
-  await symlink(outside, join(grantedDir, "escape"));
+  fileLink = await symlink(join(outside, "secret.txt"), join(own, "link.txt"), "file").then(() => true, () => false);
+  await symlink(outside, join(own, "linkdir"), "junction");
+  await symlink(outside, join(grantedDir, "escape"), "junction");
   folders = { own, readable: [attachments, grantedDir, grantedFile] };
 });
 
@@ -336,7 +337,7 @@ describe("读只能读用户给的（C4）", () => {
       assert.equal(await blocked(tool, input(join(outside, "secret.txt"))), true, "别处");
       assert.equal(await blocked(tool, input(join(root, "papers-extra.txt"))), true, "名字相邻的兄弟文件");
       assert.equal(await blocked(tool, input(join(grantedDir, "..", "elsewhere", "secret.txt"))), true, "..");
-      assert.equal(await blocked(tool, input(join(own, "link.txt"))), true, "文件夹里的 symlink 指到外面");
+      if (fileLink) assert.equal(await blocked(tool, input(join(own, "link.txt"))), true, "文件夹里的 symlink 指到外面");
       assert.equal(await blocked(tool, input(join(grantedDir, "escape", "secret.txt"))), true, "附上的文件夹里的 symlink");
       assert.equal(await blocked(tool, input(pathToFileURL(join(outside, "secret.txt")).href)), true, "file://");
       assert.equal(await blocked(tool, input(`file:${join(outside, "secret.txt")}`)), true, "file:/（单斜杠；pi 的 resolveToCwd 不认）");

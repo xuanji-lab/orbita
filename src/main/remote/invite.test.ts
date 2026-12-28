@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { CloudSetupService } from "./setup-service.ts";
 import { HELPER_SOURCE } from "./helper.ts";
 import { sshFingerprint } from "./host-key.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 function field(bytes: Buffer): Buffer {
   const length = Buffer.alloc(4);
@@ -33,7 +33,7 @@ async function withService(run: (rig: TestRig, setup: CloudSetupService, id: str
 }
 
 describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () => {
-  test("没有 ~/.ssh：建 700 的目录与 600 的文件，写进去的恰好是那一行", async () => {
+  test("没有 ~/.ssh：建 700 的目录与 600 的文件，写进去的恰好是那一行", { skip: POSIX_ONLY }, async () => {
     await withService(async (rig, setup, id) => {
       const key = `${edKey()} sam@laptop`;
       assert.deepEqual(await setup.authorizeKey({ computerId: id, key }), { ok: true, added: true });
@@ -44,7 +44,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
     });
   });
 
-  test("已有的行一字不改、不重排；末尾没换行先补一个；已有的 ~/.ssh 与文件权限不动", async () => {
+  test("已有的行一字不改、不重排；末尾没换行先补一个；已有的 ~/.ssh 与文件权限不动", { skip: POSIX_ONLY }, async () => {
     await withService(async (rig, setup, id) => {
       const ssh = join(rig.home, ".ssh");
       await mkdir(ssh, { mode: 0o755 });
@@ -60,7 +60,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
     });
   });
 
-  test("已经有这把钥（别的注释、前面带选项）：什么都不写，回 added=false；被 # 注释掉的不算已有", async () => {
+  test("已经有这把钥（别的注释、前面带选项）：什么都不写，回 added=false；被 # 注释掉的不算已有", { skip: POSIX_ONLY }, async () => {
     await withService(async (rig, setup, id) => {
       const ssh = join(rig.home, ".ssh");
       await mkdir(ssh, { mode: 0o700 });
@@ -89,7 +89,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
     });
   });
 
-  test("助手自己也拒（绕过客户端直接调用）：选项前缀、私钥、多行、控制字符、坏本体、类型与本体不一致", async () => {
+  test("助手自己也拒（绕过客户端直接调用）：选项前缀、私钥、多行、控制字符、坏本体、类型与本体不一致", { skip: POSIX_ONLY }, async () => {
     await withService(async (rig) => {
       const helper = join(rig.root, "helper.py");
       await writeFile(helper, HELPER_SOURCE, "utf8");
@@ -117,7 +117,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
     });
   });
 
-  test("助手的控制字符关：注释后面跟换行 / 回车、注释里夹 C1 字符，都拒，一个字节不写；去掉这些字符的同一行照常写进去", async () => {
+  test("助手的控制字符关：注释后面跟换行 / 回车、注释里夹 C1 字符，都拒，一个字节不写；去掉这些字符的同一行照常写进去", { skip: POSIX_ONLY }, async () => {
     // 注释的正则用的是 match + $，$ 会在末尾那个 \n 之前匹配上，所以末尾换行只靠控制字符那一关拦
     await withService(async (rig) => {
       const helper = join(rig.root, "helper.py");
@@ -159,7 +159,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
 });
 
 describe("互联电脑自己的主机密钥指纹（邀请消息用，真助手）", () => {
-  test("读 ssh_host_*_key.pub，指纹与 ssh-keygen -l 一致；按 ed25519 → ecdsa → rsa 排；不认的文件跳过", async () => {
+  test("读 ssh_host_*_key.pub，指纹与 ssh-keygen -l 一致；按 ed25519 → ecdsa → rsa 排；不认的文件跳过", { skip: POSIX_ONLY }, async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-hostkeys-"));
     try {
       const expected: Record<string, string> = {};

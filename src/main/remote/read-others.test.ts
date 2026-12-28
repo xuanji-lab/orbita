@@ -24,7 +24,7 @@ import {
 } from "./read-others.ts";
 import { RemoteService } from "./service.ts";
 import { applyReadTask } from "../session/read-task.ts";
-import { makeTestRig, nameOnRig, testPersonId, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 type Request = Extract<AgentEvent, { type: "readOthersRequest" }>;
@@ -457,7 +457,7 @@ describe("read_others 只读是结构保证（R4）", () => {
   });
 });
 
-describe("read_others 的花费（R8）：真助手（临时 HOME），数 ssh 执行器调用", () => {
+describe("read_others 的花费（R8）：真助手（临时 HOME），数 ssh 执行器调用", { skip: POSIX_ONLY }, () => {
   test("热目录 0 次；冷目录 = 一次同步；读一条 = 与界面打开同一次读", async (t) => {
     const rig = await makeTestRig();
     try {
@@ -525,7 +525,7 @@ describe("read_others 的花费（R8）：真助手（临时 HOME），数 ssh �
   });
 });
 
-describe("read_others 不在对话区服务里攒视图", () => {
+describe("read_others 不在对话区服务里攒视图", { skip: POSIX_ONLY }, () => {
   test("经处理函数读 50 条不同会话：服务里一份都不留；界面开着的那条不受影响、照旧跟新", async () => {
     const rig = await makeTestRig();
     try {
@@ -647,7 +647,7 @@ describe("read_others 的记录上传到互联电脑时拿干净（mirror-transf
   });
 });
 
-describe("read_others 不碰对话区的本机缓存", () => {
+describe("read_others 不碰对话区的本机缓存", { skip: POSIX_ONLY }, () => {
   test("配了缓存：工具读一条不读、不写、不删缓存目录，回的是互联电脑上现在的内容", async () => {
     const rig = await makeTestRig();
     try {

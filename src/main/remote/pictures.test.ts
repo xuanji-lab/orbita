@@ -9,7 +9,7 @@ import { callHelper, ensureHelper } from "./helper-client.ts";
 import { mineStepOf, PersonPictureStore } from "./pictures.ts";
 import { syncRemote } from "./source.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { helperRequestOf, makeTestRig, nameOnRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, type TestRig } from "./test-rig.ts";
 
 const ALEX = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -71,7 +71,7 @@ function bytesOf(pictures: PersonPictures, personId: string): Buffer | null {
 }
 
 describe("我的图：跟着同步传到互联电脑", () => {
-  test("换了图：本机存一份；同步时传上去；没变就不再传", async () => {
+  test("换了图：本机存一份；同步时传上去；没变就不再传", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     const mine = png(1);
@@ -87,7 +87,7 @@ describe("我的图：跟着同步传到互联电脑", () => {
     assert.deepEqual(log, ["list"]);
   });
 
-  test("还没在这台上起名：不传；起名之后的第一次同步传上去", async () => {
+  test("还没在这台上起名：不传；起名之后的第一次同步传上去", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, SAM, "Sam Lee");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(2));
@@ -100,7 +100,7 @@ describe("我的图：跟着同步传到互联电脑", () => {
     assert.equal(await theirs(ALEX), png(2).toString("base64"));
   });
 
-  test("连不上的那一次不传，连上之后的同步补上", async () => {
+  test("连不上的那一次不传，连上之后的同步补上", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(3));
@@ -111,7 +111,7 @@ describe("我的图：跟着同步传到互联电脑", () => {
     assert.equal(await theirs(ALEX), png(3).toString("base64"));
   });
 
-  test("去掉图：同步时互联电脑上也去掉；重启后本机记着没有图", async () => {
+  test("去掉图：同步时互联电脑上也去掉；重启后本机记着没有图", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(4));
@@ -142,7 +142,7 @@ describe("我的图：跟着同步传到互联电脑", () => {
     assert.deepEqual(pushed.map((p) => p.mine === null), [false, true]);
   });
 
-  test("助手明确拒了（不是连不上）：同一张图不再每次都试", async () => {
+  test("助手明确拒了（不是连不上）：同一张图不再每次都试", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(8));
@@ -163,7 +163,7 @@ describe("我的图：跟着同步传到互联电脑", () => {
     assert.deepEqual(log, ["picture-set", "picture-set"]);
   });
 
-  test("被拒的图换走又换回来：再试一次", async () => {
+  test("被拒的图换走又换回来：再试一次", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(21));
@@ -182,7 +182,7 @@ describe("我的图：跟着同步传到互联电脑", () => {
     assert.equal(await theirs(ALEX), png(21).toString("base64"));
   });
 
-  test("传图那一下断了线（不是助手拒）：下一次同步照样传同一张", async () => {
+  test("传图那一下断了线（不是助手拒）：下一次同步照样传同一张", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(18));
@@ -198,7 +198,7 @@ describe("我的图：跟着同步传到互联电脑", () => {
 });
 
 describe("同事的图：版本号变了才取，存在本机", () => {
-  test("取到同事的图；没变不再取；换了再取；去掉了就不画", async () => {
+  test("取到同事的图；没变不再取；换了再取；去掉了就不画", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await nameOnRig(rig, SAM, "Sam Lee");
     await nameOnRig(rig, JORDAN, "jordan");
@@ -223,7 +223,7 @@ describe("同事的图：版本号变了才取，存在本机", () => {
     assert.equal(bytesOf(view, SAM), null);
   });
 
-  test("我自己在这台上的图不进同事那一份（画本机的 mine）", async () => {
+  test("我自己在这台上的图不进同事那一份（画本机的 mine）", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await helper("picture-set", { identityId: ALEX, data: png(12).toString("base64") });
     const store = new PersonPictureStore({ dir });
@@ -231,7 +231,7 @@ describe("同事的图：版本号变了才取，存在本机", () => {
     assert.deepEqual((await store.view()).people, []);
   });
 
-  test("连不上时照样画上次取到的；重启后从本机读回；移除的人不再画", async () => {
+  test("连不上时照样画上次取到的；重启后从本机读回；移除的人不再画", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await nameOnRig(rig, SAM, "Sam Lee");
     await helper("picture-set", { identityId: SAM, data: png(13).toString("base64") });
@@ -265,7 +265,7 @@ describe("同事的图：版本号变了才取，存在本机", () => {
     assert.deepEqual(view.people.map((p) => p.personId), [ALEX]);
   });
 
-  test("互联电脑改了显示名：图跟着新名字；移除这台互联电脑：它的图都不画", async () => {
+  test("互联电脑改了显示名：图跟着新名字；移除这台互联电脑：它的图都不画", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await nameOnRig(rig, SAM, "Sam Lee");
     await helper("picture-set", { identityId: SAM, data: png(14).toString("base64") });
@@ -277,7 +277,7 @@ describe("同事的图：版本号变了才取，存在本机", () => {
     assert.deepEqual((await store.view()).people, []);
   });
 
-  test("助手回来的字节不过检查（SVG、超上限、不是要的人）：不存", async () => {
+  test("助手回来的字节不过检查（SVG、超上限、不是要的人）：不存", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await nameOnRig(rig, SAM, "Sam Lee");
     await nameOnRig(rig, JORDAN, "jordan");
@@ -343,7 +343,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(mineStepOf(removed(300), there(B, 200), undefined), "push");
   });
 
-  test("新装的一台（数据目录是空的）：不发 picture-remove，拿互联电脑上那张当自己的；重启后还在；之后就像在这台设的", async () => {
+  test("新装的一台（数据目录是空的）：不发 picture-remove，拿互联电脑上那张当自己的；重启后还在；之后就像在这台设的", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const first = new PersonPictureStore({ dir });
     await first.setMine(png(30));
@@ -368,7 +368,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(await theirs(ALEX), null);
   });
 
-  test("老助手不给我的图的字节：不删、不拿，同一个版本号不每次都取", async () => {
+  test("老助手不给我的图的字节：不删、不拿，同一个版本号不每次都取", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await helper("picture-set", { identityId: ALEX, data: png(31).toString("base64") });
     const log: string[] = [];
@@ -386,7 +386,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(await theirs(ALEX), png(31).toString("base64"));
   });
 
-  test("「去掉」时那台连不上：记成我去掉的，重启以后连上了照样去掉；再设一张图就不再是去掉", async () => {
+  test("「去掉」时那台连不上：记成我去掉的，重启以后连上了照样去掉；再设一张图就不再是去掉", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(32));
@@ -405,7 +405,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(await theirs(ALEX), png(33).toString("base64"));
   });
 
-  test("「去掉」后从没和那台对上过（数据目录换过）也照样去掉", async () => {
+  test("「去掉」后从没和那台对上过（数据目录换过）也照样去掉", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await helper("picture-set", { identityId: ALEX, data: png(34).toString("base64") });
     const store = new PersonPictureStore({ dir, now: () => Date.now() + 60_000 });
@@ -415,7 +415,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(await theirs(ALEX), null);
   });
 
-  test("同一个人两台各一张图：后设的那张留在互联电脑上；另一台换成它，原来那张留在 previous 文件里", async () => {
+  test("同一个人两台各一张图：后设的那张留在互联电脑上；另一台换成它，原来那张留在 previous 文件里", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const dirB = join(dir, "install-b");
     const a = new PersonPictureStore({ dir, now: () => 1_000_000 });
@@ -434,7 +434,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.deepEqual(Buffer.from((await new PersonPictureStore({ dir }).view()).mine ?? []), png(37));
   });
 
-  test("先设的那台后连上：不顶掉后设的那张，换成它；自己那张留在 previous 文件里", async () => {
+  test("先设的那台后连上：不顶掉后设的那张，换成它；自己那张留在 previous 文件里", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const dirB = join(dir, "install-b");
     const early = new PersonPictureStore({ dir: dirB, now: () => 1_000_000 });
@@ -450,7 +450,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.deepEqual(await readFile(join(dirB, "remote-picture.previous.bin")), png(38));
   });
 
-  test("另一台按了「去掉」：这一台也去掉（原来那张留在 previous 文件里），之后不再把它传回去", async () => {
+  test("另一台按了「去掉」：这一台也去掉（原来那张留在 previous 文件里），之后不再把它传回去", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const dirB = join(dir, "install-b");
     const a = new PersonPictureStore({ dir });
@@ -467,7 +467,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(await theirs(ALEX), null);
   });
 
-  test("老客户端去掉的（那边没有「去掉」的记录）：不跟着去掉，本机那张传回去，本机文件不动", async () => {
+  test("老客户端去掉的（那边没有「去掉」的记录）：不跟着去掉，本机那张传回去，本机文件不动", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(60));
@@ -481,7 +481,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     await assert.rejects(readFile(join(dir, "remote-picture.previous.bin")));
   });
 
-  test("另一台新的按了「去掉」，却早于我后来又设的那张：传我的", async () => {
+  test("另一台新的按了「去掉」，却早于我后来又设的那张：传我的", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     let clock = 1_000_000;
     const store = new PersonPictureStore({ dir, now: () => clock });
@@ -495,7 +495,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.deepEqual(Buffer.from((await store.view()).mine ?? []), png(62));
   });
 
-  test("老助手记不下「去掉」：另一台按了也不跟着去掉", async () => {
+  test("老助手记不下「去掉」：另一台按了也不跟着去掉", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const oldHelper: SshExecutor = async (request) => {
       const result = await rig.exec(request);
@@ -517,7 +517,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(await theirs(ALEX), png(63).toString("base64"));
   });
 
-  test("助手记下「去掉」的时间；再设一张图就不算去掉了；老客户端去掉不留记录", async () => {
+  test("助手记下「去掉」的时间；再设一张图就不算去掉了；老客户端去掉不留记录", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const removedAt = async (): Promise<number | undefined> => {
       const listed = (await helper("list", { identityId: ALEX })) as { people: { id: string; pictureRemovedAt?: number }[] };
@@ -532,7 +532,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.equal(await removedAt(), undefined);
   });
 
-  test("取回来的字节和名册上的版本号对不上：不拿", async () => {
+  test("取回来的字节和名册上的版本号对不上：不拿", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await helper("picture-set", { identityId: ALEX, data: png(65).toString("base64") });
     const swapped: SshExecutor = async (request) => {
@@ -547,7 +547,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     await assert.rejects(readFile(join(dir, "remote-picture.bin")));
   });
 
-  test("上次和每台对上的那一份重启后还记着：重启后那边换了（时间还更早），照样拿那边的", async () => {
+  test("上次和每台对上的那一份重启后还记着：重启后那边换了（时间还更早），照样拿那边的", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const store = new PersonPictureStore({ dir });
     await store.setMine(png(67));
@@ -558,7 +558,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
     assert.deepEqual(Buffer.from((await restarted.view()).mine ?? []), png(68));
   });
 
-  test("助手记下设图的时间（pictureAt），不晚于它自己的钟", async () => {
+  test("助手记下设图的时间（pictureAt），不晚于它自己的钟", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     await helper("picture-set", { identityId: ALEX, data: png(41).toString("base64"), at: 1_500_000_000_000 });
     const listed = (await helper("list", { identityId: ALEX })) as { people: { id: string; pictureAt?: number }[] };
@@ -569,7 +569,7 @@ describe("我的图：本机没有图时不去删互联电脑上的", () => {
   });
 });
 
-describe("picture-remove 只在按了「去掉」之后发", () => {
+describe("picture-remove 只在按了「去掉」之后发", { skip: POSIX_ONLY }, () => {
   test("空目录、记录在图不在、文件读不出、文件不是图、另一台没设过图、重启：都不发；按了「去掉」才发一次", async (t) => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const warned: string[] = [];

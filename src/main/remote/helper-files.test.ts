@@ -11,6 +11,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
 
 let root = "";
 let home = "";
@@ -103,7 +104,7 @@ async function setFiles(files: Record<string, unknown>[], sid = SID): Promise<Re
 
 const mirrorArgs = (sid = SID): Record<string, unknown> => ({ sessionId: sid, mirror: { linkId: LINK, cloudWorkspaceId: WS } });
 
-describe("主人上传副本的产出（mirror-file-put / mirror-files-set）", () => {
+describe("主人上传副本的产出（mirror-file-put / mirror-files-set）", { skip: POSIX_ONLY }, () => {
   beforeEach(async () => {
     await setup();
     await linkAndCopy();
@@ -191,7 +192,7 @@ describe("主人上传副本的产出（mirror-file-put / mirror-files-set）", 
   });
 });
 
-describe("读者：副本的产出（files / file-read 带 mirror）", () => {
+describe("读者：副本的产出（files / file-read 带 mirror）", { skip: POSIX_ONLY }, () => {
   beforeEach(async () => {
     await setup();
     await linkAndCopy();
@@ -273,7 +274,7 @@ describe("读者：副本的产出（files / file-read 带 mirror）", () => {
   });
 });
 
-describe("读者：在互联电脑上跑的 Claude Code 会话写过的文件（files / file-read 带 dir）", () => {
+describe("读者：在互联电脑上跑的 Claude Code 会话写过的文件（files / file-read 带 dir）", { skip: POSIX_ONLY }, () => {
   const ws = (): string => join(home, "srv", "game");
   const fileId = (path: string): string => sha(path).slice(0, 16);
 

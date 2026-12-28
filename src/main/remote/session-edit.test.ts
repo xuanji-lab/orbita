@@ -12,7 +12,7 @@ import { HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import { syncRemote } from "./source.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
-import { helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const ME = testPersonId("a");
@@ -72,7 +72,7 @@ async function setUp(): Promise<{ rig: TestRig; chat: RemoteChatService; dir: st
 const titleOf = (snapshot: RemoteSnapshot, id: string): string | undefined => snapshot.workspaces.flatMap((w) => w.sessions).find((s) => s.id === id)?.title;
 
 describe("改名、删除我开的互联会话", () => {
-  test("新助手的快照带 sessionEdits；改名后下一份快照用新标题、要了一次同步；空名回到自动的标题", async () => {
+  test("新助手的快照带 sessionEdits；改名后下一份快照用新标题、要了一次同步；空名回到自动的标题", { skip: POSIX_ONLY }, async () => {
     const { chat, dir, sync, syncs } = await setUp();
     const first = await sync();
     assert.equal(first.workspaces[0]?.sessionEdits, true);
@@ -83,7 +83,7 @@ describe("改名、删除我开的互联会话", () => {
     assert.equal(titleOf(await sync(), MINE), "我的那条");
   });
 
-  test("快照里是别人的、是镜像：不调助手就拒", async () => {
+  test("快照里是别人的、是镜像：不调助手就拒", { skip: POSIX_ONLY }, async () => {
     const { rig, chat, dir } = await setUp();
     const calls = rig.calls();
     const sams = await chat.renameSession({ host: "box", dir, sessionId: SAMS, title: "x" });
@@ -95,7 +95,7 @@ describe("改名、删除我开的互联会话", () => {
     assert.equal(rig.calls(), calls);
   });
 
-  test("删掉之后快照里没有它，开着它的读到「不在了」", async () => {
+  test("删掉之后快照里没有它，开着它的读到「不在了」", { skip: POSIX_ONLY }, async () => {
     const { chat, dir, sync } = await setUp();
     assert.deepEqual(await chat.deleteSession({ host: "box", dir, sessionId: MINE }), { ok: true });
     assert.equal(titleOf(await sync(), MINE), undefined);
@@ -117,7 +117,7 @@ describe("改名、删除我开的互联会话", () => {
 });
 
 describe("发给助手之前", () => {
-  test("标题去掉首尾空白再发；会话 id 不是 UUID 时一次都不连", async () => {
+  test("标题去掉首尾空白再发；会话 id 不是 UUID 时一次都不连", { skip: POSIX_ONLY }, async () => {
     const { rig } = await setUp();
     const sent: Record<string, unknown>[] = [];
     let calls = 0;

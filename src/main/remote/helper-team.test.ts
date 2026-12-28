@@ -8,7 +8,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 const ALEX = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -147,7 +147,7 @@ async function twoComputers(): Promise<{ a: Box; b: Box; record: Record_ }> {
   return { a, b, record: back };
 }
 
-describe("助手：迁移（升级前的名册成了只有这一台的团队）", () => {
+describe("助手：迁移（升级前的名册成了只有这一台的团队）", { skip: POSIX_ONLY }, () => {
   test("成员、角色、钥匙都在，团队名取这台的名字；谁也不用重新加入", async () => {
     const a = await legacyBox();
     const got = ok(await run(a, "team-get", { identityId: SAM, seedName: "gpubox" }));
@@ -189,7 +189,7 @@ describe("助手：迁移（升级前的名册成了只有这一台的团队）"
   });
 });
 
-describe("助手：一个团队两台电脑，名册每台一样", () => {
+describe("助手：一个团队两台电脑，名册每台一样", { skip: POSIX_ONLY }, () => {
   test("把空账号加进团队：名册与成员的钥匙都写过去，别的行不碰", async () => {
     const { b, record } = await twoComputers();
     assert.deepEqual(record.computers.map((c) => c.name.v), ["gpubox", "labbox"]);
@@ -257,7 +257,7 @@ describe("助手：一个团队两台电脑，名册每台一样", () => {
   });
 });
 
-describe("助手：移除一个人（每台都删钥匙）", () => {
+describe("助手：移除一个人（每台都删钥匙）", { skip: POSIX_ONLY }, () => {
   test("A 上移除 Sam：A 当场删干净，B 记着没删；带到 B 后 B 也删了、标记清掉；旧的那份带不回 Sam", async () => {
     const { a, b, record: before } = await twoComputers();
     const removed = team(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "remove", personId: SAM } }));
@@ -300,7 +300,7 @@ describe("助手：移除一个人（每台都删钥匙）", () => {
   });
 });
 
-describe("助手：一个账号一个团队", () => {
+describe("助手：一个账号一个团队", { skip: POSIX_ONLY }, () => {
   test("装着另一个团队的账号拒 other-team，什么都不写", async () => {
     const { record } = await twoComputers();
     const other = await legacyBox();
@@ -324,7 +324,7 @@ describe("助手：一个账号一个团队", () => {
   });
 });
 
-describe("助手：把一台电脑移出团队", () => {
+describe("助手：把一台电脑移出团队", { skip: POSIX_ONLY }, () => {
   test("在 A 上去掉 B：带到 B 时 B 拒（dropped），B 上的账号与文件都不动", async () => {
     const { a, b } = await twoComputers();
     const dropped = team(await run(a, "team-edit", { identityId: ALEX, edit: { kind: "drop", computerId: "pc-00000000000b" } }));
@@ -338,7 +338,7 @@ describe("助手：把一台电脑移出团队", () => {
 
 const SAM_SECOND_KEY = ed25519(4);
 
-describe("助手：合并的细节", () => {
+describe("助手：合并的细节", { skip: POSIX_ONLY }, () => {
   test("同一个人两边都有、各记了一把钥（Sam 第二台设备的钥记在 B 上）：合起来两台的 authorized_keys 都有两把", async () => {
     const { a, b } = await twoComputers();
     await writeAuthorized(b, `${await authorized(b)}${SAM_SECOND_KEY} sam-laptop\n`);
@@ -377,7 +377,7 @@ describe("助手：合并的细节", () => {
   });
 });
 
-describe("助手：移除的细节", () => {
+describe("助手：移除的细节", { skip: POSIX_ONLY }, () => {
   test("两个人记着同一把钥，移除其中一个：那一行原样留着", async () => {
     const { a } = await twoComputers();
     ok(await run(a, "team-get", { identityId: ZHOU, keys: [SAM_KEY] }));

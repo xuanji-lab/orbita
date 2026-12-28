@@ -8,7 +8,7 @@ import { chmod, lstat, mkdir, readFile, readlink, stat, symlink, writeFile } fro
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -126,7 +126,7 @@ function realistic(): string {
   ].join("\n");
 }
 
-describe("助手：记下每个人的公钥", () => {
+describe("助手：记下每个人的公钥", { skip: POSIX_ONLY }, () => {
   test("起名时报来的公钥里只记 authorized_keys 里有的那几把，只存类型 + 本体；客户端只看到 hasKey", async () => {
     await writeAuthorized(`${SAM_KEY} sam@desk\n`);
     const list = members(await run("name-set", { identityId: SAM, name: "Sam Lee", keys: [`${SAM_KEY} sam@desk`, ALEX_KEY, "not a key"] }));
@@ -171,7 +171,7 @@ async function team(): Promise<void> {
   ]);
 }
 
-describe("助手：移除一个人", () => {
+describe("助手：移除一个人", { skip: POSIX_ONLY }, () => {
   test("只删钥匙等于他名下、且没记在留下的人名下的行；别的行逐字节原样、顺序不变；权限不变；原内容留一份备份", async () => {
     await team();
     const before = realistic();

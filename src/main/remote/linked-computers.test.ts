@@ -11,7 +11,7 @@ import { HELPER_SOURCE } from "./helper.ts";
 import { HelperCallError, HelperTransportError, callHelper, ensureHelper, helperSha } from "./helper-client.ts";
 import { failureText, LinkedComputersService, looksBinary } from "./linked-computers.ts";
 import { PROTECTED_REFUSAL, type LinkedComputerFacts } from "./linked-rules.ts";
-import { helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
 import type { ComputerLinks } from "../../shared/remote-links.ts";
 import { LINK_WORDS_EN } from "../../shared/remote-link-words.ts";
@@ -105,7 +105,7 @@ beforeEach(async () => {
 });
 
 describe("linked_run：经同一个执行器、非交互、输出有上限、有退出码、到点整组杀掉", () => {
-  test("stdout、stderr、退出码都回来；默认在家目录", async () => {
+  test("stdout、stderr、退出码都回来；默认在家目录", { skip: POSIX_ONLY }, async () => {
     const text = await ok(service(rig.exec).handle(run("echo hi; echo oops >&2; exit 3")));
     assert.match(text, new RegExp(`^On gpu-box in ${rig.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: echo hi`));
     assert.match(text, /Exit status 3\./);
@@ -113,12 +113,12 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
     assert.match(text, /stderr:\noops/);
   });
 
-  test("cwd 给共享工作区的名字：在它的主文件夹里跑；给 ~/ 路径也认", async () => {
+  test("cwd 给共享工作区的名字：在它的主文件夹里跑；给 ~/ 路径也认", { skip: POSIX_ONLY }, async () => {
     assert.match(await ok(service(rig.exec).handle(run("pwd", { cwd: "gen" }))), new RegExp(`stdout:\n${main().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\n`));
     assert.match(await ok(service(rig.exec).handle(run("pwd", { cwd: "~/srv" }))), /stdout:\n.*\/home\/srv\n/);
   });
 
-  test("没有终端也没有输入：等输入的命令读到文件尾就结束，不挂住", async () => {
+  test("没有终端也没有输入：等输入的命令读到文件尾就结束，不挂住", { skip: POSIX_ONLY }, async () => {
     const started = Date.now();
     const text = await ok(service(rig.exec).handle(run('read line; echo "got:[$line]"; tty || true')));
     assert.match(text, /got:\[\]/);
@@ -126,7 +126,7 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
     assert.ok(Date.now() - started < 10_000);
   });
 
-  test("到点：说超时、没有退出码；命令和它起的子进程都没了", async () => {
+  test("到点：说超时、没有退出码；命令和它起的子进程都没了", { skip: POSIX_ONLY }, async () => {
     const text = await ok(service(rig.exec).handle(run("sleep 300 & echo $! > ~/bg.pid; wait", { timeoutS: 1 })));
     assert.match(text, /Stopped after 1 s \(timeout\)/);
     assert.doesNotMatch(text, /Exit status/);
@@ -134,14 +134,14 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
     assert.throws(() => process.kill(pid, 0));
   });
 
-  test("命令退了留在后台的也收掉（不让它在那台电脑上悄悄跑下去）", async () => {
+  test("命令退了留在后台的也收掉（不让它在那台电脑上悄悄跑下去）", { skip: POSIX_ONLY }, async () => {
     const text = await ok(service(rig.exec).handle(run("nohup sleep 300 >/dev/null 2>&1 & echo $! > ~/bg.pid; echo started")));
     assert.match(text, /Exit status 0\.[\s\S]*started/);
     const pid = Number((await readFile(join(rig.home, "bg.pid"), "utf8")).trim());
     assert.throws(() => process.kill(pid, 0));
   });
 
-  test("有意留下的服务：在自己的会话里起的（setsid）活过命令；同一条命令里普通的后台子进程照样收掉", async () => {
+  test("有意留下的服务：在自己的会话里起的（setsid）活过命令；同一条命令里普通的后台子进程照样收掉", { skip: POSIX_ONLY }, async () => {
     const text = await ok(service(rig.exec).handle(run("setsid sleep 300 >/dev/null 2>&1 </dev/null & echo $! > ~/svc.pid; sleep 300 & echo $! > ~/bg.pid; echo started")));
     assert.match(text, /Exit status 0\.[\s\S]*started/);
     const svc = Number((await readFile(join(rig.home, "svc.pid"), "utf8")).trim());
@@ -158,7 +158,7 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
     }
   });
 
-  test("输出很多：头尾都在，中间说掐了多少", async () => {
+  test("输出很多：头尾都在，中间说掐了多少", { skip: POSIX_ONLY }, async () => {
     const text = await ok(service(rig.exec).handle(run("echo FIRST; head -c 300000 /dev/zero | tr '\\0' a; echo; echo LAST")));
     assert.match(text, /stdout:\nFIRST\n/);
     assert.match(text, /LAST\n?$/);
@@ -166,7 +166,7 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
     assert.ok(text.length < 40_000, String(text.length));
   });
 
-  test("sudo 要密码：不会挂在密码提示上，回的话里说把命令给人在终端里跑", async () => {
+  test("sudo 要密码：不会挂在密码提示上，回的话里说把命令给人在终端里跑", { skip: POSIX_ONLY }, async () => {
     const fakeSudo = join(rig.fakeBin, "sudo");
     await writeFile(fakeSudo, "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n");
     await chmod(fakeSudo, 0o755);
@@ -185,7 +185,7 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
     assert.equal(rig.calls(), before);
   });
 
-  test("cwd 经软链接落进 ~/.orbita-shared：字面上看不出，助手按 realpath 拒", async () => {
+  test("cwd 经软链接落进 ~/.orbita-shared：字面上看不出，助手按 realpath 拒", { skip: POSIX_ONLY }, async () => {
     await symlink(join(rig.home, ".orbita-shared"), join(rig.home, "link-dir"));
     assert.equal(await fails(service(rig.exec).handle(run("ls", { cwd: "~/link-dir" }))), PROTECTED_REFUSAL);
   });
@@ -199,7 +199,7 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
 });
 
 describe("linked_read_file：共享工作区里走文件面板的 tree-read，别处走 agent-read；有大小上限，二进制说清楚", () => {
-  test("工作区里（相对路径 + workspace，或附加文件夹的绝对路径）：tree-read", async () => {
+  test("工作区里（相对路径 + workspace，或附加文件夹的绝对路径）：tree-read", { skip: POSIX_ONLY }, async () => {
     const recorder = recording(rig.exec);
     const svc = service(recorder.exec);
     assert.match(await ok(svc.handle({ action: "read", computer: "gpu-box", path: "README.md", workspace: "gen" })), /README\.md on gpu-box \(6 bytes\):\n# gen\n/);
@@ -207,7 +207,7 @@ describe("linked_read_file：共享工作区里走文件面板的 tree-read，�
     assert.deepEqual(recorder.helperCalls.filter((cmd) => cmd.startsWith("tree-") || cmd.startsWith("agent-")), ["tree-read", "tree-read"]);
   });
 
-  test("别处：agent-read；超过上限只给前面一段并说怎么读其余的", async () => {
+  test("别处：agent-read；超过上限只给前面一段并说怎么读其余的", { skip: POSIX_ONLY }, async () => {
     await mkdir(join(rig.home, "notes"), { recursive: true });
     await writeFile(join(rig.home, "notes", "todo.md"), "buy gpu\n");
     await writeFile(join(rig.home, "big.log"), "x".repeat(LINKED_READ_MAX_BYTES + 10));
@@ -220,17 +220,17 @@ describe("linked_read_file：共享工作区里走文件面板的 tree-read，�
     assert.ok(recorder.helperCalls.includes("agent-read"));
   });
 
-  test("二进制：只报大小，不把字节塞给模型", async () => {
+  test("二进制：只报大小，不把字节塞给模型", { skip: POSIX_ONLY }, async () => {
     await writeFile(join(rig.home, "blob.bin"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 1, 2, 3]));
     assert.match(await ok(service(rig.exec).handle({ action: "read", computer: "gpu-box", path: "~/blob.bin" })), /is a binary file \(8 bytes\); it is not shown/);
   });
 
-  test("不在、是文件夹：各一句", async () => {
+  test("不在、是文件夹：各一句", { skip: POSIX_ONLY }, async () => {
     assert.match(await fails(service(rig.exec).handle({ action: "read", computer: "gpu-box", path: "~/nope.txt" })), /^Not found on gpu-box/);
     assert.match(await fails(service(rig.exec).handle({ action: "read", computer: "gpu-box", path: "~/srv" })), /not a regular file on gpu-box/);
   });
 
-  test("助手的数据：字面上的不连就拒；经软链接的助手按 realpath 拒", async () => {
+  test("助手的数据：字面上的不连就拒；经软链接的助手按 realpath 拒", { skip: POSIX_ONLY }, async () => {
     assert.equal(await fails(service(rig.exec).handle({ action: "read", computer: "gpu-box", path: "~/.orbita-shared/people.json" })), PROTECTED_REFUSAL);
     await symlink(join(rig.home, ".orbita-shared", "people.json"), join(rig.home, "link-to-shared"));
     assert.equal(await fails(service(rig.exec).handle({ action: "read", computer: "gpu-box", path: "~/link-to-shared" })), PROTECTED_REFUSAL);
@@ -243,7 +243,7 @@ describe("linked_read_file：共享工作区里走文件面板的 tree-read，�
 });
 
 describe("linked_write_file：整份写、补上级文件夹，只在家目录或共享工作区里，不碰助手的数据", () => {
-  test("新文件连上级一起建；再写一次是替换，原来的权限留着", async () => {
+  test("新文件连上级一起建；再写一次是替换，原来的权限留着", { skip: POSIX_ONLY }, async () => {
     const svc = service(rig.exec);
     assert.match(await ok(svc.handle({ action: "write", computer: "gpu-box", path: "~/notes/deep/plan.md", content: "# plan\n" })), /^Created .*notes\/deep\/plan\.md on gpu-box \(7 bytes\)/);
     const file = join(rig.home, "notes", "deep", "plan.md");
@@ -254,18 +254,18 @@ describe("linked_write_file：整份写、补上级文件夹，只在家目录�
     assert.equal((await stat(file)).mode & 0o777, 0o640);
   });
 
-  test("相对路径 + 工作区：写进它的主文件夹", async () => {
+  test("相对路径 + 工作区：写进它的主文件夹", { skip: POSIX_ONLY }, async () => {
     await ok(service(rig.exec).handle({ action: "write", computer: "gpu-box", path: "src/train.py", workspace: "gen", content: "print(1)\n" }));
     assert.equal(await readFile(join(main(), "src", "train.py"), "utf8"), "print(1)\n");
   });
 
-  test("家目录和工作区之外：拒", async () => {
+  test("家目录和工作区之外：拒", { skip: POSIX_ONLY }, async () => {
     const target = join(outsideRoot, "x.txt");
     assert.match(await fails(service(rig.exec).handle({ action: "write", computer: "gpu-box", path: target, content: "x" })), /only inside the team account's home folder or a shared workspace/);
     await assert.rejects(stat(target));
   });
 
-  test("助手的数据：字面上的拒；经软链接的文件夹写进去也拒，原文件不变", async () => {
+  test("助手的数据：字面上的拒；经软链接的文件夹写进去也拒，原文件不变", { skip: POSIX_ONLY }, async () => {
     const people = join(rig.home, ".orbita-shared", "people.json");
     const before = await readFile(people, "utf8");
     assert.equal(await fails(service(rig.exec).handle({ action: "write", computer: "gpu-box", path: "~/.orbita-shared/people.json", content: "{}" })), PROTECTED_REFUSAL);
@@ -283,12 +283,12 @@ describe("linked_write_file：整份写、补上级文件夹，只在家目录�
     assert.equal(rig.calls(), before);
   });
 
-  test("目标是文件夹：拒", async () => {
+  test("目标是文件夹：拒", { skip: POSIX_ONLY }, async () => {
     assert.match(await fails(service(rig.exec).handle({ action: "write", computer: "gpu-box", path: "~/srv", content: "x" })), /not a regular file/);
   });
 });
 
-describe("助手自己按 realpath 拒 ~/.ssh 与 Claude Code 的会话记录（主进程那道字面检查之外的一道）", () => {
+describe("助手自己按 realpath 拒 ~/.ssh 与 Claude Code 的会话记录（主进程那道字面检查之外的一道）", { skip: POSIX_ONLY }, () => {
   /** 直接调助手：绕过主进程的字面检查，看助手本身拒不拒 */
   async function helperCode(cmd: string, path: string, body?: string): Promise<string | null> {
     const helper = await ensureHelper(rig.exec, SSH);
@@ -342,7 +342,7 @@ describe("助手自己按 realpath 拒 ~/.ssh 与 Claude Code 的会话记录（
 });
 
 describe("旧助手、连不上、不让进：各一句", () => {
-  test("那边的助手比这个应用旧（没有 agent-*）：说更新", async () => {
+  test("那边的助手比这个应用旧（没有 agent-*）：说更新", { skip: POSIX_ONLY }, async () => {
     const oldRig = await makeTestRig();
     try {
       const helperPath = await ensureHelper(oldRig.exec, SSH);

@@ -22,7 +22,7 @@ import { AgentUpdateStore, CliAgentsService, MODELS_REFRESH_MS, VERSIONS_REFRESH
 import type { RemoteHostConfig } from "./config.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
-import { helperRequestOf, makeTestRig, testPersonId, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, testPersonId, waitFor } from "./test-rig.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -169,7 +169,7 @@ describe("B2：版本", () => {
     for (const [output, version] of table) assert.equal(versionOf(output), version, output);
   });
 
-  test("真用 sh 跑：每份 --version，非零退出与超时是读不出；问过的才回；路径里的引号不会变成命令", async () => {
+  test("真用 sh 跑：每份 --version，非零退出与超时是读不出；问过的才回；路径里的引号不会变成命令", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const write = async (name: string, body: string): Promise<string> => {
@@ -198,7 +198,7 @@ describe("B2：版本", () => {
     }
   });
 
-  test("真用 sh 跑：Claude Code 的 --version 用一个当场建的空目录当 CLAUDE_CONFIG_DIR，跑完就删；建不出来就不跑", async () => {
+  test("真用 sh 跑：Claude Code 的 --version 用一个当场建的空目录当 CLAUDE_CONFIG_DIR，跑完就删；建不出来就不跑", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const claude = join(rig.root, "agents", "claude");
@@ -258,7 +258,7 @@ describe("B4：更新的结果（updateOutcomeOf）", () => {
     assert.deepEqual(updateOutcomeOf(ok("orbita-before:0\t/p\t0.46.0\norbita-update-manual\n")), { kind: "manual" });
   });
 
-  test("真用 sh 跑：Claude Code 带着登录目录跑 update，前后各读一次版本；Codex 先看帮助", async () => {
+  test("真用 sh 跑：Claude Code 带着登录目录跑 update，前后各读一次版本；Codex 先看帮助", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const claude = join(rig.root, "agents", "claude");

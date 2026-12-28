@@ -62,8 +62,8 @@ describe("被邀请方存着的临时私钥文件", () => {
     assert.deepEqual(held, { ok: true, expiresAt: Date.UTC(2026, 11, 26) });
     const path = await store.pathIfHeld("dev@box");
     assert.ok(path !== null && path.startsWith(dir));
-    assert.equal((await stat(dir)).mode & 0o777, 0o700);
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal((await stat(dir)).mode & 0o777, 0o700);
+    if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
     assert.match(await readFile(path, "utf8"), /^-----BEGIN OPENSSH PRIVATE KEY-----\n/);
     const derived = await runLocal("ssh-keygen", ["-y", "-f", path], 15_000);
     assert.equal(derived.stdout.trim().split(" ").slice(0, 2).join(" "), inviteKeyPair(SECRET).publicLine);

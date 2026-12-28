@@ -5,7 +5,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { relayTunnelUnit } from "../../shared/remote-relay.ts";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 /**
  * PATH 里只有这一个目录：python3、sh 与上传助手要用的几个命令是真的，ssh-keygen / systemctl / loginctl / journalctl 是记账的替身。
@@ -209,7 +209,7 @@ function handUnit(relay: typeof RELAY, relaySshPort: number, sshdPort: number): 
 
 const INSTALL = { identityId: ALEX, relay: RELAY, relaySshPort: 22, sshdPort: 22 };
 
-describe("助手：中转站的转发钥匙", () => {
+describe("助手：中转站的转发钥匙", { skip: POSIX_ONLY }, () => {
   test("没有就生成一把 ed25519，回公钥那一行；再要一次还是这一把，不再生成", async () => {
     await team();
     const first = await ok("relay-key", { identityId: ALEX });
@@ -302,7 +302,7 @@ describe("助手：中转站的转发钥匙", () => {
   });
 });
 
-describe("助手：常驻转发", () => {
+describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
   async function withKey(): Promise<void> {
     await team();
     await ok("relay-key", { identityId: ALEX });
@@ -492,7 +492,7 @@ describe("助手：常驻转发", () => {
   });
 });
 
-describe("助手：经中转站进来的收不收密码，在这台上问本机", () => {
+describe("助手：经中转站进来的收不收密码，在这台上问本机", { skip: POSIX_ONLY }, () => {
   test("问的是本机给的 sshd 端口；不读用户的 ssh 配置与 known_hosts、不认证；回退出码与原话", async () => {
     await team();
     await writeFile(join(current().state, "ssh-stderr"), "me@localhost: Permission denied (publickey,password).\n");

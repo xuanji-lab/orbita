@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FeatureId } from "../shared/settings.ts";
 import { SUB_AGENT_TOOL_NAMES } from "./sub-agent-tools.ts";
 import { CHAT_TOOL_NAMES } from "./chat-tools.ts";
@@ -84,8 +84,8 @@ before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
   child = fork(RUNTIME, [], {
-    execArgv: ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--import", join(root, "preload.mjs")],
-    env: { PATH: process.env.PATH ?? "", HOME: join(root, "home"), TMPDIR: tmpdir() },
+    execArgv: ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--import", pathToFileURL(join(root, "preload.mjs")).href],
+    env: { PATH: process.env.PATH ?? "", HOME: join(root, "home"), USERPROFILE: join(root, "home"), TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir(), ...(process.env.SystemRoot !== undefined ? { SystemRoot: process.env.SystemRoot } : {}) },
     stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
   child.stderr?.on("data", (part: Buffer) => (stderr += part.toString("utf8")));

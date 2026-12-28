@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PERSON_PICTURE_MAX_BYTES } from "../../shared/remote-pictures.ts";
 import { HELPER_SOURCE } from "./helper.ts";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -78,7 +78,7 @@ async function named(): Promise<void> {
   ok(await run("name-set", { identityId: SAM, name: "Sam Lee" }));
 }
 
-describe("助手：换我的图", () => {
+describe("助手：换我的图", { skip: POSIX_ONLY }, () => {
   test("上限与客户端契约是同一个数", () => {
     assert.match(HELPER_SOURCE, new RegExp(`^MAX_PICTURE_BYTES = ${PERSON_PICTURE_MAX_BYTES}$`, "m"));
   });
@@ -147,7 +147,7 @@ describe("助手：换我的图", () => {
   });
 });
 
-describe("助手：移除一个人连同他的图", () => {
+describe("助手：移除一个人连同他的图", { skip: POSIX_ONLY }, () => {
   test("person-remove 删掉他的图文件；别人的图不动", async () => {
     await named();
     ok(await run("picture-set", { identityId: SAM, data: png(7).toString("base64") }));
@@ -168,7 +168,7 @@ describe("助手：移除一个人连同他的图", () => {
   });
 });
 
-describe("助手：picture-get 只给检查过的字节", () => {
+describe("助手：picture-get 只给检查过的字节", { skip: POSIX_ONLY }, () => {
   test("名册记着版本号、但文件被换成了别的东西 / 软链 / 太大：不给", async () => {
     await named();
     ok(await run("picture-set", { identityId: SAM, data: png(11).toString("base64") }));

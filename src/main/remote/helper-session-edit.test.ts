@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
 
 const ME = "aa".repeat(16);
 const SAM = "bb".repeat(16);
@@ -123,7 +124,7 @@ async function titles(): Promise<Map<string, string>> {
   return new Map(workspaces.flatMap((w) => w.sessions).map((s) => [s.id, s.title]));
 }
 
-describe("改名：记在 Orbita 自己的记录里，list 拿它盖住自动的标题", () => {
+describe("改名：记在 Orbita 自己的记录里，list 拿它盖住自动的标题", { skip: POSIX_ONLY }, () => {
   test("Claude Code 与 Orbita 跑的会话一样能改；空名回到自动的标题；会话文件与 session.json 都不动", async () => {
     const before = await readFile(join(projectDir(), `${MINE}.jsonl`), "utf8");
     const sessionJson = await readFile(join(shared(), "agent", AGENT, "session.json"), "utf8");
@@ -184,7 +185,7 @@ describe("改名：记在 Orbita 自己的记录里，list 拿它盖住自动的
   });
 });
 
-describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉；能列、能挪回来", () => {
+describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉；能列、能挪回来", { skip: POSIX_ONLY }, () => {
   test("删掉之后 list 与读记录都没有它，文件原样在 deleted/<id>.<毫秒>/ 里；标题改过的照样记着", async () => {
     ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "改过的名字" }));
     await mkdir(join(projectDir(), MINE, "subagents"), { recursive: true });

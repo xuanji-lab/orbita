@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecResult, SshExecutor } from "./ssh-exec.ts";
-import { helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
 const RELAY = { host: "relay.example.net", port: 2222, account: "tunnel" };
@@ -34,7 +34,7 @@ async function withRelayAnswers(answer: (cmd: string) => Answer, run: (setup: Cl
   }
 }
 
-describe("设置服务：中转站的几个新命令", () => {
+describe("设置服务：中转站的几个新命令", { skip: POSIX_ONLY }, () => {
   test("旧助手不认得（unknown-command）：四个都回 unavailable", async () => {
     await withRelayAnswers(
       (cmd) => ({ ok: false, error: { code: "unknown-command", message: `unknown cmd: ${cmd}` } }),

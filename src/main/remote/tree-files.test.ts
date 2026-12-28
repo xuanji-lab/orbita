@@ -5,7 +5,7 @@ import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { access, constants, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { REMOTE_FILE_DOWNLOAD_MAX_BYTES, REMOTE_FILE_PREVIEW_MAX_BYTES, type RemoteFileSource } from "../../shared/remote-files.ts";
 import type { RemoteOutputsSource } from "./outputs.ts";
 import { cacheFileName, downloadFile, outputReader, PreviewCache, previewKey, removeTree, treeReader, type RemoteFileReader, type RemoteFileState } from "./tree-files.ts";
@@ -70,11 +70,12 @@ describe("PreviewCache", () => {
     assert.equal(result.root, join(dir, "cache", "view"));
     assert.equal(result.fetched, true);
     assert.equal((await readFile(result.local, "utf8")), "# hello\n");
-    assert.equal(result.local.endsWith("/a.md"), true);
+    assert.equal(result.local.endsWith(`${sep}a.md`), true);
     const info = await stat(result.local);
-    assert.equal(info.mode & 0o222, 0);
+    if (process.platform !== "win32") assert.equal(info.mode & 0o222, 0);
     assert.equal(Math.round(info.mtimeMs), 1000);
-    if (process.getuid?.() !== 0) {
+    // 只读位是第二道：Windows 上目录只读位挡不住新建，那里由面板写通道拒（files/read-only-root.test.ts）
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
       await assert.rejects(writeFile(result.local, "x"));
       await assert.rejects(access(join(result.local, ".."), constants.W_OK));
       await assert.rejects(writeFile(join(result.root, "new.md"), "x"));

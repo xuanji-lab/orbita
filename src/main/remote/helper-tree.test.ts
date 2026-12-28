@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { REMOTE_FILE_CHUNK_BYTES, REMOTE_TREE_LIST_MAX, REMOTE_TREE_SCAN_MAX } from "../../shared/remote-files.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
 
 let root = "";
 let home = "";
@@ -104,7 +105,7 @@ async function setup(): Promise<void> {
 describe("tree-list", () => {
   beforeEach(setup);
 
-  test("一次回名字、类型、大小、时刻；点开头的在后、文件夹在前、名字不分大小写", async () => {
+  test("一次回名字、类型、大小、时刻；点开头的在后、文件夹在前、名字不分大小写", { skip: POSIX_ONLY }, async () => {
     const reply = await list(main());
     assert.equal(reply.ok, true, String(reply.error));
     const entries = entriesOf(reply);
@@ -120,7 +121,7 @@ describe("tree-list", () => {
     assert.equal(reply.data["truncated"], false);
   });
 
-  test("分批：offset / limit 切同一份顺序，total 是整个文件夹", async () => {
+  test("分批：offset / limit 切同一份顺序，total 是整个文件夹", { skip: POSIX_ONLY }, async () => {
     for (let i = 0; i < 25; i += 1) await writeFile(join(main(), "src", `f${String(i).padStart(2, "0")}.txt`), "x");
     const first = await list(join(main(), "src"), { offset: 0, limit: 10 });
     const second = await list(join(main(), "src"), { offset: 10, limit: 10 });
@@ -134,7 +135,7 @@ describe("tree-list", () => {
     assert.equal((await list(main(), { limit: 0 })).error, "invalid");
   });
 
-  test("附加文件夹是根；名单之外的根、根外的路径、.. 都不给", async () => {
+  test("附加文件夹是根；名单之外的根、根外的路径、.. 都不给", { skip: POSIX_ONLY }, async () => {
     const reply = await list(attached(), {}, attached());
     assert.deepEqual(entriesOf(reply).map((entry) => entry.name), ["labels.csv"]);
     assert.equal((await list(outside(), {}, outside())).error, "forbidden");
@@ -143,7 +144,7 @@ describe("tree-list", () => {
     assert.equal((await runHelper("tree-list", { dir: outside(), root: outside(), path: outside(), offset: 0, limit: 10 })).error, "unknown-workspace");
   });
 
-  test("别的工作区的文件夹、谁的都不是的文件夹，当根就拒：拒在根这一关", async () => {
+  test("别的工作区的文件夹、谁的都不是的文件夹，当根就拒：拒在根这一关", { skip: POSIX_ONLY }, async () => {
     for (const rootDir of [neighbour(), outside()]) {
       const reply = await list(rootDir, {}, rootDir);
       assert.equal(reply.error, "forbidden");
@@ -153,7 +154,7 @@ describe("tree-list", () => {
     }
   });
 
-  test("路径用 .. 走出自己的根：走到同一工作区的另一个根、走到 /etc，都拒在「不在根里」这一关", async () => {
+  test("路径用 .. 走出自己的根：走到同一工作区的另一个根、走到 /etc，都拒在「不在根里」这一关", { skip: POSIX_ONLY }, async () => {
     const sideways = await read(join(main(), "..", "..", "data", "cifar10", "labels.csv"), 0, 10);
     assert.equal(sideways.error, "forbidden");
     assert.match(String(sideways.message), /not inside its root/);
@@ -162,7 +163,7 @@ describe("tree-list", () => {
     assert.match(String(up.message), /not inside its root/);
   });
 
-  test("一个文件夹超过 5 万个名字：数到 5 万停，truncated、total 5 万", async () => {
+  test("一个文件夹超过 5 万个名字：数到 5 万停，truncated、total 5 万", { skip: POSIX_ONLY }, async () => {
     const big = join(main(), "big");
     await mkdir(big);
     execFileSync("python3", ["-c", "import os,sys\nfor i in range(int(sys.argv[2])): open(os.path.join(sys.argv[1], 'f%06d' % i), 'w').close()", big, String(REMOTE_TREE_SCAN_MAX + 1)]);
@@ -172,7 +173,7 @@ describe("tree-list", () => {
     assert.equal(entriesOf(reply).length, 10);
   });
 
-  test("软链：指到根外的列成 symlink、点不进去；指到根里的照它指的那种列", async () => {
+  test("软链：指到根外的列成 symlink、点不进去；指到根里的照它指的那种列", { skip: POSIX_ONLY }, async () => {
     await symlink(outside(), join(main(), "escape"));
     await symlink(join(outside(), "secret.txt"), join(main(), "secret-link.txt"));
     await symlink(join(attached(), "labels.csv"), join(main(), "labels-link.csv"));
@@ -191,7 +192,7 @@ describe("tree-list", () => {
     assert.equal(Buffer.from(String(through.data["data"]), "base64").toString(), "a,b\n1,2\n");
   });
 
-  test("管道列成 other；名字不是 UTF-8 的换成替换符、标 nameOk=false；名字里有换行照列", async () => {
+  test("管道列成 other；名字不是 UTF-8 的换成替换符、标 nameOk=false；名字里有换行照列", { skip: POSIX_ONLY }, async () => {
     execFileSync("mkfifo", [join(main(), "pipe")]);
     await writeFile(Buffer.concat([Buffer.from(main() + "/bad-"), Buffer.from([0xff, 0xfe]), Buffer.from(".txt")]), "x");
     await writeFile(join(main(), "two\nlines.txt"), "x");
@@ -204,7 +205,7 @@ describe("tree-list", () => {
     assert.equal((await read(join(main(), "pipe"), 0, 10)).error, "not-file");
   });
 
-  test("读不了的文件夹回 permission；不在了回 not-found；是文件回 not-directory", { skip: process.getuid?.() === 0 }, async () => {
+  test("读不了的文件夹回 permission；不在了回 not-found；是文件回 not-directory", { skip: POSIX_ONLY || process.getuid?.() === 0 }, async () => {
     await mkdir(join(main(), "locked"));
     await chmod(join(main(), "locked"), 0o000);
     assert.equal((await list(join(main(), "locked"))).error, "permission");
@@ -220,7 +221,7 @@ describe("tree-list", () => {
   });
 });
 
-describe("tree-read", () => {
+describe("tree-read", { skip: POSIX_ONLY }, () => {
   beforeEach(setup);
 
   test("按块取；length 0 只回大小、时刻与签名", async () => {

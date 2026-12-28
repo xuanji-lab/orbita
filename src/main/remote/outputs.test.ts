@@ -12,7 +12,7 @@ import type { RemoteOutput, RemoteOutputDownloadProgress } from "../../shared/re
 import type { RemoteSessionRef, RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { downloadOutput, OutputReadError, parseChunk, parseHelperOutput, RemoteOutputsService, type OutputChunk, type RemoteOutputsSource } from "./outputs.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 const REF: RemoteSessionRef = { host: "gpubox", dir: "/srv/x", sessionId: "11111111-1111-4111-8111-111111111111", mirror: { linkId: "lk-0123456789abcdef" } };
 const ID = "0123456789abcdef";
@@ -168,7 +168,7 @@ describe("助手回的东西当不可信", () => {
   });
 });
 
-describe("经真的助手：在互联电脑上跑的会话写过的文件", () => {
+describe("经真的助手：在互联电脑上跑的会话写过的文件", { skip: POSIX_ONLY }, () => {
   let rig: TestRig;
   const SID = "33333333-3333-4333-8333-333333333333";
   const ME = "aa".repeat(16);

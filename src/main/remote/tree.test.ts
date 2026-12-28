@@ -11,7 +11,7 @@ import type { RemoteTreePlace } from "../../shared/remote-files.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { FileReadError, parseFileChunk, parseTreeEntry, parseTreeList, placeAllowed, RemoteTreeService, treeFailureOf, fileFailureOf } from "./tree.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 function snapshotOf(dir: string, attached: string[] | undefined): RemoteSnapshot {
   return {
@@ -106,7 +106,7 @@ describe("placeAllowed", () => {
   });
 });
 
-describe("RemoteTreeService（经真的助手）", () => {
+describe("RemoteTreeService（经真的助手）", { skip: POSIX_ONLY }, () => {
   let rig: TestRig;
   beforeEach(async () => {
     rig = await makeTestRig();

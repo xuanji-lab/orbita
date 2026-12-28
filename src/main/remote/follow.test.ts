@@ -8,7 +8,7 @@ import type { RemoteConfig } from "./config.ts";
 import { FollowStream, followRequest, parseFollowEvent, type FollowEvent } from "./follow.ts";
 import { ensureHelper } from "./helper-client.ts";
 import type { SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
-import { helperRequestOf, installStreamingFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, installStreamingFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { ViewCache, type ViewCacheKey } from "./view-cache.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { NO_NOTES } from "./notes.ts";
@@ -163,7 +163,7 @@ function mergedRecords(pushes: RemoteTranscriptUpdate[]): RemoteRecord[] {
   return records;
 }
 
-describe("助手 follow（真 python 跑内嵌源码）", () => {
+describe("助手 follow（真 python 跑内嵌源码）", { skip: POSIX_ONLY }, () => {
   test("hello → 新行 → 心跳；本机断开（kill）后远端 follow 自己退出", async () => {
     const rig = await makeRig();
     try {
@@ -285,7 +285,7 @@ async function replyPlan(rig: Rig, pieces: string[], options: { gap?: number; th
   return steps;
 }
 
-describe("RemoteChatService 流式跟随", () => {
+describe("RemoteChatService 流式跟随", { skip: POSIX_ONLY }, () => {
   test("停下没写完的一轮：停下那一刻写出来的半截回复留着（partial.stopped），下一轮开始时清掉", async () => {
     const rig = await makeRig();
     const chat = rig.makeChat(rig.rig.stream);
@@ -625,7 +625,7 @@ describe("RemoteChatService 流式跟随", () => {
   });
 });
 
-describe("拉取在飞时 follow 先到（轮询与 follow 交错）", () => {
+describe("拉取在飞时 follow 先到（轮询与 follow 交错）", { skip: POSIX_ONLY }, () => {
 
   /** 视图手里的会话文件行（私有状态，只给这里查不变式） */
   function viewLines(chat: RemoteChatService): string[] {
@@ -769,7 +769,7 @@ describe("FollowStream 退避", () => {
   });
 });
 
-describe("回合结束 / 被停之后跟随仍在", () => {
+describe("回合结束 / 被停之后跟随仍在", { skip: POSIX_ONLY }, () => {
   test("界面式流程（发话后重看、停后重看）：回合正常结束与被停之后，follow 都还连着、新行照推", async () => {
     const rig = await makeRig();
     const tap = tapStreamer(rig.rig.stream);
@@ -819,7 +819,7 @@ describe("回合结束 / 被停之后跟随仍在", () => {
   });
 });
 
-describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", () => {
+describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", { skip: POSIX_ONLY }, () => {
   const OFFLINE_STDERR = "ssh: connect to host example.com port 22: Connection refused";
 
   /** 可控的网络：offline 时一次性调用回 ssh 255、长连接立刻断；hold 在场时第一次读会话的调用扣住 */

@@ -263,7 +263,7 @@ describe("经终端装的四家", () => {
     { agent: "antigravity", url: "https://antigravity.google/cli/install.sh", pipe: "bash", rel: ".local/bin/agy", opens: true },
   ];
   for (const each of runs) {
-    test(`真用 sh 跑 ${each.agent} 那一段（curl 换成桩）：装到 ~/${each.rel}，${each.opens ? "接着打开它" : "不再打开"}，最后才有标记`, () => {
+    test(`真用 sh 跑 ${each.agent} 那一段（curl 换成桩）：装到 ~/${each.rel}，${each.opens ? "接着打开它" : "不再打开"}，最后才有标记`, { skip: process.platform === "win32" }, () => {
       const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
       try {
         const home = join(root, "home");
@@ -289,7 +289,7 @@ describe("经终端装的四家", () => {
     });
   }
 
-  test("安装脚本没装上时也打出标记：卡照样再查一次，看到的还是没有", () => {
+  test("安装脚本没装上时也打出标记：卡照样再查一次，看到的还是没有", { skip: process.platform === "win32" }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       const stub = join(root, "bin");

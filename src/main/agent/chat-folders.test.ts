@@ -180,11 +180,11 @@ describe("read_office / edit_office（C3 / C4 主进程这一侧）", () => {
     await writeFile(join(own, "a.xlsx"), "x");
     await writeFile(join(sessions.attachmentsPath(CHAT), "u1", "report.xlsx"), "x");
     await writeFile(join(papers, "b.xlsx"), "x");
-    await symlink(join(papers, "b.xlsx"), join(own, "link.xlsx"));
+    const fileLink = await symlink(join(papers, "b.xlsx"), join(own, "link.xlsx"), "file").then(() => true, () => false);
     assert.equal((await ask(join(own, "a.xlsx"), "edit")).ok, true);
     assert.equal((await ask(join(sessions.attachmentsPath(CHAT), "u1", "report.xlsx"), "edit")).ok, false);
     assert.equal((await ask(join(papers, "b.xlsx"), "edit")).ok, false);
-    assert.equal((await ask(join(own, "link.xlsx"), "edit")).ok, false);
+    if (fileLink) assert.equal((await ask(join(own, "link.xlsx"), "edit")).ok, false);
   });
 });
 
@@ -224,7 +224,7 @@ describe("转交给智能体（C9）", () => {
     await mkdir(join(own, "downloads"), { recursive: true });
     await writeFile(join(own, "summary.md"), "# s\n");
     await writeFile(join(own, "downloads", "paper.pdf"), "pdf");
-    await symlink(join(papers, "a.md"), join(own, "link.md"));
+    await symlink(join(papers, "a.md"), join(own, "link.md"), "file").catch(() => undefined);
     const refs = await carryChatFiles((id) => sessions.workbenchPath(id), CHAT, TASK);
     const target = join(sessions.workbenchPath(TASK), HANDOFF_FOLDER);
     assert.deepEqual(refs, [

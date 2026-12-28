@@ -281,7 +281,7 @@ describe("手动那几步（旧助手、装不了）", () => {
     strictEqual(shown(ran)[5], "tunnel:done You ran it");
   });
 
-  it("交给终端的转发命令是一行，写出来的服务文件与手抄的那份字节相同；装不了的那种只是那一行 ssh", () => {
+  it("交给终端的转发命令是一行，写出来的服务文件与手抄的那份字节相同；装不了的那种只是那一行 ssh", { skip: process.platform === "win32" }, () => {
     const remote = relayTunnelRemote(TARGET, true);
     ok(remote !== null && !remote.includes("\n"));
     const printf = remote.split(" && ").find((part) => part.startsWith("printf"));

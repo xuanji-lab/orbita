@@ -5,8 +5,9 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
 
-describe("探测找得到官方安装脚本装的 Claude Code", () => {
+describe("探测找得到官方安装脚本装的 Claude Code", { skip: POSIX_ONLY }, () => {
   test("~/.local/bin/claude 是指向 ~/.local/share/claude/versions/ 的链接、PATH 里没有它（ssh 起的非交互命令）：照样找到", () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-claude-path-"));
     try {

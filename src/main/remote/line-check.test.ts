@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { LINE_CHECK_BUDGET_MS, LINE_ECHO_TIMEOUT_MS, LINE_READY_TIMEOUT_MS, type LineCheckDone, type TailscalePath } from "../../shared/remote-line.ts";
 import { ECHO_COMMAND, ECHO_READY, lineCheckSshArgs, measureLine, type MeasureDeps, type MeasureTarget } from "./line-check.ts";
 import { buildSshStreamArgs, type SshDuplex, type SshDuplexer, type SshStreamExit, type SshStreamRequest } from "./ssh-exec.ts";
-import { makeTestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig } from "./test-rig.ts";
 
 /** 计时器是假的时也有上限：setImmediate 不受 mock，转 200 圈还没落定就报错，不把整套测试挂住 */
 async function settledSoon<T>(promise: Promise<T>, what: string): Promise<T> {
@@ -331,7 +331,7 @@ describe("回声命令本身", () => {
     assert.equal(ECHO_COMMAND.includes("helper-"), false);
   });
 
-  test("真跑一遍（本机 sh + python3 扮演互联电脑）：十次都回来", async (t) => {
+  test("真跑一遍（本机 sh + python3 扮演互联电脑）：十次都回来", { skip: POSIX_ONLY }, async (t) => {
     const rig = await makeTestRig();
     t.after(() => rig.cleanup());
     const result = await measureLine(DIRECT, { duplex: rig.stream, tailscale: () => Promise.resolve({ path: "unknown" }) });
@@ -342,7 +342,7 @@ describe("回声命令本身", () => {
     assert.ok(done.medianMs !== null && done.medianMs < LINE_ECHO_TIMEOUT_MS);
   });
 
-  test("回声程序读到 stdin EOF 当场退；最多回 40 行", async (t) => {
+  test("回声程序读到 stdin EOF 当场退；最多回 40 行", { skip: POSIX_ONLY }, async (t) => {
     const rig = await makeTestRig();
     t.after(() => rig.cleanup());
     const closed = await rig.exec({ target: "local", command: ECHO_COMMAND, stdin: "", timeoutMs: 5_000 });
@@ -354,7 +354,7 @@ describe("回声命令本身", () => {
     assert.equal(flood.stdout, [ECHO_READY, ...lines.slice(0, 40)].map((line) => `${line}\n`).join(""));
   });
 
-  test("远端没有 python3：no-echo", async (t) => {
+  test("远端没有 python3：no-echo", { skip: POSIX_ONLY }, async (t) => {
     const rig = await makeTestRig();
     t.after(() => rig.cleanup());
     await writeFile(join(rig.fakeBin, "python3"), "#!/bin/sh\necho 'python3: command not found' >&2\nexit 127\n", { mode: 0o755 });

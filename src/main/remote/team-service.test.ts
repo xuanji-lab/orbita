@@ -13,7 +13,7 @@ import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type Cloud
 import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { TeamService } from "./team-service.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
 
 const rigs: TestRig[] = [];
 after(async () => {
@@ -127,7 +127,7 @@ async function invitee(computers: Computer[], key: string, first: Computer): Pro
   });
 }
 
-describe("团队：建、加电脑、一份码邀请", () => {
+describe("团队：建、加电脑、一份码邀请", { skip: POSIX_ONLY }, () => {
   test("建团队、加两台：我在两台上是同一个 id、管理员；两台的名册一样", async () => {
     const { alex, teamId, gpu, lab } = await alexTeam();
     const team = only(await alex.service.list());
@@ -211,7 +211,7 @@ async function withSam(): Promise<{ alex: Device; sam: Device; teamId: string; g
   return { ...base, sam, samId };
 }
 
-describe("团队：角色与移除", () => {
+describe("团队：角色与移除", { skip: POSIX_ONLY }, () => {
   test("改角色存在团队上，每台一样", async () => {
     const { alex, sam, teamId, samId } = await withSam();
     ok(await alex.service.setRole(teamId, samId, "inviter"));
@@ -276,7 +276,7 @@ describe("团队：角色与移除", () => {
   });
 });
 
-describe("团队：一个账号一个团队、去掉一台电脑", () => {
+describe("团队：一个账号一个团队、去掉一台电脑", { skip: POSIX_ONLY }, () => {
   test("加的账号装着另一个团队：拒 other-team，本机什么都没写", async () => {
     const { alex, teamId, computers } = await alexTeam();
     const other = await computer("orbita-t2@labbox", [ALEX_KEY]);
@@ -307,7 +307,7 @@ describe("团队：一个账号一个团队、去掉一台电脑", () => {
   });
 });
 
-describe("团队：迁移（升级前的互联电脑）", () => {
+describe("团队：迁移（升级前的互联电脑）", { skip: POSIX_ONLY }, () => {
   test("两台设备先后升级：同一台电脑得到同一个团队 id，成员与角色都在，谁也不用重新加入；还没连上时是 provisional", async () => {
     const box = await computer("dev@gpubox", [ALEX_KEY, JO_KEY]);
     await mkdir(join(box.rig.home, ".orbita-shared"), { recursive: true });
@@ -351,7 +351,7 @@ function counting(exec: SshExecutor, cmd: string): { exec: SshExecutor; calls: s
   };
 }
 
-describe("团队：同步与改动的细节", () => {
+describe("团队：同步与改动的细节", { skip: POSIX_ONLY }, () => {
   test("一次同步里，第二台带来的改动也交回第一台（第二轮）", async () => {
     const { alex, sam, teamId, samId, gpu } = await withSam();
     ok(await alex.service.setRole(teamId, samId, "manager"));

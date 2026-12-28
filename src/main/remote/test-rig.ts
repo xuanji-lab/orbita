@@ -33,6 +33,9 @@ export interface TestRig {
   cleanup: () => Promise<void>;
 }
 
+/** 互联电脑那头只会是 Linux / macOS：靠 sh、python3、shebang 脚本扮演它的测试在 Windows 上跑不起来 */
+export const POSIX_ONLY: string | false = process.platform === "win32" ? "要 sh / python3 扮演互联电脑，Windows 上不跑" : false;
+
 /** 远端命令串里引用助手的只许这三种形状：探测、上传、`--stdin` 调用。请求（含人写的字）一个字节都不许进命令行 */
 const HELPER_PATH = String.raw`"\$HOME/\.orbita-shared/bin/helper-[0-9a-f]{12}\.py"`;
 const HELPER_COMMAND_SHAPES: readonly RegExp[] = [

@@ -4,7 +4,7 @@ import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -55,7 +55,7 @@ async function team(): Promise<void> {
 
 const RELAY = { host: "relay.example.net", port: 2222, account: "tunnel" };
 
-describe("助手：线路", () => {
+describe("助手：线路", { skip: POSIX_ONLY }, () => {
   test("还没定：probe 带回 route: null", async () => {
     await team();
     assert.equal(await probeRoute(), null);

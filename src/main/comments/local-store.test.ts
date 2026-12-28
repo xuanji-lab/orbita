@@ -43,7 +43,7 @@ describe("只有我看得到的评论：存在这台电脑上", () => {
       assert.equal(first?.text, "先记一笔");
       assert.equal(first?.by, null);
       assert.match(first?.id ?? "", /^[0-9a-f]{16}$/);
-      assert.equal((await stat(path)).mode & 0o777, 0o600);
+      if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
       assert.deepEqual(changed, [SESSION]);
       const reopened = new LocalCommentStore(path);
       assert.deepEqual(await reopened.list(SESSION), [first]);

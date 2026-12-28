@@ -12,7 +12,7 @@ import type { RemoteConfig } from "./config.ts";
 import { NO_NOTES } from "./notes.ts";
 import type { RunnerSource } from "./runner-install.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const ME_ID = testPersonId("a");
 const HOST = "本地扮演的服务器";
@@ -73,7 +73,7 @@ async function settled(rig: AgentRig, turnId: string): Promise<void> {
   );
 }
 
-describe("发话走自己的模型（RemoteChatService）", () => {
+describe("发话走自己的模型（RemoteChatService）", { skip: POSIX_ONLY }, () => {
   test("第一句：先放执行器（进度推出去，百分比从 0 到 ready），再起一轮；转录按 Orbita 的记录读出来", async () => {
     const model = await cannedModel([[{ text: "你好，我是假模型" }]]);
     const rig = await makeAgentRig(model.url);
