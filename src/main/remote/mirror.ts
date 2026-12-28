@@ -197,6 +197,8 @@ interface LinkRuntime {
   syncedAt: number | null;
   failures: number;
   slow: boolean;
+  /** 这一轮有离开共享的副本因为队友一直在写评论没删成：会话留在 dirty，过一会儿再试，不算关联出错 */
+  commentsBusy: boolean;
   alive: boolean;
   timer: unknown;
   timerKind: "debounce" | "backoff" | "heartbeat" | null;
@@ -788,6 +790,7 @@ export class MirrorService {
       syncedAt: null,
       failures: 0,
       slow: false,
+      commentsBusy: false,
       alive: true,
       timer: null,
       timerKind: null,
@@ -867,6 +870,14 @@ export class MirrorService {
       // 新记录不提前叫醒
       this.setTimer(rt, "backoff", heartbeatMs);
       return;
+    }
+    // 这一轮里又有别的改动（again）就照常合并后再跑，否则隔一档最长退避再试
+    if (rt.commentsBusy) {
+      rt.commentsBusy = false;
+      if (!rt.again) {
+        this.setTimer(rt, "debounce", backoffMs.at(-1) ?? 60_000);
+        return;
+      }
     }
     if (rt.again || rt.dirty.size > 0 || rt.staging.size > 0 || rt.filesDirty.size > 0) {
       rt.again = false;
@@ -1059,6 +1070,11 @@ export class MirrorService {
           : await this.call(rt, host, "mirror-remove", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk });
         this.handParked(rt, removed);
       } catch (error) {
+        if (takeBack && error instanceof HelperCallError && error.code === "comments-changed") {
+          for (const id of chunk) rt.dirty.add(id);
+          rt.commentsBusy = true;
+          continue;
+        }
         for (const id of [...batches.slice(index).flatMap((batch) => batch.chunk), ...queue]) rt.dirty.add(id);
         throw error;
       }

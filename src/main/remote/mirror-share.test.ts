@@ -105,6 +105,8 @@ interface Harness {
   localComments: LocalCommentStore;
   /** true = 本机存评论失败（盘满） */
   keepFails: boolean;
+  /** onChange 每次报的第一条关联的状态，按先后 */
+  seen: string[];
 }
 
 let h: Harness;
@@ -138,6 +140,7 @@ async function makeHarness(): Promise<Harness> {
     offline: false,
     localComments: new LocalCommentStore(join(rig.root, "taken-back-comments.json")),
     keepFails: false,
+    seen: [],
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
@@ -171,7 +174,10 @@ async function makeHarness(): Promise<Harness> {
     hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
     clientVersion: "0.0.0-test",
     exec,
-    onChange: (views) => (harness.views = views),
+    onChange: (views) => {
+      harness.views = views;
+      if (views[0] !== undefined) harness.seen.push(views[0].state);
+    },
     outputs: async (owner) =>
       Promise.all(
         (harness.outputs.get(owner.id) ?? []).map(async (path): Promise<LocalOutput> => {
@@ -857,6 +863,51 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
     assert.equal(h.calls.filter((cmd) => cmd === "comment-collect").length, 2);
     assert.deepEqual((await local(S1)).map((entry) => entry.id).sort(), [first, late].sort());
+    assert.deepEqual(await onCloud(linkId), []);
+  });
+
+  test("队友一直在写、几次收回都赶不上：副本与评论都留着，会话等下一轮，关联不报错；不写了下一轮删掉、评论全在本机", async () => {
+    const linkId = await twoShared();
+    const notes = [await post(SAM, linkId, S3, "先写的")];
+    let busy = true;
+    const done: { cmd: string; at: number }[] = [];
+    h.afterCall = async (cmd) => {
+      done.push({ cmd, at: Date.now() });
+      if (cmd === "comment-collect" && busy) notes.push(await post(SAM, linkId, S3, `又一条 ${String(notes.length)}`));
+    };
+    const since = h.seen.length;
+    await h.store.setKeepLocal(S3, true);
+    const collects = (): { cmd: string; at: number }[] => done.filter((entry) => entry.cmd === "comment-collect");
+    await waitFor(async () => collects().length >= 4, 8000, "second round of collect");
+    const refused = done.filter((entry) => entry.cmd === "mirror-remove")[2];
+    const next = collects()[3];
+    assert.ok(refused !== undefined && next !== undefined && next.at - refused.at >= 320, "第三次被拒之后隔一档最长退避（这里 320 ms）才再收，不是马上又收");
+    busy = false;
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "副本还在");
+    assert.ok((await onCloud(linkId)).length >= 4, "互联电脑上的评论一条没少");
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S3), 8000, "removed once the comments stop");
+    assert.deepEqual((await local(S3)).map((entry) => entry.id).sort(), [...notes].sort());
+    assert.deepEqual(await onCloud(linkId), []);
+    assert.ok(!h.seen.slice(since).includes("failing"), `关联没报过错：${h.seen.slice(since).join(",")}`);
+    await settledIdle();
+  });
+
+  test("停止共享时队友一直在写：报还没删、挂着停止共享，按退避很快再试（不是隔十分钟），不写了就删掉、评论全在本机", async () => {
+    const linkId = await twoShared();
+    const notes = [await post(SAM, linkId, S1, "先写的")];
+    let busy = true;
+    h.afterCall = async (cmd) => {
+      if (cmd === "comment-collect" && busy) notes.push(await post(SAM, linkId, S1, `又一条 ${String(notes.length)}`));
+    };
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.equal(h.views[0]?.state, "pending-unlink");
+    assert.equal(h.views[0]?.failure, null);
+    assert.equal(h.calls.filter((cmd) => cmd === "comment-collect").length, 3, "收了三次都赶不上就停手");
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "副本还在");
+    busy = false;
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 4000, "pending unlink retried on the short backoff");
+    assert.deepEqual(await sessionsOnCloud(linkId), []);
+    assert.deepEqual((await local(S1)).map((entry) => entry.id).sort(), [...notes].sort());
     assert.deepEqual(await onCloud(linkId), []);
   });
 
