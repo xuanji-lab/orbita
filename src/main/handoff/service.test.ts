@@ -485,6 +485,39 @@ describe("连不上", () => {
     assert.equal((await svc.views(PARENT))[0]?.unreachableSince, null);
   });
 
+  it("关着总开关时问不到：不记连不上、不起提醒的钟、不退避；开回来马上照常问", async () => {
+    const interconnect = createInterconnectSwitch(true);
+    const svc = new HandoffService({
+      store: new HandoffStore(join(dir, "handoffs.json")),
+      cloud,
+      channels,
+      sessions: { readMeta: (id) => Promise.resolve(metas.get(id) ?? null), recordPath: (id) => join(dir, "sessions", `${id}.jsonl`) },
+      broadcastChannel: (event) => channelEvents.push(event),
+      broadcast: (event) => events.push(event),
+      interconnect,
+      now: () => clock,
+      newId: () => {
+        ids += 1;
+        return `00000000-0000-4000-8000-${String(ids).padStart(12, "0")}`;
+      },
+    });
+    await startOne(svc);
+    interconnect.set(false);
+    cloud.hostDown.add("gpubox");
+    const changes = events.length;
+    clock += NOTICE_MS;
+    await svc.checkAll(false);
+    await svc.checkAll(false);
+    const view = (await svc.views(PARENT))[0];
+    assert.equal(view?.unreachableSince, null);
+    assert.equal(events.slice(changes).filter((event) => event.type === "unreachable-notice").length, 0);
+    interconnect.set(true);
+    const asked = cloud.asked.length;
+    await svc.checkAll(false);
+    assert.equal(cloud.asked.length, asked + 1, "没有因为关着那几次退避");
+    assert.equal((await svc.views(PARENT))[0]?.unreachableSince, clock, "开着连不上照记，从开着之后算");
+  });
+
   it("退避按台翻倍：连续连不上之后两分钟内不问、过了再问", async () => {
     const svc = service();
     await startOne(svc);

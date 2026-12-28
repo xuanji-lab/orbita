@@ -45,6 +45,7 @@ import type { SessionMeta } from "../../shared/session.ts";
 import type { ChannelStore } from "../channel/store.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { headStringField, scanJsonlLines } from "../jsonl-scan.ts";
+import { ALWAYS_ON, type InterconnectSwitch } from "../remote/interconnect-switch.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
 import { pickHandoffRunner, type LinkedClaudeCode, type OwnModelPick, type RunnerPick } from "./runner-pick.ts";
 import { UNSENT_TURN, type HandoffRecord, type HandoffStore } from "./store.ts";
@@ -79,6 +80,8 @@ export interface HandoffDeps {
   /** 这台设备的模型服务，按模型菜单的顺序；缺席 = 交接只认 Claude Code */
   providers?: () => Promise<readonly ProviderDto[]>;
   onRunning?: () => void;
+  /** 关着时问不到的那几条照原样留着：不记连不上、不起 24 小时提醒的钟、不退避 */
+  interconnect?: InterconnectSwitch;
   now?: () => number;
   newId?: () => string;
   token?: () => string;
@@ -594,6 +597,7 @@ export class HandoffService {
         outcome = { state: "unreachable", detail: cause instanceof Error ? cause.message : String(cause) };
       }
       const at = this.now();
+      if (outcome.state === "unreachable" && !(this.deps.interconnect ?? ALWAYS_ON).on()) break;
       if (outcome.state === "unreachable") {
         const failures = (this.hostBackoff.get(record.host)?.failures ?? 0) + 1;
         this.hostBackoff.set(record.host, { failures, nextAt: at + backoffDelay(failures) });

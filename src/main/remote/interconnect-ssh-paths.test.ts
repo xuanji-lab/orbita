@@ -7,13 +7,16 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HostKeyService } from "./host-key.ts";
-import { ALWAYS_ON, createInterconnectSwitch, gateAllSsh, INTERCONNECT_OFF_DETAIL, type InterconnectSwitchControl } from "./interconnect-switch.ts";
+import { serializeRemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { HostKeyService, trustRecordedHost } from "./host-key.ts";
+import { ALWAYS_ON, createInterconnectSwitch, gateAllSsh, gateExecutor, INTERCONNECT_OFF_DETAIL, type InterconnectSwitchControl } from "./interconnect-switch.ts";
 import { askTakenWithKey, redeemWithKey } from "./invite-redeem.ts";
 import { createLineCheckDuplexer, testLine } from "./line-check.ts";
 import { runLocal, runLocalWithInput, type LocalRunner, type LocalRunResult } from "./local-run.ts";
 import { RouteService } from "./route.ts";
-import { createSystemSshExecutor, createSystemSshStreamer, type SshStreamExit } from "./ssh-exec.ts";
+import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, type SshStreamExit } from "./ssh-exec.ts";
+import { TeamService } from "./team-service.ts";
+import { localTeamRecord, serializeTeamStore, stamp } from "./team-store.ts";
 
 let root = "";
 let savedPath: string | undefined;
@@ -39,6 +42,16 @@ function off(): InterconnectSwitchControl {
   gate = createInterconnectSwitch(false);
   gateAllSsh(gate);
   return gate;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(ok: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!ok()) {
+    if (Date.now() > until) assert.fail(`timed out waiting for ${what}`);
+    await sleep(10);
+  }
 }
 
 function exitOf(start: (onExit: (exit: SshStreamExit) => void) => void): Promise<SshStreamExit> {
@@ -148,5 +161,123 @@ describe("关着：每一个起 ssh 的地方都停在起进程之前", () => {
     if (!again.ok) return;
     assert.equal((await keys.trust(again.key.token)).ok, true);
     assert.match(await readFile(knownHosts, "utf8"), /^gpubox ssh-ed25519 /);
+  });
+});
+
+const ME = "ab".repeat(16);
+const WRITER = "pc-0123456789ab";
+const HOSTS: RemoteHostConfig[] = [
+  { id: "cloud-a", name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null, claudePath: null, me: { id: ME, name: "Alex" } },
+  { id: "cloud-b", name: "labbox", ssh: "dev@labbox", claudeConfigDir: null, claudePath: null, me: { id: ME, name: "Alex" } },
+];
+
+/** 一个团队、两台电脑（都记着主机指纹，所以同步前要核主机密钥） */
+async function teamOfTwo(name: string): Promise<{ configPath: string; teamsPath: string; home: string }> {
+  const dir = join(root, name);
+  await mkdir(dir, { recursive: true });
+  const configPath = join(dir, "remote.json");
+  await writeFile(configPath, serializeRemoteConfig({ hosts: HOSTS, links: [] }));
+  const record = localTeamRecord({ name: "实验室", me: { id: ME, name: "Alex" }, keys: [], writer: WRITER, now: 1, id: "tm-0123456789abcdef" });
+  record["computers"] = HOSTS.map((host, index) => ({
+    id: `pc-${String(index).repeat(12)}`,
+    name: stamp(host.name, WRITER, 5 + index * 3, 1),
+    addresses: stamp([host.ssh], WRITER, 6 + index * 3, 1),
+    fingerprints: stamp(["SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"], WRITER, 7 + index * 3, 1),
+  }));
+  const teamsPath = join(dir, "remote-teams.json");
+  await writeFile(
+    teamsPath,
+    serializeTeamStore({ teams: [{ record, me: ME, hosts: { "pc-000000000000": "cloud-a", "pc-111111111111": "cloud-b" }, seenAt: 1, writer: WRITER, invites: [] }] }),
+  );
+  return { configPath, teamsPath, home: join(dir, "home") };
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+describe("关之前就在飞的：关了之后走到的下一步也不起 ssh，被开关截断不算连不上", () => {
+  test("团队同步：第一台的回答还没回来就关了——第二台不核主机密钥、不连；谁都没记成连不上；不广播、团队的账不动", async () => {
+    const { configPath, teamsPath, home } = await teamOfTwo("in-flight-team");
+    const control = createInterconnectSwitch(true);
+    gateAllSsh(control);
+    const before = await readFile(teamsPath, "utf8");
+    const hold = deferred();
+    let calls = 0;
+    let callsAfterOff = 0;
+    const inner: SshExecutor = async () => {
+      calls += 1;
+      if (!control.on()) callsAfterOff += 1;
+      if (calls === 1) await hold.promise;
+      return { code: 255, stdout: "", stderr: "ssh: connect to host gpubox port 22: Connection timed out", timedOut: false, spawnError: null };
+    };
+    const ran: { file: string; spawnError: string | null; on: boolean }[] = [];
+    const spy: LocalRunner = async (file, args, timeoutMs) => {
+      const on = control.on();
+      const result = await runLocal(file, args, timeoutMs);
+      ran.push({ file, spawnError: result.spawnError, on });
+      return result;
+    };
+    const hostKeys = new HostKeyService({ home, tempRoot: root, run: spy });
+    let broadcasts = 0;
+    const team = new TeamService({
+      configPath,
+      exec: gateExecutor(control, inner),
+      storePath: teamsPath,
+      interconnect: control,
+      localKeys: () => Promise.resolve([]),
+      onChanged: () => {
+        broadcasts += 1;
+      },
+    });
+    team.attach({ trustHost: trustRecordedHost(hostKeys) });
+    const syncing = team.sync();
+    await waitFor(() => calls === 1, "第一台的那一问发出去");
+    const ranBeforeOff = ran.length;
+    control.set(false);
+    hold.resolve();
+    assert.equal((await syncing).ok, true);
+    assert.equal(callsAfterOff, 0, "关了之后没有再连任何一台");
+    assert.deepEqual(
+      ran.slice(ranBeforeOff).filter((each) => each.file === "ssh" && each.spawnError !== INTERCONNECT_OFF_DETAIL),
+      [],
+      "关了之后的主机密钥核对没起 ssh",
+    );
+    assert.equal(broadcasts, 0);
+    assert.equal(await readFile(teamsPath, "utf8"), before);
+    const contacts = (await team.list()).teams.flatMap((each) => each.computers.map((computer) => computer.contact.state));
+    assert.deepEqual(contacts, ["unknown", "unknown"], "被开关截断的那一问不算连不上");
+  });
+
+  test("团队：关着那段之后开回来，马上同步一轮，不等下一个排期（5 分钟）", async () => {
+    const { configPath, teamsPath } = await teamOfTwo("back-on");
+    const control = createInterconnectSwitch(true);
+    gateAllSsh(control);
+    let calls = 0;
+    const team = new TeamService({
+      configPath,
+      exec: gateExecutor(control, async () => {
+        calls += 1;
+        return { code: 255, stdout: "", stderr: "ssh: connect to host gpubox port 22: Connection timed out", timedOut: false, spawnError: null };
+      }),
+      storePath: teamsPath,
+      interconnect: control,
+      localKeys: () => Promise.resolve([]),
+    });
+    const stop = team.startSchedule(10, 600_000);
+    try {
+      await waitFor(() => calls >= 2, "首轮同步");
+      await sleep(100);
+      control.set(false);
+      const seen = calls;
+      await sleep(100);
+      assert.equal(calls, seen);
+      control.set(true);
+      await waitFor(() => calls > seen, "开回来马上同步", 3_000);
+    } finally {
+      stop();
+    }
   });
 });

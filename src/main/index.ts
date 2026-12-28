@@ -983,6 +983,7 @@ void app.whenReady().then(async () => {
     broadcast: broadcastHandoffEvent,
     providers: () => providers.list(),
     onRunning: () => handoffWatcher.ensure(),
+    interconnect,
   });
   const handoffWatcher = new HandoffWatcher(handoffs, undefined, interconnect);
   registerHandoffIpc(handoffs);
