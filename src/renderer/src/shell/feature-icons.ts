@@ -18,8 +18,8 @@ export const FEATURE_ICON = {
   task: "clipboard-list",
   /** 状态卡：对话区右上角收起时那颗钮与卡头（2026-11-23 用户：与「这条任务」、会话胶囊撞了） */
   status: "gauge",
-  /** 记忆库：右栏入口、「用到 N 条记忆」chip、审查面板的记忆页签与空态 */
-  memory: "notebook-text",
+  /** 记忆：功能卡、设置页签「记忆库」、「用到 N 条记忆」chip、对话里记忆工具那一行、状态卡、审查面板的记忆页签与空态 */
+  memory: "brain",
   /** 自动化：面板标题与空态、聊天里建自动化的卡与唤醒行、周看板的排定运行 */
   automation: "alarm-clock",
   /** 插件：右栏入口、设置页签、插件页头、安装行 */
@@ -54,8 +54,10 @@ export const FEATURE_ICON = {
   settings: "settings",
   /** 通知（右栏铃铛与通知卡空态） */
   bell: "bell",
-  paper: "book",
-  office: "file-spreadsheet",
+  /** 论文工具：功能卡、设置页签「LaTeX 论文」 */
+  paper: "sigma",
+  /** Office 文件：功能卡（文件树与预览里表格 / Word 文件的类型图标不走表） */
+  office: "briefcase-business",
   interconnect: "blend",
   externalSessions: "messages-square",
   /** 不打岔：状态卡上的开关与收起小钮上的标记（子会话回报先攒着、不自己开轮） */

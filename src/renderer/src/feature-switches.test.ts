@@ -133,9 +133,17 @@ describe("功能卡的图标 = 这个功能在别处入口的图标", () => {
   const tabIcon = (id: SettingsTab): string | undefined => SETTINGS_TABS.find((tab) => tab.id === id)?.icon;
   const card = (id: string): string | undefined => FEATURE_SWITCHES.find((feature) => feature.id === id)?.icon;
 
-  it("设置页签：记忆、浏览器、互联", () => {
-    deepStrictEqual([card("memory"), card("browser"), card("interconnect")], [tabIcon("memory"), tabIcon("browser"), tabIcon("cloud")]);
+  it("设置页签：记忆、浏览器、LaTeX 论文、互联", () => {
+    deepStrictEqual(
+      [card("memory"), card("browser"), card("paper"), card("interconnect")],
+      [tabIcon("memory"), tabIcon("browser"), tabIcon("latex"), tabIcon("cloud")],
+    );
     strictEqual(card("interconnect"), "blend");
+  });
+
+  it("做好的卡两两不同图标", () => {
+    const built = FEATURE_SWITCHES.filter((feature) => feature.built);
+    strictEqual(new Set(built.map((feature) => feature.icon)).size, built.length, built.map((feature) => `${feature.id}:${feature.icon}`).join(" "));
   });
 
   it("右栏入口：自动化、子会话、文档、终端、浏览器", () => {

@@ -47,7 +47,7 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "memory", icon: FEATURE_ICON.memory },
   { id: "computer-use", icon: "monitor" },
   // LaTeX 论文：环境自检（preflight）面板
-  { id: "latex", icon: FEATURE_ICON.files },
+  { id: "latex", icon: FEATURE_ICON.paper },
   { id: "experimental", icon: "flask-conical" },
 ];
 

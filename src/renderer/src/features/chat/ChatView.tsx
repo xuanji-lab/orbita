@@ -6053,7 +6053,7 @@ function stepIcon(toolName: string, input: unknown, skills: SkillMeta[]): IconNa
     case "memory_search":
     case "memory_revise":
     case "memory_retire":
-      return "brain";
+      return FEATURE_ICON.memory;
     case "automation_create":
     case "automation_list":
     case "automation_cancel":
