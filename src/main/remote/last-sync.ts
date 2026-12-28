@@ -2,13 +2,17 @@
  * 每台互联电脑上一次同步到的侧栏名单，存在本机：连不上时、重启后侧栏照样列得出来。
  * 看过哪些留言不靠它（RemoteService 每次按本机记的看过重新盖）。读回来时主机名换成 remote.json 里现在的名字（键是 id）。
  * 内容没变时至多一分钟写一次，只为让重启后「上次同步于多久前」不至于旧太多。读到坏的就删掉、当没有。
+ * 快照类型里可有可无的字段：读回来认得就留、形状不对只丢那一个字段（老文件没有它们照样读）
  */
 import { createHash } from "node:crypto";
 import { readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import type { RemoteNote, RemoteWorkspaceNotes } from "../../shared/remote-notes.ts";
+import { parseLinkedSubInfo } from "../../shared/linked-sub.ts";
+import { parseRemoteAgentInfo } from "../../shared/remote-agent.ts";
+import { isNoteAnchor, type RemoteNote, type RemoteWorkspaceNotes } from "../../shared/remote-notes.ts";
 import type { RemoteAuthor, RemoteSessionSummary, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
+import { parseHelperAttached } from "./source.ts";
 
 /** 文件格式版本：改了存的东西就加一，旧的一律当坏的删掉 */
 const VERSION = 1;
@@ -61,7 +65,20 @@ function parseSession(raw: unknown, host: string): RemoteSessionSummary | null {
   const lastActiveAt = time(raw, "lastActiveAt");
   const author = parseAuthor(Reflect.get(raw, "author"));
   if (dir === null || id === null || title === null || state === null || !STATES.includes(state) || lastActiveAt === null || author === undefined) return null;
-  const session: RemoteSessionSummary = { host, dir, id, title, author, state: state as RemoteSessionSummary["state"], lastActiveAt };
+  const agent = parseRemoteAgentInfo(Reflect.get(raw, "agent"));
+  const sub = parseLinkedSubInfo(Reflect.get(raw, "sub"));
+  const session: RemoteSessionSummary = {
+    host,
+    dir,
+    id,
+    title,
+    author,
+    state: state as RemoteSessionSummary["state"],
+    lastActiveAt,
+    ...(Reflect.get(raw, "byAgent") === true ? { byAgent: true as const } : {}),
+    ...(agent === null ? {} : { agent }),
+    ...(sub === null ? {} : { sub }),
+  };
   const origin: unknown = Reflect.get(raw, "origin");
   if (origin === undefined) return session;
   if (!isRecord(origin) || Reflect.get(origin, "kind") !== "mirror") return null;
@@ -72,9 +89,19 @@ function parseSession(raw: unknown, host: string): RemoteSessionSummary | null {
   if (linkId === null || syncedAt === null || typeof ownerOnline !== "boolean" || typeof readable !== "boolean") return null;
   const archived = Reflect.get(origin, "archived") === true;
   const chat = Reflect.get(origin, "chat") === true;
+  const referred = Reflect.get(origin, "referred") === true;
   return {
     ...session,
-    origin: { kind: "mirror", linkId, syncedAt, ownerOnline, readable, ...(archived ? { archived: true as const } : {}), ...(chat ? { chat: true as const } : {}) },
+    origin: {
+      kind: "mirror",
+      linkId,
+      syncedAt,
+      ownerOnline,
+      readable,
+      ...(archived ? { archived: true as const } : {}),
+      ...(chat ? { chat: true as const } : {}),
+      ...(referred ? { referred: true as const } : {}),
+    },
   };
 }
 
@@ -101,7 +128,26 @@ function parseNote(raw: unknown): RemoteNote | null {
   const doneAt = rawDoneAt === null ? null : time(raw, "doneAt");
   if (id === null || from === null || to === null || text === null || at === null || (about !== null && typeof about !== "string")) return null;
   if ((state !== "open" && state !== "done") || (rawDoneBy !== null && doneBy === null) || (rawDoneAt !== null && doneAt === null)) return null;
-  return { id, from, to, text, at, about, state, doneBy, doneAt, seen: Reflect.get(raw, "seen") === true };
+  const anchor: unknown = Reflect.get(raw, "anchor");
+  const thread = str(raw, "thread");
+  const re = str(raw, "re");
+  const link = str(raw, "link");
+  return {
+    id,
+    from,
+    to,
+    text,
+    at,
+    about,
+    state,
+    doneBy,
+    doneAt,
+    seen: Reflect.get(raw, "seen") === true,
+    ...(isNoteAnchor(anchor) ? { anchor: { turn: anchor.turn, role: anchor.role, text: anchor.text, before: anchor.before, after: anchor.after } } : {}),
+    ...(thread === null ? {} : { thread }),
+    ...(re === null ? {} : { re }),
+    ...(link === null ? {} : { link }),
+  };
 }
 
 function parseNotes(raw: unknown): RemoteWorkspaceNotes | null {
@@ -133,6 +179,7 @@ function parseWorkspace(raw: unknown, host: string, syncedAt: number): RemoteWor
   const me: unknown = Reflect.get(raw, "me");
   const rawSessions: unknown = Reflect.get(raw, "sessions");
   const notes = parseNotes(Reflect.get(raw, "notes"));
+  const attached = parseHelperAttached(Reflect.get(raw, "attached"));
   if (id === null || dir === null || name === null || (me !== null && typeof me !== "string") || !Array.isArray(rawSessions) || notes === null) return null;
   const sessions: RemoteSessionSummary[] = [];
   for (const entry of rawSessions) {
@@ -150,6 +197,9 @@ function parseWorkspace(raw: unknown, host: string, syncedAt: number): RemoteWor
     connection: { status: "online", syncedAt },
     sessions,
     notes,
+    ...(attached === null ? {} : { attached }),
+    ...(Reflect.get(raw, "sessionEdits") === true ? { sessionEdits: true as const } : {}),
+    ...(Reflect.get(raw, "sessionRefs") === true ? { sessionRefs: true as const } : {}),
   };
 }
 
