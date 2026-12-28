@@ -54,9 +54,9 @@ describe("工作区的共享菜单：一句话，再选工作区", () => {
     );
     equal(items.filter((item) => item.fact === true).length, 1);
     equal(items[0]?.label, zh.share.title);
-    equal(items[1]?.label, "这个工作区里的对话，现在的和以后的，都传一份只读副本：文件不过去，队友也不能在那边接着做。");
+    equal(items[1]?.label, "这个工作区里的对话，现在的和以后的，连同它们的产物，都传一份只读副本：工作区里别的文件不过去，队友也不能在那边接着做。");
     equal(items[3]?.label, "选一个工作区");
-    equal(menu({}, en)[1]?.label, "A read-only copy of every conversation in this workspace, now and later, goes over: files stay here, and teammates can't carry on with them there.");
+    equal(menu({}, en)[1]?.label, "A read-only copy of every conversation in this workspace, now and later, goes over with its outputs: other files in the workspace stay here, and teammates can't carry on with them there.");
   });
 
   it("「先起名」「连不上」照旧：连不上的灰着，没起名的去设置", () => {

@@ -5373,7 +5373,7 @@ export const zh: Messages = {
     otherSession: "读了另一条会话，内容没有同步过来。",
     otherSessionTip: "它读的那条会话不一定共享了，读到的内容只留在主人的电脑上。",
     localPanel: (where: string, what: string) => `这条会话${where}运行，这里的${what}是本机的，和它无关。`,
-    localPanelHint: "同步的只有对话，文件留在那台电脑上。",
+    localPanelHint: "传上来的只有对话和它的产物，别的文件留在那台电脑上。",
     refNameOnly: (title: string) => `这里只给了「${title}」的名字，那条会话没有开给你。`,
     refElsewhere: (title: string) => `「${title}」在另一台互联电脑上，引用从不在这里打开它。`,
     refGone: (title: string) => `「${title}」现在打不开：还没同步过来，或主人收回了。`,
@@ -6608,7 +6608,7 @@ export const zh: Messages = {
   share: {
     action: "共享到互联电脑",
     title: "把这个工作区共享到互联电脑",
-    fact: "这个工作区里的对话，现在的和以后的，都传一份只读副本：文件不过去，队友也不能在那边接着做。",
+    fact: "这个工作区里的对话，现在的和以后的，连同它们的产物，都传一份只读副本：工作区里别的文件不过去，队友也不能在那边接着做。",
     pick: "选一个工作区",
     noTargets: "你的互联电脑上还没有工作区。先在侧栏「互联」里新建一个。",
     offline: "连不上",
@@ -6666,6 +6666,6 @@ export const zh: Messages = {
   },
   linkedShare: {
     action: "共享到互联电脑…",
-    fact: "只传一份只读的对话副本：文件不过去，队友也不能在那边接着做。",
+    fact: "只传一份只读的对话副本，连同这条会话的产物：别的文件不过去，队友也不能在那边接着做。",
   },
 };

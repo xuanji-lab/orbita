@@ -5691,7 +5691,7 @@ export const en = {
     otherSession: "Read another session; its content was not synced.",
     otherSessionTip: "The session it read may not be shared, so what it read stays on the owner's computer.",
     localPanel: (where: string, what: string) => `This session runs ${where}; the ${what} here are this computer's and have nothing to do with it.`,
-    localPanelHint: "Only the conversation is synced; files stay on that computer.",
+    localPanelHint: "Only the conversation and its outputs come over; other files stay on that computer.",
     /** 副本里一条引用打不开时，点它说为什么（share 属性，shared/task-ref.ts） */
     refNameOnly: (title: string) => `Only the name of "${title}" was shared here; the session itself wasn't opened to you.`,
     refElsewhere: (title: string) => `"${title}" lives on another linked computer; a reference never opens it here.`,
@@ -6990,7 +6990,7 @@ export const en = {
   share: {
     action: "Share to a linked computer",
     title: "Share this workspace to a linked computer",
-    fact: "A read-only copy of every conversation in this workspace, now and later, goes over: files stay here, and teammates can't carry on with them there.",
+    fact: "A read-only copy of every conversation in this workspace, now and later, goes over with its outputs: other files in the workspace stay here, and teammates can't carry on with them there.",
     pick: "Pick a workspace",
     noTargets: "No workspaces on your linked computers yet. Create one under Interconnect in the sidebar first.",
     offline: "unreachable",
@@ -7048,7 +7048,7 @@ export const en = {
   },
   linkedShare: {
     action: "Share to a linked computer…",
-    fact: "Only a read-only copy of the conversation goes over: files stay here, and teammates can't carry on with it there.",
+    fact: "Only a read-only copy of the conversation goes over, with this session's outputs: other files stay here, and teammates can't carry on with it there.",
   },
 };
 
