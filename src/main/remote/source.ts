@@ -236,6 +236,8 @@ export interface HostListing {
   dir: string;
   /** 会话或副本有一样到了上限：没列出来的不等于不在 */
   capped: boolean;
+  /** 列出来的会话 id（不含副本） */
+  sessions: readonly string[];
 }
 
 /** 助手 list 每个共享工作区最多回这么多条 Claude Code 会话、这么多条副本（helper.ts 的 MAX_SESSIONS_PER_WORKSPACE） */
@@ -374,6 +376,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
         synced.result.workspaces.map((workspace) => ({
           dir: workspace.dir,
           capped: workspace.sessions.length >= HELPER_LIST_CAP || workspace.mirrors.length >= HELPER_LIST_CAP,
+          sessions: workspace.sessions.map((session) => session.id),
         })),
       );
       for (const workspace of synced.result.workspaces) {

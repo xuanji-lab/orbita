@@ -46,13 +46,16 @@ export interface RemoteServiceDeps {
   onHostUnreachable?: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
   /** 这一轮同步连上了的每一台 */
   onHostReached?: (host: RemoteHostConfig) => void;
+  /** 这一轮同步上了的那几台各自列出了什么（at = 这一轮开始的时刻）；同步到一半关了互联的那一轮不报 */
+  onHostsListed?: (listed: readonly { hostId: string; listing: readonly HostListing[] }[], at: number) => void;
   /** 不给 = 一直开着 */
   interconnect?: InterconnectSwitch;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "interconnect">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "interconnect">> & {
     exec: SshExecutor;
+    onHostsListed: (listed: readonly { hostId: string; listing: readonly HostListing[] }[], at: number) => void;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     onHostReached: (host: RemoteHostConfig) => void;
     loadConfig: () => Promise<RemoteConfig | null>;
@@ -105,6 +108,7 @@ export class RemoteService {
       pictures: deps.pictures ?? null,
       onHostUnreachable: deps.onHostUnreachable ?? (() => undefined),
       onHostReached: deps.onHostReached ?? (() => undefined),
+      onHostsListed: deps.onHostsListed ?? (() => undefined),
       interconnect: deps.interconnect ?? ALWAYS_ON,
     };
     this.unwatchConfig = onRemoteConfigWritten(deps.configPath, () => {
@@ -358,6 +362,7 @@ export class RemoteService {
     }
     // 同步到一半关了互联：这一轮的结果（多半是被挡下的「连不上」）不算数
     if (!this.deps.interconnect.on()) return this.snapshot;
+    if (listed.length > 0) this.deps.onHostsListed(listed.map(({ host, listing }) => ({ hostId: host.id, listing })), now);
     this.failures = failures;
     this.syncedAt = now;
     const changed = !this.synced || contentKey(next) !== this.lastKey;
