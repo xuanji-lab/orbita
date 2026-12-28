@@ -29,7 +29,7 @@ import type { ArtifactOpenResult } from "../../shared/browser.ts";
 import type { SessionRecord } from "../../shared/session.ts";
 import type { ProviderStore } from "../provider/store.ts";
 import { isSessionId, type SessionStore } from "./store.ts";
-import { changeChatShare } from "./chat-share.ts";
+import { changeChatShare, warnCarry } from "./chat-share.ts";
 import type { StatusDigestStore } from "./status-digest.ts";
 import type { StatusDigestState } from "../../shared/status-digest.ts";
 import { broadcastAgentEvent } from "../agent/ipc.ts";
@@ -174,9 +174,9 @@ export function registerSessionIpc(
     if (typeof id !== "string" || id === "" || typeof keepLocal !== "boolean") {
       throw new Error("session:set-keep-local expects (id: string, keepLocal: boolean)");
     }
-    await onKeepLocal?.(id, keepLocal, "before").catch(() => undefined);
+    await onKeepLocal?.(id, keepLocal, "before").catch(warnCarry);
     await store.setKeepLocal(id, keepLocal);
-    await onKeepLocal?.(id, keepLocal, "after").catch(() => undefined);
+    await onKeepLocal?.(id, keepLocal, "after").catch(warnCarry);
   });
   ipcMain.handle(ipcChannels.sessionSetChatShare, (_event, id: unknown, workspaceId: unknown): Promise<void> =>
     changeChatShare(store, currentLinkId, onChatShare, id, workspaceId),

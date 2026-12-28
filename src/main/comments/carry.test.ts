@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import type { NoteAnchor, RemoteNote } from "../../shared/remote-notes.ts";
 import type { SessionMeta } from "../../shared/session.ts";
-import { CommentCarry, localCopyOf, type CarryRemote } from "./carry.ts";
+import { CommentCarry, keepTakenBack, localCopyOf, type CarryRemote } from "./carry.ts";
 import { LocalCommentStore } from "./local-store.ts";
 
 const ME = "a".repeat(32);
@@ -197,5 +197,69 @@ describe("评论跟着会话走", () => {
     } finally {
       await cleanup();
     }
+  });
+});
+
+describe("keepTakenBack：删副本前助手回的评论存进本机", () => {
+  const CLOUD_WS = "ws-0123456789ab";
+  const raw = (over: Record<string, unknown>): Record<string, unknown> => ({
+    id: "00000000000000b1",
+    ws: CLOUD_WS,
+    from: SAM,
+    to: ME,
+    text: "第三组也跑一下",
+    about: SESSION,
+    at: 20,
+    state: "open",
+    doneBy: null,
+    doneAt: null,
+    anchor: ANCHOR,
+    link: LINK,
+    ...over,
+  });
+  const link = { cloudWorkspaceId: CLOUD_WS, ownerId: ME };
+  const snapshot = {
+    workspaces: [{ id: CLOUD_WS, notes: { items: [note({ id: "00000000000000c1", from: { id: "c".repeat(32), name: "Jordan Wu" } })], truncated: false, people: [{ id: SAM, name: "Sam Lee" }] } }],
+  } as unknown as Parameters<typeof keepTakenBack>[3];
+
+  test("我写的存成我的；别人写的记下名字（名册里的，与快照里署过名的已移除的人）；串与完成状态照抄", async () => {
+    const { store, cleanup } = await rig({}, [meta(SESSION)]);
+    try {
+      const notes = [
+        raw({}),
+        raw({ id: "00000000000000b2", from: ME, to: SAM, thread: "00000000000000b1", re: "00000000000000b1", at: 21 }),
+        raw({ id: "00000000000000b3", from: "c".repeat(32), at: 22, state: "done", doneBy: ME, doneAt: 30 }),
+      ];
+      await keepTakenBack(store, notes, link, snapshot);
+      const kept = await store.list(SESSION);
+      assert.deepEqual(
+        kept.map((entry) => [entry.id, entry.by?.name ?? null, entry.thread ?? null, entry.state]),
+        [
+          ["00000000000000b1", "Sam Lee", null, "open"],
+          ["00000000000000b2", null, "00000000000000b1", "open"],
+          ["00000000000000b3", "Jordan Wu", null, "done"],
+        ],
+      );
+      await keepTakenBack(store, notes, link, null);
+      assert.equal((await store.list(SESSION)).length, 3, "同一个 id 不重复收");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("有一条抄不成本机的样子（没有锚 / 坏了）：抛，一条都不存——删副本的那一步因此不做", async () => {
+    const { store, cleanup } = await rig({}, [meta(SESSION)]);
+    try {
+      await assert.rejects(keepTakenBack(store, [raw({}), raw({ id: "00000000000000b2", anchor: undefined })], link, snapshot), /1 of 2 comments/);
+      await assert.rejects(keepTakenBack(store, [raw({ id: "nope" })], link, snapshot));
+      assert.deepEqual(await store.list(SESSION), []);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("本机写不进去：抛", async () => {
+    const failing = { keep: async () => Promise.reject(new Error("ENOSPC")) };
+    await assert.rejects(keepTakenBack(failing, [raw({})], link, null), /ENOSPC/);
   });
 });

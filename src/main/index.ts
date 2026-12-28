@@ -173,7 +173,7 @@ import { resolveAgentProvider } from "./remote/agent-provider.ts";
 import { bundledRunnerNames, bundledRunnerSource, bundledRunnerSupply, devRunnerNames, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
-import { CommentCarry } from "./comments/carry.ts";
+import { CommentCarry, keepTakenBack } from "./comments/carry.ts";
 import { broadcastKeptComments, broadcastLocalComments, registerKeptCommentIpc, registerLocalCommentIpc } from "./comments/ipc.ts";
 import { LocalCommentStore } from "./comments/local-store.ts";
 import { KeptCommentStore } from "./comments/kept-store.ts";
@@ -370,6 +370,9 @@ const MAC_WINDOW = {
 /**
  * 托盘（Windows / Linux，见 window/tray.ts）。退出前必须销毁，否则进程退不掉。
  */
+/** 移除互联电脑时，等着删的副本最多等这么久：连不上的 ssh 自己的超时比这短 */
+const SETTLE_BEFORE_REMOVAL_MS = 20_000;
+
 let appTray: AppTray | null = null;
 
 /** 真退出开始了（before-quit）：这时界面进程被收走是正常的，不许再自动重载 */
@@ -753,6 +756,7 @@ void app.whenReady().then(async () => {
     ownRunnerNames: () => (app.isPackaged ? bundledRunnerNames(process.resourcesPath) : devRunnerNames(app.getAppPath(), join(app.getPath("userData"), "runner-build"))),
     // 移除一台互联电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），互联电脑上的副本不动；
     // 它下面的会话缓存、存着的上次同步名单删掉
+    beforeComputerRemoved: async (id) => void (await mirror?.settlePendingUnlinks(id, SETTLE_BEFORE_REMOVAL_MS)),
     onComputerRemoved: (id) => {
       void mirror?.dropComputer(id);
       void remoteViewCache.removeHost(id);
@@ -818,6 +822,8 @@ void app.whenReady().then(async () => {
   if (remoteScene === null) {
     remoteService.observe(observeKept({ store: keptComments, loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), metas: () => sessions.list() }));
   }
+  // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
+  const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
   // 共享上传只在 fixture 关着时建：fixture 下的共享只演状态，绝不连真的互联电脑
   if (remoteScene === null) {
     mirror = new MirrorService({
@@ -827,6 +833,7 @@ void app.whenReady().then(async () => {
       writer: sessions,
       comments: mirrorComments({ store: keptComments, snapshot: () => remoteService.currentSnapshot, sync: () => void remoteService.sync() }),
       onKeepLocal: (id, keepLocal, phase) => commentCarry?.keepLocalChanging(id, keepLocal, phase) ?? Promise.resolve(),
+      takeBack: (link, notes) => keepTakenBack(localComments, notes, link, remoteService.currentSnapshot),
       hasLocalWorkspace: async (id) => (await workspaces.list()).some((workspace) => workspace.id === id),
       clientVersion: app.getVersion(),
       running: () => [...phases].filter(([, phase]) => phase !== "idle").map(([id]) => id),
@@ -935,8 +942,6 @@ void app.whenReady().then(async () => {
     cache: remotePreviewCache,
     fixture: remoteScene !== null,
   });
-  // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
-  const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
   commentCarry = new CommentCarry({ store: localComments, remote: carryRemote, sessions: () => sessions.list(), meta: (id) => sessions.readMeta(id).catch(() => null) });
   registerLocalCommentIpc(localComments, commentCarry);
   const myCloudSessions = createMyCloudSessions(cloudSessions);

@@ -11,17 +11,18 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import { MIRROR_FILE_MAX_BYTES, parseMirrorFilesIndex } from "../../shared/cloud-mirror.ts";
+import { MIRROR_FILE_MAX_BYTES, parseMirrorFilesIndex, sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { remoteOutputKindOf } from "../../shared/remote-outputs.ts";
 import { createSessionRecorder } from "../session/recorder.ts";
 import { SessionStore } from "../session/store.ts";
-import { CommentCarry } from "../comments/carry.ts";
+import { CommentCarry, keepTakenBack } from "../comments/carry.ts";
 import { LocalCommentStore } from "../comments/local-store.ts";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
+import { CloudSetupService } from "./setup-service.ts";
 import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
@@ -96,6 +97,14 @@ interface Harness {
   restoredCalls: number;
   /** 不为 null：comment-restore 这一次回这个助手报错码（扮老助手） */
   restoreFailure: string | null;
+  /** 不为 null：这条命令回这个助手报错码（扮老助手 / 助手出错） */
+  helperFailure: { cmd: string; code: string } | null;
+  /** true = 连不上（ssh 255） */
+  offline: boolean;
+  /** 删副本之前收回的评论存进这里（真的 LocalCommentStore） */
+  localComments: LocalCommentStore;
+  /** true = 本机存评论失败（盘满） */
+  keepFails: boolean;
 }
 
 let h: Harness;
@@ -125,10 +134,19 @@ async function makeHarness(): Promise<Harness> {
     keptStates: [],
     restoredCalls: 0,
     restoreFailure: null,
+    helperFailure: null,
+    offline: false,
+    localComments: new LocalCommentStore(join(rig.root, "taken-back-comments.json")),
+    keepFails: false,
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
     if (cmd !== undefined) harness.calls.push(cmd);
+    if (harness.offline) return { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
+    if (cmd !== undefined && cmd === harness.helperFailure?.cmd) {
+      const stdout = `${JSON.stringify({ ok: false, error: { code: harness.helperFailure.code, message: `unknown cmd: ${cmd}` } })}\n`;
+      return { code: 1, stdout, stderr: "", timedOut: false, spawnError: null };
+    }
     if (cmd === "comment-restore" && harness.restoreFailure !== null) {
       const stdout = `${JSON.stringify({ ok: false, error: { code: harness.restoreFailure, message: "unknown cmd: comment-restore" } })}\n`;
       return { code: 1, stdout, stderr: "", timedOut: false, spawnError: null };
@@ -166,6 +184,10 @@ async function makeHarness(): Promise<Harness> {
       parked: (_link, notes) => harness.parked.push(notes),
       states: async () => harness.keptStates,
       restored: () => (harness.restoredCalls += 1),
+    },
+    takeBack: async (link, notes) => {
+      if (harness.keepFails) throw new Error("ENOSPC: no space left on device");
+      await keepTakenBack(harness.localComments, notes, link, null);
     },
     tuning: FAST,
   });
@@ -658,5 +680,297 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
     assert.equal(metas.find((entry) => entry.id === S4)?.keepLocal, true);
     assert.equal(metas.find((entry) => entry.id === S4)?.openedOnLinks, undefined);
     assert.equal(metas.find((entry) => entry.id === S2)?.openedOnLinks, undefined);
+  });
+});
+
+describe("离开共享的每一条路：评论先完整收回本机，再删互联电脑上的副本", { skip: POSIX_ONLY }, () => {
+  const SAM = "bb".repeat(16);
+  const OTHER_WS = "ws-ba9876543210";
+  const ANCHOR = { turn: 1, role: "user", text: "写的这条", before: "", after: "" };
+  const notesFile = (): string => join(h.rig.home, ".orbita-shared", "notes.jsonl");
+
+  async function helper<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+    return callHelper<T>(h.rig.exec, "local", await ensureHelper(h.rig.exec, "local"), { cmd, args });
+  }
+
+  async function withSam(): Promise<void> {
+    await writeFile(
+      join(h.rig.home, ".orbita-shared", "people.json"),
+      JSON.stringify({ people: [{ id: ME, name: "Alex Lin", createdAt: 1, updatedAt: 1 }, { id: SAM, name: "Sam Lee", createdAt: 1, updatedAt: 1 }] }),
+    );
+    await writeFile(
+      join(h.rig.home, ".orbita-shared", "workspaces.json"),
+      JSON.stringify({
+        workspaces: [
+          { id: CLOUD_WS, dir: "/srv/game", name: "game", createdBy: { id: ME }, createdAt: 1 },
+          { id: OTHER_WS, dir: "/srv/other", name: "other", createdBy: { id: ME }, createdAt: 1 },
+        ],
+      }),
+    );
+  }
+
+  /** S1、S3 在共享着的工作区里，都传上去了 */
+  async function twoShared(): Promise<string> {
+    await withSam();
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("写的这条"));
+    await h.store.ensureSession(meta(S3, WS_SHARED));
+    await h.store.record(S3, userItem("另一条"));
+    const linkId = await linkShared();
+    await settledWith(linkId, [S1, S3]);
+    return linkId;
+  }
+
+  async function post(from: string, linkId: string, about: string, text: string): Promise<string> {
+    return (await helper<{ id: string }>("comment-post", { identityId: from, workspaceId: CLOUD_WS, about, link: linkId, text, anchor: ANCHOR })).id;
+  }
+
+  let counter = 0;
+  function rawNote(fields: { about: string; link: string | null; ws?: string; at: number; from?: string }): { id: string; line: string } {
+    counter += 1;
+    const id = `f${counter.toString(16).padStart(15, "0")}`;
+    const record = {
+      v: 1,
+      kind: "note",
+      id,
+      ws: fields.ws ?? CLOUD_WS,
+      from: fields.from ?? SAM,
+      to: ME,
+      text: `评论 ${String(counter)} ${"字".repeat(60)}`,
+      about: fields.about,
+      at: fields.at,
+      anchor: ANCHOR,
+      ...(fields.link === null ? {} : { link: fields.link }),
+    };
+    return { id, line: `${JSON.stringify(record)}\n` };
+  }
+
+  async function onCloud(linkId: string): Promise<string[]> {
+    const text = await readFile(notesFile(), "utf8").catch(() => "");
+    return text
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as { kind: string; id: string; link?: string })
+      .filter((record) => record.kind === "note" && record.link === linkId)
+      .map((record) => record.id)
+      .sort();
+  }
+
+  async function local(id: string): Promise<{ id: string; by: string | null }[]> {
+    return (await h.localComments.list(id)).map((comment) => ({ id: comment.id, by: comment.by === null ? null : (comment.by.name ?? "?") }));
+  }
+
+  test("停止共享整个工作区：一条比全机最新 300 条都旧、又在最后 1 MB 之外的评论，与一串 305 条，全都到本机；之后互联电脑上一条不剩", async () => {
+    const linkId = await twoShared();
+    const old = rawNote({ about: S1, link: linkId, at: 1 });
+    const thread = Array.from({ length: 305 }, (_, index) => rawNote({ about: S3, link: linkId, at: 1000 + index }));
+    const noise = Array.from({ length: 6000 }, (_, index) => rawNote({ about: S1, link: null, ws: OTHER_WS, at: 100_000 + index }));
+    await writeFile(notesFile(), [old, ...thread, ...noise].map((entry) => entry.line).join(""));
+    const result = await h.mirror.unlink({ localWorkspaceId: WS_SHARED });
+    assert.deepEqual(result, { ok: true, deleted: true });
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [old.id]);
+    assert.deepEqual((await local(S3)).map((entry) => entry.id).sort(), thread.map((entry) => entry.id).sort());
+    assert.deepEqual(await onCloud(linkId), []);
+    assert.deepEqual(await sessionsOnCloud(linkId), []);
+  });
+
+  test("连不上时停止共享：不删、报还没删；连上之后先收回再删，自己写的与队友写的都在本机", async () => {
+    const linkId = await twoShared();
+    const mine = await post(ME, linkId, S1, "我自己的");
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.offline = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.equal(h.views[0]?.state, "pending-unlink");
+    h.offline = false;
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted once reachable");
+    assert.deepEqual((await local(S1)).sort((a, b) => a.id.localeCompare(b.id)), [
+      { id: mine, by: null },
+      { id: theirs, by: "?" },
+    ].sort((a, b) => a.id.localeCompare(b.id)));
+    assert.deepEqual(await onCloud(linkId), []);
+  });
+
+  test("本机存不下（盘满）：一个字节都不删，停止共享报还没删、记着重试；好了之后删掉，评论在本机", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.keepFails = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.ok(h.calls.includes("comment-collect"));
+    assert.ok(!h.calls.includes("mirror-unlink"), "收不回就没请助手删");
+    h.keepFails = false;
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after the retry");
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+  });
+
+  test("本机的评论文件在却读不出（这里是个同名目录）：收回失败，一个字节都不删、停止共享挂着；好了之后删掉、评论在本机", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const file = join(h.rig.root, "taken-back-comments.json");
+    await mkdir(file);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.ok(!h.calls.includes("mirror-unlink"), "存不下就没请助手删");
+    await rm(file, { recursive: true });
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after the retry");
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+  });
+
+  test("remote.json 读不出来时停止共享：记不下就失败，内存里也不当成在停止共享，互联电脑上的副本与评论都不动", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const since = h.calls.length;
+    const good = await readFile(h.configPath, "utf8");
+    await writeFile(h.configPath, "{ not json");
+    await assert.rejects(h.mirror.unlink({ localWorkspaceId: WS_SHARED }), /remote\.json does not parse/);
+    assert.notEqual((await h.mirror.links())[0]?.state, "pending-unlink");
+    assert.ok(!h.calls.slice(since).some((cmd) => cmd === "comment-collect" || cmd === "mirror-unlink" || cmd === "mirror-remove"));
+    await writeFile(h.configPath, good);
+    await h.store.record(S1, userItem("修好之后接着写"));
+    await settledIdle();
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "修好 remote.json 之后照常同步，没有悄悄删掉");
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+  });
+
+  test("助手不认 comment-collect（老助手）/ 助手出错：不删，停止共享一直挂着；会话留在本地同样不删那条副本", async () => {
+    const linkId = await twoShared();
+    await post(SAM, linkId, S1, "队友的");
+    h.helperFailure = { cmd: "comment-collect", code: "unknown-command" };
+    await h.store.setKeepLocal(S3, true);
+    await waitFor(async () => h.views[0]?.state === "failing", 8000, "link failing");
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.equal((await onCloud(linkId)).length, 1);
+    assert.ok(!h.calls.includes("mirror-unlink") && !h.calls.includes("mirror-remove"));
+  });
+
+  test("收回与删之间队友又写了一条：助手不删，再收一次，那条也到本机", async () => {
+    const linkId = await twoShared();
+    const first = await post(SAM, linkId, S1, "先写的");
+    let late = "";
+    h.afterCall = async (cmd) => {
+      if (cmd === "comment-collect" && late === "") late = await post(SAM, linkId, S1, "收完才写的");
+    };
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+    assert.equal(h.calls.filter((cmd) => cmd === "comment-collect").length, 2);
+    assert.deepEqual((await local(S1)).map((entry) => entry.id).sort(), [first, late].sort());
+    assert.deepEqual(await onCloud(linkId), []);
+  });
+
+  test("把共享着的会话移出共享工作区：副本删掉之前，自己的与队友的评论都到本机；同工作区别的会话不受影响", async () => {
+    const linkId = await twoShared();
+    const mine = await post(ME, linkId, S1, "我自己的");
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const other = await post(SAM, linkId, S3, "另一条上的");
+    await h.store.relocate(S1, WS_PRIVATE, "/repo/other");
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S1), 8000, "moved copy removed");
+    assert.deepEqual((await local(S1)).map((entry) => entry.id).sort(), [mine, theirs].sort());
+    assert.equal((await local(S1)).find((entry) => entry.id === mine)?.by, null, "自己写的回来还是自己的");
+    assert.deepEqual(await onCloud(linkId), [other]);
+    assert.deepEqual(await local(S3), []);
+  });
+
+  test("会话留在本地 / 聊天拿出共享（上传服务这一步，不靠界面先抄的那份）：评论到本机再删", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S3, "队友的");
+    await h.store.setKeepLocal(S3, true);
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S3), 8000, "kept-local copy removed");
+    assert.deepEqual((await local(S3)).map((entry) => entry.id), [theirs]);
+    await h.store.ensureSession(meta(S4, null, { kind: "chat" }));
+    await h.store.record(S4, userItem("聊天"));
+    await h.store.setChatShare(S4, { workspaceId: WS_SHARED, linkId });
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S4), 8000, "chat uploaded");
+    const onChat = await post(SAM, linkId, S4, "聊天上的");
+    await h.store.setChatShare(S4, null);
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S4), 8000, "chat copy removed");
+    assert.deepEqual((await local(S4)).map((entry) => entry.id), [onChat]);
+  });
+
+  test("从列表里移除本地工作区：同停止共享，评论先到本机", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    await h.mirror.onWorkspaceRemoved(WS_SHARED);
+    assert.deepEqual(await sessionsOnCloud(linkId), []);
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+  });
+
+  test("删掉共享着的会话：评论跟着删，不往本机抄（删就是删）；不多一次往返", async () => {
+    const linkId = await twoShared();
+    await post(SAM, linkId, S1, "队友的");
+    const kept = await post(SAM, linkId, S3, "另一条上的");
+    const since = h.calls.length;
+    await h.store.remove(S1);
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S1), 8000, "deleted copy removed");
+    assert.deepEqual(await onCloud(linkId), [kept]);
+    assert.deepEqual(await local(S1), []);
+    assert.ok(!h.calls.slice(since).includes("comment-collect"));
+  });
+
+  test("单独共享的那条会话删掉了：关联整个删掉，它的评论跟着删，不往本机抄", async () => {
+    await withSam();
+    await h.store.ensureSession(meta(S1, WS_PRIVATE));
+    await h.store.record(S1, userItem("单独共享的"));
+    assert.deepEqual(await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+    const linkId = (await loadRemoteConfig(h.configPath))?.links[0]?.linkId ?? "";
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S1), 8000, "single copy uploaded");
+    await post(SAM, linkId, S1, "队友的");
+    await h.store.remove(S1);
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link removed");
+    assert.deepEqual(await onCloud(linkId), []);
+    assert.deepEqual(await local(S1), []);
+  });
+
+  test("停止共享：经引用开给队友的副本上的评论挪开交回（kept-store 留着），不再抄进本机私人评论", async () => {
+    await withSam();
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledIdle();
+    const quoted = await post(SAM, linkId, S2, "经引用的那条上的");
+    const own = await post(SAM, linkId, S1, "工作区里的");
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+    assert.deepEqual(await local(S2), []);
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [own]);
+    assert.deepEqual((h.parked.at(-1) as { id: string }[]).map((note) => note.id), [quoted]);
+  });
+
+  test("移除互联电脑时还有等着删的副本：连得上就先删（评论先到本机）；连不上就留在那边，本机记录照样丢掉", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const setup = new CloudSetupService({
+      configPath: h.configPath,
+      exec: h.rig.exec,
+      requestSidebarSync: () => undefined,
+      beforeComputerRemoved: async (id) => void (await h.mirror.settlePendingUnlinks(id, 3000)),
+      onComputerRemoved: (id) => void h.mirror.dropComputer(id),
+    });
+    h.offline = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    h.offline = false;
+    await setup.remove(HOST);
+    assert.deepEqual(await sessionsOnCloud(linkId), []);
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links, []);
+  });
+
+  test("移除互联电脑时连不上：等不过几秒就移除，副本留在那台上", async () => {
+    const linkId = await twoShared();
+    const setup = new CloudSetupService({
+      configPath: h.configPath,
+      exec: h.rig.exec,
+      requestSidebarSync: () => undefined,
+      beforeComputerRemoved: async (id) => void (await h.mirror.settlePendingUnlinks(id, 3000)),
+      onComputerRemoved: (id) => void h.mirror.dropComputer(id),
+    });
+    h.offline = true;
+    await h.mirror.unlink({ localWorkspaceId: WS_SHARED });
+    const started = Date.now();
+    await setup.remove(HOST);
+    assert.ok(Date.now() - started < 3500);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links, []);
   });
 });
