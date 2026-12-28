@@ -23,6 +23,12 @@ describe("builtinNotes —— 当前版本的应用内说明", () => {
     }
   });
 
+  test("package.json 的版本号是三段 semver（四段号 electron-builder 直接拒，安装包名也用它）", () => {
+    const pkg: unknown = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
+    const version = typeof pkg === "object" && pkg !== null ? Reflect.get(pkg, "version") : undefined;
+    assert.match(String(version), /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+  });
+
   test("每一条都带 [icon:名字]，且图标已在 Icon.tsx 登记（有 svg、有 import）", () => {
     for (const note of notes) {
       assert.ok(note.icon !== null, `这一条没写图标：${note.text}`);
