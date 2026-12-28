@@ -17,6 +17,7 @@ import { resolveFileRoots, resolvePanelRoots, workspaceScopeRoots, workspaceSess
 import { listWorkspaceFiles, WORKSPACE_FILES_LIMIT_MAX, workspaceFiles } from "./workspace-files.ts";
 import { creditsOf, WriteRecordIndex } from "./write-records.ts";
 import { readSource } from "../../shared/source-text.test-util.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const A1 = "a1111111-2222-3333-4444-555555555555";
 const A2 = "a2222222-2222-3333-4444-555555555555";
@@ -230,10 +231,8 @@ describe("边界：符号链接不跟，别的工作区一个文件都不进", (
     const outside = join(dir, "outside");
     await put(join(outside, "leak.txt"), 9_000);
     await put(join(sessions.workbenchPath(B1), "other-ws.md"), 9_000);
-    // Windows 上没有开发者模式建不了文件链接（EPERM）：那里少测这一条，目录链接照样测
-    await symlink(join(outside, "leak.txt"), join(folderA, "leak-link.txt")).catch((error: unknown) => {
-      if (process.platform !== "win32") throw error;
-    });
+    // 建不了文件链接的机器（Windows 没开开发者模式）少测这一条，目录链接用 junction 照样测
+    if (NO_SYMLINKS === false) await symlink(join(outside, "leak.txt"), join(folderA, "leak-link.txt"));
     await symlink(outside, join(folderA, "outside-dir"), "junction");
     await symlink(sessions.workbenchPath(B1), join(folderA, "b-workbench"), "junction");
     await put(join(folderA, "own.txt"), 1_000);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { mirrorLine, readsOtherSession } from "./mirror-transform.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const PIXELS = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk";
 
@@ -230,7 +231,7 @@ describe("聊天的脱敏与路径闸同一套读法", () => {
   mkdirSync(attached, { recursive: true });
   writeFileSync(join(attached, "secret.pdf"), "x");
   writeFileSync(join(folder, "notes.md"), "x");
-  symlinkSync(join(attached, "secret.pdf"), join(folder, "link.pdf"));
+  if (NO_SYMLINKS === false) symlinkSync(join(attached, "secret.pdf"), join(folder, "link.pdf"));
   const savedHome = process.env["HOME"];
   process.env["HOME"] = home;
   after(() => {
@@ -259,10 +260,13 @@ describe("聊天的脱敏与路径闸同一套读法", () => {
       `file:${outside}`,
       `FILE://${outside}`,
       "../../papers/secret.pdf",
-      "link.pdf",
     ]) {
       assert.equal(redacted(tool("read", { path })), true, path);
     }
+  });
+
+  test("聊天文件夹里软链到附上文件的那一个也不传", { skip: NO_SYMLINKS }, () => {
+    assert.equal(redacted(tool("read", { path: "link.pdf" })), true);
   });
 
   test("对照：聊天自己文件夹里的，换哪种写法都照传", () => {

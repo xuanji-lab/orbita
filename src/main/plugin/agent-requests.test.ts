@@ -13,6 +13,7 @@ import { parsePluginInstallRow, type PluginAgentInstallOutcome, type PluginInsta
 import type { SecretsPort } from "../provider/store.ts";
 import { PluginAgentRequests, draftBoardFiles, fingerprintOf, locateInside, needsLook, type PluginDraftEvent } from "./agent-requests.ts";
 import { PluginStore } from "./store.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 class FakeSecrets implements SecretsPort {
   readonly map = new Map<string, string>();
@@ -145,7 +146,7 @@ describe("install：直接拦下的（不装、也不留那一行）", () => {
     assert.match(error, /plugins\/<name>/);
   });
 
-  test("工作区里的符号链接指到外面：真实路径在外面，同样拒绝", async () => {
+  test("工作区里的符号链接指到外面：真实路径在外面，同样拒绝", { skip: NO_SYMLINKS }, async () => {
     await put(outside, ".claude-plugin/plugin.json", JSON.stringify({ name: "sneaky" }));
     await mkdir(join(workspaceRoot, "plugins"), { recursive: true });
     await symlink(outside, join(workspaceRoot, "plugins", "sneaky"));
