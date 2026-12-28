@@ -247,6 +247,21 @@ describe("buildTaskIndex", () => {
     const result = buildTaskIndex([meta(S1, "Current"), meta(S2, "")], S1, null);
     assert.match(result.ok ? result.text : "", /- \(untitled\) \(id: /);
   });
+
+  test("兄弟索引最多 60 条，剩余如实标注，避免一键检索先吞下整份长索引", () => {
+    const metas = [
+      meta(S1, "Current", { workspaceId: W1 }),
+      ...Array.from({ length: 70 }, (_, index) => meta(`sibling-${index}`, `task-${index}`, { workspaceId: W1, updatedAt: index + 1 })),
+    ];
+    const result = buildTaskIndex(metas, S1, "orbita");
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    const rows = result.text.split("\n").filter((line) => line.startsWith("- "));
+    assert.equal(rows.length, 60);
+    assert.match(result.text, /10 more tasks are omitted/);
+    assert.match(result.text, /task-69/);
+    assert.doesNotMatch(result.text, /task-0\b/);
+  });
 });
 
 describe("numberRounds", () => {

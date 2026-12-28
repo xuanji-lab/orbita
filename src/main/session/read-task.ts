@@ -56,6 +56,8 @@ const BRIEFING_MAX_CHARS = 60_000;
 const OUTLINE_LINE_MAX = 80;
 /** 界碑摘要进目录的行数上限——摘要是「大致浏览」的，不是重读一遍前文 */
 const SUMMARY_MAX_LINES = 40;
+/** 目录模式最多列多少条：一键语义检索不该先吞进几万 token；更多用准确标题 / id 继续缩小。 */
+const TASK_INDEX_MAX = 60;
 
 // ── 引用匹配 ──
 
@@ -352,10 +354,15 @@ function formatTaskIndex(
   const lines = [
     `${where}: ${active.length} other task${active.length === 1 ? "" : "s"}${archived.length === 0 ? "" : ` (+${archived.length} archived)`}, most recently updated first:`,
   ];
-  for (const meta of [...active, ...archived]) {
+  const listed = [...active, ...archived].slice(0, TASK_INDEX_MAX);
+  for (const meta of listed) {
     lines.push(
       `- ${meta.title === "" ? "(untitled)" : meta.title} (id: ${meta.id}) · updated ${iso(meta.updatedAt)} · ${modelLineOf(meta)}${meta.archived ? " · archived" : ""}`,
     );
+  }
+  const omitted = active.length + archived.length - listed.length;
+  if (omitted > 0) {
+    lines.push(`… ${omitted} more tasks are omitted. Provide an exact title or id to narrow the search.`);
   }
   lines.push("Call read_task again with `task` set to one exact title or id to read that task.");
   return lines.join("\n");

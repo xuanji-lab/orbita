@@ -79,16 +79,18 @@ export async function searchFiles(
   let scanned = 0;
   let directories = 0;
   let scanStopped = false;
+  let matchStopped = false;
+  const halted = (): boolean => scanStopped || matchStopped;
 
   // 按层分批、同批目录之间逐条轮转：浅层优先，且排在前面的重目录不能先吃完全部文件预算。
   // 分批是为了不把几千个目录的 readdir 结果同时留在内存里；目录与文件预算都如实上报截断。
   let level = [root];
-  while (level.length > 0 && !signal.aborted && !scanStopped) {
+  while (level.length > 0 && !signal.aborted && !halted()) {
     const next: string[] = [];
-    for (let start = 0; start < level.length && !signal.aborted && !scanStopped; start += DIRECTORY_BATCH) {
+    for (let start = 0; start < level.length && !signal.aborted && !halted(); start += DIRECTORY_BATCH) {
       const readers: { dir: string; relativeDir: string; entries: Dirent<string>[] }[] = [];
       for (const dir of level.slice(start, start + DIRECTORY_BATCH)) {
-        if (signal.aborted || scanStopped) break;
+        if (signal.aborted || halted()) break;
         if (directories >= MAX_DIRECTORIES) {
           scanStopped = true;
           break;
@@ -109,11 +111,11 @@ export async function searchFiles(
         }
       }
       const maxEntries = readers.reduce((max, reader) => Math.max(max, reader.entries.length), 0);
-      for (let index = 0; index < maxEntries && !signal.aborted && !scanStopped; index += 1) {
+      for (let index = 0; index < maxEntries && !signal.aborted && !halted(); index += 1) {
         for (const { dir, relativeDir, entries } of readers) {
           const entry = entries[index];
           if (entry === undefined) continue;
-          if (signal.aborted || scanStopped) break;
+          if (signal.aborted || halted()) break;
           if (entry.isSymbolicLink()) continue;
           if (entry.isDirectory()) {
             if (SKIPPED_DIRECTORIES.has(entry.name.toLocaleLowerCase())) continue;
@@ -126,8 +128,13 @@ export async function searchFiles(
           }
           if (!entry.isFile()) continue;
           scanned += 1;
-          if (scanned > MAX_SCANNED || candidates.length >= MAX_MATCHES) {
+          if (scanned > MAX_SCANNED) {
             scanStopped = true;
+            break;
+          }
+          // 命中到上限也要停，但这不是「工作区太大」；truncated 会建议用户缩小关键词。
+          if (candidates.length >= MAX_MATCHES) {
+            matchStopped = true;
             break;
           }
           const relativePath = relativeDir === "" ? entry.name : `${relativeDir}/${entry.name}`;
@@ -161,7 +168,7 @@ export async function searchFiles(
   }
   return {
     hits,
-    truncated: scanStopped || candidates.length > limit,
+    truncated: scanStopped || matchStopped || candidates.length > limit,
     ...(scanStopped ? { scanStopped: true } : null),
   };
 }

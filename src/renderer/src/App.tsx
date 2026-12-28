@@ -42,7 +42,7 @@ import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { SearchPalette } from "./shell/SearchPalette";
-import type { SearchCommand, SearchScope } from "./shell/search-palette.ts";
+import { buildStaticResults, type SearchCommand, type SearchScope } from "./shell/search-palette.ts";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
@@ -1104,7 +1104,7 @@ export function App() {
    * 状态。只认根会话——子会话跑完由母会话的通道回报，不单独打扰人。
    */
   const [noticeId, setNoticeId] = useState<string | null>(null);
-  const [drawerFocus, setDrawerFocus] = useState<{ tab: string; token: number } | null>(null);
+  const [drawerFocus, setDrawerFocus] = useState<{ tab: string; token: number; staleId?: string | null } | null>(null);
   const drawerFocusTokenRef = useRef(0);
   /** 此刻「在看」的会话：主槽（没被设置页盖住时）与开着的辅助对话 */
   const drawerOpenId = drawerView.sessionId ?? drawerView.opened?.id ?? null;
@@ -1211,13 +1211,27 @@ export function App() {
   /** 慢速语义检索 / 软件问答：只重置辅助槽，主 ChatView 继续停在原会话。 */
   const startAgentSearch = (query: string, scope: SearchScope): void => {
     const scopeLabel = scope === "all" ? t.search.all : t.search.groups[scope];
-    const prompt = t.search.agentPrompt(query, scopeLabel);
-    const text = t.search.agentUserPrompt(query);
+    let prompt = t.search.agentPrompt(query, scopeLabel);
+    if (scope === "all" || scope === "sessions") {
+      // renderer 已有全局元数据：只带最相关的 12 个候选（不是假装已读原文），模型可按 id 精确 read_task。
+      const lines = buildStaticResults({ query, scope: "sessions", commands: [], sessions: session.sessions, workspaces: session.workspaces, now: Date.now(), t })
+        .slice(0, 12)
+        .flatMap((result) => {
+          if (result.kind !== "sessions") return [];
+          const workspace = result.session.workspaceId === null ? undefined : session.workspaces.find((item) => item.id === result.session.workspaceId);
+          return [`- ${result.title} · id: ${result.session.id} · workspace: ${workspace?.name ?? t.search.noWorkspace}`];
+        });
+      prompt = `${prompt}\n\n${lines.length === 0 ? t.search.agentNoCandidates : t.search.agentCandidates(lines.join("\n"))}`;
+    }
     setOverlay(null);
     drawerFocusTokenRef.current += 1;
-    setDrawerFocus({ tab: NEW_TASK_TAB, token: drawerFocusTokenRef.current });
+    // 发 focus 时采样旧 id：即使它与新会话 id 同帧到达，收编也能分清旧会话与新任务。
+    setDrawerFocus({ tab: NEW_TASK_TAB, token: drawerFocusTokenRef.current, staleId: drawerView.sessionId });
     setRightPanel("drawer");
-    void drawerView.startTaskAndSend(searchWorkspace ?? null, text, prompt);
+    void drawerView.startTaskAndSend(searchWorkspace ?? null, query, prompt).then((ok) => {
+      // 没模型 / 没工作目录 / docx 未存导致没开成：搜索面虽已关，原查询仍留在辅助输入卡里。
+      if (!ok) drawerView.setDraft(query);
+    });
   };
   /**
    * 意图条目的「打开会话」（2026-10-14 用户裁决）：在**辅助对话**（右栏 drawer）里

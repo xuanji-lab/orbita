@@ -78,6 +78,21 @@ test("fs:search limit 与 truncated 如实截断，非法 limit 回默认值", a
   }
 });
 
+test("命中到 1000 条上限只算结果截断，不误报工作区扫描预算耗尽", async () => {
+  const root = await mkdtemp(join(tmpdir(), "orbita-search-many-hits-"));
+  try {
+    await Promise.all(Array.from({ length: 1_100 }, (_, index) => writeFile(join(root, `mod-${index}.ts`), "x")));
+    const roots: FileRoot[] = [{ kind: "workspace", label: "many", path: root, exists: true }];
+    const request: FileSearchRequest = { sessionId: null, workspaceId: null, requestId: "r", root, query: "mod", limit: 200 };
+    const result = await searchFiles(roots, request, new AbortController().signal);
+    assert.equal(result.hits.length, 200);
+    assert.equal(result.truncated, true);
+    assert.equal(result.scanStopped, undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("fs:search 空查询不扫盘、根不在白名单直接拒绝", async () => {
   const { root, roots, request } = await fixture();
   try {

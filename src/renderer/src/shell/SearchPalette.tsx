@@ -384,7 +384,10 @@ export function SearchPalette(props: {
                 <span className="search-palette-agent-description-compact">{t.search.agentDescriptionCompact}</span>
               </span>
             </span>
-            <kbd className="search-palette-agent-shortcut">{api.platform === "darwin" ? "⌘↵" : "Ctrl↵"}</kbd>
+            <span className="search-palette-agent-keys">
+              <kbd className="search-palette-agent-shortcut">{api.platform === "darwin" ? "Cmd" : "Ctrl"}</kbd>
+              <Icon name="corner-down-left" size={12} strokeWidth={1.8} />
+            </span>
           </button>
         )}
 

@@ -301,6 +301,14 @@
   display: none;
 }
 
+.search-palette-agent-keys {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-secondary);
+}
+
 .search-palette-agent-shortcut {
   flex: none;
   padding: var(--space-0-5) var(--space-1);
@@ -388,7 +396,7 @@
 
 .search-palette-inline .search-palette-agent-query,
 .search-palette-inline .search-palette-agent-description-full,
-.search-palette-inline .search-palette-agent-shortcut {
+.search-palette-inline .search-palette-agent-keys {
   display: none;
 }
 
