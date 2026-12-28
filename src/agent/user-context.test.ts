@@ -267,18 +267,44 @@ describe("injectUserContext · 回答偏好", () => {
     );
   });
 
-  test("每条用户消息都带同一份当前文本：改了以后历史消息也换成新的", () => {
-    const history = [userMessage(SH_MONDAY, "第一句"), ASSISTANT, userMessage(SH_MONDAY + 60_000, "第二句")];
-    const blocks = (preferences: { global: string }) => {
-      const result = injectUserContext(history, "Asia/Shanghai", preferences);
-      if (result === undefined) throw new Error("应当发生替换");
-      return [0, 2].map((index) => (result.messages[index] as { content: { text: string }[] }).content[0]?.text ?? "");
-    };
-    for (const text of blocks({ global: "旧的" })) strictEqual(text.includes("answer_preferences (global):\n旧的\n"), true);
-    for (const text of blocks({ global: "新的" })) {
-      strictEqual(text.includes("answer_preferences (global):\n新的\n"), true);
-      strictEqual(text.includes("旧的"), false);
+  const textsOf = (result: { messages: ContextMessage[] } | undefined): string[] => {
+    if (result === undefined) throw new Error("应当发生替换");
+    return result.messages.flatMap((message) => {
+      const content = (message as { content?: unknown }).content;
+      return Array.isArray(content) ? content.map((block) => (block as { text?: string }).text ?? "") : [typeof content === "string" ? content : ""];
+    });
+  };
+  const occurrences = (texts: readonly string[], needle: string): number => texts.join("\n").split(needle).length - 1;
+  const longHistory = (count: number): ContextMessage[] =>
+    Array.from({ length: count }, (_, index) => [userMessage(SH_MONDAY + index * 60_000, `第 ${String(index + 1)} 句`), ASSISTANT]).flat();
+
+  test("一份请求里偏好只出现一次，不管历史多长：挂在第一条用户消息的情境里", () => {
+    const preferences = { global: "答案先给结论", workspace: "只要文字" };
+    for (const count of [1, 2, 40]) {
+      const texts = textsOf(injectUserContext(longHistory(count), "Asia/Shanghai", preferences));
+      strictEqual(occurrences(texts, "答案先给结论"), 1, `${String(count)} 条`);
+      strictEqual(occurrences(texts, "只要文字"), 1, `${String(count)} 条`);
+      strictEqual(occurrences(texts, "answer_preferences"), 2, `${String(count)} 条`);
+      strictEqual(occurrences(texts, "<user_context>"), count, "每条照旧有自己的 sent_at");
+      strictEqual(texts[0]?.includes("answer_preferences (global):\n答案先给结论\n"), true);
     }
+  });
+
+  test("偏好不变：多了几轮之后，之前发过的消息逐字节不变（前缀缓存）", () => {
+    const preferences = { global: "答案先给结论" };
+    const earlier = injectUserContext(longHistory(3), "Asia/Shanghai", preferences);
+    const later = injectUserContext(longHistory(5), "Asia/Shanghai", preferences);
+    if (earlier === undefined || later === undefined) throw new Error("应当发生替换");
+    deepStrictEqual(later.messages.slice(0, earlier.messages.length), earlier.messages);
+  });
+
+  test("改了偏好：下一次请求就是新文本，旧文本一处不剩", () => {
+    const history = longHistory(3);
+    const before = textsOf(injectUserContext(history, "Asia/Shanghai", { global: "旧的" }));
+    const after = textsOf(injectUserContext(history, "Asia/Shanghai", { global: "新的" }));
+    strictEqual(occurrences(before, "旧的"), 1);
+    strictEqual(occurrences(after, "新的"), 1);
+    strictEqual(occurrences(after, "旧的"), 0);
   });
 
   test("用户的字里有块标签：去掉，块只在末尾合上一次", () => {

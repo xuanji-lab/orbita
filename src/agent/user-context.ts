@@ -136,6 +136,11 @@ function formatSentAt(sentAt: number, timeZone: string): string {
  * 子会话没有用户亲手打的字，用父会话写进信封的 `lang`。算不出（null）就不附。
  * 被否决的方案：只在系统提示词里把规则再强调一遍——它离回复最远，已证明不够。
  *
+ * 回答偏好只挂在第一条用户消息的情境里，整份请求只出现一次：每条都挂，40 条历史就是 40 份同样的字。
+ * 放第一条而不是最新一条：最新一条到下一次请求就成了历史，从它身上摘掉会改动已发过的字节，前缀缓存从那里断开；
+ * 第一条在偏好不变时每次请求逐字节相同。用户改了偏好，第一条跟着变，缓存从第一条用户消息起失效一次
+ * （系统提示词与工具清单那一段不受影响），之后又稳定。
+ *
  * 返回 `{ messages }` 让 pi 替换发往 provider 的那份；没有任何用户消息时返回
  * `undefined`（不替换，省一次数组拷贝）。**不改动入参**（pi 传进来的虽是克隆，
  * 这里也按不可变对待，纯函数可测）。
@@ -146,6 +151,7 @@ export function injectUserContext(
   preferences?: AnswerPreferences,
 ): { messages: ContextMessage[] } | undefined {
   let touched = false;
+  let first = true;
   const next: ContextMessage[] = [];
   const langs = replyLangsOf(messages);
   for (const [index, message] of messages.entries()) {
@@ -159,7 +165,13 @@ export function injectUserContext(
       continue;
     }
     const hidden = withInviteCodesHidden(message);
-    const prefix = formatUserContext({ sentAt: record.timestamp, timeZone, preferences, ...(hidden === null ? {} : { invitation: true }) });
+    const prefix = formatUserContext({
+      sentAt: record.timestamp,
+      timeZone,
+      ...(first && preferences !== undefined ? { preferences } : {}),
+      ...(hidden === null ? {} : { invitation: true }),
+    });
+    first = false;
     const lang = langs[index] ?? null;
     next.push(withNotes(hidden ?? message, prefix, lang === null ? null : replyLanguageNote(lang)));
     touched = true;
