@@ -1,6 +1,8 @@
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { GALAXY_TILT, galaxyBatterySaverOf,
+  SIDEBAR_INTERCONNECT_DEFAULT,
+  sidebarInterconnectOf,
   ANSWER_PREFERENCE_MAX_LENGTH,
   answerPreferencesFor, galaxyZoomOf, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf,
   APP_MODE_DEFAULT,
@@ -1131,6 +1133,29 @@ describe("parseSettings 的论文工作台拆分尺寸", () => {
         pptxPagesWidth: 200,
       },
     );
+  });
+});
+
+describe("parseSettings 的 sidebarInterconnect（侧栏里互联和本机排在一起 / 分开看）", () => {
+  it("两个值原样留下", () => {
+    deepStrictEqual(parseSettings({ sidebarInterconnect: "together" }).sidebarInterconnect, "together");
+    deepStrictEqual(parseSettings({ sidebarInterconnect: "apart" }).sidebarInterconnect, "apart");
+  });
+  it("旧设置文件没有这一项：不写，读出来是分开看", () => {
+    const old = parseSettings({ theme: "light", processView: "flat" });
+    ok(!("sidebarInterconnect" in old));
+    deepStrictEqual(sidebarInterconnectOf(old), "apart");
+    deepStrictEqual(SIDEBAR_INTERCONNECT_DEFAULT, "apart");
+  });
+  it("坏值丢掉，按默认", () => {
+    for (const bad of ["cards", "", 1, true, null, ["apart"]]) {
+      const parsed = parseSettings({ sidebarInterconnect: bad });
+      ok(!("sidebarInterconnect" in parsed));
+      deepStrictEqual(sidebarInterconnectOf(parsed), "apart");
+    }
+  });
+  it("设成 together 之后读回来还是 together", () => {
+    deepStrictEqual(sidebarInterconnectOf(parseSettings({ sidebarInterconnect: "together" })), "together");
   });
 });
 
