@@ -244,6 +244,11 @@ describe("3. 共享之后：「停止共享…」与它的确认", () => {
     equal(items.find((item) => item.id === "linked-pending")?.label, zh.share.state["pending-unlink"]("gpubox"));
   });
 
+  it("停止共享卡在本机（盘满）：那一行说本机的原因，不说等连上", () => {
+    const items = menu({ links: [link({ state: "pending-unlink", failure: { reason: "local", cause: "no-space", detail: "ENOSPC" } })] });
+    equal(items.find((item) => item.id === "linked-pending")?.label, zh.share.state.unlinkFailing("gpubox", zh.share.localReason["no-space"]));
+  });
+
   it("别的会话的关联、工作区的关联不算这一条的", () => {
     const other = link({ localWorkspaceId: sessionLinkKey("11111111-1111-4111-8111-111111111111") });
     const workspace = link({ localWorkspaceId: "ws-a" });

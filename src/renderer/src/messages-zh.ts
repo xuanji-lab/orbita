@@ -6655,12 +6655,18 @@ export const zh: Messages = {
       failing: (reason) => `传不上去（${reason}），在自动重试；本机照常干活，不受影响。`,
       "target-missing": (computer) => `${lead(computer)}上的这个工作区已被移除，不再上传；停止共享即可清理。`,
       "pending-unlink": (computer) => `已停止共享。${lead(computer)}上的副本等连上就删掉。`,
+      unlinkFailing: (computer, reason) => `已停止共享，${lead(computer)}上的副本还没删：${reason}。会自动重试。`,
     },
     rejected: (count, computer) => `有 ${count} 个任务被${spaced(computer)}拒收，暂时跳过（其余照常同步）；1 小时后或点「立即同步」再试。`,
     reason: {
       offline: (computer) => `连不上${latinGap(computer, "before")}${computer}`,
       "no-name": (computer) => `${lead(computer)}的名册里已经没有你的名字`,
       helper: (computer) => `${lead(computer)}上的助手报错`,
+    },
+    localReason: {
+      "no-space": "本机磁盘满了",
+      "no-permission": "本机有文件不让 Orbita 读写",
+      other: "本机这边出了错",
     },
     chooseName: "去起名",
     syncNow: "立即同步",

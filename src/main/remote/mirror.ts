@@ -38,7 +38,7 @@ import {
   type MirrorSource,
   type ReferenceLinkAt,
 } from "../../shared/cloud-mirror.ts";
-import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
+import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
@@ -130,10 +130,10 @@ interface MirrorServiceDeps {
   /** 不给 = 不收挪开的评论、不请助手放回 */
   comments?: MirrorComments | null;
   /**
-   * 删离开共享的副本之前，助手回的这几条副本上的全部评论（comment-collect 的 notes）交给它存进本机；它抛错 = 没存下，副本不删。
-   * 不给 = 不收回、直接删（老的做法）
+   * 删离开共享的副本之前，助手回的这几条副本上的全部评论（comment-collect 的 notes）交给它存进本机，回重新读盘确认在本机的 id；
+   * 它抛错、或有一条没确认 = 没存下，副本不删。不给 = 不收回、直接删（老的做法）
    */
-  takeBack?: ((link: RemoteLinkConfig, notes: unknown[]) => Promise<void>) | null;
+  takeBack?: ((link: RemoteLinkConfig, notes: unknown[]) => Promise<ReadonlySet<string>>) | null;
   /** openOnSend 把特意打开的会话改回不留在本地，前后各调一次，同 session:set-keep-local（评论跟着会话走）；它失败不拦改动 */
   onKeepLocal?: (id: string, keepLocal: boolean, phase: "before" | "after") => Promise<void>;
   onChange?: (views: CloudLinkView[]) => void;
@@ -202,6 +202,8 @@ interface LinkRuntime {
   slow: boolean;
   /** 这一轮有离开共享的副本因为队友一直在写评论没删成：会话留在 dirty，过一会儿再试，不算关联出错 */
   commentsBusy: boolean;
+  /** 上一次记进日志的本机失败：同一个失败重试多少次也只记一次 */
+  loggedFailure: string | null;
   alive: boolean;
   timer: unknown;
   timerKind: "debounce" | "backoff" | "heartbeat" | null;
@@ -273,6 +275,9 @@ const REMOVE_BATCH = 100;
 const STOP_WAIT_MS = 3000;
 
 class RunAborted extends Error {}
+
+/** 本机这边不让删的理由（评论没落到本机盘上、会话的记录读不出来） */
+class LocalStateError extends Error {}
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
@@ -393,10 +398,22 @@ function isTransient(error: unknown): boolean {
   return !(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code);
 }
 
+function localCauseOf(error: unknown): CloudLocalCause {
+  for (let at: unknown = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth += 1) {
+    const code: unknown = Reflect.get(at, "code");
+    if (code === "ENOSPC" || code === "EDQUOT") return "no-space";
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "no-permission";
+  }
+  return "other";
+}
+
+/** 不是助手、也不是连接回的错，都出在本机这边 */
 function failureOf(error: unknown): CloudLinkFailure {
+  const detail = error instanceof Error ? error.message.slice(0, 300) : String(error);
   if (error instanceof HelperTransportError) return { reason: "offline", unreachable: error.unreachable, detail: error.detail };
   if (error instanceof HelperCallError && error.code === "no-identity") return { reason: "no-name", detail: error.message };
-  return { reason: "helper", detail: error instanceof Error ? error.message.slice(0, 300) : String(error) };
+  if (error instanceof HelperCallError) return { reason: "helper", detail };
+  return { reason: "local", cause: localCauseOf(error), detail };
 }
 
 export class MirrorService {
@@ -849,6 +866,7 @@ export class MirrorService {
       failures: 0,
       slow: false,
       commentsBusy: false,
+      loggedFailure: null,
       alive: true,
       timer: null,
       timerKind: null,
@@ -990,6 +1008,7 @@ export class MirrorService {
         if (rt.alive || isolated) await this.push(rt, host, []);
         rt.state = rt.dirty.size === 0 && rt.staging.size === 0 ? "synced" : "syncing";
         rt.failure = null;
+        rt.loggedFailure = null;
         rt.failures = 0;
         rt.slow = false;
         if (rt.state === "synced") rt.syncedAt = this.deps.now();
@@ -1013,6 +1032,7 @@ export class MirrorService {
       } else {
         rt.state = "failing";
         rt.failure = failureOf(error);
+        this.logLocalFailure(rt, rt.failure, error);
         if (error instanceof HelperCallError && (error.code === "bad-output" || error.code === "bad-exit") && ssh !== null) this.helperPaths.delete(ssh);
       }
     }
@@ -1170,25 +1190,56 @@ export class MirrorService {
       const notes = typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null;
       const referred = typeof data === "object" && data !== null ? Reflect.get(data, "referred") : null;
       if (!Array.isArray(notes) || !Array.isArray(referred)) throw new HelperCallError("bad-output", "comment-collect returned an unexpected shape");
-      const known = notes.flatMap((note: unknown) => {
-        const id = typeof note === "object" && note !== null ? Reflect.get(note, "id") : null;
-        return typeof id === "string" ? [id] : [];
-      });
+      const known: string[] = [];
       const own: unknown[] = [];
+      const ownIds: string[] = [];
       for (const note of notes) {
+        const id = typeof note === "object" && note !== null ? Reflect.get(note, "id") : null;
         const about = typeof note === "object" && note !== null ? Reflect.get(note, "about") : null;
-        if (typeof about !== "string" || referred.includes(about)) continue;
-        // 本机已经没有这条会话（删了）：它的评论跟着副本删
-        if ((this.deps.sessions.indexedMeta(about) ?? (await this.deps.sessions.readMeta(about))) !== null) own.push(note);
+        if (typeof id !== "string") continue;
+        if (typeof about === "string" && referred.includes(about)) {
+          known.push(id);
+          continue;
+        }
+        const presence = typeof about === "string" ? await this.sessionPresence(about) : "present";
+        if (presence === "gone") known.push(id);
+        else if (presence === "unreadable") throw new LocalStateError(`the record of session ${String(about)} can't be read on this computer, so its copy and comments are kept`);
+        else {
+          own.push(note);
+          ownIds.push(id);
+        }
       }
       this.ensureLive(rt);
-      await takeBack(rt.link, own);
+      const kept = await takeBack(rt.link, own);
+      const unconfirmed = ownIds.filter((id) => !kept.has(id));
+      if (unconfirmed.length > 0) throw new LocalStateError(`${String(unconfirmed.length)} comment(s) are not on this computer's disk after taking them back, so nothing is deleted`);
+      known.push(...ownIds);
       try {
         return await this.call(rt, host, cmd, { ...base, known });
       } catch (error) {
         if (!(error instanceof HelperCallError && error.code === "comments-changed" && attempt < MAX_CONFLICTS)) throw error;
       }
     }
+  }
+
+  /** present = 本机有它；gone = meta 与日志都不在盘上了（删了）；unreadable = 日志在（或看不出在不在）、meta 读不出来 */
+  private async sessionPresence(id: string): Promise<"present" | "gone" | "unreadable"> {
+    if ((this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id))) !== null) return "present";
+    try {
+      await stat(this.deps.sessions.recordPath(id));
+      return "unreadable";
+    } catch (error) {
+      return isNotFound(error) ? "gone" : "unreadable";
+    }
+  }
+
+  private logLocalFailure(rt: LinkRuntime, failure: CloudLinkFailure, error: unknown): void {
+    if (failure.reason !== "local") return;
+    const key = `${failure.cause}\0${failure.detail}`;
+    if (rt.loggedFailure === key) return;
+    rt.loggedFailure = key;
+    const doing = rt.link.pendingUnlink ? "停止共享还没删成互联电脑上的副本" : "同步共享副本";
+    console.error(`[mirror] ${doing}（${rt.link.localWorkspaceId}）：本机这边出错，会自动重试`, error);
   }
 
   private handParked(rt: LinkRuntime, data: unknown): void {
@@ -1581,7 +1632,7 @@ export class MirrorService {
         ? 0
         : [...new Set([...rt.dirty, ...rt.staging.keys()])].filter((id) => !this.hiddenFrom(rt, this.deps.sessions.indexedMeta(id))).length,
       rejectedSessions: rt.link.pendingUnlink ? 0 : [...rt.rejected.keys()].filter((id) => this.targetsOf(this.deps.sessions.indexedMeta(id)).has(rt)).length,
-      failure: rt.link.pendingUnlink || rt.state !== "failing" ? null : rt.failure,
+      failure: rt.state !== "failing" || (rt.link.pendingUnlink && rt.failure?.reason !== "local") ? null : rt.failure,
     }));
   }
 

@@ -2,6 +2,12 @@ import type { CloudLinkView } from "../../../shared/remote-setup.ts";
 import type { Messages } from "../messages-en.ts";
 import { sessionAgeLabel } from "./relative-time.ts";
 
+function failureText(link: CloudLinkView, t: Messages): string {
+  const failure = link.failure;
+  if (failure?.reason === "local") return t.share.localReason[failure.cause];
+  return t.share.reason[failure?.reason ?? "helper"](link.computerName);
+}
+
 /** 拼「…同步」的规矩在文案表里，与读的一侧镜像行同一套 */
 export function shareStateLine(link: CloudLinkView, now: number, t: Messages): string {
   switch (link.state) {
@@ -14,7 +20,9 @@ export function shareStateLine(link: CloudLinkView, now: number, t: Messages): s
     case "syncing":
       return t.share.state.syncing(link.pendingSessions);
     case "failing":
-      return t.share.state.failing(t.share.reason[link.failure?.reason ?? "helper"](link.computerName));
+      return t.share.state.failing(failureText(link, t));
+    case "pending-unlink":
+      return link.failure?.reason === "local" ? t.share.state.unlinkFailing(link.computerName, failureText(link, t)) : t.share.state["pending-unlink"](link.computerName);
     default:
       return t.share.state[link.state](link.computerName);
   }

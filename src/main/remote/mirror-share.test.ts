@@ -5,7 +5,7 @@
  *   被引用的那条「留在本地」或引用者自己不再共享 → 副本删掉。
  * - 它的产出文件：≤ 上限的连内容一起传、超过的只列名字与大小；没变的不重传；留在本地的什么都不传；副本删了产出跟着没。
  */
-import { describe, test, beforeEach, afterEach } from "node:test";
+import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
@@ -107,8 +107,13 @@ interface Harness {
   localComments: LocalCommentStore;
   /** true = 本机存评论失败（盘满） */
   keepFails: boolean;
+  /** true = 存的那一步没报错，重新读盘却一条都确认不了 */
+  keepUnconfirmed: boolean;
   /** onChange 每次报的第一条关联的状态，按先后 */
   seen: string[];
+  /** 这几条会话的 meta 读不出来（不在索引里、readMeta 回 null），日志照旧在 */
+  hiddenMeta: Set<string>;
+  exec: SshExecutor;
 }
 
 let h: Harness;
@@ -142,7 +147,9 @@ async function makeHarness(): Promise<Harness> {
     offline: false,
     localComments: new LocalCommentStore(join(rig.root, "taken-back-comments.json")),
     keepFails: false,
+    keepUnconfirmed: false,
     seen: [],
+    hiddenMeta: new Set<string>(),
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
@@ -160,6 +167,7 @@ async function makeHarness(): Promise<Harness> {
     if (cmd !== undefined) await harness.afterCall(cmd);
     return result;
   };
+  harness.exec = exec;
   let current: MirrorService | null = null;
   const live = (): MirrorService | null => (harness.muted ? null : current);
   harness.store = new SessionStore(join(rig.root, "local", "sessions"), undefined, undefined, {
@@ -169,9 +177,16 @@ async function makeHarness(): Promise<Harness> {
     onRemoved: (id) => live()?.onRemoved(id),
     onMetaWritten: (id) => live()?.onMetaWritten(id),
   });
+  const store = harness.store;
   harness.mirror = new MirrorService({
     configPath,
-    sessions: harness.store,
+    sessions: {
+      list: () => store.list(),
+      indexedMeta: (id) => (harness.hiddenMeta.has(id) ? undefined : store.indexedMeta(id)),
+      readMeta: async (id) => (harness.hiddenMeta.has(id) ? null : store.readMeta(id)),
+      recordPath: (id) => store.recordPath(id),
+      workbenchPath: (id) => store.workbenchPath(id),
+    },
     writer: harness.store,
     hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
     clientVersion: "0.0.0-test",
@@ -194,8 +209,9 @@ async function makeHarness(): Promise<Harness> {
       restored: () => (harness.restoredCalls += 1),
     },
     takeBack: async (link, notes) => {
-      if (harness.keepFails) throw new Error("ENOSPC: no space left on device");
-      await keepTakenBack(harness.localComments, notes, link, null);
+      if (harness.keepFails) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      const kept = await keepTakenBack(harness.localComments, notes, link, null);
+      return harness.keepUnconfirmed ? new Set<string>() : kept;
     },
     tuning: FAST,
   });
@@ -1179,6 +1195,74 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual(await sessionsOnCloud(linkId), []);
     assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
     assert.deepEqual((await loadRemoteConfig(h.configPath))?.links, []);
+  });
+
+  test("收回的评论第一次没写进本机盘：重试不当成已经收下、不请助手删；盘好了才删，重开读得到", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const file = join(h.rig.root, "taken-back-comments.json");
+    assert.deepEqual(await h.localComments.list(S1), [], "先读过一次：之后坏的只是写");
+    await mkdir(file);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    await waitFor(async () => h.calls.filter((cmd) => cmd === "comment-collect").length >= 3, 8000, "retried twice");
+    assert.ok(!h.calls.includes("mirror-unlink"), "重试时内存里那份不算收下");
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    await rm(file, { recursive: true });
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted once it is on disk");
+    assert.deepEqual((await new LocalCommentStore(file).list(S1)).map((entry) => entry.id), [theirs]);
+  });
+
+  test("存的那一步没报错、读盘却确认不了：不请助手删，副本与评论都留着", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.keepUnconfirmed = true;
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.ok(!h.calls.includes("mirror-unlink"));
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.equal(h.views[0]?.failure?.reason, "local");
+    h.keepUnconfirmed = false;
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted once confirmed");
+  });
+
+  test("会话的 meta 读不出来、日志还在：停止共享时它的评论不抄也不删，副本留着并说是本机的原因；读得出来了才收回再删", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.hiddenMeta.add(S1);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.ok(!h.calls.includes("mirror-unlink"));
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.equal(h.views[0]?.state, "pending-unlink");
+    assert.equal(h.views[0]?.failure?.reason, "local");
+    assert.match(h.views[0]?.failure?.detail ?? "", new RegExp(S1));
+    h.hiddenMeta.delete(S1);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted once the meta reads");
+    assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+  });
+
+  test("停止共享卡在本机（盘满）：那一行带本机的原因，不当成等连上；同一个失败只记一次日志；好了照常删。离开共享的单条也说本机，不说助手", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    const logged = mock.method(console, "error", () => undefined);
+    try {
+      h.keepFails = true;
+      await h.store.setKeepLocal(S3, true);
+      await waitFor(async () => h.views[0]?.state === "failing", 8000, "leaving one fails");
+      assert.deepEqual(h.views[0]?.failure === null || h.views[0]?.failure === undefined ? null : { reason: h.views[0].failure.reason, cause: Reflect.get(h.views[0].failure, "cause") }, { reason: "local", cause: "no-space" });
+      assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+      assert.equal(h.views[0]?.state, "pending-unlink");
+      assert.equal(h.views[0]?.failure?.reason, "local");
+      const before = h.calls.filter((cmd) => cmd === "comment-collect").length;
+      await waitFor(async () => h.calls.filter((cmd) => cmd === "comment-collect").length >= before + 2, 8000, "retried on the backoff");
+      const mirrorLines = logged.mock.calls.filter((call) => String(call.arguments[0]).startsWith("[mirror]"));
+      assert.equal(mirrorLines.length, 1, "同一个失败（盘满）重试多少次、换成停止共享也只记一笔");
+      h.keepFails = false;
+      await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after the disk has room");
+      assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+    } finally {
+      logged.mock.restore();
+    }
   });
 
   test("移除互联电脑时连不上：等不过几秒就移除，副本留在那台上", async () => {
