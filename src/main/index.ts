@@ -172,7 +172,7 @@ import { resolveAgentProvider } from "./remote/agent-provider.ts";
 import { bundledRunnerNames, bundledRunnerSource, bundledRunnerSupply, devRunnerNames, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
-import { createInterconnectSwitch, gateExecutor, gateStreamer } from "./remote/interconnect-switch.ts";
+import { createInterconnectSwitch, gateAllSsh, gateExecutor, gateStreamer } from "./remote/interconnect-switch.ts";
 import { CommentCarry, keepTakenBack } from "./comments/carry.ts";
 import { broadcastKeptComments, broadcastLocalComments, registerKeptCommentIpc, registerLocalCommentIpc } from "./comments/ipc.ts";
 import { LocalCommentStore } from "./comments/local-store.ts";
@@ -599,6 +599,7 @@ void app.whenReady().then(async () => {
   // 不再随设置开关拉起 / 停
   // 互联的总开关（设置 › 功能 的互联卡）：改了不用重启，侧栏、团队、上传、交接、连互联电脑的 ssh 都跟着它
   const interconnect = createInterconnectSwitch(featureOn(await settings.read(), "interconnect"));
+  gateAllSsh(interconnect);
   registerSettingsIpc(settings, (next) => {
     interconnect.set(featureOn(next, "interconnect"));
     void keepAwake.sync().catch(() => undefined);

@@ -138,7 +138,7 @@ import {
 import type { CloudTeams } from "../../shared/remote-team.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import { generatePersonKey, personPublicKeys } from "./ssh-identity.ts";
-import { HostKeyService } from "./host-key.ts";
+import { HostKeyService, trustRecordedHost } from "./host-key.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
 import { removeLineAndTunnel, RouteService } from "./route.ts";
 import { createLineCheckDuplexer, measureLine, testLine } from "./line-check.ts";
@@ -363,11 +363,7 @@ export function registerRemoteIpc(
   if (setupFixture === null && team !== null) {
     const hostKeys = new HostKeyService({ home: homedir() });
     team.attach({
-      trustHost: async (ssh, fingerprints) => {
-        if (fingerprints.length === 0 || (await hostKeys.recorded(ssh, fingerprints)).kind !== "unknown") return;
-        const scanned = await hostKeys.scan(ssh);
-        if (scanned.ok) await hostKeys.trust(scanned.key.token, fingerprints);
-      },
+      trustHost: trustRecordedHost(hostKeys),
       redeemTeamInvite: async (ssh) => {
         const held = await inviteKeys.teamKey(Date.now());
         const own = (await personPublicKeys())[0];
