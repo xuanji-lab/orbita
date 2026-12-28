@@ -586,7 +586,8 @@ export class MirrorService {
   }
 
   /**
-   * 这条会话自己归的关联：单独共享它的那条，与它所在（聊天：放进）的工作区的那条，两条可以同时都在、各管各的副本。
+   * 这条会话自己归的关联：单独共享它的那条，与它所在（聊天：放进）的工作区的那条，两条可以同时都在、各管各的副本；
+   * 两条通往同一个共享工作区时只有单独共享的那条。
    * 留在本地的哪条都不归：单独共享时是特意打开过的（link 里改回了不留在本地），之后再设成留在本地就是两边都不传
    */
   private ownLinks(meta: SessionMeta | undefined): Set<LinkRuntime> {
@@ -596,7 +597,9 @@ export class MirrorService {
     if (single !== undefined && !single.link.pendingUnlink && meta.keepLocal !== true && isMirroredSession(meta, single.link.localWorkspaceId, single.link.linkId)) out.add(single);
     const workspaceId = mirrorWorkspaceOf(meta);
     const rt = workspaceId === null ? undefined : this.runtimes.get(workspaceId);
-    if (rt !== undefined && !rt.link.pendingUnlink && isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId)) out.add(rt);
+    // 两条通往同一个共享工作区：那里只放一份，单独共享的那份（含停止中、还没删掉的）在，工作区的就不传
+    const samePlace = single !== undefined && rt !== undefined && single.link.computerId === rt.link.computerId && single.link.cloudWorkspaceId === rt.link.cloudWorkspaceId;
+    if (rt !== undefined && !rt.link.pendingUnlink && !samePlace && isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId)) out.add(rt);
     return out;
   }
 
@@ -967,6 +970,9 @@ export class MirrorService {
           links: current.links.filter((link) => link.linkId !== rt.link.linkId),
         }));
         await this.dispose(rt);
+        // 单独共享的那份删了：同一个共享工作区里由工作区的关联接着放一份
+        const single = sessionOfLinkKey(rt.link.localWorkspaceId);
+        if (single !== null) this.touch(single, false);
         this.emit();
         return;
       }
