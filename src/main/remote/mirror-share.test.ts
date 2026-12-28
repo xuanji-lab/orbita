@@ -114,6 +114,10 @@ interface Harness {
   seen: string[];
   /** 这几条会话的 meta 读不出来（不在索引里、readMeta 回 null），日志照旧在 */
   hiddenMeta: Set<string>;
+  /** 这几条会话的日志 stat 出的错不是「不在」（路径里带 NUL：Node 直接拒，同 EACCES / EIO） */
+  unstatableLog: Set<string>;
+  /** 每次助手调用的命令与参数，按先后 */
+  requests: { cmd: string; args: Record<string, unknown> }[];
   exec: SshExecutor;
 }
 
@@ -151,10 +155,14 @@ async function makeHarness(): Promise<Harness> {
     keepUnconfirmed: false,
     seen: [],
     hiddenMeta: new Set<string>(),
+    unstatableLog: new Set<string>(),
+    requests: [],
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
     if (cmd !== undefined) harness.calls.push(cmd);
+    const sent = helperRequestOf(request);
+    if (sent !== null) harness.requests.push(sent);
     if (harness.offline) return { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
     if (cmd !== undefined && cmd === harness.helperFailure?.cmd) {
       const stdout = `${JSON.stringify({ ok: false, error: { code: harness.helperFailure.code, message: `unknown cmd: ${cmd}` } })}\n`;
@@ -185,7 +193,7 @@ async function makeHarness(): Promise<Harness> {
       list: () => store.list(),
       indexedMeta: (id) => (harness.hiddenMeta.has(id) ? undefined : store.indexedMeta(id)),
       readMeta: async (id) => (harness.hiddenMeta.has(id) ? null : store.readMeta(id)),
-      recordPath: (id) => store.recordPath(id),
+      recordPath: (id) => (harness.unstatableLog.has(id) ? `${store.recordPath(id)}\0` : store.recordPath(id)),
       workbenchPath: (id) => store.workbenchPath(id),
       unknownGuards: () => store.unknownGuards(),
     },
@@ -1178,6 +1186,8 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual(await local(S2), []);
     assert.deepEqual((await local(S1)).map((entry) => entry.id), [own]);
     assert.deepEqual((h.parked.at(-1) as { id: string }[]).map((note) => note.id), [quoted]);
+    const known = h.requests.filter((request) => request.cmd === "mirror-unlink").at(-1)?.args["known"];
+    assert.ok(Array.isArray(known) && known.includes(quoted) && known.includes(own), "经引用的那条上的评论也作为 known 交给助手（它挪开，不删）");
   });
 
   test("移除互联电脑时还有等着删的副本：连得上就先删（评论先到本机）；连不上就留在那边，本机记录照样丢掉", async () => {
@@ -1263,6 +1273,18 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
   });
 
+  test("meta 读不出来、日志 stat 出的错不是「不在」：同样算读不出来，评论不删、副本留着", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    h.hiddenMeta.add(S1);
+    h.unstatableLog.add(S1);
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    assert.ok(!h.calls.includes("mirror-unlink"));
+    assert.deepEqual(await onCloud(linkId), [theirs]);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort());
+    assert.equal(h.views[0]?.failure?.reason, "local");
+  });
+
   test("停止共享卡在本机（盘满）：那一行带本机的原因，不当成等连上；同一个失败只记一次日志；好了照常删。离开共享的单条也说本机，不说助手", async () => {
     const linkId = await twoShared();
     const theirs = await post(SAM, linkId, S1, "队友的");
@@ -1287,32 +1309,38 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     }
   });
 
-  test("根会话的 guard 坏了（它记着 openedRefs）：重启之后不因此删共享副本（它与它引用开的那条），坏的那份留档并记日志", async () => {
-    const linkId = await sharedAndPrivate();
-    await h.mirror.openOnSend(S1, [S2]);
-    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
-    await settledIdle();
-    await h.mirror.stop();
-    const dir = join(h.rig.root, "local", "sessions");
-    await writeFile(join(dir, `${S1}.guard.json`), "{坏了");
-    const warned = mock.method(console, "warn", () => undefined);
-    const store = new SessionStore(dir);
-    let views: CloudLinkView[] = [];
-    const mirror = another(store, { views: (next) => (views = next) });
-    const since = h.calls.length;
-    try {
-      await mirror.start();
-      await waitFor(async () => views[0]?.state === "synced", 8000, "synced after restart");
-      await sleep(200);
-      assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort());
-      assert.ok(!h.calls.slice(since).includes("mirror-remove") && !h.calls.slice(since).includes("comment-collect"));
-      assert.ok((await readdir(dir)).some((name) => name.startsWith(`${S1}.guard.json.damaged-`)), "坏的那份留在旁边");
-      assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(`${S1}.guard.json`)), "日志里说了一次");
-    } finally {
-      warned.mock.restore();
-      await mirror.stop();
-    }
-  });
+  for (const [what, damaged] of [["不是 JSON", "{坏了"], ["JSON 却不是对象", "[]"]] as const) {
+    test(`根会话的 guard 坏了（${what}），openedRefs 只有它记着（旧版写 meta 时丢了）：重启之后它与它引用开的那条副本都留着，坏的那份留档并记日志`, async () => {
+      const linkId = await sharedAndPrivate();
+      await h.mirror.openOnSend(S1, [S2]);
+      await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+      await settledIdle();
+      await h.mirror.stop();
+      const dir = join(h.rig.root, "local", "sessions");
+      const metaPath = join(dir, `${S1}.meta.json`);
+      const { openedRefs: _dropped, ...stripped } = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
+      await writeFile(metaPath, JSON.stringify(stripped));
+      await writeFile(join(dir, `${S1}.guard.json`), damaged);
+      const warned = mock.method(console, "warn", () => undefined);
+      const store = new SessionStore(dir);
+      let views: CloudLinkView[] = [];
+      const mirror = another(store, { views: (next) => (views = next) });
+      const since = h.calls.length;
+      try {
+        await mirror.start();
+        await waitFor(async () => views[0]?.state === "synced", 8000, "synced after restart");
+        await sleep(200);
+        assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort());
+        assert.ok(!h.calls.slice(since).includes("mirror-remove") && !h.calls.slice(since).includes("comment-collect"));
+        assert.ok((await readdir(dir)).some((name) => name.startsWith(`${S1}.guard.json.damaged-`)), "坏的那份留在旁边");
+        assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(`${S1}.guard.json`)), "日志里说了一次");
+        assert.deepEqual([...store.unknownGuards()], [S1]);
+      } finally {
+        warned.mock.restore();
+        await mirror.stop();
+      }
+    });
+  }
 
   test("互联关着、remote.json 坏了：移除共享着的工作区，停止共享记在 remote-unlinks.json，坏的 remote.json 不动；修好、开回来就收回再删", async () => {
     const linkId = await twoShared();

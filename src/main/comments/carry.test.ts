@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LocalComment } from "../../shared/local-comments.ts";
@@ -255,6 +255,23 @@ describe("keepTakenBack：删副本前助手回的评论存进本机", () => {
       assert.deepEqual(await store.list(SESSION), []);
     } finally {
       await cleanup();
+    }
+  });
+
+  test("真的 LocalCommentStore：回的是读盘确认的 id——写不进去就抛；内存里有、盘上那份已经没有它就不确认", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-carry-disk-"));
+    const path = join(dir, "c.json");
+    try {
+      const store = new LocalCommentStore(path);
+      assert.deepEqual(await store.list(SESSION), []);
+      await mkdir(path);
+      await assert.rejects(keepTakenBack(store, [raw({})], link, null));
+      await rm(path, { recursive: true });
+      assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], ["00000000000000b1"]);
+      await writeFile(path, JSON.stringify({ version: 1, items: [] }));
+      assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], [], "内存里有，盘上没有：不交给助手删");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

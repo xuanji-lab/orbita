@@ -9,7 +9,7 @@ import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "
 import { emptyStatusDigestState, type StatusDigestState } from "../../shared/status-digest.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
-import { DIGEST_UNKNOWN, localOutputs, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
+import { DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const KID = "22222222-2222-4222-8222-222222222222";
@@ -129,6 +129,26 @@ describe("日志此刻读不出来（同步盘改名、备份工具挪走、盘�
     assert.deepEqual((await fresh.digests([S]))[S]?.outputs.docs, [join(work, "report.md")], "状态卡读盘上记下的那份，不是空的");
     await rename(join(dir, `${S}.jsonl.moved`), join(dir, `${S}.jsonl`));
     assert.notEqual((await fresh.outputDigests([S]))[S], "unknown", "日志回来了就照常");
+  });
+
+  test("日志在、却读不出来（这里它的位置上是个目录，同 EACCES / EIO）：unknown，不是 null（没了）", async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    await sessionOnDisk(dir, S, [join(work, "report.md")]);
+    await rm(join(dir, `${S}.jsonl`));
+    await rm(join(dir, `${S}.status.json`));
+    await mkdir(join(dir, `${S}.jsonl`));
+    assert.equal((await new StatusDigestStore(dir).outputDigests([S]))[S], "unknown");
+  });
+
+  test("上传产出用的 deps（index.ts 接的就是它）：日志读不出来时给的是 unknown，localOutputs 回 DIGEST_UNKNOWN", async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    await writeFile(join(work, "report.md"), "报告");
+    await sessionOnDisk(dir, S, [join(work, "report.md")]);
+    await rm(join(dir, `${S}.jsonl`));
+    const deps = localOutputsDeps(new StatusDigestStore(dir), async () => [], async () => [work]);
+    assert.deepEqual(await localOutputs(deps, meta(S, "主")), [DIGEST_UNKNOWN]);
   });
 
   test("子会话的日志读不出来同样不知道；meta 与日志都不在（删了）才是没有", async () => {
