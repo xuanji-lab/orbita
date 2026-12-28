@@ -187,6 +187,7 @@ import {
 import { Chip } from "../../shell/Chip";
 import { Menu, menuFooterRowStyle, type MenuItem } from "../../shell/Menu";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
+import { THINKING_ICON } from "./thinking-icon.ts";
 import { useCloudLinks } from "../../shell/use-cloud-links.ts";
 import { shareScope, type ShareChoice, type ShareScope } from "./share-scope.ts";
 import { linkedShareScope } from "../remote/linked-ref-send.ts";
@@ -5687,7 +5688,7 @@ function TurnProcessLine(props: {
       <li className="proc-now" aria-live="off">
         <div className="proc-row">
           <span className="proc-row-icon">
-            <Icon name={current.kind === "tool" ? stepIcon(current.call.toolName, current.call.input, props.skills) : "lightbulb"} size={14} strokeWidth={1.8} />
+            <Icon name={current.kind === "tool" ? stepIcon(current.call.toolName, current.call.input, props.skills) : THINKING_ICON} size={14} strokeWidth={1.8} />
           </span>
           <span className="proc-row-verb orbita-breath">
             <InlineMarks text={doing} />…
@@ -5717,7 +5718,7 @@ function TurnProcessLine(props: {
               <div className="proc-idea">
                 {idea !== null && (
                   <>
-                    <Icon name="lightbulb" size={13} strokeWidth={1.8} />
+                    <Icon name={THINKING_ICON} size={13} strokeWidth={1.8} />
                     <span>
                       <InlineMarks text={idea} />
                     </span>
@@ -5971,7 +5972,7 @@ function ProcessChapterRowInner(props: {
   const first = rows[0];
   const title = chapter.title ?? (first === undefined ? "" : label(first.call));
   const shown = rows.slice(0, CHAPTER_STEPS_SHOWN);
-  const icon: IconName = chapter.source === "say" ? "message-square" : chapter.source === "think" ? "lightbulb" : first === undefined ? "list" : stepIcon(first.call.toolName, first.call.input, props.skills);
+  const icon: IconName = chapter.source === "say" ? "message-square" : chapter.source === "think" ? THINKING_ICON : first === undefined ? "list" : stepIcon(first.call.toolName, first.call.input, props.skills);
   return (
     <li className="proc-chap">
       <button type="button" className="proc-chap-btn" aria-expanded={open} onClick={() => setOpen((value) => !value)} disabled={rows.length === 0}>
@@ -6202,7 +6203,7 @@ function StepBody(props: { call: ToolCallUnit; result: ToolTranscriptItem; think
     <div className="proc-step-body">
       {props.thinking.length > 0 && (
         <div className="proc-step-thought">
-          <Icon name="lightbulb" size={13} strokeWidth={1.8} />
+          <Icon name={THINKING_ICON} size={13} strokeWidth={1.8} />
           <div>{props.thinking.join("\n\n")}</div>
         </div>
       )}
@@ -6724,7 +6725,7 @@ function headLabel(active: boolean): React.CSSProperties {
   };
 }
 
-/** 行首图标同 label 的时间态；思考的 brain 进行中保持 info 蓝（全转写唯一蓝记号）。 */
+/** 行首图标同 label 的时间态；思考的灯泡进行中保持 info 蓝（全转写唯一蓝记号）。 */
 function headIconColor(active: boolean): string {
   return active ? "var(--color-text-secondary)" : "var(--color-text-tertiary)";
 }
@@ -8203,7 +8204,7 @@ interface MemoryLines {
 }
 
 /**
- * 思考行：brain 图标（进行中保持 info 蓝——全转写里唯一的蓝记号）+「思考」
+ * 思考行：灯泡图标（进行中保持 info 蓝——全转写里唯一的蓝记号）+「思考」
  * label + 副标。副标是时间态：**流式中**是活尾预览（新的一行顶替上一行）；
  * **落定**换成秒数（`3s`，现场计时，重开的旧会话量不到就什么都不显示）。
  * 行首呼吸同其它过程行：进行中 secondary + 呼吸，写完呼吸与高亮一起消失。
@@ -8223,7 +8224,7 @@ function ThinkingLine(props: { text: string; active: boolean; blockKey: string }
       <CollapseRow open={open} onToggle={() => setOpen((value) => !value)}>
         <span className={active ? "orbita-breath" : undefined} style={HEAD_WRAP}>
           <span style={{ color: active ? "var(--color-info)" : headIconColor(active) }}>
-            <Icon name="brain" size={14} strokeWidth={1.8} />
+            <Icon name={THINKING_ICON} size={14} strokeWidth={1.8} />
           </span>
           <span style={headLabel(active)}>{t.chat.thinking}</span>
         </span>
