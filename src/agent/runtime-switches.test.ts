@@ -120,7 +120,9 @@ async function submit(options: {
   files?: boolean;
   sessionId?: string;
   chat?: boolean;
-  answerPreferences?: { global?: string };
+  answerPreferences?: { global?: string; workspace?: string };
+  cloudSessions?: boolean;
+  text?: string;
 }): Promise<Turn> {
   const sessionId = options.sessionId ?? `s${++sessionCount}`;
   const bodyCount = bodies.length;
@@ -129,7 +131,7 @@ async function submit(options: {
   child.send({
     type: "submit",
     sessionId,
-    text: "看一下这份文件",
+    text: options.text ?? "看一下这份文件",
     ...(options.files === true ? { files: [{ path: join(root, "cwd", "notes.docx"), name: "notes.docx", kind: "file" }] } : {}),
     cwd: join(root, "cwd"),
     workspaceId: null,
@@ -152,6 +154,7 @@ async function submit(options: {
     ...(options.sessionMemory === true ? { sessionMemory: true } : {}),
     ...(options.chat === true ? { chat: true, directories: { attached: [], workbench: join(root, "cwd") } } : {}),
     ...(options.answerPreferences !== undefined ? { answerPreferences: options.answerPreferences } : {}),
+    ...(options.cloudSessions === true ? { cloudSessions: true } : {}),
   });
   await waitFor(
     () => events.slice(eventCount).find((event) => event.type === "failed" || (event.type === "phase" && event.sessionId === sessionId && event.phase === "idle")),
@@ -284,5 +287,27 @@ describe("功能开关：聊天探索的一轮", () => {
     const preference = "答案先给结论-偏好探针";
     assert.doesNotMatch(userText((await submit({ featuresOff: [], chat: true, answerPreferences: { global: preference } })).body), new RegExp(preference));
     assert.match(userText((await submit({ featuresOff: [], answerPreferences: { global: preference } })).body), new RegExp(preference));
+  });
+});
+
+describe("互联：read_task 只在这一轮有互联工具时提它们", () => {
+  const readTask = (body: RequestBody): string => JSON.stringify((body.tools ?? []).find((tool) => tool.function?.name === "read_task"));
+
+  test("没配互联：read_task 的说明与整份请求（提示词、工具说明）都不提 read_others、linked computer、cloud:", async () => {
+    const turn = await submit({ featuresOff: [], sessionId: "cloud-off" });
+    assert.ok(!toolNames(turn.body).includes("read_others"));
+    assert.match(readTask(turn.body), /Kimi Code/);
+    const all = JSON.stringify(turn.body);
+    for (const word of [/read_others/, /linked computer/i, /cloud:/]) assert.doesNotMatch(all, word);
+  });
+
+  test("对照：配了互联（cloudSessions）：read_others 在清单里，read_task 讲 linked computer 与 read_others", async () => {
+    const turn = await submit({ featuresOff: [], cloudSessions: true, sessionId: "cloud-on" });
+    assert.ok(toolNames(turn.body).includes("read_others"));
+    const tool = readTask(turn.body);
+    assert.match(tool, /read_others/);
+    assert.match(tool, /linked computer/);
+    assert.match(systemText(turn.body), /try read_others/);
+    assert.match(systemText(turn.body), /call read_others with session set to that exact ref/);
   });
 });

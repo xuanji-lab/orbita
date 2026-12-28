@@ -1127,6 +1127,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
                   // 工具没注册就不讲它们（两段提示词吃这个同一个判定）
                   computerUse: computerUsePlan.tools ? command.computerUse : undefined,
                   featuresOff,
+                  linkedTools: cloudSessions,
                 }),
               ];
               notePromptStability(command.sessionId, segments, [...ENABLED_BUILTIN_TOOLS, ...extra]);
@@ -1455,7 +1456,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
         ]
       : []),
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
-    ...createTaskTools(requestBroker, command.sessionId),
+    ...createTaskTools(requestBroker, command.sessionId, cloudSessions),
     ...(cloudSessions ? [createReadOthersTool(requestBroker, command.sessionId), ...createLinkedTools(requestBroker, command.sessionId)] : []),
     // 交给互联电脑（./handoff-tools.ts）：同 read_others 只在配了互联电脑时注册，且只给根会话
     ...(cloudSessions && role === "root" ? createHandoffTools(requestBroker, command.sessionId) : []),

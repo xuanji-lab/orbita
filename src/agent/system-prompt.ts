@@ -119,6 +119,8 @@ export interface SystemPromptInput {
    */
   computerUse?: ComputerUseTurnContext;
   featuresOff?: readonly FeatureId[];
+  /** 本会话注册了互联工具（read_others 等）；缺席 = 没有，引用说明不讲同事会话与互联电脑 */
+  linkedTools?: boolean;
 }
 
 export interface PromptSegment {
@@ -145,7 +147,7 @@ export function orbitaSystemSegments(input: SystemPromptInput): PromptSegment[] 
     { name: "expected-seconds", text: EXPECTED_SECONDS_GUIDELINE },
     ...(input.longTaskAutomationGuideline ? [{ name: "long-task-automation", text: LONG_TASK_AUTOMATION_GUIDELINE }] : []),
     ...(input.intentGuideline ? [{ name: "intent", text: INTENT_CONTEXT_GUIDELINE }] : []),
-    { name: "quote", text: quoteGuideline(featuresOff) },
+    { name: "quote", text: quoteGuideline(featuresOff, input.linkedTools === true) },
     ...(computerUseNetwork !== "" ? [{ name: "computer-use-network", text: computerUseNetwork }] : []),
     // 「每轮动作预算」只在工具组真注册时讲（预算随工具组注册才存在，非 Windows 上工具也不注册）；
     // 数字与闸门同源（shared/computer-guard.ts）
