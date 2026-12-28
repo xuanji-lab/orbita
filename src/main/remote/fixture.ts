@@ -575,6 +575,14 @@ function resolveAuthor(host: string, author: RemoteAuthor | null): RemoteAuthor 
   return name === undefined ? null : { id: author.id, name };
 }
 
+/** 同助手的 people_list：按 name_key 的码位排、再按 id，不随这台机器的语言变 */
+function helperOrder(a: { id: string; name: string }, b: { id: string; name: string }): number {
+  const left = personNameKey(a.name);
+  const right = personNameKey(b.name);
+  if (left !== right) return left < right ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 /** 与 source.ts 的口径一致：名册里没有 = 没起名 */
 function meOn(host: string): string | null {
   const identity = identityOf(host);
@@ -582,7 +590,7 @@ function meOn(host: string): string | null {
 }
 
 function peopleOf(host: string): CloudPerson[] {
-  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => personNameKey(a.name).localeCompare(personNameKey(b.name)));
+  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort(helperOrder);
 }
 
 function membersOf(name: string): CloudMember[] {
@@ -3136,7 +3144,7 @@ export class RemoteSetupFixture {
       }
       if (probe.reachable && host.includes("teambox")) {
         const people = [ME, SAM].map((p) => ({ id: p.id, name: p.name, manager: p.id === SAM.id, mayInvite: false, hasKey: false }));
-        return { ...probe, people: people.sort((a, b) => a.name.localeCompare(b.name)) };
+        return { ...probe, people: people.sort(helperOrder) };
       }
       return probe;
     }
