@@ -285,8 +285,9 @@ export class RemoteService {
     try {
       config = await this.deps.loadConfig();
     } catch (error) {
-      // 读配置本身失败（磁盘错误等）：保留现状，本轮不推
+      // 读配置本身失败（磁盘错误、杀毒软件一时占着等）：保留现状，本轮不推；读不出不等于没配，轮询照旧
       console.warn(`[remote] 读 remote.json 失败：${error instanceof Error ? error.message : String(error)}`);
+      this.pace(true);
       return this.snapshot;
     }
     this.pace(config !== null && config.hosts.length > 0);

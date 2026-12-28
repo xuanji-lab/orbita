@@ -186,10 +186,11 @@ export class TeamService {
 
   private async reschedule(): Promise<void> {
     if (this.schedule === null) return;
+    // 读不出不等于没配：照有配置排下一轮，只有确实读到「没有电脑也没有团队」才停
     const [config, store] = await Promise.all([this.config(), this.store.read()]).catch(() => [null, null] as const);
     const schedule = this.schedule;
-    if (schedule === null || config === null || store === null) return;
-    if (config.hosts.length === 0 && store.teams.length === 0) {
+    if (schedule === null) return;
+    if (config !== null && store !== null && config.hosts.length === 0 && store.teams.length === 0) {
       if (schedule.timer !== null) clearTimeout(schedule.timer);
       schedule.timer = null;
       return;

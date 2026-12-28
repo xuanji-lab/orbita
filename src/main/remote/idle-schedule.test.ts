@@ -1,15 +1,16 @@
 /**
  * 没配互联的人不为它付钱：没有互联电脑、没有团队时，侧栏同步不轮询（只在订阅时读一次 remote.json），
  * 团队同步不排定时器、不读公钥、不广播；加了第一台（本进程写 remote.json）或建了团队就开始，不用重启；去掉最后一台就停。
+ * 读不出 remote.json 不等于没配：照常轮询 / 排下一轮，等读得出了照样同步。
  * 时间压短：侧栏 20 ms 一拍，团队首轮 20 ms、之后 30 ms 一拍。
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import { loadRemoteConfig, mutateRemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, serializeRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { TeamService } from "./team-service.ts";
@@ -34,7 +35,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 const addHost = (path: string): Promise<unknown> => mutateRemoteConfig(path, (config) => ({ ...config, hosts: [...config.hosts, HOST] }));
 const dropHosts = (path: string): Promise<unknown> => mutateRemoteConfig(path, (config) => ({ ...config, hosts: [], links: [] }));
 
-function sidebar(path: string): { service: RemoteService; reads: () => number; pushed: (RemoteSnapshot | null)[] } {
+function sidebar(path: string, loadConfig?: () => Promise<RemoteConfig | null>): { service: RemoteService; reads: () => number; pushed: (RemoteSnapshot | null)[] } {
   let reads = 0;
   const pushed: (RemoteSnapshot | null)[] = [];
   const service = new RemoteService({
@@ -43,7 +44,7 @@ function sidebar(path: string): { service: RemoteService; reads: () => number; p
     intervalMs: 20,
     loadConfig: () => {
       reads += 1;
-      return loadRemoteConfig(path, () => undefined);
+      return loadConfig === undefined ? loadRemoteConfig(path, () => undefined) : loadConfig();
     },
   });
   service.subscribe({}, (snapshot) => pushed.push(snapshot));
@@ -87,6 +88,19 @@ describe("侧栏同步：没有互联电脑不轮询", () => {
     const settled = reads();
     await sleep(300);
     assert.equal(reads(), settled);
+    service.stop();
+  });
+
+  test("启动时读 remote.json 失败一次（之后读得出、配了电脑）：轮询照旧，读得出后按拍同步", async () => {
+    const path = await configPath();
+    let calls = 0;
+    const { service, reads } = sidebar(path, () => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" }));
+      return Promise.resolve({ hosts: [HOST], links: [] });
+    });
+    await sleep(200);
+    assert.ok(reads() >= 4, `读失败之后只读了 ${String(reads())} 次`);
     service.stop();
   });
 });
@@ -147,6 +161,19 @@ describe("团队同步：没有电脑、没有团队不排定时器", () => {
     const afterCreate = broadcasts();
     await sleep(250);
     assert.ok(broadcasts() - afterCreate >= 2, `建团队之后只广播了 ${String(broadcasts() - afterCreate)} 次`);
+    stop();
+  });
+
+  test("启动排期时 remote.json 读不出（之后被别的进程写好、配了电脑）：照排下一轮，读得出后按拍同步", async () => {
+    const path = await configPath();
+    await mkdir(path);
+    const { keyReads, broadcasts, stop } = team(path);
+    await sleep(60);
+    await rm(path, { recursive: true });
+    await writeFile(path, serializeRemoteConfig({ hosts: [HOST], links: [] }));
+    await sleep(250);
+    assert.ok(keyReads() >= 2, `读得出之后只读了 ${String(keyReads())} 次公钥`);
+    assert.ok(broadcasts() >= 2, `读得出之后只广播了 ${String(broadcasts())} 次`);
     stop();
   });
 });
