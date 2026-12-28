@@ -285,6 +285,11 @@ export function teamFailureSentenceOf(failure: TeamFailure, computer: string, wo
   return failure === "other-team" ? taken : words.failure[failure](computer);
 }
 
+/** 加入没成：码在团队的另一台上先被别人用了，说的就是用码那一步的「已经用过了」 */
+export function teamJoinFailureSentenceOf(failure: Extract<TeamJoinResult, { ok: false }>["failure"], computer: string, words: TeamWords, taken: string, used: string): string {
+  return failure === "used" ? used : teamFailureSentenceOf(failure, computer, words, taken);
+}
+
 /** 没成之后能做的：other-team 换账号；连不上、回答看不懂再试；其余（不是管理员、不在团队里、已经加过……）只能回去 */
 export function teamFailureActionOf(failure: TeamFailure): "change" | "retry" | "back" {
   if (failure === "other-team") return "change";

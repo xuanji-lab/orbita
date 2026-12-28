@@ -4,7 +4,9 @@
  *
  * {"v": 1, "teams": [{"record": <团队记录，同 team.json 去掉 self / projected>, "me": "<我的 id>" | null,
  *   "hosts": {"<团队电脑 id>": "<本机 remote.json 的 host id>"}, "seenAt": <本机钟> | null,
- *   "writer": "pc-…"（还没有电脑的团队在本机改名时用的写者 id）, "invites": [{"id", "expiresAt", "at": {"<团队电脑 id>": "<那台的邀请 id>"}}]}]}
+ *   "writer": "pc-…"（还没有电脑的团队在本机改名时用的写者 id）, "invites": [{"id", "expiresAt", "at": {"<团队电脑 id>": "<那台的邀请 id>"}, "key"?: "<临时公钥>"}],
+ *   "closedInvites"?: [<团队电脑报来的邀请事实，同助手 team-put 的 closedInvites>]}]}
+ * closedInvites 是团队的码只许全队用一次的那一半：同步时从每台收、交给每台，本机记着，下一次同步再带给这次没连上的。
  */
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, rename, rm } from "node:fs/promises";
@@ -24,7 +26,7 @@ import {
   type TeamRemoval,
   type TeamRole,
 } from "../../shared/remote-team.ts";
-import { isPersonId, type CloudMember, type CloudPerson, type CloudUnreachable } from "../../shared/remote-setup.ts";
+import { isCanonicalPublicKey, isPersonId, type CloudMember, type CloudPerson, type CloudUnreachable } from "../../shared/remote-setup.ts";
 import { readStoreFile } from "../store-file.ts";
 
 export const TEAM_STORE_VERSION = 1;
@@ -35,6 +37,22 @@ export interface StoredTeamInvite {
   id: string;
   expiresAt: number;
   at: Record<string, string>;
+  /** 临时公钥：撤回时连不上的电脑由同步带去「撤回了」 */
+  key?: string;
+}
+
+export interface InviteUse {
+  by: string;
+  at: number;
+  added: boolean;
+}
+
+/** 一份团队邀请（按临时公钥认）在团队里用过 / 撤回了；uses 是各台记下的每一次用 */
+export interface InviteFact {
+  key: string;
+  state: "used" | "withdrawn";
+  expiresAt: number;
+  uses: InviteUse[];
 }
 
 export interface StoredTeam {
@@ -44,6 +62,7 @@ export interface StoredTeam {
   seenAt: number | null;
   writer: string;
   invites: StoredTeamInvite[];
+  closedInvites?: InviteFact[];
 }
 
 export interface TeamStoreFile {
@@ -77,9 +96,64 @@ function parseInvites(raw: unknown): StoredTeamInvite[] {
     for (const [computer, invite] of Object.entries(isRecord(item["at"]) ? item["at"] : {})) {
       if (isTeamComputerId(computer) && typeof invite === "string" && /^[0-9a-f]{32}$/.test(invite)) at[computer] = invite;
     }
-    out.push({ id: item["id"], expiresAt, at });
+    const key = item["key"];
+    out.push({ id: item["id"], expiresAt, at, ...(typeof key === "string" && isCanonicalPublicKey(key) ? { key } : {}) });
   }
   return out;
+}
+
+const MAX_INVITE_FACTS = 64;
+const MAX_INVITE_USES = 16;
+/** 同助手：关上的邀请过了到期再留 7 天 */
+const INVITE_FACT_KEEP_MS = 7 * 24 * 3600 * 1000;
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseUses(raw: unknown): InviteUse[] {
+  const out: InviteUse[] = [];
+  for (const item of Array.isArray(raw) ? raw.slice(0, MAX_INVITE_USES) : []) {
+    if (!isRecord(item) || typeof item["by"] !== "string" || !isCanonicalPublicKey(item["by"]) || !isCount(item["at"])) continue;
+    out.push({ by: item["by"], at: item["at"], added: item["added"] === true });
+  }
+  return out;
+}
+
+export function parseInviteFacts(raw: unknown): InviteFact[] {
+  const out: InviteFact[] = [];
+  for (const item of Array.isArray(raw) ? raw.slice(0, MAX_INVITE_FACTS) : []) {
+    if (!isRecord(item) || typeof item["key"] !== "string" || !isCanonicalPublicKey(item["key"]) || !isCount(item["expiresAt"])) continue;
+    const state = item["state"];
+    if (state !== "used" && state !== "withdrawn") continue;
+    out.push({ key: item["key"], state, expiresAt: item["expiresAt"], uses: parseUses(item["uses"]) });
+  }
+  return out;
+}
+
+function mergeUses(a: readonly InviteUse[], b: readonly InviteUse[]): InviteUse[] {
+  const merged = new Map<string, InviteUse>();
+  for (const use of [...a, ...b]) {
+    const have = merged.get(use.by);
+    merged.set(use.by, have === undefined ? { ...use } : { by: use.by, at: Math.min(have.at, use.at), added: have.added || use.added });
+  }
+  return [...merged.values()].sort((x, y) => x.at - y.at || (x.by < y.by ? -1 : x.by > y.by ? 1 : 0)).slice(0, MAX_INVITE_USES);
+}
+
+/** 同助手的 invite_merge_facts；到期过了保留期的丢掉 */
+export function mergeInviteFacts(facts: readonly InviteFact[], now: number): InviteFact[] {
+  const merged = new Map<string, InviteFact>();
+  for (const fact of facts) {
+    if (fact.expiresAt + INVITE_FACT_KEEP_MS < now) continue;
+    const have = merged.get(fact.key);
+    merged.set(
+      fact.key,
+      have === undefined
+        ? { ...fact, uses: mergeUses([], fact.uses) }
+        : { key: fact.key, state: have.state === "withdrawn" || fact.state === "withdrawn" ? "withdrawn" : "used", expiresAt: Math.min(have.expiresAt, fact.expiresAt), uses: mergeUses(have.uses, fact.uses) },
+    );
+  }
+  return [...merged.values()].sort((x, y) => x.expiresAt - y.expiresAt || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0)).slice(-MAX_INVITE_FACTS);
 }
 
 export function parseTeamStore(raw: unknown): TeamStoreFile {
@@ -102,6 +176,7 @@ export function parseTeamStore(raw: unknown): TeamStoreFile {
       seenAt: typeof seenAt === "number" && Number.isFinite(seenAt) ? seenAt : null,
       writer: isTeamComputerId(writer) ? writer : newTeamComputerId(),
       invites: parseInvites(item["invites"]),
+      ...(Array.isArray(item["closedInvites"]) ? { closedInvites: parseInviteFacts(item["closedInvites"]) } : {}),
     });
   }
   return { teams };
