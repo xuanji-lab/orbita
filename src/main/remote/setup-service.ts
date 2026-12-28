@@ -67,6 +67,7 @@ import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
 import { parseMembers, RosterStore } from "./roster-cache.ts";
 import { addRemoteWorkspace, attachRemoteDir, detachRemoteDir, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
+import { hasRefusedNameChar } from "../../shared/name-chars.ts";
 
 export type LoginResolution =
   /** claudeConfigDir = null：用互联电脑上 claude 的默认登录（~/.claude），不设 CLAUDE_CONFIG_DIR */
@@ -74,6 +75,7 @@ export type LoginResolution =
   | { ok: false; failure: "offline" | "no-login"; detail: string };
 
 const LINE_REPORT_TIMEOUT_MS = 15_000;
+const PATH_REFUSED = "the folder path carries a line break, control or text-direction character";
 
 export interface CloudSetupDeps {
   configPath: string;
@@ -910,6 +912,7 @@ export class CloudSetupService {
   }
 
   async addWorkspace(args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> {
+    if (hasRefusedNameChar(args.dir)) return { ok: false, failure: "invalid", detail: PATH_REFUSED };
     const host = await this.hostById(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
@@ -937,6 +940,7 @@ export class CloudSetupService {
   }
 
   async attachDir(args: CloudAttachDirArgs): Promise<CloudAttachDirResult> {
+    if (hasRefusedNameChar(args.dir)) return { ok: false, failure: "invalid", detail: PATH_REFUSED };
     const config = await this.config();
     const host = findRemoteHost(config, args.host);
     if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };

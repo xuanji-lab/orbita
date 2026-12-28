@@ -16,3 +16,11 @@ export function hasRefusedNameChar(value: string): boolean {
 export function oneLineName(value: string): string {
   return value.replace(REFUSED_ALL, " ").replace(/\s+/g, " ").trim();
 }
+
+/**
+ * 路径（工作区、附加文件夹、家目录、cwd、程序位置）拼进给模型的字之前：同一张表里的字换成 U+FFFD，空格原样留着
+ * （路径里的两个空格是真的两个空格）。一条路径在模型那里只占一行；换掉的地方看得出来，不会被当成另一条路径用
+ */
+export function oneLinePath(value: string): string {
+  return value.replace(REFUSED_ALL, "�");
+}

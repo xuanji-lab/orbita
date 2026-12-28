@@ -1380,6 +1380,8 @@ def cmd_workspace_add(args):
     if not name or name_refused(name):
         raise HelperError("invalid", "name must not be empty or carry control or text-direction characters")
     real = os.path.realpath(directory)
+    if name_refused(directory) or name_refused(real):
+        raise HelperError("invalid", "the folder path carries a line break, control or text-direction character")
     if not os.path.isdir(real):
         raise HelperError("missing", "directory does not exist: " + directory[:120])
     home = os.path.expanduser("~")
@@ -1450,6 +1452,8 @@ def cmd_workspace_create(args):
     require_inside_home(home, real_parent, parent)
     created_by = require_identity(home, args)
     target = os.path.join(real_parent, folder)
+    if name_refused(parent) or name_refused(target):
+        raise HelperError("invalid", "the folder path carries a line break, control or text-direction character")
     if os.path.lexists(target):
         raise HelperError("exists", "already exists: " + folder[:120])
     try:
@@ -1518,6 +1522,8 @@ def raw_workspace(entries, ws_id):
 def cmd_workspace_attach(args):
     ws_id, directory = require_attach_args(args)
     real = os.path.realpath(directory)
+    if name_refused(directory) or name_refused(real):
+        raise HelperError("invalid", "the folder path carries a line break, control or text-direction character")
     problem = attached_problem(real)
     if problem is not None:
         raise HelperError(problem, problem + ": " + directory[:120])
@@ -3826,7 +3832,7 @@ def cmd_tree_read(args):
     # length 为 0 = 只问大小与时刻（预览缓存判断那份还新不新）。via = agent：本机智能体经 linked_read_file 来读，
     # 与 agent-read 拒同样的地方（工作区就是家目录、或把 ~/.ssh 附加进来时也一样）；人的文件面板不带它，照旧
     real, _reals = tree_target(args)
-    if args.get("via") == "agent" and agent_protected(real, os.path.expanduser("~")):
+    if args.get("via") == "agent" and agent_protected(real, os.path.expanduser("~"), os.path.normpath(args["path"])):
         raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
     offset = args.get("offset")
     length = args.get("length")
@@ -3869,15 +3875,57 @@ AGENT_WRITE_MAX = 1048576
 AGENT_SNIFF = 8192
 
 
-def agent_protected(real, home):
-    home_real = os.path.realpath(home)
-    if not inside(real, home_real) or real == home_real:
-        return False
-    parts = os.path.relpath(real, home_real).split(os.sep)
-    first = parts[0]
-    if first in (".orbita-shared", ".ssh"):
+AGENT_PROTECTED_NAMES = (".orbita-shared", ".ssh")
+
+
+def agent_protected_text(path):
+    # 与客户端 linked-rules.ts 的 protectedPathText 同一条：路径里任何一段是这几个名字（不分大小写）就算
+    parts = [part.lower() for part in path.split("/") if part not in ("", ".")]
+    for index, part in enumerate(parts):
+        if part in AGENT_PROTECTED_NAMES:
+            return True
+        if part.startswith(".claude") and index + 1 < len(parts) and parts[index + 1] == "projects":
+            return True
+    return False
+
+
+def agent_protected_dirs(home):
+    # 这几个目录真正是哪一个（设备号 + inode）：软链到别处、或在不分大小写的盘上换了大小写写，也认得出
+    names = list(AGENT_PROTECTED_NAMES)
+    try:
+        names += [os.path.join(name, "projects") for name in os.listdir(home) if name.lower().startswith(".claude")]
+    except OSError:
+        pass
+    found = set()
+    for name in names:
+        try:
+            st = os.stat(os.path.join(home, name))
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            found.add((st.st_dev, st.st_ino))
+    return found
+
+
+def agent_protected(real, home, written=None):
+    # 防失误的护栏，不是沙箱：命令（agent-run）照样能碰这些地方
+    if any(agent_protected_text(each) for each in (written, real) if isinstance(each, str)):
         return True
-    return first.startswith(".claude") and len(parts) >= 2 and parts[1] == "projects"
+    dirs = agent_protected_dirs(home)
+    if not dirs:
+        return False
+    current = real
+    while True:
+        try:
+            st = os.stat(current)
+            if (st.st_dev, st.st_ino) in dirs:
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
 
 
 def agent_path(raw, home):
@@ -3926,7 +3974,7 @@ def agent_cwd(home, raw):
     else:
         target = agent_path(raw, home)
     real = os.path.realpath(target)
-    if agent_protected(real, home):
+    if agent_protected(real, home, os.path.normpath(target)):
         raise HelperError("protected", "that folder holds Orbita's own records or the account's keys; commands do not run there")
     if not os.path.isdir(real):
         raise HelperError("not-found", "no such folder: " + raw)
@@ -4062,7 +4110,7 @@ def cmd_agent_read(args):
     home = os.path.expanduser("~")
     path = agent_path(args.get("path"), home)
     real = os.path.realpath(path)
-    if agent_protected(real, home):
+    if agent_protected(real, home, path):
         raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
     try:
         fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
@@ -4102,7 +4150,7 @@ def cmd_agent_write(args, body):
     if len(body) > AGENT_WRITE_MAX:
         raise HelperError("too-large", "content over " + str(AGENT_WRITE_MAX) + " bytes")
     target = agent_existing_real(path)
-    if agent_protected(target, home):
+    if agent_protected(target, home, path):
         raise HelperError("protected", "that place holds Orbita's own records or the account's keys; it is never written through this tool")
     roots = [os.path.realpath(home)] + agent_workspace_dirs(home)
     if not any(inside(target, root) for root in roots):
@@ -6643,9 +6691,10 @@ def invite_losers(facts):
 
 
 def team_invite_exchange(home, incoming):
-    # 回 (这台的事实, 输的钥 → 赢的钥, 输的钥里是这台的登记加进 authorized_keys 的)。没有要改的就不拿锁、不写文件（团队每次同步都来）
+    # 回 (这台的事实, 输的钥 → 赢的钥, 输的钥里是这台的登记加进 authorized_keys 的)。没有要改的就不拿锁、不写文件（团队每次同步都来）。
+    # 带来的事实只认这台发过的邀请（按临时钥对上）：对不上的谁都能编，不拿它移人
     if not os.path.exists(os.path.join(shared_dir(home), "invites.json")):
-        return [], invite_losers(invite_merge_facts(incoming)), set()
+        return [], {}, set()
 
     def take(entries, now, apply):
         kept, _live = settle_invites(entries, now)
@@ -6673,7 +6722,9 @@ def team_invite_exchange(home, incoming):
         if error.code != "unreadable-file":
             raise
         # 读不出的 invites.json 原样留着，这台这一次不收也不报事实；它在的时候登记命令一样读不出，谁也登记不了，团队同步照常
-        return [], invite_losers(invite_merge_facts(incoming)), set()
+        return [], {}, set()
+    issued = set(key[0] + " " + key[1] for key in (invite_key_of(entry) for entry in raw if invite_valid(entry)) if key is not None)
+    incoming = [fact for fact in incoming if fact["key"] in issued]
     preview, changed = take([dict(entry) for entry in raw], now_ms(), False)
     entries = preview
     if changed:
@@ -6693,10 +6744,13 @@ def team_invite_exchange(home, incoming):
 
 
 def team_drop_invite_losers(record, losers):
-    # 同一份码在两台上各被一个人用了：输的那位移出名册，同 team_absorb 里那样记进 removed，由团队记录带到每台
+    # 同一份码在两台上各被一个人用了：输的那位移出名册，同 team_absorb 里那样记进 removed，由团队记录带到每台。
+    # 团队里最后一位管理员不经这条路移走
     lost = []
     for member in list(record["members"]):
         keys = set(member["keys"])
+        if member["role"]["v"] == "manager" and not any(item["role"]["v"] == "manager" and item["id"] != member["id"] for item in record["members"]):
+            continue
         if any(key in losers and losers[key] not in keys for key in keys):
             record["members"] = [item for item in record["members"] if item["id"] != member["id"]]
             record["removed"].append({"id": member["id"], "name": member["name"]["v"], "at": now_ms(), "by": "", "keys": list(member["keys"]),
@@ -7437,10 +7491,12 @@ def team_merge(mine, theirs):
     order = [item["id"] for item in mine["members"]] + [item["id"] for item in theirs["members"] if item["id"] not in set(each["id"] for each in mine["members"])]
     mine_members = dict((item["id"], item) for item in mine["members"])
     for pid in order:
-        if pid in removed:
-            continue
         a = mine_members.get(pid)
         b = theirs_members.get(pid)
+        if pid in removed:
+            # 别的电脑记下的移除可能没带钥（keys 为空）：这台名册里记着他的钥一并算进去，team_apply_keys 才删得到
+            removed[pid]["keys"] = team_clean_keys(removed[pid]["keys"] + (a or {}).get("keys", []) + (b or {}).get("keys", []))
+            continue
         if a is None or b is None:
             members.append(dict(a or b))
             continue
@@ -7813,7 +7869,8 @@ def cmd_team_put(args):
         computer_name = team_new_name(join.get("name")) if isinstance(join, dict) else None
         if not isinstance(computer_id, str) or TEAM_PC_RE.match(computer_id) is None or computer_name is None:
             raise HelperError("invalid", "join needs computerId and name")
-    facts, losers, stray = team_invite_exchange(home, invite_clean_facts(args.get("closedInvites")))
+    closed = invite_clean_facts(args.get("closedInvites"))
+    exchanged = []
 
     def change(record, entries):
         if record is None or "self" not in record:
@@ -7835,12 +7892,15 @@ def cmd_team_put(args):
             if record["self"] in set(item["id"] for item in incoming["dropped"]):
                 raise HelperError("dropped", "this computer was removed from the team")
             record = team_merge(record, incoming)
+        # 邀请的事实在这些检查都过了之后才动：失败的一次什么都不改
+        team_require_member(record, identity_id)
+        facts, losers, stray = team_invite_exchange(home, closed)
+        exchanged.append(facts)
         lost = team_drop_invite_losers(record, losers)
         if identity_id in lost:
             new_entries = team_finish(home, record, entries)
             team_drop_stray_keys(home, record, stray)
             return record, new_entries, None
-        team_require_member(record, identity_id)
         team_refresh_self(home, record, args.get("address"))
         spared = team_record_keys(home, record, identity_id, args)
         new_entries = team_finish(home, record, entries, spared)
@@ -7851,7 +7911,7 @@ def cmd_team_put(args):
     out = team_locked(home, change)
     if out is None:
         raise HelperError("removed", "someone else used this invitation first")
-    out["closedInvites"] = facts
+    out["closedInvites"] = exchanged[-1]
     return out
 
 
