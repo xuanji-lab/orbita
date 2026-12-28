@@ -164,7 +164,7 @@ export function Sidebar(props: {
   remote: { snapshot: RemoteSnapshot | null | "loading"; slow: boolean; set: (next: RemoteSnapshot | null) => void };
   /** 去设置 › 互联（一台互联电脑都没配时，共享工作区节头的「+」带过去） */
   onOpenCloudSettings: () => void;
-  /** 设置 › 互联在侧栏里：团队卡片和本机排在一起，还是顶上两段切换、一次看一边 */
+  /** 设置 › 布局 › 互联在侧栏里：团队卡片和本机排在一起，还是顶上两段切换、一次看一边 */
   interconnectLayout: SidebarInterconnectLayout;
   /**
    * 中卡现在盖着哪个面。**三者互斥是事实，所以用一个联合类型而不是两个 boolean**

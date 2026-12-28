@@ -2795,7 +2795,7 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
   );
   // 组行的展开是时间态：活跃轮里铺开，整轮落定一次性收纳（见 ToolGroupLine）
   const turnActive = props.phase === "turn";
-  // 过程显示（设置 › 过程显示）：按块 / 铺开 = 一轮一行 = groupTurnsByTurn（旁白收进块、活跃轮成现场块）；
+  // 过程显示（设置 › 布局 › 过程显示）：按块 / 铺开 = 一轮一行 = groupTurnsByTurn（旁白收进块、活跃轮成现场块）；
   // 逐步铺开 = groupTurns（落定轮按旁白收成几条 Worked，活跃轮原样铺开）
   const processView = useContext(ProcessViewContext);
 
@@ -5577,7 +5577,7 @@ function HandoffMark(props: { title: string; onOpen: () => void }) {
  * 状态词是机器事实（xs mono 等宽数字）。
  */
 /**
- * 「一轮一行」的过程块（设置 › 过程显示 = turn；推导在 turn-process.ts）。
+ * 「一轮一行」的过程块（设置 › 布局 › 过程显示 = turn；推导在 turn-process.ts）。
  *
  * - **活跃**：定高的现场块——头行（第几步 · 各工具次数 · 失败 · 总用时，每秒走表）、
  *   当前章节一行、最近三步（越旧越淡）、当前这一步（自带计时；没有工具在跑就是
@@ -5905,7 +5905,7 @@ function ProcessExpanded(props: {
   tailRow?: ReactNode;
 }) {
   const t = useT();
-  // 展开后怎么排（设置 › 过程显示：按块 = 按段，铺开 = 每步一行）；对话里不再放切换按钮，省垂直空间（2026-11-22 用户）
+  // 展开后怎么排（设置 › 布局 › 过程显示：按块 = 按段，铺开 = 每步一行）；对话里不再放切换按钮，省垂直空间（2026-11-22 用户）
   const layout = useContext(ProcessViewContext) === "flat" ? "flat" : "chapters";
   return (
     <div className="proc-expanded">

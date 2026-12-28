@@ -2700,7 +2700,7 @@ export function App() {
                         onOpenQuotedSession={openQuotedSession}
                       />,
                     )}
-                    {/* 「状态」卡（设置 › 外观里的开关）：浮在对话区右上角。聊天没有它讲的那些事（子会话、终端、自动化），只出评论那一行 */}
+                    {/* 「状态」卡（设置 › 布局里的开关）：浮在对话区右上角。聊天没有它讲的那些事（子会话、终端、自动化），只出评论那一行 */}
                     {chatStatusOn && overlay === null && mainSessionId !== null && !viewingChat && (
                       <ChatStatus
                         key={mainSessionId}

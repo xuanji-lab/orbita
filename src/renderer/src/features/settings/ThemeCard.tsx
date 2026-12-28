@@ -1,5 +1,5 @@
 import { THEME_PREFERENCES, type SettingsPatch, type ThemePreference } from "@shared/settings";
-import { Icon } from "../../shell/Icon";
+import { PictureCard } from "./PictureCard";
 import { useSettingTip } from "./InfoTip";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -55,28 +55,16 @@ function ThemeCard(props: { value: ThemePreference; selected: boolean; onSelect:
   const anchor = tipText === undefined ? {} : tip.anchor;
   return (
     <>
-      <button
-        type="button"
-        className="theme-card"
-        aria-pressed={props.selected}
-        onClick={props.onSelect}
-        {...anchor}
-      >
-        <span className="theme-card-check" aria-hidden="true">
-          <Icon name="check" size={11} strokeWidth={2.5} />
-        </span>
-        <span className="theme-card-thumb">
-          {props.value === "system" ? (
-            <>
-              <ThemeThumb theme="light" half />
-              <ThemeThumb theme="black" half />
-            </>
-          ) : (
-            <ThemeThumb theme={props.value} />
-          )}
-        </span>
-        <span className="theme-card-name">{t.themes[props.value]}</span>
-      </button>
+      <PictureCard name={t.themes[props.value]} selected={props.selected} onSelect={props.onSelect} anchor={anchor}>
+        {props.value === "system" ? (
+          <>
+            <ThemeThumb theme="light" half />
+            <ThemeThumb theme="black" half />
+          </>
+        ) : (
+          <ThemeThumb theme={props.value} />
+        )}
+      </PictureCard>
       {tipText !== undefined && tip.layer}
     </>
   );
