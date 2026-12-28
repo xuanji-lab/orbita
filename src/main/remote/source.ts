@@ -227,7 +227,7 @@ export interface RemoteSyncInput {
    * 一台主机这次同步上了时调：它各个共享工作区的会话是不是列全了（助手每个工作区最多回 500 条 Claude Code 会话、
    * 500 条副本，到了上限就可能有还在的没列出来）。本机缓存按它清掉「已经不在」的会话（只清列全了的工作区）
    */
-  onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[]) => void;
+  onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[], unlisted: HostUnlisted) => void;
   /** 不给 = 不管图 */
   pictures?: Pick<PersonPictureStore, "syncHost">;
 }
@@ -238,6 +238,13 @@ export interface HostListing {
   capped: boolean;
   /** 列出来的会话 id（不含副本） */
   sessions: readonly string[];
+}
+
+/** 在那台盘上、这一次没列出来的会话（读不出、还认不出归哪个目录）：不等于没有。老助手不回：空 */
+export interface HostUnlisted {
+  ids: readonly string[];
+  /** 助手只回了一部分 */
+  more: boolean;
 }
 
 /** 助手 list 每个共享工作区最多回这么多条 Claude Code 会话、这么多条副本（helper.ts 的 MAX_SESSIONS_PER_WORKSPACE） */
@@ -272,6 +279,7 @@ interface HostResult {
   notes: HostNotes;
   /** 助手能给会话改名、删除（老助手不回） */
   sessionEdits: boolean;
+  unlisted: HostUnlisted;
 }
 
 async function syncHost(
@@ -300,7 +308,12 @@ async function syncHost(
   const notes = parseHelperNotes(typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null, cachedNotes);
   await pictures?.syncHost(exec, host, helperPath, typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
   const sessionEdits = typeof data === "object" && data !== null && Reflect.get(data, "sessionEdits") === true;
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits };
+  const rawUnreadable = typeof data === "object" && data !== null ? Reflect.get(data, "unreadable") : null;
+  const unlisted: HostUnlisted = {
+    ids: Array.isArray(rawUnreadable) ? rawUnreadable.filter((id): id is string => typeof id === "string") : [],
+    more: typeof data === "object" && data !== null && Reflect.get(data, "unreadableMore") === true,
+  };
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -378,6 +391,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           capped: workspace.sessions.length >= HELPER_LIST_CAP || workspace.mirrors.length >= HELPER_LIST_CAP,
           sessions: workspace.sessions.map((session) => session.id),
         })),
+        synced.result.unlisted,
       );
       for (const workspace of synced.result.workspaces) {
         const mirrors = workspace.mirrors

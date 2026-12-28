@@ -44,6 +44,7 @@ TAIL_BYTES = 262144
 LEDGER_TAIL_BYTES = 4194304
 RUNNING_WINDOW_SEC = 120
 MAX_SESSIONS_PER_WORKSPACE = 500
+MAX_UNREADABLE_LISTED = 2000
 MAX_TITLE = 300
 MAX_NAME = 80
 MAX_PERSON_NAME = 40
@@ -1259,6 +1260,7 @@ def cmd_list(args):
     workspaces = read_workspaces(home)
     dirs = [entry["dir"] for entry in workspaces]
     by_dir = {entry["dir"]: [] for entry in workspaces}
+    unreadable = []
     projects = os.path.join(home, ".claude", "projects")
     if dirs and os.path.isdir(projects):
         for project in sorted(os.listdir(projects)):
@@ -1273,6 +1275,8 @@ def cmd_list(args):
                     continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
                 info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids)
                 if info is None:
+                    if session_unreadable(os.path.join(project_dir, name)):
+                        unreadable.append(sid)
                     continue
                 bucket = by_dir[info["dir"]]
                 if len(bucket) < MAX_SESSIONS_PER_WORKSPACE:
@@ -1280,6 +1284,8 @@ def cmd_list(args):
     for info in agent_list(home, now, authors, dirs, agent_sids):
         if len(by_dir[info["dir"]]) < MAX_SESSIONS_PER_WORKSPACE:
             by_dir[info["dir"]].append(info)
+    if dirs:
+        unreadable.extend(agent_unreadable(home, dirs))
     titles = session_titles(home)
     mark_subs(home, by_dir)
     result = []
@@ -1309,9 +1315,53 @@ def cmd_list(args):
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
     roster = read_entries_raw(home, "people")
     marks = picture_marks(roster)
-    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
+    out = {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
             "people": with_picture_removals(with_picture_times(home, with_picture_marks(people_list(people), marks)), picture_removals(roster)),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
+    # 在盘上、这一次没列出来的（读不出、还认不出在哪个目录）：客户端据此不把它们当成没了。没有就不带这个键
+    if unreadable:
+        out["unreadable"] = sorted(set(unreadable))[:MAX_UNREADABLE_LISTED]
+        if len(set(unreadable)) > MAX_UNREADABLE_LISTED:
+            out["unreadableMore"] = True
+    return out
+
+
+def session_unreadable(path):
+    # scan_session 回 None 的原因里，「文件在、读不出或还没有 cwd」不等于没有这条会话；不在了、在别的目录下的不算
+    try:
+        size = os.stat(path).st_size
+        head_objs, _tail = read_windows(path, size)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return pick_cwd(head_objs) is None
+
+
+def agent_unreadable(home, dirs):
+    # 同上，Orbita 自己的会话（agent_list 跳过的）：session.json 读不出、或日志读不出
+    root = os.path.join(shared_dir(home), "agent")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    out = []
+    for sid in names:
+        if not is_uuid(sid):
+            continue
+        info = agent_session_info(home, sid)
+        if info is None:
+            out.append(sid)
+            continue
+        if workspace_of(info["dir"], dirs) is None:
+            continue
+        try:
+            os.stat(os.path.join(agent_dir(home, sid), "log.jsonl"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out.append(sid)
+    return out
 
 
 def attached_view(item, names):

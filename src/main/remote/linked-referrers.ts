@@ -2,10 +2,11 @@
  * 互联电脑上引用了本机会话、把它开给队友的那几条（meta.openedOnLinks 的 by，`<电脑 id>/<会话 id>`）：删除回执丢了、
  * 在别的电脑上删的，本机都听不到。这里按同步结果对账：一台的会话列全了（成功、没到上限、列出了工作区）而里面一直没有那条，
  * 持续 graceMs 之后才不再因它而开。连不上、没列全、一个工作区都没列出来的一次什么都不算，也打断「一直没有」。
- * 刚起的会话在第一行落盘之前、一时读不出来的会话都列不出来：graceMs 盖过这些空档。
+ * 助手说在盘上、只是读不出或还认不出归哪的（unlisted）不算没有，同样打断。老助手不说这些：刚起的会话在第一行落盘之前、
+ * 一时读不出来的会话也列不出来，graceMs 盖过这类空档。
  */
 import type { SessionMeta } from "../../shared/session.ts";
-import type { HostListing } from "./source.ts";
+import type { HostListed } from "./service.ts";
 
 export interface LinkedReferrerSweepDeps {
   metas: () => Promise<readonly SessionMeta[]>;
@@ -26,26 +27,26 @@ export class LinkedReferrerSweep {
   }
 
   /** 一轮同步上了的那几台；按到的先后一轮一轮地对 */
-  observe(listed: readonly { hostId: string; listing: readonly HostListing[] }[], at: number): Promise<void> {
+  observe(listed: readonly HostListed[], at: number): Promise<void> {
     this.queue = this.queue
       .then(() => this.check(listed, at))
       .catch((error: unknown) => console.warn(`[remote] 对账互联电脑上的引用者失败：${error instanceof Error ? error.message : String(error)}`));
     return this.queue;
   }
 
-  private async check(listed: readonly { hostId: string; listing: readonly HostListing[] }[], at: number): Promise<void> {
+  private async check(listed: readonly HostListed[], at: number): Promise<void> {
     const referrers = new Set((await this.deps.metas()).flatMap((meta) => (meta.openedOnLinks ?? []).flatMap((entry) => entry.by)));
     for (const key of [...this.absentSince.keys()]) if (!referrers.has(key)) this.absentSince.delete(key);
-    for (const { hostId, listing } of listed) {
+    for (const { hostId, listing, unlisted } of listed) {
       const prefix = `${hostId}/`;
       const mine = [...referrers].filter((key) => key.startsWith(prefix));
       if (mine.length === 0) continue;
-      const complete = listing.length > 0 && listing.every((workspace) => !workspace.capped);
+      const complete = listing.length > 0 && listing.every((workspace) => !workspace.capped) && !unlisted.more;
       if (!complete) {
         for (const key of mine) this.absentSince.delete(key);
         continue;
       }
-      const present = new Set(listing.flatMap((workspace) => workspace.sessions));
+      const present = new Set([...listing.flatMap((workspace) => workspace.sessions), ...unlisted.ids]);
       for (const key of mine) {
         if (present.has(key.slice(prefix.length))) {
           this.absentSince.delete(key);
