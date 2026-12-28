@@ -226,7 +226,7 @@ describe("RemoteService", () => {
     assert.ok(sub.pushed.length <= 5, `心跳不该变成每次都推：${sub.pushed.length}`);
   });
 
-  test("配置文件被删：推一次 null，list 回 null；配置回来时快照照推", async () => {
+  test("配置文件被删：推一次 null，list 回 null，停了轮询；配置回来后的下一次同步照推", async () => {
     let config: RemoteConfig | null = CONFIG;
     const service = makeService({ loadConfig: () => Promise.resolve(config), intervalMs: 25 });
     const sub = makeSubscriber();
@@ -238,7 +238,7 @@ describe("RemoteService", () => {
     assert.deepEqual(sub.pushed.at(-1), null);
     assert.equal(await service.list(), null);
     config = CONFIG; // 配置回来：内容指纹从 null 重建，照推
-    await sleep(60);
+    await service.sync();
     assert.equal(sub.pushed.at(-1)?.workspaces[0]?.name, "ddpm");
     service.stop();
   });

@@ -1,12 +1,13 @@
 /**
  * 订阅按订阅者（webContents）逐个记，不用裸计数：页面重载 / 崩溃不会跑 renderer 的清理函数，
- * 裸计数会只涨不降。没有订阅者不轮询。
+ * 裸计数会只涨不降。没有订阅者不轮询；remote.json 里一台互联电脑都没有也不轮询，
+ * 直到本进程写了 remote.json（加了第一台）或有人要一次同步。
  */
 import { dirname, join } from "node:path";
 import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { findRemoteHost, loadRemoteConfig, renamedOf, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, loadRemoteConfig, onRemoteConfigWritten, renamedOf, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
@@ -81,6 +82,7 @@ export class RemoteService {
   /** 键 = host.id；list 带它的指纹，没变助手不重传 */
   private readonly notesCache = new Map<string, HostNotes>();
   private readonly seen: NotesSeenStore;
+  private readonly unwatchConfig: () => void;
 
   constructor(deps: RemoteServiceDeps) {
     this.seen = new NotesSeenStore(deps.notesSeenPath ?? join(dirname(deps.configPath), "remote-notes-seen.json"));
@@ -97,6 +99,9 @@ export class RemoteService {
       onHostUnreachable: deps.onHostUnreachable ?? (() => undefined),
       onHostReached: deps.onHostReached ?? (() => undefined),
     };
+    this.unwatchConfig = onRemoteConfigWritten(deps.configPath, () => {
+      if (this.subscribers.size > 0 && this.timer === null) void this.sync();
+    });
   }
 
   async list(): Promise<RemoteSnapshot | null> {
@@ -121,13 +126,20 @@ export class RemoteService {
   subscribe(key: object, sink: SnapshotSink): void {
     const isNew = !this.subscribers.has(key);
     this.subscribers.set(key, sink);
-    if (isNew && this.subscribers.size === 1) {
-      void this.sync();
+    if (isNew && this.subscribers.size === 1) void this.sync();
+    if (this.synced) sink(this.snapshot);
+  }
+
+  private pace(hasHosts: boolean): void {
+    if (hasHosts && this.subscribers.size > 0) {
+      if (this.timer !== null) return;
       this.timer = setInterval(() => void this.sync(), this.deps.intervalMs);
       // 不挡进程退出（开发时 Ctrl+C、测试收尾）
       if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
+    } else if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
     }
-    if (this.synced) sink(this.snapshot);
   }
 
   observe(sink: SnapshotSink): () => void {
@@ -147,6 +159,7 @@ export class RemoteService {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
     this.subscribers.clear();
+    this.unwatchConfig();
   }
 
   get subscriberCount(): number {
@@ -276,6 +289,7 @@ export class RemoteService {
       console.warn(`[remote] 读 remote.json 失败：${error instanceof Error ? error.message : String(error)}`);
       return this.snapshot;
     }
+    this.pace(config !== null && config.hosts.length > 0);
     if (config === null) {
       if (!this.synced || this.snapshot !== null) {
         this.snapshot = null;

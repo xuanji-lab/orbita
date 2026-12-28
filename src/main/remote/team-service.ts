@@ -26,7 +26,7 @@ import {
   type TeamRole,
 } from "../../shared/remote-team.ts";
 import { isCanonicalPublicKey, isPersonId, sameSshAddress, type CloudComputerDraft, type CloudInviteRedeemResult, type CloudMember, type CloudPerson } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
@@ -124,6 +124,7 @@ export class TeamService {
   private readonly now: () => number;
   /** 同步、改动、加入排成一条：两次改动不会各拿着旧的那份交给电脑 */
   private running: Promise<unknown> = Promise.resolve();
+  private schedule: { firstMs: number; everyMs: number; ticked: boolean; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
   constructor(deps: TeamServiceDeps) {
     this.deps = deps;
@@ -163,7 +164,48 @@ export class TeamService {
   private async changed(): Promise<CloudTeams> {
     const teams = await this.list();
     this.deps.onChanged?.(teams);
+    void this.reschedule();
     return teams;
+  }
+
+  /**
+   * 定时同步只在本机有互联电脑或团队时排：没配互联的人不读公钥、不广播。
+   * remote.json 被本进程写过、团队记录变过，都重新看一眼要不要排 / 停。
+   */
+  startSchedule(firstMs: number, everyMs: number): () => void {
+    this.schedule = { firstMs, everyMs, ticked: false, timer: null };
+    const unwatch = onRemoteConfigWritten(this.deps.configPath, () => void this.reschedule());
+    void this.reschedule();
+    return () => {
+      unwatch();
+      const timer = this.schedule?.timer ?? null;
+      if (timer !== null) clearTimeout(timer);
+      this.schedule = null;
+    };
+  }
+
+  private async reschedule(): Promise<void> {
+    if (this.schedule === null) return;
+    const [config, store] = await Promise.all([this.config(), this.store.read()]).catch(() => [null, null] as const);
+    const schedule = this.schedule;
+    if (schedule === null || config === null || store === null) return;
+    if (config.hosts.length === 0 && store.teams.length === 0) {
+      if (schedule.timer !== null) clearTimeout(schedule.timer);
+      schedule.timer = null;
+      return;
+    }
+    if (schedule.timer !== null) return;
+    schedule.timer = setTimeout(
+      () => {
+        schedule.timer = null;
+        schedule.ticked = true;
+        void this.sync()
+          .catch((error: unknown) => console.warn(`[remote] 团队同步失败：${error instanceof Error ? error.message : String(error)}`))
+          .then(() => this.reschedule());
+      },
+      schedule.ticked ? schedule.everyMs : schedule.firstMs,
+    );
+    schedule.timer.unref?.();
   }
 
   private note(hostId: string, ok: boolean, error?: unknown): void {
@@ -225,9 +267,10 @@ export class TeamService {
     const config = await this.config();
     const store = await this.store.read();
     const claimed = new Set(store.teams.flatMap((team) => Object.values(team.hosts)));
+    const unclaimed = config.hosts.filter((host) => !claimed.has(host.id) && (onlyHost === null || host.id === onlyHost));
+    if (unclaimed.length === 0) return;
     const keys = await this.keys();
-    for (const host of config.hosts) {
-      if (claimed.has(host.id) || (onlyHost !== null && host.id !== onlyHost)) continue;
+    for (const host of unclaimed) {
       let data: unknown;
       try {
         data = await this.call(host, "team-get", { ...(host.me === null ? {} : { identityId: host.me.id, keys }), seedName: migratedTeamName(host.name), address: host.ssh });

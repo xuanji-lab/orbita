@@ -297,12 +297,29 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
 /** 每个配置文件一条写入链：设置页（setup-service）与共享上传（mirror）都写 remote.json，读改写不能交错 */
 const writeChains = new Map<string, Promise<unknown>>();
 
+const writeListeners = new Map<string, Set<() => void>>();
+
+/** 本进程经 mutateRemoteConfig 写过这份配置之后叫一声；回的是退订 */
+export function onRemoteConfigWritten(filePath: string, listener: () => void): () => void {
+  const listeners = writeListeners.get(filePath) ?? new Set<() => void>();
+  writeListeners.set(filePath, listeners);
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
 /** 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置）；抛错 = 不写。 */
 export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig) => RemoteConfig): Promise<RemoteConfig> {
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {
     const next = change((await loadRemoteConfig(filePath)) ?? { hosts: [], links: [] });
     await saveRemoteConfig(filePath, next);
+    for (const listener of [...(writeListeners.get(filePath) ?? [])]) {
+      try {
+        listener();
+      } catch (error) {
+        console.warn(`[remote] remote.json 写后通知出错：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     return next;
   });
   writeChains.set(
