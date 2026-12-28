@@ -23,22 +23,24 @@ export function scrollEdges(box: { offsetWidth: number; clientWidth: number; scr
 
 export function useScrollEdges(enabled: boolean): { ref: (el: HTMLDivElement | null) => void; edges: ScrollEdges; onScroll: () => void } {
   const elRef = useRef<HTMLDivElement | null>(null);
+  // 列表元素本身也是状态：侧栏收起时不渲染它，展开后换了一个新元素，观察要跟着挂到新元素上
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [edges, setEdges] = useState<ScrollEdges>({ gap: 0, fade: false });
   const measure = useCallback(() => {
-    const el = elRef.current;
-    if (el === null) return;
-    const next = scrollEdges(el);
-    setEdges((current) => (current.gap === next.gap && current.fade === next.fade ? current : next));
+    const current = elRef.current;
+    if (current === null) return;
+    const next = scrollEdges(current);
+    setEdges((prev) => (prev.gap === next.gap && prev.fade === next.fade ? prev : next));
   }, []);
   const ref = useCallback(
-    (el: HTMLDivElement | null) => {
-      elRef.current = el;
-      if (el !== null) measure();
+    (next: HTMLDivElement | null) => {
+      elRef.current = next;
+      setEl(next);
+      if (next !== null) measure();
     },
     [measure],
   );
   useEffect(() => {
-    const el = elRef.current;
     if (!enabled || el === null) {
       setEdges((current) => (current.gap === 0 && !current.fade ? current : { gap: 0, fade: false }));
       return;
@@ -62,6 +64,6 @@ export function useScrollEdges(enabled: boolean): { ref: (el: HTMLDivElement | n
       resize.disconnect();
       mutation.disconnect();
     };
-  }, [enabled, measure]);
+  }, [enabled, el, measure]);
   return { ref, edges, onScroll: measure };
 }

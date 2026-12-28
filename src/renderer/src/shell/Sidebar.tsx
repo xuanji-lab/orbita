@@ -245,7 +245,7 @@ export function Sidebar(props: {
   // 每分钟重渲染一次：行尾「刚刚 / N 分钟」与时间范围都在渲染时按 Date.now() 现算（理由见 use-minute-tick.ts）
   useMinuteTick();
   // 编排列表：滚动条不占行宽（内容右缘不随滚动条左移）、没滚到底时底部渐隐；单智能体的列表原样
-  const listEdges = useScrollEdges(props.appMode === "orchestrate");
+  const listEdges = useScrollEdges(true);
   const asideRef = useRef<HTMLElement | null>(null);
   /** 拖宽中禁掉 width 过渡——实时跟手（同右侧面板的 .dragging 纪律） */
   const [resizing, setResizing] = useState(false);
@@ -699,7 +699,6 @@ export function Sidebar(props: {
         // 底部留白与拖宽热区同步（top: var(--space-3)）
         padding: "0 var(--space-3) var(--space-2)",
         background: "transparent",
-        overflow: "hidden",
         // 拖动中禁过渡：160ms 的宽度动画会让跟手变成拖一根皮筋
         transition: resizing ? "none" : "width var(--duration-fast) var(--ease-standard)",
       }}
@@ -813,17 +812,10 @@ export function Sidebar(props: {
       {listView && props.appMode === "agent" && sideSwitch}
 
       <div
-        className="scroll"
+        className="scroll sidebar-list"
         ref={listEdges.ref}
         data-fade={props.appMode === "orchestrate" && listEdges.edges.fade ? "true" : undefined}
-        style={{
-          flex: 1,
-          minHeight: 0,
-          // 左右都伸到侧栏的内边距里、再用同样的内边距垫回来：字的位置不变，团队卡片的底才能吃进两侧留白而不被滚动区裁掉
-          marginInline: "calc(-1 * var(--space-3))",
-          paddingLeft: "var(--space-3)",
-          paddingRight: `calc(var(--space-3) - ${props.appMode === "orchestrate" ? listEdges.edges.gap : 0}px)`,
-        }}
+        style={{ flex: 1, minHeight: 0, "--sidebar-scrollbar": `${listEdges.edges.gap}px` } as React.CSSProperties}
         onScroll={(event) => {
           subviewEdge.onScroll(event);
           listEdges.onScroll();
@@ -1189,10 +1181,9 @@ export function Sidebar(props: {
       <UsageMeter running={anyRunning} pet={props.usagePet} onPetChange={props.onUsagePetChange} petSay={props.usageSay} petCard={props.usageCard} />
     </aside>
     {/*
-      拖宽热区：侧栏与对话面之间那道缝里的 6px，紧贴面的左缘。
-      **不放在 aside 里**：aside 是 overflow:hidden 的，放里面会被裁；也不压在
-      面上（那会抢走对话面左缘那一条的点击）。定位基准是 `.layer`（唯一带
-      position 的祖先），所以 left = 左内边距 + 侧栏宽 + 缝−热区宽。
+      拖宽热区：侧栏右缘上的 6px，骑在侧栏与缝的分界上（缝的右段是列表的滚动条，见 .sidebar-list）。
+      不压在对话面上（那会抢走对话面左缘那一条的点击）。定位基准是 `.layer`（唯一带
+      position 的祖先），所以 left = 左内边距 + 侧栏宽 − 4px。
       绝对定位不占 flex 位，不会给 .layer 多出一列。
     */}
     <span
@@ -1201,7 +1192,7 @@ export function Sidebar(props: {
       title={t.common.dragResize}
       style={{
         position: "absolute",
-        left: `calc(var(--space-3) + ${width}px + var(--space-3) - 6px)`,
+        left: `calc(var(--space-3) + ${width}px - var(--space-1))`,
         top: "var(--titlebar-row)",
         bottom: "var(--space-3)",
         width: 6,
