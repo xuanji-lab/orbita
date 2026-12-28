@@ -1539,6 +1539,7 @@ export const zh: Messages = {
       general: "通用",
       guide: "新手引导",
       latex: "LaTeX 论文",
+      office: "Office 文件",
       providers: "模型服务",
       migration: "迁移",
       browser: "浏览器",

@@ -109,14 +109,16 @@ describe("论文、文档与演示、Office、浏览器", () => {
   it("新手引导里的「试一试」", () => {
     assert.match(onboarding, /\(page\.open === undefined \|\| docsSlidesOn\) && \(/);
   });
-  it("设置里 Word 导出与 Office 两节", () => {
-    assert.match(settingsView, /\{featureOn\(props\.settings, "paper"\) && <WordExportSettings/);
-    assert.match(settingsView, /\{featureOn\(props\.settings, "office"\) && <OfficeCliSection/);
+  it("设置 › Office 文件里 Word 导出与 Office 两节，各跟自己的开关", () => {
+    const officePage = read("./features/settings/OfficeFilesSettings.tsx");
+    assert.match(officePage, /officeTabGroups\(\{ paper: featureOn\(props\.settings, "paper"\), office: featureOn\(props\.settings, "office"\) \}\)/);
+    assert.match(officePage, /<WordExportSettings /);
+    assert.match(officePage, /<OfficeCliSection /);
   });
   it("右栏按开关过滤面板，设置导航按开关过滤页签", () => {
     assert.match(rightRail, /items\.filter\(\(item\) => !panelSwitchedOff\(item\.id, off\)\)/);
-    assert.match(sidebar, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, browser: browserOn \}\)/);
-    assert.match(settingsView, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, browser: browserOn \}\)/);
+    assert.match(sidebar, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, office: officeOn, browser: browserOn \}\)/);
+    assert.match(settingsView, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, office: officeOn, browser: browserOn \}\)/);
   });
   it("论文版式只在论文开着时可切", () => {
     assert.match(app, /\{\.\.\.\(paperOn \? \{ onTogglePaperLayout: togglePaperLayout \} : \{\}\)\}/);

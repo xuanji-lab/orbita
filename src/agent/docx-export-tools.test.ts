@@ -157,3 +157,12 @@ describe("export_docx 工具", () => {
     assert.equal(recorded.length, 0);
   });
 });
+
+describe("export_docx 的模板参数说明：指向设置 › Office 文件", () => {
+  test("缺省模板的去处写成 Settings › Office files", () => {
+    const { broker } = brokerOf({ ok: false, code: "pandoc-failed", error: "x", warnings: [] } as DocxExportOutcome);
+    const [tool] = createDocxExportTools(broker, "s1", { cwd: "/w" });
+    const schema = tool?.parameters as unknown as { properties: { template: { description: string } } };
+    assert.match(schema.properties.template.description, /configured in Settings › Office files /);
+  });
+});

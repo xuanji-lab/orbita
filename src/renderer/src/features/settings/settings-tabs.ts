@@ -22,6 +22,8 @@ export type SettingsTab =
   | "experimental"
   /** LaTeX 论文：环境自检（preflight）面板 */
   | "latex"
+  /** Office 文件：Word 导出（论文工具）与 OfficeCLI（Office 文件功能） */
+  | "office"
   /** 实验功能「电脑使用」：只在 settings.experimentalFeatures["computer-use"] 开着时出现在导航里 */
   | "computer-use";
 
@@ -50,12 +52,22 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "computer-use", icon: "monitor" },
   // LaTeX 论文：环境自检（preflight）面板
   { id: "latex", icon: FEATURE_ICON.paper },
+  { id: "office", icon: FEATURE_ICON.office },
   { id: "experimental", icon: "flask-conical" },
 ];
 
-export function settingsTabShown(id: SettingsTab, on: { computerUse: boolean; paper: boolean; browser: boolean }): boolean {
+export function settingsTabShown(
+  id: SettingsTab,
+  on: { computerUse: boolean; paper: boolean; office: boolean; browser: boolean },
+): boolean {
   if (id === "computer-use") return on.computerUse;
   if (id === "latex") return on.paper;
+  if (id === "office") return on.paper || on.office;
   if (id === "browser") return on.browser;
   return true;
+}
+
+/** 「Office 文件」页上的组：Word 导出跟论文工具，Office 跟 Office 文件功能；Word 导出在前 */
+export function officeTabGroups(on: { paper: boolean; office: boolean }): readonly ("word" | "office")[] {
+  return [...(on.paper ? (["word"] as const) : []), ...(on.office ? (["office"] as const) : [])];
 }

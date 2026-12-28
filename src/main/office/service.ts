@@ -284,8 +284,8 @@ export class OfficeService {
             )
             .join("; ");
     return (
-      `OfficeCLI is not available. Tried: ${tried}. Office rendering / editing needs the bundled OfficeCLI (or a path in ` +
-      "settings.officeCliPath / the ORBITA_OFFICECLI environment variable). Tell the user Office editing is unavailable " +
+      `OfficeCLI is not available. Tried: ${tried}. Office rendering / editing needs the bundled OfficeCLI (or a path the user sets in ` +
+      "Settings › Office files › OfficeCLI path, or the ORBITA_OFFICECLI environment variable). Tell the user Office editing is unavailable " +
       "instead of editing the file with other tools."
     );
   }

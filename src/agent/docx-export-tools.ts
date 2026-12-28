@@ -105,7 +105,7 @@ export function createDocxExportTools(
         template: {
           type: "string",
           description:
-            "Optional .docx template (reference doc) for this export. Omit to use the template configured in Settings " +
+            "Optional .docx template (reference doc) for this export. Omit to use the template configured in Settings › Office files " +
             "(built-in default / template.docx next to the source / a school template).",
         },
       },
