@@ -1,7 +1,4 @@
-/** 「将上传多少条」在本机按上传侧同一条规矩（isMirroredSession）数，不连互联电脑。 */
-import { isMirroredSession } from "../../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../../shared/remote-setup.ts";
-import type { SessionMeta } from "../../../shared/session.ts";
 import type { Messages } from "../messages-en.ts";
 import { sessionAgeLabel } from "./relative-time.ts";
 
@@ -21,10 +18,4 @@ export function shareStateLine(link: CloudLinkView, now: number, t: Messages): s
     default:
       return t.share.state[link.state](link.computerName);
   }
-}
-
-export function sharePreview(sessions: readonly SessionMeta[], localWorkspaceId: string, t: Messages): string {
-  // 还没共享：没有关联，放进来的聊天恒不算（它们只认放进来时的那一次关联）
-  const uploaded = sessions.filter((meta) => isMirroredSession(meta, localWorkspaceId, null));
-  return t.share.preview(uploaded.length, uploaded.filter((meta) => meta.archived).length);
 }

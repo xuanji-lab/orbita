@@ -6603,14 +6603,7 @@ export const zh: Messages = {
   share: {
     action: "共享到互联电脑",
     title: "把这个工作区共享到互联电脑",
-    what: "传一份只读副本：这个工作区里任务的对话记录（含已归档的，不含子任务），之后自动保持最新。",
-    preview: (total, archived) =>
-      total === 0
-        ? "眼下没有要传的对话；之后在这里开的会话会随写随传。"
-        : `将上传 ${grouped(total)} 条对话${archived === 0 ? "" : `，其中 ${grouped(archived)} 条已归档`}。`,
-    notWhat: "图片、附件、文件快照、意图召回卡留在本机，不上传。",
-    who: "能登录那台互联电脑的人都看得到，只能看；发话、停止只有你能做。",
-    undo: "停止共享会删掉互联电脑上的副本，但别人已经看过的内容收不回来。",
+    fact: "这个工作区里的对话，现在的和以后的，都传一份只读副本：文件不过去，队友也不能在那边接着做。",
     pick: "选一个工作区",
     noTargets: "你的互联电脑上还没有工作区。先在侧栏「互联」里新建一个。",
     offline: "连不上",
@@ -6647,7 +6640,6 @@ export const zh: Messages = {
     stop: "停止共享…",
     stopAsk: (computer) => `${lead(computer)}上的副本会被删掉。别人已经看过的内容收不回来。`,
     commentsBack: (computer) => `这些会话上的评论也会从${spaced(computer)}上删掉，你这里还看得到。`,
-    commentsGo: (n) => `${n} 条评论会一起共享。`,
     stopConfirm: "停止共享并删除互联电脑上的副本",
     stopping: "正在停止共享…",
     cancel: "取消",

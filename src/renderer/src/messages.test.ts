@@ -825,7 +825,6 @@ describe("改名「互联」之后旧词不回来", () => {
     strictEqual(en.comments.postFailed.offline("gpubox"), "Not sent: can't reach gpubox. Your comment stays here.");
     strictEqual(zh.comments.blocked["no-name"]("gpubox"), "先在 gpubox 上起个名字才能写评论。");
     strictEqual(zh.comments.privateVisibility.startsWith("只有你看得到"), true);
-    strictEqual(zh.share.commentsGo(3), "3 条评论会一起共享。");
     strictEqual(zh.sidebar.shareThisComments(2), "共享这条（2 条评论会一起共享）");
     strictEqual(zh.comments.visibility("gpubox"), "能登录 gpubox 的人都读得到。");
     strictEqual(zh.comments.quoteRefused.remote("gpubox"), "主区开着 gpubox 上的会话，那里的输入框还收不了引用。");
