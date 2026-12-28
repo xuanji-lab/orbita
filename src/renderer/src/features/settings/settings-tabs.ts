@@ -37,7 +37,7 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: "features", icon: "layout-grid" },
   { id: "providers", icon: "cpu" },
   // 互联电脑（2026-12-05）：共享工作区要用；不用这个功能的人这一页是空态，不影响别的
-  { id: "cloud", icon: "server" },
+  { id: "cloud", icon: FEATURE_ICON.interconnect },
   { id: "migration", icon: "download" },
   { id: "browser", icon: FEATURE_ICON.browser },
   { id: "voice", icon: "mic" },

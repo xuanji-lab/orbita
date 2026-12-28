@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { FEATURE_IDS } from "../../shared/settings.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { FEATURE_SWITCHES, matchingPreset, presetPatch, panelSwitchedOff } from "./feature-switches.ts";
+import { SETTINGS_TABS, type SettingsTab } from "./features/settings/settings-tabs.ts";
+import { FEATURE_ICON } from "./shell/feature-icons.ts";
 
 const PRESET_KEYS = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office", "terminal", "browser"];
 const BUILT = [...PRESET_KEYS, "interconnect"];
@@ -111,5 +115,40 @@ describe("matchingPreset：预设键亮哪一个", () => {
     strictEqual(matchingPreset({ features: { ...presetPatch("paper"), interconnect: false, "skills-plugins": false } }), "paper");
     strictEqual(matchingPreset({ features: { interconnect: false } }), "all");
     for (const preset of ["code", "paper", "office", "all"] as const) ok(!("interconnect" in presetPatch(preset)), preset);
+  });
+});
+
+describe("功能卡的图标 = 这个功能在别处入口的图标", () => {
+  const source = (path: string): string => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+  const rail = source("./shell/RightRail.tsx") + source("./App.tsx");
+  /** 右栏入口：id 那一行之后、下一个 id 之前写的 FEATURE_ICON 键 */
+  const railIcon = (id: string): string | undefined => {
+    const at = rail.search(new RegExp(`id: "${id}"`));
+    if (at < 0) return undefined;
+    const rest = rail.slice(at + 1);
+    const next = rest.search(/id: "/);
+    const key = /icon: FEATURE_ICON\.(\w+)/.exec(next < 0 ? rest : rest.slice(0, next))?.[1];
+    return key === undefined ? undefined : (FEATURE_ICON as Record<string, string>)[key];
+  };
+  const tabIcon = (id: SettingsTab): string | undefined => SETTINGS_TABS.find((tab) => tab.id === id)?.icon;
+  const card = (id: string): string | undefined => FEATURE_SWITCHES.find((feature) => feature.id === id)?.icon;
+
+  it("设置页签：记忆、浏览器、互联", () => {
+    deepStrictEqual([card("memory"), card("browser"), card("interconnect")], [tabIcon("memory"), tabIcon("browser"), tabIcon("cloud")]);
+    strictEqual(card("interconnect"), "blend");
+  });
+
+  it("右栏入口：自动化、子会话、文档、终端、浏览器", () => {
+    deepStrictEqual(
+      [card("automation"), card("sub-sessions"), card("docs-slides"), card("terminal"), card("browser")],
+      [railIcon("automation"), railIcon("subsessions"), railIcon("docs"), railIcon("terminal"), railIcon("browser")],
+    );
+  });
+
+  it("功能卡与入口都从 FEATURE_ICON 取；设置页签「互联」读表，不写字面量", () => {
+    for (const feature of FEATURE_SWITCHES.filter((each) => each.built)) {
+      ok((Object.values(FEATURE_ICON) as string[]).includes(feature.icon), feature.id);
+    }
+    ok(/\{ id: "cloud", icon: FEATURE_ICON\.interconnect \}/.test(source("./features/settings/settings-tabs.ts")));
   });
 });
