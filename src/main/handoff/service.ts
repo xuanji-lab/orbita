@@ -193,6 +193,22 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
   }
 }
 
+/**
+ * 连不上 / 起进程出错：助手可能已经把那一轮起来了（cmd_start 先起进程、再等 2 秒回话），本机分不清。
+ * 这一笔留着、带着 sending，由看守问互联电脑的账本认（同发出去之后、记下之前崩了）；只有确定没起来的才当场删
+ */
+function mayHaveStarted(result: Extract<RemoteSendResult, { started: false }>): result is Extract<RemoteSendResult, { failure: string }> {
+  return "failure" in result && (result.failure === "offline" || result.failure === "spawn");
+}
+
+function unconfirmedStart(result: Extract<RemoteSendResult, { failure: string }>, host: string, handoffId: string): string {
+  return (
+    `The brief was handed to the linked computer ${quoted(host)}, but this app could not confirm whether a turn started there (${result.detail.slice(0, 200)}). ` +
+    `Do not hand it off again. Hand-off id: ${handoffId}. If it started, its result arrives later as a <channel from="child"> block from this id; ` +
+    "check_handoff with this id says whether it started. This app keeps checking on its own."
+  );
+}
+
 const OPEN_STATES = new Set(["running", "blocked"]);
 
 /** 坏的那几条单独丢掉：整份拒掉的话，localStorage 里一条坏键就让所有记着的选择都失效 */
@@ -389,6 +405,11 @@ export class HandoffService {
             ...(action.effort === undefined || !isRemoteEffort(action.effort) ? {} : { effort: action.effort }),
           },
     );
+    if (!sent.started && mayHaveStarted(sent)) {
+      this.deps.onRunning?.();
+      await this.announce(parentId);
+      return { ok: false, error: unconfirmedStart(sent, workspace.host, intent.id) };
+    }
     if (!sent.started) {
       await this.deps.store.update((list) => list.filter((other) => other.id !== intent.id)).catch(logWriteFailure);
       return { ok: false, error: sendRefusal(sent, workspace.host, workspace.dir) };
@@ -525,6 +546,11 @@ export class HandoffService {
     await this.deps.store.patch(record.id, (current) => ({ ...current, sending: { at: this.now(), after: current.turnId } }));
     // 引擎在起的时候定下，续一轮不换：我的服务那条接着用同一家同一个型号（那家不在了就照 provider 失败说）
     const sent = await this.deps.cloud.send(refOf(record), { isNew: false, text: prompt, ...(record.agent === undefined ? {} : { agent: record.agent.choice }) });
+    if (!sent.started && mayHaveStarted(sent)) {
+      this.deps.onRunning?.();
+      await this.announce(parentId);
+      return { ok: false, error: `Not confirmed (${sent.detail.slice(0, 200)}): ${UNCONFIRMED_SENTENCE} Do not send the message again.` };
+    }
     if (!sent.started) {
       await this.deps.store.patch(record.id, withoutSending).catch(logWriteFailure);
       return { ok: false, error: sendRefusal(sent, record.host, record.dir) };
