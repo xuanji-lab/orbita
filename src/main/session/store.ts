@@ -22,6 +22,7 @@ import {
   type SentImage,
 } from "../../shared/prompt-images.ts";
 import { isNotFound } from "../fs-errors.ts";
+import { readStoreFile } from "../store-file.ts";
 import { forEachBufferLine, headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import { CitedPdfIndex } from "./cited-pdfs.ts";
 import { guardOf, parseGuard, sameGuard, withGuard, type GuardState } from "./meta-guard.ts";
@@ -285,9 +286,12 @@ export class SessionStore {
       await Promise.all(
         ids.slice(start, start + META_READ_BATCH).map(async (id) => {
           try {
-            this.guards.set(id, parseGuard(JSON.parse(await readFile(this.guardPath(id), "utf8"))));
+            const read = await readStoreFile(this.guardPath(id));
+            if (read.state === "ok") this.guards.set(id, parseGuard(read.value));
+            else if (read.state === "damaged") this.guards.set(id, "unknown");
           } catch (cause) {
-            if (!isNotFound(cause)) this.guards.set(id, "unknown");
+            console.warn(`[session] ${id}${GUARD_SUFFIX} 读不出来，按「不知道」处理：不上传，也不因此删共享副本`, cause);
+            this.guards.set(id, "unknown");
           }
         }),
       );
@@ -345,6 +349,11 @@ export class SessionStore {
    */
   indexedMeta(id: string): SessionMeta | undefined {
     return this.metaById.get(id);
+  }
+
+  /** guard 读不出来的会话（启动时读的那一次）；之后写过 meta 的不在里面 */
+  unknownGuards(): ReadonlySet<string> {
+    return new Set([...this.guards].flatMap(([id, guard]) => (guard === "unknown" ? [id] : [])));
   }
 
   private metaPath(id: string): string {

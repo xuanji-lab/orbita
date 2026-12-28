@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NoteAnchor } from "../../shared/remote-notes.ts";
@@ -124,6 +124,44 @@ describe("只有我看得到的评论：存在这台电脑上", () => {
       assert.deepEqual(await full.post({ sessionId: SESSION, text: "第 2001 条", anchor: ANCHOR }), { ok: false, failure: "not-allowed" });
       assert.equal((await full.list(SESSION)).length, 2000);
       assert.deepEqual(await full.post({ sessionId: OTHER, text: "别的会话", anchor: ANCHOR }), { ok: true });
+    });
+  });
+
+  test("写盘失败：内存照旧是盘上那一份、回的确认里没有它；再收一次照样去写，写成了才确认", async () => {
+    await withStore(async (store, path) => {
+      assert.deepEqual([...(await store.keep([copy({ id: "00000000000000a1" })]))], ["00000000000000a1"]);
+      await rm(path);
+      await mkdir(path);
+      await assert.rejects(store.keep([copy({})]));
+      assert.deepEqual((await store.list(SESSION)).map((item) => item.id), ["00000000000000a1"], "写不成的那条不在内存里");
+      await assert.rejects(store.keep([copy({})]), "内存里没有它：重试照样去写，不当成已经收下");
+      await assert.rejects(store.post({ sessionId: SESSION, text: "写不进去", anchor: ANCHOR }));
+      assert.equal((await store.list(SESSION)).length, 1);
+      await rm(path, { recursive: true });
+      const kept = await store.keep([copy({}), copy({ id: "00000000000000a1" })]);
+      assert.deepEqual([...kept].sort(), ["00000000000000a1", "00000000000000aa"]);
+      assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id).sort(), ["00000000000000a1", "00000000000000aa"]);
+    });
+  });
+
+  test("确认只认重新读盘读得到的：内存里有、盘上那份已经不是它了（被换掉、坏了）就不算收下", async () => {
+    await withStore(async (store, path) => {
+      await store.keep([copy({})]);
+      await writeFile(path, JSON.stringify({ version: 1, items: [] }));
+      assert.deepEqual([...(await store.keep([copy({})]))], [], "内存里已经有它所以不写；盘上没有就不确认");
+      await writeFile(path, "{坏了");
+      assert.deepEqual([...(await store.keep([copy({})]))], []);
+    });
+  });
+
+  test("并发的几次改动不互相盖掉", async () => {
+    await withStore(async (store, path) => {
+      await Promise.all([
+        store.post({ sessionId: SESSION, text: "一", anchor: ANCHOR }),
+        store.keep([copy({})]),
+        store.post({ sessionId: SESSION, text: "二", anchor: ANCHOR }),
+      ]);
+      assert.equal((await new LocalCommentStore(path).list(SESSION)).length, 3);
     });
   });
 

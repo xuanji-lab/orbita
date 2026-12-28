@@ -469,7 +469,11 @@ export type CloudLinkState = "syncing" | "synced" | "failing" | "target-missing"
 export type CloudLinkFailure =
   | { reason: "offline"; unreachable: CloudUnreachable; detail: string }
   | { reason: "no-name"; detail: string }
-  | { reason: "helper"; detail: string };
+  | { reason: "helper"; detail: string }
+  /** 本机这边：盘满了、没有权限、别的（读写本机的文件、改写内容时出的错） */
+  | { reason: "local"; cause: CloudLocalCause; detail: string };
+
+export type CloudLocalCause = "no-space" | "no-permission" | "other";
 
 export interface CloudLinkView {
   localWorkspaceId: string;
@@ -489,7 +493,7 @@ export interface CloudLinkView {
    * 与 state 独立：synced 也可能带着它
    */
   rejectedSessions: number;
-  /** state 为 failing 时才不是 null */
+  /** state 为 failing 时才不是 null；pending-unlink 时只带本机这边的失败（local），连不上照旧不带 */
   failure: CloudLinkFailure | null;
 }
 

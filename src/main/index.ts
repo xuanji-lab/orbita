@@ -183,7 +183,7 @@ import type { MeNames } from "./remote/me-names.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { ownKeyPathFor, ownSshKeyPath, personPublicKeys, setOwnSshKey } from "./remote/ssh-identity.ts";
 import { MirrorService } from "./remote/mirror.ts";
-import { localOutputs } from "./remote/mirror-files.ts";
+import { localOutputs, localOutputsDeps } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
 import { readLocalRefSource } from "./remote/linked-refs.ts";
@@ -849,12 +849,11 @@ void app.whenReady().then(async () => {
       interconnect,
       outputs: (meta) =>
         localOutputs(
-          {
-            digests: (ids) => statusDigests.digests(ids),
-            children: async (id) => childSessions(await sessions.list(), id),
-            roots: async (owner) =>
-              mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),
-          },
+          localOutputsDeps(
+            statusDigests,
+            async (id) => childSessions(await sessions.list(), id),
+            async (owner) => mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),
+          ),
           meta,
         ),
     });

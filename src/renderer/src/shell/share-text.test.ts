@@ -69,3 +69,20 @@ describe("留在本地", () => {
     match(zh.sidebar.keepLocalFact, /已经看到的内容收不回来/);
   });
 });
+
+describe("本机这边的失败：说本机的原因，不说助手、不当成等连上", () => {
+  const local = (cause: "no-space" | "no-permission" | "other"): CloudLinkView["failure"] => ({ reason: "local", cause, detail: "ENOSPC: no space left on device" });
+
+  it("停止共享在等：卡在本机就说本机的原因；连不上、助手的错照旧说等连上", () => {
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: local("no-space") }), NOW, zh), "已停止共享，Lab box 上的副本还没删：本机磁盘满了。会自动重试。");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: local("no-permission") }), NOW, en), "Sharing stopped, but the copy on Lab box isn't deleted yet: this computer won't let Orbita read or write one of its files. It retries by itself.");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: null }), NOW, zh), "已停止共享。Lab box 上的副本等连上就删掉。");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "helper", detail: "x" } }), NOW, en), "Sharing stopped. The copy on Lab box will be deleted as soon as Lab box is reachable.");
+  });
+
+  it("同步传不上去、原因在本机：不说「助手报错」", () => {
+    strictEqual(shareStateLine(link({ state: "failing", failure: local("other") }), NOW, zh), "传不上去（本机这边出了错），在自动重试；本机照常干活，不受影响。");
+    strictEqual(shareStateLine(link({ state: "failing", failure: local("no-space") }), NOW, en), "Not syncing (this computer's disk is full). Work here is unaffected; it retries by itself.");
+    match(shareStateLine(link({ state: "failing", failure: { reason: "helper", detail: "x" } }), NOW, zh), /助手报错/);
+  });
+});

@@ -108,7 +108,7 @@ export function linkedShareMainItems(state: LinkedShareState, t: Messages, actio
   if (link === undefined) {
     return [{ id: "linked-share", label: t.linkedShare.action, icon: "server", keepOpen: true, onSelect: () => actions.setStep("linked-share") }];
   }
-  if (link.state === "pending-unlink") return [{ id: "linked-pending", label: t.share.state["pending-unlink"](link.computerName), fact: true }];
+  if (link.state === "pending-unlink") return [{ id: "linked-pending", label: shareStateLine(link, state.now, t), fact: true }];
   return [{ id: "linked-stop", label: t.share.stop, icon: "unlink", danger: true, keepOpen: true, onSelect: () => actions.setStep("linked-stop") }];
 }
 
