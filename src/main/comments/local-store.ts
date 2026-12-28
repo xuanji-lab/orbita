@@ -1,9 +1,7 @@
 /**
- * 只有我看得到的评论（shared/local-comments.ts）。整份一个 JSON 文件，原子写、串行写；读坏了当空的（最坏是少了几条私人批注，
- * 不会把别的文件带坏）。
+ * 只有我看得到的评论（shared/local-comments.ts）。整份一个 JSON 文件，原子写、串行写；读的规矩同 readStoreFile。
  */
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import {
   parseLocalComment,
   type LocalComment,
@@ -13,6 +11,7 @@ import {
   type LocalThreadMarkArgs,
 } from "../../shared/local-comments.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
+import { readStoreFile } from "../store-file.ts";
 
 /** 每条会话至多这么多条：过了就不收新的（私人批注，不该长到这个数） */
 const PER_SESSION_MAX = 2000;
@@ -46,23 +45,21 @@ export class LocalCommentStore {
     if (this.items !== null) return this.items;
     this.loading ??= (async () => {
       const items: LocalComment[] = [];
-      try {
-        const raw: unknown = JSON.parse(await readFile(this.path, "utf8"));
-        const list: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "items") : null;
-        const seen = new Set<string>();
-        for (const entry of Array.isArray(list) ? list : []) {
-          const comment = parseLocalComment(entry);
-          if (comment !== null && !seen.has(comment.id)) {
-            seen.add(comment.id);
-            items.push(comment);
-          }
+      const read = await readStoreFile(this.path);
+      const list: unknown = read.state === "ok" ? read.value["items"] : null;
+      const seen = new Set<string>();
+      for (const entry of Array.isArray(list) ? list : []) {
+        const comment = parseLocalComment(entry);
+        if (comment !== null && !seen.has(comment.id)) {
+          seen.add(comment.id);
+          items.push(comment);
         }
-      } catch {
-        // 没有 / 坏了：当空的
       }
       this.items = items;
       return items;
-    })();
+    })().finally(() => {
+      this.loading = null;
+    });
     return this.loading;
   }
 

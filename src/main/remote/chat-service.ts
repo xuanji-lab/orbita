@@ -1374,6 +1374,23 @@ export class RemoteChatService {
     }
   }
 
+  /**
+   * 这条会话在助手账本里起过的回合 id（旧 → 新）；连不上或回的看不懂 = null。偏移给到末尾：只要账本，不读会话正文。
+   * 会话文件还没写出来时助手只在偏移 0 回账本（刚起 60 秒内），所以再问一次 0；仍然没有 = 一轮都没起过
+   */
+  async ledgerTurns(ref: RemoteSessionRef): Promise<string[] | null> {
+    const resolved = await this.resolve(ref);
+    if ("failure" in resolved) return null;
+    for (const offset of [PAST_END, 0]) {
+      try {
+        return (await fetchTranscript(this.deps.exec, resolved.host.ssh, { sessionId: ref.sessionId, offset })).turns.map((turn) => turn.turnId);
+      } catch (error) {
+        if (!(error instanceof HelperCallError && error.code === "not-found")) return null;
+      }
+    }
+    return [];
+  }
+
   private async readTurnRange(target: string, sessionId: string, turnId: string, from: number, to: number): Promise<string> {
     let offset = from;
     let data = "";

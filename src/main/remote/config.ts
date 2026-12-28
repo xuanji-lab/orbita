@@ -5,15 +5,17 @@
  * 每条会话传到哪不记在本机：续传游标与数据一起提交在互联电脑上（shared/cloud-mirror.ts）。
  *
  * 文件不存在 = 功能没开（list 回 null）；文件在但不是 JSON 对象 = 空配置（功能开着、一台主机都没有）——
- * 手滑写坏一半时侧栏空着比「功能消失」好排查。
+ * 手滑写坏一半时侧栏空着比「功能消失」好排查。坏的那份原样留在旁边（readStoreFile），而且在用户亲手改配置
+ * （mutateRemoteConfig 的 deliberate）之前不往它上面写：自动的那些写回会拿空配置把它盖掉。
  * 远端路径一律由助手用服务器上自己的 $HOME 展开：各台的登录用户、家目录可以不同。
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { currentHostName, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
+import { readStoreFile } from "../store-file.ts";
 import type { MeRename } from "./me-names.ts";
 
 export interface RemoteHostConfig {
@@ -224,26 +226,24 @@ export function parseRemoteConfig(raw: unknown, warn: (message: string) => void 
   return { hosts, links };
 }
 
+/** 每个文件上一次读到的内容：5 秒一轮的重读，内容没变就不把同样的警告再说一遍 */
+const warnedText = new Map<string, string>();
+
+async function readRemoteConfig(filePath: string, warn: (message: string) => void): Promise<{ config: RemoteConfig | null; damaged: string | null }> {
+  const read = await readStoreFile(filePath, { log: warn });
+  if (read.state === "missing") return { config: null, damaged: null };
+  if (read.state === "damaged") return { config: { hosts: [], links: [] }, damaged: read.keptAs };
+  const repeat = warnedText.get(filePath) === read.text;
+  warnedText.set(filePath, read.text);
+  return { config: parseRemoteConfig(read.value, repeat ? () => undefined : warn), damaged: null };
+}
+
 /** 每次同步都重读：手改 remote.json 不用重启。 */
 export async function loadRemoteConfig(
   filePath: string,
   warn: (message: string) => void = console.warn,
 ): Promise<RemoteConfig | null> {
-  let text: string;
-  try {
-    text = await readFile(filePath, "utf8");
-  } catch (error) {
-    if (isRecord(error) && error["code"] === "ENOENT") return null;
-    throw error;
-  }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    warn(`[remote] remote.json 不是合法 JSON，按空配置处理（${filePath}）`);
-    return { hosts: [], links: [] };
-  }
-  return parseRemoteConfig(raw, warn);
+  return (await readRemoteConfig(filePath, warn)).config;
 }
 
 export function serializeRemoteConfig(config: RemoteConfig): string {
@@ -307,11 +307,22 @@ export function onRemoteConfigWritten(filePath: string, listener: () => void): (
   return () => void listeners.delete(listener);
 }
 
-/** 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置）；抛错 = 不写。 */
-export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig) => RemoteConfig): Promise<RemoteConfig> {
+/**
+ * 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置）；抛错 = 不写。
+ * deliberate = 用户亲手加一台电脑（设置里添加、起名添加、加入团队）：只有它可以写在一份读不出来的 remote.json 上面
+ */
+export function mutateRemoteConfig(
+  filePath: string,
+  change: (config: RemoteConfig) => RemoteConfig,
+  options: { deliberate?: boolean } = {},
+): Promise<RemoteConfig> {
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {
-    const next = change((await loadRemoteConfig(filePath)) ?? { hosts: [], links: [] });
+    const current = await readRemoteConfig(filePath, console.warn);
+    if (current.damaged !== null && options.deliberate !== true) {
+      throw new Error(`remote.json does not parse; not writing over it until the configuration is changed by hand (the original is kept at ${current.damaged})`);
+    }
+    const next = change(current.config ?? { hosts: [], links: [] });
     await saveRemoteConfig(filePath, next);
     for (const listener of [...(writeListeners.get(filePath) ?? [])]) {
       try {

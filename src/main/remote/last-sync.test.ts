@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RemoteWorkspace } from "../../shared/remote-sessions.ts";
+import type { LinkedSubInfo } from "../../shared/linked-sub.ts";
+import type { RemoteAgentInfo } from "../../shared/remote-agent.ts";
+import type { NoteAnchor, RemoteNote, RemoteWorkspaceNotes } from "../../shared/remote-notes.ts";
+import type { RemoteAttachedDir, RemoteMirrorOrigin, RemoteSessionSummary, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { LastSyncStore } from "./last-sync.ts";
 
 const T = 1_800_000_000_000;
@@ -99,6 +102,94 @@ describe("存与取", () => {
     await store.save("cloud-1", T + 62_000, [ws("/home/dev/ddpm", { name: "改名了" })]);
     assert.equal((await store.load("cloud-1", "gpubox"))?.workspaces[0]?.name, "改名了");
     assert.deepEqual((await files()).filter((n) => n.endsWith(".tmp")), [], "原子写不留临时文件");
+  });
+});
+
+/**
+ * 每一层都是 Required<>：快照类型里加了一个可有可无的字段，这里先过不了类型检查；补进来之后，没给它写解析就过不了下面的往返
+ */
+function everyField(): RemoteWorkspace {
+  const anchor: Required<NoteAnchor> = { turn: 3, role: "assistant", text: "FID 涨了 0.4", before: "第三组", after: "所以" };
+  const note: Required<RemoteNote> = {
+    id: "0123456789abcdef",
+    from: { id: SAM.id, name: "Sam Lee" },
+    to: { id: ME, name: "Alex Lin" },
+    text: "这里再跑一组",
+    at: T - 9000,
+    about: "33333333-3333-4333-8333-333333333333",
+    state: "done",
+    doneBy: { id: ME, name: null },
+    doneAt: T - 100,
+    seen: true,
+    anchor,
+    thread: "fedcba9876543210",
+    re: "00112233445566aa",
+    link: "lk-00000000000000a1",
+  };
+  const notes: Required<RemoteWorkspaceNotes> = { items: [note], truncated: true, people: [SAM] };
+  const origin: Required<RemoteMirrorOrigin> = {
+    kind: "mirror",
+    linkId: "lk-00000000000000a1",
+    syncedAt: T - 500,
+    ownerOnline: false,
+    readable: true,
+    archived: true,
+    chat: true,
+    referred: true,
+  };
+  const provider: Required<RemoteAgentInfo["provider"]> = { id: "deepseek", name: "我的服务", kind: "openai" };
+  const agent: Required<RemoteAgentInfo> = { provider, modelId: "deepseek-chat", thinkingLevel: "high" };
+  const sub: Required<LinkedSubInfo> = { parent: "44444444-4444-4444-8444-444444444444", agent: "claude-code", model: "opus", effort: "high", state: "done", lastLine: "三组都跑完了" };
+  const session: Required<RemoteSessionSummary> = {
+    host: "gpubox",
+    dir: "/home/dev/ddpm",
+    id: "33333333-3333-4333-8333-333333333333",
+    title: "副本",
+    author: SAM,
+    state: "idle",
+    lastActiveAt: T - 3000,
+    origin,
+    byAgent: true,
+    agent,
+    sub,
+  };
+  const attached: Required<RemoteAttachedDir> = { dir: "/data/shared", addedBy: SAM, addedAt: T - 50_000, problem: "unreadable" };
+  const workspace: Required<RemoteWorkspace> = {
+    id: "ws-00000000000e",
+    host: "gpubox",
+    dir: "/home/dev/ddpm",
+    name: "ddpm",
+    missing: true,
+    me: ME,
+    connection: { status: "online", syncedAt: T },
+    sessions: [session],
+    notes,
+    attached: [attached],
+    sessionEdits: true,
+    sessionRefs: true,
+  };
+  return workspace;
+}
+
+describe("存下来的每个字段读回来都在", () => {
+  test("save → load 往返：快照类型里的每个字段（含可有可无的）原样回来", async () => {
+    await new LastSyncStore({ dir }).save("cloud-1", T, [everyField()]);
+    const loaded = await new LastSyncStore({ dir }).load("cloud-1", "gpubox");
+    assert.deepEqual(loaded?.workspaces, [everyField()]);
+  });
+
+  test("老文件没有这些字段照样读；形状不对的可选字段只丢它自己", async () => {
+    await new LastSyncStore({ dir }).save("cloud-1", T, [ws("/home/dev/ddpm")]);
+    assert.deepEqual((await new LastSyncStore({ dir }).load("cloud-1", "gpubox"))?.workspaces, [ws("/home/dev/ddpm")]);
+    const file = (await files())[0] ?? "";
+    const stored = JSON.parse(await readFile(join(dir, file), "utf8")) as { workspaces: Record<string, unknown>[] };
+    const odd = { ...everyField(), attached: "nope", sessions: [{ ...everyField().sessions[0], agent: { provider: 1 }, sub: { parent: "x" } }] };
+    await writeFile(join(dir, file), JSON.stringify({ ...stored, workspaces: [odd] }), "utf8");
+    const loaded = await new LastSyncStore({ dir }).load("cloud-1", "gpubox");
+    assert.equal(loaded?.workspaces[0]?.attached, undefined);
+    assert.equal(loaded?.workspaces[0]?.sessions[0]?.agent, undefined);
+    assert.equal(loaded?.workspaces[0]?.sessions[0]?.sub, undefined);
+    assert.equal(loaded?.workspaces[0]?.sessions[0]?.byAgent, true);
   });
 });
 

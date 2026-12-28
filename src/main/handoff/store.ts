@@ -2,9 +2,8 @@
  * 账放主进程、不放 renderer 的 localStorage：那边重载 / 清缓存就丢了，而「合上电脑、明天再开」正是这件功能的用法。
  * 纯模块：不 import electron，node --test 直接加载。
  */
-import { readFile } from "node:fs/promises";
 import { writeJsonAtomic } from "../atomic-write.ts";
-import { isNotFound } from "../fs-errors.ts";
+import { readStoreFile } from "../store-file.ts";
 import { parseChannelMessage, type ChannelMessage } from "../../shared/channel.ts";
 import type { HandoffFailureCode, HandoffState } from "../../shared/handoff.ts";
 import { isRemoteAgentChoice, type RemoteAgentChoice } from "../../shared/remote-agent.ts";
@@ -40,8 +39,17 @@ export interface HandoffRecord {
    * 老版本读到不认识的键整条照用、写回时丢掉它，之后按 Claude Code 续，互联电脑那边以 engine 失败拒掉
    */
   agent?: { choice: RemoteAgentChoice; providerName: string };
+  /**
+   * 发出去之前先落的这一笔：after = 发之前最近一轮的回合 id（新交接是 null，turnId 先占 UNSENT_TURN）。
+   * 发完、记下新回合 id 时清掉；还在 = 上次断在中间或没记下来，看守去互联电脑的账本里找那一轮（service.ts resolveSending）。
+   * 老版本读到不认识的键整条照用、写回时丢掉它：退回到不知道发过的样子
+   */
+  sending?: { at: number; after: string | null };
   fixture?: true;
 }
+
+/** 合法形状、不会是真的回合 id（助手的是随机 12 位十六进制）：老版本按它去问，问到的是「这一轮没起来」 */
+export const UNSENT_TURN = "000000000000";
 
 interface HandoffFile {
   version: 1;
@@ -105,6 +113,10 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
   const agentChoice: unknown = typeof agentRaw === "object" && agentRaw !== null ? Reflect.get(agentRaw, "choice") : null;
   const providerName: unknown = typeof agentRaw === "object" && agentRaw !== null ? Reflect.get(agentRaw, "providerName") : null;
   const agent = isRemoteAgentChoice(agentChoice) && typeof providerName === "string" ? { choice: { providerId: agentChoice.providerId, modelId: agentChoice.modelId, thinkingLevel: agentChoice.thinkingLevel }, providerName } : undefined;
+  const sendingRaw = raw["sending"];
+  const sendingAt: unknown = typeof sendingRaw === "object" && sendingRaw !== null ? Reflect.get(sendingRaw, "at") : null;
+  const sendingAfter: unknown = typeof sendingRaw === "object" && sendingRaw !== null ? Reflect.get(sendingRaw, "after") : undefined;
+  const sending = typeof sendingAt === "number" && Number.isFinite(sendingAt) && (sendingAfter === null || typeof sendingAfter === "string") ? { at: sendingAt, after: sendingAfter } : undefined;
   return {
     id,
     parentId,
@@ -126,6 +138,7 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
       ? {}
       : { report: { message: reportMessage, consumed: typeof reportRaw === "object" && reportRaw !== null && Reflect.get(reportRaw, "consumed") === true } }),
     ...(agent === undefined ? {} : { agent }),
+    ...(sending === undefined ? {} : { sending }),
     ...(raw["fixture"] === true ? { fixture: true as const } : {}),
   };
 }
@@ -142,25 +155,9 @@ export class HandoffStore {
 
   async list(): Promise<HandoffRecord[]> {
     if (this.cache !== null) return this.cache;
-    let raw: string;
-    try {
-      raw = await readFile(this.path, "utf8");
-    } catch (cause) {
-      if (isNotFound(cause)) {
-        this.cache = [];
-        return this.cache;
-      }
-      throw cause;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      // 原子写不会留半截；读不出来只能是手改坏了——当空，不让看守崩（下次写会整份换掉）
-      console.error("[handoff] handoffs.json 读不出来，当作没有");
-      parsed = null;
-    }
-    const list = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "handoffs") : null;
+    // 坏了的当空、不让看守崩；原件由 readStoreFile 留在旁边，下次写整份换掉的只是坏的那份
+    const read = await readStoreFile(this.path);
+    const list = read.state === "ok" ? read.value["handoffs"] : null;
     this.cache = Array.isArray(list) ? list.map(parseHandoffRecord).filter((record): record is HandoffRecord => record !== null) : [];
     return this.cache;
   }

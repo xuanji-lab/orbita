@@ -2,13 +2,13 @@
  * 文件：{version: 1, entries: KeptComment[], marked: {串 id: 副本不在期间主人改成的状态}}。
  * 删一条只认正面证据（副本该在、挂着、连得上、快照没截断、却没有它），否则离线或失败时会两边都没了
  */
-import { readFile } from "node:fs/promises";
 import { referredByLink } from "../../shared/cloud-mirror.ts";
 import { parseKeptComment, type KeptComment, type KeptMarkResult, type KeptThreadMarkArgs } from "../../shared/kept-comments.ts";
 import type { RemoteNote, RemoteNotePerson, RemoteNoteState } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
+import { readStoreFile } from "../store-file.ts";
 
 export interface KeptLink {
   localWorkspaceId: string;
@@ -51,29 +51,28 @@ export class KeptCommentStore {
     if (this.entries !== null) return this.entries;
     this.loading ??= (async () => {
       const entries: KeptComment[] = [];
-      try {
-        const raw: unknown = JSON.parse(await readFile(this.path, "utf8"));
-        const list: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "entries") : null;
-        const seen = new Set<string>();
-        for (const item of Array.isArray(list) ? list : []) {
-          const entry = parseKeptComment(item);
-          if (entry !== null && !seen.has(entry.note.id)) {
-            seen.add(entry.note.id);
-            entries.push(entry);
-          }
+      const read = await readStoreFile(this.path);
+      const raw = read.state === "ok" ? read.value : {};
+      const list: unknown = raw["entries"];
+      const seen = new Set<string>();
+      for (const item of Array.isArray(list) ? list : []) {
+        const entry = parseKeptComment(item);
+        if (entry !== null && !seen.has(entry.note.id)) {
+          seen.add(entry.note.id);
+          entries.push(entry);
         }
-        const marked: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "marked") : null;
-        if (typeof marked === "object" && marked !== null) {
-          for (const [thread, state] of Object.entries(marked)) {
-            if (state === "open" || state === "done") this.marked.set(thread, state);
-          }
+      }
+      const marked: unknown = raw["marked"];
+      if (typeof marked === "object" && marked !== null) {
+        for (const [thread, state] of Object.entries(marked)) {
+          if (state === "open" || state === "done") this.marked.set(thread, state);
         }
-      } catch {
-        // 没有 / 坏了：当空的
       }
       this.entries = entries;
       return entries;
-    })();
+    })().finally(() => {
+      this.loading = null;
+    });
     return this.loading;
   }
 

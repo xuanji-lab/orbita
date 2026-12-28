@@ -636,6 +636,33 @@ describe("交给互联电脑：问一轮的结局（turnOutcome，2026-12-21）"
   });
 });
 
+describe("交给互联电脑：账本里这条会话起过哪几轮（ledgerTurns）", { skip: POSIX_ONLY }, () => {
+  test("还没起过 → 空；起了一轮 → 有它；连不上 → null（不当成没起过）", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const ref = refOf(rig, SID);
+      assert.deepEqual(await rig.chat.ledgerTurns(ref), []);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "交接", byAgent: true });
+      assert.ok(sent.started, JSON.stringify(sent));
+      let listed: string[] | null = null;
+      await waitFor(async () => {
+        listed = await rig.chat.ledgerTurns(ref);
+        return listed !== null && listed.length > 0;
+      }, 6000, "账本里记下这一轮");
+      assert.deepEqual(listed, [sent.turnId]);
+      const offlineChat = new RemoteChatService({
+        exec: () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host x port 22: Connection timed out", timedOut: false, spawnError: null }),
+        loadConfig: () => Promise.resolve(makeConfig(null)),
+        getSnapshot: () => rig.snapshot,
+        requestSidebarSync: () => undefined,
+      });
+      assert.equal(await offlineChat.ledgerTurns(ref), null);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
 describe("turnOutcome 的边角（验收补，2026-12-21）", () => {
   test("问的时候还没有快照 / remote.json 里没这台：当连不上（unreachable），不当这一轮失败", async () => {
     const ref = { host: "本地扮演的服务器", dir: "/srv/x", sessionId: SID };

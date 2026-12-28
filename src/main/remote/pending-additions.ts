@@ -1,13 +1,14 @@
 /**
  * 添加要等别人把公钥加上，可能等一天：记下这一条，重启也在；起好名字（addNamed）才写进 remote.json。
  * 带邀请码的那一条只记到期时刻，临时钥匙本身在 InviteKeyStore 的文件里。
- * 同一个地址只留一条（端口 22 与不写算同一个，同 sameSshAddress）。坏了也当空，不挡住设置页：里面只有地址与名字，
- * 丢了重新贴一次邀请就是。
+ * 同一个地址只留一条（端口 22 与不写算同一个，同 sameSshAddress）。读的规矩同 readStoreFile：坏了留原件、当空，不挡住设置页；
+ * 读不出来（权限）抛错、不写——带邀请码的那条还挂着一把临时钥匙，当空了会被当成没人要的清掉。
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isCloudPendingAddition, sameSshAddress, type CloudPendingAddition } from "../../shared/remote-setup.ts";
+import { readStoreFile } from "../store-file.ts";
 
 /** 至多记这么多条（再多就丢最早的）：防一个失控的调用方把文件写大 */
 const PENDING_MAX = 50;
@@ -21,19 +22,8 @@ export class PendingAdditionsStore {
   }
 
   async list(): Promise<CloudPendingAddition[]> {
-    let text: string;
-    try {
-      text = await readFile(this.path, "utf8");
-    } catch {
-      return [];
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch {
-      return [];
-    }
-    const items: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "pending") : null;
+    const read = await readStoreFile(this.path);
+    const items: unknown = read.state === "ok" ? read.value["pending"] : null;
     return (Array.isArray(items) ? items : []).filter(isCloudPendingAddition).map(copy);
   }
 
