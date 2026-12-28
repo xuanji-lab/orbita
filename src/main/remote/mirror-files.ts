@@ -18,6 +18,7 @@ import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, parseMirrorFilesIndex, type Mi
 import { remoteOutputKindOf, REMOTE_OUTPUT_CHUNK_BYTES, type RemoteOutputKind } from "../../shared/remote-outputs.ts";
 import { digestOutputs, type StatusDigestState, type StatusOutputKind } from "../../shared/status-digest.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import type { StatusDigestStore } from "../session/status-digest.ts";
 
 export interface ReadableOutput {
   id: string;
@@ -49,6 +50,11 @@ export interface LocalOutputsDeps {
   children: (id: string) => Promise<readonly SessionMeta[]>;
   /** 这条会话能读的根（文件面板的白名单） */
   roots: (meta: SessionMeta) => Promise<readonly string[]>;
+}
+
+/** 上传产出用的那一套：摘要取三态的 outputDigests（读不出日志 = unknown），不取给状态卡的 digests */
+export function localOutputsDeps(store: StatusDigestStore, children: LocalOutputsDeps["children"], roots: LocalOutputsDeps["roots"]): LocalOutputsDeps {
+  return { digests: (ids) => store.outputDigests(ids), children, roots };
 }
 
 /** 这条会话（或它的子会话）此刻读不出日志：哪一项都不知道，index 原样留着 */
