@@ -848,6 +848,8 @@ export interface AgentTurnContext {
 /** 发一轮（renderer → 主进程的载荷） */
 export interface SubmitAgentInput extends AgentTurnContext {
   text: string;
+  /** 只发给模型的附加指令，不进用户回显与转录；用于语义检索等界面动作 */
+  instructions?: string;
   /**
    * 随这条消息发的图片（原图 base64，缩放在 agent 进程做）。缺席 / 空 = 纯文本。
    * 有图时 text 可以为空串——只发一张截图也是一句完整的话。
@@ -1005,6 +1007,8 @@ export type AgentCommand =
       type: "submit";
       sessionId: string;
       text: string;
+      /** 只拼进本轮模型 prompt，不进用户回显与转录（同 SubmitAgentInput.instructions） */
+      instructions?: string;
       /** 随消息发的图片（原图 + 主进程铸的原图引用），语义见 SentImage */
       images?: SentImage[];
       /** 随消息引用的文件（external 的已复制进会话目录、path 已指向副本），语义见 SentFileRef */
