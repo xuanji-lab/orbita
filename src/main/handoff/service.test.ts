@@ -1127,7 +1127,7 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     assert.equal(cloud.ledgerAsked, 0);
     assert.deepEqual((await restarted.views(PARENT)).map((view) => [view.title, view.state]), [["起了", "running"]]);
     interconnect.set(true);
-    for (let i = 0; i < 50 && cloud.asked.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let i = 0; i < 1000 && cloud.asked.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     watcher.stop();
     assert.equal(cloud.ledgerAsked, 1);
     assert.deepEqual(cloud.asked, ["turn-1"]);

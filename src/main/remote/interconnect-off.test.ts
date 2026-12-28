@@ -30,6 +30,32 @@ const HOST: RemoteHostConfig = { id: "cloud-a", name: "gpubox", ssh: "dev@gpubox
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function waitFor(ok: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!ok()) {
+    if (Date.now() > until) assert.fail(`timed out waiting for ${what}`);
+    await sleep(10);
+  }
+}
+
+/** 关了之后等在飞的都回来：计数连着 150 ms 不变 */
+async function quiet<T>(counts: () => T): Promise<T> {
+  let last = JSON.stringify(counts());
+  for (let i = 0; i < 60; i += 1) {
+    await sleep(150);
+    const now = JSON.stringify(counts());
+    if (now === last) return counts();
+    last = now;
+  }
+  return assert.fail("counts never settled after switching off");
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
 async function configured(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "orbita-interconnect-off-"));
   dirs.push(dir);
@@ -114,14 +140,11 @@ describe("互联关着、配了电脑：零连接、零读、零广播", () => {
       await sleep(100);
       assert.equal(counts().connections, 0);
       interconnect.set(true);
-      await sleep(250);
-      const on = counts();
-      assert.ok(on.reads >= 4, `开回来之后只读了 ${String(on.reads)} 次 remote.json`);
-      assert.ok(on.keyReads >= 1, "开回来之后团队没有同步");
-      assert.ok(on.connections >= 2, `开回来之后只连了 ${String(on.connections)} 次`);
+      await waitFor(() => counts().reads >= 4, "侧栏开回来按拍读 remote.json");
+      await waitFor(() => counts().keyReads >= 1, "团队开回来同步");
+      await waitFor(() => counts().connections >= 2, "开回来照旧连");
       interconnect.set(false);
-      await sleep(100);
-      const settled = counts();
+      const settled = await quiet(counts);
       await sleep(400);
       assert.deepEqual(counts(), settled);
     } finally {
@@ -134,13 +157,16 @@ describe("同步到一半关了：不留下定时器", () => {
   test("侧栏：读 remote.json 时关了，读完不再开始按拍同步", async () => {
     const path = await configured();
     const interconnect = createInterconnectSwitch(true);
+    const read = deferred();
+    let reading = false;
     const sidebar = new RemoteService({
       configPath: path,
       exec: counted().exec,
       intervalMs: 20,
       interconnect,
       loadConfig: async () => {
-        await sleep(50);
+        reading = true;
+        await read.promise;
         return loadRemoteConfig(path, () => undefined);
       },
     });
@@ -151,7 +177,9 @@ describe("同步到一半关了：不留下定时器", () => {
       return sync();
     };
     sidebar.subscribe({}, () => undefined);
+    await waitFor(() => reading, "sidebar reading remote.json");
     interconnect.set(false);
+    read.resolve();
     await sleep(300);
     assert.equal(syncs, 1);
     sidebar.stop();
@@ -161,12 +189,14 @@ describe("同步到一半关了：不留下定时器", () => {
     const path = await configured();
     const interconnect = createInterconnectSwitch(true);
     const slow = counted();
+    const reply = deferred();
     let unreachable = 0;
     const sidebar = new RemoteService({
       configPath: path,
       exec: async (request) => {
-        await sleep(60);
-        return slow.exec(request);
+        const result = slow.exec(request);
+        await reply.promise;
+        return result;
       },
       intervalMs: 1000,
       interconnect,
@@ -176,10 +206,10 @@ describe("同步到一半关了：不留下定时器", () => {
     });
     const pushed: unknown[] = [];
     sidebar.subscribe({}, (snapshot) => pushed.push(snapshot));
-    await sleep(20);
+    await waitFor(() => slow.connections() >= 1, "那一轮连出去");
     interconnect.set(false);
+    reply.resolve();
     await sleep(300);
-    assert.ok(slow.connections() >= 1, "那一轮确实连了");
     assert.deepEqual(pushed, []);
     assert.equal(unreachable, 0);
     sidebar.stop();
@@ -390,19 +420,15 @@ describe("全都配着（电脑、团队、共享工作区、等着删的停止�
       assert.deepEqual(shown, ["offline"], "开着的互联会话只被告知一次连不上");
 
       interconnect.set(true);
-      await sleep(400);
-      const on = counts();
-      assert.ok(on.sidebar.connections >= 2, `侧栏开回来只连了 ${String(on.sidebar.connections)} 次`);
-      assert.ok(on.team.connections >= 1, "团队开回来没有同步");
-      assert.ok(on.mirror.connections >= 2, `上传开回来只连了 ${String(on.mirror.connections)} 次`);
-      assert.ok(on.chat.connections >= 1, `看会话开回来只连了 ${String(on.chat.connections)} 次`);
-      assert.notEqual(chat.followState(ref), null, "开回来跟着那条会话");
-      assert.ok(on.handoff.checks >= 2, `交接看守开回来只问了 ${String(on.handoff.checks)} 次`);
+      await waitFor(() => counts().sidebar.connections >= 2, "侧栏开回来按拍连");
+      await waitFor(() => counts().team.connections >= 1, "团队开回来同步");
+      await waitFor(() => counts().mirror.connections >= 2, "上传开回来连（含等着删的那个）");
+      await waitFor(() => counts().chat.connections >= 1 && chat.followState(ref) !== null, "开回来跟着那条会话");
+      await waitFor(() => counts().handoff.checks >= 2, "交接看守开回来问");
 
       interconnect.set(false);
-      await sleep(100);
       assert.equal(chat.followState(ref), null, "关了：跟着会话的长连接收掉");
-      const settled = counts();
+      const settled = await quiet(counts);
       await chat.watch(view, ref, () => undefined);
       handoff.kick(true);
       await sleep(400);

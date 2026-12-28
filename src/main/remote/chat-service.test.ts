@@ -285,7 +285,7 @@ describe("RemoteChatService 发话 / 停", { skip: POSIX_ONLY }, () => {
       assert.equal(afterOff, 0);
       assert.deepEqual(shown, ["offline"]);
       interconnect.set(true);
-      await waitFor(async () => shown.includes("ok"), 3000, "开回来照常看");
+      await waitFor(async () => shown.includes("ok"), 10_000, "开回来照常看");
       chat.stopAll();
     } finally {
       await rig.rig.cleanup();
