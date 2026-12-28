@@ -207,6 +207,7 @@ import { CliAgentsService } from "./remote/cli-agents.ts";
 import { CliAgentsFixture } from "./remote/cli-agents-fixture.ts";
 import { cliAgentsBroadcast, registerCliAgentsIpc } from "./remote/cli-agents-ipc.ts";
 import { RemoteService } from "./remote/service.ts";
+import { LinkedReferrerSweep } from "./remote/linked-referrers.ts";
 import { RemoteNotesService } from "./remote/notes.ts";
 import { PanelUsageStore } from "./panel-usage/store.ts";
 import { registerRightPanelMemoryIpc } from "./right-panel-memory/ipc.ts";
@@ -727,6 +728,7 @@ void app.whenReady().then(async () => {
   const lineRoute: SshRoute = (target) => remoteLines?.route(target) ?? { target, options: [] };
   const routedExec = gateExecutor(interconnect, createSystemSshExecutor({ route: lineRoute }));
   const routedStreamer = gateStreamer(interconnect, createSystemSshStreamer({ route: lineRoute }));
+  const linkedReferrers = new LinkedReferrerSweep({ metas: () => sessions.list(), forget: (referrer) => sessions.forgetLinkedReferrer(referrer) });
   const remoteService = new RemoteService({
     configPath: join(configDir, "remote.json"),
     exec: routedExec,
@@ -737,6 +739,7 @@ void app.whenReady().then(async () => {
     onHostReached: (host) => {
       if (host.meRename?.state === "waiting") void meNames?.reached(host.id);
     },
+    onHostsListed: (listed, at, failed) => void linkedReferrers.observe(listed, at, failed),
     interconnect,
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，

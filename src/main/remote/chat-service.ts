@@ -1151,7 +1151,7 @@ export class RemoteChatService {
     if (!delivered.ok) return { started: false, failure: delivered.failure, detail: delivered.detail };
     const result = await this.sendPlain({ ...plain, text: delivered.prompt });
     if (result.started) await delivered.commit().catch(() => undefined);
-    else if (delivered.written.length > 0) await dropRefCopies(this.deps.exec, resolved.host.ssh, plain.sessionId, delivered.written);
+    else if (delivered.written.length > 0) await dropRefCopies(this.deps.exec, resolved.host.ssh, { identityId: resolved.host.me.id, sessionId: plain.sessionId, keys: delivered.written });
     return result;
   }
 

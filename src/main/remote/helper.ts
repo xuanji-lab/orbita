@@ -44,6 +44,7 @@ TAIL_BYTES = 262144
 LEDGER_TAIL_BYTES = 4194304
 RUNNING_WINDOW_SEC = 120
 MAX_SESSIONS_PER_WORKSPACE = 500
+MAX_UNREADABLE_LISTED = 2000
 MAX_TITLE = 300
 MAX_NAME = 80
 MAX_PERSON_NAME = 40
@@ -1216,17 +1217,21 @@ def workspace_of(cwd, dirs):
     return best
 
 
-def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset()):
+def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset(), unreadable=None):
+    # unreadable：给了就记下在盘上、却读不出或还没有 cwd 的（不等于没有这条会话）
     try:
         stat = os.stat(path)
-    except OSError:
-        return None
-    try:
         head_objs, tail_objs = read_windows(path, stat.st_size)
+    except FileNotFoundError:
+        return None
     except OSError:
+        if unreadable is not None:
+            unreadable.append(sid)
         return None
     cwd = pick_cwd(head_objs)
     if cwd is None:
+        if unreadable is not None:
+            unreadable.append(sid)
         return None
     workspace = workspace_of(cwd, dirs)
     if workspace is None:
@@ -1259,6 +1264,7 @@ def cmd_list(args):
     workspaces = read_workspaces(home)
     dirs = [entry["dir"] for entry in workspaces]
     by_dir = {entry["dir"]: [] for entry in workspaces}
+    unreadable = []
     projects = os.path.join(home, ".claude", "projects")
     if dirs and os.path.isdir(projects):
         for project in sorted(os.listdir(projects)):
@@ -1271,7 +1277,7 @@ def cmd_list(args):
                 sid = name[:-len(".jsonl")]
                 if not is_uuid(sid):
                     continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
-                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids)
+                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids, unreadable)
                 if info is None:
                     continue
                 bucket = by_dir[info["dir"]]
@@ -1280,6 +1286,8 @@ def cmd_list(args):
     for info in agent_list(home, now, authors, dirs, agent_sids):
         if len(by_dir[info["dir"]]) < MAX_SESSIONS_PER_WORKSPACE:
             by_dir[info["dir"]].append(info)
+    if dirs:
+        unreadable.extend(agent_unreadable(home, dirs))
     titles = session_titles(home)
     mark_subs(home, by_dir)
     result = []
@@ -1309,9 +1317,41 @@ def cmd_list(args):
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
     roster = read_entries_raw(home, "people")
     marks = picture_marks(roster)
-    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
+    out = {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
             "people": with_picture_removals(with_picture_times(home, with_picture_marks(people_list(people), marks)), picture_removals(roster)),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
+    # 在盘上、这一次没列出来的（读不出、还认不出在哪个目录）：客户端据此不把它们当成没了。没有就不带这个键
+    if unreadable:
+        out["unreadable"] = sorted(set(unreadable))[:MAX_UNREADABLE_LISTED]
+        if len(set(unreadable)) > MAX_UNREADABLE_LISTED:
+            out["unreadableMore"] = True
+    return out
+
+
+def agent_unreadable(home, dirs):
+    # Orbita 自己的会话里 agent_list 跳过的、却在盘上的：session.json 读不出，或日志 stat 不了（不读日志）
+    root = os.path.join(shared_dir(home), "agent")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    out = []
+    for sid in names:
+        if not is_uuid(sid):
+            continue
+        info = agent_session_info(home, sid)
+        if info is None:
+            out.append(sid)
+            continue
+        if workspace_of(info["dir"], dirs) is None:
+            continue
+        try:
+            os.stat(os.path.join(agent_dir(home, sid), "log.jsonl"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out.append(sid)
+    return out
 
 
 def attached_view(item, names):
@@ -8975,6 +9015,7 @@ def cmd_ref_locate(args):
 
 def cmd_ref_drop(args):
     home = os.path.expanduser("~")
+    require_identity(home, args)
     sid = require_ref_session(args)
     directory = refs_dir(home, sid)
     keys = args.get("keys")

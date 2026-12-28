@@ -7,12 +7,12 @@ import { join } from "node:path";
 import type { RemoteSendRef, RemoteSessionSummary, RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { cloudRefOf } from "../../shared/remote-sessions.ts";
 import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
-import { expandTaskTokens, linkedRefToken, refKeyOf, taskRefToken, type LinkedSessionRef } from "../../shared/task-ref.ts";
+import { expandTaskTokens, linkedRefToken, taskRefToken, type LinkedSessionRef } from "../../shared/task-ref.ts";
 import { cannedModel, runnerPackage, runnerScript, testProvider } from "./agent-test-rig.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
-import { dropRefCopies, refFileKey, type LocalRefSource } from "./linked-refs.ts";
+import { dropRefCopies, type LocalRefSource } from "./linked-refs.ts";
 import { NO_NOTES } from "./notes.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
@@ -187,6 +187,15 @@ async function refsOnDisk(rig: TestRig, sessionId: string): Promise<string[]> {
   }
 }
 
+/** 这条会话下唯一的一份副本（文件名带着那一次发送，事先算不出来） */
+async function onlyCopy(rig: TestRig, sessionId: string): Promise<string> {
+  const names = await refsOnDisk(rig, sessionId);
+  assert.equal(names.length, 1, JSON.stringify(names));
+  return readFile(join(rig.home, ".orbita-shared", "refs", sessionId, names[0] ?? ""), "utf8");
+}
+
+const KEY_RE = /[0-9a-f]{16}\.txt/g;
+
 const localSource = (meta: SessionMeta = localMeta(), records: SessionRecord[] = LOCAL_RECORDS) => async (id: string): Promise<LocalRefSource | null> =>
   id === LOCAL ? { meta, records } : null;
 
@@ -214,7 +223,9 @@ describe("会话引用交到互联电脑上：Claude Code 的回合", { skip: PO
       assert.match(await readFile(sameFile ?? "", "utf8"), /SAME-PHRASE/);
       assert.ok(localFile?.startsWith(join(rig.rig.home, ".orbita-shared", "refs", SID)), localFile);
       assert.ok(awayFile?.startsWith(join(rig.rig.home, ".orbita-shared", "refs", SID)), awayFile);
-      assert.deepEqual(await refsOnDisk(rig.rig, SID), [`${refFileKey(refKeyOf({ kind: "task", id: LOCAL }))}.txt`, `${refFileKey(refKeyOf({ kind: "linked", ref: awayRef().ref }))}.txt`].sort());
+      const onDisk = await refsOnDisk(rig.rig, SID);
+      assert.equal(onDisk.length, 2, JSON.stringify(onDisk));
+      assert.deepEqual(onDisk, [localFile, awayFile].map((file) => (file ?? "").slice((file ?? "").lastIndexOf("/") + 1)).sort());
       assert.ok(!prompt.includes("LOCAL-PHRASE") && !prompt.includes("AWAY-PHRASE") && !prompt.includes("SAME-PHRASE"), "the conversations stay out of the prompt");
       assert.equal(rig.requests.filter((request) => request.cmd === "ref-locate").length, 1);
     } finally {
@@ -308,6 +319,53 @@ describe("会话引用交到互联电脑上：Claude Code 的回合", { skip: PO
   });
 });
 
+describe("同一条引用再发一次", { skip: POSIX_ONLY }, () => {
+  test("前一句发出去了、这一句没起来：前一句用着的那份照旧在、内容不变，这一句写的删掉", async () => {
+    const rig = await makeRig();
+    try {
+      await writeClaudeSession(rig.rig, rig.otherDir, AWAY, ["另一台上问的 AWAY-PHRASE", "另一台上的回答"]);
+      const chat = rig.chat({ refSources: { local: localSource() } });
+      const { text, refs } = composed("看看", ["local", "away"]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
+      assert.ok(sent.started, JSON.stringify(sent));
+      const stdinPath = join(rig.rig.root, "record.txt.stdin");
+      await waitFor(async () => (await readFile(stdinPath, "utf8").catch(() => "")).includes("referenced"), 6000, "claude 读到提示词");
+      const files = filesIn(await readFile(stdinPath, "utf8"));
+      assert.equal(files.length, 2);
+      const before = await Promise.all(files.map((file) => readFile(file, "utf8")));
+      const blocked = rig.config.hosts[0];
+      if (blocked !== undefined) rig.config.hosts[0] = { ...blocked, claudePath: join(rig.rig.root, "no-such-claude") };
+      const putsBefore = rig.requests.filter((request) => request.cmd === "ref-put").length;
+      const again = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text, refs });
+      assert.equal(again.started, false, JSON.stringify(again));
+      assert.equal(rig.requests.filter((request) => request.cmd === "ref-put").length - putsBefore, 2, "这一句照样写了自己的两份");
+      assert.deepEqual(await Promise.all(files.map((file) => readFile(file, "utf8"))), before);
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), files.map((file) => file.slice(file.lastIndexOf("/") + 1)).sort(), "只剩前一句的两份");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("两句都发出去了：各有各的一份，互不覆盖", async () => {
+    const rig = await makeRig();
+    try {
+      let records = LOCAL_RECORDS;
+      const chat = rig.chat({ refSources: { local: async (id) => (id === LOCAL ? { meta: localMeta(), records } : null) } });
+      const { text, refs } = composed("看看", ["local"]);
+      assert.ok((await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs })).started);
+      const [first] = await refsOnDisk(rig.rig, SID);
+      records = [...LOCAL_RECORDS, textRecord("l3", "user", "后来又问的 LATER-PHRASE")];
+      await waitFor(async () => (await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text, refs })).started, 10_000, "second send");
+      const onDisk = await refsOnDisk(rig.rig, SID);
+      assert.ok(onDisk.length >= 2 && first !== undefined && onDisk.includes(first), JSON.stringify(onDisk));
+      const firstCopy = await readFile(join(rig.rig.home, ".orbita-shared", "refs", SID, first ?? ""), "utf8");
+      assert.ok(!firstCopy.includes("LATER-PHRASE"), "前一句的那份不被后一句改写");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
 describe("留在本地的本机会话：那边的智能体同样拿到全文，队友那侧另由上传服务定", { skip: POSIX_ONLY }, () => {
   test("不开给队友：副本照写，文件、引用文字与别的本机会话一样；不落开给队友的账；这条互联会话删掉时副本一起走", async () => {
     const sendOnce = async (meta: SessionMeta, committed: { count: number }): Promise<{ prompt: string; copy: string; onDisk: string[]; rig: Rig }> => {
@@ -333,14 +391,14 @@ describe("留在本地的本机会话：那边的智能体同样拿到全文，�
       const prompt = await readFile(stdinPath, "utf8");
       const [file] = filesIn(prompt);
       const copy = (await readFile(file ?? "", "utf8")).replace(/Copied by Orbita at \S+:/, "Copied by Orbita at <at>:");
-      return { prompt: prompt.replaceAll(rig.rig.home, "<home>"), copy, onDisk: await refsOnDisk(rig.rig, SID), rig };
+      return { prompt: prompt.replaceAll(rig.rig.home, "<home>").replace(KEY_RE, "<key>.txt"), copy, onDisk: (await refsOnDisk(rig.rig, SID)).map((name) => name.replace(KEY_RE, "<key>.txt")), rig };
     };
     const keptCommits = { count: 0 };
     const kept = await sendOnce(localMeta({ keepLocal: true }), keptCommits);
     const plain = await sendOnce(localMeta(), { count: 0 });
     try {
       assert.equal(kept.rig.requests.filter((request) => request.cmd === "ref-put").length, 1);
-      assert.deepEqual(kept.onDisk, [`${refFileKey(refKeyOf({ kind: "task", id: LOCAL }))}.txt`]);
+      assert.deepEqual(kept.onDisk, ["<key>.txt"]);
       assert.deepEqual(kept.onDisk, plain.onDisk);
       assert.equal(filesIn(kept.prompt).length, 1, kept.prompt);
       assert.equal(kept.prompt, plain.prompt);
@@ -417,9 +475,11 @@ describe("会话引用交到互联电脑上：用自己的模型的回合", { sk
     const rig = await makeRig();
     try {
       const samePath = await realpath(await writeClaudeSession(rig.rig, rig.workDir, SAME, ["Sam 问的 SAME-PHRASE", "Sam 那边的回答"]));
-      // 假模型的回答事先排好：副本的路径由这条会话的 id 与引用键定，发话前就知道
-      const copyPath = join(rig.rig.home, ".orbita-shared", "refs", SID, `${refFileKey(refKeyOf({ kind: "task", id: LOCAL }))}.txt`);
-      const model = await cannedModel([[{ tool: { name: "read", args: { path: copyPath } } }], [{ tool: { name: "read", args: { path: samePath } } }], [{ text: "读完了" }]]);
+      // 副本的文件名带着那一次发送：第一次请求先压着，发出去之后看盘上是哪一份，再把读它的那一步排上
+      let release = (): void => undefined;
+      const opening: Parameters<typeof cannedModel>[0][number] = [{ hold: new Promise<void>((resolve) => (release = resolve)) }];
+      const model = await cannedModel([opening, [{ tool: { name: "read", args: { path: samePath } } }], [{ text: "读完了" }]]);
+      let copyPath = "";
       try {
         const chat = rig.chat({
           refSources: { local: localSource() },
@@ -429,6 +489,10 @@ describe("会话引用交到互联电脑上：用自己的模型的回合", { sk
         const { text, refs } = composed("看看这两条", ["local", "same"]);
         const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs, agent: CHOICE });
         assert.ok(sent.started, JSON.stringify(sent));
+        const [name] = await refsOnDisk(rig.rig, SID);
+        copyPath = join(rig.rig.home, ".orbita-shared", "refs", SID, name ?? "");
+        opening.push({ tool: { name: "read", args: { path: copyPath } } });
+        release();
         await waitFor(async () => model.requests() >= 3, 30_000, "三次请求模型");
         const first = model.bodies[0] ?? "";
         assert.ok(first.includes(JSON.stringify(copyPath).slice(1, -1)) && first.includes(JSON.stringify(samePath).slice(1, -1)), "the first request carries both paths");
@@ -462,10 +526,16 @@ describe("助手的 ref-* 命令", { skip: POSIX_ONLY }, () => {
       );
       const other = "fedcba9876543210";
       await callHelper(rig.rig.exec, "local", helper, { cmd: "ref-put", args: { identityId: ME_ID, sessionId: SID, key: other, offset: 0, last: true } }, 10_000, "另一份");
-      assert.ok(await dropRefCopies(rig.rig.exec, "local", SID, [key]));
+      assert.ok(await dropRefCopies(rig.rig.exec, "local", { identityId: ME_ID, sessionId: SID, keys: [key] }));
       assert.deepEqual(await refsOnDisk(rig.rig, SID), [`${other}.txt`]);
-      assert.ok(await dropRefCopies(rig.rig.exec, "local", SID));
+      assert.ok(await dropRefCopies(rig.rig.exec, "local", { identityId: ME_ID, sessionId: SID }));
       assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+
+      await callHelper(rig.rig.exec, "local", helper, { cmd: "ref-put", args: { identityId: ME_ID, sessionId: SID, key, offset: 0, last: true } }, 10_000, "又一份");
+      await assert.rejects(callHelper(rig.rig.exec, "local", helper, { cmd: "ref-drop", args: { sessionId: SID } }), /no-identity/);
+      await assert.rejects(callHelper(rig.rig.exec, "local", helper, { cmd: "ref-drop", args: { identityId: testPersonId("c"), sessionId: SID, keys: [key] } }), /no-identity/);
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), [`${key}.txt`], "没名字的 ref-drop 什么都不删（同 ref-put）");
+      assert.ok(await dropRefCopies(rig.rig.exec, "local", { identityId: ME_ID, sessionId: SID }));
 
       const listed = await callHelper<{ workspaces: { sessionRefs?: unknown }[] }>(rig.rig.exec, "local", helper, { cmd: "list", args: { identityId: ME_ID } });
       assert.ok(listed.workspaces.length > 0 && listed.workspaces.every((workspace) => workspace.sessionRefs === true));
@@ -525,6 +595,29 @@ describe("交不过去的引用：整句不发，已写的副本删掉", { skip:
     }
   });
 
+  test("长副本传到一半断了：不发，传了一半的 .part 也删掉", async () => {
+    const rig = await makeRig();
+    try {
+      let puts = 0;
+      const exec: SshExecutor = (request) => {
+        if (helperRequestOf(request)?.cmd === "ref-put") {
+          puts += 1;
+          if (puts === 2) return Promise.resolve({ code: 255, stdout: "", stderr: "Connection reset by peer", timedOut: false, spawnError: null });
+        }
+        return rig.rig.exec(request);
+      };
+      const long = "长".repeat(1_500_000);
+      const chat = rig.chat({ exec, refSources: { local: localSource(localMeta(), [textRecord("l1", "user", long), textRecord("l2", "assistant", long)]) } });
+      const { text, refs } = composed("看看", ["local"]);
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
+      assert.ok(!sent.started && "failure" in sent && sent.failure === "offline", JSON.stringify(sent));
+      assert.equal(puts, 2);
+      assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
   test("传副本时连接断了：失败是 offline", async () => {
     const rig = await makeRig();
     try {
@@ -553,7 +646,7 @@ describe("副本分块传时不拆开一个字", { skip: POSIX_ONLY }, () => {
         const chat = rig.chat({ refSources: { local: localSource(localMeta(), records) } });
         const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId, isNew: true, text: composed("读", ["local"]).text, refs: [{ kind: "task", id: LOCAL }] });
         assert.ok(sent.started, JSON.stringify(sent));
-        const copy = await readFile(join(rig.rig.home, ".orbita-shared", "refs", sessionId, `${refFileKey(refKeyOf({ kind: "task", id: LOCAL }))}.txt`), "utf8");
+        const copy = await onlyCopy(rig.rig, sessionId);
         assert.ok(!copy.includes("\uFFFD"), `pad ${JSON.stringify(pad)}: a pair was split`);
         assert.ok(copy.includes(emoji));
       }
@@ -725,7 +818,7 @@ describe("改过名的会话被引用", { skip: POSIX_ONLY }, () => {
       const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs: [{ kind: "linked", ref }] });
       assert.ok(sent.started, JSON.stringify(sent));
       assert.ok(text.includes('title="改过的名字"'));
-      const copy = await readFile(join(rig.rig.home, ".orbita-shared", "refs", SID, `${refFileKey(refKeyOf({ kind: "linked", ref }))}.txt`), "utf8");
+      const copy = await onlyCopy(rig.rig, SID);
       assert.ok(copy.startsWith('Referenced conversation: "改过的名字"'), copy.slice(0, 200));
     } finally {
       await rig.rig.cleanup();

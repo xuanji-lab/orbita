@@ -117,17 +117,25 @@ function standalone(meta: SessionMeta): boolean {
 }
 
 /**
- * 这条会话自己归哪条关联（不论此刻传不传）：智能体会话看所在的工作区；聊天只认放进去的那一次关联，
- * 记着的关联已经不是现在那次（停止共享过）就当没放进去
+ * 这条会话自己归哪几条关联（不论此刻传不传）：单独共享它的那条，与它所在的工作区的那条（两条可以同时在）。
+ * 聊天只认放进去的那一次关联，记着的关联已经不是现在那次（停止共享过）就当没放进去
  */
-function ownLink<L extends ReferenceLink>(meta: SessionMeta, links: readonly L[]): L | undefined {
+function ownLinks<L extends ReferenceLink>(meta: SessionMeta, links: readonly L[]): L[] {
+  const out: L[] = [];
   const single = links.find((candidate) => candidate.localWorkspaceId === sessionLinkKey(meta.id));
-  if (single !== undefined) return single;
+  if (single !== undefined) out.push(single);
   const workspaceId = mirrorWorkspaceOf(meta);
-  if (workspaceId === null) return undefined;
-  const link = links.find((candidate) => candidate.localWorkspaceId === workspaceId);
-  if (link === undefined || (meta.kind === "chat" && meta.sharedTo?.linkId !== link.linkId)) return undefined;
-  return link;
+  const link = workspaceId === null ? undefined : links.find((candidate) => candidate.localWorkspaceId === workspaceId);
+  if (link !== undefined && !(meta.kind === "chat" && meta.sharedTo?.linkId !== link.linkId)) out.push(link);
+  return out;
+}
+
+/** 从一台互联电脑看它自己归的关联：在那台上 → 那几条；只在别的台上 → elsewhere；哪条都不归 → none */
+function ownOn<L extends ReferenceLinkAt>(meta: SessionMeta, links: readonly L[], computerId: string): L[] | "elsewhere" | "none" {
+  const own = ownLinks(meta, links);
+  if (own.length === 0) return "none";
+  const here = own.filter((link) => link.computerId === computerId);
+  return here.length === 0 ? "elsewhere" : here;
 }
 
 /**
@@ -152,7 +160,7 @@ export function referredByLink(metas: readonly SessionMeta[], links: readonly Re
   for (const link of links) {
     if (link.pendingUnlink) continue;
     for (const referrer of metas) {
-      if (referrer.openedRefs === undefined || !isMirroredSession(referrer, link.localWorkspaceId, link.linkId)) continue;
+      if (referrer.openedRefs === undefined || referrer.keepLocal === true || !isMirroredSession(referrer, link.localWorkspaceId, link.linkId)) continue;
       for (const id of referrer.openedRefs) {
         const target = byId.get(id);
         if (target === undefined || !isReferableSession(target, links)) continue;
@@ -167,7 +175,7 @@ export function referredByLink(metas: readonly SessionMeta[], links: readonly Re
 
 /** 被引用时能不能经引用上传（links = 全部共享关联，含停止共享中的） */
 export function isReferableSession(meta: SessionMeta, links: readonly ReferenceLink[]): boolean {
-  return meta.keepLocal !== true && standalone(meta) && ownLink(meta, links) === undefined;
+  return meta.keepLocal !== true && standalone(meta) && ownLinks(meta, links).length === 0;
 }
 
 /**
@@ -189,10 +197,10 @@ export function referenceVerdict(input: {
 }): ReferenceVerdict {
   const { target, computerId, links } = input;
   if (!standalone(target)) return "unavailable";
-  const own = ownLink(target, links);
-  if (own !== undefined && own.computerId !== computerId) return "elsewhere";
+  const own = ownOn(target, links, computerId);
+  if (own === "elsewhere") return "elsewhere";
   if (target.keepLocal === true) return "kept-local";
-  if (own !== undefined) return own.pendingUnlink ? "unavailable" : "already";
+  if (own !== "none") return own.every((link) => link.pendingUnlink) ? "unavailable" : "already";
   const referred = referredByLink(input.metas, links);
   const sameComputer = links.filter((link) => link.computerId === computerId);
   return sameComputer.some((link) => referred.get(link.localWorkspaceId)?.has(target.id) === true) ? "already" : "opens";
@@ -247,12 +255,12 @@ export function linkedReferenceVerdict(input: {
 }): ReferenceVerdict {
   const { target, computerId, links } = input;
   if (!standalone(target)) return "unavailable";
-  const own = ownLink(target, links);
-  if (own !== undefined && own.computerId !== computerId) return "elsewhere";
+  const own = ownOn(target, links, computerId);
+  if (own === "elsewhere") return "elsewhere";
   const there = links.filter((link) => link.computerId === computerId && !link.pendingUnlink);
   if (there.length === 0) return "unavailable";
   if (target.keepLocal === true) return "kept-local";
-  if (own !== undefined) return own.pendingUnlink ? "unavailable" : "already";
+  if (own !== "none") return own.every((link) => link.pendingUnlink) ? "unavailable" : "already";
   const referred = referredByLink(input.metas, links);
   return there.some((link) => referred.get(link.localWorkspaceId)?.has(target.id) === true) ? "already" : "opens";
 }
@@ -272,8 +280,7 @@ export function linkedOpenOnSend(input: {
   if (!input.open) return none;
   const verdict = linkedReferenceVerdict(input);
   if (verdict !== "opens" && verdict !== "already" && verdict !== "kept-local") return none;
-  const own = ownLink(input.target, input.links);
-  if (own !== undefined) return none;
+  if (ownLinks(input.target, input.links).length > 0) return none;
   const there = input.links.filter((link) => link.computerId === input.computerId && !link.pendingUnlink).sort((a, b) => a.linkId.localeCompare(b.linkId));
   const referred = referredByLink(input.metas, input.links);
   const link = there.find((candidate) => referred.get(candidate.localWorkspaceId)?.has(input.target.id) === true) ?? there[0];

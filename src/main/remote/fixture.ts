@@ -1638,24 +1638,25 @@ function initialAgentChat(summary: RemoteSessionSummary, now: number): ChatState
 }
 
 /** 互联电脑那份记录里的会话引用落在哪（同真实一支：同一台上的就地，别的是这条会话名下的文字副本） */
-function fixtureRefPath(sessionId: string, key: string, inPlace: { sessionId: string } | null): string {
-  return inPlace === null ? `/home/dev/.orbita-shared/refs/${sessionId}/${refFileKey(key)}.txt` : `/home/dev/.claude/projects/-home-shared/${inPlace.sessionId}.jsonl`;
+function fixtureRefPath(sessionId: string, key: string, send: string, inPlace: { sessionId: string } | null): string {
+  return inPlace === null ? `/home/dev/.orbita-shared/refs/${sessionId}/${refFileKey(key, send)}.txt` : `/home/dev/.claude/projects/-home-shared/${inPlace.sessionId}.jsonl`;
 }
 
 function fixtureWithRefFiles(args: RemoteSendArgs, scene: RemoteFixtureScene): RemoteSendArgs {
   if (args.refs === undefined || args.refs.length === 0) return args;
   const snapshot = remoteFixture(scene, Date.now());
   const files = new Map<string, string>();
+  const send = String(Date.now());
   for (const ref of args.refs) {
     const key = refKeyOf(ref);
     if (ref.kind === "task") {
-      files.set(key, fixtureRefPath(args.sessionId, key, null));
+      files.set(key, fixtureRefPath(args.sessionId, key, send, null));
       continue;
     }
     const wanted = currentCloudRef(snapshot.renamed, ref.ref);
     const here = snapshot.workspaces.find((w) => w.host === args.host && w.sessions.some((session) => cloudRefOf(w, session) === wanted));
     const session = here?.sessions.find((candidate) => here !== undefined && cloudRefOf(here, candidate) === wanted);
-    files.set(key, fixtureRefPath(args.sessionId, key, session === undefined ? null : { sessionId: session.id }));
+    files.set(key, fixtureRefPath(args.sessionId, key, send, session === undefined ? null : { sessionId: session.id }));
   }
   return { ...args, text: withRefFiles(args.text, files) };
 }
