@@ -6268,7 +6268,9 @@ def cmd_comment_restore(args):
 
 # 邀请码：一次性、24 小时的临时钥匙，只能用来把被邀请的人自己的公钥登记上。
 # ~/.orbita-shared/invites.json = {"invites": [{"v": 1, "id": <32 位十六进制>, "key": "ssh-ed25519 <本体>", "createdAt": ms, "expiresAt": ms,
-#   "state": "open" | "used" | "withdrawn" | "expired", "closedAt": ms（关上的才有）}]}，在 invites.lock 下改（mutate_entries）。
+#   "state": "open" | "tied" | "used" | "withdrawn" | "expired", "closedAt": ms（关上的才有）, "uses": [{"by": "<类型> <本体>", "at": ms, "added": 真假}],
+#   "by" / "added"（在这台登记的那把钥、它是不是这一次才加进 authorized_keys 的）}]}，
+#   在 invites.lock 下改（mutate_entries）。老助手不认 tied：整条丢掉、那一行删掉，等于关上（只会更严）。
 #   锁的顺序恒为 invites.lock → authorized_keys 的 flock，没有反着拿的。不记谁发的邀请。
 # authorized_keys 里临时钥那一行见 invite_line：restrict + 固定的一条命令。不管对方要什么，sshd 只跑这条命令；restrict 关掉端口转发、
 #   pty、agent、X11 与 ~/.ssh/rc。命令里只有本助手生成的 id，没有对方给的字；行认的是命令里的 id（invite_line_id），不靠注释。
@@ -6278,6 +6280,12 @@ def cmd_comment_restore(args):
 #   再记成 used。两个人拿同一份同时来，锁里后到的看到的已经是 used。到期由这边的钟判，不用 sshd 的 expiry-time
 #   （老 sshd 不认这个选项，整行作废，而这边也确认不了装的 sshd 认不认）。
 # 每次助手运行都顺手收拾（sweep_invites）：过期的记成 expired，不再开着的邀请那一行删掉，关上的记录过了到期再留 7 天丢掉。
+# 团队的码是同一把临时钥装在每台上（各台各一条记录），可全队只许一个人用。电脑之间不通，只有成员的 Orbita 来回带：
+#   team-put 带来 closedInvites（别的电脑上这把临时钥用过 / 撤回了的事实，按临时公钥认），回这台自己的。
+#   别处用过了：这台的还开着就记成 tied——那一行留着，只认用掉它的那一把钥（那个人在这台上把加入走完，不算第二次）；别处撤回了：这台也撤回。
+#   uses 是全队见过的每一次用（按钥去重，取最早的 at）。不止一次 = 两台在互相知道之前各被一个人用了：at 最早的（一样按钥的字面）留下，
+#   别的、且当时是这一次才把钥加进 authorized_keys 的（added），从名册移除，同管理员移除一样随团队记录带到每台、钥匙删掉。
+#   at 是各台自己的钟。没人连得上的那台在被连上或到期之前，那一份照旧开着。
 
 INVITE_TTL_MS = 24 * 3600 * 1000
 INVITE_KEEP_CLOSED_MS = 7 * 24 * 3600 * 1000
@@ -6286,6 +6294,9 @@ INVITE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 ENROL_SCRIPT = "invite-enrol.py"
 INVITE_LINE_ID_RE = re.compile(rb'^restrict,command="python3 \\"\$HOME/\.orbita-shared/bin/invite-enrol\.py\\" --enrol ([0-9a-f]{32})" ')
 MAX_ENROL_STDIN = MAX_PUBLIC_KEY + 2
+INVITE_LIVE_STATES = ("open", "tied")
+MAX_INVITE_FACTS = 64
+MAX_INVITE_USES = 16
 
 
 def invite_line(invite_id, key):
@@ -6308,11 +6319,15 @@ def invite_valid(entry):
         return False
     invite_id = entry.get("id")
     return (isinstance(invite_id, str) and INVITE_ID_RE.match(invite_id) is not None and invite_key_of(entry) is not None
-            and is_count(entry.get("expiresAt")) and entry.get("state") in ("open", "used", "withdrawn", "expired"))
+            and is_count(entry.get("expiresAt")) and entry.get("state") in ("open", "tied", "used", "withdrawn", "expired"))
 
 
 def invite_is_open(entry, now):
     return invite_valid(entry) and entry["state"] == "open" and now < entry["expiresAt"]
+
+
+def invite_is_live(entry, now):
+    return invite_valid(entry) and entry["state"] in INVITE_LIVE_STATES and now < entry["expiresAt"]
 
 
 def open_invites(entries, now):
@@ -6330,13 +6345,13 @@ def settle_invites(entries, now):
     for entry in entries:
         if not invite_valid(entry):
             continue
-        if entry["state"] == "open" and not invite_is_open(entry, now):
+        if entry["state"] in INVITE_LIVE_STATES and not invite_is_live(entry, now):
             entry["state"] = "expired"
             entry["closedAt"] = now
-        if entry["state"] != "open" and now > entry["expiresAt"] + INVITE_KEEP_CLOSED_MS:
+        if entry["state"] not in INVITE_LIVE_STATES and now > entry["expiresAt"] + INVITE_KEEP_CLOSED_MS:
             continue
         kept.append(entry)
-    return kept, set(entry["id"] for entry in kept if entry["state"] == "open")
+    return kept, set(entry["id"] for entry in kept if entry["state"] in INVITE_LIVE_STATES)
 
 
 def stale_invite_line(open_ids):
@@ -6446,7 +6461,7 @@ def cmd_invite_withdraw(args):
         now = now_ms()
         kept, open_ids = settle_invites(entries, now)
         entry = next((item for item in kept if item["id"] == invite_id), None)
-        if entry is not None and entry["state"] == "open":
+        if entry is not None and entry["state"] in INVITE_LIVE_STATES:
             try:
                 rewrite_authorized(home, lambda line: invite_line_id(line) == invite_id)
             except OSError as error:
@@ -6492,8 +6507,10 @@ def cmd_enrol(invite_id, stream):
             raise HelperError("used", "this invitation has been used")
         if entry["state"] == "withdrawn":
             raise HelperError("withdrawn", "this invitation was withdrawn")
-        if not invite_is_open(entry, now):
+        if not invite_is_live(entry, now):
             raise HelperError("expired", "this invitation has expired")
+        if entry["state"] == "tied" and invite_winner(entry) != key_type + " " + body:
+            raise HelperError("used", "this invitation has been used")
         # 登记一把临时钥 = 让那份邀请消息永远能登录
         if (key_type, body) in invite_keys(entries):
             raise HelperError("invalid", "an invitation key cannot be enrolled")
@@ -6505,9 +6522,182 @@ def cmd_enrol(invite_id, stream):
             raise HelperError("failed", "~/.ssh/authorized_keys is missing")
         entry["state"] = "used"
         entry["closedAt"] = now
+        entry["by"] = key_type + " " + body
+        entry["added"] = result[2]
+        entry["uses"] = invite_merge_uses(invite_uses_of(entry), [{"by": entry["by"], "at": now, "added": result[2]}])
         return entries, {"enrolled": True, "added": result[2]}
 
     return mutate_entries(home, "invites", mutate)
+
+
+def invite_clean_key(value):
+    parsed = clean_public_key(value) if isinstance(value, str) else None
+    return None if parsed is None else parsed[0] + " " + parsed[1]
+
+
+def invite_clean_uses(raw):
+    out = []
+    for item in raw[:MAX_INVITE_USES] if isinstance(raw, list) else []:
+        by = invite_clean_key(item.get("by")) if isinstance(item, dict) else None
+        if by is not None and is_count(item.get("at")):
+            out.append({"by": by, "at": item["at"], "added": item.get("added") is True})
+    return out
+
+
+def invite_merge_uses(a, b):
+    merged = {}
+    for use in a + b:
+        have = merged.get(use["by"])
+        if have is None:
+            merged[use["by"]] = dict(use)
+        else:
+            have["at"] = min(have["at"], use["at"])
+            have["added"] = have["added"] or use["added"]
+    return sorted(merged.values(), key=lambda use: (use["at"], use["by"]))[:MAX_INVITE_USES]
+
+
+def invite_uses_of(entry):
+    return invite_clean_uses(entry.get("uses"))
+
+
+def invite_winner(entry):
+    uses = invite_uses_of(entry)
+    return uses[0]["by"] if uses else None
+
+
+def invite_clean_facts(raw):
+    facts = []
+    for item in raw[:MAX_INVITE_FACTS] if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("state") not in ("used", "withdrawn") or not is_count(item.get("expiresAt")):
+            continue
+        key = invite_clean_key(item.get("key"))
+        if key is not None:
+            facts.append({"key": key, "state": item["state"], "expiresAt": item["expiresAt"], "uses": invite_clean_uses(item.get("uses"))})
+    return facts
+
+
+def invite_merge_facts(facts):
+    merged = {}
+    for fact in facts:
+        have = merged.get(fact["key"])
+        if have is None:
+            merged[fact["key"]] = dict(fact, uses=list(fact["uses"]))
+            continue
+        have["state"] = "withdrawn" if "withdrawn" in (have["state"], fact["state"]) else "used"
+        have["expiresAt"] = min(have["expiresAt"], fact["expiresAt"])
+        have["uses"] = invite_merge_uses(have["uses"], fact["uses"])
+    return sorted(merged.values(), key=lambda fact: (fact["expiresAt"], fact["key"]))[-MAX_INVITE_FACTS:]
+
+
+def invite_facts_of(entries):
+    facts = []
+    for entry in entries:
+        key = invite_key_of(entry)
+        uses = invite_uses_of(entry)
+        if key is None:
+            continue
+        if entry["state"] == "withdrawn":
+            state = "withdrawn"
+        elif entry["state"] in ("used", "tied") or uses:
+            state = "used"
+        else:
+            continue
+        facts.append({"key": key[0] + " " + key[1], "state": state, "expiresAt": entry["expiresAt"], "uses": uses})
+    return facts
+
+
+def invite_take_fact(entry, fact, now):
+    before = (entry["state"], invite_uses_of(entry))
+    uses = invite_merge_uses(before[1], fact["uses"])
+    if uses:
+        entry["uses"] = uses
+    if entry["state"] in INVITE_LIVE_STATES:
+        if fact["state"] == "withdrawn":
+            entry["state"] = "withdrawn"
+        elif uses:
+            entry["state"] = "tied"
+        else:
+            entry["state"] = "used"
+        if entry["state"] != before[0]:
+            entry["closedAt"] = now
+    return (entry["state"], invite_uses_of(entry)) != before
+
+
+def invite_losers(facts):
+    # 回 {输的钥: 赢的钥}
+    losers = {}
+    for fact in facts:
+        uses = fact["uses"]
+        for use in uses[1:]:
+            if use["added"] and use["by"] != uses[0]["by"]:
+                losers[use["by"]] = uses[0]["by"]
+    return losers
+
+
+def team_invite_exchange(home, incoming):
+    # 回 (这台的事实, 输的钥 → 赢的钥, 输的钥里是这台的登记加进 authorized_keys 的)。没有要改的就不拿锁、不写文件（团队每次同步都来）
+    if not os.path.exists(os.path.join(shared_dir(home), "invites.json")):
+        return [], invite_losers(invite_merge_facts(incoming)), set()
+
+    def take(entries, now):
+        kept, _live = settle_invites(entries, now)
+        changed = False
+        for entry in kept:
+            key = invite_key_of(entry)
+            for fact in incoming:
+                if key is not None and fact["key"] == key[0] + " " + key[1] and invite_take_fact(entry, fact, now):
+                    changed = True
+        return kept, changed
+
+    try:
+        raw = read_entries_raw(home, "invites")
+    except HelperError as error:
+        if error.code != "unreadable-file":
+            raise
+        # 读不出的 invites.json 原样留着，这台这一次不收也不报事实；它在的时候登记命令一样读不出，谁也登记不了，团队同步照常
+        return [], invite_losers(invite_merge_facts(incoming)), set()
+    preview, changed = take([dict(entry) for entry in raw], now_ms())
+    entries = preview
+    if changed:
+        def mutate(current):
+            kept, _changed = take(current, now_ms())
+            try:
+                rewrite_authorized(home, stale_invite_line(set(entry["id"] for entry in kept if entry["state"] in INVITE_LIVE_STATES)))
+            except OSError:
+                pass  # 记录已经关上，那一行登记不了别人；下次收拾再删
+            return kept, kept
+
+        entries = mutate_entries(home, "invites", mutate)
+    local = invite_facts_of(entries)
+    losers = invite_losers(invite_merge_facts(local + incoming))
+    here = set(entry.get("by") for entry in entries if entry.get("added") is True and entry.get("by") in losers)
+    return local, losers, here
+
+
+def team_drop_invite_losers(record, losers):
+    # 同一份码在两台上各被一个人用了：输的那位移出名册，同 team_absorb 里那样记进 removed，由团队记录带到每台
+    lost = []
+    for member in list(record["members"]):
+        keys = set(member["keys"])
+        if any(key in losers and losers[key] not in keys for key in keys):
+            record["members"] = [item for item in record["members"] if item["id"] != member["id"]]
+            record["removed"].append({"id": member["id"], "name": member["name"]["v"], "at": now_ms(), "by": "", "keys": list(member["keys"]),
+                                      "pending": sorted(item["id"] for item in record["computers"])})
+            lost.append(member["id"])
+    if lost:
+        team_stamp(record, None)
+    return lost
+
+
+def team_drop_stray_keys(home, record, stray):
+    # 输的那一位在这台登记了钥、却还没进名册（登记完没起名）：名册里没人能带走它，这里直接删
+    wanted = set(key for member in record["members"] for key in member["keys"])
+    doomed = set(tuple(key.split(" ", 1)) for key in stray if key not in wanted)
+    if doomed:
+        try:
+            rewrite_authorized(home, lambda line: authorized_line_key(line) in doomed)
+        except OSError:
+            pass  # 下一次 team-put 再删
 
 
 # 「审查改动」：共享工作区主文件夹与附加文件夹的 git 状态、单个文件的改动，只读。
@@ -7600,6 +7790,7 @@ def cmd_team_put(args):
         computer_name = team_new_name(join.get("name")) if isinstance(join, dict) else None
         if not isinstance(computer_id, str) or TEAM_PC_RE.match(computer_id) is None or computer_name is None:
             raise HelperError("invalid", "join needs computerId and name")
+    facts, losers, stray = team_invite_exchange(home, invite_clean_facts(args.get("closedInvites")))
 
     def change(record, entries):
         if record is None or "self" not in record:
@@ -7621,13 +7812,24 @@ def cmd_team_put(args):
             if record["self"] in set(item["id"] for item in incoming["dropped"]):
                 raise HelperError("dropped", "this computer was removed from the team")
             record = team_merge(record, incoming)
-            team_require_member(record, identity_id)
+        lost = team_drop_invite_losers(record, losers)
+        if identity_id in lost:
+            new_entries = team_finish(home, record, entries)
+            team_drop_stray_keys(home, record, stray)
+            return record, new_entries, None
+        team_require_member(record, identity_id)
         team_refresh_self(home, record, args.get("address"))
         spared = team_record_keys(home, record, identity_id, args)
         new_entries = team_finish(home, record, entries, spared)
+        # 在 team_finish 之后：移出名册的那位的钥由 team_apply_keys 删、记下这台见过它（不会误记成 unkeyed），这里只收不在名册里的
+        team_drop_stray_keys(home, record, stray)
         return record, new_entries, team_out(record, identity_id)
 
-    return team_locked(home, change)
+    out = team_locked(home, change)
+    if out is None:
+        raise HelperError("removed", "someone else used this invitation first")
+    out["closedInvites"] = facts
+    return out
 
 
 def cmd_team_edit(args):

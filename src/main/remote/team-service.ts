@@ -32,7 +32,9 @@ import { freshInviteSecret } from "./invite-keys.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import {
   localTeamRecord,
+  mergeInviteFacts,
   newTeamComputerId,
+  parseInviteFacts,
   parseTeamRecord,
   recordFingerprints,
   recordView,
@@ -41,6 +43,7 @@ import {
   teamsView,
   TeamStore,
   type ContactNote,
+  type InviteFact,
   type StoredTeam,
   type TeamRecord,
   type TeamStoreFile,
@@ -323,26 +326,28 @@ export class TeamService {
     const config = await this.config();
     let current = stored.record;
     const keys = await this.keys();
-    const reached: { computerId: string; host: RemoteHostConfig; got: TeamRecord }[] = [];
+    let facts = mergeInviteFacts(stored.closedInvites ?? [], this.now());
+    const reached: { computerId: string; host: RemoteHostConfig; got: TeamRecord; facts: string }[] = [];
     const gone: string[] = [];
     let removed = false;
     for (const { computerId, host } of this.mappedHosts(stored, config)) {
       if (this.contacts.get(host.id)?.ok !== true) await this.deps.trustHost?.(host.ssh, recordFingerprints(current, computerId));
       try {
-        const data = await this.call(host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, address: host.ssh });
+        const data = await this.call(host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, address: host.ssh, closedInvites: facts });
         const reply = parseReply(data);
         if (reply === null) continue;
+        facts = mergeInviteFacts([...facts, ...parseInviteFacts(isObject(data) ? data["closedInvites"] : null)], this.now());
         current = reply.team;
-        reached.push({ computerId, host, got: reply.team });
+        reached.push({ computerId, host, got: reply.team, facts: JSON.stringify(facts) });
       } catch (error) {
         if (error instanceof HelperCallError && error.code === "dropped") gone.push(computerId);
         else if (error instanceof HelperCallError && error.code === "removed") removed = true;
       }
     }
     for (const each of reached) {
-      if (sameRecord(each.got, current)) continue;
+      if (sameRecord(each.got, current) && each.facts === JSON.stringify(facts)) continue;
       try {
-        await this.call(each.host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current });
+        await this.call(each.host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, closedInvites: facts });
       } catch {
         // 下一次同步再交
       }
@@ -360,7 +365,7 @@ export class TeamService {
       await this.forgetTeam(stored);
       return;
     }
-    await this.putTeam({ ...stored, record: current, hosts, me, seenAt: reached.length > 0 ? this.now() : stored.seenAt });
+    await this.putTeam({ ...stored, record: current, hosts, me, seenAt: reached.length > 0 ? this.now() : stored.seenAt, closedInvites: facts });
     const fresh = view.computers.some((computer) => hosts[computer.id] === undefined && computer.addresses.length > 0);
     if (again && fresh) await this.syncTeam(teamId, false);
   }
@@ -534,7 +539,7 @@ export class TeamService {
     });
   }
 
-  /** 一份码给整个团队：同一把临时钥装到每台连得上的电脑（各台各记一份邀请，各自一次性、24 小时） */
+  /** 一份码给整个团队：同一把临时钥装到每台连得上的电脑（各台各记一份邀请、24 小时）；哪台上用掉了、撤回了，由同步带到别的几台（closedInvites） */
   inviteCreate(teamId: string): Promise<TeamInviteCreateResult> {
     return this.serial(async () => {
       if (isProvisionalTeamId(teamId)) return { ok: false, failure: "provisional", detail: "sync this team first" };
@@ -565,7 +570,7 @@ export class TeamService {
         }
       }
       if (first === null) return { ok: false, ...last };
-      const invite = { id: randomBytes(16).toString("hex"), expiresAt, at };
+      const invite = { id: randomBytes(16).toString("hex"), expiresAt, at, key: fresh.publicLine };
       const now = this.now();
       const invites = [...stored.invites.filter((each) => each.expiresAt > now), invite];
       await this.putTeam({ ...stored, invites });
@@ -599,7 +604,8 @@ export class TeamService {
         }
       }
       const invites = stored.invites.flatMap((each) => (each.id !== inviteId ? [each] : Object.keys(left).length > 0 ? [{ ...each, at: left }] : []));
-      await this.putTeam({ ...stored, invites });
+      const withdrawn: InviteFact[] = invite?.key === undefined ? [] : [{ key: invite.key, state: "withdrawn", expiresAt: invite.expiresAt, uses: [] }];
+      await this.putTeam({ ...stored, invites, closedInvites: mergeInviteFacts([...(stored.closedInvites ?? []), ...withdrawn], this.now()) });
       return { ok: true, invites: invites.map((each) => ({ id: each.id, expiresAt: each.expiresAt, computers: Object.keys(each.at) })) };
     });
   }
@@ -631,6 +637,8 @@ export class TeamService {
       if (!isObject(named) || named["id"] !== identityId) return { ok: false, failure: "invalid", detail: "name-set returned an unexpected shape" };
       reply = parseReply(await this.call(target, "team-get", { identityId, keys, seedName: migratedTeamName(draft.name), address: draft.ssh }));
     } catch (error) {
+      // 刚用码登记上的钥又进不去了：这份码在团队的另一台上先被别人用了，那边的同步删掉了这把钥
+      if (error instanceof HelperTransportError && error.unreachable === "no-key") return { ok: false, failure: "used", detail: error.detail };
       return { ok: false, ...failureOf(error) };
     }
     if (reply === null) return { ok: false, failure: "invalid", detail: "team-get returned an unexpected shape" };
@@ -667,6 +675,10 @@ export class TeamService {
     }
     await this.syncTeam(team.id);
     this.deps.requestSidebarSync?.();
+    if ((await this.teamOf(team.id))?.me !== identityId) {
+      await this.changed();
+      return { ok: false, failure: "used", detail: "someone else used this invitation first" };
+    }
     return { ok: true, teams: await this.changed(), teamId: team.id, computers };
   }
 
