@@ -448,6 +448,13 @@ button.cl-card {
   margin-left: auto;
   min-width: 0;
 }
+/* 出错那一行：字留得下 12em 才和按钮同一行，否则按钮换到下一行、靠右，自己也按格子宽折行 */
+.cl-problem-row > .cl-row-text {
+  flex: 1 1 12em;
+}
+.cl-problem-row > .cl-row-end {
+  max-width: 100%;
+}
 .cl-row-under {
   flex-basis: 100%;
   display: grid;

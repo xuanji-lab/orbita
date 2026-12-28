@@ -5659,7 +5659,7 @@ export const zh: Messages = {
     remove: "从我的 Orbita 里移除这台",
     removeAsk: () => "只是本机不再连它，它上面的东西不动。共享到它的工作区停止同步，那边的副本保持最后一次同步的样子。",
     removeAskWaiting: (computer: string, count: number) =>
-      `另有 ${count} 个工作区停止共享了、副本还在${spaced(computer)}上：这次连得上就先删掉，连不上就留在那边。`,
+      `另有 ${count} 个停止共享的工作区，副本还在${spaced(computer)}上：连得上就先删，连不上就留在那边。`,
     removeConfirm: "移除",
     cancel: "取消",
     save: "保存",

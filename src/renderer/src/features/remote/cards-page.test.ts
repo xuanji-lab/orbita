@@ -90,6 +90,13 @@ describe("卡里的样子", () => {
   it("并排的按钮之间留 12px：聚焦环 2px 外还剩 8px 以上", () => {
     for (const selector of [".cl-step-actions", ".cl-actions", ".cl-row-end", ".cl-actions-why"]) match(block(selector), /gap: var\(--space-3\)/);
   });
+  it("出错那一行：字留得下 12em 才和按钮同一行，不然按钮整组换到下一行，宽不过格子", () => {
+    match(block(".cl-problem-row > .cl-row-text"), /flex: 1 1 12em;/);
+    match(block(".cl-problem-row > .cl-row-end"), /max-width: 100%;/);
+    match(block(".cl-row-end"), /margin-left: auto;/);
+    match(block(".cl-actions"), /flex-wrap: wrap;[\s\S]*justify-content: flex-end;/);
+    match(read("./CloudSettings.tsx"), /<div className="cl-row cl-problem-row">\s*<span className="cl-row-text">[\s\S]*?<span className="cl-row-end">\s*<ErrorActions/);
+  });
   it("出错那一句不另起一种字色：和步骤里的话同一种", () => {
     doesNotMatch(css, /\.cl-step-say\[data-bad\]/);
   });
@@ -101,6 +108,11 @@ describe("卡里的样子", () => {
 });
 
 describe("文案", () => {
+  it("移除电脑时还在等着删的副本：一句短话，连得上先删、连不上留着", () => {
+    strictEqual(zh.cloud.removeAskWaiting("gpubox", 2), "另有 2 个停止共享的工作区，副本还在 gpubox 上：连得上就先删，连不上就留在那边。");
+    strictEqual(en.cloud.removeAskWaiting("gpubox", 1), " One unshared workspace still has its copy on gpubox: deleted first if reachable, otherwise left there.");
+    strictEqual(en.cloud.removeAskWaiting("gpubox", 3), " 3 unshared workspaces still have copies on gpubox: deleted first if reachable, otherwise left there.");
+  });
   it("没加完、差名字：收起的卡上读得通", () => {
     strictEqual(zh.cloud.cards.unfinished(zh.cloud.cards.need.named), "还没加完：要起个名字，队友在这台上看到的就是它");
     match(en.cloud.cards.need.named, /^needs your name/);

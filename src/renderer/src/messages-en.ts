@@ -5987,7 +5987,7 @@ export const en = {
     removeAsk: (_computer: string) =>
       "Only this computer stops connecting to it; nothing on it changes. Workspaces you share to it stop syncing, and their copies there stay as last synced.",
     removeAskWaiting: (computer: string, count: number) =>
-      ` ${count === 1 ? "One workspace you stopped sharing still has its copy" : `${count} workspaces you stopped sharing still have their copies`} on ${computer}: deleted first if ${computer} can be reached now, otherwise left there.`,
+      ` ${count === 1 ? "One unshared workspace still has its copy" : `${count} unshared workspaces still have copies`} on ${computer}: deleted first if reachable, otherwise left there.`,
     removeConfirm: "Remove",
     cancel: "Cancel",
     save: "Save",
