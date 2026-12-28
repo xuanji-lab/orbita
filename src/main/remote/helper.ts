@@ -9045,13 +9045,13 @@ def subs_lock(home, parent):
     return fd
 
 
-def write_subs(home, parent, entries, live=frozenset()):
+def write_subs(home, parent, entries):
     # 上限只裁已经结束的（最早的先走）：裁掉还在跑的，等它的工具与右栏就再也找不到它。在跑的超过上限就都留着，
-    # 在跑的条数本来就由 SUB_MAX_RUNNING 挡着
+    # 在跑的条数本来就由 SUB_MAX_RUNNING 挡着。刚起的那条也算在跑：包装进程从 start 返回之前就持着回合锁
     kept = entries
     if len(entries) > SUB_MAX_KEPT:
         running = set(entry["sessionId"] for entry in entries
-                      if entry["sessionId"] in live or sub_outcome(home, entry)[0] == "running")
+                      if sub_outcome(home, entry)[0] == "running")
         spare = max(0, SUB_MAX_KEPT - len(running))
         finished = [entry["sessionId"] for entry in entries if entry["sessionId"] not in running]
         keep_finished = set(finished[len(finished) - spare:]) if spare > 0 else set()
@@ -9398,7 +9398,7 @@ def cmd_sub_start(args):
         parent_gone = not parent_turn_goes_on(home, parent, parent_turn)
         if parent_gone:
             entry["stopped"] = started["turnId"]
-        write_subs(home, parent, entries, frozenset([sid]))
+        write_subs(home, parent, entries)
     finally:
         os.close(fd)
     if parent_gone:
