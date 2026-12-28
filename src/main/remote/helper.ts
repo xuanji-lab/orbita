@@ -874,20 +874,9 @@ def sanitize_author(raw, people):
 
 
 def read_workspaces(home):
-    path = os.path.join(shared_dir(home), "workspaces.json")
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
-        return []
-    entries = raw.get("workspaces") if isinstance(raw, dict) else None
-    if not isinstance(entries, list):
-        return []
     workspaces = []
     seen_dirs = set()
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
+    for entry in read_entries_raw(home, "workspaces"):
         ws_id = clean_str(entry.get("id"), 40)
         directory = clean_str(entry.get("dir"), 512)
         name = clean_str(entry.get("name"), MAX_NAME)
@@ -1846,6 +1835,10 @@ def cmd_stop(args):
         except OSError:
             pass
         return {"stopped": False, "reason": "not-running"}
+    try:
+        os.close(open_private(os.path.join(shared_dir(home), "runs", sid, turn_id + ".stopping"), False))
+    except OSError:
+        pass
     stop_subs_of(home, sid, args.get("identityId"))
     # pid 复用保险：确认那个进程真是我们的回合包装进程再动手
     try:
@@ -2513,6 +2506,20 @@ def link_dir(home, link_id):
     return os.path.join(mirrors_root(home), link_id)
 
 
+def read_link_strict(directory, link_id):
+    # 不在 = None；在却读不出、不是一个对象：失败。mirror-state 回 not-found 客户端就会 mirror-link 重建，盖掉原件
+    try:
+        with open(os.path.join(directory, "link.json"), "r", encoding="utf-8") as handle:
+            value = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise unreadable_file("mirrors/" + link_id + "/link.json")
+    if not isinstance(value, dict):
+        raise unreadable_file("mirrors/" + link_id + "/link.json")
+    return value
+
+
 def owned_link(home, link_id, owner_id):
     directory = link_dir(home, link_id)
     link = read_json_object(os.path.join(directory, "link.json"))
@@ -2719,7 +2726,7 @@ def cmd_mirror_link(args):
     directory = link_dir(home, link_id)
     ensure_dir0700(os.path.join(directory, "sessions"))
     with LinkLock(directory):
-        existing = read_json_object(os.path.join(directory, "link.json"))
+        existing = read_link_strict(directory, link_id)
         if existing is not None:
             if existing.get("ownerId") != owner or existing.get("cloudWorkspaceId") != ws_id:
                 raise HelperError("conflict", "link id already used for another owner or workspace")
@@ -2738,7 +2745,7 @@ def cmd_mirror_state(args):
     link_id = require_link_id(args)
     sweep_mirror_trash(home)
     directory = link_dir(home, link_id)
-    link = read_json_object(os.path.join(directory, "link.json"))
+    link = read_link_strict(directory, link_id)
     if link is None:
         raise HelperError("not-found", "no such link")
     sessions = []
@@ -2842,6 +2849,11 @@ def cmd_mirror_remove(args):
                     pass
                 remove_session_files(directory, sid)
                 shutil.rmtree(files_dir(directory, sid), ignore_errors=True)
+                # 删过的记号：主人之后再往这条上写评论也拒（不然没人收得回）；再传上来时 remove_session_files 顺手清掉
+                try:
+                    os.close(os.open(session_path(directory, sid, ".gone"), os.O_WRONLY | os.O_CREAT, 0o600))
+                except OSError:
+                    pass
     return {"removed": sids, "linkMissing": False, "parked": parked}
 
 
@@ -5939,7 +5951,7 @@ MAX_IMPORTED_COMMENTS = 500
 
 def comment_owner(home, people, ws, about, link, me):
     # 会话主人：互联电脑上的会话按 owners.json（同 require_owner），镜像按 link.json 的 ownerId。
-    # 别人写在镜像上时那条副本得在（看得见才写得了）；主人自己写的可以早于副本传上来
+    # 别人写在镜像上时那条副本得在（看得见才写得了）；主人自己写的可以早于副本传上来，但副本删过（留着 .gone）就不行
     if link is None:
         owner = session_owners(home, people).get(about)
         return None if owner is None else owner["id"]
@@ -5950,7 +5962,7 @@ def comment_owner(home, people, ws, about, link, me):
     owner = data.get("ownerId")
     if not is_person_id(owner) or owner not in people:
         return None
-    if owner != me and read_session_meta(directory, about) is None:
+    if read_session_meta(directory, about) is None and (owner != me or os.path.exists(session_path(directory, about, ".gone"))):
         return None
     return owner
 
@@ -5998,9 +6010,10 @@ def cmd_comment_post(args):
             raise HelperError("invalid", "anchor must be {turn, role, text, before, after} within the limits")
 
     def build(notes):
-        # 副本在锁外看过一次；删副本也持着 notes.lock，锁里再看一次，免得刚删的副本上落下一条谁也收不回的评论
-        if link is not None and owner != me and read_session_meta(link_dir(home, link), about) is None:
-            raise HelperError("unaddressable", "this copy was just removed")
+        # 副本在锁外看过一次；删副本也持着 notes.lock，锁里再看一次（谁写的都看），免得刚删的副本上落下一条谁也收不回的评论
+        if link is not None:
+            if comment_owner(home, people, ws, about, link, me) != owner:
+                raise HelperError("unaddressable", "this copy was just removed")
         record = {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "text": text, "about": about, "at": now_ms()}
         if link is not None:
             record["link"] = link
@@ -9002,13 +9015,27 @@ def subs_path(home, parent):
     return os.path.join(agent_dir(home, parent), "subs.json")
 
 
-def read_subs(home, parent):
-    data = read_json_object(subs_path(home, parent))
+def load_subs(home, parent):
+    # 改它的都走这里：在却读不出、解不开就整条失败，不当空写回去（写回去这条发起会话的子会话就全丢了）
+    try:
+        with open(subs_path(home, parent), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        raise unreadable_file("agent/" + parent + "/subs.json")
     entries = data.get("subs") if isinstance(data, dict) else None
     if not isinstance(entries, list):
-        return []
+        raise unreadable_file("agent/" + parent + "/subs.json")
     return [entry for entry in entries if isinstance(entry, dict) and is_uuid(entry.get("sessionId"))
             and entry.get("agent") in SUB_AGENTS and isinstance(entry.get("turnId"), str)]
+
+
+def read_subs(home, parent):
+    try:
+        return load_subs(home, parent)
+    except HelperError:
+        return []
 
 
 def subs_lock(home, parent):
@@ -9019,13 +9046,23 @@ def subs_lock(home, parent):
 
 
 def write_subs(home, parent, entries):
-    write_private_json(subs_path(home, parent), {"subs": entries[-SUB_MAX_KEPT:]})
+    # 上限只裁已经结束的（最早的先走）：裁掉还在跑的，等它的工具与右栏就再也找不到它。在跑的超过上限就都留着，
+    # 在跑的条数本来就由 SUB_MAX_RUNNING 挡着。刚起的那条也算在跑：包装进程从 start 返回之前就持着回合锁
+    kept = entries
+    if len(entries) > SUB_MAX_KEPT:
+        running = set(entry["sessionId"] for entry in entries
+                      if sub_outcome(home, entry)[0] == "running")
+        spare = max(0, SUB_MAX_KEPT - len(running))
+        finished = [entry["sessionId"] for entry in entries if entry["sessionId"] not in running]
+        keep_finished = set(finished[len(finished) - spare:]) if spare > 0 else set()
+        kept = [entry for entry in entries if entry["sessionId"] in running or entry["sessionId"] in keep_finished]
+    write_private_json(subs_path(home, parent), {"subs": kept})
 
 
 def change_sub(home, parent, sid, change):
     fd = subs_lock(home, parent)
     try:
-        entries = read_subs(home, parent)
+        entries = load_subs(home, parent)
         for entry in entries:
             if entry["sessionId"] == sid:
                 change(entry)
@@ -9154,7 +9191,10 @@ def mark_sub_stopped(home, sid, turn_id):
         if entry.get("turnId") == turn_id:
             entry["stopped"] = turn_id
 
-    change_sub(home, parent, sid, change)
+    try:
+        change_sub(home, parent, sid, change)
+    except HelperError:
+        pass
 
 
 def lock_subs_for_delete(home, parent, locks):
@@ -9203,14 +9243,23 @@ def follow_sub_turn(home, sid, turn_id, args):
         entry["turnId"] = turn_id
         entry.pop("stopped", None)
 
-    change_sub(home, parent, sid, change)
+    try:
+        change_sub(home, parent, sid, change)
+    except HelperError:
+        pass
 
 
 def stop_subs_of(home, parent, identity_id):
-    # 停发起会话的这一轮 = 停它名下还在跑的子会话（执行器收到中止也会停，这里不靠它来得及）
+    # 停发起会话的这一轮 = 停它名下还在跑的子会话（执行器收到中止也会停，这里不靠它来得及）。
+    # 在 subs.lock 下读：在飞的 sub-start 要么已经记下（这里看得见、停它），要么还没记（它记完在锁里看见 .stopping、自己停回去）
     if agent_session_info(home, parent) is None:
         return
-    for entry in read_subs(home, parent):
+    fd = subs_lock(home, parent)
+    try:
+        entries = read_subs(home, parent)
+    finally:
+        os.close(fd)
+    for entry in entries:
         live = live_turn(home, entry["sessionId"])
         if live is None:
             continue
@@ -9239,11 +9288,13 @@ def sub_earlier(home, parent):
     if reported:
         fd = subs_lock(home, parent)
         try:
-            entries = read_subs(home, parent)
+            entries = load_subs(home, parent)
             for entry in entries:
                 if entry["sessionId"] in reported:
                     entry["reported"] = entry["turnId"]
             write_subs(home, parent, entries)
+        except HelperError:
+            pass
         finally:
             os.close(fd)
     return out[-20:]
@@ -9280,7 +9331,7 @@ def require_sub(home, parent, args):
     turn_id = clean_str(args.get("turnId"), 40)
     if not is_uuid(sid) or TURN_ID_RE.match(turn_id) is None:
         raise HelperError("invalid", "sessionId or turnId is malformed")
-    entry = next((each for each in read_subs(home, parent) if each["sessionId"] == sid), None)
+    entry = next((each for each in load_subs(home, parent) if each["sessionId"] == sid), None)
     if entry is None:
         raise HelperError("not-found", "no sub-session with that id was started by this session")
     return sid, turn_id, entry
@@ -9290,7 +9341,8 @@ def cmd_sub_start(args):
     home = os.path.expanduser("~")
     parent = require_parent(home, args)
     info = agent_session_info(home, parent)
-    if live_turn(home, parent) is None:
+    parent_turn = live_turn(home, parent)
+    if parent_turn is None:
         raise HelperError("not-running", "a sub-session starts only from a running turn of the session that gives it")
     agent = args.get("agent")
     if agent not in SUB_AGENTS:
@@ -9307,8 +9359,9 @@ def cmd_sub_start(args):
     if cont is not None and not is_uuid(cont):
         raise HelperError("invalid", "continue must be the id of a sub-session")
     fd = subs_lock(home, parent)
+    parent_gone = False
     try:
-        entries = read_subs(home, parent)
+        entries = load_subs(home, parent)
         running = [entry for entry in entries if sub_outcome(home, entry)[0] == "running"]
         previous = None
         if cont is not None:
@@ -9342,10 +9395,39 @@ def cmd_sub_start(args):
                 entry.pop(key, None)
         if previous is None:
             entries.append(entry)
+        parent_gone = not parent_turn_goes_on(home, parent, parent_turn)
+        if parent_gone:
+            entry["stopped"] = started["turnId"]
         write_subs(home, parent, entries)
     finally:
         os.close(fd)
+    if parent_gone:
+        stop_started_sub(home, sid, started["turnId"], owner_id)
+        raise HelperError("parent-stopped", "the turn that asked for this sub-session was stopped while it started, so the sub-session was stopped too")
     return {"started": True, "sessionId": sid, "turnId": started["turnId"]}
+
+
+def parent_turn_goes_on(home, parent, before):
+    # 调用方持着 subs.lock。cmd_stop 先落 .stopping、再在这把锁下读 subs.json：这里看不见它，停的那边就看得见刚记下的这条
+    turn_id = clean_str(before.get("turnId"), 40)
+    if TURN_ID_RE.match(turn_id) is None:
+        return live_turn(home, parent) is not None
+    if os.path.exists(os.path.join(shared_dir(home), "runs", parent, turn_id + ".stopping")):
+        return False
+    now = live_turn(home, parent)
+    return now is not None and now.get("turnId") == before.get("turnId")
+
+
+def stop_started_sub(home, sid, turn_id, owner_id):
+    # start 一见 .started 就回，pid 文件可能还差一瞬
+    pid_path = os.path.join(shared_dir(home), "runs", sid, turn_id + ".pid")
+    deadline = time.time() + 2
+    while time.time() < deadline and not os.path.exists(pid_path):
+        time.sleep(0.05)
+    try:
+        cmd_stop({"sessionId": sid, "turnId": turn_id, "identityId": owner_id})
+    except HelperError:
+        pass
 
 
 def cmd_sub_state(args):
