@@ -1835,6 +1835,10 @@ def cmd_stop(args):
         except OSError:
             pass
         return {"stopped": False, "reason": "not-running"}
+    try:
+        os.close(open_private(os.path.join(shared_dir(home), "runs", sid, turn_id + ".stopping"), False))
+    except OSError:
+        pass
     stop_subs_of(home, sid, args.get("identityId"))
     # pid 复用保险：确认那个进程真是我们的回合包装进程再动手
     try:
@@ -9035,8 +9039,18 @@ def subs_lock(home, parent):
     return fd
 
 
-def write_subs(home, parent, entries):
-    write_private_json(subs_path(home, parent), {"subs": entries[-SUB_MAX_KEPT:]})
+def write_subs(home, parent, entries, live=frozenset()):
+    # 上限只裁已经结束的（最早的先走）：裁掉还在跑的，等它的工具与右栏就再也找不到它。在跑的超过上限就都留着，
+    # 在跑的条数本来就由 SUB_MAX_RUNNING 挡着
+    kept = entries
+    if len(entries) > SUB_MAX_KEPT:
+        running = set(entry["sessionId"] for entry in entries
+                      if entry["sessionId"] in live or sub_outcome(home, entry)[0] == "running")
+        spare = max(0, SUB_MAX_KEPT - len(running))
+        finished = [entry["sessionId"] for entry in entries if entry["sessionId"] not in running]
+        keep_finished = set(finished[len(finished) - spare:]) if spare > 0 else set()
+        kept = [entry for entry in entries if entry["sessionId"] in running or entry["sessionId"] in keep_finished]
+    write_private_json(subs_path(home, parent), {"subs": kept})
 
 
 def change_sub(home, parent, sid, change):
@@ -9230,10 +9244,16 @@ def follow_sub_turn(home, sid, turn_id, args):
 
 
 def stop_subs_of(home, parent, identity_id):
-    # 停发起会话的这一轮 = 停它名下还在跑的子会话（执行器收到中止也会停，这里不靠它来得及）
+    # 停发起会话的这一轮 = 停它名下还在跑的子会话（执行器收到中止也会停，这里不靠它来得及）。
+    # 在 subs.lock 下读：在飞的 sub-start 要么已经记下（这里看得见、停它），要么还没记（它记完在锁里看见 .stopping、自己停回去）
     if agent_session_info(home, parent) is None:
         return
-    for entry in read_subs(home, parent):
+    fd = subs_lock(home, parent)
+    try:
+        entries = read_subs(home, parent)
+    finally:
+        os.close(fd)
+    for entry in entries:
         live = live_turn(home, entry["sessionId"])
         if live is None:
             continue
@@ -9315,7 +9335,8 @@ def cmd_sub_start(args):
     home = os.path.expanduser("~")
     parent = require_parent(home, args)
     info = agent_session_info(home, parent)
-    if live_turn(home, parent) is None:
+    parent_turn = live_turn(home, parent)
+    if parent_turn is None:
         raise HelperError("not-running", "a sub-session starts only from a running turn of the session that gives it")
     agent = args.get("agent")
     if agent not in SUB_AGENTS:
@@ -9332,6 +9353,7 @@ def cmd_sub_start(args):
     if cont is not None and not is_uuid(cont):
         raise HelperError("invalid", "continue must be the id of a sub-session")
     fd = subs_lock(home, parent)
+    parent_gone = False
     try:
         entries = load_subs(home, parent)
         running = [entry for entry in entries if sub_outcome(home, entry)[0] == "running"]
@@ -9367,10 +9389,39 @@ def cmd_sub_start(args):
                 entry.pop(key, None)
         if previous is None:
             entries.append(entry)
-        write_subs(home, parent, entries)
+        parent_gone = not parent_turn_goes_on(home, parent, parent_turn)
+        if parent_gone:
+            entry["stopped"] = started["turnId"]
+        write_subs(home, parent, entries, frozenset([sid]))
     finally:
         os.close(fd)
+    if parent_gone:
+        stop_started_sub(home, sid, started["turnId"], owner_id)
+        raise HelperError("parent-stopped", "the turn that asked for this sub-session was stopped while it started, so the sub-session was stopped too")
     return {"started": True, "sessionId": sid, "turnId": started["turnId"]}
+
+
+def parent_turn_goes_on(home, parent, before):
+    # 调用方持着 subs.lock。cmd_stop 先落 .stopping、再在这把锁下读 subs.json：这里看不见它，停的那边就看得见刚记下的这条
+    turn_id = clean_str(before.get("turnId"), 40)
+    if TURN_ID_RE.match(turn_id) is None:
+        return live_turn(home, parent) is not None
+    if os.path.exists(os.path.join(shared_dir(home), "runs", parent, turn_id + ".stopping")):
+        return False
+    now = live_turn(home, parent)
+    return now is not None and now.get("turnId") == before.get("turnId")
+
+
+def stop_started_sub(home, sid, turn_id, owner_id):
+    # start 一见 .started 就回，pid 文件可能还差一瞬
+    pid_path = os.path.join(shared_dir(home), "runs", sid, turn_id + ".pid")
+    deadline = time.time() + 2
+    while time.time() < deadline and not os.path.exists(pid_path):
+        time.sleep(0.05)
+    try:
+        cmd_stop({"sessionId": sid, "turnId": turn_id, "identityId": owner_id})
+    except HelperError:
+        pass
 
 
 def cmd_sub_state(args):

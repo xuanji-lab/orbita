@@ -35,7 +35,10 @@ export type SubStartOutcome = { ok: true; sessionId: string; turnId: string } | 
 
 export type SubTurnState = { done: false } | { done: true; state: Exclude<LinkedSubState, "running">; text: string };
 
-/** 经助手起、查、停；真的那份见 helperSubStarter */
+/** 助手答了、而且答的是错（不是没答上）：再问也是一样，等待到此为止 */
+export class SubStateRefused extends Error {}
+
+/** 经助手起、查、停；真的那份见 helperSubStarter。state 抛 SubStateRefused = 这一条再也查不到，别的错当一时没答上 */
 export interface SubStarter {
   start: (request: SubStartRequest) => Promise<SubStartOutcome>;
   state: (sessionId: string, turnId: string) => Promise<SubTurnState>;
@@ -173,7 +176,13 @@ export function createLinkedSubTools(input: { sub: RunnerSub; starter: SubStarte
           let turn: SubTurnState;
           try {
             turn = await starter.state(started.sessionId, started.turnId);
-          } catch {
+          } catch (error) {
+            if (error instanceof SubStateRefused) {
+              return finish(
+                "failed",
+                `Orbita can no longer follow it (${error.message}). It may still be running; the user can see it in this session's sub-session column. Do not wait for it.`,
+              );
+            }
             turn = { done: false };
           }
           if (turn.done) return finish(turn.state, turn.text);
@@ -240,7 +249,11 @@ export function helperSubStarter(sub: RunnerSub, parentId: string): SubStarter {
     },
     state: async (sessionId, turnId) => {
       const reply = await callLocalHelper(sub, "sub-state", { parentId, sessionId, turnId });
-      if (!reply.ok) throw new Error(failureText(reply));
+      if (!reply.ok) {
+        // internal = 助手自己出了没想到的错（多半一时的），照旧再问
+        if (reply.error?.code === "internal") throw new Error(failureText(reply));
+        throw new SubStateRefused(failureText(reply));
+      }
       const data = reply.data;
       if (typeof data !== "object" || data === null || Reflect.get(data, "done") !== true) return { done: false };
       const state: unknown = Reflect.get(data, "state");
