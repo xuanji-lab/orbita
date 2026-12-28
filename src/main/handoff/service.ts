@@ -47,7 +47,7 @@ import { isNotFound } from "../fs-errors.ts";
 import { headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
 import { pickHandoffRunner, type LinkedClaudeCode, type OwnModelPick, type RunnerPick } from "./runner-pick.ts";
-import type { HandoffRecord, HandoffStore } from "./store.ts";
+import { UNSENT_TURN, type HandoffRecord, type HandoffStore } from "./store.ts";
 
 export { pickOwnModel, type LinkedClaudeCode, type OwnModelPick } from "./runner-pick.ts";
 
@@ -65,6 +65,8 @@ export interface HandoffCloud {
   ): Promise<RemoteSendResult>;
   stop(ref: RemoteSessionRef, turnId: string): Promise<RemoteStopResult>;
   outcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome>;
+  /** 这条会话在互联电脑账本里起过的回合 id（旧 → 新）；null = 这次问不到 */
+  startedTurns(ref: RemoteSessionRef): Promise<readonly string[] | null>;
 }
 
 export interface HandoffDeps {
@@ -85,6 +87,8 @@ export interface HandoffDeps {
 export const HANDOFF_CHECK_MS = 60_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
 const HANDOFF_UNREACHABLE_NOTICE_MS = 24 * 60 * 60_000;
+/** 发出去之前落的那一笔过了这么久、账本里还没有那一轮：当没起来（助手起一轮的调用 45 秒超时） */
+export const HANDOFF_SENDING_GRACE_MS = 2 * 60_000;
 /** 再长就截：模型要全文可以 read_task 读那条会话 */
 const FINAL_TEXT_MAX = 20_000;
 
@@ -203,6 +207,8 @@ export class HandoffService {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly hostBackoff = new Map<string, { failures: number; nextAt: number }>();
   private picks: readonly HandoffEnginePick[] = [];
+  /** 起来了、回合 id 还没记进账的（写账失败）：本进程里按它接上，不用去问账本 */
+  private readonly sentTurns = new Map<string, string>();
 
   constructor(deps: HandoffDeps) {
     this.deps = deps;
@@ -350,6 +356,25 @@ export class HandoffService {
       return { ok: false, error: `"effort" must be one of ${REMOTE_EFFORTS.join(", ")}. Omit it to use the linked computer's default.` };
     }
     const ref: RemoteSessionRef = { host: workspace.host, dir: workspace.dir, sessionId: this.newId() };
+    const now = this.now();
+    const intent: HandoffRecord = {
+      id: this.newId(),
+      parentId,
+      title,
+      host: workspace.host,
+      dir: workspace.dir,
+      workspaceName: workspace.name,
+      sessionId: ref.sessionId,
+      createdAt: now,
+      turnId: UNSENT_TURN,
+      state: "running",
+      checkedAt: now,
+      unreachableSince: null,
+      sending: { at: now, after: null },
+      ...(agent === null ? {} : { agent }),
+      ...(this.deps.cloud.fixture ? { fixture: true as const } : {}),
+    };
+    await this.deps.store.update((list) => [...list, intent]);
     const sent = await this.deps.cloud.send(
       ref,
       agent !== null
@@ -361,30 +386,25 @@ export class HandoffService {
             ...(action.effort === undefined || !isRemoteEffort(action.effort) ? {} : { effort: action.effort }),
           },
     );
-    if (!sent.started) return { ok: false, error: sendRefusal(sent, workspace.host, workspace.dir) };
-    const now = this.now();
-    const record: HandoffRecord = {
-      id: this.newId(),
-      parentId,
-      title,
-      host: workspace.host,
-      dir: workspace.dir,
-      workspaceName: workspace.name,
-      sessionId: ref.sessionId,
-      createdAt: now,
-      turnId: sent.turnId,
-      state: "running",
-      checkedAt: now,
-      unreachableSince: null,
-      ...(agent === null ? {} : { agent }),
-      ...(this.deps.cloud.fixture ? { fixture: true as const } : {}),
-    };
-    await this.deps.store.update((list) => [...list, record]);
-    const task: ChannelMessage = { id: this.newId(), from: "parent", author: "model", kind: "task", text: brief, delivery: "followUp", createdAt: now };
-    await this.deps.channels.append({ parentId, childId: record.id }, task);
-    this.deps.broadcastChannel({ type: "status", parentId, childId: record.id, status: channelStatus([task]) });
-    await this.announce(parentId);
+    if (!sent.started) {
+      await this.deps.store.update((list) => list.filter((other) => other.id !== intent.id)).catch(logWriteFailure);
+      return { ok: false, error: sendRefusal(sent, workspace.host, workspace.dir) };
+    }
+    const { sending: _sending, ...started } = intent;
+    const record: HandoffRecord = { ...started, turnId: sent.turnId };
+    this.sentTurns.set(record.id, sent.turnId);
     this.deps.onRunning?.();
+    // 起来了就是起来了：后面这几步写失败也回成功（回失败会让模型再起一条），记不下的回合 id 由看守接上
+    try {
+      await this.deps.store.patch(record.id, () => record);
+      this.sentTurns.delete(record.id);
+      const task: ChannelMessage = { id: this.newId(), from: "parent", author: "model", kind: "task", text: brief, delivery: "followUp", createdAt: now };
+      await this.deps.channels.append({ parentId, childId: record.id }, task);
+      this.deps.broadcastChannel({ type: "status", parentId, childId: record.id, status: channelStatus([task]) });
+      await this.announce(parentId);
+    } catch (cause) {
+      logWriteFailure(cause);
+    }
     const ignored = agent !== null && action.effort !== undefined;
     return {
       ok: true,
@@ -403,12 +423,13 @@ export class HandoffService {
     const found = await this.mine(parentId, handoffId);
     if (!found.ok) return found;
     // 在跑的先问一次（查的人要的是现在的样子）；连不上就照记着的说
-    if (found.record.state === "running") await this.checkRecords([found.record], true);
+    if (found.record.state === "running" && found.record.sending === undefined) await this.checkRecords([found.record], true);
     const record = (await this.deps.store.get(handoffId)) ?? found.record;
     const lines = [
       `Hand-off ${quoted(record.title)} (id ${record.id}) on the linked computer ${quoted(record.host)}, shared workspace ${quoted(record.workspaceName)} (${quoted(record.dir)}), cloud session ${record.sessionId}.`,
       ...(record.agent === undefined ? [] : [`It runs on the user's own model service ${quoted(record.agent.providerName)} with model ${quoted(record.agent.choice.modelId)}, not Claude Code.`]),
       `Started ${iso(record.createdAt)}. State: ${stateSentence(record)}`,
+      ...(record.sending === undefined ? [] : [UNCONFIRMED_SENTENCE]),
     ];
     if (record.unreachableSince !== null) {
       lines.push(
@@ -426,6 +447,7 @@ export class HandoffService {
     const found = await this.mine(parentId, handoffId);
     if (!found.ok) return found;
     const record = found.record;
+    if (record.sending !== undefined) return { ok: false, error: `Could not stop it yet: ${UNCONFIRMED_SENTENCE}` };
     if (record.state === "stopped") return { ok: true, text: `Hand-off ${record.id} is already stopped.`, card: cardOf(record) };
     if (record.state === "running") {
       const result = await this.deps.cloud.stop(refOf(record), record.turnId);
@@ -477,6 +499,7 @@ export class HandoffService {
     const record = found.record;
     const body = text.trim();
     if (body === "") return { ok: false, error: "Message text must not be empty." };
+    if (record.sending !== undefined) return { ok: false, error: `Nothing was sent: ${UNCONFIRMED_SENTENCE} Sending again now could run the same request twice.` };
     if (record.state === "stopped" && record.stoppedBy === "user" && author === "model") {
       return {
         ok: false,
@@ -496,9 +519,14 @@ export class HandoffService {
     if (utf8Bytes(prompt) > REMOTE_PROMPT_MAX_BYTES) {
       return { ok: false, error: `The message is too long (${utf8Bytes(prompt)} bytes with the header; the limit is ${REMOTE_PROMPT_MAX_BYTES}).` };
     }
+    await this.deps.store.patch(record.id, (current) => ({ ...current, sending: { at: this.now(), after: current.turnId } }));
     // 引擎在起的时候定下，续一轮不换：我的服务那条接着用同一家同一个型号（那家不在了就照 provider 失败说）
     const sent = await this.deps.cloud.send(refOf(record), { isNew: false, text: prompt, ...(record.agent === undefined ? {} : { agent: record.agent.choice }) });
-    if (!sent.started) return { ok: false, error: sendRefusal(sent, record.host, record.dir) };
+    if (!sent.started) {
+      await this.deps.store.patch(record.id, withoutSending).catch(logWriteFailure);
+      return { ok: false, error: sendRefusal(sent, record.host, record.dir) };
+    }
+    this.sentTurns.set(record.id, sent.turnId);
     const now = this.now();
     const message: ChannelMessage = {
       id: this.newId(),
@@ -510,10 +538,12 @@ export class HandoffService {
       createdAt: now,
       ...(isReplyLang(lang) ? { lang } : {}),
     };
-    await this.deps.store.patch(record.id, (current) => {
-      const { failure: _failure, finalText: _finalText, stoppedBy: _stoppedBy, report: _report, noticed: _noticed, ...rest } = current;
-      return { ...rest, state: "running", turnId: sent.turnId, checkedAt: now, unreachableSince: null };
-    });
+    try {
+      await this.deps.store.patch(record.id, (current) => continued(current, sent.turnId, now));
+      this.sentTurns.delete(record.id);
+    } catch (cause) {
+      logWriteFailure(cause);
+    }
     await this.deps.channels.append({ parentId, childId: record.id }, message);
     this.deps.broadcastChannel({ type: "message", parentId, childId: record.id, message, childWorkbench: "" });
     this.deps.broadcastChannel({ type: "status", parentId, childId: record.id, status: "running" });
@@ -527,7 +557,8 @@ export class HandoffService {
     return this.serial(async () => {
       const records = await this.deps.store.list();
       await this.dropOrphans(records);
-      const running = (await this.deps.store.list()).filter((record) => record.state === "running");
+      const settled = await this.resolveAll(await this.deps.store.list());
+      const running = settled.filter((record) => record.state === "running" && record.sending === undefined);
       await this.checkRecords(running, force);
       await this.settleReports();
       return this.hasRunning();
@@ -684,7 +715,68 @@ export class HandoffService {
     if (record === null || record.parentId !== parentId) {
       return { ok: false, error: `No hand-off with id ${quoted(handoffId)} was started from this session.` };
     }
-    return { ok: true, record };
+    if (record.sending === undefined) return { ok: true, record };
+    const [resolved] = await this.resolveAll([record]);
+    if (resolved === undefined) return { ok: false, error: `Hand-off ${quoted(handoffId)} did not start on the linked computer; nothing is running there.` };
+    return { ok: true, record: resolved };
+  }
+
+  /**
+   * 带着 sending 的：先认出那一轮起没起来。返回这一刻的样子（写账失败时是内存里的那份，下一轮再写）；没起来的新交接不在返回里
+   * - 本进程发出去过：sentTurns 里就有回合 id；
+   * - 否则问互联电脑的账本：after 之后（after 不在账本尾窗里 = 列出来的都在它之后）还有回合，最新那一轮就是；
+   * - 问到了、没有、而且过了 HANDOFF_SENDING_GRACE_MS：没起来，新交接删掉、续的那条回到发之前；
+   * - 问不到、或还在宽限里：原样留着，下一轮再问
+   */
+  private async resolveAll(records: readonly HandoffRecord[]): Promise<HandoffRecord[]> {
+    const out: HandoffRecord[] = [];
+    for (const record of records) {
+      const sending = record.sending;
+      if (sending === undefined) {
+        out.push(record);
+        continue;
+      }
+      let turnId = this.sentTurns.get(record.id);
+      if (turnId === undefined) {
+        const listed = await this.deps.cloud.startedTurns(refOf(record)).catch(() => null);
+        if (listed === null) {
+          out.push(record);
+          continue;
+        }
+        const after = sending.after === null ? -1 : listed.lastIndexOf(sending.after);
+        turnId = listed.slice(after + 1).at(-1);
+      }
+      const now = this.now();
+      if (turnId === undefined) {
+        if (now - sending.at < HANDOFF_SENDING_GRACE_MS) {
+          out.push(record);
+          continue;
+        }
+        if (sending.after === null) {
+          await this.deps.store.update((list) => list.filter((other) => other.id !== record.id)).catch(logWriteFailure);
+        } else {
+          const reverted = withoutSending(record);
+          await this.deps.store.patch(record.id, withoutSending).catch(logWriteFailure);
+          out.push(reverted);
+        }
+        await this.announce(record.parentId);
+        continue;
+      }
+      const found = turnId;
+      const adopt = (current: HandoffRecord): HandoffRecord =>
+        current.sending === undefined ? current : sending.after === null ? { ...withoutSending(current), turnId: found, checkedAt: now } : continued(current, found, now);
+      const next = adopt(record);
+      try {
+        await this.deps.store.patch(record.id, adopt);
+        this.sentTurns.delete(record.id);
+      } catch (cause) {
+        this.sentTurns.set(record.id, found);
+        logWriteFailure(cause);
+      }
+      out.push(next);
+      await this.announce(record.parentId);
+    }
+    return out;
   }
 
   private async announce(parentId: string): Promise<void> {
@@ -692,7 +784,7 @@ export class HandoffService {
   }
 
   async hasRunning(): Promise<boolean> {
-    return (await this.deps.store.list()).some((record) => record.state === "running");
+    return (await this.deps.store.list()).some((record) => record.state === "running" || record.sending !== undefined);
   }
 }
 
@@ -735,6 +827,24 @@ async function markedIn(recordPath: string, messageId: string): Promise<boolean>
     throw cause;
   }
   return found;
+}
+
+const UNCONFIRMED_SENTENCE =
+  "the last message was handed to the linked computer, but this app could not confirm whether a turn started there; it keeps checking on its own and the result arrives as usual.";
+
+function withoutSending(record: HandoffRecord): HandoffRecord {
+  const { sending: _sending, ...rest } = record;
+  return rest;
+}
+
+/** 续上的那一轮：上一轮的结局、提醒、停的人都作废 */
+function continued(record: HandoffRecord, turnId: string, at: number): HandoffRecord {
+  const { failure: _failure, finalText: _finalText, stoppedBy: _stoppedBy, report: _report, noticed: _noticed, sending: _sending, ...rest } = record;
+  return { ...rest, state: "running", turnId, checkedAt: at, unreachableSince: null };
+}
+
+function logWriteFailure(cause: unknown): void {
+  console.error(`[handoff] 交接账写不进去：${cause instanceof Error ? cause.message : String(cause)}`);
 }
 
 function refOf(record: HandoffRecord): RemoteSessionRef {

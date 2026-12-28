@@ -39,8 +39,17 @@ export interface HandoffRecord {
    * 老版本读到不认识的键整条照用、写回时丢掉它，之后按 Claude Code 续，互联电脑那边以 engine 失败拒掉
    */
   agent?: { choice: RemoteAgentChoice; providerName: string };
+  /**
+   * 发出去之前先落的这一笔：after = 发之前最近一轮的回合 id（新交接是 null，turnId 先占 UNSENT_TURN）。
+   * 发完、记下新回合 id 时清掉；还在 = 上次断在中间或没记下来，看守去互联电脑的账本里找那一轮（service.ts resolveSending）。
+   * 老版本读到不认识的键整条照用、写回时丢掉它：退回到不知道发过的样子
+   */
+  sending?: { at: number; after: string | null };
   fixture?: true;
 }
+
+/** 合法形状、不会是真的回合 id（助手的是随机 12 位十六进制）：老版本按它去问，问到的是「这一轮没起来」 */
+export const UNSENT_TURN = "000000000000";
 
 interface HandoffFile {
   version: 1;
@@ -104,6 +113,10 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
   const agentChoice: unknown = typeof agentRaw === "object" && agentRaw !== null ? Reflect.get(agentRaw, "choice") : null;
   const providerName: unknown = typeof agentRaw === "object" && agentRaw !== null ? Reflect.get(agentRaw, "providerName") : null;
   const agent = isRemoteAgentChoice(agentChoice) && typeof providerName === "string" ? { choice: { providerId: agentChoice.providerId, modelId: agentChoice.modelId, thinkingLevel: agentChoice.thinkingLevel }, providerName } : undefined;
+  const sendingRaw = raw["sending"];
+  const sendingAt: unknown = typeof sendingRaw === "object" && sendingRaw !== null ? Reflect.get(sendingRaw, "at") : null;
+  const sendingAfter: unknown = typeof sendingRaw === "object" && sendingRaw !== null ? Reflect.get(sendingRaw, "after") : undefined;
+  const sending = typeof sendingAt === "number" && Number.isFinite(sendingAt) && (sendingAfter === null || typeof sendingAfter === "string") ? { at: sendingAt, after: sendingAfter } : undefined;
   return {
     id,
     parentId,
@@ -125,6 +138,7 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
       ? {}
       : { report: { message: reportMessage, consumed: typeof reportRaw === "object" && reportRaw !== null && Reflect.get(reportRaw, "consumed") === true } }),
     ...(agent === undefined ? {} : { agent }),
+    ...(sending === undefined ? {} : { sending }),
     ...(raw["fixture"] === true ? { fixture: true as const } : {}),
   };
 }
