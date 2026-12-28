@@ -11,6 +11,7 @@ import { addRemoteWorkspace, attachRemoteDir } from "./workspaces.ts";
 import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { REVIEW_DIFF_MAX_BYTES } from "../../shared/review.ts";
 import { parseRemoteReviewState } from "./review.ts";
+import { missingTool } from "../../shared/test-env.test-util.ts";
 
 const run = promisify(execFile);
 const ME = testPersonId("e");
@@ -398,7 +399,7 @@ async function indexDigest(main: string): Promise<string> {
 }
 
 describe("读状态不跑仓库里的任何程序、不写", () => {
-  test("这样配的仓库，平常的 git status / diff 确实会跑它们（不然下面那条测不出东西）", async () => {
+  test("这样配的仓库，平常的 git status / diff 确实会跑它们（不然下面那条测不出东西）", { skip: POSIX_ONLY || missingTool("git") }, async () => {
     await withRig(async (rig) => {
       const { main, marks } = await hostileRepo(rig);
       await run("git", ["status"], { cwd: main, env: { PATH: "/usr/bin:/bin", HOME: rig.home, GIT_CONFIG_NOSYSTEM: "1" } });
