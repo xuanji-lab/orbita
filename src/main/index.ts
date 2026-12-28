@@ -739,7 +739,7 @@ void app.whenReady().then(async () => {
     onHostReached: (host) => {
       if (host.meRename?.state === "waiting") void meNames?.reached(host.id);
     },
-    onHostsListed: (listed, at) => void linkedReferrers.observe(listed, at),
+    onHostsListed: (listed, at, failed) => void linkedReferrers.observe(listed, at, failed),
     interconnect,
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，

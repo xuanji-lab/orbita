@@ -1,7 +1,8 @@
 /**
  * 互联电脑上引用了本机会话、把它开给队友的那几条（meta.openedOnLinks 的 by，`<电脑 id>/<会话 id>`）：删除回执丢了、
  * 在别的电脑上删的，本机都听不到。这里按同步结果对账：一台的会话列全了（成功、没到上限、列出了工作区）而里面一直没有那条，
- * 持续 graceMs 之后才不再因它而开。连不上、没列全、一个工作区都没列出来的一次什么都不算，也打断「一直没有」。
+ * 持续 graceMs 之后才不再因它而开。没同步上（连不上、助手报错）、没列全、一个工作区都没列出来的一次什么都不算，
+ * 那一台上的计时也从头来过：那一次没看成，算不上「一直没有」。
  * 助手说在盘上、只是读不出或还认不出归哪的（unlisted）不算没有，同样打断。老助手不说这些：刚起的会话在第一行落盘之前、
  * 一时读不出来的会话也列不出来，graceMs 盖过这类空档。
  */
@@ -26,17 +27,19 @@ export class LinkedReferrerSweep {
     this.deps = { graceMs: GRACE_MS, ...deps };
   }
 
-  /** 一轮同步上了的那几台；按到的先后一轮一轮地对 */
-  observe(listed: readonly HostListed[], at: number): Promise<void> {
+  /** 一轮同步：同步上了的那几台与没同步上的那几台（failed，电脑 id）；按到的先后一轮一轮地对 */
+  observe(listed: readonly HostListed[], at: number, failed: readonly string[] = []): Promise<void> {
     this.queue = this.queue
-      .then(() => this.check(listed, at))
+      .then(() => this.check(listed, at, failed))
       .catch((error: unknown) => console.warn(`[remote] 对账互联电脑上的引用者失败：${error instanceof Error ? error.message : String(error)}`));
     return this.queue;
   }
 
-  private async check(listed: readonly HostListed[], at: number): Promise<void> {
+  private async check(listed: readonly HostListed[], at: number, failed: readonly string[]): Promise<void> {
     const referrers = new Set((await this.deps.metas()).flatMap((meta) => (meta.openedOnLinks ?? []).flatMap((entry) => entry.by)));
-    for (const key of [...this.absentSince.keys()]) if (!referrers.has(key)) this.absentSince.delete(key);
+    for (const key of [...this.absentSince.keys()]) {
+      if (!referrers.has(key) || failed.some((hostId) => key.startsWith(`${hostId}/`))) this.absentSince.delete(key);
+    }
     for (const { hostId, listing, unlisted } of listed) {
       const prefix = `${hostId}/`;
       const mine = [...referrers].filter((key) => key.startsWith(prefix));

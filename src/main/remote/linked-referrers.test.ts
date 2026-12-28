@@ -113,6 +113,17 @@ describe("LinkedReferrerSweep", () => {
     assert.deepEqual(forgotten, []);
   });
 
+  test("没同步上的一轮（failed）：那台什么都不忘，计时从头来过；别的台照常", async () => {
+    const { sweep, forgotten } = rig();
+    await sweep.observe([{ hostId: "box", listing: listing([KEPT]), unlisted: NONE }, { hostId: "other", listing: listing([]), unlisted: NONE }], 0);
+    await sweep.observe([{ hostId: "other", listing: listing([]), unlisted: NONE }], 2 * GRACE, ["box"]);
+    assert.deepEqual(forgotten, [`other/${GONE}`], "同一轮里同步上了的那台照常对账");
+    await sweep.observe([{ hostId: "box", listing: listing([KEPT]), unlisted: NONE }], 2 * GRACE + 1);
+    assert.deepEqual(forgotten, [`other/${GONE}`], "box 从没同步上的那一轮之后重新计时");
+    await sweep.observe([{ hostId: "box", listing: listing([KEPT]), unlisted: NONE }], 3 * GRACE + 1);
+    assert.deepEqual(forgotten, [`other/${GONE}`, `box/${GONE}`]);
+  });
+
   test("没同步上的台（不在这一轮里）不算没有：只靠同步上了的那几次", async () => {
     const { sweep, forgotten } = rig();
     await sweep.observe([{ hostId: "other", listing: listing([GONE]), unlisted: NONE }], 0);

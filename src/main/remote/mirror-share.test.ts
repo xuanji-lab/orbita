@@ -703,8 +703,8 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
       configPath: h.configPath,
       exec: (request) => (offline ? Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null }) : h.rig.exec(request)),
       now: () => clock,
-      onHostsListed: (listed, at) => {
-        observed = sweep.observe(listed, at);
+      onHostsListed: (listed, at, failed) => {
+        observed = sweep.observe(listed, at, failed);
       },
     });
     const syncAt = async (at: number): Promise<void> => {
@@ -716,20 +716,34 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
       await syncAt(1_000_000);
       assert.ok((await remote.list())?.workspaces[0]?.sessions.some((session) => session.id === referrerId), "那台列得出引用者");
       await rm(referrerFile);
-      await syncAt(1_010_000);
+      const kept = async (why: string): Promise<void> =>
+        assert.deepEqual((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, [{ linkId, by: [referrer] }], why);
+      const t0 = 1_010_000;
+      await syncAt(t0);
       offline = true;
-      await syncAt(1_010_000 + 2 * grace);
+      await syncAt(t0 + 2 * grace);
       offline = false;
+      await kept("连不上的那一次什么都不忘");
+      await syncAt(t0 + 2 * grace + 1);
+      await kept("连不上之后重新计时：紧接着那一次成功的同步还不忘");
       const workspaces = join(h.rig.home, ".orbita-shared", "workspaces.json");
       const good = await readFile(workspaces, "utf8");
       await writeFile(workspaces, "{ not json");
-      await syncAt(1_010_000 + 3 * grace);
-      assert.equal((await remote.list())?.workspaces.length, 0, "坏的名单读成一个工作区都没有");
+      await syncAt(t0 + 4 * grace);
+      assert.equal((await remote.list())?.workspaces.length, 1, "名单读不出：list 失败，留着上一次的工作区");
       await writeFile(workspaces, good);
-      assert.deepEqual((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, [{ linkId, by: [referrer] }], "连不上、名单读不出来的那几次什么都不忘");
+      await kept("名单读不出的那一次什么都不忘");
+      await syncAt(t0 + 4 * grace + 1);
+      await kept("名单读不出之后重新计时");
+      await writeFile(workspaces, JSON.stringify({ workspaces: [] }));
+      await syncAt(t0 + 6 * grace);
+      assert.equal((await remote.list())?.workspaces.length, 0, "名单读得出、一个工作区都没有");
+      await writeFile(workspaces, good);
+      await kept("一个工作区都没列出来的那一次什么都不忘");
+      await syncAt(t0 + 6 * grace + 1);
+      await kept("一个工作区都没有之后重新计时");
       await settledWith(linkId, [S1, S4]);
-      await syncAt(1_010_000 + 4 * grace);
-      await syncAt(1_010_000 + 5 * grace);
+      await syncAt(t0 + 8 * grace);
       assert.equal((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, undefined);
       await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S4), 8000, "copy removed once the referrer is gone");
       await settledWith(linkId, [S1]);
@@ -755,8 +769,8 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
       configPath: h.configPath,
       exec: h.rig.exec,
       now: () => clock,
-      onHostsListed: (listed, at) => {
-        observed = sweep.observe(listed, at);
+      onHostsListed: (listed, at, failed) => {
+        observed = sweep.observe(listed, at, failed);
       },
     });
     const syncAt = async (at: number): Promise<void> => {
