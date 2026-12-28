@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { SIDEBAR_INTERCONNECT_LAYOUTS } from "../../../../shared/settings.ts";
+import type { Messages } from "../../messages-en.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
@@ -10,27 +11,58 @@ import {
   layoutChosen,
   layoutGroups,
   PROCESS_VIEW_CHOICES,
+  sampleTurn,
   SIDEBAR_INTERCONNECT_CHOICES,
   type ThumbPart,
+  type ThumbSidePart,
   type ThumbSpec,
 } from "./layout-choices.ts";
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 const settingsView = read("./SettingsView.tsx");
 const layoutView = read("./LayoutSettings.tsx");
-const themeView = read("./ThemeCard.tsx");
+const settingsCss = read("./settings-view.css");
+const pickCss = read("./pictured-choice.css");
 
 const valuesOf = <V extends string>(choices: readonly { value: V }[]): V[] => choices.map((choice) => choice.value);
-const kinds = (parts: readonly ThumbPart[]): string[] => parts.map((part) => part.kind);
-const boxOf = (spec: ThumbSpec, where: "main" | "side" = "main") => {
-  const parts = (where === "main" ? spec.main : spec.side) ?? [];
-  return parts.find((part): part is Extract<ThumbPart, { kind: "box" }> => part.kind === "box");
-};
-const thumbOf = <V extends string>(choices: readonly { value: V; thumb: ThumbSpec }[], value: V): ThumbSpec => {
+const kinds = (parts: readonly (ThumbPart | ThumbSidePart)[]): string[] => parts.map((part) => part.kind);
+const boxOf = (spec: ThumbSpec) => spec.main.find((part): part is Extract<ThumbPart, { kind: "box" }> => part.kind === "box");
+const thumbOf = <V extends string>(choices: readonly { value: V; thumb: (t: Messages) => ThumbSpec }[], value: V, t: Messages = zh): ThumbSpec => {
   const found = choices.find((choice) => choice.value === value);
   assert.ok(found, `没有 ${value} 的卡`);
-  return found.thumb;
+  return found.thumb(t);
 };
+
+/** 一张图的「结构」：每一块的种类与它里面的行的种类 / 图标 / 位置，不含字 */
+function structure(spec: ThumbSpec): string {
+  const main = spec.main.map((part) => {
+    if (part.kind === "box") return `box[${part.rows.map((row) => (row.kind === "chapter" ? `chapter+${row.chips.length}` : `step:${row.icon}`)).join(",")}]`;
+    if (part.kind === "head") return `head:${part.folded ? "folded" : "open"}`;
+    return part.kind;
+  });
+  const side = spec.side === null ? "none" : spec.side.map((part) => (part.kind === "team" ? `team${part.rows.length}` : part.kind)).join(",");
+  return JSON.stringify({ main, side, column: spec.column, card: spec.statusCard !== null });
+}
+
+/** 一张图里出现的全部字 */
+function textsOf(spec: ThumbSpec): string[] {
+  const out: string[] = [];
+  for (const part of spec.main) {
+    if (part.kind === "box") {
+      for (const row of part.rows) out.push(row.text, ...(row.kind === "chapter" ? [row.tail, ...row.chips] : row.arg === null ? [] : [row.arg]));
+    } else out.push(part.text);
+  }
+  for (const part of spec.side ?? []) {
+    if (part.kind === "segments") out.push(...part.items);
+    else if (part.kind === "label") out.push(part.text);
+    else if (part.kind === "team") out.push(...part.rows.map((row) => row.text));
+    else out.push(part.row.text);
+  }
+  if (spec.statusCard !== null) {
+    out.push(...spec.statusCard.toggles.map((toggle) => toggle.text), spec.statusCard.progress.label, ...spec.statusCard.progress.steps);
+  }
+  return out;
+}
 
 describe("布局页签：三行、分组与显隐", () => {
   test("互联开着：对话组（过程显示、状态卡）在前，侧栏组（互联在侧栏里）在后", () => {
@@ -113,92 +145,120 @@ describe("布局页签：每个取值一张卡", () => {
   });
 });
 
-describe("布局页签：缩略图画的是那种排法", () => {
-  test("按块：抬头条 + 一个框，框里每段一行字、下面挂小标签", () => {
-    const thumb = thumbOf(PROCESS_VIEW_CHOICES, "chapters");
-    assert.ok(kinds(thumb.main).includes("head"));
-    const box = boxOf(thumb);
-    assert.ok(box !== undefined);
-    assert.ok(box.rows.length >= 2);
-    assert.ok(box.rows.every((row) => row.chips > 0));
-  });
-
-  test("铺开：抬头条 + 一个框，框里每一步单占一行（行比按块多、不挂标签）", () => {
-    const thumb = thumbOf(PROCESS_VIEW_CHOICES, "flat");
-    assert.ok(kinds(thumb.main).includes("head"));
-    const box = boxOf(thumb);
-    assert.ok(box !== undefined);
-    assert.ok(box.rows.every((row) => row.chips === 0));
-    assert.ok(box.rows.length > (boxOf(thumbOf(PROCESS_VIEW_CHOICES, "chapters"))?.rows.length ?? 0));
-  });
-
-  test("逐步铺开：没有抬头条、没有框，字与淡色的计数行交替排开", () => {
-    const thumb = thumbOf(PROCESS_VIEW_CHOICES, "steps");
-    assert.ok(!kinds(thumb.main).includes("head"));
-    assert.equal(boxOf(thumb), undefined);
-    const tones = thumb.main.flatMap((part) => (part.kind === "line" ? [part.tone] : []));
-    assert.ok(tones.filter((tone) => tone === "meta").length >= 2);
-  });
-
-  test("三张过程图都只画对话区、都有用户气泡", () => {
-    for (const choice of PROCESS_VIEW_CHOICES) {
-      assert.equal(choice.thumb.side, null);
-      assert.equal(choice.thumb.main[0]?.kind, "bubble");
+describe("布局页签：每张图是那种排法下真界面的缩小版（带真字）", () => {
+  test("同一行里的几张图结构两两不同（不只是字不同）", () => {
+    for (const t of [zh, en]) {
+      for (const row of [PROCESS_VIEW_CHOICES, CHAT_STATUS_CHOICES, SIDEBAR_INTERCONNECT_CHOICES] as const) {
+        const shapes = row.map((choice: { thumb: (t: Messages) => ThumbSpec }) => structure(choice.thumb(t)));
+        assert.equal(new Set(shapes).size, shapes.length, `有两张图结构一样：${shapes.join(" | ")}`);
+      }
     }
   });
 
-  test("和本机排在一起：侧栏里先是互联的团队卡（框），下面是本机的列表；没有两段切换", () => {
+  test("三张过程图画的是同一轮：同一条用户消息、同两段话、同一句回答；差别只在排法", () => {
+    for (const t of [zh, en]) {
+      const turn = sampleTurn(t);
+      for (const choice of PROCESS_VIEW_CHOICES) {
+        const spec = choice.thumb(t);
+        const texts = textsOf(spec);
+        assert.equal(spec.main[0]?.kind === "bubble" && spec.main[0].text, turn.prompt, `${choice.value} 的气泡不是那条消息`);
+        const last = spec.main.at(-1);
+        assert.ok(last?.kind === "text" && last.text === turn.answer, `${choice.value} 最后不是那句回答`);
+        for (const section of turn.sections) assert.ok(texts.includes(section.say), `${choice.value} 少了「${section.say}」`);
+        assert.equal(spec.side, null);
+        assert.equal(spec.statusCard, null);
+      }
+    }
+  });
+
+  test("按块：展开的抬头 + 一个框，每段一行、下面挂这段用到的工具小标签", () => {
+    const thumb = thumbOf(PROCESS_VIEW_CHOICES, "chapters");
+    assert.ok(thumb.main.some((part) => part.kind === "head" && !part.folded));
+    const box = boxOf(thumb);
+    assert.ok(box !== undefined);
+    assert.equal(box.rows.length, sampleTurn(zh).sections.length);
+    assert.ok(box.rows.every((row) => row.kind === "chapter" && row.chips.length > 0));
+    assert.deepEqual(box.rows.flatMap((row) => (row.kind === "chapter" ? row.chips : [])), ["读文件 train.py", "搜索 warmup", "改文件 train.py", "跑命令 pytest -q"]);
+  });
+
+  test("铺开：同样的抬头与框，但每一步单占一行（话一行、每次工具一行）", () => {
+    const thumb = thumbOf(PROCESS_VIEW_CHOICES, "flat");
+    const box = boxOf(thumb);
+    assert.ok(box !== undefined);
+    assert.ok(box.rows.every((row) => row.kind === "step"));
+    assert.deepEqual(
+      box.rows.map((row) => (row.kind === "step" ? row.icon : "")),
+      ["message-square", "file-text", "search", "message-square", "pencil-line", "terminal"],
+    );
+  });
+
+  test("逐步铺开：没有抬头、没有框，每段话下面一行淡色的计数", () => {
+    const thumb = thumbOf(PROCESS_VIEW_CHOICES, "steps");
+    assert.deepEqual(kinds(thumb.main), ["bubble", "text", "meta", "text", "meta", "text"]);
+    const metas = thumb.main.flatMap((part) => (part.kind === "meta" ? [part.text] : []));
+    assert.deepEqual(metas, ["用时 9.0 秒 · 工具 2 · 读取 1 · grep 1", "用时 10.0 秒 · 工具 2 · 编辑 1 · bash 1"]);
+  });
+
+  test("和本机排在一起：侧栏先是「互联」与团队卡（团队、共享工作区、会话、队友），下面是本机的「任务」；没有两段切换", () => {
     const side = thumbOf(SIDEBAR_INTERCONNECT_CHOICES, "together").side;
     assert.ok(side !== null);
-    const at = kinds(side);
-    assert.ok(at.indexOf("box") >= 0 && at.indexOf("box") < at.lastIndexOf("line"));
-    assert.ok(!at.includes("segments"));
+    assert.deepEqual(kinds(side), ["label", "team", "label", "row", "row"]);
+    assert.equal(side[0]?.kind === "label" && side[0].text, zh.sidebar.sideLinked);
+    const team = side[1];
+    assert.ok(team?.kind === "team");
+    assert.deepEqual(team.rows.map((row) => row.icon), ["layers", "folder", "dot", "users"]);
+    assert.equal(team.rows[3]?.text, "队友 · 2 人，1 条在跑");
   });
 
-  test("分开看：侧栏最上面是两段切换，下面只有一边的列表；没有团队卡", () => {
+  test("分开看：侧栏最上面是「本机 | 互联」两段切换，下面只有本机这一边的列表；没有团队卡", () => {
     const side = thumbOf(SIDEBAR_INTERCONNECT_CHOICES, "apart").side;
     assert.ok(side !== null);
-    assert.equal(side[0]?.kind, "segments");
-    assert.ok(!kinds(side).includes("box"));
+    assert.deepEqual(side[0], { kind: "segments", items: ["本机", "互联"] });
+    assert.ok(!kinds(side).includes("team"));
+    assert.equal(side.filter((part) => part.kind === "row").length, 3);
   });
 
-  test("状态卡：显示 = 对话区右上角有卡、对话列靠左让位；不显示 = 没有卡、对话列居中", () => {
+  test("状态卡：显示 = 对话区右上角有卡（不打岔、评论、进度 3/3）、对话列靠左让位；不显示 = 没有卡、对话列居中", () => {
     const shown = thumbOf(CHAT_STATUS_CHOICES, "shown");
     const hidden = thumbOf(CHAT_STATUS_CHOICES, "hidden");
-    assert.equal(shown.statusCard, true);
+    assert.ok(shown.statusCard !== null);
+    assert.deepEqual(shown.statusCard.toggles.map((toggle) => toggle.text), [zh.channelHold.toggleName, zh.comments.status.name]);
+    assert.equal(shown.statusCard.progress.label, zh.chatStatus.progress);
+    assert.equal(shown.statusCard.progress.count, "3/3");
     assert.equal(shown.column, "start");
-    assert.equal(hidden.statusCard, false);
+    assert.equal(hidden.statusCard, null);
     assert.equal(hidden.column, "center");
     assert.deepEqual(shown.main, hidden.main);
   });
 
-  test("画法只用当前主题的 token，不挂 data-theme-preview、不放图片与文字", () => {
+  test("字跟界面语言走：英文界面下图里没有一个汉字", () => {
+    for (const choice of [...PROCESS_VIEW_CHOICES, ...SIDEBAR_INTERCONNECT_CHOICES, ...CHAT_STATUS_CHOICES]) {
+      const texts = textsOf((choice.thumb as (t: Messages) => ThumbSpec)(en));
+      assert.ok(texts.length > 3);
+      for (const text of texts) assert.doesNotMatch(text, /[\u4e00-\u9fff]/, `${choice.value}：「${text}」`);
+    }
+  });
+
+  test("画法只用当前主题的 token：不挂 data-theme-preview、不放图片；图里的字只有一档字号", () => {
     assert.doesNotMatch(layoutView, /data-theme-preview|<img|url\(/);
-    assert.match(layoutView, /<span className="layout-thumb" aria-hidden="true">/);
-    const css = read("./settings-view.css");
-    const block = css.slice(css.indexOf(".layout-thumb {"));
+    const block = settingsCss.slice(settingsCss.indexOf(".layout-thumb {"));
     assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|url\(/);
+    assert.deepEqual([...block.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1]), ["var(--font-size-xs)"]);
   });
 });
 
-describe("布局页签：卡与主题行同一个卡壳", () => {
-  test("主题卡与布局卡都用 PictureCard；卡壳给 aria-pressed，组有名字", () => {
-    assert.match(themeView, /<PictureCard /);
-    assert.match(layoutView, /<PictureCard\b/);
-    const shell = read("./PictureCard.tsx");
-    assert.match(shell, /<button type="button" className="theme-card" aria-pressed=\{props\.selected\} onClick=\{props\.onSelect\}/);
-    assert.match(shell, /role="group" aria-label=\{props\.label\}/);
+describe("布局页签：用图选版式", () => {
+  test("三行都是 PicturedQuestion，选项名是卡名、图是 LayoutThumb；不再用行（SettingRow）与主题卡的卡壳", () => {
+    assert.equal([...layoutView.matchAll(/<ChoiceQuestion\b/g)].length, 3);
+    assert.match(layoutView, /<PicturedQuestion\b/);
+    assert.match(layoutView, /name: choice\.name\(t\),\s*picture: <LayoutThumb spec=\{choice\.thumb\(t\)\} \/>/);
+    assert.doesNotMatch(layoutView, /<SettingRow\b|<PictureCard\b|theme-card/);
+    assert.match(layoutView, /<SettingGroup /);
   });
 
-  test("一行卡不折行，卡与卡之间的空隙比勾的外伸大（勾不碰下一张）", () => {
-    const css = read("./settings-view.css");
-    const row = /\.picture-card-row\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    assert.match(row, /flex-wrap:\s*nowrap/);
-    assert.match(row, /gap:\s*var\(--space-3\)/);
-    const check = /\.theme-card-check\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    const reach = Number(/right:\s*-(\d+)px/.exec(check)?.[1]);
-    const spacing = read("../../../../../design-system/tokens/spacing.css");
-    const gap = Number(/--space-3:\s*([\d.]+)px;/.exec(spacing)?.[1]);
-    assert.ok(reach > 0 && gap > reach, `勾外伸 ${reach}px，卡间距 ${gap}px`);
+  test("过程显示三列、状态卡与互联在侧栏里各两列：列数就是选项数", () => {
+    assert.equal(PROCESS_VIEW_CHOICES.length, 3);
+    assert.equal(CHAT_STATUS_CHOICES.length, 2);
+    assert.equal(SIDEBAR_INTERCONNECT_CHOICES.length, 2);
   });
 });
