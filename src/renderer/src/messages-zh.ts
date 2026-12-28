@@ -797,6 +797,31 @@ export const zh: Messages = {
     noMatchInProvider: (query: string) => `这家服务商里没有匹配「${query}」的模型。`,
   },
 
+  search: {
+    action: "搜索",
+    title: "搜索操作、任务、工作区或文件",
+    placeholder: "搜索操作、任务、工作区或文件",
+    all: "全部",
+    groups: { commands: "操作", sessions: "任务", workspaces: "工作区", files: "文件" },
+    suggested: "建议",
+    recent: "最近任务",
+    noWorkspace: "无工作区",
+    untitled: "未命名任务",
+    noResults: "没有匹配结果",
+    more: "显示更多结果",
+    fewer: "收起结果",
+    loading: "正在搜索文件…",
+    loadFailed: (message) => `没能搜索文件：${message}`,
+    truncated: "只显示部分结果，再输入一些字缩小范围。",
+    clear: "清空搜索",
+    select: "选择",
+    open: "打开",
+    close: "关闭",
+    currentFiles: (name) => `文件 · ${name}`,
+    emptyFiles: "输入内容，搜索这个工作区里的文件。",
+    fileSearchUnavailable: "这个工作区暂时不能搜索文件。",
+  },
+
   board: {
     /** 右栏入口与整页标题 */
     title: "看板",

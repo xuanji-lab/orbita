@@ -877,6 +877,31 @@ export const en = {
     noMatchInProvider: (query: string) => `No model matching “${query}” in this provider.`,
   },
 
+  search: {
+    action: "Search",
+    title: "Search actions, tasks, workspaces, or files",
+    placeholder: "Search actions, tasks, workspaces, or files",
+    all: "All",
+    groups: { commands: "Actions", sessions: "Tasks", workspaces: "Workspaces", files: "Files" },
+    suggested: "Suggested",
+    recent: "Recent tasks",
+    noWorkspace: "No workspace",
+    untitled: "Untitled task",
+    noResults: "No matching results",
+    more: "Show more results",
+    fewer: "Show fewer results",
+    loading: "Searching files…",
+    loadFailed: (message: string) => `Couldn't search files: ${message}`,
+    truncated: "Showing only some matches. Narrow the search to see more.",
+    clear: "Clear search",
+    select: "Select",
+    open: "Open",
+    close: "Close",
+    currentFiles: (name: string) => `Files · ${name}`,
+    emptyFiles: "Type to search files in this workspace.",
+    fileSearchUnavailable: "File search isn't available in this workspace.",
+  },
+
   board: {
     /** Right-rail entry and page title */
     title: "Board",

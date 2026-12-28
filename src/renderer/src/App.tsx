@@ -40,6 +40,8 @@ import { Sidebar, type Overlay } from "./shell/Sidebar";
 import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
+import { SearchPalette } from "./shell/SearchPalette";
+import type { SearchCommand } from "./shell/search-palette.ts";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
@@ -167,6 +169,18 @@ export function App() {
   const [providersError, setProvidersError] = useState<string | null>(null);
   /** 中卡盖着哪个面（聊天 / 设置）——与右侧面板是**两个独立状态**，不是一个枚举 */
   const [overlay, setOverlay] = useState<Overlay>(null);
+  /** 全局搜索：Cmd/Ctrl+K 与侧栏顶部入口共用这一份开关 */
+  const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLocaleLowerCase() !== "k") return;
+      event.preventDefault();
+      setSearchOpen((current) => !current);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [chatStatusOn] = useChatStatusFlag();
   /** 右侧分屏面板开哪个；两个面板互斥，同一时刻至多一个 */
   const [rightPanel, setRightPanelRaw] = useState<RightPanelKind | null>(null);
@@ -740,6 +754,23 @@ export function App() {
    */
   const mainOpenId = session.sessionId ?? session.opened?.id ?? "";
   const mainOpenMeta = session.sessions.find((m) => m.id === mainOpenId) ?? session.opened;
+  const searchWorkspaceId = mainOpenMeta?.workspaceId ?? session.workspaceId;
+  const searchWorkspace = session.workspaces.find((workspace) => workspace.id === searchWorkspaceId);
+  /** 文件搜索只扫当前会话所在的工作区；会话与工作区列表仍是全局的 */
+  const searchFiles = useCallback(async (query: string, signal: AbortSignal) => {
+    const base = { sessionId: mainOpenId === "" ? null : mainOpenId, workspaceId: searchWorkspaceId };
+    const roots = await api.files.roots(base);
+    const root = roots.find((item) => item.kind === "workspace" && item.exists);
+    if (root === undefined) return { hits: [], truncated: false };
+    const requestId = crypto.randomUUID();
+    const cancel = (): void => api.files.cancelSearch(requestId);
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await api.files.search({ ...base, requestId, root: root.path, query, limit: 200 });
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }, [mainOpenId, searchWorkspaceId]);
 
   // 切会话那一拍：把离开会话此刻的布局记下，再恢复目标会话的（没记过 = 对话为主）。
   // paperLayout 进依赖是为了让「离开时」读到当前值；同会话内布局变化时下面早退
@@ -1904,6 +1935,23 @@ export function App() {
     },
   ];
 
+  const searchCommands: SearchCommand[] = [
+    { id: "new-task", label: t.common.newTask, keywords: "new session create task 新建 会话 任务", icon: "plus", run: startNewTaskFromTools },
+    { id: "add-folder", label: t.sidebar.addFolder, keywords: "open workspace folder add 打开 添加 工作区 文件夹", icon: "folder-plus", run: session.addWorkspace },
+    { id: "settings", label: t.common.settings, keywords: "preferences config 设置 配置", icon: "settings", run: () => setOverlay("settings") },
+    { id: "toggle-sidebar", label: sidebarCollapsed ? t.sidebar.expand : t.sidebar.collapse, keywords: "sidebar panel left toggle 侧栏 收起 展开", icon: "panel-left", run: () => setSidebarCollapsed((current) => !current) },
+    { id: "files", label: t.rail.files, keywords: "files workspace 文件 工作区", icon: "folder-open", run: () => setRightPanel("files") },
+    { id: "terminal", label: t.rail.terminal, keywords: "terminal shell 终端 命令", icon: "terminal", run: () => setRightPanel("terminal") },
+    { id: "browser", label: t.rail.browser, keywords: "browser web 浏览器 网页", icon: "globe", run: () => void api.browser.open() },
+    { id: "automation", label: t.automation.title, keywords: "automation schedule 自动化 定时", icon: "alarm-clock", run: () => setRightPanel("automation") },
+    { id: "plugins", label: t.rail.plugins, keywords: "plugins abilities skills mcp 插件 能力 技能", icon: "blocks", run: () => setRightPanel("plugins") },
+    { id: "board", label: t.rail.board, keywords: "board week 看板 周", icon: "layout-dashboard", run: () => setOverlay("board") },
+    { id: "archived", label: t.sidebar.archived, keywords: "archived tasks 归档 任务", icon: "archive", run: () => {
+      setOverlay(null);
+      setShowArchived(true);
+    } },
+  ];
+
   return (
     <LocaleContext.Provider value={locale}>
     <DocPaperContext.Provider value={docPaper}>
@@ -1940,6 +1988,7 @@ export function App() {
         <Sidebar
           session={session}
           overlay={overlay}
+          onOpenSearch={() => setSearchOpen(true)}
           settingsTab={settingsTab}
           onSettingsTab={setSettingsTab}
           onOverlay={setOverlay}
@@ -2374,6 +2423,29 @@ export function App() {
           }}
         />
       </div>
+      <SearchPalette
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        commands={searchCommands}
+        sessions={session.sessions}
+        workspaces={session.workspaces}
+        fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
+        onSearchFiles={searchFiles}
+        onOpenSession={(id) => {
+          setOverlay(null);
+          void session.openSession(id);
+        }}
+        onOpenWorkspace={(id) => {
+          const workspace = session.workspaces.find((item) => item.id === id);
+          if (workspace === undefined) return;
+          setOverlay(null);
+          session.newTaskIn(workspace);
+        }}
+        onOpenFile={(path) => {
+          setOverlay(null);
+          focus.openFile(path);
+        }}
+      />
       {/* 第一次离电进省电档且在首页：不打扰的轻提示，只出一次（点「设置」去外观页改） */}
       {powerNotice && (
         <div className="power-notice" role="status">

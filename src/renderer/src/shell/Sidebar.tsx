@@ -117,6 +117,8 @@ export function Sidebar(props: {
   settingsTab: SettingsTab;
   onSettingsTab: (tab: SettingsTab) => void;
   onOverlay: (next: Overlay) => void;
+  /** 打开全局搜索（Cmd/Ctrl+K 同一个弹层） */
+  onOpenSearch: () => void;
   /**
    * Archived 子视图的开关由 App 持有（2026-09-22：入口迁到右栏
    * 底部，状态跟着入口走，侧栏只剩受控渲染）。**子视图本体仍在侧栏**：换掉
@@ -573,6 +575,10 @@ export function Sidebar(props: {
         filesBody
       ) : (
       <>
+      <button type="button" className="quiet-control sidebar-search" title={t.search.title} onClick={props.onOpenSearch}>
+        <Icon name="search" size={14} strokeWidth={1.8} />
+        <span>{t.search.action}</span>
+      </button>
       <div role="tablist" style={{ display: "flex", gap: 4 }}>
         <ModeChip icon="bot" active={props.appMode === "agent"} title={t.sidebar.agentModeTip} onClick={() => switchMode("agent")}>
           {t.sidebar.agentMode}

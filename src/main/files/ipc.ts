@@ -18,6 +18,8 @@ import {
   type PdfFile,
   type WebThumb,
   type FileRootsRequest,
+  type FileSearchRequest,
+  type FileSearchResponse,
   type FileWriteRequest,
   type FileWriteResult,
   type FsEntryFact,
@@ -34,6 +36,7 @@ import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { resolveFileRoots } from "./roots.ts";
 import { listDirectory, whitelistedPath } from "./list.ts";
+import { searchFiles } from "./search.ts";
 import { buildLineIndex, readLines } from "./lines.ts";
 import { readPdfFile, readPreview } from "./read.ts";
 import { officeChangesFromCellEdits } from "../../shared/office.ts";
@@ -50,6 +53,7 @@ import { issueMediaUrl, type MediaTokens } from "./media-stream.ts";
  */
 /** 在途的行索引请求：`<窗口 id>:<requestId>` → 它的取消控制器 */
 const pendingIndexes = new Map<string, AbortController>();
+const pendingSearches = new Map<string, AbortController>();
 
 const pendingKey = (senderId: number, requestId: string): string => `${senderId}:${requestId}`;
 
@@ -70,6 +74,24 @@ export function registerFilesIpc(
   ipcMain.handle(ipcChannels.fsList, async (_event, req: FileListRequest) => {
     const roots = await resolveFileRoots(workspaces, sessions, req);
     return listDirectory(roots, req);
+  });
+
+  /** 文件名搜索与行索引同一条取消纪律：任何 await 之前先登记，键里带发起窗口 id */
+  ipcMain.handle(ipcChannels.fsSearch, async (event, req: FileSearchRequest): Promise<FileSearchResponse> => {
+    const key = pendingKey(event.sender.id, req.requestId);
+    const controller = new AbortController();
+    pendingSearches.set(key, controller);
+    try {
+      const roots = await resolveFileRoots(workspaces, sessions, req);
+      return await searchFiles(roots, req, controller.signal);
+    } finally {
+      if (pendingSearches.get(key) === controller) pendingSearches.delete(key);
+    }
+  });
+
+  ipcMain.on(ipcChannels.fsSearchCancel, (event, requestId: unknown) => {
+    if (typeof requestId !== "string") return;
+    pendingSearches.get(pendingKey(event.sender.id, requestId))?.abort();
   });
 
   /**
