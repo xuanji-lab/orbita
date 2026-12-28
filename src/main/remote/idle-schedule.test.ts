@@ -4,7 +4,7 @@
  * 读不出 remote.json 不等于没配：照常轮询 / 排下一轮，等读得出了照样同步。
  * 时间压短：侧栏 20 ms 一拍，团队首轮 20 ms、之后 30 ms 一拍。
  */
-import { after, describe, test } from "node:test";
+import { after, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -102,6 +102,35 @@ describe("侧栏同步：没有互联电脑不轮询", () => {
     await sleep(200);
     assert.ok(reads() >= 4, `读失败之后只读了 ${String(reads())} 次`);
     service.stop();
+  });
+
+  test("一直读不出：同一句失败只记一次；换了说法、或读成功过之后再失败，再记", async () => {
+    const path = await configPath();
+    const warned: string[] = [];
+    const warn = mock.method(console, "warn", (...args: unknown[]) => void warned.push(args.map(String).join(" ")));
+    let outcome: "busy" | "denied" | "ok" = "busy";
+    const { service, reads } = sidebar(path, () => {
+      if (outcome === "ok") return Promise.resolve({ hosts: [HOST], links: [] });
+      const code = outcome === "busy" ? "EBUSY" : "EPERM";
+      return Promise.reject(Object.assign(new Error(`${code}: remote.json`), { code }));
+    });
+    try {
+      await sleep(150);
+      assert.ok(reads() >= 4, `只读了 ${String(reads())} 次`);
+      const failures = (): string[] => warned.filter((line) => line.includes("读 remote.json 失败"));
+      assert.deepEqual(failures(), ["[remote] 读 remote.json 失败：EBUSY: remote.json"]);
+      outcome = "denied";
+      await sleep(100);
+      assert.deepEqual(failures().slice(1), ["[remote] 读 remote.json 失败：EPERM: remote.json"]);
+      outcome = "ok";
+      await sleep(100);
+      outcome = "denied";
+      await sleep(100);
+      assert.deepEqual(failures().slice(2), ["[remote] 读 remote.json 失败：EPERM: remote.json"]);
+    } finally {
+      warn.mock.restore();
+      service.stop();
+    }
   });
 });
 

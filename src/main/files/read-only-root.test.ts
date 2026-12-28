@@ -1,5 +1,5 @@
 /**
- * 互联电脑文件的预览缓存是只读的根：面板的写通道（fs:write、fs:write-xlsx、docx:save、LaTeX 编译 / 清理 / 批注 / 备份）
+ * 互联电脑文件的预览缓存是只读的根：面板的写通道（fs:write、fs:write-xlsx、docx:save、office:revert、cite:save、LaTeX 编译 / 清理 / 批注 / 备份 / 项目设置）
  * 落在它里面一律拒，错误是只读那一种（EACCES）；读与预览照旧。缓存目录在这里是普通可写目录：只读由写通道判，
  * 不靠文件权限（Windows 上目录只读位挡不住新建与 rename），所以这些测试在哪个平台上都一样。
  *
@@ -8,12 +8,13 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mock } from "node:test";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import { contentHash, type FileListRequest, type FilePreview, type FileWriteResult } from "../../shared/files.ts";
 import { latexChannels } from "../../shared/latex.ts";
+import { citeChannels } from "../../shared/cite.ts";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 mock.module("electron", {
@@ -36,6 +37,8 @@ const { refuseReadOnlyWrite, setRemotePreviewRoot } = await import("./roots.ts")
 const { registerFilesIpc } = await import("./ipc.ts");
 const { registerDocxIpc } = await import("../docx/ipc.ts");
 const { registerLatexIpc } = await import("../latex/ipc.ts");
+const { registerOfficeIpc } = await import("../office/ipc.ts");
+const { registerCiteIpc } = await import("../cite/ipc.ts");
 const { MediaTokens } = await import("./media-stream.ts");
 const { SessionStore } = await import("../session/store.ts");
 const { WorkspaceStore } = await import("../workspace/store.ts");
@@ -65,6 +68,7 @@ before(async () => {
     await writeFile(join(root, "draft.docx"), "不是真的 Word");
     await writeFile(join(root, "paper", "main.tex"), "\\documentclass{article}\\begin{document}x\\end{document}\n");
     await writeFile(join(root, "paper", "main.pdf"), "%PDF-1.4\n");
+    await writeFile(join(root, "paper", "refs.bib"), "% 原来的文献库\n");
   }
   const workspaces = new WorkspaceStore(dir, join(dir, "Orbita"));
   const sessions = new SessionStore(join(dir, "sessions"), join(dir, "workbenches"));
@@ -82,6 +86,8 @@ before(async () => {
     probeEnvironment: async () => ({ latexmk: null }),
   };
   registerLatexIpc(runner as never, workspaces, sessions, { read: async () => ({}) } as never);
+  registerOfficeIpc({ settings: { read: async () => ({}) } as never, sessions, workspaces, backupRoot: join(dir, "office-backups") });
+  registerCiteIpc(workspaces, sessions);
   setRemotePreviewRoot(cache);
 });
 
@@ -138,9 +144,37 @@ describe("预览缓存是只读的根：写通道拒，读照旧", () => {
       await assert.rejects(call(channel, req), /EACCES/, channel);
     }
     assert.deepEqual(ran, []);
-    assert.deepEqual((await readdir(join(cache, "paper"))).sort(), ["main.pdf", "main.tex"]);
+    assert.deepEqual((await readdir(join(cache, "paper"))).sort(), ["main.pdf", "main.tex", "refs.bib"]);
     await call(latexChannels.compile, { ...context, root: workspace, path: join(workspace, "paper", "main.tex") });
     assert.deepEqual(ran, ["compile"]);
+  });
+
+  test("LaTeX 改项目设置（latex:configure）：拒，不写项目配置；工作区里照常写", async () => {
+    const context = { sessionId: null, workspaceId: null, root: cache, path: join(cache, "paper", "main.tex") };
+    await assert.rejects(call(latexChannels.configure, { ...context, main: "main.tex", compileOnSave: true }), /EACCES/);
+    assert.deepEqual((await readdir(join(cache, "paper"))).sort(), ["main.pdf", "main.tex", "refs.bib"]);
+    const own = await call<{ ok: boolean }>(latexChannels.configure, { ...context, root: workspace, path: join(workspace, "paper", "main.tex"), main: "main.tex", compileOnSave: true });
+    assert.equal(own.ok, true);
+    assert.notDeepEqual((await readdir(join(workspace, "paper"))).sort(), ["main.pdf", "main.tex", "refs.bib"]);
+  });
+
+  test("插入引文（cite:save）：拒，.bib 不动、不多出文件", async () => {
+    const context = { sessionId: null, workspaceId: null, root: cache, path: join(cache, "paper", "main.tex") };
+    const candidate = { source: "crossref", title: "A Paper", authors: [], year: "2024", venue: null, doi: "10.1000/xyz", arxivId: null, type: "article", volume: null, pages: null, primaryClass: null };
+    await assert.rejects(call(citeChannels.save, { context, candidate }), /EACCES/);
+    assert.equal(await readFile(join(cache, "paper", "refs.bib"), "utf8"), "% 原来的文献库\n");
+    assert.deepEqual((await readdir(join(cache, "paper"))).sort(), ["main.pdf", "main.tex", "refs.bib"]);
+  });
+
+  test("Office 回退（office:revert）：拒（EACCES），不当成「没有会话」那种普通失败，文件不动", async () => {
+    const target = join(cache, "draft.docx");
+    await assert.rejects(call(ipcChannels.officeRevert, at(cache, target)), (error: Error) => {
+      assert.equal((error as Error & { code?: string }).code, "EACCES");
+      return true;
+    });
+    assert.equal(await readFile(target, "utf8"), "不是真的 Word");
+    const own = await call<{ ok: boolean; failure?: { code: string } }>(ipcChannels.officeRevert, at(workspace, join(workspace, "draft.docx")));
+    assert.equal(own.failure?.code, "no-session");
   });
 
   test("读与预览照旧：fs:read 读得到缓存里的文件", async () => {
@@ -156,6 +190,14 @@ describe("refuseReadOnlyWrite：按真实路径判", () => {
     await assert.rejects(refuseReadOnlyWrite(cache), /EACCES/);
     await refuseReadOnlyWrite(join(workspace, "notes.txt"));
     await refuseReadOnlyWrite(`${cache}-sibling/file.txt`);
+  });
+
+  test("经链接进到缓存里、目标还不存在（新建文件）：按上级的真实路径判，也拒", async () => {
+    const alias = join(dir, "alias-to-cache");
+    await symlink(cache, alias, "junction");
+    await assert.rejects(refuseReadOnlyWrite(join(alias, "new-file.txt")), /EACCES/);
+    await assert.rejects(refuseReadOnlyWrite(join(alias, "new", "deeper.txt")), /EACCES/);
+    await assert.rejects(refuseReadOnlyWrite(join(alias, "notes.txt")), /EACCES/);
   });
 
   test("经 .. 绕回缓存里的写法也拒", async () => {

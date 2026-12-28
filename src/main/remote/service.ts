@@ -83,6 +83,8 @@ export class RemoteService {
   private readonly notesCache = new Map<string, HostNotes>();
   private readonly seen: NotesSeenStore;
   private readonly unwatchConfig: () => void;
+  /** 上一次读 remote.json 失败的那句：一样的失败每 5 秒一拍，只记一次 */
+  private readFailure: string | null = null;
 
   constructor(deps: RemoteServiceDeps) {
     this.seen = new NotesSeenStore(deps.notesSeenPath ?? join(dirname(deps.configPath), "remote-notes-seen.json"));
@@ -286,10 +288,13 @@ export class RemoteService {
       config = await this.deps.loadConfig();
     } catch (error) {
       // 读配置本身失败（磁盘错误、杀毒软件一时占着等）：保留现状，本轮不推；读不出不等于没配，轮询照旧
-      console.warn(`[remote] 读 remote.json 失败：${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== this.readFailure) console.warn(`[remote] 读 remote.json 失败：${message}`);
+      this.readFailure = message;
       this.pace(true);
       return this.snapshot;
     }
+    this.readFailure = null;
     this.pace(config !== null && config.hosts.length > 0);
     if (config === null) {
       if (!this.synced || this.snapshot !== null) {
