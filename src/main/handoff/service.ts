@@ -9,6 +9,8 @@
  * 纯核：不 import electron，node --test 直接加载。
  */
 import { randomBytes, randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
 import { channelStatus, type ChannelMessage } from "../../shared/channel.ts";
 import {
@@ -633,7 +635,7 @@ export class HandoffService {
     if (report === undefined || report.consumed) return;
     const parent = await this.deps.sessions.readMeta(record.parentId);
     if (parent === null) {
-      await this.deps.store.update((list) => list.filter((other) => other.id !== record.id));
+      if (await parentGone(this.deps.sessions, record.parentId)) await this.deps.store.update((list) => list.filter((other) => other.id !== record.id));
       return;
     }
     const key = { parentId: record.parentId, childId: record.id };
@@ -656,7 +658,7 @@ export class HandoffService {
       if (report === undefined || report.consumed) continue;
       const parent = await this.deps.sessions.readMeta(record.parentId);
       if (parent === null) {
-        await this.deps.store.update((list) => list.filter((other) => other.id !== record.id));
+        if (await parentGone(this.deps.sessions, record.parentId)) await this.deps.store.update((list) => list.filter((other) => other.id !== record.id));
         continue;
       }
       const key = { parentId: record.parentId, childId: record.id };
@@ -672,7 +674,7 @@ export class HandoffService {
   private async dropOrphans(records: readonly HandoffRecord[]): Promise<void> {
     const gone = new Set<string>();
     for (const parentId of new Set(records.map((record) => record.parentId))) {
-      if ((await this.deps.sessions.readMeta(parentId)) === null) gone.add(parentId);
+      if ((await this.deps.sessions.readMeta(parentId)) === null && (await parentGone(this.deps.sessions, parentId))) gone.add(parentId);
     }
     if (gone.size > 0) await this.deps.store.update((list) => list.filter((record) => !gone.has(record.parentId)));
   }
@@ -691,6 +693,29 @@ export class HandoffService {
 
   async hasRunning(): Promise<boolean> {
     return (await this.deps.store.list()).some((record) => record.state === "running");
+  }
+}
+
+/**
+ * 母会话确实删了：它的 meta 与日志都不在了（session store 的 remove 删的就是这两样，同目录 `<id>.meta.json` / `<id>.jsonl`）。
+ * readMeta 回 null 还可能是权限、坏 JSON、一时读不到：那些都不算，留到下一轮
+ */
+async function parentGone(sessions: HandoffDeps["sessions"], parentId: string): Promise<boolean> {
+  let log: string;
+  try {
+    log = sessions.recordPath(parentId);
+  } catch {
+    return false;
+  }
+  return (await absent(log)) && (await absent(join(dirname(log), `${parentId}.meta.json`)));
+}
+
+async function absent(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return false;
+  } catch (cause) {
+    return isNotFound(cause);
   }
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
@@ -19,6 +19,9 @@ import { HandoffStore } from "./store.ts";
 
 const PARENT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const OTHER_PARENT = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+/** 靠 chmod 造「读不了 / 写不进」：Windows 上 chmod 不拦，root 下也不拦 */
+const CHMOD_DENIES: string | false =
+  process.platform === "win32" ? "Windows 上 chmod 拦不住读写" : process.getuid?.() === 0 ? "root 下 chmod 拦不住读写" : false;
 
 function meta(id: string, patch: Partial<SessionMeta> = {}): SessionMeta {
   return {
@@ -389,6 +392,50 @@ describe("交回", () => {
     assert.deepEqual(await svc.views(PARENT), []);
     assert.deepEqual(cloud.stopped, []);
     assert.deepEqual(cloud.asked, []);
+  });
+
+  it("发起会话的 meta 一次读不出来（坏 JSON、权限）不算删了：在跑的照常问，下一轮读得出来照常交回", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    await mkdir(join(dir, "sessions"), { recursive: true });
+    await writeFile(join(dir, "sessions", `${PARENT}.meta.json`), "{ 写到一半", "utf8");
+    metas.delete(PARENT);
+    assert.equal(await svc.checkAll(true), true);
+    assert.deepEqual(cloud.asked, ["turn-1"]);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "done");
+    assert.equal(reports().length, 0);
+    assert.equal((await svc.pending()).length, 1);
+    metas.set(PARENT, meta(PARENT));
+    await svc.checkAll(true);
+    assert.equal((await svc.pending())[0]?.childId, id);
+  });
+
+  it("meta 不在、日志还在（删到一半，或 meta 被挪走）：不算删了", async () => {
+    const svc = service();
+    await startOne(svc);
+    await mkdir(join(dir, "sessions"), { recursive: true });
+    await appendFile(join(dir, "sessions", `${PARENT}.jsonl`), "");
+    metas.delete(PARENT);
+    assert.equal(await svc.checkAll(true), true);
+    assert.equal((await svc.views(PARENT)).length, 1);
+    assert.deepEqual(cloud.asked, ["turn-1"]);
+  });
+
+  it("会话目录整个读不了（权限）：看不出在不在，不算删了", { skip: CHMOD_DENIES }, async () => {
+    const svc = service();
+    await startOne(svc);
+    await mkdir(join(dir, "sessions"), { recursive: true });
+    await chmod(join(dir, "sessions"), 0o000);
+    metas.delete(PARENT);
+    try {
+      assert.equal(await svc.checkAll(true), true);
+      assert.equal((await svc.views(PARENT)).length, 1);
+    } finally {
+      await chmod(join(dir, "sessions"), 0o700);
+    }
   });
 });
 
