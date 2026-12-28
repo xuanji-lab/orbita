@@ -13,6 +13,7 @@ import { decodeInviteCode } from "../../shared/invite-code.ts";
 import type { CloudInviteRedeemResult } from "../../shared/remote-setup.ts";
 import type { CloudTeams } from "../../shared/remote-team.ts";
 import { loadRemoteConfig, saveRemoteConfig } from "./config.ts";
+import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { inviteKeyPair } from "./invite-keys.ts";
 import { redeemOutcome, takenByAnother } from "./invite-redeem.ts";
 import type { LocalRunResult } from "./local-run.ts";
@@ -38,6 +39,8 @@ function ed25519(seed: number): string {
 const ALEX_KEY = ed25519(1);
 const SAM_KEY = ed25519(2);
 const JO_KEY = ed25519(3);
+const LEE_KEY = ed25519(5);
+const KAI_KEY = ed25519(6);
 const OLD_HELPER = "helper-000000000000.py";
 
 interface Computer {
@@ -311,6 +314,37 @@ describe("团队的邀请码：全队一次", { skip: POSIX_ONLY }, () => {
     assert.equal(removed.removed[0]?.unkeyed?.includes(removed.self) ?? false, false, "labbox deleted Jo's key itself: not 'no key found' there");
     ok(await sam.service.sync());
     for (const at of [gpu, lab]) assert.deepEqual(await roster(at), ["Alex", "Sam"], at.ssh);
+  });
+
+  test("抢输的人自己 team-put 到 labbox、在那里被移走：同一次里，labbox 上另一份码的输家（登记了、没起名）那一行钥也删掉", async () => {
+    const { gpu, lab, computers, alex, teamId, code } = await setup();
+    const second = ok(await alex.service.inviteCreate(teamId)).code;
+    ok(await redeem(gpu, code, SAM_KEY));
+    ok(await redeem(gpu, second, LEE_KEY));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    ok(await redeem(lab, code, JO_KEY));
+    ok(await redeem(lab, second, KAI_KEY));
+    const jo = await device(computers, JO_KEY, code);
+    ok(await joinAt(lab, "Jo", jo));
+    assert.deepEqual(await roster(lab), ["Alex", "Jo"]);
+
+    const alexStored = (await alex.service.snapshot()).teams[0];
+    assert.ok(alexStored?.me !== null && alexStored !== undefined);
+    const gpuHelper = await ensureHelper(gpu.rig.exec, gpu.ssh);
+    const fromGpu = await callHelper<{ closedInvites: unknown }>(gpu.rig.exec, gpu.ssh, gpuHelper, { cmd: "team-put", args: { identityId: alexStored.me, keys: [ALEX_KEY], team: alexStored.record } });
+    const joStored = (await jo.service.snapshot()).teams[0];
+    assert.ok(joStored?.me !== null && joStored !== undefined);
+    const labHelper = await ensureHelper(lab.rig.exec, lab.ssh);
+    await assert.rejects(
+      callHelper(lab.rig.exec, lab.ssh, labHelper, { cmd: "team-put", args: { identityId: joStored.me, keys: [JO_KEY], team: joStored.record, closedInvites: fromGpu.closedInvites } }),
+      (error: unknown) => error instanceof HelperCallError && error.code === "removed",
+    );
+    const keys = await authorized(lab);
+    assert.equal(keys.includes(bodyOf(JO_KEY)), false);
+    assert.equal(keys.includes(bodyOf(KAI_KEY)), false);
+    assert.equal(keys.includes(bodyOf(ALEX_KEY)), true);
+    assert.deepEqual(await roster(lab), ["Alex"]);
+    assert.equal((await authorized(gpu)).includes(bodyOf(SAM_KEY)), true);
   });
 
   test("抢输的人自己的同步碰到一台知道更早那一次、又放他进去的电脑（这里直接把他的钥放进 gpubox）：那台照样把他移走、写下来，他这次加入被告知 used", async () => {
