@@ -15,7 +15,7 @@
  *
  * 删副本是这个服务对别人视图唯一的破坏性动作，只认正面证据：本地 meta 在且写着归到了别的工作区 / 不是根会话
  * （归档不算）；本地 meta 与日志都不在盘上了；用户停止共享。「运行时没了 / 换了」「内存索引里没有」「配置读不出来」
- * 「正在退出」都不是证据。运行时一旦作废，它在飞的那一次不再发起任何助手调用：否则退出时在飞的对账回来，
+ * 「正在退出」「meta 旁的 guard 读不出来」都不是证据。运行时一旦作废，它在飞的那一次不再发起任何助手调用：否则退出时在飞的对账回来，
  * 会按「已不在 runtimes 里」把这个关联的全部副本删光。
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -57,6 +57,8 @@ interface MirrorSessionSource {
   readMeta(id: string): Promise<SessionMeta | null>;
   /** 聊天自己的文件夹（工作台）：读它里面的结果照传，读附上的文件的结果不传。缺席 = 聊天里读文件的结果一律不传 */
   workbenchPath?(id: string): string;
+  /** meta 旁的 guard 读不出来的会话（meta-guard.ts）：它们读出来的「留在本地」、缺了的 openedRefs 都不算删副本的证据 */
+  unknownGuards?(): ReadonlySet<string>;
 }
 
 /** openOnSend / openOnLinked 写 meta 用 */
@@ -1605,7 +1607,8 @@ export class MirrorService {
     const meta = this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id)) ?? undefined;
     if (meta !== undefined) {
       if (rt.link.pendingUnlink) return "keep"; // 停止共享中：整个关联一起删，不逐条动
-      return this.targetsOf(meta).has(rt) ? "share" : "leave";
+      if (this.targetsOf(meta).has(rt)) return "share";
+      return this.guardUnsure(rt, id) ? "keep" : "leave";
     }
     // meta 不在：只有日志也不在了才算删了（store.remove 删的就是这两样）
     try {
@@ -1615,6 +1618,12 @@ export class MirrorService {
       if (isNotFound(error)) return "gone";
       throw error;
     }
+  }
+
+  /** 它自己的 guard 读不出来；或它是经引用传的副本、而有哪条会话的 guard 读不出来（引用它的那条可能就是，openedRefs 看不全） */
+  private guardUnsure(rt: LinkRuntime, id: string): boolean {
+    const unknown = this.deps.sessions.unknownGuards?.() ?? new Set<string>();
+    return unknown.has(id) || (unknown.size > 0 && rt.cloud?.get(id)?.referred === true);
   }
 
   private async call(rt: LinkRuntime | null, host: RemoteHostConfig, cmd: string, args: Record<string, unknown>, body?: string): Promise<unknown> {

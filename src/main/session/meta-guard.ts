@@ -5,7 +5,7 @@
  *
  * 规矩（SessionStore.writeMeta 守着）：先写它、再写 meta，它写不成 meta 就不写。于是两次写之间崩了，盘上至多是
  * 「它新、meta 旧」：设「留在本地」时它已记着，清的时候 meta 还记着——两头都还是留在本地。
- * 读不出来（坏了、没权限）= 不知道：按留在本地读，不当「什么都没记」。
+ * 读不出来（坏了、没权限）= 不知道：按留在本地读，不当「什么都没记」；也不拿它当删共享副本的理由（MirrorService 的 verdictOf）。
  */
 import type { SessionMeta } from "../../shared/session.ts";
 

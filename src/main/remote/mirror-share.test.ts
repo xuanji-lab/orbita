@@ -25,6 +25,7 @@ import { MirrorService } from "./mirror.ts";
 import { LinkedReferrerSweep } from "./linked-referrers.ts";
 import { RemoteService } from "./service.ts";
 import { CloudSetupService } from "./setup-service.ts";
+import type { InterconnectSwitch } from "./interconnect-switch.ts";
 import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
@@ -186,6 +187,7 @@ async function makeHarness(): Promise<Harness> {
       readMeta: async (id) => (harness.hiddenMeta.has(id) ? null : store.readMeta(id)),
       recordPath: (id) => store.recordPath(id),
       workbenchPath: (id) => store.workbenchPath(id),
+      unknownGuards: () => store.unknownGuards(),
     },
     writer: harness.store,
     hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
@@ -1197,6 +1199,23 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual((await loadRemoteConfig(h.configPath))?.links, []);
   });
 
+  /** 同一个家、同一份 remote.json 上另起一个上传服务（重启 / 互联关着），评论照样收进 h.localComments */
+  function another(store: SessionStore, extra: { interconnect?: InterconnectSwitch; now?: () => number; views?: (views: CloudLinkView[]) => void } = {}): MirrorService {
+    return new MirrorService({
+      configPath: h.configPath,
+      sessions: store,
+      writer: store,
+      hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
+      clientVersion: "0.0.0-test",
+      exec: h.exec,
+      onChange: (views) => extra.views?.(views),
+      takeBack: (link, notes) => keepTakenBack(h.localComments, notes, link, null),
+      tuning: FAST,
+      ...(extra.interconnect === undefined ? {} : { interconnect: extra.interconnect }),
+      ...(extra.now === undefined ? {} : { now: extra.now }),
+    });
+  }
+
   test("收回的评论第一次没写进本机盘：重试不当成已经收下、不请助手删；盘好了才删，重开读得到", async () => {
     const linkId = await twoShared();
     const theirs = await post(SAM, linkId, S1, "队友的");
@@ -1262,6 +1281,33 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
     } finally {
       logged.mock.restore();
+    }
+  });
+
+  test("根会话的 guard 坏了（它记着 openedRefs）：重启之后不因此删共享副本（它与它引用开的那条），坏的那份留档并记日志", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledIdle();
+    await h.mirror.stop();
+    const dir = join(h.rig.root, "local", "sessions");
+    await writeFile(join(dir, `${S1}.guard.json`), "{坏了");
+    const warned = mock.method(console, "warn", () => undefined);
+    const store = new SessionStore(dir);
+    let views: CloudLinkView[] = [];
+    const mirror = another(store, { views: (next) => (views = next) });
+    const since = h.calls.length;
+    try {
+      await mirror.start();
+      await waitFor(async () => views[0]?.state === "synced", 8000, "synced after restart");
+      await sleep(200);
+      assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort());
+      assert.ok(!h.calls.slice(since).includes("mirror-remove") && !h.calls.slice(since).includes("comment-collect"));
+      assert.ok((await readdir(dir)).some((name) => name.startsWith(`${S1}.guard.json.damaged-`)), "坏的那份留在旁边");
+      assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(`${S1}.guard.json`)), "日志里说了一次");
+    } finally {
+      warned.mock.restore();
+      await mirror.stop();
     }
   });
 
