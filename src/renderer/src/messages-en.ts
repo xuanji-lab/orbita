@@ -1619,6 +1619,7 @@ export const en = {
       general: "General",
       guide: "Guide",
       latex: "LaTeX paper",
+      office: "Office files",
       providers: "Providers",
       migration: "Migration",
       browser: "Browser",
