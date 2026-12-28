@@ -51,9 +51,9 @@ describe("设置页签：新手引导是「通用」之后的独立一页", () =
 });
 
 describe("设置导航：哪些页签跟开关走", () => {
-  test("「功能」常驻在「偏好」之后；LaTeX 跟「论文工具」、浏览器跟「浏览器」、电脑使用跟实验开关", () => {
+  test("「功能」常驻在「布局」之后；LaTeX 跟「论文工具」、浏览器跟「浏览器」、电脑使用跟实验开关", () => {
     const ids = SETTINGS_TABS.map((tab) => tab.id);
-    assert.equal(ids[ids.indexOf("preferences") + 1], "features");
+    assert.equal(ids[ids.indexOf("layout") + 1], "features");
     assert.equal(zh.settings.tabs.features, "功能");
     assert.equal(en.settings.tabs.features, "Features");
     const on = { computerUse: true, paper: true, browser: true };
@@ -64,5 +64,42 @@ describe("设置导航：哪些页签跟开关走", () => {
     assert.ok(ids.filter((id) => id !== "browser").every((id) => settingsTabShown(id, { ...on, browser: false })));
     assert.equal(settingsTabShown("memory", { computerUse: false, paper: false, browser: false }), true);
     assert.equal(settingsTabShown("features", { computerUse: false, paper: false, browser: false }), true);
+  });
+});
+
+describe("设置导航：「布局」页签", () => {
+  test("在「偏好」之后、「功能」之前，常驻", () => {
+    const ids = SETTINGS_TABS.map((tab) => tab.id);
+    assert.equal(ids[ids.indexOf("preferences") + 1], "layout");
+    assert.equal(ids[ids.indexOf("layout") + 1], "features");
+    assert.equal(settingsTabShown("layout", { computerUse: false, paper: false, browser: false }), true);
+    assert.equal(zh.settings.tabs.layout, "布局");
+    assert.equal(en.settings.tabs.layout, "Layout");
+  });
+
+  test("图标是 panels-top-left，别的页签与功能都没用它，Icon.tsx 里登记过", () => {
+    const layout = SETTINGS_TABS.find((tab) => tab.id === "layout");
+    assert.equal(layout?.icon, "panels-top-left");
+    assert.equal(SETTINGS_TABS.filter((tab) => tab.icon === "panels-top-left").length, 1);
+    assert.ok(!(Object.values(FEATURE_ICON) as string[]).includes("panels-top-left"));
+    const icons = readFileSync(new URL("../../shell/Icon.tsx", import.meta.url), "utf8");
+    assert.match(icons, /"panels-top-left": panelsTopLeft,/);
+  });
+
+  test("指向这三项设置的地方都说「布局」，不再说「通用」或「外观」", () => {
+    const places = [
+      "../../App.tsx",
+      "../context/chat-status-flag.ts",
+      "../chat/process-view-context.ts",
+      "../../shell/Sidebar.tsx",
+      "../../messages-zh.ts",
+      "../../messages-en.ts",
+    ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8"));
+    const stale = /(通用|外观|General|Appearance)\s*›\s*(过程显示|互联在侧栏里|状态卡|Agent's work|Interconnect in the sidebar|Status card)|「状态」卡（设置 › 外观/;
+    for (const text of places) assert.doesNotMatch(text, stale);
+    assert.match(places[0] ?? "", /「状态」卡（设置 › 布局里的开关）/);
+    assert.match(places[1] ?? "", /设置 › 布局里那一行切它/);
+    assert.match(places[2] ?? "", /设置 › 布局 › 过程显示/);
+    assert.match(places[3] ?? "", /设置 › 布局 › 互联在侧栏里/);
   });
 });

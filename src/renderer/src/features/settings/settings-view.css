@@ -1108,3 +1108,218 @@ a.exp-pr:hover {
   grid-column: 1 / -1;
   height: 240px;
 }
+
+/* ===== 布局页签的图卡行（LayoutSettings.tsx，卡壳同 Theme 行的 .theme-card*） =====
+ * 行改成可折的 flex：名字旁放得下一整行卡就并排，放不下时整组卡落到名字下面一行，
+ * 卡自己永不折行（三张 / 两张总在一行上）。 */
+.set-row.set-picture-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-4);
+  row-gap: var(--space-3);
+}
+
+.set-row.set-picture-row > .set-row-ctl {
+  margin-left: auto;
+  width: auto;
+}
+
+.picture-card-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+/* 名字长过卡宽（en「With this computer」）就在卡宽里折成两行、居中 */
+.picture-card-row .theme-card-name {
+  text-align: center;
+}
+
+/* 缩略图：一切颜色取当前主题的 token。线条不用 --color-border-*（暗主题下几乎看不见，
+ * 见 .compact-viz），用 tertiary 文字色按比例混入透明。 */
+.layout-thumb {
+  --thumb-ink: color-mix(in srgb, var(--color-text-tertiary) 60%, transparent);
+  --thumb-ink-soft: color-mix(in srgb, var(--color-text-tertiary) 32%, transparent);
+  width: 100%;
+  height: 100%;
+  display: flex;
+  background: var(--color-bg-panel);
+}
+
+.layout-thumb-side {
+  width: 40%;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--color-bg-sidebar);
+  border-right: 1px solid var(--color-border-subtle);
+}
+
+.layout-thumb-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  padding: var(--space-1) var(--space-1-5);
+}
+
+.layout-thumb-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  width: 100%;
+  min-width: 0;
+}
+
+.layout-thumb-column[data-column="center"] {
+  width: 72%;
+  margin: 0 auto;
+}
+
+.layout-thumb-column[data-column="start"] {
+  width: 56%;
+}
+
+.layout-thumb-line {
+  flex: none;
+  height: 2.5px;
+  border-radius: var(--radius-pill);
+  background: var(--thumb-ink);
+}
+
+.layout-thumb-line-meta {
+  height: 2px;
+  background: var(--thumb-ink-soft);
+}
+
+.layout-thumb-bubble {
+  flex: none;
+  align-self: flex-end;
+  width: 44%;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-default);
+}
+
+.layout-thumb-head {
+  flex: none;
+  height: 5px;
+  border-radius: 1.5px;
+  background: var(--color-bg-muted);
+}
+
+.layout-thumb-box {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border-default);
+  border-radius: 2px;
+  background: var(--color-bg-panel);
+}
+
+.layout-thumb-box-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 1px var(--space-0-5);
+}
+
+.layout-thumb-box-row + .layout-thumb-box-row {
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.layout-thumb-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+
+.layout-thumb-icon {
+  flex: none;
+  width: 3px;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--thumb-ink);
+}
+
+.layout-thumb-chips {
+  display: flex;
+  gap: var(--space-0-5);
+}
+
+.layout-thumb-chip {
+  width: 22%;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--thumb-ink-soft);
+}
+
+.layout-thumb-label {
+  flex: none;
+  width: 34%;
+  height: 2.5px;
+  margin-top: 1px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-secondary);
+  opacity: 0.7;
+}
+
+.layout-thumb-segments {
+  flex: none;
+  display: flex;
+  gap: 1px;
+  height: 7px;
+  padding: 1px;
+  border-radius: 2px;
+  background: var(--color-bg-muted);
+}
+
+.layout-thumb-segments > span {
+  flex: 1;
+  border-radius: 1.5px;
+}
+
+.layout-thumb-segments > .layout-thumb-segment-on {
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-default);
+}
+
+.layout-thumb-composer {
+  flex: none;
+  height: 9px;
+  margin-top: auto;
+  border-radius: 2.5px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-panel);
+}
+
+.layout-thumb-status {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 30%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border-radius: 2.5px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-panel);
+  box-shadow: var(--shadow-card);
+}
+
+.layout-thumb-status-row {
+  height: 2.5px;
+  border-radius: var(--radius-pill);
+  background: var(--thumb-ink);
+}
+
+.layout-thumb-status-row:last-child {
+  width: 64%;
+  background: var(--thumb-ink-soft);
+}

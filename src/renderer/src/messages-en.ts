@@ -1629,6 +1629,7 @@ export const en = {
       "computer-use": "Computer use",
       cloud: "Interconnect",
       preferences: "Preferences",
+      layout: "Layout",
       features: "Features",
     },
     preferences: {
@@ -1784,10 +1785,10 @@ export const en = {
     pastedCollapseAria: "Collapse pasted text",
     pastedCollapseInfo:
       "Large pastes fold into an inline chip at the cursor; click to expand and edit in place · off pastes large text straight into the box as plain text",
+    layoutChatGroup: "Conversation",
+    layoutSidebarGroup: "Sidebar",
     processView: "Agent's work",
     processViewAria: "How the agent's thinking and tool calls show",
-    processViewInfo:
-      "By part: one line per turn, open it while it works and it grows live; opened after it's done it groups into parts · Flat: one line per turn, opened it lists every step · Every step: each thought and tool call on its own row",
     processViewChapters: "By part",
     processViewFlat: "Flat",
     processViewSteps: "Every step",
@@ -4507,7 +4508,8 @@ export const en = {
     byChild: (title: string) => `Made by sub-session “${title}”`,
     pages: (n: number) => `${n} pages`,
     toggleName: "Status card",
-    toggleInfo: "Show the status card at the top right of the conversation: goal, progress with sub-sessions, what is running, outputs and memory.",
+    toggleHidden: "Hidden",
+    toggleShown: "Shown",
     foldKids: "Collapse",
     resize: "Drag to resize the status card",
     groups: { slides: "Slides", doc: "Documents", web: "Web pages", pdf: "PDFs", image: "Images", video: "Videos", audio: "Audio", board: "Boards", file: "Other files" },

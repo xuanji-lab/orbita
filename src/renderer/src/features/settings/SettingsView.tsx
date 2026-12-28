@@ -57,6 +57,7 @@ import { formatDay } from "./migration-groups.ts";
 import { MigrationView } from "./MigrationView";
 import { GuideSettings } from "./GuideSettings";
 import { PreferencesSettings } from "./PreferencesSettings";
+import { LayoutSettings } from "./LayoutSettings";
 import { FeaturesSettings, MemoryOffNotice } from "./FeaturesSettings";
 import { LatexSettings } from "./LatexSettings";
 import { SettingGroup, SettingRow } from "./SettingRow";
@@ -66,7 +67,6 @@ import { Segmented, SelectButton, Switch } from "./SettingControls";
 import { WallFactsMenu, WallGroupHead, WallSearch, WallToolbar } from "./WallToolbar";
 import { matchesQuery, panelUsageItems } from "./wall-toolbar.ts";
 import { UpdateCard } from "./UpdateCard";
-import { useChatStatusFlag } from "../context/chat-status-flag.ts";
 import { ProvidersView } from "./ProvidersView";
 import { ThemePicker } from "./ThemeCard";
 import { EXPERIMENTAL_FEATURES, pullRequestUrl, type ExperimentalFeature } from "../../experimental-features.ts";
@@ -87,7 +87,7 @@ import { intentChannelUnavailable } from "@shared/intent-lab";
 import { THINKING_LEVELS } from "@shared/thinking";
 import { panelUsageRows, type PanelUsageSnapshot } from "@shared/panel-usage";
 import { COMMIT_TRAILER, prAttributionLine } from "@shared/attribution";
-import { effectiveLanguage, galaxyBatterySaverOf, GALAXY_DUST_DENSITIES, galaxyDustDensityOf, type GalaxyDustDensity, GALAXY_TILT, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, LANGUAGES, type Language, type ModelPair, sidebarInterconnectOf, type SidebarInterconnectLayout } from "@shared/settings";
+import { effectiveLanguage, galaxyBatterySaverOf, GALAXY_DUST_DENSITIES, galaxyDustDensityOf, type GalaxyDustDensity, GALAXY_TILT, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, LANGUAGES, type Language, type ModelPair } from "@shared/settings";
 import { HomeGalaxy } from "../chat/HomeGalaxy.tsx";
 import type { GalaxySpec } from "../chat/galaxy.ts";
 
@@ -244,6 +244,10 @@ export function SettingsView(props: {
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
           <PreferencesSettings settings={props.settings} workspaces={props.workspaces} onChange={props.onSettingsChange} />
         </div>
+      ) : props.tab === "layout" ? (
+        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
+          <LayoutSettings settings={props.settings} onChange={props.onSettingsChange} />
+        </div>
       ) : props.tab === "features" ? (
         <FeaturesSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "plugins" ? (
@@ -380,8 +384,6 @@ function General(props: {
   const pastedCollapse = props.settings.collapsePastedText ?? true;
   // 完成提示音：缺席 = 响（这个提醒的价值在人不在跟前时也成立；只管声音，卡片与未读不受它影响）
   const completionSound = props.settings.completionSound ?? true;
-  // 过程显示：缺席 = 一轮一行（2026-10-30）
-  const processView = props.settings.processView ?? "chapters";
 
   const catalog = useBuiltinCatalog();
   const usable = usableProviders(props.providers);
@@ -472,7 +474,6 @@ function General(props: {
             onChange={(language) => props.onChange({ language })}
           />
         </SettingRow>
-        <ChatStatusToggle />
         <SettingRow
           name={t.settings.galaxyTilt}
           info={t.settings.galaxyTiltInfo}
@@ -665,32 +666,6 @@ function General(props: {
             onChange={(next) => props.onChange({ planFirst: next })}
           />
         </SettingRow>
-        <SettingRow name={t.settings.processView} info={t.settings.processViewInfo}>
-          <Segmented
-            label={t.settings.processViewAria}
-            value={processView}
-            options={[
-              { value: "chapters" as const, label: t.settings.processViewChapters },
-              { value: "flat" as const, label: t.settings.processViewFlat },
-              { value: "steps" as const, label: t.settings.processViewSteps },
-            ]}
-            onChange={(next) => props.onChange({ processView: next })}
-          />
-        </SettingRow>
-        {/* 同「子会话的模型」：功能关着时这一行不出现（只有互联开着、侧栏里有团队卡片时它才起作用） */}
-        {featureOn(props.settings, "interconnect") && (
-          <SettingRow name={t.settings.sidebarInterconnect}>
-            <Segmented<SidebarInterconnectLayout>
-              label={t.settings.sidebarInterconnect}
-              value={sidebarInterconnectOf(props.settings)}
-              options={[
-                { value: "together", label: t.settings.sidebarInterconnectTogether },
-                { value: "apart", label: t.settings.sidebarInterconnectApart },
-              ]}
-              onChange={(sidebarInterconnect) => props.onChange({ sidebarInterconnect })}
-            />
-          </SettingRow>
-        )}
         <SettingRow
           name={t.settings.pastedCollapse}
           info={t.settings.pastedCollapseInfo}
@@ -2068,17 +2043,6 @@ function DataDirectoryRow() {
           <Icon name="folder" size={14} /> {t.settings.reveal}
         </PanelButton>
       </span>
-    </SettingRow>
-  );
-}
-
-/** 「状态」卡的原型开关（关 = 改前，#522 现状）：存在 localStorage，不进设置文件 */
-function ChatStatusToggle() {
-  const t = useT();
-  const [on, setOn] = useChatStatusFlag();
-  return (
-    <SettingRow name={t.chatStatus.toggleName} info={t.chatStatus.toggleInfo}>
-      <Switch label={t.chatStatus.toggleName} checked={on} onChange={setOn} />
     </SettingRow>
   );
 }
