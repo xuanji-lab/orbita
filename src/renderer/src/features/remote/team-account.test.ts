@@ -22,6 +22,7 @@ import {
   teamAddStageOf,
   teamFailureActionOf,
   teamFailureSentenceOf,
+  teamJoinFailureSentenceOf,
   teamJoinDoneOf,
   teamJoinSummaryOf,
   teamLoginCheckOf,
@@ -177,6 +178,16 @@ describe("加进团队：走哪条路、到了哪一步、没成说什么", () =
       FAILURES.map((failure) => [failure, teamFailureActionOf(failure)]),
       FAILURES.map((failure) => [failure, failure === "other-team" ? "change" : failure === "offline" || failure === "invalid" ? "retry" : "back"]),
     );
+  });
+
+  it("加入没成、码在另一台上先被别人用了：说的是用码那一步的「已经用过了」；别的没成照旧", () => {
+    for (const words of [en.cloud, zh.cloud]) {
+      strictEqual(teamJoinFailureSentenceOf("used", "gpubox", words.teamAccount.team, words.teamAccount.taken, words.join.inviteGone.used), words.join.inviteGone.used);
+      strictEqual(
+        teamJoinFailureSentenceOf("offline", "gpubox", words.teamAccount.team, words.teamAccount.taken, words.join.inviteGone.used),
+        teamFailureSentenceOf("offline", "gpubox", words.teamAccount.team, words.teamAccount.taken),
+      );
+    }
   });
 
   it("加入之后：按团队里的名字说哪几台能用了、哪几台等队友带过去；交给页面的是团队、第一台与它在本机的 id", () => {

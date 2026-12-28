@@ -327,9 +327,10 @@ export interface TeamJoinComputer {
   outcome: "joined" | "waiting";
 }
 
+/** used：同一份码在团队的另一台上先被别人用了（两边同时来、事后才知道），这边的加入已经撤掉 */
 export type TeamJoinResult =
   | { ok: true; teams: CloudTeams; teamId: string; computers: TeamJoinComputer[] }
-  | { ok: false; failure: TeamFailure; detail: string };
+  | { ok: false; failure: TeamFailure | "used"; detail: string };
 
 function isObject(value: unknown): value is object {
   return typeof value === "object" && value !== null;

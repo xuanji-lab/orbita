@@ -57,7 +57,7 @@ import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
 import { forgetPendingTeam, setPendingTeam } from "./pending-team.ts";
-import { addPathOf, refusedLinksOf, resumedPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
+import { addPathOf, refusedLinksOf, resumedPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinFailureSentenceOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
 import type { TeamAccountCheckResult, TeamAddComputerResult } from "@shared/remote-team";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
@@ -565,7 +565,7 @@ export function JoinRow(props: {
     return api.remoteTeam
       .join({ draft, name })
       .then((result) => {
-        if (!result.ok) return teamFailureSentenceOf(result.failure, draft.name, words.team, words.taken);
+        if (!result.ok) return teamJoinFailureSentenceOf(result.failure, draft.name, words.team, words.taken, m.inviteGone.used);
         const summary = teamJoinSummaryOf(result);
         setTeamNote(words.team.joined(summary.team, summary.joined, summary.waiting));
         finishTeam(teamJoinDoneOf(result), draft.ssh);
