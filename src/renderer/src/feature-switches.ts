@@ -1,5 +1,6 @@
 /**
  * `built: false` 的项还没有各处的门：卡片不画，预设也不写它的键（写了就会关掉一个其实关不掉的功能）。
+ * `presets: null`：做好了、有卡，但预设不碰它（互联：用哪类活和接没接别的电脑无关，老用户新用户都默认开着）。
  */
 import { createContext, useContext } from "react";
 import { FEATURE_IDS, featureOn, type AppSettings, type FeatureId } from "../../shared/settings.ts";
@@ -16,7 +17,7 @@ export interface FeatureSwitch {
   title: LocalizedText;
   line: LocalizedText;
   built: boolean;
-  presets: readonly Exclude<FeaturePreset, "all">[];
+  presets: readonly Exclude<FeaturePreset, "all">[] | null;
   panels: readonly (RightPanelKind | "browser")[];
 }
 
@@ -97,8 +98,8 @@ const TABLE: Record<FeatureId, FeatureSwitch> = {
     icon: FEATURE_ICON.interconnect,
     title: { zh: "互联", en: "Interconnect" },
     line: { zh: "把别的电脑接进来，让智能体在那边干活。", en: "Connects other computers so the agent can work on them." },
-    built: false,
-    presets: [],
+    built: true,
+    presets: null,
     panels: [],
   },
   "external-sessions": {
@@ -116,7 +117,7 @@ export const FEATURE_SWITCHES: readonly ({ id: FeatureId } & FeatureSwitch)[] = 
 export function presetPatch(preset: FeaturePreset): Partial<Record<FeatureId, boolean>> {
   const patch: Partial<Record<FeatureId, boolean>> = {};
   for (const feature of FEATURE_SWITCHES) {
-    if (!feature.built) continue;
+    if (!feature.built || feature.presets === null) continue;
     patch[feature.id] = preset === "all" || feature.presets.includes(preset);
   }
   return patch;
@@ -127,7 +128,7 @@ export function matchingPreset(settings: Pick<AppSettings, "features">): Feature
   return (
     FEATURE_PRESETS.find((preset) => {
       const patch = presetPatch(preset);
-      return FEATURE_SWITCHES.every((feature) => !feature.built || featureOn(settings, feature.id) === patch[feature.id]);
+      return FEATURE_SWITCHES.every((feature) => !feature.built || feature.presets === null || featureOn(settings, feature.id) === patch[feature.id]);
     }) ?? null
   );
 }

@@ -3,10 +3,11 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { FEATURE_IDS } from "../../shared/settings.ts";
 import { FEATURE_SWITCHES, matchingPreset, presetPatch, panelSwitchedOff } from "./feature-switches.ts";
 
-const BUILT = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office", "terminal", "browser"];
+const PRESET_KEYS = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office", "terminal", "browser"];
+const BUILT = [...PRESET_KEYS, "interconnect"];
 
 describe("功能表（设置 › 功能）", () => {
-  it("一行一个 FEATURE_IDS，顺序相同；做好的是八项，标题与一句话中英都有", () => {
+  it("一行一个 FEATURE_IDS，顺序相同；做好的是九项（含互联），标题与一句话中英都有", () => {
     deepStrictEqual(
       FEATURE_SWITCHES.map((feature) => feature.id),
       [...FEATURE_IDS],
@@ -32,6 +33,7 @@ describe("功能表（设置 › 功能）", () => {
     strictEqual(line("office"), "读写 Word、Excel、PPT 文件。");
     strictEqual(line("terminal"), "智能体跑的命令开在你看得见的终端里。");
     strictEqual(line("browser"), "让智能体用内置浏览器查网页、点页面。");
+    strictEqual(line("interconnect"), "把别的电脑接进来，让智能体在那边干活。");
   });
 });
 
@@ -74,10 +76,10 @@ describe("presetPatch：预设只写做好了的八项，成员开、其余关",
   });
   it("全部打开：八项都开；没做好的键一个不碰", () => {
     const all = presetPatch("all");
-    deepStrictEqual(Object.keys(all), BUILT);
+    deepStrictEqual(Object.keys(all), PRESET_KEYS);
     ok(Object.values(all).every((value) => value === true));
     for (const preset of ["code", "paper", "office"] as const) {
-      deepStrictEqual(Object.keys(presetPatch(preset)), BUILT);
+      deepStrictEqual(Object.keys(presetPatch(preset)), PRESET_KEYS);
     }
   });
 });
@@ -105,7 +107,9 @@ describe("matchingPreset：预设键亮哪一个", () => {
     strictEqual(matchingPreset({ features: { ...presetPatch("code"), browser: false } }), null);
   });
 
-  it("没做好的键不影响判定", () => {
+  it("没做好的键与互联都不影响判定：预设不写互联，关了互联预设键照样亮", () => {
     strictEqual(matchingPreset({ features: { ...presetPatch("paper"), interconnect: false, "skills-plugins": false } }), "paper");
+    strictEqual(matchingPreset({ features: { interconnect: false } }), "all");
+    for (const preset of ["code", "paper", "office", "all"] as const) ok(!("interconnect" in presetPatch(preset)), preset);
   });
 });

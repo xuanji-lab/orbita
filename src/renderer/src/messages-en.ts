@@ -5978,6 +5978,8 @@ export const en = {
       },
     },
     intro: "Everyone in a team sees the team's shared workspaces. Orbita reaches the team's computers with your system's ssh and stores no passwords.",
+    off: "Interconnect is off: no connections, no syncing. Your computers, teams and shares are kept.",
+    turnOn: "Turn on Interconnect",
     ownKey: "This instance reaches linked computers with its own test key, so they see it as a different person.",
     empty: "No linked computers yet.",
     emptyHint: "Add one to share workspaces with others on it.",

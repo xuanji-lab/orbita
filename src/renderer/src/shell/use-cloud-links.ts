@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { CloudLinkView } from "@shared/remote-setup";
+import { useFeature } from "../feature-switches.ts";
 
-/** 侧栏与输入框都要问「这个工作区共享着吗」，同一份订阅 */
+const NONE: readonly CloudLinkView[] = [];
+
+/** 侧栏与输入框都要问「这个工作区共享着吗」，同一份订阅；互联关着时一个都不算（关联本身留在主进程） */
 export function useCloudLinks(): readonly CloudLinkView[] {
+  const on = useFeature("interconnect");
   const [links, setLinks] = useState<CloudLinkView[]>([]);
   useEffect(() => {
     let live = true;
@@ -17,5 +21,5 @@ export function useCloudLinks(): readonly CloudLinkView[] {
       unsubscribe();
     };
   }, []);
-  return links;
+  return on ? links : NONE;
 }

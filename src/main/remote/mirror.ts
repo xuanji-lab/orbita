@@ -46,6 +46,7 @@ import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from 
 import { syncSessionFiles, type FilesSyncCall, type LocalOutput } from "./mirror-files.ts";
 import { mirrorLine, readsOtherSession } from "./mirror-transform.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
+import { ALWAYS_ON, type InterconnectSwitch } from "./interconnect-switch.ts";
 
 interface MirrorSessionSource {
   list(): Promise<SessionMeta[]>;
@@ -139,6 +140,8 @@ interface MirrorServiceDeps {
   now?: () => number;
   timers?: MirrorTimers;
   tuning?: Partial<MirrorTuning>;
+  /** 关着时不上传、不排定时器；开回来从对账接着传。不给 = 一直开着 */
+  interconnect?: InterconnectSwitch;
 }
 
 interface CloudCopy {
@@ -404,6 +407,7 @@ export class MirrorService {
   private lastViewsKey = "";
   /** 在途的 link() 回来也不建 */
   private stopped = false;
+  private releasing: Promise<void> = Promise.resolve();
 
   constructor(deps: MirrorServiceDeps) {
     this.deps = {
@@ -419,13 +423,21 @@ export class MirrorService {
       now: deps.now ?? (() => Date.now()),
       timers: deps.timers ?? { set: (run, ms) => setTimeout(run, ms).unref(), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
       tuning: { ...defaultMirrorTuning(), ...deps.tuning },
+      interconnect: deps.interconnect ?? ALWAYS_ON,
     };
+    this.deps.interconnect.onChange((on) => {
+      if (on) void this.start().catch((error: unknown) => console.error("[mirror] 打开互联后接着上传失败", error));
+      else this.releasing = this.release();
+    });
   }
 
   async start(): Promise<void> {
+    // 刚关又开：等关的那次放完（在飞的那次落地），新的运行时才接手，不与旧的同时传
+    await this.releasing;
     const config = await loadRemoteConfig(this.deps.configPath).catch(() => null);
-    if (config === null || this.stopped) return;
+    if (config === null || this.stopped || !this.deps.interconnect.on()) return;
     for (const link of config.links) {
+      if (this.runtimes.has(link.localWorkspaceId)) continue;
       const rt = this.addRuntime(link, config);
       this.schedule(rt, 0);
     }
@@ -435,6 +447,11 @@ export class MirrorService {
   /** 卡住的 ssh 不拖住退出：最多等 3 秒，它自己的超时会收掉 */
   async stop(): Promise<void> {
     this.stopped = true;
+    await this.release();
+  }
+
+  /** 放下所有关联的运行时（关联记录留在 remote.json 里）：不再排、不再传，在飞的那次最多等 3 秒 */
+  private async release(): Promise<void> {
     const inFlight: Promise<void>[] = [];
     for (const rt of [...this.runtimes.values()]) {
       if (rt.inFlight !== null) inFlight.push(rt.inFlight);
@@ -463,8 +480,9 @@ export class MirrorService {
   }
 
   onRemoved(id: string): void {
-    const single = this.runtimes.get(sessionLinkKey(id));
-    if (single !== undefined && !single.link.pendingUnlink) void this.unlinkRemoved(id, single.link.localWorkspaceId);
+    const key = sessionLinkKey(id);
+    const single = this.runtimes.get(key);
+    if (single === undefined ? !this.deps.interconnect.on() : !single.link.pendingUnlink) void this.unlinkRemoved(id, key);
     this.touch(id, false);
   }
 
@@ -685,8 +703,8 @@ export class MirrorService {
       ...current,
       links: [...current.links.filter((existing) => existing.localWorkspaceId !== link.localWorkspaceId), link],
     }));
-    // 正在退出：关联记下了，下次启动从对账开始
-    if (this.stopped) return { ok: true };
+    // 正在退出 / 互联刚关：关联记下了，下次启动（或开回来）从对账开始
+    if (this.stopped || !this.deps.interconnect.on()) return { ok: true };
     const rt = this.addRuntime(link, next);
     rt.cloud = new Map();
     rt.reconcileAt = this.deps.now();
@@ -716,7 +734,7 @@ export class MirrorService {
   /** deleted = false：连不上，记着，退避重试 */
   async unlink(args: CloudUnlinkArgs): Promise<CloudUnlinkResult> {
     const rt = this.runtimes.get(args.localWorkspaceId);
-    if (rt === undefined) return { ok: true, deleted: true };
+    if (rt === undefined) return this.deps.interconnect.on() ? { ok: true, deleted: true } : this.markUnlinkWhileOff(args.localWorkspaceId);
     if (!rt.link.pendingUnlink) {
       // 先记进 remote.json 再改内存：记不下（文件读不出来、不许自动写）就整个停止共享失败，什么都没动
       await mutateRemoteConfig(this.deps.configPath, (current) => ({
@@ -733,8 +751,19 @@ export class MirrorService {
     return { ok: true, deleted: !this.runtimes.has(args.localWorkspaceId) };
   }
 
+  /** 互联关着时没有运行时：只在 remote.json 里记下要删，开回来由运行时去删 */
+  private async markUnlinkWhileOff(localWorkspaceId: string): Promise<CloudUnlinkResult> {
+    const config = await loadRemoteConfig(this.deps.configPath);
+    if (!config?.links.some((link) => link.localWorkspaceId === localWorkspaceId)) return { ok: true, deleted: true };
+    await mutateRemoteConfig(this.deps.configPath, (current) => ({
+      ...current,
+      links: current.links.map((link) => (link.localWorkspaceId === localWorkspaceId ? { ...link, pendingUnlink: true } : link)),
+    }));
+    return { ok: true, deleted: false };
+  }
+
   async onWorkspaceRemoved(localWorkspaceId: string): Promise<void> {
-    if (!this.runtimes.has(localWorkspaceId)) return;
+    if (!this.runtimes.has(localWorkspaceId) && this.deps.interconnect.on()) return;
     await this.unlink({ localWorkspaceId });
   }
 
@@ -750,9 +779,13 @@ export class MirrorService {
 
   /**
    * 移除一台互联电脑之前：还在等连上删副本的关联先删一次（评论照样先收回本机）。timeoutMs 内没删成的就留在那台上，
-   * 回没删成的个数
+   * 回没删成的个数。互联关着时不连，回 remote.json 里记着的还等着删的个数
    */
   async settlePendingUnlinks(computerId: string, timeoutMs: number): Promise<number> {
+    if (!this.deps.interconnect.on()) {
+      const config = await loadRemoteConfig(this.deps.configPath).catch(() => null);
+      return config?.links.filter((link) => link.computerId === computerId && link.pendingUnlink).length ?? 0;
+    }
     const pending = [...this.runtimes.values()].filter((rt) => rt.link.computerId === computerId && rt.link.pendingUnlink);
     if (pending.length === 0) return 0;
     let timer: ReturnType<typeof setTimeout> | undefined;

@@ -16,6 +16,7 @@ import type { PersonPictureStore } from "./pictures.ts";
 import { syncRemote, type HostListing } from "./source.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
+import { ALWAYS_ON, interconnectActive, type InterconnectSwitch } from "./interconnect-switch.ts";
 
 /** 一台互联电脑最近一次没同步上的原因（细分码 + ssh / 助手的原话，已截断） */
 export interface RemoteHostFailure {
@@ -45,10 +46,12 @@ export interface RemoteServiceDeps {
   onHostUnreachable?: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
   /** 这一轮同步连上了的每一台 */
   onHostReached?: (host: RemoteHostConfig) => void;
+  /** 不给 = 一直开着 */
+  interconnect?: InterconnectSwitch;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "interconnect">> & {
     exec: SshExecutor;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     onHostReached: (host: RemoteHostConfig) => void;
@@ -56,6 +59,7 @@ export class RemoteService {
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
     pictures: PersonPictureStore | null;
+    interconnect: InterconnectSwitch;
   };
   /** 只在启动后第一次同步时当「上一份」用 */
   private storedLoaded = false;
@@ -85,6 +89,7 @@ export class RemoteService {
   private readonly unwatchConfig: () => void;
   /** 上一次读 remote.json 失败的那句：一样的失败每 5 秒一拍，只记一次 */
   private readFailure: string | null = null;
+  private readonly unwatchSwitch: () => void;
 
   constructor(deps: RemoteServiceDeps) {
     this.seen = new NotesSeenStore(deps.notesSeenPath ?? join(dirname(deps.configPath), "remote-notes-seen.json"));
@@ -100,13 +105,19 @@ export class RemoteService {
       pictures: deps.pictures ?? null,
       onHostUnreachable: deps.onHostUnreachable ?? (() => undefined),
       onHostReached: deps.onHostReached ?? (() => undefined),
+      interconnect: deps.interconnect ?? ALWAYS_ON,
     };
     this.unwatchConfig = onRemoteConfigWritten(deps.configPath, () => {
       if (this.subscribers.size > 0 && this.timer === null) void this.sync();
     });
+    // 关了不用另外停：下一拍的同步看到关着就把定时器撤掉
+    this.unwatchSwitch = this.deps.interconnect.onChange((on) => {
+      if (on && this.subscribers.size > 0) void this.sync();
+    });
   }
 
   async list(): Promise<RemoteSnapshot | null> {
+    if (!this.deps.interconnect.on()) return this.snapshot;
     const config = await this.deps.loadConfig();
     if (config === null) {
       this.snapshot = null;
@@ -119,6 +130,7 @@ export class RemoteService {
 
   /** ref 不影响：同步本来就是全量的 */
   async retry(_ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> {
+    if (!this.deps.interconnect.on()) return this.snapshot;
     const config = await this.deps.loadConfig();
     if (config === null) return null;
     return this.sync();
@@ -133,7 +145,7 @@ export class RemoteService {
   }
 
   private pace(hasHosts: boolean): void {
-    if (hasHosts && this.subscribers.size > 0) {
+    if (interconnectActive(this.deps.interconnect.on(), hasHosts) && this.subscribers.size > 0) {
       if (this.timer !== null) return;
       this.timer = setInterval(() => void this.sync(), this.deps.intervalMs);
       // 不挡进程退出（开发时 Ctrl+C、测试收尾）
@@ -162,6 +174,7 @@ export class RemoteService {
     this.timer = null;
     this.subscribers.clear();
     this.unwatchConfig();
+    this.unwatchSwitch();
   }
 
   get subscriberCount(): number {
@@ -283,6 +296,10 @@ export class RemoteService {
   }
 
   private async doSync(): Promise<RemoteSnapshot | null> {
+    if (!this.deps.interconnect.on()) {
+      this.pace(false);
+      return this.snapshot;
+    }
     let config: RemoteConfig | null;
     try {
       config = await this.deps.loadConfig();
@@ -316,7 +333,7 @@ export class RemoteService {
         previous: this.snapshot ?? (await this.storedSnapshot(config)),
         onHostSynced: (host, listing) => listed.push({ host, listing }),
         onHostFailure: (host, failure) => {
-          if (failure instanceof HelperTransportError) this.deps.onHostUnreachable(host.id, { reason: failure.unreachable, detail: failure.detail });
+          if (failure instanceof HelperTransportError && this.deps.interconnect.on()) this.deps.onHostUnreachable(host.id, { reason: failure.unreachable, detail: failure.detail });
           failures.set(
             host.name,
             failure instanceof HelperTransportError
@@ -339,6 +356,8 @@ export class RemoteService {
       console.warn(`[remote] 同步出错了：${error instanceof Error ? error.message : String(error)}`);
       return this.snapshot;
     }
+    // 同步到一半关了互联：这一轮的结果（多半是被挡下的「连不上」）不算数
+    if (!this.deps.interconnect.on()) return this.snapshot;
     this.failures = failures;
     this.syncedAt = now;
     const changed = !this.synced || contentKey(next) !== this.lastKey;

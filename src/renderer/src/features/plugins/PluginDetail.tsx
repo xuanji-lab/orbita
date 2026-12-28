@@ -293,7 +293,13 @@ export function PluginDetail(props: {
   const scope = section(
     "scope",
     t.scopeTitle,
-    <ScopeEditor scope={view.scope} workspaces={props.workspaces} offLabel={t.scopeOff} onChange={(next) => void run(() => props.onScope(next))} />,
+    <ScopeEditor
+      scope={view.scope}
+      workspaces={props.workspaces}
+      offLabel={t.scopeOff}
+      global={isInterconnectView(view)}
+      onChange={(next) => void run(() => props.onScope(next))}
+    />,
     { placeholder: t.phScope },
   );
 

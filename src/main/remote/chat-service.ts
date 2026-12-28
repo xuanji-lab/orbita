@@ -40,6 +40,7 @@ import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { lastResultText, startTurn, stopTurn, tailTurn, type TurnOutcome } from "./turns.ts";
 import { attributeTurns, fetchTranscript, recordsFromClaudeCodeLines, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
+import { ALWAYS_ON, INTERCONNECT_OFF_DETAIL, type InterconnectSwitch } from "./interconnect-switch.ts";
 import { startAgentTurn } from "./agent-turns.ts";
 import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import { installRunner, singleFlight, type RunnerInstallResult, type RunnerSource } from "./runner-install.ts";
@@ -174,6 +175,8 @@ export interface RemoteChatDeps {
   onLinkedSessionDeleted?: (referrer: string) => Promise<void>;
   /** 这台电脑上哪些命令行智能体能接子会话（shared/linked-sub.ts）；缺席或 null = 不说，那一轮没有子会话这件工具 */
   subAgentsOf?: (host: RemoteHostConfig) => Promise<LinkedSubAgent[] | null>;
+  /** 互联总开关：关了停下所有在看的、不轮询；关着时来的订阅先记着，开回来照常看。缺席 = 一直开着 */
+  interconnect?: InterconnectSwitch;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
@@ -243,13 +246,14 @@ function haltsMirror(failure: ReadFailure): boolean {
 }
 
 export class RemoteChatService {
-  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs" | "mirrorRecheckMs"> & {
+  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs" | "mirrorRecheckMs" | "interconnect"> & {
     exec: SshExecutor;
     streamer: SshStreamer | null;
     now: () => number;
     intervalMs: number;
     partialThrottleMs: number;
     mirrorRecheckMs: number;
+    interconnect: InterconnectSwitch;
   };
   private readonly views = new Map<string, SessionView>();
   private readonly viewSyncing = new Map<string, Promise<RemoteReadResult>>();
@@ -271,7 +275,24 @@ export class RemoteChatService {
       intervalMs: deps.intervalMs ?? 2000,
       partialThrottleMs: deps.partialThrottleMs ?? 100,
       mirrorRecheckMs: deps.mirrorRecheckMs ?? 30_000,
+      interconnect: deps.interconnect ?? ALWAYS_ON,
     };
+    this.deps.interconnect.onChange((on) => {
+      if (on) this.resume();
+      else this.stopAll();
+    });
+  }
+
+  private startPolling(): void {
+    if (this.timer !== null) return;
+    this.timer = setInterval(() => void this.pollWatchers(), this.deps.intervalMs);
+    if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
+  }
+
+  private resume(): void {
+    if (this.watchers.size === 0) return;
+    this.startPolling();
+    void this.pollWatchers();
   }
 
   private viewKey(ref: RemoteSessionRef): string {
@@ -545,10 +566,12 @@ export class RemoteChatService {
     const viewKey = this.viewKey(ref);
     const watcher: Watcher = { ref, viewKey, sink, sent: new Map(), sentVersion: -1, lastPushKey: "", cacheKey: null };
     this.watchers.set(key, watcher);
-    if (this.timer === null) {
-      this.timer = setInterval(() => void this.pollWatchers(), this.deps.intervalMs);
-      if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
+    if (!this.deps.interconnect.on()) {
+      this.pushResultTo(watcher, { ok: false, failure: "offline", detail: INTERCONNECT_OFF_DETAIL }, true);
+      this.unresolved.add(key);
+      return;
     }
+    this.startPolling();
     // 先推本机缓存（不碰网络）；视图本身不从缓存起步，照旧从头向互联电脑读，第一推是整份 reset
     const cache = this.deps.cache ?? null;
     if (cache !== null) {
@@ -643,6 +666,7 @@ export class RemoteChatService {
   }
 
   private async pollWatchers(): Promise<void> {
+    if (!this.deps.interconnect.on()) return;
     // 待定的订阅者：再对一次快照（只读本机，不碰网络）；对上了就建视图，跟着下面的轮询走
     for (const key of [...this.unresolved]) {
       const watcher = this.watchers.get(key);
@@ -1413,6 +1437,7 @@ export class RemoteChatService {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
     this.watchers.clear();
+    this.unresolved.clear();
     for (const key of [...this.watchViews.keys()]) this.dropView(key);
   }
 }

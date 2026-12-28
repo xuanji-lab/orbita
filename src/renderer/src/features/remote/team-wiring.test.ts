@@ -110,7 +110,7 @@ describe("团队块（读源码）", () => {
 
   it("页面：「新建团队」「粘贴邀请码」不论几个团队都在顶上的工具栏里；最后一个团队下面没有页面级的东西", () => {
     ok(page.includes("<TeamBlock"));
-    const bar = between(page, "<WallToolbar label={t.cloud.title}>", "</WallToolbar>");
+    const bar = between(page.slice(page.indexOf("export function CloudSettingsView")), "<WallToolbar label={t.cloud.title}>", "</WallToolbar>");
     ok(bar.includes("label={t.team.create}") && bar.includes("label={t.team.paste}"));
     ok(!bar.includes("teamsPageOf"), "按钮不看有没有团队");
     ok(page.includes('{teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{t.team.none}</p>}'));

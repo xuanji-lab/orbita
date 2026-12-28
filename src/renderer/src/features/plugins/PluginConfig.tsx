@@ -23,6 +23,8 @@ export function ScopeEditor(props: {
   /** 第三项的文案：详情里是「停用」，安装确认里是「先装上，不启用」 */
   offLabel: string;
   disabled?: boolean;
+  /** 不分工作区的（开关就是功能卡的内置插件）：只有「所有工作区」与停用两项 */
+  global?: boolean;
 }) {
   const t = useT().plugins;
   const mode = scopeModeOf(props.scope);
@@ -35,7 +37,7 @@ export function ScopeEditor(props: {
   const ids = props.scope.kind === "workspaces" ? props.scope.ids : [];
   const options: { id: ScopeMode; label: string }[] = [
     { id: "global", label: t.scopeAll },
-    { id: "workspaces", label: t.scopeSome },
+    ...(props.global === true ? [] : [{ id: "workspaces" as const, label: t.scopeSome }]),
     { id: "off", label: props.offLabel },
   ];
   return (

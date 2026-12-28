@@ -2,6 +2,7 @@
  * 唤醒（powerMonitor resume）时要立刻问：睡着时定时器不走。
  * 纯模块：定时器可注入，不 import electron。
  */
+import { ALWAYS_ON, type InterconnectSwitch } from "../remote/interconnect-switch.ts";
 import { HANDOFF_CHECK_MS, type HandoffService } from "./service.ts";
 
 export class HandoffWatcher {
@@ -13,6 +14,7 @@ export class HandoffWatcher {
   /** 正在问的那一轮里又来了 kick（唤醒 / 启动）：那一轮结束后立刻再问一轮；值 = 那一轮要不要无视退避 */
   private again: boolean | null = null;
   private stopped = false;
+  private readonly interconnect: InterconnectSwitch;
 
   constructor(
     service: Pick<HandoffService, "checkAll">,
@@ -24,15 +26,28 @@ export class HandoffWatcher {
       },
       clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     },
+    /** 关着时不问、不排；开回来立刻问一轮（关着那段时间里交出去的活多半已经做完了） */
+    interconnect: InterconnectSwitch = ALWAYS_ON,
   ) {
     this.service = service;
+    this.interconnect = interconnect;
     this.setTimer = timers.set;
     this.clearTimer = timers.clear;
+    interconnect.onChange((on) => {
+      if (on) this.kick(true);
+      else this.clearPending();
+    });
+  }
+
+  private clearPending(): void {
+    if (this.timer !== null) this.clearTimer(this.timer);
+    this.timer = null;
+    this.again = null;
   }
 
   /** force 不管退避（启动 / 唤醒） */
   kick(force: boolean): void {
-    if (this.stopped) return;
+    if (this.stopped || !this.interconnect.on()) return;
     if (this.timer !== null) {
       this.clearTimer(this.timer);
       this.timer = null;
@@ -74,7 +89,7 @@ export class HandoffWatcher {
   }
 
   private schedule(ms: number): void {
-    if (this.stopped) return;
+    if (this.stopped || !this.interconnect.on()) return;
     if (this.timer !== null) this.clearTimer(this.timer);
     this.timer = this.setTimer(() => {
       this.timer = null;

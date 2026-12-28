@@ -21,9 +21,9 @@
  * 选中某个插件时同一槽里换成详情（一张长页）；详情里点「打开看板」右栏换成看板视图；旧技能 / MCP 面板本期保留不动。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { parsePluginViewId, type PluginDraftEntry, type PluginView } from "@shared/plugin";
+import { parsePluginViewId, switchedByFeature, type PluginDraftEntry, type PluginScope, type PluginView } from "@shared/plugin";
 import type { Workspace } from "@shared/workspace";
-import type { CardSize, PluginsPageSettings } from "@shared/settings";
+import type { CardSize, FeatureId, PluginsPageSettings } from "@shared/settings";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { Icon } from "../../shell/Icon";
@@ -78,6 +78,8 @@ export function PluginsView(props: {
   currentWorkspaceId: string | null;
   /** 全屏版详情页的「打开看板」：App 关掉设置、打开右栏插件页并回一个 openRequest 过来（右栏版自己进看板视图，不用它） */
   onOpenBoard: (pluginName: string) => void;
+  /** 开关就是功能卡的那几个内置插件（互联）：行尾开关与详情里的范围改的是 设置 › 功能 的那张卡 */
+  onFeature: (id: FeatureId, on: boolean) => void;
   /** 全屏版的界面记忆（AppSettings.pluginsPage）；右栏版不传，也没有这两个状态 */
   page?: PluginsPageSettings;
   onPage?: (patch: PluginsPageSettings) => void;
@@ -109,6 +111,13 @@ export function PluginsView(props: {
   const t = messages.plugins;
   const rail = props.chrome === "rail";
   const state = usePlugins(true);
+  const setScope = (id: string, scope: PluginScope): Promise<void> => {
+    const parsed = parsePluginViewId(id);
+    const feature = parsed === null || parsed.origin !== "plugin" ? null : switchedByFeature(parsed.key);
+    if (feature === null) return state.setScope(id, scope);
+    props.onFeature(feature, scope.kind !== "off");
+    return Promise.resolve();
+  };
   const draftList = useDraftList(true, state.plugins, props.draft?.path ?? null);
   const [selectedId, setSelectedIdRaw] = useState<string | null>(() => (rail ? (props.sub?.selected ?? null) : null));
   // 右栏里看的是详情还是看板视图：换了插件就回详情
@@ -332,7 +341,7 @@ export function PluginsView(props: {
   const toggle = async (view: PluginView): Promise<void> => {
     setToggleError(null);
     try {
-      await state.setScope(view.id, toggleTarget(view));
+      await setScope(view.id, toggleTarget(view));
     } catch (cause) {
       setToggleError(t.actionFailed(cause instanceof Error ? cause.message : String(cause)));
     }
@@ -529,7 +538,7 @@ export function PluginsView(props: {
         // 右栏版的返回键在胶囊里；全屏版在页内
         showBack={!rail}
         onBack={() => setSelectedId(null)}
-        onScope={(scope) => state.setScope(selected.id, scope)}
+        onScope={(scope) => setScope(selected.id, scope)}
         onChanged={state.refresh}
         onUninstalled={() => setSelectedId(null)}
         {...(props.onOpenCloudSettings === undefined ? {} : { onOpenCloudSettings: props.onOpenCloudSettings })}
