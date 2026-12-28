@@ -294,6 +294,10 @@ export const ipcChannels = {
   fsRoots: "fs:roots",
   /** 列一层目录。root 必须是 fs:roots 回过的，dir 必须在 root 之内，否则拒绝——renderer 不是通用文件浏览器 */
   fsList: "fs:list",
+  /** 在一个白名单根内按相对路径找文件（不读正文、不跟随 symlink）；载荷 FileSearchRequest */
+  fsSearch: "fs:search",
+  /** 取消一次 fs:search（单向，载荷 requestId；只取消发起窗口自己的请求） */
+  fsSearchCancel: "fs:search-cancel",
   /** 在 Finder 里显示一个路径（同 root/dir 白名单） */
   fsReveal: "fs:reveal",
   /**
