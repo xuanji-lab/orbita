@@ -122,7 +122,7 @@ export function linkedShareStepItems(step: LinkedShareStep, state: LinkedShareSt
       { id: "to", label: t.share.sharedTo(link.computerName, link.cloudWorkspaceName), header: true },
       { id: "state", label: shareStateLine(link, state.now, t), fact: true },
       { id: "ask", label: t.share.stopAsk(link.computerName), fact: true },
-      { id: "comments", label: t.share.commentsBack(link.computerName), fact: true },
+      { id: "comments", label: t.share.commentsBackOne(link.computerName), fact: true },
       cancel,
       {
         id: "confirm",

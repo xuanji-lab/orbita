@@ -7022,6 +7022,7 @@ export const en = {
     stop: "Stop sharing…",
     stopAsk: (computer: string) => `The copy on ${computer} is deleted. What others have already read can't be taken back.`,
     commentsBack: (computer: string) => `Comments on these sessions are removed from ${computer} too. You still see them here.`,
+    commentsBackOne: (computer: string) => `Comments on this session are removed from ${computer} too. You still see them here.`,
     stopConfirm: "Stop sharing and delete the copy on the linked computer",
     stopping: "Stopping sharing…",
     cancel: "Cancel",

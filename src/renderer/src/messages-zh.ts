@@ -6640,6 +6640,7 @@ export const zh: Messages = {
     stop: "停止共享…",
     stopAsk: (computer) => `${lead(computer)}上的副本会被删掉。别人已经看过的内容收不回来。`,
     commentsBack: (computer) => `这些会话上的评论也会从${spaced(computer)}上删掉，你这里还看得到。`,
+    commentsBackOne: (computer) => `这条会话上的评论也会从${spaced(computer)}上删掉，你这里还看得到。`,
     stopConfirm: "停止共享并删除互联电脑上的副本",
     stopping: "正在停止共享…",
     cancel: "取消",

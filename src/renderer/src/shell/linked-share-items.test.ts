@@ -218,7 +218,11 @@ describe("3. 共享之后：「停止共享…」与它的确认", () => {
     const items = menu({ links: [link()], step: "linked-stop" });
     deepStrictEqual(labels(items).slice(0, 1), [zh.share.sharedTo("gpubox", "generative-models")]);
     ok(labels(items).includes(zh.share.stopAsk("gpubox")));
-    ok(labels(items).includes(zh.share.commentsBack("gpubox")));
+    ok(labels(items).includes("这条会话上的评论也会从 gpubox 上删掉，你这里还看得到。"));
+    ok(!labels(items).includes(zh.share.commentsBack("gpubox")), "not the workspace step's plural line");
+    const inEnglish = labels(menu({ links: [link()], step: "linked-stop", t: en }));
+    ok(inEnglish.includes("Comments on this session are removed from gpubox too. You still see them here."));
+    ok(!inEnglish.includes(en.share.commentsBack("gpubox")));
     const confirm = items.find((item) => item.id === "confirm");
     equal(confirm?.label, zh.share.stopConfirm);
     equal(confirm?.danger, true);
