@@ -8975,6 +8975,7 @@ def cmd_ref_locate(args):
 
 def cmd_ref_drop(args):
     home = os.path.expanduser("~")
+    require_identity(home, args)
     sid = require_ref_session(args)
     directory = refs_dir(home, sid)
     keys = args.get("keys")
