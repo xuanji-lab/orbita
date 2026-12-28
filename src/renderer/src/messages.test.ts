@@ -1,11 +1,12 @@
 import { deepStrictEqual, doesNotMatch, match, ok, strictEqual } from "node:assert/strict";
 import { describe, test } from "node:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { en } from "./messages-en.ts";
 import { zh } from "./messages-zh.ts";
 import { visibleTexts } from "../../shared/ui-text-scan.test-util.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 /**
  * 「纯中文」的可执行定义：zh 表里每一条（函数用样例参数调一遍）出现的拉丁字母词，
@@ -566,7 +567,7 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
     const offenders: string[] = [];
     for (const { path } of scanned) {
       // renderer 口径：console.* 不豁免（主进程守卫才跳过开发日志）
-      for (const hit of visibleTexts(relPath(path), readFileSync(path, "utf8"), { skipConsoleCalls: false })) {
+      for (const hit of visibleTexts(relPath(path), readSource(path), { skipConsoleCalls: false })) {
         offenders.push(`${relPath(path)}:${hit.line}: ${hit.text}`);
       }
     }

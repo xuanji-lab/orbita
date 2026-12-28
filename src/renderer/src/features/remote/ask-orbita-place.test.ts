@@ -1,8 +1,9 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 
 describe("「问璇玑」的位置：只在出了错、停在那里时，终端下面「再试一次」旁边", () => {
   it("顶栏不再挂它：App 里没有这颗按钮，也没有为它加的顶栏样式", () => {

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import type { ModelDefaults } from "../../../../shared/model-defaults.ts";
@@ -33,6 +32,7 @@ import {
 import { KNOWN_MODELS } from "../../../../shared/known-models.ts";
 import { KNOWN_PROVIDERS } from "../../../../shared/known-providers.ts";
 import { en } from "../../messages-en.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 describe("parseTokenInput", () => {
   test("裸数字 / k / M 后缀都认；空串 = 继承", () => {
@@ -405,7 +405,7 @@ describe("railVendorCell —— 模型卡片左栏的厂商格：一律图标", 
 });
 
 describe("VendorLogo 的标映射：Claude OAuth 与 Anthropic 兼容不共用一枚", () => {
-  const src = readFileSync(new URL("./VendorLogo.tsx", import.meta.url), "utf8");
+  const src = readSource(new URL("./VendorLogo.tsx", import.meta.url));
   test("每个目录条目都配了标（没配的会退成名字首字，新加条目时容易漏）", () => {
     const block = /const LOGOS[^{]*\{([\s\S]*?)\n\};/.exec(src)?.[1] ?? "";
     const keys = new Set([...block.matchAll(/^\s*"?([a-z0-9-]+)"?\s*[:,]/gm)].map((m) => m[1]));
@@ -433,7 +433,7 @@ describe("VendorLogo 的标映射：Claude OAuth 与 Anthropic 兼容不共用�
     assert.match(src, /"openai-compatible": openai,/);
   });
   test("claude.svg 是彩色标（自带 Claude 品牌橙），不是 currentColor 单色", () => {
-    const svg = readFileSync(new URL("../../../../../design-system/assets/vendor-logos/claude.svg", import.meta.url), "utf8");
+    const svg = readSource(new URL("../../../../../design-system/assets/vendor-logos/claude.svg", import.meta.url));
     // 断言「自带实色」而不写出色值（design-tokens 守卫禁 src 里出现裸 hex）
     assert.match(svg, /fill="#[0-9a-f]{6}"/i);
     assert.doesNotMatch(svg, /currentColor/);

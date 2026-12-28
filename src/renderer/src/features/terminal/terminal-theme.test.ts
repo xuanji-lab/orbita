@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { parseTerminalMetric } from "./terminal-theme.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 describe("parseTerminalMetric —— 终端字号 / 行高从 token 解成 xterm 要的数", () => {
   test("带 px 的字号与无单位行高都能解", () => {
@@ -21,7 +21,7 @@ describe("parseTerminalMetric —— 终端字号 / 行高从 token 解成 xterm
 });
 
 describe("终端滚动条复用全局细条口径（xterm 6 画自己的 DOM 滚动条，不吃 *::-webkit-scrollbar）", () => {
-  const read = (rel: string): string => readFileSync(new URL(rel, import.meta.url), "utf8");
+  const read = (rel: string): string => readSource(new URL(rel, import.meta.url));
   test("宽 = 全局 8px：经 overviewRuler.width 喂给 xterm（缺省 14px 太粗）", () => {
     const view = read("./TerminalView.tsx");
     const global = read("../../styles.css");

@@ -19,6 +19,7 @@ import {
 import { BoardTemplateStore, PluginBoards, boardFrameOf, boardPluginsIn, templateHash } from "./board-snapshot.ts";
 import { PanelFrames } from "./panel-frame.ts";
 import type { PluginRecord } from "./records.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let dir = "";
 let installedRoot = "";
@@ -214,7 +215,7 @@ describe("草稿", () => {
     assert.equal(board.cards[0]?.usingSample, true);
   });
 
-  test("越权路径拒绝：工作区外、.. 走出去、符号链接指出去", async () => {
+  test("越权路径拒绝：工作区外、.. 走出去、符号链接指出去", { skip: NO_SYMLINKS }, async () => {
     await makePlugin(outside, "evil");
     for (const plugin of [outside, "../outside"]) {
       const outcome = await boards().snapshot({ sessionId: "s1", plugin, cards: null });

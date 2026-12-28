@@ -7,12 +7,12 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const view = readFileSync(join(here, "XlsxView.tsx"), "utf8");
+const view = readSource(join(here, "XlsxView.tsx"));
 
 const count = (source: string, needle: string): number => source.split(needle).length - 1;
 

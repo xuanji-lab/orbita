@@ -7,6 +7,7 @@ import { McpStore } from "../mcp/store.ts";
 import { SkillStore } from "../skill/store.ts";
 import type { Workspace } from "../../shared/workspace.ts";
 import { applyMcpScope, applySkillScope, mcpViews, skillViews } from "./legacy.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let dir = "";
 let skills: SkillStore;
@@ -54,7 +55,7 @@ describe("旧技能 → 一样东西的插件", () => {
     assert.equal(by("g")?.location, join(dir, "skills", "g"));
   });
 
-  test("显示名是 SKILL.md 的 name，不是目录名；断链的也列出来：停用、没有位置、带断链问题（清理入口靠它）", async () => {
+  test("显示名是 SKILL.md 的 name，不是目录名；断链的也列出来：停用、没有位置、带断链问题（清理入口靠它）", { skip: NO_SYMLINKS }, async () => {
     await putSkill("dir-name", "显示名");
     await skills.link("dir-name", { kind: "global" });
     await mkdir(join(dir, "skill-links", "global"), { recursive: true });

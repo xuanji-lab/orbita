@@ -1,6 +1,5 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import type { ThinkingLevel } from "../../../../shared/thinking.ts";
 import {
   AGENT_FALLBACK_MODELS,
@@ -44,6 +43,7 @@ import { FALLBACK_CLAUDE_MODELS } from "../../../../shared/remote-cli-agents.ts"
 import type { ChoiceStorage } from "../remote/remote-choice.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -343,7 +343,7 @@ describe("按电脑 + 跑的人记的模型与档", () => {
 
 describe("去设置的那一步", () => {
   test("导航只在一处：Orbita 去模型服务，命令行智能体经 openComputerAgents 去那台电脑卡上的「智能体」", () => {
-    const linked = readFileSync(new URL("../remote/LinkedPicker.tsx", import.meta.url), "utf8");
+    const linked = readSource(new URL("../remote/LinkedPicker.tsx", import.meta.url));
     const fn = linked.slice(linked.indexOf("export function openRunnerFix("));
     const body = fn.slice(0, fn.indexOf("\n}\n"));
     assert.match(body, /runner === "orbita"/);
@@ -446,39 +446,39 @@ describe("第二阶段：智能体自己报的表、版本与更新", () => {
   test("键按最宽的那个字排：更新、正在更新…、重试都在宽度尺里", () => {
     assert.deepEqual(agentUpdateLabels(zh), ["更新", "正在更新…", "重试"]);
     assert.deepEqual(agentUpdateLabels(en), ["Update", "Updating…", "Retry"]);
-    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    const card = readSource(new URL("./PickerCard.tsx", import.meta.url));
     assert.match(card, /className="picker-button-stack"/);
   });
   test("看原话盖在清单上，不改卡片大小：Menu 的 cover 放在清单那一块里", () => {
-    const shell = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+    const shell = readSource(new URL("../../shell/Menu.tsx", import.meta.url));
     assert.match(shell, /<div className="picker-body">[\s\S]*?\{card\.cover !== undefined && card\.cover !== null && <div className="picker-cover">\{card\.cover\}<\/div>\}/);
-    const css = readFileSync(new URL("./picker-card.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./picker-card.css", import.meta.url));
     assert.match(css, /\.picker-cover \{\s*position: absolute;\s*inset: 0;/);
   });
   test("关卡片时开着时看到过的跑完结果说一声看过了；开着时没看到的留到下次", () => {
-    const hook = readFileSync(new URL("../remote/linked-agent-runner.ts", import.meta.url), "utf8");
+    const hook = readSource(new URL("../remote/linked-agent-runner.ts", import.meta.url));
     assert.match(hook, /if \(shown\.open && shown\.finished && computerId !== null\) void agentsIpc\.updateSeen\(\{ computerId, agent \}\)/);
     assert.doesNotMatch(hook, /window\.orbita|api\.remoteAgents/);
   });
   test("看原话用卡里自己的短字：英文两键并排时左边那句不被截", () => {
     assert.equal(zh.picker.showRaw, "看原话");
     assert.ok(en.picker.showRaw.length < en.cloud.showDetail.length);
-    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    const card = readSource(new URL("./PickerCard.tsx", import.meta.url));
     assert.match(card, /\{t\.picker\.showRaw\}/);
   });
   test("键按下去变灰时焦点回到搜索框，不掉到页面上", () => {
-    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    const card = readSource(new URL("./PickerCard.tsx", import.meta.url));
     assert.match(card, /if \(lost\) button\.closest\("\.picker-card"\)\?\.querySelector<HTMLInputElement>\("input"\)\?\.focus\(\)/);
   });
   test("「思考」比槽宽时槽跟着变宽，不压到分段上", () => {
-    const card = readFileSync(new URL("./PickerCard.tsx", import.meta.url), "utf8");
+    const card = readSource(new URL("./PickerCard.tsx", import.meta.url));
     assert.match(card, /className="picker-strip-label" style=\{\{ minWidth: props\.labelSlot \}\}/);
     assert.match(card, /label: labelRef\.current\?\.offsetWidth \?\? props\.labelSlot/);
   });
 });
 
 describe("Menu 的卡片模式（源码）", () => {
-  const shell = readFileSync(new URL("../../shell/Menu.tsx", import.meta.url), "utf8");
+  const shell = readSource(new URL("../../shell/Menu.tsx", import.meta.url));
   test("行间 2px 算进定高；至少三行", () => {
     assert.match(shell, /const CARD_ROW_GAP = 2;/);
     assert.match(shell, /const CARD_MIN_ROWS = 3;/);
@@ -494,7 +494,7 @@ describe("Menu 的卡片模式（源码）", () => {
 });
 
 describe("跑的人一栏的悬停（样式源码）", () => {
-  const css = readFileSync(new URL("./picker-card.css", import.meta.url), "utf8");
+  const css = readSource(new URL("./picker-card.css", import.meta.url));
   test("没选中的一格悬停底是悬停墨的一半；选中的一格不改", () => {
     assert.match(css, /\.picker-runner:not\(\[aria-selected="true"\]\) \{\s*--option-hover-bg: color-mix\(in srgb, var\(--color-bg-hover\) 50%, transparent\);\s*\}/);
     assert.doesNotMatch(css, /\.picker-runner\[aria-selected="true"\][^{]*\{[^}]*--option-hover-bg/);

@@ -1,12 +1,12 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import type { MeProfile } from "../../../../shared/me-profile.ts";
 import type { CloudComputer } from "../../../../shared/remote-setup.ts";
 import { PERSON_PICTURE_SIZE } from "../../../../shared/remote-pictures.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { joinSuggestion, meNameCommitOf, meRenameNote } from "./me-name-view.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 function computer(id: string, name: string | null): CloudComputer {
   return { id, name: id, ssh: id, claudeConfigDir: null, me: name === null ? null : { id: "0".repeat(32), name }, roster: null };
@@ -51,8 +51,8 @@ describe("meRenameNote：没跟上的那几台，一句话", () => {
 });
 
 describe("设置 › 通用的「我」", () => {
-  const settings = readFileSync(new URL("../settings/SettingsView.tsx", import.meta.url), "utf8");
-  const group = readFileSync(new URL("../settings/MeGroup.tsx", import.meta.url), "utf8");
+  const settings = readSource(new URL("../settings/SettingsView.tsx", import.meta.url));
+  const group = readSource(new URL("../settings/MeGroup.tsx", import.meta.url));
 
   test("是通用页的第一组", () => {
     const general = settings.slice(settings.indexOf("function General("));
@@ -81,13 +81,13 @@ describe("设置 › 通用的「我」", () => {
     assert.match(picture, /aria-label=\{words\.picture\}\s*aria-haspopup="menu"/);
     assert.ok(!/<button[^>]*tabIndex=\{-1\}/.test(picture));
     assert.match(picture, /\{busy && \(\s*<span className="set-me-busy"/);
-    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    const css = readSource(new URL("../settings/me-group.css", import.meta.url));
     assert.match(css, /\.set-me-busy \{\s*position: absolute;\s*inset: 0;/);
     assert.match(css, /\.set-me-picture:hover:not\(:disabled\)/);
   });
 
   test("图 48 × 48、方的；行照设置行的上下留白长高；悬停与菜单开着的那一圈碰不到上下行；存着的图够 2 倍屏", () => {
-    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    const css = readSource(new URL("../settings/me-group.css", import.meta.url));
     const rule = /\.set-me-picture \{([^}]*)\}/.exec(css)?.[1] ?? "";
     assert.match(rule, /\bwidth: 48px;/);
     assert.match(rule, /\bheight: 48px;/);
@@ -95,20 +95,20 @@ describe("设置 › 通用的「我」", () => {
     assert.ok(!/\.set-me-row\b[^{]*\{[^}]*(padding|min-height|height)/.test(css), "the row keeps .set-row's own padding");
     const ring = /\.set-me-picture\[aria-expanded="true"\] \{\s*box-shadow: 0 0 0 (\d+)px/.exec(css);
     assert.ok(ring !== null);
-    const page = readFileSync(new URL("../settings/settings-view.css", import.meta.url), "utf8");
+    const page = readSource(new URL("../settings/settings-view.css", import.meta.url));
     const rowRule = /\n\.set-row \{([^}]*)\}/.exec(page)?.[1] ?? "";
     assert.match(rowRule, /padding: var\(--space-3\) 0;/);
     assert.match(rowRule, /align-items: center;/);
-    const spacing = readFileSync(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url), "utf8");
+    const spacing = readSource(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url));
     const pad = Number(/--space-3: (\d+)px;/.exec(spacing)?.[1] ?? "0");
     assert.ok(Number(ring[1]) < pad, `ring ${ring[1]}px inside the row's ${String(pad)}px padding`);
     assert.ok(PERSON_PICTURE_SIZE >= 96, "a 48 px picture is drawn from at least 96 px");
   });
 
   test("名字框与图上下居中：两栏页把行设成顶端对齐，这一行的控件格自己居中", () => {
-    const page = readFileSync(new URL("../settings/settings-view.css", import.meta.url), "utf8");
+    const page = readSource(new URL("../settings/settings-view.css", import.meta.url));
     assert.match(page, /\.set-page > \.set-group > \.set-row \{[^}]*align-items: start;/);
-    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    const css = readSource(new URL("../settings/me-group.css", import.meta.url));
     assert.match(css, /\n\.set-me-row > \.set-row-ctl \{\s*align-self: center;\s*\}/);
     assert.ok(!/\.set-me-row\b[^{]*\{[^}]*align-items/.test(css), "the row's own alignment stays the page's");
     assert.ok(!/\.set-me-note \{[^}]*(align-self|grid-row)/.test(css));
@@ -117,7 +117,7 @@ describe("设置 › 通用的「我」", () => {
   test("问题与结果的那句在行下面整幅（不在行名下），行里的东西不挪", () => {
     const row = group.slice(group.indexOf("function MeRow("), group.indexOf("function MePicture("));
     assert.ok(row.includes("below={") && !row.includes("note={"));
-    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    const css = readSource(new URL("../settings/me-group.css", import.meta.url));
     assert.match(css, /\.set-me-note \{\s*grid-column: 1 \/ -1;/);
   });
 

@@ -1,10 +1,11 @@
 import { doesNotMatch, match, ok, strictEqual } from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const MARKS = "../../../../../design-system/assets/os-marks/";
 
 describe("系统记号：公开图标集里的三枚，单色跟着字色", () => {

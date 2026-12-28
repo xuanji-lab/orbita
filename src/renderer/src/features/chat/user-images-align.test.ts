@@ -5,15 +5,15 @@
  * 对齐写在 CSS 类里（不写内联 style）才能随主题块改。2026-11-22 撤掉子午线版式后用户消息回到右侧，
  * 这里钉住：没有左对齐的主题块、没有对话列竖线与 gutter、时间不在 agent 一侧。
  */
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // CRLF 归一：Windows 检出的工作区是 CRLF
-const read = (path: string) => readFileSync(join(HERE, path), "utf8").replace(/\r\n/g, "\n");
+const read = (path: string) => readSource(join(HERE, path));
 const chatView = read("ChatView.tsx");
 const styles = read("../../styles.css");
 

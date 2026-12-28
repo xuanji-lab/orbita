@@ -8,10 +8,12 @@ import {
   AGENT_LOGOS,
   AGENT_CHOICES,
   agentPickerOf,
+  agentPickerShownOf,
   agentTerminalRemote,
   claudeMarkOf,
   installRunning,
   pickAgentAfter,
+  pickInView,
   type AgentChoiceId,
 } from "./agent-choices.ts";
 import { applyRunnerInstall, runnerInstallOf, watchRunnerInstall } from "./runner-install-store.ts";
@@ -132,6 +134,102 @@ describe("Orbita 选不了的时候", () => {
     for (const phase of ["preparing", "local", "verifying"] as const) equal(installRunning({ phase }), true);
     equal(installRunning({ phase: "ready" }), false);
     equal(installRunning(null), false);
+  });
+});
+
+describe("装 Orbita 没放成、正在放：选择器里不留死路", () => {
+  const FAILED: RunnerInstallState = { phase: "failed", failure: "upload", detail: "ssh: connection reset by peer" };
+  const shown = (extra: Partial<Parameters<typeof agentPickerShownOf>[0]> = {}) =>
+    agentPickerShownOf({ probe: probe(), supply: BUILDS, picked: undefined, install: null, orbitaRow: false, ...extra });
+  const ids = (view: ReturnType<typeof agentPickerShownOf>): string[] => view.choices.map((choice) => choice.id);
+
+  it("没放成（旁边没有 Orbita 那一行，加电脑的流程）：Orbita 照列、当选着，下面说原因，同一个「装」按得下去（就是重试）", () => {
+    const view = shown({ install: FAILED });
+    deepStrictEqual(ids(view), [...AGENT_CHOICES]);
+    equal(view.chosen, "orbita");
+    deepStrictEqual(view.install, { enabled: true, spinning: false });
+    equal(view.orbita, "failed");
+  });
+
+  it("正在放：Orbita 照列、当选着，「装」转着、灰着，下面说进度", () => {
+    for (const install of [UPLOADING, { phase: "preparing" }, { phase: "local" }, { phase: "verifying" }] as RunnerInstallState[]) {
+      const view = shown({ install });
+      ok(ids(view).includes("orbita"), install.phase);
+      equal(view.chosen, "orbita", install.phase);
+      deepStrictEqual(view.install, { enabled: false, spinning: true }, install.phase);
+      equal(view.orbita, "installing", install.phase);
+    }
+  });
+
+  it("没放成之后自己点掉 Orbita：什么都没选，「装」灰着；改选别的照常", () => {
+    const none = shown({ install: FAILED, picked: null });
+    equal(none.chosen, null);
+    deepStrictEqual(none.install, { enabled: false, spinning: false });
+    equal(none.orbita, "failed");
+    const codex = shown({ install: FAILED, picked: "codex" });
+    equal(codex.chosen, "codex");
+    deepStrictEqual(codex.install, { enabled: true, spinning: false });
+  });
+
+  it("同一张卡上有 Orbita 自己那一行：正在放、没放成时这里不列 Orbita，也不说；选着它也不算，「装」灰着", () => {
+    for (const install of [UPLOADING, FAILED]) {
+      for (const picked of [undefined, "orbita"] as const) {
+        const view = shown({ install, picked, orbitaRow: true });
+        ok(!ids(view).includes("orbita"), `${install.phase} ${String(picked)}`);
+        equal(view.chosen, null);
+        deepStrictEqual(view.install, { enabled: false, spinning: false });
+        equal(view.orbita, null);
+      }
+    }
+  });
+
+  it("选着的不在列出来的里面（only 没给它）：不算选着，「装」灰着", () => {
+    const view = shown({ picked: "orbita", only: ["claude-code", "codex"] });
+    deepStrictEqual(ids(view), ["claude-code", "codex"]);
+    equal(view.chosen, null);
+    deepStrictEqual(view.install, { enabled: false, spinning: false });
+  });
+
+  it("Orbita 已经在那台（放好了、探测看到、旧版）：不列；没装过、什么都没点：都不选、「装」灰着、不说什么", () => {
+    ok(!ids(shown({ install: { phase: "ready" } })).includes("orbita"));
+    ok(!ids(shown({ probe: probe({ agents: { tools: [], runner: true } }) })).includes("orbita"));
+    ok(!ids(shown({ probe: probe({ agents: { tools: [], runner: false, runnerOther: true } }) })).includes("orbita"));
+    const fresh = shown();
+    deepStrictEqual(ids(fresh), [...AGENT_CHOICES]);
+    equal(fresh.chosen, null);
+    deepStrictEqual(fresh.install, { enabled: false, spinning: false });
+    equal(fresh.orbita, null);
+  });
+
+  it("Orbita 选不了（那边没有 python3）时没放成也不当选着，只说选不了的原因", () => {
+    const view = shown({ probe: probe({ python3: false }), install: FAILED });
+    equal(view.chosen, null);
+    equal(view.blocked, "no-python3");
+    equal(view.orbita, null);
+  });
+
+  it("没放成、Orbita 当选着时点一下：点别的就选别的；再点 Orbita 就不选了（「装」灰着），再点一次又选回来、「装」就是重试", () => {
+    const failed = shown({ install: FAILED });
+    equal(failed.chosen, "orbita");
+    equal(pickInView(failed, "codex"), "codex");
+    const codex = shown({ install: FAILED, picked: pickInView(failed, "codex") });
+    equal(codex.chosen, "codex");
+    equal(pickInView(codex, "orbita"), "orbita");
+    const off = pickInView(failed, "orbita");
+    equal(off, null);
+    const none = shown({ install: FAILED, picked: off });
+    equal(none.chosen, null);
+    deepStrictEqual(none.install, { enabled: false, spinning: false });
+    const again = shown({ install: FAILED, picked: pickInView(none, "orbita") });
+    equal(again.chosen, "orbita");
+    deepStrictEqual(again.install, { enabled: true, spinning: false });
+  });
+
+  it("屏上没列的、选不了的点了不算：仍是原来当选的那个", () => {
+    const hidden = shown({ install: FAILED, orbitaRow: true, picked: "codex" });
+    equal(pickInView(hidden, "orbita"), "codex");
+    const blocked = shown({ probe: probe({ python3: false }), install: FAILED, picked: "codex" });
+    equal(pickInView(blocked, "orbita"), "codex");
   });
 });
 

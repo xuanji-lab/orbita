@@ -1,12 +1,12 @@
 import { deepStrictEqual, doesNotMatch, match, notStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CloudInvite, CloudInviteCreateResult, CloudInviteWithdrawResult } from "@shared/remote-setup";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { inviteBlockOf, inviteOpening, type InviteBlockFacts, type InviteCode, type InviteOpeningDeps } from "./invite-block.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 
 const base: InviteBlockFacts = { code: { s: "ok", code: "C" }, fingerprintsRead: true, tailscaleNote: false, stepsOpen: false };
 const of = (patch: Partial<InviteBlockFacts>) => inviteBlockOf({ ...base, ...patch });

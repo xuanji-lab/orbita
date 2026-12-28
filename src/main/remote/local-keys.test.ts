@@ -7,9 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { runLocal, type LocalRunner } from "./local-run.ts";
-
-/** Windows 上没有开发者模式建不了文件软链（EPERM） */
-const FILE_LINKS: string | false = process.platform === "win32" ? "Windows 上建文件软链要开发者模式" : false;
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 /** 本进程现生成；不碰真实 ~/.ssh */
 function publicLine(comment: string): string {
@@ -59,7 +57,7 @@ describe("本机公钥（假 HOME）", () => {
     ]);
   });
 
-  it("软链不跟：指向 ~/.ssh 外面的公钥、指向私钥的，都当没有", { skip: FILE_LINKS }, async () => {
+  it("软链不跟：指向 ~/.ssh 外面的公钥、指向私钥的，都当没有", { skip: NO_SYMLINKS }, async () => {
     const home = join(root, "home-b");
     const ssh = join(home, ".ssh");
     await mkdir(ssh, { recursive: true });
@@ -140,7 +138,7 @@ describe("没有密钥时生成一把（真 ssh-keygen，假 HOME）", () => {
       ["only-public", async (ssh: string) => writeFile(join(ssh, "id_ed25519.pub"), "PUBLIC-ORIGINAL\n")],
       ["symlink", async (ssh: string) => symlink(join(root, "nowhere"), join(ssh, "id_ed25519"))],
     ] as const) {
-      if (name === "symlink" && FILE_LINKS !== false) continue;
+      if (name === "symlink" && NO_SYMLINKS !== false) continue;
       const home = join(root, name);
       const ssh = join(home, ".ssh");
       await mkdir(ssh, { recursive: true });

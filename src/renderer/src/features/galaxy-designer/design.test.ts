@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { EYE_STYLES } from "../../../../shared/planet-design.ts";
-import { readFileSync } from "node:fs";
 import { PLANET_DRAW_SCALE } from "../../../../shared/galaxy-scale.ts";
 import { orbitStage, previewPlan } from "./well.ts";
 import { describe, test } from "node:test";
@@ -47,6 +46,7 @@ import { storyLineOf,
   type CompleteDesign,
   type GalaxyDesign,
 } from "./design.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const WS_A = "ws-a";
 const WS_B = "ws-bbbb";
@@ -301,9 +301,9 @@ describe("元素组合与 2D 形象", () => {
     const stripComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
     // 形象由 StarFigure.tsx 的 BodyFigure 画（面板、头像、星系共用），面板本身也一并查
     const tsx = stripComments(
-      readFileSync(new URL("./StarFigure.tsx", import.meta.url), "utf8") + readFileSync(new URL("./GalaxyDesigner.tsx", import.meta.url), "utf8"),
+      readSource(new URL("./StarFigure.tsx", import.meta.url)) + readSource(new URL("./GalaxyDesigner.tsx", import.meta.url)),
     );
-    const css = stripComments(readFileSync(new URL("./galaxy-designer.css", import.meta.url), "utf8"));
+    const css = stripComments(readSource(new URL("./galaxy-designer.css", import.meta.url)));
     const forbidden = /\b(mouth|smile|nose|blush|cheeks?|eyebrows?|brows?|pupils?|lashes|limbs?|arms?|legs?|antennae?)\b|嘴|鼻|腮|眉|瞳/i;
     assert.doesNotMatch(tsx, forbidden);
     assert.doesNotMatch(css, forbidden);
@@ -315,11 +315,11 @@ describe("元素组合与 2D 形象", () => {
   });
 
   test("眼睛近乎纯黑：明主题取主墨、两档暗主题取井色，相对亮度都 < 0.02", () => {
-    const css = readFileSync(new URL("./galaxy-designer.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./galaxy-designer.css", import.meta.url));
     assert.match(css, /\.gd-eye\s*\{\s*fill:\s*var\(--gd-eye\);/);
     assert.match(css, /\.gd \{[^}]*--gd-eye:\s*var\(--color-text-primary\);/);
     assert.match(css, /\[data-theme="black"\]\) \.gd \{[^}]*--gd-eye:\s*var\(--color-bg-panel\);/);
-    const colors = readFileSync(new URL("../../../../../design-system/tokens/colors.css", import.meta.url), "utf8");
+    const colors = readSource(new URL("../../../../../design-system/tokens/colors.css", import.meta.url));
     const block = (selector: string): string => {
       const at = colors.indexOf(selector);
       assert.ok(at >= 0, selector);
@@ -445,7 +445,7 @@ describe("默认预览缩放", () => {
 });
 
 describe("预览背景与出错的输入框（样式约束）", () => {
-  const css = readFileSync(new URL("./galaxy-designer.css", import.meta.url), "utf8");
+  const css = readSource(new URL("./galaxy-designer.css", import.meta.url));
 
   test("四档背景都是中性 token，不借 --color-nebula（它只给用量）", () => {
     assert.deepEqual([...BACKDROPS], ["well", "shell", "muted", "deep"]);

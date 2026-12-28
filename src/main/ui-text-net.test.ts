@@ -1,10 +1,11 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { describe, test } from "node:test";
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { UNSAFE_TEXT } from "../shared/ui-text-scan.test-util.ts";
+import { readSource } from "../shared/source-text.test-util.ts";
 
 /**
  * 静态网（第二道防线）：`src/main/**` 里最容易被界面直接吃到的几类中文字面量。
@@ -180,7 +181,7 @@ function scanSource(path: string, code: string): NetHit[] {
 }
 
 function scanFile(path: string): NetHit[] {
-  return scanSource(path, readFileSync(path, "utf8"));
+  return scanSource(path, readSource(path));
 }
 
 function allHits(): NetHit[] {
@@ -210,7 +211,7 @@ function currentSnapshot(): string[] {
 }
 
 function readSnapshot(): string[] {
-  return JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8")) as string[];
+  return JSON.parse(readSource(SNAPSHOT_PATH)) as string[];
 }
 
 describe("主进程静态网：最易上界面的中文字面量（原则见文件头）", () => {

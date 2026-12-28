@@ -28,6 +28,7 @@ import {
   teamLoginCheckOf,
 } from "./team-account.ts";
 import { relayPrepareRemote } from "./relay-prepare.ts";
+import { NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-device";
 const BLOB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
@@ -610,7 +611,7 @@ describe("建账号的那一段：真跑一遍（替身、临时目录）", { sk
     strictEqual(readFileSync(ak, "utf8"), `# ${KEY}\n${KEY}\n`);
   });
 
-  it("团队账号里的 .ssh 被换成软链：不跟过去，停下；软链指着的地方一个字节不动", () => {
+  it("团队账号里的 .ssh 被换成软链：不跟过去，停下；软链指着的地方一个字节不动", { skip: NO_SYMLINKS }, () => {
     const b = bench();
     const home = ours(b);
     const elsewhere = join(b.root, "elsewhere");
@@ -624,7 +625,7 @@ describe("建账号的那一段：真跑一遍（替身、临时目录）", { sk
     deepStrictEqual(snapshot(elsewhere), before);
   });
 
-  it("钥匙文件被换成指向家目录外的软链：不跟过去，停下；软链指着的文件一个字节、权限都不动", () => {
+  it("钥匙文件被换成指向家目录外的软链：不跟过去，停下；软链指着的文件一个字节、权限都不动", { skip: NO_SYMLINKS }, () => {
     for (const holds of [false, true]) {
       const b = bench();
       const home = ours(b);
@@ -659,7 +660,7 @@ describe("建账号的那一段：真跑一遍（替身、临时目录）", { sk
     strictEqual(readFileSync(ak, "utf8"), `${KEY}\n`);
   });
 
-  it("家目录是软链：不跟过去，停下；软链指着的目录里什么都没建、权限不动", () => {
+  it("家目录是软链：不跟过去，停下；软链指着的目录里什么都没建、权限不动", { skip: NO_SYMLINKS }, () => {
     const b = bench();
     const elsewhere = join(b.root, "elsewhere");
     mkdirSync(elsewhere, { mode: 0o755 });

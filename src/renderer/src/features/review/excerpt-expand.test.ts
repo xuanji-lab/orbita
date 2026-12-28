@@ -1,6 +1,5 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -9,6 +8,7 @@ import {
   showToggle,
   toggleExpanded,
 } from "./excerpt-expand.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 describe("isClipped", () => {
   test("藏了内容才算截断：scrollHeight 超过 clientHeight", () => {
@@ -47,7 +47,7 @@ describe("toggleExpanded", () => {
 });
 
 describe("excerpts-tab.css 样式守卫", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "excerpts-tab.css"), "utf8");
+  const css = readSource(join(dirname(fileURLToPath(import.meta.url)), "excerpts-tab.css"));
 
   test("收起态仍是三行截断，展开态解掉 line-clamp", () => {
     assert.match(css, /\.excerpts-text\s*\{[^}]*-webkit-line-clamp:\s*3/s);

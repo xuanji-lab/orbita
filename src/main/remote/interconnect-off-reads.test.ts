@@ -15,6 +15,7 @@ import { MirrorService } from "./mirror.ts";
 import { SessionStore } from "../session/store.ts";
 import { TeamService } from "./team-service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
 
@@ -138,15 +139,15 @@ describe("关着启动：不读互联的记录，开回来才读", () => {
     assert.equal(now, 1);
   });
 
-  test("接线：ipc.ts 里「我」的名字与线路初始化都经 onceOn；侧栏的关联、团队钩子关着不读", async () => {
-    const ipc = (await realReadFile(join(REPO, "src/main/remote/ipc.ts"), "utf8")).replace(/\r\n/g, "\n");
+  test("接线：ipc.ts 里「我」的名字与线路初始化都经 onceOn；侧栏的关联、团队钩子关着不读", () => {
+    const ipc = readSource(join(REPO, "src/main/remote/ipc.ts"));
     assert.match(ipc, /onceOn\(interconnect, \(\) => void me\.refresh\(\)/);
     assert.match(ipc, /onceOn\(interconnect, \(\) => void started\.init\(\)/);
     assert.doesNotMatch(ipc, /^\s+void me\.refresh\(\)\.catch/m);
     assert.doesNotMatch(ipc, /^\s+void lines\.init\(\)/m);
-    const links = (await realReadFile(join(REPO, "src/renderer/src/shell/use-cloud-links.ts"), "utf8")).replace(/\r\n/g, "\n");
+    const links = readSource(join(REPO, "src/renderer/src/shell/use-cloud-links.ts"));
     assert.match(links, /useEffect\(\(\) => \{\n\s+if \(!on\) return;[\s\S]*\}, \[on\]\);/);
-    const teams = (await realReadFile(join(REPO, "src/renderer/src/features/remote/team-source.ts"), "utf8")).replace(/\r\n/g, "\n");
+    const teams = readSource(join(REPO, "src/renderer/src/features/remote/team-source.ts"));
     assert.match(teams, /useEffect\(\(\) => \{\n\s+if \(!on \|\| subscribed\) return;[\s\S]*\}, \[on\]\);/);
     assert.match(teams, /return on \? teams : null;/);
   });

@@ -7,6 +7,7 @@ import type { FileRoot } from "../../shared/files.ts";
 import { attachmentDir, safeAttachmentName, uniqueAttachmentName } from "../../shared/ofm/attach.ts";
 import { buildDocExport } from "./doc-export.ts";
 import { dropIndex, indexRoot, resolveTargets, saveAttachment } from "./ofm-files.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -31,7 +32,7 @@ before(async () => {
   await writeFile(join(dir, "node_modules", "x", "a.md"), "x");
   await writeFile(join(dir, ".hidden", "b.md"), "x");
   await writeFile(join(outside, "secret.png"), PNG);
-  await symlink(join(outside, "secret.png"), join(dir, "link.png"));
+  if (NO_SYMLINKS === false) await symlink(join(outside, "secret.png"), join(dir, "link.png"));
 });
 after(async () => {
   await rm(dir, { recursive: true, force: true });

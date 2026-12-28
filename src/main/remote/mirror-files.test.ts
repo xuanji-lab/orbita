@@ -10,6 +10,7 @@ import { emptyStatusDigestState, type StatusDigestState } from "../../shared/sta
 import type { SessionMeta } from "../../shared/session.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
 import { DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const KID = "22222222-2222-4222-8222-222222222222";
@@ -55,7 +56,7 @@ function digest(patch: Partial<StatusDigestState["outputs"]>): StatusDigestState
 }
 
 describe("localOutputs：与状态卡「产出」同一个口径", () => {
-  test("自己的与子会话的（by = 子会话标题）；看板不算；只认落在根里的普通文件——外面的、软链出去的、目录、不在了的都不算", async () => {
+  test("自己的与子会话的（by = 子会话标题）；看板不算；只认落在根里的普通文件——外面的、软链出去的、目录、不在了的都不算", { skip: NO_SYMLINKS }, async () => {
     await writeFile(join(work, "report.md"), "报告");
     await writeFile(join(work, "chart.png"), "png");
     await writeFile(join(outside, "secret.md"), "私密");

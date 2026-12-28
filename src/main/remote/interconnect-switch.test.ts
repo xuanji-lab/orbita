@@ -4,16 +4,17 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { interconnectActive } from "./interconnect-switch.ts";
 import { chatSystemPrompt } from "../../agent/chat-prompt.ts";
 import { chatSessionTools } from "../../agent/chat-tools.ts";
 import { RequestBroker } from "../../agent/request-broker.ts";
 import { LINKED_TOOL_NAMES } from "../../shared/linked-computer.ts";
+import { readSourceAsync } from "../../shared/source-text.test-util.ts";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
-const source = (path: string): Promise<string> => readFile(join(REPO, path), "utf8");
+const source = (path: string): Promise<string> => readSourceAsync(join(REPO, path));
 
 describe("开关与配置：缺一不可", () => {
   test("关着 ⇒ 不注册；没配互联电脑 ⇒ 不注册；开着且配了 ⇒ 注册", () => {
@@ -149,22 +150,21 @@ describe("主进程里每一个能起 ssh 的地方都过开关", () => {
   test("能起子进程的文件一个不漏都在清单里；起 ssh 的只有经开关的那两个", async () => {
     const spawning: string[] = [];
     for (const path of await mainSources(join(REPO, "src", "main"))) {
-      const text = await readFile(path, "utf8");
+      const text = await readSourceAsync(path);
       if (/(from\s+|require\(\s*|import\(\s*)["']((node:)?child_process|execa|cross-spawn|node-pty)["']/.test(text)) spawning.push(repoPath(path));
     }
     assert.deepEqual(spawning.sort(), [...Object.keys(GATED), ...Object.keys(NEVER_SSH)].sort(), "清单与代码对不上：新的起进程的地方要写进来并说清起的是什么");
     for (const path of Object.keys(NEVER_SSH)) {
-      const text = await readFile(join(REPO, path), "utf8");
+      const text = await source(path);
       assert.doesNotMatch(text, /\b(spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\(\s*["'`][^"'`]*\bssh(\.exe)?["'`]/, `${path} 起了 ssh，却不经开关`);
     }
   });
 
   test("经开关的那两个：每一处 spawn 前面都问了 sshAllowed", async () => {
-    const lf = (text: string): string => text.replace(/\r\n/g, "\n");
-    const run = lf(await source("src/main/remote/local-run.ts"));
+    const run = await source("src/main/remote/local-run.ts");
     assert.equal((run.match(/\bspawn\(/g) ?? []).length, 2);
     assert.equal((run.match(/if \(isSshProgram\(file\) && !sshAllowed\(\)\) return Promise\.resolve\(\{ \.\.\.SWITCHED_OFF \}\);\n\s+return new Promise/g) ?? []).length, 2);
-    const ssh = lf(await source("src/main/remote/ssh-exec.ts"));
+    const ssh = await source("src/main/remote/ssh-exec.ts");
     assert.equal((ssh.match(/\bspawn\(/g) ?? []).length, 2);
     assert.match(ssh, /if \(!sshAllowed\(\)\) \{\n\s+resolve\(\{[^}]*spawnError: INTERCONNECT_OFF_DETAIL \}\);\n\s+return;\n\s+\}\n\s+const routed = route\(request\.target\);[\s\S]{0,400}const child = spawn\("ssh"/);
     assert.match(ssh, /export function spawnLineStream\([\s\S]{0,300}\{\n\s+if \(isSshProgram\(file\) && !sshAllowed\(\)\) \{/);
