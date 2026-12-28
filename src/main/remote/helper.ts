@@ -2849,6 +2849,11 @@ def cmd_mirror_remove(args):
                     pass
                 remove_session_files(directory, sid)
                 shutil.rmtree(files_dir(directory, sid), ignore_errors=True)
+                # 删过的记号：主人之后再往这条上写评论也拒（不然没人收得回）；再传上来时 remove_session_files 顺手清掉
+                try:
+                    os.close(os.open(session_path(directory, sid, ".gone"), os.O_WRONLY | os.O_CREAT, 0o600))
+                except OSError:
+                    pass
     return {"removed": sids, "linkMissing": False, "parked": parked}
 
 
@@ -5946,7 +5951,7 @@ MAX_IMPORTED_COMMENTS = 500
 
 def comment_owner(home, people, ws, about, link, me):
     # 会话主人：互联电脑上的会话按 owners.json（同 require_owner），镜像按 link.json 的 ownerId。
-    # 别人写在镜像上时那条副本得在（看得见才写得了）；主人自己写的可以早于副本传上来
+    # 别人写在镜像上时那条副本得在（看得见才写得了）；主人自己写的可以早于副本传上来，但副本删过（留着 .gone）就不行
     if link is None:
         owner = session_owners(home, people).get(about)
         return None if owner is None else owner["id"]
@@ -5957,7 +5962,7 @@ def comment_owner(home, people, ws, about, link, me):
     owner = data.get("ownerId")
     if not is_person_id(owner) or owner not in people:
         return None
-    if owner != me and read_session_meta(directory, about) is None:
+    if read_session_meta(directory, about) is None and (owner != me or os.path.exists(session_path(directory, about, ".gone"))):
         return None
     return owner
 
@@ -6005,9 +6010,10 @@ def cmd_comment_post(args):
             raise HelperError("invalid", "anchor must be {turn, role, text, before, after} within the limits")
 
     def build(notes):
-        # 副本在锁外看过一次；删副本也持着 notes.lock，锁里再看一次，免得刚删的副本上落下一条谁也收不回的评论
-        if link is not None and owner != me and read_session_meta(link_dir(home, link), about) is None:
-            raise HelperError("unaddressable", "this copy was just removed")
+        # 副本在锁外看过一次；删副本也持着 notes.lock，锁里再看一次（谁写的都看），免得刚删的副本上落下一条谁也收不回的评论
+        if link is not None:
+            if comment_owner(home, people, ws, about, link, me) != owner:
+                raise HelperError("unaddressable", "this copy was just removed")
         record = {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "text": text, "about": about, "at": now_ms()}
         if link is not None:
             record["link"] = link

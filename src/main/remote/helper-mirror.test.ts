@@ -300,7 +300,7 @@ describe("helper mirror-remove / mirror-unlink", { skip: POSIX_ONLY }, () => {
     assert.equal(refused.error, "refused");
     const removed = await runHelper("mirror-remove", { linkId: LINK, identityId: ID_ME, sessionIds: [SID] });
     assert.equal(removed.ok, true);
-    assert.deepEqual(await readdir(sessionsDir()), []);
+    assert.deepEqual(await readdir(sessionsDir()), [`${SID}.gone`], "only the mark that this copy was removed stays");
     const state = await runHelper("mirror-state", { linkId: LINK });
     assert.deepEqual(state.data["sessions"], []);
   });
