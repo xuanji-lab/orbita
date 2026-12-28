@@ -526,15 +526,15 @@ export class MirrorService {
     }
   }
 
-  /** 引用者 → 它记着的 openedRefs 与它当时所在的关联；被引用者 → 引用它的会话 */
-  private readonly refsOf = new Map<string, { refs: readonly string[]; link: LinkRuntime | null }>();
+  /** 引用者 → 它记着的 openedRefs 与它当时所在的关联（ownLinks 的 linkId，排好序拼起来）；被引用者 → 引用它的会话 */
+  private readonly refsOf = new Map<string, { refs: readonly string[]; links: string }>();
   private readonly referrers = new Map<string, Set<string>>();
 
   /** 记下这条会话现在的 openedRefs；回要重算去向的被引用会话（引用变了的，或引用者换了关联的全部） */
   private noteRefs(id: string): Set<string> {
     const meta = this.deps.sessions.indexedMeta(id);
     const refs = meta?.openedRefs ?? [];
-    const link = this.linkOf(meta);
+    const links = [...this.ownLinks(meta)].map((rt) => rt.link.linkId).sort().join(" ");
     const before = this.refsOf.get(id);
     const affected = new Set<string>();
     if (before === undefined && refs.length === 0) return affected;
@@ -545,24 +545,23 @@ export class MirrorService {
       set.add(id);
       this.referrers.set(ref, set);
     }
-    const moved = before !== undefined && before.link !== link;
+    const moved = before !== undefined && before.links !== links;
     for (const ref of new Set([...previous, ...refs])) {
       if (moved || !previous.includes(ref) || !refs.includes(ref)) affected.add(ref);
     }
     if (refs.length === 0) this.refsOf.delete(id);
-    else this.refsOf.set(id, { refs, link });
+    else this.refsOf.set(id, { refs, links });
     return affected;
   }
 
   /**
-   * 这条会话的副本该在哪几条关联里：它自己工作区的那条（isMirroredSession），加上引用开给同伴、本身又在上传的会话所在的那些
+   * 这条会话的副本该在哪几条关联里：它自己归的那些（ownLinks），加上引用开给同伴、本身又在上传的会话所在的那些
    * （shared/cloud-mirror.ts 的 referredByLink，同一个判定）
    */
   private targetsOf(meta: SessionMeta | undefined): Set<LinkRuntime> {
     const out = new Set<LinkRuntime>();
     if (meta === undefined) return out;
-    const own = this.linkOf(meta);
-    if (own !== null) out.add(own);
+    for (const own of this.ownLinks(meta)) out.add(own);
     for (const entry of meta.openedOnLinks ?? []) {
       const rt = [...this.runtimes.values()].find((candidate) => candidate.link.linkId === entry.linkId && !candidate.link.pendingUnlink);
       if (rt !== undefined && isReferableSession(meta, this.referenceLinks())) out.add(rt);
@@ -572,8 +571,7 @@ export class MirrorService {
     for (const referrerId of referrers) {
       const referrer = this.deps.sessions.indexedMeta(referrerId);
       if (referrer?.openedRefs?.includes(meta.id) !== true) continue;
-      const rt = this.linkOf(referrer);
-      if (rt !== null) out.add(rt);
+      for (const rt of this.ownLinks(referrer)) out.add(rt);
     }
     return out;
   }
@@ -587,14 +585,19 @@ export class MirrorService {
     }));
   }
 
-  private linkOf(meta: SessionMeta | undefined): LinkRuntime | null {
-    const single = meta === undefined ? undefined : this.runtimes.get(sessionLinkKey(meta.id));
-    if (meta !== undefined && single !== undefined && !single.link.pendingUnlink && isMirroredSession(meta, single.link.localWorkspaceId, single.link.linkId)) return single;
-    const workspaceId = meta === undefined ? null : mirrorWorkspaceOf(meta);
-    if (meta === undefined || workspaceId === null) return null;
-    const rt = this.runtimes.get(workspaceId);
-    if (rt === undefined || rt.link.pendingUnlink) return null;
-    return isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId) ? rt : null;
+  /**
+   * 这条会话自己归的关联：单独共享它的那条，与它所在（聊天：放进）的工作区的那条，两条可以同时都在、各管各的副本。
+   * 留在本地的哪条都不归：单独共享时是特意打开过的（link 里改回了不留在本地），之后再设成留在本地就是两边都不传
+   */
+  private ownLinks(meta: SessionMeta | undefined): Set<LinkRuntime> {
+    const out = new Set<LinkRuntime>();
+    if (meta === undefined) return out;
+    const single = this.runtimes.get(sessionLinkKey(meta.id));
+    if (single !== undefined && !single.link.pendingUnlink && meta.keepLocal !== true && isMirroredSession(meta, single.link.localWorkspaceId, single.link.linkId)) out.add(single);
+    const workspaceId = mirrorWorkspaceOf(meta);
+    const rt = workspaceId === null ? undefined : this.runtimes.get(workspaceId);
+    if (rt !== undefined && !rt.link.pendingUnlink && isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId)) out.add(rt);
+    return out;
   }
 
   /**
@@ -687,6 +690,10 @@ export class MirrorService {
       if (error instanceof HelperCallError && error.code === "unknown-workspace") return { ok: false, failure: "unknown-workspace", detail: error.message };
       return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
     }
+    if (sessionId !== null) {
+      const problem = await this.unkeepForShare(sessionId);
+      if (problem !== null) return { ok: false, failure: "invalid", detail: problem };
+    }
     const link: RemoteLinkConfig = {
       linkId,
       localWorkspaceId: args.localWorkspaceId,
@@ -716,6 +723,21 @@ export class MirrorService {
     this.emit();
     this.schedule(rt, 0);
     return { ok: true };
+  }
+
+  /** 单独共享一条留在本地的会话是特意打开它（同 openOnSend）：改回不留在本地。回 null = 好了；改不了回原因，不共享 */
+  private async unkeepForShare(sessionId: string): Promise<string | null> {
+    const writer = this.deps.writer;
+    const meta = this.deps.sessions.indexedMeta(sessionId) ?? (await this.deps.sessions.readMeta(sessionId).catch(() => null));
+    if (writer === null || meta?.keepLocal !== true) return null;
+    try {
+      await this.deps.onKeepLocal(sessionId, false, "before").catch(() => undefined);
+      await writer.setKeepLocal(sessionId, false);
+      await this.deps.onKeepLocal(sessionId, false, "after").catch(() => undefined);
+      return null;
+    } catch (error) {
+      return `could not turn off keep-local: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
 
   /** 单独共享一条会话之前：它在、能单独成一份副本、没有随所在的工作区（或放进的工作区）共享着 */
@@ -1319,7 +1341,7 @@ export class MirrorService {
     const meta = this.deps.sessions.indexedMeta(id);
     // 判定之后到这里的几次 await 之间，会话可能刚被设成留在本地 / 迁出：那就一个字节都不传
     if (meta === undefined || !this.targetsOf(meta).has(rt)) return null;
-    const referred = this.linkOf(meta) !== rt;
+    const referred = !this.ownLinks(meta).has(rt);
     const staging = rt.staging.get(id);
     if (staging !== undefined) return this.stageStep(rt, id, meta, staging);
     let handle: FileHandle;
@@ -1433,7 +1455,7 @@ export class MirrorService {
         source: { bytes: staging.offset, anchor: anchorOf(staging.head, staging.tail) },
         title: meta.title,
         createdAt: meta.createdAt,
-        ...marksOf(meta, this.linkOf(meta) !== rt),
+        ...marksOf(meta, !this.ownLinks(meta).has(rt)),
       };
       return {
         item,

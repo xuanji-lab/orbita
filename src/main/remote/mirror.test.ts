@@ -207,6 +207,7 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
     new MirrorService({
       configPath,
       sessions,
+      writer: harness.store,
       hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
       clientVersion: "0.0.0-test",
       exec: gated,
@@ -1948,6 +1949,133 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     assert.equal((await loadRemoteConfig(h.configPath))?.links.length, 1);
     assert.ok(await inSync(linkId, S1));
     assert.ok(!h.sent.includes("mirror-unlink"));
+  });
+
+  async function linkWorkspace(): Promise<string> {
+    assert.deepEqual(await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+    const link = (await loadRemoteConfig(h.configPath))?.links.find((entry) => entry.localWorkspaceId === WS_SHARED);
+    assert.ok(link !== undefined);
+    return link.linkId;
+  }
+
+  const allSynced = async (): Promise<boolean> => h.inFlight === 0 && h.views.length > 0 && h.views.every((view) => view.state === "synced");
+
+  test("先单独共享、再共享它所在的工作区：工作区的关联里也有它一份；两份各自随写随传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED, { title: "先单独共享的" }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("同一工作区的另一条"));
+    const single = await linkOne(S1);
+    await settled(single, S1);
+    const workspace = await linkWorkspace();
+    await waitFor(async () => (await allSynced()) && (await inSync(workspace, S1)) && (await inSync(workspace, S2)), 5000, "workspace link has both sessions");
+    assert.deepEqual(await cloudIds(workspace), [S1, S2]);
+    assert.deepEqual(await cloudIds(single), [S1]);
+    assert.equal((await cloudMetaOf(workspace, S1))["referred"], undefined, "工作区里的那份是工作区的会话，不是经引用的");
+    await h.store.record(S1, userItem("两边都要有-5d"));
+    await waitFor(async () => (await allSynced()) && (await inSync(workspace, S1)) && (await inSync(single, S1)), 5000, "both copies follow");
+    assert.ok((await cloud(single, S1))?.text.includes("两边都要有-5d"));
+    assert.ok((await cloud(workspace, S1))?.text.includes("两边都要有-5d"));
+    const sentBefore = h.sent.length;
+    await h.restart();
+    await waitFor(async () => h.views.length === 2 && (await allSynced()), 5000, "both links synced after restart");
+    assert.ok(!h.sent.slice(sentBefore).includes("mirror-remove"), "重启对账不删任何一份");
+    assert.deepEqual(await cloudIds(workspace), [S1, S2]);
+    assert.deepEqual(await cloudIds(single), [S1]);
+  });
+
+  test("两边都共享着的引用者：它开给同伴的会话两条关联里都有", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("引用者"));
+    await h.store.ensureSession(meta(S3, WS_PRIVATE));
+    await h.store.record(S3, userItem("被引用的-6f"));
+    const single = await linkOne(S1);
+    await settled(single, S1);
+    const workspace = await linkWorkspace();
+    assert.deepEqual(await h.mirror.openOnSend(S1, [S3]), [S3]);
+    await waitFor(async () => (await allSynced()) && (await inSync(single, S3)) && (await inSync(workspace, S3)), 5000, "referred copy on both links");
+    assert.equal((await cloudMetaOf(single, S3))["referred"], true);
+    assert.equal((await cloudMetaOf(workspace, S3))["referred"], true);
+  });
+
+  test("两份各自停：停单独共享只删那一份，工作区里的照旧", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const single = await linkOne(S1);
+    await settled(single, S1);
+    const workspace = await linkWorkspace();
+    await waitFor(async () => (await allSynced()) && (await inSync(workspace, S1)), 5000, "workspace copy");
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: sessionLinkKey(S1) }), { ok: true, deleted: true });
+    assert.deepEqual(await cloudIds(single), []);
+    await h.store.record(S1, userItem("停了单独共享之后写的-3b"));
+    await waitFor(async () => (await allSynced()) && (await inSync(workspace, S1)), 5000, "workspace copy keeps following");
+    assert.ok((await cloud(workspace, S1))?.text.includes("停了单独共享之后写的-3b"));
+    assert.deepEqual(
+      (await loadRemoteConfig(h.configPath))?.links.map((link) => link.localWorkspaceId),
+      [WS_SHARED],
+    );
+  });
+
+  test("两份各自停（另一边）：停工作区共享只删工作区那份，单独共享的照旧", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const single = await linkOne(S1);
+    await settled(single, S1);
+    const workspace = await linkWorkspace();
+    await waitFor(async () => (await allSynced()) && (await inSync(workspace, S1)), 5000, "workspace copy");
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+    assert.deepEqual(await cloudIds(workspace), []);
+    await h.store.record(S1, userItem("停了工作区共享之后写的-8c"));
+    await waitFor(async () => (await allSynced()) && (await inSync(single, S1)), 5000, "single copy keeps following");
+    assert.ok((await cloud(single, S1))?.text.includes("停了工作区共享之后写的-8c"));
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links.map((link) => link.localWorkspaceId), [sessionLinkKey(S1)]);
+  });
+
+  test("两边都共享着、它被留在本地：两份都删，什么都不传；改回来两份都回来", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const single = await linkOne(S1);
+    await settled(single, S1);
+    const workspace = await linkWorkspace();
+    await waitFor(async () => (await allSynced()) && (await inSync(workspace, S1)), 5000, "workspace copy");
+    await h.store.setKeepLocal(S1, true);
+    await waitFor(async () => (await allSynced()) && (await cloudIds(single)).length === 0 && (await cloudIds(workspace)).length === 0, 5000, "both copies removed");
+    const pushesBefore = h.pushes.length;
+    await h.store.record(S1, userItem("留在本地之后写的-1a"));
+    await sleep(300);
+    assert.ok(!h.pushes.slice(pushesBefore).some((ids) => ids.includes(S1)), "留在本地的一个字节都不传");
+    assert.ok(!(await everythingOnCloud()).includes("留在本地之后写的-1a"));
+    await h.store.setKeepLocal(S1, false);
+    await waitFor(async () => (await allSynced()) && (await inSync(single, S1)) && (await inSync(workspace, S1)), 5000, "both copies back");
+  });
+
+  test("单独共享一条留在本地的：共享就是特意打开，改回不留在本地、传上去", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const single = await linkOne(S1);
+    await settled(single, S1);
+    assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, undefined);
+  });
+
+  test("反过来：先共享工作区、再把其中一条单独共享（哪台都一样）→ 拒，工作区里那份照旧", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    await writeFile(
+      h.configPath,
+      JSON.stringify({
+        hosts: [
+          { id: HOST, name: "Lab box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } },
+          { id: "cloud-2", name: "Other box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } },
+        ],
+      }),
+    );
+    const workspace = await linkWorkspace();
+    await settled(workspace, S1);
+    const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: "cloud-2", cloudWorkspaceId: CLOUD_WS });
+    assert.equal(result.ok, false);
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links.map((link) => link.localWorkspaceId), [WS_SHARED]);
+    await h.store.record(S1, userItem("被拒之后接着写的"));
+    await settled(workspace, S1);
   });
 
   test("删除时连不上：等连上再删（同停止共享）", async () => {
