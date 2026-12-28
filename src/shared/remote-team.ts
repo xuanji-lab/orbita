@@ -477,10 +477,6 @@ export function teamComputerStatus(computer: TeamComputer): TeamComputerStatus {
   return computer.contact.state;
 }
 
-export function teamComputer(team: CloudTeam, computerId: string): TeamComputer | null {
-  return team.computers.find((computer) => computer.id === computerId) ?? null;
-}
-
 /** 本机 host id → 它所在的团队与团队里的那台电脑 */
 export function teamOfLocalComputer(teams: CloudTeams, localId: string): { team: CloudTeam; computer: TeamComputer } | null {
   for (const team of teams.teams) {
