@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
@@ -60,8 +61,11 @@ import {
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
   type SidebarAgeDays,
+  type SidebarInterconnectLayout,
   type UsagePetPref,
 } from "@shared/settings";
+import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, myRunStates, shownSide, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
+import { useSidebarSide, useTeamFolded } from "./use-sidebar-interconnect.ts";
 import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "../features/settings/settings-tabs.ts";
 import { describeList } from "../features/chat/load-state.ts";
 import { rowStatusIcon } from "./row-status.ts";
@@ -76,7 +80,6 @@ import {
   WORKSPACES_FOLD_KEY,
   SHARED_SECTION_FOLD_KEY,
   foldKeyForShared,
-  foldKeyForTeam,
   foldKeyForWorkspace,
   groupVisibleLimit,
   isGroupFolded,
@@ -161,6 +164,8 @@ export function Sidebar(props: {
   remote: { snapshot: RemoteSnapshot | null | "loading"; slow: boolean; set: (next: RemoteSnapshot | null) => void };
   /** 去设置 › 互联（一台互联电脑都没配时，共享工作区节头的「+」带过去） */
   onOpenCloudSettings: () => void;
+  /** 设置 › 互联在侧栏里：团队卡片和本机排在一起，还是顶上两段切换、一次看一边 */
+  interconnectLayout: SidebarInterconnectLayout;
   /**
    * 中卡现在盖着哪个面。**三者互斥是事实，所以用一个联合类型而不是两个 boolean**
    * ——两个 boolean 能表达「同时打开」这种不存在的状态，而那正是 bug 的住处。
@@ -325,6 +330,24 @@ export function Sidebar(props: {
     setGroups((current) => unfoldGroup(current, foldKeyForWorkspace(openWorkspaceId)));
   }, [openId, openWorkspaceId]);
 
+  // 互联的团队卡片与「分开看」的两段切换：互联开着、至少一个团队才有；否则侧栏和没有团队时一模一样
+  const interconnectOn = useFeature("interconnect");
+  const cardsOn = teamCardsOn({ interconnectOn: interconnectOn && remote !== null, teamCount: teams?.teams.length ?? 0 });
+  const [storedSide, setStoredSide] = useSidebarSide();
+  const mainView = { remote: props.remoteChat.activeId, local: session.sessionId ?? session.opened?.id ?? null };
+  const activeSide = activeSideOf(mainView);
+  const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, active: activeSide });
+  const activeKey = activeKeyOf(mainView);
+  const seenActiveKey = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const next = followedSide(seenActiveKey.current, activeKey, activeSide, side);
+    seenActiveKey.current = activeKey;
+    if (next !== null) setStoredSide(next);
+  }, [activeKey]);
+  const seen = useRemoteSeenBook();
+  /** 分开看的互联一边：互联节标题上的「+」画进切换那一行右端（SharedSection 经 portal 放进来） */
+  const [linkedActsSlot, setLinkedActsSlot] = useState<HTMLElement | null>(null);
+
   /**
    * 不属于任何工作区的会话。**也包括归属指向已移除工作区的那些**——
    * 移除工作区不该让它的会话从界面上消失，它们只是回到 TASKS 下。
@@ -402,6 +425,8 @@ export function Sidebar(props: {
   const tasksFolded = isGroupFolded(groups, TASKS_FOLD_KEY);
   /** 「工作区」整节收起（标题行的开合，同「任务」节）；默认展开 */
   const workspacesFolded = isGroupFolded(groups, WORKSPACES_FOLD_KEY);
+  // 分开看时「工作区」没有节标题，也就没有收起整节这回事
+  const workspacesShut = side !== "local" && workspacesFolded;
   // TASKS 的超长截断：默认列前 N 条，其余收进「Show N more」
   const looseVisible = visibleWithOpen(loose, limitFor(TASKS_FOLD_KEY), openId);
   const open = (id: string) => {
@@ -430,7 +455,7 @@ export function Sidebar(props: {
    * 再接 TASKS 的可见行——与下面的渲染顺序一致，折起的组、Show more 后藏着的不算。
    */
   const visibleOrder = [
-    ...(workspaceList.body === "list" && !workspacesFolded ? workspaceMatches : []).flatMap((workspace) => {
+    ...(workspaceList.body === "list" && !workspacesShut ? workspaceMatches : []).flatMap((workspace) => {
       const key = foldKeyForWorkspace(workspace.id);
       if (isGroupFolded(groups, key)) return [];
       const members = scoped.filter((m) => m.workspaceId === workspace.id);
@@ -470,6 +495,17 @@ export function Sidebar(props: {
    * 收成标题旁的一个小图标）：筛选管的是整张列表（工作区 + 任务），所以挂在列表最上面那个标题上，
    * 而不是「任务」标题上。筛选扑空时这一行也照样画（见下面的空态分支），筛选永远关得掉。
    */
+  const filterExtra =
+    live.length > 0 ? (
+      <FilterButton
+        starredOnly={starredOnly}
+        ageDays={ageDays}
+        ageCounts={ageCountsNow}
+        onStarredOnly={setStarredOnly}
+        onAgeDays={props.onAgeDaysChange}
+        onClear={clearFilters}
+      />
+    ) : undefined;
   const workspacesHeader = (
     <NodeHeader
       label={t.sidebar.workspaces}
@@ -478,20 +514,35 @@ export function Sidebar(props: {
       addMenu={addWorkspaceMenu}
       folded={workspacesFolded}
       onToggleFold={() => setGroups((current) => toggleGroupFold(current, WORKSPACES_FOLD_KEY))}
-      extra={
-        live.length > 0 ? (
-          <FilterButton
-            starredOnly={starredOnly}
-            ageDays={ageDays}
-            ageCounts={ageCountsNow}
-            onStarredOnly={setStarredOnly}
-            onAgeDays={props.onAgeDaysChange}
-            onClear={clearFilters}
-          />
-        ) : undefined
-      }
+      extra={filterExtra}
     />
   );
+  /*
+    分开看：列表顶上的两段切换。「工作区」「互联」两个节标题不出（切换已经说了是哪一边），
+    本机那一边节标题上的筛选与「+」挪到切换这一行的右端，同样悬停才出
+  */
+  const sideSwitch =
+    side === null ? null : (
+      <SideSwitch
+        side={side}
+        onActsSlot={setLinkedActsSlot}
+        onSide={setStoredSide}
+        localRuns={localMarks(live.map((meta) => runStateOf(session, meta)))}
+        linked={
+          remote === null || remote === "loading"
+            ? { runs: [], notes: 0 }
+            : linkedMarks(remote.workspaces, (workspace, item) => remoteUnread(item, seen.get(seenKeyOf(workspace, item)), item.id === active.remote))
+        }
+        actions={
+          side === "local" ? (
+            <>
+              {filterExtra}
+              <NodeAdd label={t.sidebar.addWorkspace} icon="folder-plus" menu={addWorkspaceMenu} />
+            </>
+          ) : null
+        }
+      />
+    );
   /** 行的高亮：多选进行中只亮选中的那几行（Finder 同款），否则亮正打开的那条 */
   const rowActive = (id: string): boolean => (batch.length > 0 ? selection.ids.has(id) : id === openId);
   /** 某一行菜单里「移到…」要搬哪些：它在多选里就搬整批，否则只搬它自己 */
@@ -758,6 +809,9 @@ export function Sidebar(props: {
         </div>
       )}
 
+      {/* 切换钉在列表外：列表滚下去了，换一边的键还在手边 */}
+      {listView && props.appMode === "agent" && sideSwitch}
+
       <div
         className="scroll"
         ref={listEdges.ref}
@@ -765,7 +819,9 @@ export function Sidebar(props: {
         style={{
           flex: 1,
           minHeight: 0,
-          marginRight: "calc(-1 * var(--space-3))",
+          // 左右都伸到侧栏的内边距里、再用同样的内边距垫回来：字的位置不变，团队卡片的底才能吃进两侧留白而不被滚动区裁掉
+          marginInline: "calc(-1 * var(--space-3))",
+          paddingLeft: "var(--space-3)",
           paddingRight: `calc(var(--space-3) - ${props.appMode === "orchestrate" ? listEdges.edges.gap : 0}px)`,
         }}
         onScroll={(event) => {
@@ -902,13 +958,13 @@ export function Sidebar(props: {
               ))
             ) : null}
           </>
-        ) : filtered && scoped.length === 0 ? (
+        ) : filtered && scoped.length === 0 && side !== "linked" ? (
           /*
             筛选扑空：「工作区」标题行留着——筛选键就住在它上面，标题没了筛选也就关不掉了；
-            下面一条空态说清「为什么什么都没有」，并直接给一个清掉筛选的出口
+            下面一条空态说清「为什么什么都没有」，并直接给一个清掉筛选的出口（分开看时筛选键在切换那一行）
           */
           <>
-            {workspacesHeader}
+            {side === null && workspacesHeader}
             <Empty icon="list-filter" exit={{ label: t.sidebar.filterClear, onClick: clearFilters }}>
               {filterEmptyText(ageDays !== null && beforeAge.length > 0 ? ageDays : null, t)}
             </Empty>
@@ -918,10 +974,14 @@ export function Sidebar(props: {
             {/*
               「共享工作区」节：在「工作区」节上面（2026-12-05 用户定），同一套节标题。
               没开数据源（remote === null，不用这个功能的人）时整节不出现，不占一行。
-              筛选（星标 / 时间范围）只管本地会话，开着时整节不出现，免得「筛过的列表」里混着没筛的东西。
+              筛选（星标 / 时间范围）只管本地会话，开着时整节不出现，免得「筛过的列表」里混着没筛的东西；
+              分开看时互联那一边只有它，筛选不管它。
             */}
-            {remote !== null && (remote !== "loading" || remoteSlow) && !filtered && (
+            {remote !== null && (remote !== "loading" || remoteSlow) && (side === null ? !filtered : side === "linked") && (
               <SharedSection
+                cards={cardsOn}
+                bare={side === "linked"}
+                actsSlot={linkedActsSlot}
                 chat={props.remoteChat}
                 active={active}
                 nav={sectionNavKey({
@@ -940,8 +1000,10 @@ export function Sidebar(props: {
                 onRetry={(ref) => api.remote.retry(ref).then((next) => setRemote(next))}
               />
             )}
-            {workspacesHeader}
-            {!workspacesFolded && (!filtered || workspaceMatches.length > 0) && (
+            {side !== "linked" && (
+            <>
+            {side === null && workspacesHeader}
+            {!workspacesShut && (!filtered || workspaceMatches.length > 0) && (
               <>
                 {creatingWorkspace && (
                   // 就地命名：与工作区组头同一套 icon 槽与行高，像「正在出生的那一行」。
@@ -1110,6 +1172,8 @@ export function Sidebar(props: {
                   </>
                 )}
               </div>
+            )}
+            </>
             )}
           </>
         )}
@@ -1710,6 +1774,11 @@ function useNewSharedFlow(
 }
 
 function SharedSection(props: {
+  /** 至少有一个团队、互联开着：每个团队一张卡片（团队之外的互联电脑每台一张） */
+  cards: boolean;
+  /** 分开看的互联一边：没有节标题（切换已经说了），节标题上的「+」画进切换那一行右端的这个格子 */
+  bare: boolean;
+  actsSlot: HTMLElement | null;
   /** loading = 还在读（只在读得慢时才会画到这里） */
   snapshot: RemoteSnapshot | "loading";
   groups: SidebarGroupState;
@@ -1827,21 +1896,35 @@ function SharedSection(props: {
         能进子目录、回上一级，已登记的灰掉，菜单顶上可筛选）→ 菜单关上、在节里就地起名（预填目录名）→ 回车完成。
         一台互联电脑都没配时「+」直接去设置 › 互联。
       */}
-      <NodeHeader
-        label={t.remote.section}
-        addLabel={t.remote.newShared}
-        addIcon="folder-plus"
-        {...(flow.computers !== null && flow.computers.length === 0
-          ? { onAdd: props.onOpenCloudSettings }
-          : {
-              addMenu: flow.items,
-              addMenuSearchable: flow.searchable,
-              addMenuSearchPlaceholder: t.cloud.filter,
-              onAddMenuOpenChange: flow.onOpenChange,
-            })}
-        folded={folded}
-        onToggleFold={() => props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY))}
-      />
+      {props.bare
+        ? props.actsSlot !== null &&
+          createPortal(
+            <NodeAdd
+              label={t.remote.newShared}
+              icon="folder-plus"
+              {...(flow.computers !== null && flow.computers.length === 0
+                ? { onAdd: props.onOpenCloudSettings }
+                : { menu: flow.items, searchable: flow.searchable, searchPlaceholder: t.cloud.filter, onMenuOpenChange: flow.onOpenChange })}
+            />,
+            props.actsSlot,
+          )
+        : (
+        <NodeHeader
+          label={t.remote.section}
+          addLabel={t.remote.newShared}
+          addIcon="folder-plus"
+          {...(flow.computers !== null && flow.computers.length === 0
+            ? { onAdd: props.onOpenCloudSettings }
+            : {
+                addMenu: flow.items,
+                addMenuSearchable: flow.searchable,
+                addMenuSearchPlaceholder: t.cloud.filter,
+                onAddMenuOpenChange: flow.onOpenChange,
+              })}
+          folded={folded}
+          onToggleFold={() => props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY))}
+        />
+        )}
       <SharedNaming flow={flow} />
       {note !== null && (
         <p className="sidebar-move-note" role="status">
@@ -1849,29 +1932,40 @@ function SharedSection(props: {
           {note}
         </p>
       )}
-      {!folded &&
+      {(props.bare || !folded) &&
         (snapshot === "loading" ? (
           <Empty busy>{t.remote.loading}</Empty>
         ) : grouped !== null ? (
-          grouped.map((group) =>
-            group.team === null ? (
-              group.workspaces.map((item) => sharedGroup(item.workspace))
-            ) : (
-              <TeamGroup
-                key={group.team.id}
-                team={group.team}
-                groups={props.groups}
-                onGroups={props.onGroups}
-                onNote={(message) => (message === null ? setNoteState(null) : setNote(message))}
-                onChanged={props.onChanged}
-                onAdded={setJustAdded}
-                onOpenCloudSettings={props.onOpenCloudSettings}
-                workspaces={snapshot.workspaces}
-              >
-                {group.workspaces.map((item) => sharedGroup(item.workspace))}
-              </TeamGroup>
-            ),
-          )
+          <>
+            {grouped.map((group) =>
+              group.team === null ? (
+                props.cards ? (
+                  // 认不出团队的互联电脑（不该出现，出现了也不丢）：每台一张卡片，标题是它的名字（组头上原来写的那一个）
+                  looseCards(group.workspaces.map((item) => item.workspace)).map((card) => (
+                    <LinkedCard key={card.host} cardKey={looseCardKey(card.host)} title={card.host} icon="server" members={card.workspaces} activeRemote={props.active.remote}>
+                      {card.workspaces.map(sharedGroup)}
+                    </LinkedCard>
+                  ))
+                ) : (
+                  group.workspaces.map((item) => sharedGroup(item.workspace))
+                )
+              ) : (
+                <TeamGroup
+                  key={group.team.id}
+                  team={group.team}
+                  members={group.workspaces.map((item) => item.workspace)}
+                  activeRemote={props.active.remote}
+                  onNote={(message) => (message === null ? setNoteState(null) : setNote(message))}
+                  onChanged={props.onChanged}
+                  onAdded={setJustAdded}
+                  onOpenCloudSettings={props.onOpenCloudSettings}
+                  workspaces={snapshot.workspaces}
+                >
+                  {group.workspaces.map((item) => sharedGroup(item.workspace))}
+                </TeamGroup>
+              ),
+            )}
+          </>
         ) : snapshot.workspaces.length === 0 ? (
           // 配了互联电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
           <Empty icon="server" hint={t.remote.noneHint}>
@@ -1927,28 +2021,35 @@ function SharedNaming(props: { flow: ReturnType<typeof useNewSharedFlow> }) {
 }
 
 /**
- * 互联 › 团队 › 工作区：团队一行与工作区组头同一套几何（开合格、名字、悬停才出的「+」），不再多缩进一层。
- * 收起团队，它的工作区一起收起；「+」只在这个团队的电脑里新建，能用的多于一台才问放哪台
+ * 互联里一张卡片：一个团队的全部（团队一行、它的电脑上的工作区与会话、「我的全部」、「队友」、没起名的工作区）都在这一张里，
+ * 本机的工作区不进任何卡片。卡片的底吃进侧栏两侧的留白，里面的字和本机的行在同一条线上（.team-card）；卡片里不再套框。
+ * 团队一行与工作区组头同一套几何（开合格、名字、悬停才出的动作），收起后只剩这一行：名字，右端是整个团队合起来的运行态与新留言数。
+ * 开合按卡片记在这台电脑上，重启后还在；主区打开了卡片里的一条会话时展开一次
  */
-function TeamGroup(props: {
-  team: CloudTeam;
-  groups: SidebarGroupState;
-  onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
-  onNote: (message: string | null) => void;
-  onChanged: () => void;
-  onAdded: (key: string) => void;
-  onOpenCloudSettings: () => void;
-  workspaces: readonly RemoteWorkspace[];
+function LinkedCard(props: {
+  cardKey: string;
+  title: string;
+  icon: IconName;
+  /** 这张卡片里的共享工作区：收起时合计它们的运行态与留言 */
+  members: readonly RemoteWorkspace[];
+  activeRemote: string | null;
+  acts?: React.ReactNode;
+  /** 团队一行下面、工作区上面的一行（团队里就地起名新建的工作区） */
+  below?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const t = useT();
-  const { team } = props;
-  const key = foldKeyForTeam(team.id);
-  const folded = isGroupFolded(props.groups, key);
-  const flow = useNewSharedFlow(props.onNote, props.onChanged, props.onAdded, props.onOpenCloudSettings, props.workspaces, team);
-  const toggle = (): void => props.onGroups((current) => toggleGroupFold(current, key));
+  const [folded, setFolded] = useTeamFolded(props.cardKey);
+  const seen = useRemoteSeenBook();
+  const holdsActive = props.activeRemote !== null && props.members.some((workspace) => workspace.sessions.some((item) => item.id === props.activeRemote));
+  useEffect(() => {
+    if (holdsActive && folded) setFolded(false);
+    // 只认「打开的是哪条」：之后用户再收起，尊重用户
+  }, [props.activeRemote]);
+  const marks = folded ? linkedMarks(props.members, (workspace, item) => remoteUnread(item, seen.get(seenKeyOf(workspace, item)), item.id === props.activeRemote)) : null;
+  const toggle = (): void => setFolded(!folded);
   return (
-    <div className="workspace-group team-group" data-team={team.id}>
+    <div className="workspace-group team-group team-card glass-card" data-card={props.cardKey}>
       <div
         className="ws-head shared-ws-head team-head"
         onClick={(event) => {
@@ -1964,31 +2065,62 @@ function TeamGroup(props: {
           title={folded ? t.sidebar.expandGroup : t.sidebar.collapseGroup}
           onClick={toggle}
         >
-          <Icon name="layers" size={14} strokeWidth={1.8} />
+          <Icon name={props.icon} size={14} strokeWidth={1.8} />
         </button>
-        <strong className="shared-ws-name">{team.name}</strong>
-        <span className="ws-head-acts">
-          <Menu
-            items={flow.items}
-            align="end"
-            placement="right"
-            panelMinWidth={220}
-            panelMaxWidth={300}
-            searchable={flow.searchable}
-            searchPlaceholder={t.cloud.filter}
-            onOpenChange={flow.onOpenChange}
-            footer={flow.footer}
-            trigger={({ open, toggle: toggleMenu }) => (
-              <IconButton label={t.remote.newShared} title={t.remote.newShared} size={20} ariaExpanded={open} onClick={toggleMenu} style={{ borderRadius: "var(--radius-xs)" }}>
-                <Icon name="folder-plus" size={14} />
-              </IconButton>
-            )}
-          />
-        </span>
+        <strong className="shared-ws-name">{props.title}</strong>
+        {marks !== null && <NotesAndRuns notes={marks.notes} runs={marks.runs} aggClass="ws-agg" />}
+        {props.acts !== undefined && <span className="ws-head-acts">{props.acts}</span>}
       </div>
-      <SharedNaming flow={flow} />
+      {props.below}
       {!folded && props.children}
     </div>
+  );
+}
+
+/** 一个团队的卡片：头上的「+」只在这个团队的电脑里新建，能用的多于一台才问放哪台 */
+function TeamGroup(props: {
+  team: CloudTeam;
+  members: readonly RemoteWorkspace[];
+  activeRemote: string | null;
+  onNote: (message: string | null) => void;
+  onChanged: () => void;
+  onAdded: (key: string) => void;
+  onOpenCloudSettings: () => void;
+  workspaces: readonly RemoteWorkspace[];
+  children: React.ReactNode;
+}) {
+  const t = useT();
+  const { team } = props;
+  const flow = useNewSharedFlow(props.onNote, props.onChanged, props.onAdded, props.onOpenCloudSettings, props.workspaces, team);
+  return (
+    <LinkedCard
+      cardKey={teamCardKey(team.id)}
+      title={team.name}
+      icon="layers"
+      members={props.members}
+      activeRemote={props.activeRemote}
+      below={<SharedNaming flow={flow} />}
+      acts={
+        <Menu
+          items={flow.items}
+          align="end"
+          placement="right"
+          panelMinWidth={220}
+          panelMaxWidth={300}
+          searchable={flow.searchable}
+          searchPlaceholder={t.cloud.filter}
+          onOpenChange={flow.onOpenChange}
+          footer={flow.footer}
+          trigger={({ open, toggle: toggleMenu }) => (
+            <IconButton label={t.remote.newShared} title={t.remote.newShared} size={20} ariaExpanded={open} onClick={toggleMenu} style={{ borderRadius: "var(--radius-xs)" }}>
+              <Icon name="folder-plus" size={14} />
+            </IconButton>
+          )}
+        />
+      }
+    >
+      {props.children}
+    </LinkedCard>
   );
 }
 
@@ -2124,10 +2256,7 @@ function SharedWorkspaceGroup(props: {
   const activeRemote = props.active.remote;
   const unreadOf = (session: RemoteSessionSummary): boolean => remoteUnread(session, seen.get(seenKeyOf(workspace, session)), session.id === activeRemote);
   // 收起时组头的进度只数我的（同伴在做什么归「队友」一行与同伴面板；归档了的副本不算，同本地：归档的不在主列表里）
-  const agg =
-    folded && me !== null
-      ? aggregateRunStates(listedSessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me, unreadOf(s))))
-      : [];
+  const agg = folded ? aggregateRunStates(myRunStates({ ...workspace, sessions: listedSessions }, unreadOf)) : [];
   const mine = me === null ? null : myRows(listedSessions, me, unreadOf);
   const summary = me === null ? null : teammatesSummary(workspace, me);
   const teammatesText = summary === null ? null : teammatesRowText(summary, t);
@@ -2243,27 +2372,12 @@ function SharedWorkspaceGroup(props: {
           </button>
         )}
         {/* 收起时「队友」那一行看不见：给我的新留言数挂在组头（点它打开同伴面板的留言页签） */}
-        {folded && summary !== null && summary.newNotes > 0 && (
-          <button
-            type="button"
-            className="shared-badge"
-            title={t.notes.entryTip(summary.newNotes)}
-            aria-label={t.notes.entryTip(summary.newNotes)}
-            onClick={() => openTeammates("notes")}
-          >
-            {summary.newNotes}
-          </button>
-        )}
-        {agg.length > 0 && (
-          <span className="run-agg ws-agg" aria-label={agg.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
-            {agg.map((a) => (
-              <span key={a.state} title={runStateLabel(a.state, t)}>
-                <StatusPie state={a.state} />
-                {a.count}
-              </span>
-            ))}
-          </span>
-        )}
+        <NotesAndRuns
+          notes={folded && summary !== null ? summary.newNotes : 0}
+          runs={agg}
+          aggClass="ws-agg"
+          onNotes={() => openTeammates("notes")}
+        />
         <span className="ws-head-acts">
           {/* 更多操作：从共享工作区里移除（菜单内二段式确认，同会话行的删除 / 归档） */}
           <Menu
@@ -2509,16 +2623,6 @@ function NodeHeader(props: {
   /** 「+」菜单搜索框的占位字 */
   addMenuSearchPlaceholder?: string;
 }) {
-  // 「+」静止时不露也不占位、悬停标题行 / 键盘聚焦 / 菜单开着才出现（styles.css 的 .node-header）：
-  // 两节标题静止时只剩一个词，和 Kimi 的「项目 ⌄ / 任务 ⌄」一样干净（2026-11-23）
-  const addButton = (onClick: () => void, open: boolean): React.ReactNode => (
-    // 包一层 span 管显隐：IconButton 自带行内 display，挂在它身上的 class 盖不过
-    <span className="node-act">
-      <IconButton label={props.addLabel} size={26} active={open} onClick={onClick}>
-        <Icon name={props.addIcon} size={14} />
-      </IconButton>
-    </span>
-  );
   return (
     <div
       className="node-header"
@@ -2552,20 +2656,126 @@ function NodeHeader(props: {
       )}
       {props.count !== undefined && <GroupCount n={props.count} />}
       {props.extra}
-      {props.addMenu !== undefined ? (
-        <Menu
-          items={props.addMenu}
-          // 「+」贴着侧栏右缘：菜单右缘对齐按钮，向左展开（窄侧栏放不下会回落）
-          align="end"
-          panelMinWidth={200}
-          searchable={props.addMenuSearchable}
-          searchPlaceholder={props.addMenuSearchPlaceholder}
-          onOpenChange={props.onAddMenuOpenChange}
-          trigger={({ open, toggle }) => addButton(toggle, open)}
-        />
-      ) : props.onAdd !== undefined ? (
-        addButton(props.onAdd, false)
-      ) : null}
+      <NodeAdd
+        label={props.addLabel}
+        icon={props.addIcon}
+        menu={props.addMenu}
+        onAdd={props.onAdd}
+        searchable={props.addMenuSearchable}
+        searchPlaceholder={props.addMenuSearchPlaceholder}
+        onMenuOpenChange={props.onAddMenuOpenChange}
+      />
+    </div>
+  );
+}
+
+/**
+ * 节标题行尾的「+」（菜单或直接动作）：静止时不露也不占位、悬停这一行 / 键盘聚焦 / 菜单开着才出现
+ * （styles.css 的 .node-header、.side-switch-row）
+ */
+function NodeAdd(props: {
+  label: string;
+  icon: IconName;
+  menu?: MenuItem[] | undefined;
+  onAdd?: (() => void) | undefined;
+  searchable?: boolean | undefined;
+  searchPlaceholder?: string | undefined;
+  onMenuOpenChange?: ((open: boolean) => void) | undefined;
+}) {
+  const button = (onClick: () => void, open: boolean): React.ReactNode => (
+    // 包一层 span 管显隐：IconButton 自带行内 display，挂在它身上的 class 盖不过
+    <span className="node-act">
+      <IconButton label={props.label} size={26} active={open} onClick={onClick}>
+        <Icon name={props.icon} size={14} />
+      </IconButton>
+    </span>
+  );
+  if (props.menu !== undefined) {
+    return (
+      <Menu
+        items={props.menu}
+        // 「+」贴着侧栏右缘：菜单右缘对齐按钮，向左展开（窄侧栏放不下会回落）
+        align="end"
+        panelMinWidth={200}
+        searchable={props.searchable}
+        searchPlaceholder={props.searchPlaceholder}
+        onOpenChange={props.onMenuOpenChange}
+        trigger={({ open, toggle }) => button(toggle, open)}
+      />
+    );
+  }
+  return props.onAdd === undefined ? null : <>{button(props.onAdd, false)}</>;
+}
+
+type RunMarks = ReturnType<typeof localMarks>;
+
+/** 收起的组头、收起的团队卡片、切换的一段上同一种运行态汇总：饼 + 条数，读屏读整句 */
+function RunAgg(props: { marks: RunMarks; className?: string }) {
+  const t = useT();
+  if (props.marks.length === 0) return null;
+  return (
+    <span className={props.className === undefined ? "run-agg" : `run-agg ${props.className}`} aria-label={props.marks.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
+      {props.marks.map((a) => (
+        <span key={a.state} title={runStateLabel(a.state, t)}>
+          <StatusPie state={a.state} />
+          {a.count}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/**
+ * 给我的新留言数与运行态汇总，到处同一个顺序：先数，后饼（切换的一段、收起的团队卡片、收起的工作区组头）。
+ * 给了 onNotes 时数是按钮（点开留言），否则只是标记
+ */
+function NotesAndRuns(props: { notes: number; runs: RunMarks; aggClass?: string; onNotes?: () => void }) {
+  const t = useT();
+  const tip = t.notes.entryTip(props.notes);
+  return (
+    <>
+      {props.notes > 0 &&
+        (props.onNotes === undefined ? (
+          <span className="shared-badge" role="img" title={tip} aria-label={tip}>
+            {props.notes}
+          </span>
+        ) : (
+          <button type="button" className="shared-badge" title={tip} aria-label={tip} onClick={props.onNotes}>
+            {props.notes}
+          </button>
+        ))}
+      <RunAgg marks={props.runs} {...(props.aggClass === undefined ? {} : { className: props.aggClass })} />
+    </>
+  );
+}
+
+/**
+ * 分开看的两段切换：本机 / 互联，一次看一边。每一段在词后面说那一边在发生什么（同收起的工作区组头那套饼与条数），
+ * 互联一段再带给我的新留言数；什么都没有就只有词。点一段只换侧栏显示哪一边，不动主区开着的会话。
+ * 看着的那一边的节标题动作（本机：筛选、新建工作区）在这一行右端
+ */
+function SideSwitch(props: {
+  side: SidebarSide;
+  onSide: (side: SidebarSide) => void;
+  localRuns: RunMarks;
+  linked: { runs: RunMarks; notes: number };
+  actions: React.ReactNode;
+  onActsSlot: (slot: HTMLElement | null) => void;
+}) {
+  const t = useT();
+  const segment = (value: SidebarSide, word: string, runs: RunMarks, notes: number): React.ReactNode => (
+    <button type="button" aria-pressed={props.side === value} onClick={() => props.onSide(value)} data-side={value}>
+      <span className="side-switch-word">{word}</span>
+      <NotesAndRuns notes={notes} runs={runs} />
+    </button>
+  );
+  return (
+    <div className="side-switch-row">
+      <span className="seg-control side-switch" role="group" aria-label={t.sidebar.sideSwitch}>
+        {segment("local", t.sidebar.sideLocal, props.localRuns, 0)}
+        {segment("linked", t.sidebar.sideLinked, props.linked.runs, props.linked.notes)}
+      </span>
+      {props.actions !== null ? <span className="side-switch-acts">{props.actions}</span> : <span className="side-switch-acts" ref={props.onActsSlot} />}
     </div>
   );
 }

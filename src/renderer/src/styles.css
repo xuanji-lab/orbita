@@ -1969,6 +1969,53 @@ button.shared-badge {
   padding-left: calc(var(--tree-name-x) - var(--row-glyph-x));
 }
 
+/*
+ * 互联的一张团队卡片（Sidebar.tsx 的 LinkedCard）：配方是 .glass-card（卡面色、发丝线、--radius-xl、--shadow-card），
+ * 这里只管几何。卡片的底向两侧各伸出 --space-2、吃进侧栏的左右留白（滚动区两侧各让出 --space-3 给它），
+ * 内边距同样是 --space-2（减去发丝线的 1px），所以卡片里的字、行尾的时间和主机名与本机的行在同一条线上：卡片不占读字的宽度。
+ * 行的悬停 / 选中底停在内边距里，碰不到卡片的边。卡片里不再套框。
+ */
+.team-card {
+  margin: 0 calc(-1 * var(--space-2)) var(--space-2);
+  padding: calc(var(--space-1) - 1px) calc(var(--space-2) - 1px);
+}
+
+/*
+ * 分开看的两段切换（SideSwitch）：.seg-control 的配方，段里是词 + 那一边的运行态汇总（+ 互联的新留言数）。
+ * 切换按内容宽、靠左；右端是看着的那一边的节标题动作，同节标题一样悬停才出、不占位，出来时不推动切换
+ */
+.side-switch-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: var(--control-height-sm);
+}
+.side-switch {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.side-switch > button {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: var(--space-1-5);
+}
+.side-switch-acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0-5);
+  margin-left: auto;
+}
+.side-switch-acts .node-act {
+  display: none;
+}
+.side-switch-row:hover .node-act,
+.side-switch-row:focus-within .node-act,
+.side-switch-row .node-act:has([aria-pressed="true"]) {
+  display: inline-flex;
+}
+
 /* 团队里新建工作区问放哪台：选项在上、「下一步」在右端 */
 .team-pick-footer {
   display: flex;
