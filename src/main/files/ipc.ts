@@ -34,7 +34,7 @@ import {
 import { isPptxFile, type PptxPreview, type PptxReadRequest } from "../../shared/pptx.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolveFileRoots, resolvePanelRoots } from "./roots.ts";
+import { refuseReadOnlyWrite, resolveFileRoots, resolvePanelRoots } from "./roots.ts";
 import { workspaceFiles } from "./workspace-files.ts";
 import { WriteRecordIndex } from "./write-records.ts";
 import { listDirectory, whitelistedPath } from "./list.ts";
@@ -166,6 +166,7 @@ export function registerFilesIpc(
   ipcMain.handle(ipcChannels.fsWrite, async (_event, req: FileWriteRequest): Promise<FileWriteResult> => {
     const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
+    await refuseReadOnlyWrite(path);
     return writeEditedFile(path, req.text, req.expectedHash);
   });
 
@@ -193,6 +194,7 @@ export function registerFilesIpc(
     const roots = await resolvePanelRoots(workspaces, sessions, req);
     const path = await whitelistedPath(roots, req);
     if (!isXlsxFile(path)) throw new Error(`Not an .xlsx file: ${path}`);
+    await refuseReadOnlyWrite(path);
     const run = (): Promise<XlsxWriteResult> => writeXlsxInWorker(path, req.edits, req.expected);
     if (office === undefined || req.sessionId === null) return run();
     // 清单条目现在就算好（写回是全有全无，成功的条目就是这一批）；旧值由面板带上

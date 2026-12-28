@@ -24,7 +24,7 @@ import {
 import type { AppSettings } from "../../shared/settings.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolvePanelRoots } from "../files/roots.ts";
+import { refuseReadOnlyWrite, resolvePanelRoots } from "../files/roots.ts";
 import { whitelistedPath } from "../files/list.ts";
 import { mainWindows } from "../window/main-windows.ts";
 import { officeCliCandidates } from "./cli.ts";
@@ -125,6 +125,7 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
   ipcMain.handle(ipcChannels.officeRevert, async (_event, req: OfficeRenderRequest): Promise<OfficeRevertResult> => {
     const roots = await rootsOf(req);
     const path = await whitelistedPath(roots, req);
+    await refuseReadOnlyWrite(path);
     if (req.sessionId === null) return { ok: false, failure: { code: "no-session" }, restored: 0 };
     return office.revert(req.sessionId, path);
   });

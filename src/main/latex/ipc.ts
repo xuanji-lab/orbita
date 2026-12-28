@@ -42,7 +42,7 @@ import { latexRecipePreset } from "../../shared/latex-recipes.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { SettingsStore } from "../settings/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolvePanelRoots } from "../files/roots.ts";
+import { refuseReadOnlyWrite, resolvePanelRoots } from "../files/roots.ts";
 import { whitelistedPath } from "../files/list.ts";
 import { describeLatexProject, findLatexProjectDir, writeLatexProjectConfig } from "./project.ts";
 import { buildLatexIndex } from "./index.ts";
@@ -192,6 +192,7 @@ export function registerLatexIpc(
     const located = await locateLatexProject(req, workspaces, sessions);
     if (located === null) return { ok: false, error: "not-latex-project" };
     const file = join(located.dir, ".orbita", "annotations.json");
+    await refuseReadOnlyWrite(file);
     await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
     await writeFile(tmp, JSON.stringify(req.store, null, 2), "utf8");
@@ -206,6 +207,7 @@ export function registerLatexIpc(
     const project = describeLatexProject(located.dir);
     if (project.pdf === null) return { ok: false, error: "no-pdf" };
     const dir = join(located.dir, ".orbita", "pdf-backups");
+    await refuseReadOnlyWrite(dir);
     await mkdir(dir, { recursive: true });
     const dest = join(dir, `${Date.now()}.pdf`);
     await copyFile(project.pdf.path, dest);
@@ -220,6 +222,7 @@ export function registerLatexIpc(
   ipcMain.handle(latexChannels.compile, async (_event, req: LatexCompileIpcRequest): Promise<LatexRunOutcome> => {
     const located = await locateLatexProject(req, workspaces, sessions);
     if (located === null) return { ok: false, error: "This file is not inside a LaTeX project." };
+    await refuseReadOnlyWrite(located.dir);
     const source = sourceFileOf(located.file);
     return runner.compile({
       dir: located.dir,
@@ -274,6 +277,7 @@ export function registerLatexIpc(
   ipcMain.handle(latexChannels.clean, async (_event, req: LatexFileContext): Promise<LatexCleanOutcome> => {
     const located = await locateLatexProject(req, workspaces, sessions);
     if (located === null) return { ok: false, error: "This file is not inside a LaTeX project." };
+    await refuseReadOnlyWrite(located.dir);
     return runner.clean(located.dir);
   });
 
@@ -291,6 +295,7 @@ export function registerLatexIpc(
       }
       const located = await locateLatexProject(req, workspaces, sessions);
       if (located === null) return { ok: false, error: "This file is not inside a LaTeX project." };
+      await refuseReadOnlyWrite(located.dir);
       try {
         await writeLatexProjectConfig(located.dir, {
           ...(req.main === undefined ? {} : { main: req.main }),
