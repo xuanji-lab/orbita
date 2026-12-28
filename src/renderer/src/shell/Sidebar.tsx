@@ -2068,12 +2068,7 @@ function LinkedCard(props: {
           <Icon name={props.icon} size={14} strokeWidth={1.8} />
         </button>
         <strong className="shared-ws-name">{props.title}</strong>
-        {marks !== null && marks.notes > 0 && (
-          <span className="shared-badge" role="img" title={t.notes.entryTip(marks.notes)} aria-label={t.notes.entryTip(marks.notes)}>
-            {marks.notes}
-          </span>
-        )}
-        {marks !== null && <RunAgg marks={marks.runs} className="ws-agg" />}
+        {marks !== null && <NotesAndRuns notes={marks.notes} runs={marks.runs} aggClass="ws-agg" />}
         {props.acts !== undefined && <span className="ws-head-acts">{props.acts}</span>}
       </div>
       {props.below}
@@ -2377,18 +2372,12 @@ function SharedWorkspaceGroup(props: {
           </button>
         )}
         {/* 收起时「队友」那一行看不见：给我的新留言数挂在组头（点它打开同伴面板的留言页签） */}
-        {folded && summary !== null && summary.newNotes > 0 && (
-          <button
-            type="button"
-            className="shared-badge"
-            title={t.notes.entryTip(summary.newNotes)}
-            aria-label={t.notes.entryTip(summary.newNotes)}
-            onClick={() => openTeammates("notes")}
-          >
-            {summary.newNotes}
-          </button>
-        )}
-        <RunAgg marks={agg} className="ws-agg" />
+        <NotesAndRuns
+          notes={folded && summary !== null ? summary.newNotes : 0}
+          runs={agg}
+          aggClass="ws-agg"
+          onNotes={() => openTeammates("notes")}
+        />
         <span className="ws-head-acts">
           {/* 更多操作：从共享工作区里移除（菜单内二段式确认，同会话行的删除 / 归档） */}
           <Menu
@@ -2737,6 +2726,30 @@ function RunAgg(props: { marks: RunMarks; className?: string }) {
 }
 
 /**
+ * 给我的新留言数与运行态汇总，到处同一个顺序：先数，后饼（切换的一段、收起的团队卡片、收起的工作区组头）。
+ * 给了 onNotes 时数是按钮（点开留言），否则只是标记
+ */
+function NotesAndRuns(props: { notes: number; runs: RunMarks; aggClass?: string; onNotes?: () => void }) {
+  const t = useT();
+  const tip = t.notes.entryTip(props.notes);
+  return (
+    <>
+      {props.notes > 0 &&
+        (props.onNotes === undefined ? (
+          <span className="shared-badge" role="img" title={tip} aria-label={tip}>
+            {props.notes}
+          </span>
+        ) : (
+          <button type="button" className="shared-badge" title={tip} aria-label={tip} onClick={props.onNotes}>
+            {props.notes}
+          </button>
+        ))}
+      <RunAgg marks={props.runs} {...(props.aggClass === undefined ? {} : { className: props.aggClass })} />
+    </>
+  );
+}
+
+/**
  * 分开看的两段切换：本机 / 互联，一次看一边。每一段在词后面说那一边在发生什么（同收起的工作区组头那套饼与条数），
  * 互联一段再带给我的新留言数；什么都没有就只有词。点一段只换侧栏显示哪一边，不动主区开着的会话。
  * 看着的那一边的节标题动作（本机：筛选、新建工作区）在这一行右端
@@ -2753,12 +2766,7 @@ function SideSwitch(props: {
   const segment = (value: SidebarSide, word: string, runs: RunMarks, notes: number): React.ReactNode => (
     <button type="button" aria-pressed={props.side === value} onClick={() => props.onSide(value)} data-side={value}>
       <span className="side-switch-word">{word}</span>
-      <RunAgg marks={runs} />
-      {notes > 0 && (
-        <span className="shared-badge" role="img" aria-label={t.notes.entryTip(notes)} title={t.notes.entryTip(notes)}>
-          {notes}
-        </span>
-      )}
+      <NotesAndRuns notes={notes} runs={runs} />
     </button>
   );
   return (
