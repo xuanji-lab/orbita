@@ -7443,10 +7443,12 @@ def team_merge(mine, theirs):
     order = [item["id"] for item in mine["members"]] + [item["id"] for item in theirs["members"] if item["id"] not in set(each["id"] for each in mine["members"])]
     mine_members = dict((item["id"], item) for item in mine["members"])
     for pid in order:
-        if pid in removed:
-            continue
         a = mine_members.get(pid)
         b = theirs_members.get(pid)
+        if pid in removed:
+            # 别的电脑记下的移除可能没带钥（keys 为空）：这台名册里记着他的钥一并算进去，team_apply_keys 才删得到
+            removed[pid]["keys"] = team_clean_keys(removed[pid]["keys"] + (a or {}).get("keys", []) + (b or {}).get("keys", []))
+            continue
         if a is None or b is None:
             members.append(dict(a or b))
             continue
