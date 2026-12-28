@@ -472,7 +472,7 @@ export class MirrorService {
     };
     this.deps.interconnect.onChange((on) => {
       if (on) void this.start().catch((error: unknown) => console.error("[mirror] 打开互联后接着上传失败", error));
-      else this.releasing = this.release();
+      else void this.release();
     });
   }
 
@@ -493,20 +493,27 @@ export class MirrorService {
   /** 卡住的 ssh 不拖住退出：最多等 3 秒，它自己的超时会收掉 */
   async stop(): Promise<void> {
     this.stopped = true;
-    await this.release();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.release(), new Promise<void>((resolve) => (timer = setTimeout(resolve, STOP_WAIT_MS)))]);
+    clearTimeout(timer);
   }
 
-  /** 放下所有关联的运行时（关联记录留在 remote.json 里）：不再排、不再传，在飞的那次最多等 3 秒 */
-  private async release(): Promise<void> {
-    const inFlight: Promise<void>[] = [];
-    for (const rt of [...this.runtimes.values()]) {
-      if (rt.inFlight !== null) inFlight.push(rt.inFlight);
-      await this.dispose(rt);
-    }
-    if (inFlight.length === 0) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([Promise.allSettled(inFlight), new Promise<void>((resolve) => (timer = setTimeout(resolve, STOP_WAIT_MS)))]);
-    clearTimeout(timer);
+  /**
+   * 放下所有关联的运行时（关联记录留在 remote.json 里）：不再排、不再传。releasing 一直等到在飞的那几次真的落地，
+   * 连同之前几次还没放完的：一条关联同一时刻只有一个上传者
+   */
+  private release(): Promise<void> {
+    const before = this.releasing;
+    const released = (async (): Promise<void> => {
+      const inFlight: Promise<void>[] = [];
+      for (const rt of [...this.runtimes.values()]) {
+        if (rt.inFlight !== null) inFlight.push(rt.inFlight);
+        await this.dispose(rt);
+      }
+      await Promise.allSettled([before, ...inFlight]);
+    })();
+    this.releasing = released;
+    return released;
   }
 
   onRecordAppended(id: string): void {
