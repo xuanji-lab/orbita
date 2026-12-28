@@ -25,7 +25,7 @@ import { MirrorService } from "./mirror.ts";
 import { LinkedReferrerSweep } from "./linked-referrers.ts";
 import { RemoteService } from "./service.ts";
 import { CloudSetupService } from "./setup-service.ts";
-import type { InterconnectSwitch } from "./interconnect-switch.ts";
+import { createInterconnectSwitch, type InterconnectSwitch } from "./interconnect-switch.ts";
 import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
@@ -1216,6 +1216,9 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     });
   }
 
+  const intentsFile = (): string => join(dirname(h.configPath), "remote-unlinks.json");
+  const exists = async (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
+
   test("收回的评论第一次没写进本机盘：重试不当成已经收下、不请助手删；盘好了才删，重开读得到", async () => {
     const linkId = await twoShared();
     const theirs = await post(SAM, linkId, S1, "队友的");
@@ -1306,6 +1309,78 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       assert.ok((await readdir(dir)).some((name) => name.startsWith(`${S1}.guard.json.damaged-`)), "坏的那份留在旁边");
       assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(`${S1}.guard.json`)), "日志里说了一次");
     } finally {
+      warned.mock.restore();
+      await mirror.stop();
+    }
+  });
+
+  test("互联关着、remote.json 坏了：移除共享着的工作区，停止共享记在 remote-unlinks.json，坏的 remote.json 不动；修好、开回来就收回再删", async () => {
+    const linkId = await twoShared();
+    const theirs = await post(SAM, linkId, S1, "队友的");
+    await h.mirror.stop();
+    const good = await readFile(h.configPath, "utf8");
+    await writeFile(h.configPath, "{ not json");
+    const interconnect = createInterconnectSwitch(false);
+    const warned = mock.method(console, "warn", () => undefined);
+    const mirror = another(h.store, { interconnect });
+    try {
+      await h.mirror.stop();
+      await mirror.onWorkspaceRemoved(WS_SHARED);
+      assert.ok(await exists(intentsFile()));
+      assert.equal(await readFile(h.configPath, "utf8"), "{ not json");
+      assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(intentsFile())), "日志里说记在哪");
+      interconnect.set(true);
+      await sleep(300);
+      assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "remote.json 还坏着：什么都不删，意图留着");
+      assert.ok(await exists(intentsFile()));
+      interconnect.set(false);
+      await writeFile(h.configPath, good);
+      interconnect.set(true);
+      await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
+      assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
+      assert.ok(!(await exists(intentsFile())));
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link record dropped");
+    } finally {
+      warned.mock.restore();
+      await mirror.stop();
+    }
+  });
+
+  test("互联关着、remote.json 坏了：删掉单独共享的会话，同样记下；之后才共享的不被那条旧的意图停掉", async () => {
+    await withSam();
+    await h.store.ensureSession(meta(S1, WS_PRIVATE));
+    await h.store.record(S1, userItem("单独共享的"));
+    assert.deepEqual(await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+    const linkId = (await loadRemoteConfig(h.configPath))?.links[0]?.linkId ?? "";
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S1), 8000, "single copy uploaded");
+    await h.mirror.stop();
+    const good = await readFile(h.configPath, "utf8");
+    await writeFile(h.configPath, "{ not json");
+    let clock = Date.now();
+    const interconnect = createInterconnectSwitch(false);
+    const warned = mock.method(console, "warn", () => undefined);
+    const mirror = another(h.store, { interconnect, now: () => (clock += 1000) });
+    try {
+      h.muted = true;
+      await h.store.remove(S1);
+      mirror.onRemoved(S1);
+      await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
+      await writeFile(h.configPath, good);
+      interconnect.set(true);
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link removed");
+      assert.deepEqual(await sessionsOnCloud(linkId), []);
+      assert.ok(!(await exists(intentsFile())));
+      await h.store.ensureSession(meta(S2, WS_PRIVATE));
+      await h.store.record(S2, userItem("后来共享的"));
+      assert.deepEqual(await mirror.link({ localWorkspaceId: sessionLinkKey(S2), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+      interconnect.set(false);
+      await writeFile(intentsFile(), JSON.stringify({ version: 1, items: [{ localWorkspaceId: sessionLinkKey(S2), at: clock - 10_000 }] }));
+      interconnect.set(true);
+      await sleep(300);
+      assert.equal((await loadRemoteConfig(h.configPath))?.links.find((link) => link.localWorkspaceId === sessionLinkKey(S2))?.pendingUnlink, false);
+      assert.ok(!(await exists(intentsFile())), "补过了：那条旧意图丢掉");
+    } finally {
+      h.muted = false;
       warned.mock.restore();
       await mirror.stop();
     }

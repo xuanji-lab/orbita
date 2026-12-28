@@ -20,7 +20,8 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { open, stat, type FileHandle } from "node:fs/promises";
+import { open, rm, stat, type FileHandle } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   isMirroredSession,
@@ -40,7 +41,9 @@ import {
 } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import { writeTextAtomic } from "../atomic-write.ts";
 import { isNotFound } from "../fs-errors.ts";
+import { readStoreFile } from "../store-file.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { syncSessionFiles, type FilesSyncCall, type LocalOutput } from "./mirror-files.ts";
@@ -284,6 +287,26 @@ class RunAborted extends Error {}
 /** 本机这边不让删的理由（评论没落到本机盘上、会话的记录读不出来） */
 class LocalStateError extends Error {}
 
+class NotLinked extends Error {}
+
+/** remote.json 记不下停止共享时，记在它旁边的这份里 */
+const UNLINK_INTENTS_FILE = "remote-unlinks.json";
+
+interface UnlinkIntent {
+  localWorkspaceId: string;
+  at: number;
+}
+
+function parseUnlinkIntents(value: Record<string, unknown> | null): UnlinkIntent[] {
+  const items: unknown = value?.["items"];
+  return (Array.isArray(items) ? items : []).flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return [];
+    const id: unknown = Reflect.get(item, "localWorkspaceId");
+    const at: unknown = Reflect.get(item, "at");
+    return typeof id === "string" && typeof at === "number" && Number.isFinite(at) ? [{ localWorkspaceId: id, at }] : [];
+  });
+}
+
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let start = 0; start < items.length; start += size) out.push(items.slice(start, start + size));
@@ -456,6 +479,7 @@ export class MirrorService {
   async start(): Promise<void> {
     // 刚关又开：等关的那次放完（在飞的那次落地），新的运行时才接手，不与旧的同时传
     await this.releasing;
+    await this.applyUnlinkIntents();
     const config = await loadRemoteConfig(this.deps.configPath).catch(() => null);
     if (config === null || this.stopped || !this.deps.interconnect.on()) return;
     for (const link of config.links) {
@@ -511,7 +535,7 @@ export class MirrorService {
   /** 单独共享的会话删掉了：关联整个删掉（同停止共享，连不上就等连上再删）。只认盘上确实没有了 */
   private async unlinkRemoved(id: string, key: string): Promise<void> {
     if ((await this.deps.sessions.readMeta(id).catch(() => undefined)) !== null) return;
-    await this.unlink({ localWorkspaceId: key }).catch(() => undefined);
+    await this.unlink({ localWorkspaceId: key }).catch((error: unknown) => console.error(`[mirror] 删掉的会话 ${id} 没能停止共享`, error));
   }
 
   onPhase(id: string): void {
@@ -798,15 +822,62 @@ export class MirrorService {
     return { ok: true, deleted: !this.runtimes.has(args.localWorkspaceId) };
   }
 
-  /** 互联关着时没有运行时：只在 remote.json 里记下要删，开回来由运行时去删 */
+  /**
+   * 互联关着时没有运行时：只在 remote.json 里记下要删，开回来由运行时去删。remote.json 读不出、写不进（坏了、没权限、盘满）时
+   * 记进旁边的 remote-unlinks.json，开回来（start）先把它补记进 remote.json；那份也记不下才抛
+   */
   private async markUnlinkWhileOff(localWorkspaceId: string): Promise<CloudUnlinkResult> {
-    const config = await loadRemoteConfig(this.deps.configPath);
-    if (!config?.links.some((link) => link.localWorkspaceId === localWorkspaceId)) return { ok: true, deleted: true };
-    await mutateRemoteConfig(this.deps.configPath, (current) => ({
-      ...current,
-      links: current.links.map((link) => (link.localWorkspaceId === localWorkspaceId ? { ...link, pendingUnlink: true } : link)),
-    }));
-    return { ok: true, deleted: false };
+    try {
+      await mutateRemoteConfig(this.deps.configPath, (current) => {
+        if (!current.links.some((link) => link.localWorkspaceId === localWorkspaceId)) throw new NotLinked();
+        return { ...current, links: current.links.map((link) => (link.localWorkspaceId === localWorkspaceId ? { ...link, pendingUnlink: true } : link)) };
+      });
+      return { ok: true, deleted: false };
+    } catch (error) {
+      if (error instanceof NotLinked) return { ok: true, deleted: true };
+      await this.recordUnlinkIntent(localWorkspaceId);
+      console.warn(`[mirror] remote.json 记不下停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}，打开互联时补上`);
+      return { ok: true, deleted: false };
+    }
+  }
+
+  private intentsPath(): string {
+    return join(dirname(this.deps.configPath), UNLINK_INTENTS_FILE);
+  }
+
+  private async recordUnlinkIntent(localWorkspaceId: string): Promise<void> {
+    const read = await readStoreFile(this.intentsPath());
+    const items = parseUnlinkIntents(read.state === "ok" ? read.value : null).filter((item) => item.localWorkspaceId !== localWorkspaceId);
+    items.push({ localWorkspaceId, at: this.deps.now() });
+    await writeTextAtomic(this.intentsPath(), `${JSON.stringify({ version: 1, items })}\n`, { mode: 0o600 });
+  }
+
+  /** 关着时记在 remote-unlinks.json 里的停止共享补记进 remote.json；那之后才共享的不算。remote.json 还是记不下就留着下次再补 */
+  private async applyUnlinkIntents(): Promise<void> {
+    let intents: UnlinkIntent[];
+    try {
+      const read = await readStoreFile(this.intentsPath());
+      if (read.state === "missing") return;
+      intents = parseUnlinkIntents(read.state === "ok" ? read.value : null);
+    } catch (error) {
+      console.warn(`[mirror] ${this.intentsPath()} 读不出来，里面记着的停止共享这次补不上`, error);
+      return;
+    }
+    const due = (link: RemoteLinkConfig): boolean => intents.some((intent) => intent.localWorkspaceId === link.localWorkspaceId && link.linkedAt <= intent.at);
+    try {
+      if ((await loadRemoteConfig(this.deps.configPath)) !== null) {
+        await mutateRemoteConfig(this.deps.configPath, (current) => {
+          if (!current.links.some(due)) throw new NotLinked();
+          return { ...current, links: current.links.map((link) => (due(link) ? { ...link, pendingUnlink: true } : link)) };
+        });
+      }
+    } catch (error) {
+      if (!(error instanceof NotLinked)) {
+        console.warn(`[mirror] remote.json 还记不下 ${this.intentsPath()} 里的停止共享，下次再补`, error);
+        return;
+      }
+    }
+    await rm(this.intentsPath(), { force: true });
   }
 
   async onWorkspaceRemoved(localWorkspaceId: string): Promise<void> {
