@@ -1217,17 +1217,21 @@ def workspace_of(cwd, dirs):
     return best
 
 
-def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset()):
+def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset(), unreadable=None):
+    # unreadable：给了就记下在盘上、却读不出或还没有 cwd 的（不等于没有这条会话）
     try:
         stat = os.stat(path)
-    except OSError:
-        return None
-    try:
         head_objs, tail_objs = read_windows(path, stat.st_size)
+    except FileNotFoundError:
+        return None
     except OSError:
+        if unreadable is not None:
+            unreadable.append(sid)
         return None
     cwd = pick_cwd(head_objs)
     if cwd is None:
+        if unreadable is not None:
+            unreadable.append(sid)
         return None
     workspace = workspace_of(cwd, dirs)
     if workspace is None:
@@ -1273,10 +1277,8 @@ def cmd_list(args):
                 sid = name[:-len(".jsonl")]
                 if not is_uuid(sid):
                     continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
-                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids)
+                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids, unreadable)
                 if info is None:
-                    if session_unreadable(os.path.join(project_dir, name)):
-                        unreadable.append(sid)
                     continue
                 bucket = by_dir[info["dir"]]
                 if len(bucket) < MAX_SESSIONS_PER_WORKSPACE:
@@ -1326,20 +1328,8 @@ def cmd_list(args):
     return out
 
 
-def session_unreadable(path):
-    # scan_session 回 None 的原因里，「文件在、读不出或还没有 cwd」不等于没有这条会话；不在了、在别的目录下的不算
-    try:
-        size = os.stat(path).st_size
-        head_objs, _tail = read_windows(path, size)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    return pick_cwd(head_objs) is None
-
-
 def agent_unreadable(home, dirs):
-    # 同上，Orbita 自己的会话（agent_list 跳过的）：session.json 读不出、或日志读不出
+    # Orbita 自己的会话里 agent_list 跳过的、却在盘上的：session.json 读不出，或日志 stat 不了（不读日志）
     root = os.path.join(shared_dir(home), "agent")
     try:
         names = sorted(os.listdir(root))
