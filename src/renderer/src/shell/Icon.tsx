@@ -104,6 +104,7 @@ import lightbulb from "../../../../design-system/assets/icons/lucide/lightbulb.s
 import loaderCircle from "../../../../design-system/assets/icons/lucide/loader-circle.svg?raw";
 import layoutDashboard from "../../../../design-system/assets/icons/lucide/layout-dashboard.svg?raw";
 import layoutGrid from "../../../../design-system/assets/icons/lucide/layout-grid.svg?raw";
+import panelsTopLeft from "../../../../design-system/assets/icons/lucide/panels-top-left.svg?raw";
 import layers from "../../../../design-system/assets/icons/lucide/layers.svg?raw";
 import list from "../../../../design-system/assets/icons/lucide/list.svg?raw";
 import listOrdered from "../../../../design-system/assets/icons/lucide/list-ordered.svg?raw";
@@ -273,6 +274,7 @@ const ICONS = {
   "list-ordered": listOrdered,
   "layout-dashboard": layoutDashboard,
   "layout-grid": layoutGrid,
+  "panels-top-left": panelsTopLeft,
   layers,
   "list-filter": listFilter,
   "list-todo": listTodo,

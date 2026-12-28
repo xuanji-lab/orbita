@@ -251,6 +251,8 @@ describe("导出", () => {
     if (result.ok) return;
     assert.equal(result.code, "template-invalid");
     assert.match(result.error, /No school template/);
+    assert.match(result.error, /Settings › Office files › Word export/);
+    assert.doesNotMatch(result.error, /General/);
   });
 
   test("模板文件不存在 → template-invalid（不猜一个默认模板顶上）", async () => {

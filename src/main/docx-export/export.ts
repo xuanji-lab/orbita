@@ -297,7 +297,7 @@ async function resolveTemplate(
         path: null,
         report: null,
         warnings,
-        error: "No school template is selected: open Settings › General › Word export and choose a .docx template, or pass a template path.",
+        error: "No school template is selected: open Settings › Office files › Word export and choose a .docx template, or pass a template path.",
       };
     }
     return inspectPath(custom, "custom");
