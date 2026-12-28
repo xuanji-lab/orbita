@@ -8535,7 +8535,7 @@ def cmd_ref_drop(args):
 # stopped = 被停的那一轮的 turnId；reported = 结果已经交回发起会话的那一轮的 turnId（之后开轮不再提它）。
 
 SUB_AGENTS = ("claude-code",)
-SUB_MAX_RUNNING = 3
+SUB_MAX_RUNNING = 10
 SUB_MAX_KEPT = 100
 SUB_RESULT_MAX = 60000
 SUB_EARLIER_TEXT = 4000

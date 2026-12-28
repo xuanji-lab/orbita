@@ -14,8 +14,8 @@ export type LinkedSubAgentId = (typeof LINKED_SUB_AGENTS)[number];
 
 export const LINKED_SUB_TOOL = "linked_subsession";
 
-/** 一条发起会话同时在跑的子会话上限：团队共用一份订阅。第四个当场拒，不排队 */
-export const LINKED_SUB_MAX_RUNNING = 3;
+/** 一条发起会话同时在跑的子会话上限：团队共用一份订阅。超出的那一个当场拒，不排队 */
+export const LINKED_SUB_MAX_RUNNING = 10;
 
 /**
  * usable = 装了、登录能用（或看不出、照样能起：同选模型菜单的口径 claudeCodeUsableOf）；

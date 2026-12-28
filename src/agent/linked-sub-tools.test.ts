@@ -90,13 +90,18 @@ describe("linked_subsession：交给那台电脑上的命令行智能体", () =>
     assert.equal(linkedSubResultIsError({ other: 1 }), false);
   });
 
-  test("助手拒了（例如已有三条在跑）：原因原样作为失败交回", async () => {
+  test("助手拒了（例如已有十条在跑）：原因原样作为失败交回", async () => {
     const starter: SubStarter = {
-      start: async () => ({ ok: false, reason: "3 sub-sessions of this session are already running (the team shares one subscription); wait until one ends, then try again" }),
+      start: async () => ({ ok: false, reason: "10 sub-sessions of this session are already running (the team shares one subscription); wait until one ends, then try again" }),
       state: async () => ({ done: false }),
       stop: async () => undefined,
     };
-    await assert.rejects(run(subOf("usable"), starter, { task: "t" }), /3 sub-sessions of this session are already running/);
+    await assert.rejects(run(subOf("usable"), starter, { task: "t" }), /10 sub-sessions of this session are already running/);
+  });
+
+  test("工具说明告诉模型同时至多十条在跑", () => {
+    const [tool] = createLinkedSubTools({ sub: subOf("usable"), starter: fakeStarter([]), pollMs: 5 });
+    assert.match(tool?.description ?? "", /At most 10 sub-sessions of this session run at once; a further one is refused\./);
   });
 
   test("发起这一轮被停：停掉它在等的那条子会话，交回 stopped", async () => {

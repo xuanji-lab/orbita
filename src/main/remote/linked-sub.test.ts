@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { LinkedSubAgent } from "../../shared/linked-sub.ts";
+import { LINKED_SUB_MAX_RUNNING, type LinkedSubAgent } from "../../shared/linked-sub.ts";
 import { cannedModel, runnerScript, runnerPackage, testProvider, type Step } from "./agent-test-rig.ts";
 import { startAgentTurn } from "./agent-turns.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
@@ -199,7 +199,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
     }
   });
 
-  test("同一条发起会话至多三条同时在跑：第四条当场拒（limit），不起；子会话只能从发起会话在跑的一轮里起；用户停了的子会话智能体不能再接着", async () => {
+  test("同一条发起会话至多十条同时在跑：第十一条当场拒（limit），不起；子会话只能从发起会话在跑的一轮里起；用户停了的子会话智能体不能再接着", async () => {
     const rig = await makeTestRig();
     let release: () => void = () => undefined;
     let release2: () => void = () => undefined;
@@ -214,16 +214,17 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       assert.ok(idle.started);
       await waitFor(async () => model.requests() >= 1, 20_000, "parent turn is live");
       const started = [];
-      for (let index = 0; index < 3; index += 1) started.push(await subStart({}));
-      await assert.rejects(subStart({}), (error: unknown) => error instanceof HelperCallError && error.code === "limit" && /3 sub-sessions/.test(error.message));
+      for (let index = 0; index < LINKED_SUB_MAX_RUNNING; index += 1) started.push(await subStart({}));
+      assert.equal(started.length, 10, "the tenth starts");
+      await assert.rejects(subStart({}), (error: unknown) => error instanceof HelperCallError && error.code === "limit" && /^助手报错（limit）：10 sub-sessions of this session are already running/.test(error.message));
       const subs = JSON.parse(await readFile(join(rig.home, ".orbita-shared", "agent", PARENT, "subs.json"), "utf8")) as { subs: unknown[] };
-      assert.equal(subs.subs.length, 3, "the refused one left nothing behind");
+      assert.equal(subs.subs.length, 10, "the refused one left nothing behind");
       await assert.rejects(subStart({ continue: started[0]?.sessionId }), (error: unknown) => error instanceof HelperCallError && error.code === "busy");
       await stopTurn(rig.exec, "local", { sessionId: PARENT, turnId: idle.turnId, ...ME });
       release();
       await waitEnd(rig, PARENT, idle.turnId);
       const states = (await listed(rig, ctx.helper)).filter((session) => session.sub !== undefined).map((session) => session.sub?.state);
-      assert.deepEqual(states, ["stopped", "stopped", "stopped"], "stopping the parent stopped all three");
+      assert.deepEqual(states, Array.from({ length: 10 }, () => "stopped"), "stopping the parent stopped all ten");
       await assert.rejects(subStart({}), (error: unknown) => error instanceof HelperCallError && error.code === "not-running");
       const again = await start(rig, ctx, PARENT, "再起", model.url, [CLAUDE]);
       assert.ok(again.started);
