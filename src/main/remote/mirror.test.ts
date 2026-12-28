@@ -1,7 +1,7 @@
 /** 断言都落在互联电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。 */
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { linkedReferenceVerdict, referenceVerdict, sessionLinkKey } from "../../shared/cloud-mirror.ts";
@@ -1479,6 +1479,33 @@ describe("共享上传：读别的会话的工具结果不进副本（2026-12-19
     await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
     await sleep(200);
     assert.deepEqual(h.pushes.slice(again).flat(), []);
+  });
+
+  test("升级清扫时本地日志恰好不在（同步盘改名）：那条没扫成，不记 transformRev；日志回来、下一次对账扫到了才换代、才记", async () => {
+    await sessionReading(S1);
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    const dir = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+    const metaPath = join(dir, `${S1}.meta.json`);
+    const cloudMetaRaw = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
+    const raw = await readFile(join(h.sessionsDir, `${S1}.jsonl`));
+    await writeFile(join(dir, `${S1}.g${String(cloudMetaRaw["generation"])}.jsonl`), raw);
+    await writeFile(metaPath, JSON.stringify({ ...cloudMetaRaw, bytes: raw.length }));
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    delete config.links[0]?.["transformRev"];
+    await writeFile(h.configPath, JSON.stringify(config));
+    const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    await rename(log, `${log}.moved`);
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced without the log");
+    await sleep(300);
+    assert.equal(await rev(), undefined, "没扫成的不算换过");
+    await rename(`${log}.moved`, log);
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(foreignGone, 5000, "old copy rewritten once the log is back");
+    await waitFor(async () => (await rev()) === 3, 5000, "recorded after the rescan");
   });
 
   test("升级清扫撞上故障（换代推送在路上被杀、断网）：重启后接着换，最终干净；没换完之前不记 transformRev", async () => {

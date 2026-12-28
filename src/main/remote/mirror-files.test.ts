@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
 import { emptyStatusDigestState, type StatusDigestState } from "../../shared/status-digest.ts";
 import type { SessionMeta } from "../../shared/session.ts";
-import { localOutputs, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
+import { StatusDigestStore } from "../session/status-digest.ts";
+import { DIGEST_UNKNOWN, localOutputs, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const KID = "22222222-2222-4222-8222-222222222222";
@@ -93,6 +94,55 @@ describe("localOutputs：与状态卡「产出」同一个口径", () => {
     const out = await localOutputs({ digests: async () => ({ [S]: null }), children: async () => [], roots: async () => (asked++, [work]) }, meta(S, "主"));
     assert.deepEqual(out, []);
     assert.equal(asked, 0);
+  });
+});
+
+describe("日志此刻读不出来（同步盘改名、备份工具挪走、盘没挂上）：不知道有哪些产出，不是没有产出", () => {
+  async function sessionOnDisk(dir: string, id: string, outputs: string[]): Promise<void> {
+    const log = `${JSON.stringify({ role: "user", id: `u-${id}`, timestamp: 1, content: [{ type: "text", text: "做一份报告" }] })}\n`;
+    await writeFile(join(dir, `${id}.meta.json`), "{}");
+    await writeFile(join(dir, `${id}.jsonl`), log);
+    await writeFile(join(dir, `${id}.status.json`), JSON.stringify({ version: 1, logOffset: Buffer.byteLength(log), state: digest({ docs: outputs }) }));
+  }
+
+  test("meta 在、日志不在：摘要回 unknown（重启后第一次读、读过之后才不见的都是）；localOutputs 回 DIGEST_UNKNOWN，对账一条都不发、index 原样", async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    await writeFile(join(work, "report.md"), "报告");
+    await sessionOnDisk(dir, S, [join(work, "report.md")]);
+    const deps = (store: StatusDigestStore) => ({ digests: (ids: readonly string[]) => store.outputDigests(ids), children: async () => [], roots: async () => [work] });
+    const warm = new StatusDigestStore(dir);
+    const before = await localOutputs(deps(warm), meta(S, "主"));
+    assert.deepEqual(before.map((file) => file.missing ?? "readable"), ["readable"]);
+    const cloud: MirrorFilesIndex = { v: 1, files: [{ id: outputIdOf(join(work, "report.md")), name: "report.md", kind: "doc", size: 6, mtime: 1, sha256: "a".repeat(64), by: null }] };
+    await rename(join(dir, `${S}.jsonl`), join(dir, `${S}.jsonl.moved`));
+    for (const store of [warm, new StatusDigestStore(dir)]) {
+      assert.equal((await store.outputDigests([S]))[S], "unknown");
+      const out = await localOutputs(deps(store), meta(S, "主"));
+      assert.deepEqual(out, [DIGEST_UNKNOWN]);
+      const calls: string[] = [];
+      const result = await syncSessionFiles({ sessionId: S, local: out, cloud, call: (async (cmd: string) => (calls.push(cmd), {})) as FilesSyncCall, budget: 1e9 });
+      assert.deepEqual(calls, [], "不发空的 mirror-files-set");
+      assert.deepEqual(result.index, cloud);
+    }
+    const fresh = new StatusDigestStore(dir);
+    assert.deepEqual((await fresh.digests([S]))[S]?.outputs.docs, [join(work, "report.md")], "状态卡读盘上记下的那份，不是空的");
+    await rename(join(dir, `${S}.jsonl.moved`), join(dir, `${S}.jsonl`));
+    assert.notEqual((await fresh.outputDigests([S]))[S], "unknown", "日志回来了就照常");
+  });
+
+  test("子会话的日志读不出来同样不知道；meta 与日志都不在（删了）才是没有", async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    await sessionOnDisk(dir, S, []);
+    await sessionOnDisk(dir, KID, [join(work, "kid.md")]);
+    await rm(join(dir, `${KID}.jsonl`));
+    const store = new StatusDigestStore(dir);
+    const deps = { digests: (ids: readonly string[]) => store.outputDigests(ids), children: async () => [meta(KID, "子", { parentId: S })], roots: async () => [work] };
+    assert.deepEqual(await localOutputs(deps, meta(S, "主")), [DIGEST_UNKNOWN]);
+    await rm(join(dir, `${KID}.meta.json`));
+    await rm(join(dir, `${KID}.status.json`));
+    assert.equal((await new StatusDigestStore(dir).outputDigests([KID]))[KID], null);
   });
 });
 

@@ -850,7 +850,7 @@ void app.whenReady().then(async () => {
       outputs: (meta) =>
         localOutputs(
           {
-            digests: (ids) => statusDigests.digests(ids),
+            digests: (ids) => statusDigests.outputDigests(ids),
             children: async (id) => childSessions(await sessions.list(), id),
             roots: async (owner) =>
               mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),

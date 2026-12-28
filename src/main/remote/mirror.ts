@@ -188,6 +188,8 @@ interface LinkRuntime {
   sweep: Set<string> | null;
   /** 扫完到记上之间不重复扫；失败重试也不重扫，regenerate 里记着要换的 */
   swept: boolean;
+  /** 扫的时候本地日志不在、没扫成的副本：每次对账再扫，它们还在云端就不记 transformRev */
+  unscanned: Set<string>;
   /** → 到什么时候之前不再试 */
   rejected: Map<string, number>;
   /** 互联电脑上每条副本的产出 index（mirror-state 带回来的）；null 同 cloud */
@@ -216,7 +218,8 @@ interface LinkRuntime {
 /** mirrorLine 改了「哪些内容不上传」就加一。 */
 const MIRROR_TRANSFORM_REV = 3;
 
-async function logReadsOtherSession(path: string, bytes: number): Promise<boolean> {
+/** null = 本地日志此刻不在，扫不了 */
+async function logReadsOtherSession(path: string, bytes: number): Promise<boolean | null> {
   if (bytes <= 0) return false;
   let stream: ReturnType<typeof createReadStream>;
   try {
@@ -231,7 +234,7 @@ async function logReadsOtherSession(path: string, bytes: number): Promise<boolea
     }
     return false;
   } catch (error) {
-    if (isNotFound(error)) return false; // 日志不在了：删副本那条路管它
+    if (isNotFound(error)) return null;
     throw error;
   }
 }
@@ -856,6 +859,7 @@ export class MirrorService {
       staging: new Map(),
       sweep: null,
       swept: (link.transformRev ?? 0) >= MIRROR_TRANSFORM_REV,
+      unscanned: new Set(),
       rejected: new Map(),
       cloudFiles: new Map(),
       filesDirty: new Set(),
@@ -1084,16 +1088,21 @@ export class MirrorService {
     for (const meta of all) {
       if (this.targetsOf(meta).has(rt)) rt.dirty.add(meta.id);
     }
-    if (!rt.swept) {
+    if (!rt.swept || rt.unscanned.size > 0) {
       // 只读本机盘，按云端每条副本已覆盖的字节数看那一段（之后的新行本来就按新规则传）
       // 聊天的规则（读附上的文件不传）只能对着盘上的文件夹判，扫不出来：聊天副本一律换一代
       const sweep = new Set<string>();
+      const unscanned = new Set<string>();
       for (const [id, copy] of cloud) {
-        if (copy.chat || (await logReadsOtherSession(this.deps.sessions.recordPath(id), copy.source.bytes))) sweep.add(id);
+        if (rt.swept && !rt.unscanned.has(id)) continue;
+        const reads = copy.chat ? true : await logReadsOtherSession(this.deps.sessions.recordPath(id), copy.source.bytes);
+        if (reads === null) unscanned.add(id);
+        else if (reads) sweep.add(id);
       }
       this.ensureLive(rt);
       for (const id of sweep) rt.regenerate.add(id);
-      rt.sweep = sweep;
+      rt.sweep = new Set([...(rt.swept ? (rt.sweep ?? []) : []), ...sweep]);
+      rt.unscanned = unscanned;
       rt.swept = true;
     }
     return true;
@@ -1102,14 +1111,16 @@ export class MirrorService {
   private async finishSweep(rt: LinkRuntime): Promise<void> {
     const sweep = rt.sweep;
     if (sweep === null || rt.state !== "synced") return;
-    // 副本已经不在云端的（这期间删掉、迁出、留在本地了）不用再等它换代
+    // 副本已经不在云端的（这期间删掉、迁出、留在本地了）不用再等它换代，也不用再扫
     if ([...sweep].some((id) => rt.cloud?.has(id) === true && (rt.regenerate.has(id) || rt.staging.has(id)))) return;
+    if ([...rt.unscanned].some((id) => rt.cloud?.has(id) === true)) return;
     await mutateRemoteConfig(this.deps.configPath, (current) => ({
       ...current,
       links: current.links.map((link) => (link.linkId === rt.link.linkId ? { ...link, transformRev: MIRROR_TRANSFORM_REV } : link)),
     }));
     rt.link = { ...rt.link, transformRev: MIRROR_TRANSFORM_REV };
     rt.sweep = null;
+    rt.unscanned.clear();
   }
 
   private async upload(rt: LinkRuntime, host: RemoteHostConfig): Promise<void> {

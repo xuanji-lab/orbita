@@ -43,12 +43,16 @@ export interface MissingOutput {
 export type LocalOutput = ReadableOutput | MissingOutput;
 
 export interface LocalOutputsDeps {
-  digests: (ids: readonly string[]) => Promise<Record<string, StatusDigestState | null>>;
+  /** null = 会话没了；"unknown" = 此刻读不出它的日志（StatusDigestStore.outputDigests） */
+  digests: (ids: readonly string[]) => Promise<Record<string, StatusDigestState | null | "unknown">>;
   /** 这条会话的直接子会话 */
   children: (id: string) => Promise<readonly SessionMeta[]>;
   /** 这条会话能读的根（文件面板的白名单） */
   roots: (meta: SessionMeta) => Promise<readonly string[]>;
 }
+
+/** 这条会话（或它的子会话）此刻读不出日志：哪一项都不知道，index 原样留着 */
+export const DIGEST_UNKNOWN: MissingOutput = { id: "digest-unknown", missing: "unknown" };
 
 export function outputIdOf(path: string): string {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
@@ -95,9 +99,10 @@ async function realOfMissing(absolute: string): Promise<string | null> {
 export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): Promise<LocalOutput[]> {
   const kids = await deps.children(meta.id);
   const digests = await deps.digests([meta.id, ...kids.map((kid) => kid.id)]);
+  if ([meta.id, ...kids.map((kid) => kid.id)].some((id) => digests[id] === "unknown")) return [DIGEST_UNKNOWN];
   const candidates: { path: string; kind: Exclude<StatusOutputKind, "board">; by: string | null; cwd: string }[] = [];
-  const add = (digest: StatusDigestState | null | undefined, by: string | null, cwd: string): void => {
-    if (digest === null || digest === undefined) return;
+  const add = (digest: StatusDigestState | null | "unknown" | undefined, by: string | null, cwd: string): void => {
+    if (digest === null || digest === undefined || digest === "unknown") return;
     for (const output of digestOutputs(digest)) if (output.kind !== "board") candidates.push({ path: output.path, kind: output.kind, by, cwd });
   };
   add(digests[meta.id], null, meta.cwd);
