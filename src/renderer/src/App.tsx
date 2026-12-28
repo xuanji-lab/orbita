@@ -1943,9 +1943,9 @@ export function App() {
     { id: "files", label: t.rail.files, keywords: "files workspace 文件 工作区", icon: "folder-open", run: () => setRightPanel("files") },
     { id: "terminal", label: t.rail.terminal, keywords: "terminal shell 终端 命令", icon: "terminal", run: () => setRightPanel("terminal") },
     { id: "browser", label: t.rail.browser, keywords: "browser web 浏览器 网页", icon: "globe", run: () => void api.browser.open() },
-    { id: "automation", label: t.automation.title, keywords: "automation schedule 自动化 定时", icon: "alarm-clock", run: () => setRightPanel("automation") },
-    { id: "plugins", label: t.rail.plugins, keywords: "plugins abilities skills mcp 插件 能力 技能", icon: "blocks", run: () => setRightPanel("plugins") },
-    { id: "board", label: t.rail.board, keywords: "board week 看板 周", icon: "layout-dashboard", run: () => setOverlay("board") },
+    { id: "automation", label: t.automation.title, keywords: "automation schedule 自动化 定时", icon: FEATURE_ICON.automation, run: () => setRightPanel("automation") },
+    { id: "plugins", label: t.rail.plugins, keywords: "plugins abilities skills mcp 插件 能力 技能", icon: FEATURE_ICON.plugins, run: () => setRightPanel("plugins") },
+    { id: "board", label: t.rail.board, keywords: "board week 看板 周", icon: FEATURE_ICON.board, run: () => setOverlay("board") },
     { id: "archived", label: t.sidebar.archived, keywords: "archived tasks 归档 任务", icon: "archive", run: () => {
       setOverlay(null);
       setShowArchived(true);
