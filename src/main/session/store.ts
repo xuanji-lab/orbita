@@ -24,6 +24,7 @@ import {
 import { isNotFound } from "../fs-errors.ts";
 import { forEachBufferLine, headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import { CitedPdfIndex } from "./cited-pdfs.ts";
+import { guardOf, parseGuard, sameGuard, withGuard, type GuardState } from "./meta-guard.ts";
 import { EXTERNAL_FILE_COPY_MAX_BYTES, type PromptFileRef, type SentFileRef } from "../../shared/prompt-attachments.ts";
 import type { AgentStats, SessionWorkbenchStat } from "../../shared/agent-ipc.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
@@ -110,6 +111,7 @@ export interface SessionStoreHooks {
 }
 
 const META_SUFFIX = ".meta.json";
+const GUARD_SUFFIX = ".guard.json";
 
 /**
  * `buildMetaIndex()` 启动时一批同时读几个 meta。16 是折中：libuv 的文件线程池默认 4，并发再大也
@@ -232,6 +234,10 @@ export class SessionStore {
   private readonly metaById = new Map<string, SessionMeta>();
   private readonly metaIndexReady: Promise<void>;
 
+  /** 每条会话 meta 旁的记录（meta-guard.ts）：启动读一次，之后只经 writeMeta / removeOne 改，读 meta 时不再读盘 */
+  private readonly guards = new Map<string, GuardState>();
+  private readonly guardsReady: Promise<void>;
+
   /**
    * 每条会话的 meta 写入链（见 `queueMeta`）。会话删掉时清掉自己那条，
    * 不然长会话跑一天下来这里会攒下一堆已经没人要的 promise。
@@ -256,6 +262,8 @@ export class SessionStore {
     this.citedPdfs = new CitedPdfIndex((id) => this.logPath(id));
     // 启动即建索引；调用方（list / 第一条 meta 写入）会等它。给拒绝分支挂一个空处理器，
     // 避免「建了 Store 但从没列会话」时变成 unhandled rejection；真正 await 它的调用方仍拿到原错误。
+    this.guardsReady = this.loadGuards();
+    void this.guardsReady.catch(() => undefined);
     this.metaIndexReady = this.buildMetaIndex();
     void this.metaIndexReady.catch(() => undefined);
   }
@@ -264,7 +272,30 @@ export class SessionStore {
    * 启动时仅有的一次整表扫描。单条坏 meta 照旧跳过；目录不存在是空索引，其它目录错误照抛。
    * 扫描期间本 Store 的 meta 写入都在 `writeMeta` 里等它，所以不会出现「旧扫描覆盖新写入」。
    */
+  private async loadGuards(): Promise<void> {
+    let names: string[];
+    try {
+      names = await readdir(this.dir);
+    } catch (cause) {
+      if (isNotFound(cause)) return;
+      throw cause;
+    }
+    const ids = names.filter((name) => name.endsWith(GUARD_SUFFIX)).map((name) => name.slice(0, -GUARD_SUFFIX.length)).filter((id) => SESSION_ID.test(id));
+    for (let start = 0; start < ids.length; start += META_READ_BATCH) {
+      await Promise.all(
+        ids.slice(start, start + META_READ_BATCH).map(async (id) => {
+          try {
+            this.guards.set(id, parseGuard(JSON.parse(await readFile(this.guardPath(id), "utf8"))));
+          } catch (cause) {
+            if (!isNotFound(cause)) this.guards.set(id, "unknown");
+          }
+        }),
+      );
+    }
+  }
+
   private async buildMetaIndex(): Promise<void> {
+    await this.guardsReady;
     let names: string[];
     try {
       names = await readdir(this.dir);
@@ -292,6 +323,14 @@ export class SessionStore {
    */
   private async writeMeta(meta: SessionMeta): Promise<void> {
     await this.metaIndexReady;
+    const guard = guardOf(meta);
+    const known = this.guards.get(meta.id);
+    if (known === "unknown" || !sameGuard(known ?? null, guard)) {
+      if (guard === null) await rm(this.guardPath(meta.id), { force: true });
+      else await writeJsonAtomic(this.guardPath(meta.id), guard);
+      if (guard === null) this.guards.delete(meta.id);
+      else this.guards.set(meta.id, guard);
+    }
     await writeJsonAtomic(this.metaPath(meta.id), { ...meta, mode: "skip" });
     // 与旧 list() 逐条 readMeta 的口径一致：可选默认值 / 归一化也在索引里生效，不能只存写入前的对象
     const normalized = parseSessionMeta(meta);
@@ -316,6 +355,11 @@ export class SessionStore {
   private logPath(id: string): string {
     if (!SESSION_ID.test(id)) throw new Error(`invalid session id "${id}"`);
     return join(this.dir, `${id}.jsonl`);
+  }
+
+  private guardPath(id: string): string {
+    if (!SESSION_ID.test(id)) throw new Error(`invalid session id "${id}"`);
+    return join(this.dir, `${id}${GUARD_SUFFIX}`);
   }
 
   /**
@@ -1171,6 +1215,8 @@ export class SessionStore {
     await rm(this.logPath(id), { force: true });
     await rm(this.metaPath(id), { force: true });
     this.metaById.delete(id);
+    await rm(this.guardPath(id), { force: true });
+    this.guards.delete(id);
     // 派生数据（状态卡摘要的 status.json）跟会话一起走
     this.hooks.onRemoved?.(id);
     // 原图在 meta 之后删：删失败最多残留一个没人引用的目录，不会出现「会话还在、图没了」
@@ -1188,7 +1234,8 @@ export class SessionStore {
    */
   async readMeta(id: string): Promise<SessionMeta | null> {
     try {
-      return parseSessionMeta(JSON.parse(await readFile(this.metaPath(id), "utf8")));
+      await this.guardsReady;
+      return parseSessionMeta(withGuard(JSON.parse(await readFile(this.metaPath(id), "utf8")), this.guards.get(id)));
     } catch {
       return null;
     }
