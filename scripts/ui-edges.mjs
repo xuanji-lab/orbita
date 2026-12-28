@@ -311,6 +311,85 @@ if (railGeometry === null) {
   }
 }
 
+// 左栏互联的团队卡片（Sidebar.tsx 的 LinkedCard / .team-card）：卡片不占读字的宽度——
+// 卡片里会话行的标题左缘、行尾时间右缘与本机会话行相差不超过 2px；行的悬停 / 选中底停在卡片里、不碰卡片的边。
+// 分开看的两段切换：不折行、不越出这一行、不把列表往旁边推。
+const sidebarCards = await evaluate(`(() => {
+  const aside = document.querySelector("aside.sidebar");
+  if (aside === null) return null;
+  const cards = [...aside.querySelectorAll(".team-card")].filter((card) => card.offsetParent !== null);
+  const visible = (el) => el.getClientRects().length > 0;
+  const rowEdges = (row) => {
+    const label = row.querySelector(".option-row > span:nth-child(2)");
+    const age = row.querySelector(".task-row-age");
+    return {
+      label: label === null ? null : label.getBoundingClientRect().left,
+      age: age === null || !visible(age) ? null : age.getBoundingClientRect().right,
+    };
+  };
+  const rows = [...aside.querySelectorAll(".task-row")].filter(visible);
+  const inCard = rows.filter((row) => row.closest(".team-card") !== null).map(rowEdges);
+  const local = rows.filter((row) => row.closest(".team-card") === null).map(rowEdges);
+  const pick = (list, key) => list.map((edge) => edge[key]).filter((value) => value !== null);
+  const spread = (values) => (values.length === 0 ? null : { min: Math.min(...values), max: Math.max(...values) });
+  const inset = cards.map((card) => {
+    const box = card.getBoundingClientRect();
+    const style = getComputedStyle(card);
+    const border = parseFloat(style.borderLeftWidth);
+    const parts = [...card.querySelectorAll(".ws-head, .task-row > .option-row, .option-row")].filter(visible);
+    let worst = Infinity;
+    for (const part of parts) {
+      const r = part.getBoundingClientRect();
+      worst = Math.min(worst, r.left - (box.left + border), box.right - border - r.right, r.top - (box.top + border), box.bottom - border - r.bottom);
+    }
+    return { name: card.querySelector(".shared-ws-name")?.textContent ?? "", worst: parts.length === 0 ? null : Math.round(worst * 10) / 10 };
+  });
+  const row = aside.querySelector(".side-switch-row");
+  const control = row?.querySelector(".side-switch") ?? null;
+  const sw = row === null || control === null ? null : (() => {
+    const r = row.getBoundingClientRect();
+    const c = control.getBoundingClientRect();
+    const list = aside.querySelector(".scroll");
+    return {
+      rowRight: r.right, controlRight: c.right, controlHeight: c.height,
+      overflow: row.scrollWidth - row.clientWidth,
+      segmentsOverflow: Math.max(...[...control.children].map((b) => b.scrollWidth - b.clientWidth)),
+      listOverflow: list === null ? 0 : list.scrollWidth - list.clientWidth,
+    };
+  })();
+  return {
+    labelCard: spread(pick(inCard, "label")), labelLocal: spread(pick(local, "label")),
+    ageCard: spread(pick(inCard, "age")), ageLocal: spread(pick(local, "age")),
+    inset, sw,
+  };
+})()`);
+if (sidebarCards === null || (sidebarCards.inset.length === 0 && sidebarCards.sw === null)) {
+  console.log("- 左栏团队卡片 / 两段切换：跳过（页面上没有）");
+} else {
+  const near = (a, b) => a !== null && b !== null && Math.abs(a.min - b.min) <= 2 && Math.abs(a.max - b.max) <= 2;
+  const fmt = (r) => (r === null ? "无" : r.min === r.max ? `${r.min}` : `${r.min}–${r.max}`);
+  const checks = [];
+  if (sidebarCards.labelCard !== null && sidebarCards.labelLocal !== null) {
+    checks.push(["卡片里与本机的会话行标题左缘", near(sidebarCards.labelCard, sidebarCards.labelLocal), `卡片 ${fmt(sidebarCards.labelCard)} / 本机 ${fmt(sidebarCards.labelLocal)}`]);
+  }
+  if (sidebarCards.ageCard !== null && sidebarCards.ageLocal !== null) {
+    checks.push(["卡片里与本机的行尾时间右缘", near(sidebarCards.ageCard, sidebarCards.ageLocal), `卡片 ${fmt(sidebarCards.ageCard)} / 本机 ${fmt(sidebarCards.ageLocal)}`]);
+  }
+  for (const card of sidebarCards.inset) {
+    if (card.worst === null) continue;
+    checks.push([`卡片「${card.name}」里的行底不碰卡片的边`, card.worst >= 1, `离边最近 ${card.worst}px`]);
+  }
+  if (sidebarCards.sw !== null) {
+    const sw = sidebarCards.sw;
+    checks.push(["两段切换不折行、不越出、不推列表", sw.controlHeight <= 29 && sw.controlRight <= sw.rowRight + 0.5 && sw.overflow <= 0 && sw.segmentsOverflow <= 0 && sw.listOverflow <= 0,
+      `高 ${sw.controlHeight}px，右缘 ${Math.round(sw.controlRight)} / 行 ${Math.round(sw.rowRight)}，行溢出 ${sw.overflow}，段溢出 ${sw.segmentsOverflow}，列表横向溢出 ${sw.listOverflow}`]);
+  }
+  for (const [name, ok, detail] of checks) {
+    if (!ok) failed++;
+    console.log(`${ok ? "✓" : "✖"} 左栏：${name}（${detail}）`);
+  }
+}
+
 close();
 console.log(failed === 0 ? "血线守卫：全部通过" : `血线守卫：${failed} 处违规`);
 process.exit(failed === 0 ? 0 : 1);

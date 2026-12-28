@@ -87,7 +87,7 @@ import { intentChannelUnavailable } from "@shared/intent-lab";
 import { THINKING_LEVELS } from "@shared/thinking";
 import { panelUsageRows, type PanelUsageSnapshot } from "@shared/panel-usage";
 import { COMMIT_TRAILER, prAttributionLine } from "@shared/attribution";
-import { effectiveLanguage, galaxyBatterySaverOf, GALAXY_DUST_DENSITIES, galaxyDustDensityOf, type GalaxyDustDensity, GALAXY_TILT, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, LANGUAGES, type Language, type ModelPair } from "@shared/settings";
+import { effectiveLanguage, galaxyBatterySaverOf, GALAXY_DUST_DENSITIES, galaxyDustDensityOf, type GalaxyDustDensity, GALAXY_TILT, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, LANGUAGES, type Language, type ModelPair, sidebarInterconnectOf, type SidebarInterconnectLayout } from "@shared/settings";
 import { HomeGalaxy } from "../chat/HomeGalaxy.tsx";
 import type { GalaxySpec } from "../chat/galaxy.ts";
 
@@ -677,6 +677,20 @@ function General(props: {
             onChange={(next) => props.onChange({ processView: next })}
           />
         </SettingRow>
+        {/* 同「子会话的模型」：功能关着时这一行不出现（只有互联开着、侧栏里有团队卡片时它才起作用） */}
+        {featureOn(props.settings, "interconnect") && (
+          <SettingRow name={t.settings.sidebarInterconnect}>
+            <Segmented<SidebarInterconnectLayout>
+              label={t.settings.sidebarInterconnect}
+              value={sidebarInterconnectOf(props.settings)}
+              options={[
+                { value: "together", label: t.settings.sidebarInterconnectTogether },
+                { value: "apart", label: t.settings.sidebarInterconnectApart },
+              ]}
+              onChange={(sidebarInterconnect) => props.onChange({ sidebarInterconnect })}
+            />
+          </SettingRow>
+        )}
         <SettingRow
           name={t.settings.pastedCollapse}
           info={t.settings.pastedCollapseInfo}
