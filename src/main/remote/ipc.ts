@@ -773,8 +773,9 @@ function registerRemoteSetupIpc(
   });
   ipcMain.handle(remoteSetupChannels.unlinkWorkspace, async (_e, raw: unknown): Promise<CloudUnlinkResult> => {
     if (!isCloudUnlinkArgs(raw)) throw new Error("invalid unlink-workspace args");
-    await carry()?.takeBack(raw.localWorkspaceId, null).catch(() => 0);
+    // 真的一支：评论由上传服务在删副本之前完整收回（mirror.ts 的 removeTakingBack），收不回就不删、关联等着重试
     if (fixture === null) return mirror === null ? { ok: true, deleted: true } : mirror.unlink(raw);
+    await carry()?.takeBack(raw.localWorkspaceId, null);
     await new Promise((resolve) => setTimeout(resolve, 500));
     return fixture.unlink(raw);
   });

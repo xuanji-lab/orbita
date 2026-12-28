@@ -128,6 +128,11 @@ interface MirrorServiceDeps {
   writer?: MirrorSessionWriter | null;
   /** 不给 = 不收挪开的评论、不请助手放回 */
   comments?: MirrorComments | null;
+  /**
+   * 删离开共享的副本之前，助手回的这几条副本上的全部评论（comment-collect 的 notes）交给它存进本机；它抛错 = 没存下，副本不删。
+   * 不给 = 不收回、直接删（老的做法）
+   */
+  takeBack?: ((link: RemoteLinkConfig, notes: unknown[]) => Promise<void>) | null;
   /** openOnSend 把特意打开的会话改回不留在本地，前后各调一次，同 session:set-keep-local（评论跟着会话走）；它失败不拦改动 */
   onKeepLocal?: (id: string, keepLocal: boolean, phase: "before" | "after") => Promise<void>;
   onChange?: (views: CloudLinkView[]) => void;
@@ -192,6 +197,8 @@ interface LinkRuntime {
   syncedAt: number | null;
   failures: number;
   slow: boolean;
+  /** 这一轮有离开共享的副本因为队友一直在写评论没删成：会话留在 dirty，过一会儿再试，不算关联出错 */
+  commentsBusy: boolean;
   alive: boolean;
   timer: unknown;
   timerKind: "debounce" | "backoff" | "heartbeat" | null;
@@ -202,7 +209,7 @@ interface LinkRuntime {
 }
 
 /** mirrorLine 改了「哪些内容不上传」就加一。 */
-const MIRROR_TRANSFORM_REV = 2;
+const MIRROR_TRANSFORM_REV = 3;
 
 async function logReadsOtherSession(path: string, bytes: number): Promise<boolean> {
   if (bytes <= 0) return false;
@@ -263,6 +270,12 @@ const REMOVE_BATCH = 100;
 const STOP_WAIT_MS = 3000;
 
 class RunAborted extends Error {}
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let start = 0; start < items.length; start += size) out.push(items.slice(start, start + size));
+  return out;
+}
 
 function sha256(data: Buffer): string {
   return createHash("sha256").update(data).digest("hex");
@@ -366,7 +379,7 @@ const LINK_LEVEL_CODES = new Set([
   "bad-output", // 助手没回 JSON / 退出码不对：多半是助手本身坏了或版本不对，不是哪一条会话的事
   "bad-exit",
 ]);
-const TRANSIENT_CODES = new Set(["not-found", "conflict", "upload-failed"]);
+const TRANSIENT_CODES = new Set(["not-found", "conflict", "upload-failed", "comments-changed"]);
 
 function isRejection(error: unknown): error is HelperCallError {
   return error instanceof HelperCallError && !LINK_LEVEL_CODES.has(error.code);
@@ -400,6 +413,7 @@ export class MirrorService {
       outputs: deps.outputs ?? null,
       writer: deps.writer ?? null,
       comments: deps.comments ?? null,
+      takeBack: deps.takeBack ?? null,
       onKeepLocal: deps.onKeepLocal ?? (() => Promise.resolve()),
       onChange: deps.onChange ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
@@ -704,13 +718,14 @@ export class MirrorService {
     const rt = this.runtimes.get(args.localWorkspaceId);
     if (rt === undefined) return { ok: true, deleted: true };
     if (!rt.link.pendingUnlink) {
-      rt.link = { ...rt.link, pendingUnlink: true };
-      rt.dirty.clear();
-      rt.regenerate.clear();
+      // 先记进 remote.json 再改内存：记不下（文件读不出来、不许自动写）就整个停止共享失败，什么都没动
       await mutateRemoteConfig(this.deps.configPath, (current) => ({
         ...current,
         links: current.links.map((link) => (link.linkId === rt.link.linkId ? { ...link, pendingUnlink: true } : link)),
       }));
+      rt.link = { ...rt.link, pendingUnlink: true };
+      rt.dirty.clear();
+      rt.regenerate.clear();
       this.emit();
     }
     // 在飞的推送先让它落完（它落下的东西随整个关联一起删），再删
@@ -731,6 +746,19 @@ export class MirrorService {
     rt.slow = false;
     rt.rejected.clear();
     await this.runNow(rt);
+  }
+
+  /**
+   * 移除一台互联电脑之前：还在等连上删副本的关联先删一次（评论照样先收回本机）。timeoutMs 内没删成的就留在那台上，
+   * 回没删成的个数
+   */
+  async settlePendingUnlinks(computerId: string, timeoutMs: number): Promise<number> {
+    const pending = [...this.runtimes.values()].filter((rt) => rt.link.computerId === computerId && rt.link.pendingUnlink);
+    if (pending.length === 0) return 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.allSettled(pending.map((rt) => this.runNow(rt))), new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))]);
+    clearTimeout(timer);
+    return pending.filter((rt) => this.runtimes.get(rt.link.localWorkspaceId) === rt).length;
   }
 
   /** 互联电脑上不动 */
@@ -762,6 +790,7 @@ export class MirrorService {
       syncedAt: null,
       failures: 0,
       slow: false,
+      commentsBusy: false,
       alive: true,
       timer: null,
       timerKind: null,
@@ -842,6 +871,14 @@ export class MirrorService {
       this.setTimer(rt, "backoff", heartbeatMs);
       return;
     }
+    // 这一轮里又有别的改动（again）就照常合并后再跑，否则隔一档最长退避再试
+    if (rt.commentsBusy) {
+      rt.commentsBusy = false;
+      if (!rt.again) {
+        this.setTimer(rt, "debounce", backoffMs.at(-1) ?? 60_000);
+        return;
+      }
+    }
     if (rt.again || rt.dirty.size > 0 || rt.staging.size > 0 || rt.filesDirty.size > 0) {
       rt.again = false;
       this.schedule(rt);
@@ -868,7 +905,7 @@ export class MirrorService {
       rt.computerName = host.name;
       ssh = host.ssh;
       if (rt.link.pendingUnlink) {
-        const gone = await this.call(rt, host, "mirror-unlink", { linkId: rt.link.linkId, identityId: rt.link.ownerId });
+        const gone = await this.removeTakingBack(rt, host, "mirror-unlink", null);
         this.handParked(rt, gone);
         await mutateRemoteConfig(this.deps.configPath, (current) => ({
           ...current,
@@ -968,9 +1005,10 @@ export class MirrorService {
     }
     if (!rt.swept) {
       // 只读本机盘，按云端每条副本已覆盖的字节数看那一段（之后的新行本来就按新规则传）
+      // 聊天的规则（读附上的文件不传）只能对着盘上的文件夹判，扫不出来：聊天副本一律换一代
       const sweep = new Set<string>();
       for (const [id, copy] of cloud) {
-        if (await logReadsOtherSession(this.deps.sessions.recordPath(id), copy.source.bytes)) sweep.add(id);
+        if (copy.chat || (await logReadsOtherSession(this.deps.sessions.recordPath(id), copy.source.bytes))) sweep.add(id);
       }
       this.ensureLive(rt);
       for (const id of sweep) rt.regenerate.add(id);
@@ -997,17 +1035,18 @@ export class MirrorService {
     const cloud = rt.cloud;
     if (cloud === null) return;
     const stale: string[] = [];
+    const leaving: string[] = [];
     const queue: string[] = [];
     const now = this.deps.now();
     const dirty = [...rt.dirty];
     rt.dirty.clear();
     for (const [index, id] of dirty.entries()) {
-      let verdict: "share" | "remove" | "keep";
+      let verdict: "share" | "leave" | "gone" | "keep";
       try {
         verdict = await this.verdictOf(rt, id);
       } catch (error) {
         for (const left of dirty.slice(index)) rt.dirty.add(left);
-        for (const id of [...stale, ...queue]) rt.dirty.add(id);
+        for (const id of [...stale, ...leaving, ...queue]) rt.dirty.add(id);
         throw error;
       }
       if (verdict === "share") {
@@ -1015,17 +1054,28 @@ export class MirrorService {
         if (until !== undefined && now < until) continue;
         rt.rejected.delete(id);
         queue.push(id);
-      } else if (verdict === "remove" && (cloud.has(id) || rt.staging.has(id))) stale.push(id);
+      } else if ((verdict === "leave" || verdict === "gone") && (cloud.has(id) || rt.staging.has(id))) (verdict === "leave" ? leaving : stale).push(id);
     }
     this.ensureLive(rt);
-    for (const id of stale) await this.abortOne(rt, id);
-    for (let start = 0; start < stale.length; start += REMOVE_BATCH) {
-      const chunk = stale.slice(start, start + REMOVE_BATCH);
+    for (const id of [...stale, ...leaving]) await this.abortOne(rt, id);
+    // 删了的会话评论跟着删（删就是删）；还在本机、只是离开了共享的，评论先完整收回本机再删副本
+    const batches = [
+      ...chunks(stale, REMOVE_BATCH).map((chunk) => ({ chunk, takeBack: false })),
+      ...chunks(leaving, REMOVE_BATCH).map((chunk) => ({ chunk, takeBack: true })),
+    ];
+    for (const [index, { chunk, takeBack }] of batches.entries()) {
       try {
-        const removed = await this.call(rt, host, "mirror-remove", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk });
+        const removed = takeBack
+          ? await this.removeTakingBack(rt, host, "mirror-remove", chunk)
+          : await this.call(rt, host, "mirror-remove", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk });
         this.handParked(rt, removed);
       } catch (error) {
-        for (const id of [...stale.slice(start), ...queue]) rt.dirty.add(id);
+        if (takeBack && error instanceof HelperCallError && error.code === "comments-changed") {
+          for (const id of chunk) rt.dirty.add(id);
+          rt.commentsBusy = true;
+          continue;
+        }
+        for (const id of [...batches.slice(index).flatMap((batch) => batch.chunk), ...queue]) rt.dirty.add(id);
         throw error;
       }
       for (const id of chunk) {
@@ -1043,6 +1093,40 @@ export class MirrorService {
       await this.uploadQueue(rt, host, cloud, queue);
     } finally {
       rt.uploading.clear();
+    }
+  }
+
+  /**
+   * 删离开共享的副本（sessionIds 为 null = 整个关联）：先请助手回这些副本上的全部评论，存进本机，再带着存下的 id 删。
+   * 助手说这期间又多了评论（comments-changed）就重收一次；收不全、存不下、助手不认 comment-collect，一律抛：什么都不删
+   */
+  private async removeTakingBack(rt: LinkRuntime, host: RemoteHostConfig, cmd: "mirror-remove" | "mirror-unlink", sessionIds: string[] | null): Promise<unknown> {
+    const base = { linkId: rt.link.linkId, identityId: rt.link.ownerId, ...(sessionIds === null ? {} : { sessionIds }) };
+    const takeBack = this.deps.takeBack;
+    if (takeBack === null) return this.call(rt, host, cmd, base);
+    for (let attempt = 1; ; attempt += 1) {
+      const data = await this.call(rt, host, "comment-collect", base);
+      const notes = typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null;
+      const referred = typeof data === "object" && data !== null ? Reflect.get(data, "referred") : null;
+      if (!Array.isArray(notes) || !Array.isArray(referred)) throw new HelperCallError("bad-output", "comment-collect returned an unexpected shape");
+      const known = notes.flatMap((note: unknown) => {
+        const id = typeof note === "object" && note !== null ? Reflect.get(note, "id") : null;
+        return typeof id === "string" ? [id] : [];
+      });
+      const own: unknown[] = [];
+      for (const note of notes) {
+        const about = typeof note === "object" && note !== null ? Reflect.get(note, "about") : null;
+        if (typeof about !== "string" || referred.includes(about)) continue;
+        // 本机已经没有这条会话（删了）：它的评论跟着副本删
+        if ((this.deps.sessions.indexedMeta(about) ?? (await this.deps.sessions.readMeta(about))) !== null) own.push(note);
+      }
+      this.ensureLive(rt);
+      await takeBack(rt.link, own);
+      try {
+        return await this.call(rt, host, cmd, { ...base, known });
+      } catch (error) {
+        if (!(error instanceof HelperCallError && error.code === "comments-changed" && attempt < MAX_CONFLICTS)) throw error;
+      }
     }
   }
 
@@ -1390,19 +1474,22 @@ export class MirrorService {
     if (rt.disposed || this.runtimes.get(rt.link.localWorkspaceId) !== rt) throw new RunAborted("link runtime was disposed");
   }
 
-  /** keep = 说不准（索引里没有、盘上的 meta 读不出来但日志还在……），云端副本原样留着 */
-  private async verdictOf(rt: LinkRuntime, id: string): Promise<"share" | "remove" | "keep"> {
+  /**
+   * leave = 会话还在本机、不再该在这条关联里（迁出、留在本地、拿出共享……）；gone = 本机删了。
+   * keep = 说不准（索引里没有、盘上的 meta 读不出来但日志还在……），云端副本原样留着
+   */
+  private async verdictOf(rt: LinkRuntime, id: string): Promise<"share" | "leave" | "gone" | "keep"> {
     const meta = this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id)) ?? undefined;
     if (meta !== undefined) {
       if (rt.link.pendingUnlink) return "keep"; // 停止共享中：整个关联一起删，不逐条动
-      return this.targetsOf(meta).has(rt) ? "share" : "remove";
+      return this.targetsOf(meta).has(rt) ? "share" : "leave";
     }
     // meta 不在：只有日志也不在了才算删了（store.remove 删的就是这两样）
     try {
       await stat(this.deps.sessions.recordPath(id));
       return "keep";
     } catch (error) {
-      if (isNotFound(error)) return "remove";
+      if (isNotFound(error)) return "gone";
       throw error;
     }
   }

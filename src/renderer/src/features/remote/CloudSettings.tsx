@@ -14,6 +14,7 @@ import { isUnclaimedEscape } from "../../shell/escape-key.ts";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { relativeTime } from "../../shell/relative-time.ts";
+import { useCloudLinks } from "../../shell/use-cloud-links.ts";
 import { WallButton, WallGroupHead, WallToolbar } from "../settings/WallToolbar";
 import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
@@ -1150,6 +1151,8 @@ function DetailsPanel(props: {
   const saved = (next: CloudSettings): void => actions.apply(next, []);
   const account = accountOfSsh(computer.ssh);
   const shown = detailRowsOf({ account, os, retention: retention !== null, removal: props.removal !== null });
+  const waiting = useCloudLinks().filter((link) => link.computerId === computer.id && link.state === "pending-unlink").length;
+  const waitingAsk = waiting > 0 ? t.cloud.removeAskWaiting(computer.name, waiting) : "";
   return (
     <div className="cl-details">
       <NameField computer={computer} onSaved={saved} />
@@ -1182,9 +1185,23 @@ function DetailsPanel(props: {
       {shown.includes("remove") &&
         props.removal !== null &&
         (props.removal.kind === "team" ? (
-          <RemoveRow label={t.team.removeComputer} description={t.team.removeComputerDesc} ask={t.team.removeComputerAsk(computer.name)} name={computer.name} pending={false} onRemove={props.onRemove} />
+          <RemoveRow
+            label={t.team.removeComputer}
+            description={t.team.removeComputerDesc}
+            ask={`${t.team.removeComputerAsk(computer.name)}${waitingAsk}`}
+            name={computer.name}
+            pending={false}
+            onRemove={props.onRemove}
+          />
         ) : (
-          <RemoveRow label={w.removeComputer} description={w.removeComputerDesc} name={computer.name} pending={false} onRemove={props.onRemove} />
+          <RemoveRow
+            label={w.removeComputer}
+            description={w.removeComputerDesc}
+            ask={`${t.cloud.removeAsk(computer.name)}${waitingAsk}`}
+            name={computer.name}
+            pending={false}
+            onRemove={props.onRemove}
+          />
         ))}
     </div>
   );

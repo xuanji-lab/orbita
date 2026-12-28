@@ -868,6 +868,61 @@ describe("共享上传：放进共享工作区的聊天", () => {
     assert.equal("sharedTo" in plan.meta, false);
   });
 
+  test("升级：老规矩下传上去的聊天副本（读附上的文件的结果原样在上面）→ 第一次启动聊天副本整份换一代，那段内容不剩；不受影响的智能体会话不动；记上当前版后不再换", { skip: POSIX_ONLY }, async () => {
+    const ATTACHED = "附上的文件里的话-7c3e";
+    const readAttached = {
+      id: "t-attached",
+      role: "tool",
+      toolCallId: "c-attached",
+      toolName: "read",
+      input: { path: "/Users/me/papers/notes.md" },
+      content: [{ type: "text", text: ATTACHED }],
+      timestamp: 3000,
+      status: "complete",
+      isError: false,
+    } as unknown as TranscriptItem;
+    await h.store.ensureSession(meta(S1, null, { kind: "chat" }));
+    await h.store.record(S1, userItem("读一下附上的文件"));
+    await h.store.record(S1, readAttached);
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("智能体会话"));
+    const linkId = await linkShared();
+    await h.store.setChatShare(S1, { workspaceId: WS_SHARED, linkId });
+    await waitFor(async () => (await cloud(linkId, S1))?.text.includes('"omitted":"attached-file"') === true, 5000, "chat uploaded redacted");
+    await settled(linkId, S2);
+    await h.mirror.stop();
+    // 造出 2026-12-26 那几版构建传的副本：聊天日志原样（那时的规矩不拿掉这一行），关联记着当时的版本 2
+    const dir = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+    const metaPath = join(dir, `${S1}.meta.json`);
+    const cloudMetaRaw = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
+    const raw = await readFile(join(h.sessionsDir, `${S1}.jsonl`));
+    await writeFile(join(dir, `${S1}.g${String(cloudMetaRaw["generation"])}.jsonl`), raw);
+    await writeFile(metaPath, JSON.stringify({ ...cloudMetaRaw, bytes: raw.length }));
+    assert.ok((await cloud(linkId, S1))?.text.includes(ATTACHED), "老副本里确实有");
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    const linkRecord = config.links[0];
+    assert.ok(linkRecord !== undefined);
+    linkRecord["transformRev"] = 2;
+    await writeFile(h.configPath, JSON.stringify(config));
+    const chatGeneration = cloudMetaRaw["generation"];
+    const agentGeneration = (await cloudMeta(linkId, S2))?.["generation"];
+    const since = h.pushes.length;
+    await h.restart();
+    await waitFor(async () => (await cloud(linkId, S1))?.text.includes(ATTACHED) === false, 5000, "old chat copy rewritten");
+    const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
+    await waitFor(async () => (await rev()) === 3, 5000, "transformRev recorded");
+    assert.ok(!(await everythingOnCloud()).includes(ATTACHED));
+    assert.ok((await cloud(linkId, S1))?.text.includes('"omitted":"attached-file"'));
+    assert.notEqual((await cloudMeta(linkId, S1))?.["generation"], chatGeneration);
+    assert.equal((await cloudMeta(linkId, S2))?.["generation"], agentGeneration);
+    assert.ok(!pushedSince(since, S2), "智能体会话一步都没推");
+    const again = h.pushes.length;
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    await sleep(200);
+    assert.deepEqual(h.pushes.slice(again).flat(), []);
+  });
+
   test("setChatShare 只认聊天：智能体会话上调用不写 meta", async () => {
     await h.store.ensureSession(meta(S2, WS_SHARED));
     assert.equal(await h.store.setChatShare(S2, { workspaceId: WS_SHARED, linkId: "lk-0123456789abcdef" }), false);
@@ -1160,7 +1215,7 @@ describe("共享上传：读别的会话的工具结果不进副本（2026-12-19
     }
     assert.ok((await everythingOnCloud()).includes(FOREIGN), "老副本里确实有");
     const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
-    assert.equal(config.links[0]?.["transformRev"], 2, "新建的关联直接记着当前版");
+    assert.equal(config.links[0]?.["transformRev"], 3, "新建的关联直接记着当前版");
     delete config.links[0]?.["transformRev"];
     await writeFile(h.configPath, JSON.stringify(config));
     const generations = new Map<string, unknown>();
@@ -1170,7 +1225,7 @@ describe("共享上传：读别的会话的工具结果不进副本（2026-12-19
     await h.restart();
     await waitFor(foreignGone, 5000, "old copies cleaned");
     for (const id of all) await settled(linkId, id);
-    await waitFor(async () => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"] === 2, 3000, "transformRev recorded");
+    await waitFor(async () => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"] === 3, 3000, "transformRev recorded");
     // 代价：推了数据的只有受影响的两条（每条整份换一代：stage + commit）；别的四条一步都没推，代号不变
     const touched = [...new Set(h.pushes.slice(since).flat())].sort();
     assert.deepEqual(touched, [...affected].sort());
@@ -1212,7 +1267,7 @@ describe("共享上传：读别的会话的工具结果不进副本（2026-12-19
     await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
     assert.equal(await rev(), undefined);
     h.offline = false;
-    await waitFor(async () => (await rev()) === 2, 5000, "recorded after the sweep finished");
+    await waitFor(async () => (await rev()) === 3, 5000, "recorded after the sweep finished");
     await settled(linkId, S1);
     await waitFor(foreignGone, 3000, "no foreign content on the cloud");
   });

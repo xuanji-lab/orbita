@@ -81,6 +81,8 @@ export interface CloudSetupDeps {
   /** 只走家地址：给别的线路记的主机公钥只经它读。不传 = exec */
   homeExec?: SshExecutor;
   requestSidebarSync: () => void;
+  /** 移除之前、关联还在 remote.json 里时等它：停止共享后还在等连上删的副本，连得上就先删掉。不传 = 不等 */
+  beforeComputerRemoved?: (computerId: string) => Promise<void>;
   /** 共享到它的关联已随之从 remote.json 删掉。不传 = 没有上传服务（测试） */
   onComputerRemoved?: (computerId: string) => void;
   /** 改了名字：本机记着旧名字的东西（交接）据此改过来。不传 = 不管 */
@@ -197,9 +199,10 @@ const PREFLIGHT = [
 ].join("; ");
 
 export class CloudSetupService {
-  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onComputerRenamed" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed" | "agentsSeenPath">> & {
+  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "beforeComputerRemoved" | "onComputerRemoved" | "onComputerRenamed" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed" | "agentsSeenPath">> & {
     exec: SshExecutor;
     onProbed: (computerId: string, helperKnowsLines: boolean) => void;
+    beforeComputerRemoved: (computerId: string) => Promise<void>;
     onComputerRemoved: (computerId: string) => void;
     onComputerRenamed: (computerId: string, from: string, to: string) => void;
     onWorkspaceRemoved: (computerId: string, dir: string) => void;
@@ -215,6 +218,7 @@ export class CloudSetupService {
       ...deps,
       exec: deps.exec ?? createSystemSshExecutor(),
       homeExec: deps.homeExec ?? deps.exec ?? createSystemSshExecutor(),
+      beforeComputerRemoved: deps.beforeComputerRemoved ?? (() => Promise.resolve()),
       onComputerRemoved: deps.onComputerRemoved ?? (() => undefined),
       onComputerRenamed: deps.onComputerRenamed ?? (() => undefined),
       onWorkspaceRemoved: deps.onWorkspaceRemoved ?? (() => undefined),
@@ -305,8 +309,12 @@ export class CloudSetupService {
     return settings;
   }
 
-  /** 互联电脑上的副本保持最后一次同步的样子（「停止共享」才删副本）；还在等连上删副本的关联也一起丢掉 */
+  /**
+   * 互联电脑上的副本保持最后一次同步的样子（「停止共享」才删副本）。还在等连上删副本的关联先试着删一次，
+   * 删不成（连不上）的连同记录一起丢掉、副本留在那台上：确认那一步的话里说了
+   */
   async remove(id: string): Promise<CloudSettings> {
+    await this.deps.beforeComputerRemoved(id).catch(() => undefined);
     this.probes.delete(id);
     await this.roster.remove(id, this.deps.now());
     await this.agentsSeen.forget(id);

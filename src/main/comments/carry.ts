@@ -6,7 +6,10 @@
 import type { LocalComment } from "../../shared/local-comments.ts";
 import type { RemoteNote } from "../../shared/remote-notes.ts";
 import { isMirroredSession } from "../../shared/cloud-mirror.ts";
+import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import type { RemoteLinkConfig } from "../remote/config.ts";
+import { parseParkedNotes, workspaceNotes } from "../remote/notes.ts";
 import type { LocalCommentStore } from "./local-store.ts";
 
 export interface CarryRemote {
@@ -41,6 +44,30 @@ export function localCopyOf(note: RemoteNote, me: string): LocalComment | null {
     state: note.state,
     doneAt: note.doneAt,
   };
+}
+
+/**
+ * 删副本之前助手回的那几条副本上的全部评论（comment-collect）存进本机。名字按快照里那个共享工作区查（名册，再加上快照里
+ * 评论署过的名，被移除的人也认得）；钟差不计。有一条抄不成本机的样子就抛：交给助手的 known 里有它，删下去就没了
+ */
+export async function keepTakenBack(
+  store: Pick<LocalCommentStore, "keep">,
+  raw: readonly unknown[],
+  link: Pick<RemoteLinkConfig, "cloudWorkspaceId" | "ownerId">,
+  snapshot: RemoteSnapshot | null,
+): Promise<void> {
+  const workspace = snapshot?.workspaces.find((candidate) => candidate.id === link.cloudWorkspaceId);
+  const names = new Map<string, string>();
+  for (const note of workspace?.notes.items ?? []) if (note.from.name !== null) names.set(note.from.id, note.from.name);
+  for (const person of workspace?.notes.people ?? []) names.set(person.id, person.name);
+  const parsed = parseParkedNotes(raw);
+  const host = { ...parsed, items: parsed.items.map((note) => ({ ...note, ws: link.cloudWorkspaceId })) };
+  const copies = workspaceNotes(host, link.cloudWorkspaceId, [...names].map(([id, name]) => ({ id, name })), 0).items.flatMap((note) => {
+    const copy = localCopyOf(note, link.ownerId);
+    return copy === null ? [] : [copy];
+  });
+  if (copies.length !== raw.length) throw new Error(`${String(raw.length - copies.length)} of ${String(raw.length)} comments could not be copied to this computer`);
+  await store.keep(copies);
 }
 
 export class CommentCarry {

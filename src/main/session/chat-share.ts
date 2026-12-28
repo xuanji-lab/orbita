@@ -21,6 +21,14 @@ export async function setChatShare(
 }
 
 /**
+ * 前后那两次搬评论失败不拦改动：这里搬的只是让界面立刻看得到的那一份，副本真要删之前上传服务还会完整收一次（mirror.ts 的
+ * removeTakingBack），收不全就不删
+ */
+export function warnCarry(error: unknown): void {
+  console.warn(`[comments] 评论没跟着搬好：${error instanceof Error ? error.message : String(error)}`);
+}
+
+/**
  * session:set-chat-share 整个动作：拿出（或换到别处）之前、放进之后各调一次 onChatShare（评论跟着会话走）。
  * 收回时 meta 上记的 keepLocal 不再另调 onKeepLocal：一次动作只搬一次评论
  */
@@ -32,7 +40,7 @@ export async function changeChatShare(
   workspaceId: unknown,
 ): Promise<void> {
   const valid = typeof id === "string" && id !== "" && (workspaceId === null || (typeof workspaceId === "string" && workspaceId !== ""));
-  if (valid) await onChatShare?.(id, workspaceId, "before").catch(() => undefined);
+  if (valid) await onChatShare?.(id, workspaceId, "before").catch(warnCarry);
   await setChatShare(store, currentLinkId, id, workspaceId);
-  if (valid) await onChatShare?.(id, workspaceId, "after").catch(() => undefined);
+  if (valid) await onChatShare?.(id, workspaceId, "after").catch(warnCarry);
 }
