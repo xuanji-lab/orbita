@@ -112,7 +112,6 @@ export interface FileSearchHit {
   /** 相对搜索根、统一为 `/` 分隔，界面直接显示 */
   relativePath: string;
   size: number;
-  modifiedAt: number;
 }
 
 export interface FileSearchResponse {

@@ -1,9 +1,9 @@
-import type { FileSearchHit } from "@shared/files";
-import { rootSessions, type SessionMeta } from "@shared/session";
-import type { Workspace } from "@shared/workspace";
+import type { FileSearchHit } from "../../../shared/files.ts";
+import { rootSessions, type SessionMeta } from "../../../shared/session.ts";
+import type { Workspace } from "../../../shared/workspace.ts";
 import type { Messages } from "../messages-en.ts";
 import type { IconName } from "./Icon.tsx";
-import { fileIcon } from "../features/files/tree-view.ts";
+import { fileIcon, formatSize } from "../features/files/tree-view.ts";
 import { sessionAgeLabel } from "./relative-time.ts";
 
 export type SearchScope = "all" | "commands" | "sessions" | "workspaces" | "files";
@@ -15,12 +15,11 @@ export interface SearchCommand {
   keywords: string;
   icon: IconName;
   shortcut?: string;
-  recommended?: boolean;
   run: () => void;
 }
 
 export type SearchResult =
-  | { id: string; kind: "commands"; title: string; subtitle?: string; trailing?: string; icon: IconName; shortcut?: string; command: SearchCommand }
+  | { id: string; kind: "commands"; title: string; subtitle?: string; trailing?: string; icon: IconName; command: SearchCommand }
   | { id: string; kind: "sessions"; title: string; subtitle?: string; trailing?: string; icon: IconName; session: SessionMeta }
   | { id: string; kind: "workspaces"; title: string; subtitle?: string; trailing?: string; icon: IconName; workspace: Workspace }
   | { id: string; kind: "files"; title: string; subtitle?: string; trailing?: string; icon: IconName; file: FileSearchHit };
@@ -33,11 +32,11 @@ export interface SearchGroup {
 
 const GROUP_ORDER: readonly SearchResultKind[] = ["commands", "sessions", "workspaces", "files"];
 
-export function searchGroupLabel(kind: SearchResultKind, t: Messages): string {
+function searchGroupLabel(kind: SearchResultKind, t: Messages): string {
   return t.search.groups[kind];
 }
 
-export function normalizeSearchText(value: string): string {
+function normalizeSearchText(value: string): string {
   return value.trim().toLocaleLowerCase().replaceAll("\\", "/");
 }
 
@@ -76,7 +75,7 @@ export function buildStaticResults(params: {
         kind: "commands",
         title: command.label,
         icon: command.icon,
-        ...(command.shortcut === undefined ? null : { trailing: command.shortcut, shortcut: command.shortcut }),
+        ...(command.shortcut === undefined ? null : { trailing: command.shortcut }),
         command,
       });
     }
@@ -129,6 +128,7 @@ export function fileResults(hits: readonly FileSearchHit[]): SearchResult[] {
     kind: "files",
     title: file.name,
     subtitle: file.relativePath,
+    trailing: formatSize(file.size),
     icon: fileIcon(file.name, "file"),
     file,
   }));

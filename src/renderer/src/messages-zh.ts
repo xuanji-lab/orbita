@@ -819,7 +819,6 @@ export const zh: Messages = {
     close: "关闭",
     currentFiles: (name) => `文件 · ${name}`,
     emptyFiles: "输入内容，搜索这个工作区里的文件。",
-    fileSearchUnavailable: "这个工作区暂时不能搜索文件。",
   },
 
   board: {

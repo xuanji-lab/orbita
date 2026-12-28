@@ -899,7 +899,6 @@ export const en = {
     close: "Close",
     currentFiles: (name: string) => `Files · ${name}`,
     emptyFiles: "Type to search files in this workspace.",
-    fileSearchUnavailable: "File search isn't available in this workspace.",
   },
 
   board: {

@@ -84,7 +84,7 @@ export async function searchFiles(
       if (!relativePath.toLocaleLowerCase().includes(query)) continue;
       try {
         const facts = await stat(path);
-        hits.push({ path, name: entry.name, relativePath, size: facts.size, modifiedAt: facts.mtimeMs });
+        hits.push({ path, name: entry.name, relativePath, size: facts.size });
       } catch {
         // 与 fs:list 同一口径：扫描和 stat 之间被删的条目只跳过，不废掉整次搜索。
       }
