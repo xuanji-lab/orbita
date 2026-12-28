@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
-import { isMirroredSession, isReferableSession, mirrorWorkspaceOf, parseMirrorSessionMeta, referenceVerdict, sessionLinkKey, sessionOfLinkKey } from "./cloud-mirror.ts";
+import { isMirroredSession, isReferableSession, linkedReferenceVerdict, mirrorWorkspaceOf, parseMirrorSessionMeta, referenceVerdict, referredByLink, sessionLinkKey, sessionOfLinkKey } from "./cloud-mirror.ts";
 import type { SessionMeta } from "./session.ts";
 
 const WS = "ws-local-a";
@@ -104,5 +104,27 @@ describe("单独共享一条会话的关联（sessionLinkKey）", () => {
     strictEqual(isReferableSession(target, links), false);
     strictEqual(referenceVerdict({ target, computerId: "box-b", links, metas: [target] }), "elsewhere");
     strictEqual(referenceVerdict({ target, computerId: "box-a", links, metas: [target] }), "already");
+  });
+
+  it("单独共享到一台、所在工作区又共享到另一台：从两台看都是 already，第三台才是 elsewhere；一边停止中不影响另一边", () => {
+    const target = meta({ id: ID, workspaceId: WS });
+    const single = { localWorkspaceId: KEY, linkId: LINK, computerId: "box-a", pendingUnlink: false };
+    const workspace = { localWorkspaceId: WS, linkId: "lk-fedcba9876543210", computerId: "box-b", pendingUnlink: false };
+    for (const computerId of ["box-a", "box-b"]) {
+      strictEqual(referenceVerdict({ target, computerId, links: [single, workspace], metas: [target] }), "already", computerId);
+      strictEqual(linkedReferenceVerdict({ target, computerId, links: [single, workspace], metas: [target] }), "already", computerId);
+    }
+    strictEqual(referenceVerdict({ target, computerId: "box-c", links: [single, workspace], metas: [target] }), "elsewhere");
+    strictEqual(referenceVerdict({ target, computerId: "box-b", links: [{ ...single, pendingUnlink: true }, workspace], metas: [target] }), "already");
+    const sameBox = { ...workspace, computerId: "box-a" };
+    strictEqual(referenceVerdict({ target, computerId: "box-a", links: [{ ...single, pendingUnlink: true }, sameBox], metas: [target] }), "already");
+    strictEqual(referenceVerdict({ target, computerId: "box-a", links: [{ ...single, pendingUnlink: true }, { ...sameBox, pendingUnlink: true }], metas: [target] }), "unavailable");
+  });
+
+  it("单独共享着、又被留在本地的引用者：它开给同伴的会话不经它上传（与上传侧一致）", () => {
+    const referred = meta({ id: "s-referred" });
+    const links = [{ localWorkspaceId: KEY, linkId: LINK, computerId: "box-a", pendingUnlink: false }];
+    deepStrictEqual([...(referredByLink([meta({ id: ID, openedRefs: ["s-referred"] }), referred], links).get(KEY) ?? [])], ["s-referred"]);
+    strictEqual(referredByLink([meta({ id: ID, openedRefs: ["s-referred"], keepLocal: true }), referred], links).get(KEY), undefined);
   });
 });
