@@ -4,6 +4,7 @@
  */
 import { LINKED_AGENT_IDS, LINKED_AGENT_TOOLS, type LinkedAgentFact, type LinkedAgentId, type LinkedPlace, type LinkedPlaceOs } from "../shared/remote-agent.ts";
 import { LINKED_SUB_TOOL, linkedSubToolOn, type LinkedSubEarlier, type RunnerSub } from "../shared/linked-sub.ts";
+import { oneLineName } from "../shared/name-chars.ts";
 
 const OS_NAME: Readonly<Record<LinkedPlaceOs, string>> = { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "system unknown" };
 
@@ -35,7 +36,7 @@ function earlierLine(entry: LinkedSubEarlier): string {
 
 export function linkedPlaceBlock(input: { place: LinkedPlace | null; cwd: string; attached: readonly string[]; sub?: RunnerSub | null }): string {
   const place = input.place;
-  const computer = place === null ? "a linked computer (互联电脑)" : `the linked computer (互联电脑) "${place.computer}"`;
+  const computer = place === null ? "a linked computer (互联电脑)" : `the linked computer (互联电脑) "${oneLineName(place.computer)}"`;
   const system = place === null ? "" : ` (${OS_NAME[place.os]})`;
   const account = place?.account === null || place?.account === undefined ? "its team account" : `the team account "${place.account}"`;
   const home = place?.home === null || place?.home === undefined ? "" : `, home ${place.home}`;

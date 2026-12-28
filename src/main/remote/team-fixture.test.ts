@@ -30,6 +30,7 @@ describe("fixture 的团队", () => {
     const fixture = new TeamFixture(COMPUTERS);
     const removed = fixture.removeMember(FIXTURE_TEAM_ONE, fixture.list().teams.find((t) => t.id === FIXTURE_TEAM_ONE)?.members.find((m) => m.name === "jordan")?.id ?? "");
     assert.equal(removed.ok && removed.pending.length, 1);
+    assert.deepEqual(removed.ok && removed.noKey, ["pc-0f0f0f0f0001"]);
     const synced = fixture.sync();
     assert.equal(synced.ok && synced.teams.teams.some((t) => t.provisional === true), false);
   });

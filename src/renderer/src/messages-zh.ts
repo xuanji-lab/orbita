@@ -6359,6 +6359,8 @@ export const zh: Messages = {
     removeAsk: (name: string) => `把${spaced(`${name}`)}移出团队？团队每台电脑上他的钥匙都会删掉，他开过的会话还在。`,
     removeConfirm: "移除",
     pending: (name: string, computers: string) => `${lead(`${name}`)}在${spaced(`${computers}`)}上还没删干净，连上后会自动删。`,
+    removedNoKey: (name: string, computers: string) =>
+      `已把${spaced(`${name}`)}从成员里去掉，但在${spaced(`${computers}`)}上没找到他的钥匙，什么都没删。他要是手里还有能连上的钥匙，照样连得上；要彻底断开，得在那边手动删掉他的公钥。`,
     listSeparator: "、",
     contact: {
       online: "连得上。",

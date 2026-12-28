@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { cloudRefOf, currentCloudRef, type RemoteReadResult, type RemoteSendRef, type RemoteSessionRef, type RemoteSessionSummary, type RemoteSnapshot, type RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { linkedReferrerKey, type SessionMeta, type SessionRecord } from "../../shared/session.ts";
+import { oneLineName } from "../../shared/name-chars.ts";
 import { refKeyOf, withRefFiles } from "../../shared/task-ref.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { numberRounds, roundsText } from "../session/read-task.ts";
@@ -222,8 +223,8 @@ export async function deliverRefs(
     }
     const result = await deps.read({ host: workspace.host, dir: workspace.dir, sessionId: session.id, ...(session.origin === undefined ? {} : { mirror: { linkId: session.origin.linkId } }) });
     if (!result.ok) return fail({ ok: false, failure: "ref", detail: `${name} on ${workspace.host}: ${result.failure} (${result.detail.slice(0, 200)})` });
-    const whose = session.author === null ? "unsigned" : session.author.id === workspace.me ? `${input.me}, the person who sent this message` : `${session.author.name}, a teammate`;
-    const text = referenceText({ title: titleOf(session.title), whose, from: `the linked computer "${workspace.host}", shared workspace "${workspace.name}"`, at: now() }, result.records);
+    const whose = session.author === null ? "unsigned" : session.author.id === workspace.me ? `${input.me}, the person who sent this message` : `${oneLineName(session.author.name)}, a teammate`;
+    const text = referenceText({ title: titleOf(session.title), whose, from: `the linked computer "${oneLineName(workspace.host)}", shared workspace "${oneLineName(workspace.name)}"`, at: now() }, result.records);
     try {
       files.set(key, await put(key, text));
     } catch (error) {

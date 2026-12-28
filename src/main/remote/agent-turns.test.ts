@@ -222,13 +222,13 @@ describe("执行器上传（经 SshExecutor 的接缝）", { skip: POSIX_ONLY },
     }
   });
 
-  test("更新：新的一份放在旧的旁边；没人用的旧份删掉，正在跑的那份与更高版本的留着；不支持的系统直接说", async () => {
+  test("更新：新的一份放在旧的旁边；同一版本的别的构建、正在跑的那份与更高版本的留着；不支持的系统直接说", async () => {
     const rig = await makeTestRig();
     try {
       const dir = join(rig.home, ".orbita-shared", "runner");
       const oldName = await install(rig, runnerScript(10));
       const busyName = await install(rig, runnerScript(20));
-      assert.deepEqual((await readdir(dir)).filter((n) => n.startsWith("orbita-runner") && !n.includes(".")), [busyName], "the unused older one is gone");
+      assert.deepEqual((await readdir(dir)).filter((n) => n.startsWith("orbita-runner") && !n.includes(".")).sort(), [oldName, busyName].sort(), "the other build of the same version stays");
       assert.notEqual(oldName, busyName);
       const runs = join(rig.home, ".orbita-shared", "runs", SID);
       await mkdir(runs, { recursive: true });
@@ -237,7 +237,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", { skip: POSIX_ONLY },
       await writeFile(join(dir, newer), "#!/bin/sh\n", { mode: 0o700 });
       const mine = await install(rig, runnerScript(30));
       const left = (await readdir(dir)).filter((n) => n.startsWith("orbita-runner") && !n.includes(".")).sort();
-      assert.deepEqual(left, [busyName, mine, newer].sort());
+      assert.deepEqual(left, [oldName, busyName, mine, newer].sort());
       const helperPath = await ensureHelper(rig.exec, "local");
       const odd = async () => ({ code: 0, stdout: '{"ok":true,"data":{"system":"Windows","machine":"AMD64"}}\n', stderr: "", timedOut: false, spawnError: null });
       const exec: typeof rig.exec = (request) => ((request.stdin ?? "").includes('"runner-state"') ? odd() : rig.exec(request));

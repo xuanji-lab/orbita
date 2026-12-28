@@ -94,7 +94,8 @@ export function createLinkedTools(broker: RequestBroker, sessionId: string): Too
         "To leave a service running on purpose, start it detached in its own session — setsid on Linux (setsid cmd >log 2>&1 </dev/null &; plain nohup or & is not enough), tmux, or a user service (systemd --user, launchd) — then tell the person what was left running and how to stop it. " +
         "Long unattended work (training, big test suites, data jobs) goes to handoff_to_cloud instead. " +
         `${SAFETY} Output comes back capped (head and tail kept, the cut is marked) with the exit status. ` +
-        "Do not touch ~/.orbita-shared, Claude Code's session records (~/.claude*/projects) or ~/.ssh — commands naming them are refused; teammates' sessions are read with read_task / read_others. " +
+        "Leave ~/.orbita-shared, Claude Code's session records (~/.claude*/projects) and ~/.ssh alone; teammates' sessions are read with read_task / read_others. " +
+        "A command that names one of them plainly (~/.ssh, $HOME/.ssh, an absolute path to it) is refused as an obvious mistake; that check is not a sandbox — every command runs with all of the team account's rights. " +
         "To see whether Claude Code is installed, check the file (ls -l ~/.local/bin/claude) rather than running claude. " +
         "Never install a command-line agent that linked_computers already lists for that computer; use the listed path.",
       promptSnippet: "Run a short command on a linked computer as its team account (no sudo, no interactive input)",

@@ -34,6 +34,7 @@ import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "../features/
 import { chatShareTargets, type ChatShareTarget } from "../features/chat/chat-share.ts";
 import { myRows, teammatesRowText, teammatesSummary } from "../features/remote/teammates.ts";
 import { CLOUD_FOLDER_NAME_MAX, cloudFolderNameProblem, type CloudComputer, type CloudLinkView, type CloudListDirsResult } from "@shared/remote-setup";
+import { hasRefusedNameChar } from "@shared/name-chars";
 import { workspacesByTeam, type CloudTeam } from "@shared/remote-team";
 import { useTeams } from "../features/remote/team-source.ts";
 import { newWorkspaceStepOf } from "../features/remote/team-view.ts";
@@ -1634,6 +1635,11 @@ function useNewSharedFlow(
     const name = raw.trim();
     if (name === "") {
       setNaming(null);
+      return false;
+    }
+    if (hasRefusedNameChar(name)) {
+      onNote(t.cloud.newFolderProblem.control);
+      setNaming({ ...target, warned: true });
       return false;
     }
     if (target.kind === "folder") {

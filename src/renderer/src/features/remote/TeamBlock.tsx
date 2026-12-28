@@ -261,9 +261,11 @@ function MemberList(props: { team: CloudTeam; pictureFor: (personId: string) => 
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [noKey, setNoKey] = useState<{ personId: string; text: string } | null>(null);
   const done = (personId: string, work: Promise<{ ok: true } | { ok: false; failure: TeamFailure }>): void => {
     setBusy(personId);
     setProblem(null);
+    setNoKey(null);
     void work
       .then((result) => {
         if (result.ok) {
@@ -292,7 +294,18 @@ function MemberList(props: { team: CloudTeam; pictureFor: (personId: string) => 
               setAsking((was) => (was?.personId === row.member.id && was.kind === kind ? null : { personId: row.member.id, kind }));
             }}
             onRole={(role) => done(row.member.id, teamSource.setRole({ teamId: team.id, personId: row.member.id, role }))}
-            onRemove={() => done(row.member.id, teamSource.removeMember({ teamId: team.id, personId: row.member.id }))}
+            onRemove={() =>
+              done(
+                row.member.id,
+                teamSource.removeMember({ teamId: team.id, personId: row.member.id }).then((result) => {
+                  if (result.ok && result.noKey.length > 0) {
+                    const names = team.computers.filter((computer) => result.noKey.includes(computer.id)).map((computer) => computer.name);
+                    setNoKey({ personId: row.member.id, text: w.removedNoKey(row.member.name, names.join(w.listSeparator)) });
+                  }
+                  return result;
+                }),
+              )
+            }
             onCancel={() => setAsking(null)}
           />
         ))}
@@ -324,6 +337,11 @@ function MemberList(props: { team: CloudTeam; pictureFor: (personId: string) => 
           </li>
         ))}
       </ul>
+      {noKey !== null && (
+        <p className="cl-team-say" role="status" data-removed-nokey={noKey.personId}>
+          {noKey.text}
+        </p>
+      )}
       {problem !== null && (
         <span className="cloud-field-hint" data-bad role="alert">
           {problem}

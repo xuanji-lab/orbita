@@ -1,5 +1,5 @@
 import type { CloudInviteCreateResult, CloudInviteWithdrawResult } from "../../../../shared/remote-setup.ts";
-import { isPersonName } from "../../../../shared/remote-setup.ts";
+import { isNewPersonName } from "../../../../shared/remote-setup.ts";
 import {
   isTeamName,
   pendingRemovals,
@@ -175,5 +175,5 @@ function cloudInviteFailureOf(failure: TeamFailure | "unsupported"): "unsupporte
 
 /** 新建团队：团队名与我在团队里的名字都对了才能按「建好」 */
 export function createTeamReady(name: string, myName: string): boolean {
-  return isTeamName(name) && isPersonName(myName);
+  return isTeamName(name) && isNewPersonName(myName);
 }
