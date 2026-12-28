@@ -2130,6 +2130,24 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, undefined);
   });
 
+  test("单独共享一条留在本地的、改不回不留在本地（写 meta 失败）：拒，不记关联、什么都不传、仍留在本地", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const original = h.store.setKeepLocal.bind(h.store);
+    h.store.setKeepLocal = () => Promise.reject(new Error("EACCES: permission denied"));
+    try {
+      const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+      assert.equal(result.ok, false);
+      await sleep(300);
+      assert.deepEqual((await loadRemoteConfig(h.configPath))?.links ?? [], []);
+      assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
+      assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
+      assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
+    } finally {
+      h.store.setKeepLocal = original;
+    }
+  });
+
   test("反过来：先共享工作区、再把其中一条单独共享（哪台都一样）→ 拒，工作区里那份照旧", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem(ONE_SECRET));

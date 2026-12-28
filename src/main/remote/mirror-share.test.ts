@@ -752,6 +752,40 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
     }
   });
 
+  test("引用者在那台上好好的、列得出来：列全了的同步过了好几个宽限，派生共享照旧", async () => {
+    const referrerId = "99999999-9999-4999-8999-999999999999";
+    await referrerOnCloud(referrerId);
+    await h.store.ensureSession(meta(S4, null));
+    await h.store.record(S4, userItem("被引用的"));
+    const linkId = await sharedAndPrivate();
+    await (await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: true }))?.commit();
+    await settledWith(linkId, [S1, S4]);
+    const grace = 60_000;
+    let clock = 1_000_000;
+    let observed = Promise.resolve();
+    const sweep = new LinkedReferrerSweep({ metas: () => h.store.list(), forget: (key) => h.store.forgetLinkedReferrer(key), graceMs: grace });
+    const remote = new RemoteService({
+      configPath: h.configPath,
+      exec: h.rig.exec,
+      now: () => clock,
+      onHostsListed: (listed, at, failed) => {
+        observed = sweep.observe(listed, at, failed);
+      },
+    });
+    try {
+      for (let step = 0; step <= 4; step += 1) {
+        clock = 1_000_000 + step * grace;
+        await remote.sync();
+        await observed;
+      }
+      assert.ok((await remote.list())?.workspaces[0]?.sessions.some((session) => session.id === referrerId));
+      assert.deepEqual((await h.store.list()).find((entry) => entry.id === S4)?.openedOnLinks, [{ linkId, by: [referrer] }]);
+      await settledWith(linkId, [S1, S4]);
+    } finally {
+      remote.stop();
+    }
+  });
+
   test("引用者的文件在那台上读不出来（权限）、或还没有 cwd：过了宽限也不算没了，派生共享照旧", { skip: process.getuid?.() === 0 }, async () => {
     const referrerId = "99999999-9999-4999-8999-999999999999";
     const referrerFile = await referrerOnCloud(referrerId);

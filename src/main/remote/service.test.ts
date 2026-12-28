@@ -2,7 +2,8 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig } from "./config.ts";
-import { RemoteService } from "./service.ts";
+import { RemoteService, type HostListed } from "./service.ts";
+import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 
 const SAM_ID = "b".repeat(32);
@@ -269,5 +270,39 @@ describe("RemoteService 给 read_others 的两样：同步时刻与连不上的�
     assert.equal(service.lastSyncAt, 2_000);
     assert.equal(service.hostFailures.size, 0);
     service.stop();
+  });
+});
+
+describe("RemoteService 报给引用者对账的那一份", () => {
+  test("同步上了：报这台列出的会话 id；同步到一半关了互联的那一轮什么都不报", async () => {
+    const interconnect = createInterconnectSwitch(true);
+    const base = makeExec({ title: "会话" });
+    let switchOff = false;
+    const exec = async (request: SshExecRequest): Promise<SshExecResult> => {
+      const result = await base.exec(request);
+      if (switchOff && request.command.startsWith("python3 ")) interconnect.set(false);
+      return result;
+    };
+    const reports: { listed: readonly HostListed[]; failed: readonly string[] }[] = [];
+    const service = new RemoteService({
+      configPath: "/nonexistent/remote.json",
+      exec,
+      intervalMs: 60_000,
+      loadConfig: () => Promise.resolve(CONFIG),
+      interconnect,
+      onHostsListed: (listed, _at, failed) => reports.push({ listed, failed }),
+    });
+    try {
+      await service.sync();
+      assert.equal(reports.length, 1);
+      assert.deepEqual(reports[0]?.listed.map((entry) => [entry.hostId, entry.listing.flatMap((workspace) => workspace.sessions)]), [["gpubox", ["11111111-1111-4111-8111-111111111111"]]]);
+      assert.deepEqual(reports[0]?.failed, []);
+      switchOff = true;
+      await service.sync();
+      assert.equal(interconnect.on(), false);
+      assert.equal(reports.length, 1, "关了互联的那一轮不报");
+    } finally {
+      service.stop();
+    }
   });
 });

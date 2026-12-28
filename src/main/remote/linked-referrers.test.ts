@@ -131,6 +131,16 @@ describe("LinkedReferrerSweep", () => {
     assert.deepEqual(forgotten, [], "box 一次都没同步上");
   });
 
+  test("缺省宽限是 10 分钟", async () => {
+    const forgotten: string[] = [];
+    const sweep = new LinkedReferrerSweep({ metas: async () => [meta("local-a", [`box/${GONE}`])], forget: async (referrer) => void forgotten.push(referrer) });
+    await sweep.observe([{ hostId: "box", listing: listing([]), unlisted: NONE }], 0);
+    await sweep.observe([{ hostId: "box", listing: listing([]), unlisted: NONE }], 10 * 60_000 - 1);
+    assert.deepEqual(forgotten, []);
+    await sweep.observe([{ hostId: "box", listing: listing([]), unlisted: NONE }], 10 * 60_000);
+    assert.deepEqual(forgotten, [`box/${GONE}`]);
+  });
+
   test("忘的时候出错：下一轮再试", async () => {
     let fail = true;
     const forgotten: string[] = [];
