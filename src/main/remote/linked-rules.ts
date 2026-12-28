@@ -55,31 +55,28 @@ export function reachableOf(computer: LinkedComputerFacts): boolean {
   return computer.links.links.slice(0, 3).every((link) => link.state === "ok");
 }
 
-function homeRelative(path: string): string[] | null {
-  if (path === "~") return [];
-  if (path.startsWith("~/")) return path.slice(2).split("/").filter((part) => part !== "" && part !== ".");
-  return null;
-}
+const PROTECTED_NAMES: ReadonlySet<string> = new Set([".orbita-shared", ".ssh"]);
 
 /**
- * 字面上就落在不碰的地方：助手自己的数据（~/.orbita-shared）、Claude Code 的会话记录（~/.claude*\/projects）、~/.ssh。
- * 绝对路径要知道家目录才判得了，交给助手按 realpath 再判一次；这里只拦一眼就看得出的
+ * 写出来就落在不碰的地方：助手自己的数据（.orbita-shared）、Claude Code 的会话记录（.claude*\/projects）、.ssh——
+ * 路径里任何一段是它们就算，不分大小写（不分大小写的盘上 .SSH 就是 .ssh），~、相对路径、绝对路径一样。
+ * 与助手的 agent_protected_text 同一条；软链与 realpath 只有助手看得到，由它再判一次
  */
 export function protectedPathText(path: string): boolean {
-  const parts = homeRelative(path.trim());
-  if (parts === null) return /(^|\/)\.orbita-shared(\/|$)/.test(path) || /(^|\/)\.claude[^/]*\/projects(\/|$)/.test(path);
-  const [first, second] = parts;
-  if (first === undefined) return false;
-  if (first === ".orbita-shared" || first === ".ssh") return true;
-  return first.startsWith(".claude") && second === "projects";
+  const parts = path
+    .trim()
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
+    .map((part) => part.toLowerCase());
+  return parts.some((part, index) => PROTECTED_NAMES.has(part) || (part.startsWith(".claude") && parts[index + 1] === "projects"));
 }
 
-/** ~/.ssh、$HOME/.ssh、${HOME}/.ssh 或一个绝对路径里的 /.ssh，后面是路径的结尾或下一段 */
-const SSH_DIR_IN_COMMAND = /(?:^|[\s'"`=:;|&(<>])(?:~|\$HOME|\$\{HOME\}|\/[^\s'"`;|&()<>]*)?\/\.ssh(?=$|[/\s'"`;|&()<>])/;
+/** 命令里照直写出了 .ssh 这一段（~/.ssh、$HOME/.ssh、/x/.ssh、相对的 .ssh），后面是结尾或下一段 */
+const SSH_DIR_IN_COMMAND = /(?:^|[\s'"`=:;|&(<>/])\.ssh(?=$|[/\s'"`;|&()<>])/i;
 
 /** 命令里照直写出了不碰的地方：拦下这几种明显的失误。不是沙箱，变着法写的拦不住，工具说明里照实说 */
 export function commandTouchesProtected(command: string): boolean {
-  return /\.orbita-shared/.test(command) || /\.claude[^\s/'"]*\/projects/.test(command) || /authorized_keys/.test(command) || SSH_DIR_IN_COMMAND.test(command);
+  return /\.orbita-shared/i.test(command) || /\.claude[^\s/'"]*\/projects/i.test(command) || /authorized_keys/i.test(command) || SSH_DIR_IN_COMMAND.test(command);
 }
 
 export const PROTECTED_REFUSAL =

@@ -3832,7 +3832,7 @@ def cmd_tree_read(args):
     # length 为 0 = 只问大小与时刻（预览缓存判断那份还新不新）。via = agent：本机智能体经 linked_read_file 来读，
     # 与 agent-read 拒同样的地方（工作区就是家目录、或把 ~/.ssh 附加进来时也一样）；人的文件面板不带它，照旧
     real, _reals = tree_target(args)
-    if args.get("via") == "agent" and agent_protected(real, os.path.expanduser("~")):
+    if args.get("via") == "agent" and agent_protected(real, os.path.expanduser("~"), os.path.normpath(args["path"])):
         raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
     offset = args.get("offset")
     length = args.get("length")
@@ -3875,15 +3875,57 @@ AGENT_WRITE_MAX = 1048576
 AGENT_SNIFF = 8192
 
 
-def agent_protected(real, home):
-    home_real = os.path.realpath(home)
-    if not inside(real, home_real) or real == home_real:
-        return False
-    parts = os.path.relpath(real, home_real).split(os.sep)
-    first = parts[0]
-    if first in (".orbita-shared", ".ssh"):
+AGENT_PROTECTED_NAMES = (".orbita-shared", ".ssh")
+
+
+def agent_protected_text(path):
+    # 与客户端 linked-rules.ts 的 protectedPathText 同一条：路径里任何一段是这几个名字（不分大小写）就算
+    parts = [part.lower() for part in path.split("/") if part not in ("", ".")]
+    for index, part in enumerate(parts):
+        if part in AGENT_PROTECTED_NAMES:
+            return True
+        if part.startswith(".claude") and index + 1 < len(parts) and parts[index + 1] == "projects":
+            return True
+    return False
+
+
+def agent_protected_dirs(home):
+    # 这几个目录真正是哪一个（设备号 + inode）：软链到别处、或在不分大小写的盘上换了大小写写，也认得出
+    names = list(AGENT_PROTECTED_NAMES)
+    try:
+        names += [os.path.join(name, "projects") for name in os.listdir(home) if name.lower().startswith(".claude")]
+    except OSError:
+        pass
+    found = set()
+    for name in names:
+        try:
+            st = os.stat(os.path.join(home, name))
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            found.add((st.st_dev, st.st_ino))
+    return found
+
+
+def agent_protected(real, home, written=None):
+    # 防失误的护栏，不是沙箱：命令（agent-run）照样能碰这些地方
+    if any(agent_protected_text(each) for each in (written, real) if isinstance(each, str)):
         return True
-    return first.startswith(".claude") and len(parts) >= 2 and parts[1] == "projects"
+    dirs = agent_protected_dirs(home)
+    if not dirs:
+        return False
+    current = real
+    while True:
+        try:
+            st = os.stat(current)
+            if (st.st_dev, st.st_ino) in dirs:
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
 
 
 def agent_path(raw, home):
@@ -3932,7 +3974,7 @@ def agent_cwd(home, raw):
     else:
         target = agent_path(raw, home)
     real = os.path.realpath(target)
-    if agent_protected(real, home):
+    if agent_protected(real, home, os.path.normpath(target)):
         raise HelperError("protected", "that folder holds Orbita's own records or the account's keys; commands do not run there")
     if not os.path.isdir(real):
         raise HelperError("not-found", "no such folder: " + raw)
@@ -4068,7 +4110,7 @@ def cmd_agent_read(args):
     home = os.path.expanduser("~")
     path = agent_path(args.get("path"), home)
     real = os.path.realpath(path)
-    if agent_protected(real, home):
+    if agent_protected(real, home, path):
         raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
     try:
         fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
@@ -4108,7 +4150,7 @@ def cmd_agent_write(args, body):
     if len(body) > AGENT_WRITE_MAX:
         raise HelperError("too-large", "content over " + str(AGENT_WRITE_MAX) + " bytes")
     target = agent_existing_real(path)
-    if agent_protected(target, home):
+    if agent_protected(target, home, path):
         raise HelperError("protected", "that place holds Orbita's own records or the account's keys; it is never written through this tool")
     roots = [os.path.realpath(home)] + agent_workspace_dirs(home)
     if not any(inside(target, root) for root in roots):

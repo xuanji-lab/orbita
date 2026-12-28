@@ -353,7 +353,12 @@ describe("助手自己按 realpath 拒 ~/.ssh 与 Claude Code 的会话记录（
         const error = await fails(svc.handle({ action: "read", computer: "gpu-box", path, ...(workspace === undefined ? {} : { workspace }) }));
         assert.equal(error, PROTECTED_REFUSAL, path);
       }
-      assert.ok(recorder.helperCalls.includes("tree-read"), "went through tree-read, not refused by the literal check");
+      assert.ok(!recorder.helperCalls.includes("tree-read"), "the literal check refuses these before any ssh");
+      for (const [path, workspace] of [[join(rig.home, "keys-link", "id_test"), undefined], ["keys-link/id_test", "home"], [join(rig.home, "rec-link", "-p", "s.jsonl"), undefined]] as const) {
+        const error = await fails(svc.handle({ action: "read", computer: "gpu-box", path, ...(workspace === undefined ? {} : { workspace }) }));
+        assert.equal(error, PROTECTED_REFUSAL, path);
+      }
+      assert.ok(recorder.helperCalls.includes("tree-read"), "a link the literal check cannot see went through tree-read and the helper refused it");
       const helper = await ensureHelper(rig.exec, SSH);
       const asPerson = await callHelper<{ data: string }>(rig.exec, SSH, helper, {
         cmd: "tree-read",
