@@ -593,8 +593,27 @@ const FEATURE_BUILTIN_PLUGINS: Partial<Record<FeatureId, readonly (typeof BUILTI
   "docs-slides": ["docs-slides"],
   terminal: ["terminal"],
   browser: ["browser"],
+  interconnect: ["interconnect"],
 };
 
+/**
+ * 开关就是功能卡的内置插件：能力页上那一行与 设置 › 功能 的卡是同一个设置键，不分工作区。
+ * 功能关着时它照样列在能力页上（显示为停用），只是不进装配。
+ */
+const FEATURE_SWITCHED_PLUGINS: Partial<Record<string, FeatureId>> = {
+  interconnect: "interconnect",
+};
+
+export function switchedByFeature(pluginName: string): FeatureId | null {
+  return FEATURE_SWITCHED_PLUGINS[pluginName] ?? null;
+}
+
+/** 开轮装配时去掉的内置插件 */
 export function builtinPluginsOff(featuresOff: readonly FeatureId[]): string[] {
   return featuresOff.flatMap((id) => FEATURE_BUILTIN_PLUGINS[id] ?? []);
+}
+
+/** 能力页上不列的内置插件：功能关着、且它的开关不是那张功能卡 */
+export function builtinPluginsHidden(featuresOff: readonly FeatureId[]): string[] {
+  return builtinPluginsOff(featuresOff).filter((name) => switchedByFeature(name) === null);
 }

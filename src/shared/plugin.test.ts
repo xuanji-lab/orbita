@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  builtinPluginsHidden,
+  builtinPluginsOff,
   isBlockingMcpProblem,
   isPluginName,
   parsePluginViewId,
   pluginViewId,
   scopeApplies,
+  switchedByFeature,
 } from "./plugin.ts";
 
 describe("isPluginName", () => {
@@ -62,5 +65,17 @@ describe("isBlockingMcpProblem", () => {
     assert.equal(isBlockingMcpProblem({ kind: "unknown-variable", variable: "X" }), true);
     assert.equal(isBlockingMcpProblem({ kind: "config-missing", key: "k" }), true);
     assert.equal(isBlockingMcpProblem({ kind: "invalid", reason: "r" }), true);
+  });
+});
+
+describe("互联：能力页那一行的开关就是功能卡", () => {
+  it("功能卡关着：不进装配，但能力页照样列它；别的功能关着照旧既不装配也不列", () => {
+    assert.deepEqual(builtinPluginsOff(["interconnect", "terminal"]), ["interconnect", "terminal"]);
+    assert.deepEqual(builtinPluginsHidden(["interconnect", "terminal"]), ["terminal"]);
+    assert.deepEqual(builtinPluginsOff([]), []);
+  });
+  it("只有互联是这样的插件", () => {
+    assert.equal(switchedByFeature("interconnect"), "interconnect");
+    for (const name of ["terminal", "browser", "automation", "sub-agents", "docs-slides", "plugin-creator"]) assert.equal(switchedByFeature(name), null, name);
   });
 });
