@@ -1,7 +1,7 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { defaultGroupFolded, foldKeyForTeam, isGroupFolded, toggleGroupFold, type SidebarGroupState } from "../../shell/sidebar-fold.ts";
+import { setTeamFolded, teamCardKey } from "../../shell/sidebar-interconnect.ts";
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 const block = read("./TeamBlock.tsx");
@@ -125,10 +125,12 @@ describe("侧栏：互联 › 团队 › 工作区（读源码）", () => {
     ok(sidebar.includes("workspacesByTeam(teams, flow.computers, snapshot.workspaces).filter((group) => group.workspaces.length > 0)"), "没有工作区的团队不出行");
     ok(sidebar.includes("<TeamGroup"));
     const group = between(sidebar, "function TeamGroup(", "\n}\n");
-    ok(group.includes("const key = foldKeyForTeam(team.id);"));
-    ok(group.includes("{!folded && props.children}"));
-    ok(group.includes('className="workspace-group team-group"'));
-    ok(group.includes('className="ws-head shared-ws-head team-head"'));
+    ok(group.includes("cardKey={teamCardKey(team.id)}"));
+    const card = between(sidebar, "function LinkedCard(", "\n}\n");
+    ok(card.includes("const [folded, setFolded] = useTeamFolded(props.cardKey);"));
+    ok(card.includes("{!folded && props.children}"));
+    ok(card.includes('className="workspace-group team-group team-card glass-card"'));
+    ok(card.includes('className="ws-head shared-ws-head team-head"'));
   });
 
   it("问放哪台：确定按钮一开始就在，没选是灰的", () => {
@@ -137,9 +139,7 @@ describe("侧栏：互联 › 团队 › 工作区（读源码）", () => {
   });
 
   it("团队行默认展开，折起来只折那一个", () => {
-    const empty = (): SidebarGroupState => ({ overrides: new Set<string>(), pages: new Map<string, number>() });
-    strictEqual(defaultGroupFolded(foldKeyForTeam("tm-a")), false);
-    const once = toggleGroupFold(empty(), foldKeyForTeam("tm-a"));
-    deepStrictEqual([isGroupFolded(once, foldKeyForTeam("tm-a")), isGroupFolded(once, foldKeyForTeam("tm-b"))], [true, false]);
+    const once = setTeamFolded([], teamCardKey("tm-a"), true);
+    deepStrictEqual([once.includes(teamCardKey("tm-a")), once.includes(teamCardKey("tm-b"))], [true, false]);
   });
 });

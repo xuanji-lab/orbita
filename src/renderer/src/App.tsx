@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, effectiveAppMode, effectiveLanguage, featureOn, featu
 import { chatSessions, childSessions, rootSessions } from "@shared/session";
 import type { ChimeReason } from "@shared/notify";
 import { useChatSession, useSessionView } from "./features/chat/useChatSession";
-import { effectiveIntentSettings, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, galaxyZoomOf, galaxyDustDensityOf, GALAXY_DUST_KEEP, galaxyBatterySaverOf } from "@shared/settings";
+import { effectiveIntentSettings, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, galaxyZoomOf, galaxyDustDensityOf, GALAXY_DUST_KEEP, galaxyBatterySaverOf, sidebarInterconnectOf } from "@shared/settings";
 import { createPowerNotice, dustKeepUnderPower, powerSaveOf, type PowerNotice } from "./features/chat/power-save.ts";
 import { setGazeSuspended } from "./features/galaxy-designer/gaze-runtime.ts";
 import { IntentPanel } from "./features/intent/IntentPanel.tsx";
@@ -2479,6 +2479,7 @@ export function App() {
             setSettingsTab("cloud");
             setOverlay("settings");
           }}
+          interconnectLayout={sidebarInterconnectOf(settings)}
           overlay={overlay}
           settingsTab={settingsTab}
           onSettingsTab={setSettingsTab}
