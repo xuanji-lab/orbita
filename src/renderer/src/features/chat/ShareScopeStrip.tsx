@@ -6,7 +6,7 @@ import { shareLineSentence, type ShareChoice, type ShareScopeLine } from "./shar
 function iconOf(line: ShareScopeLine): IconName {
   if (line.verdict === "elsewhere") return "server";
   if (line.share === "open") return "users";
-  return line.verdict === "kept-local" || line.agentNameOnly === true ? "lock" : "eye-off";
+  return line.verdict === "kept-local" ? "lock" : "eye-off";
 }
 
 /** 可选的那一行上的那颗键：会开 → 只给名字；只给名字 → 改回 / 特意打开 */

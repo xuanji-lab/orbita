@@ -6,8 +6,8 @@
  * 位置写进正文里那颗引用标签的 file 属性（shared/task-ref.ts 的 withRefFiles）：提示词只多标题、是谁的、在哪，
  * 记录再长也不进提示词。
  *
- * 留在本地的本机会话按共享工作区里被引用时的那一条规矩：只给名字时它的内容不离开这台电脑（不写副本，标签不带 file）；
- * 用户在输入框上方特意打开的，上传服务先把它改回不留在本地、经通往那台的共享关联开给队友，再写副本。
+ * 本机会话不论留没留在本地都写副本：副本只给那边的智能体读，队友看不到它。队友能不能打开那条会话另由输入框上方那一行定：
+ * 用户特意打开的，上传服务回合起来之后经通往那台的共享关联开给队友（留在本地的先改回不留）。
  */
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -35,10 +35,9 @@ export interface LinkedRefDeps {
   /** 缺席 = 本机会话的引用一律读不出来 */
   local?: (id: string) => Promise<LocalRefSource | null>;
   /**
-   * 本机会话开给那台的队友（上传服务的 planOpenOnLinked，按此刻的会话与关联再判一次）：keepLocal = 落账之后它是否仍留在本地，
-   * commit 在回合起来之后才调。缺席 = 不开，按原来的 meta
+   * 本机会话开给那台的队友（上传服务的 planOpenOnLinked，按此刻的会话与关联再判一次）：commit 在回合起来之后才调。缺席 = 不开
    */
-  planOpenOnLinked?: (input: { computerId: string; referrer: string; id: string; open: boolean }) => Promise<{ keepLocal: boolean; commit: () => Promise<void> } | null>;
+  planOpenOnLinked?: (input: { computerId: string; referrer: string; id: string; open: boolean }) => Promise<{ commit: () => Promise<void> } | null>;
   now?: () => number;
 }
 
@@ -190,7 +189,6 @@ export async function deliverRefs(
       const meta = source.meta;
       const plan = await deps.planOpenOnLinked?.({ computerId: host.id, referrer: linkedReferrerKey(host.id, input.sessionId), id: ref.id, open: ref.open === true });
       if (plan !== null && plan !== undefined) commits.push(plan.commit);
-      if (plan?.keepLocal ?? meta.keepLocal === true) continue;
       const text = referenceText({ title: titleOf(meta.title), whose: `${input.me}, the person who sent this message`, from: `${input.me}'s own Orbita app (not on this computer)`, at: now() }, source.records);
       try {
         files.set(key, await put(key, text));

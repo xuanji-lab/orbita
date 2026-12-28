@@ -88,7 +88,7 @@ describe("输入框上方那几行（linkedShareScope）", () => {
   });
 });
 
-describe("输入框上方那几行的话：留在本地的那条要说那边的智能体也只拿到名字", () => {
+describe("输入框上方那几行的话：留在本地的那条只说队友（那边的智能体照样拿到全文）", () => {
   const kept = meta(B, { workspaceId: null, keepLocal: true, title: "私下的笔记" });
   const plain = meta(A, { workspaceId: null, title: "对照表" });
   const lineOf = (links: CloudLinkView[], choices: Map<string, "open" | "name"> = new Map()) => {
@@ -96,19 +96,21 @@ describe("输入框上方那几行的话：留在本地的那条要说那边的�
     return { kept: scope.lines.find((line) => line.key === `task:${B}`), plain: scope.lines.find((line) => line.key === `task:${A}`) };
   };
 
-  test("没有通往那台的共享关联：「留在本地，那边的智能体和队友都只拿到名字」，没有键；普通的那条照旧", () => {
+  test("没有通往那台的共享关联：同普通的那条「队友只看到名字」，没有键，不提智能体", () => {
     const { kept: k, plain: p } = lineOf([link("labbox", "c2")]);
     assert.ok(k !== undefined && p !== undefined);
-    assert.equal(shareLineSentence(k, zh), "「私下的笔记」留在本地，那边的智能体和队友都只拿到名字");
-    assert.equal(shareLineSentence(k, en), '"私下的笔记" is kept local, so the agent there and teammates get only its name');
+    assert.equal(shareLineSentence(k, zh), "队友只看到「私下的笔记」这个名字");
+    assert.equal(shareLineSentence(k, en), 'Teammates see only the name "私下的笔记"');
+    assert.ok(!/智能体|agent/.test(shareLineSentence(k, zh) + shareLineSentence(k, en)));
     assert.equal(k.choice, null);
     assert.equal(shareLineSentence(p, zh), "队友只看到「对照表」这个名字");
   });
 
-  test("有通往那台的关联：同一句，带「开给队友」；选了之后是原来那句「发送后队友能打开」", () => {
+  test("有通往那台的关联：同本机共享着的会话里那句「留在本地，队友只看到名字」，带「开给队友」；选了之后是原来那句「发送后队友能打开」", () => {
     const { kept: k, plain: p } = lineOf([link("gpubox", "c1")]);
     assert.ok(k !== undefined && p !== undefined);
-    assert.equal(shareLineSentence(k, zh), "「私下的笔记」留在本地，那边的智能体和队友都只拿到名字");
+    assert.equal(shareLineSentence(k, zh), "「私下的笔记」留在本地，队友只看到名字");
+    assert.equal(shareLineSentence(k, en), '"私下的笔记" is kept local, so teammates see only its name');
     assert.equal(k.choice, "name");
     assert.equal(shareLineSentence(p, zh), "发送后队友也能打开「对照表」");
     const opened = lineOf([link("gpubox", "c1")], new Map([[`task:${B}`, "open"]])).kept;
@@ -132,7 +134,6 @@ describe("输入框上方那几行的话：留在本地的那条要说那边的�
     });
     const line = scope?.lines[0];
     assert.ok(line !== undefined);
-    assert.equal(line.agentNameOnly, undefined);
     assert.equal(shareLineSentence(line, zh), "「私下的笔记」留在本地，队友只看到名字");
   });
 

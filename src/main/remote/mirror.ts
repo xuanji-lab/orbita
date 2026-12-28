@@ -587,20 +587,19 @@ export class MirrorService {
 
   /**
    * 互联电脑上的会话里引用了本机会话、发送时（open）留着「开给队友」：按此刻的 meta 与关联再判一次（linkedOpenOnSend）。
-   * 回判定结果与落账的那一步：回合起来了才调 commit，在被引用那条上记下经哪条关联开、被谁引用，
-   * 特意打开的留在本地改回不留在本地（同 openOnSend）。keepLocal = 落账之后它是否仍留在本地。会话不在回 null
+   * 回落账的那一步：回合起来了才调 commit，在被引用那条上记下经哪条关联开、被谁引用，
+   * 特意打开的留在本地改回不留在本地（同 openOnSend）。会话不在回 null
    */
-  async planOpenOnLinked(input: { computerId: string; referrer: string; id: string; open: boolean }): Promise<{ keepLocal: boolean; commit: () => Promise<void> } | null> {
+  async planOpenOnLinked(input: { computerId: string; referrer: string; id: string; open: boolean }): Promise<{ commit: () => Promise<void> } | null> {
     const metas = await this.deps.sessions.list();
     const target = metas.find((meta) => meta.id === input.id) ?? null;
     if (target === null) return null;
     const writer = this.deps.writer;
-    const keep = { keepLocal: target.keepLocal === true, commit: () => Promise.resolve() };
+    const keep = { commit: () => Promise.resolve() };
     if (writer === null || writer === undefined) return keep;
     const { linkId, unkeep } = linkedOpenOnSend({ target, computerId: input.computerId, links: this.referenceLinks(), metas, open: input.open });
     if (linkId === null) return keep;
     return {
-      keepLocal: target.keepLocal === true && !unkeep,
       commit: async () => {
         if (unkeep) {
           await this.deps.onKeepLocal(input.id, false, "before").catch(() => undefined);

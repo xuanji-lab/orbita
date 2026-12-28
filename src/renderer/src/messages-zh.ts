@@ -5390,7 +5390,6 @@ export const zh: Messages = {
     already: (title: string) => `队友已经能打开「${title}」`,
     keptLocal: (title: string) => `「${title}」留在本地，队友只看到名字`,
     keptLocalOpens: (title: string) => `发送后队友能打开「${title}」，它不再留在本地`,
-    keptLocalAgent: (title: string) => `「${title}」留在本地，那边的智能体和队友都只拿到名字`,
     elsewhere: (title: string) => `「${title}」在另一台互联电脑上，队友只看到名字`,
     unavailable: (title: string) => `队友只看到「${title}」这个名字`,
     giveNameOnly: "只给名字",
