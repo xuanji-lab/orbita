@@ -161,7 +161,7 @@ function snapshot(dir: string): Record<string, string> {
 
 const KEYLINE = `${relayKeyOptions("2222")} ${KEY}`;
 
-describe("在中转站上配转发的那一段：拼出来的样子", () => {
+describe("在中转站上配转发的那一段：拼出来的样子", { skip: process.platform === "win32" }, () => {
   it("bash 读得通；每个值都在单引号里；不合格的账号、端口、公钥一律不出", () => {
     for (const words of [en.cloud.relayPrepare, zh.cloud.relayPrepare]) ok(bashParses(script("orbita", 2222, words)));
     const text = script();
@@ -187,7 +187,7 @@ describe("在中转站上配转发的那一段：拼出来的样子", () => {
   });
 });
 
-describe("在中转站上配转发的那一段：真跑一遍（替身、临时目录）", () => {
+describe("在中转站上配转发的那一段：真跑一遍（替身、临时目录）", { skip: process.platform === "win32" }, () => {
   it("第一次：建账号（不能登录、没有密码）、放钥匙、写 drop-in、sshd -t 过了才重载、ufw 开着就放行；最后一行说配好了", () => {
     const b = bench();
     const first = b.run(script());
@@ -470,7 +470,7 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
   });
 });
 
-describe("终端里那一行", () => {
+describe("终端里那一行", { skip: process.platform === "win32" }, () => {
   it("用人自己的账号登录中转站；ssh 端口不是 22 时带 -p；整段在一行里，解出来就是那段", () => {
     const text = script();
     const posix = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 2200, text, "posix");
@@ -494,7 +494,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
   const dropOf = (b: Bench): string => join(b.etc, "sshd_config.d", "00-orbita-no-password.conf");
   const reloaded = (b: Bench): boolean => b.calls().some((call) => call.startsWith("systemctl reload") || call.startsWith("service"));
 
-  it("写下那份文件、sshd -t、外面来的看到的前后一样、本机来的不收密码，才重载；最后一行说好了", () => {
+  it("写下那份文件、sshd -t、外面来的看到的前后一样、本机来的不收密码，才重载；最后一行说好了", { skip: process.platform === "win32" }, () => {
     const b = bench();
     const done = b.run(passwordOffScript(P));
     strictEqual(done.status, 0, done.out);
@@ -509,7 +509,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(bashParses(passwordOffScript(zh.cloud.passwordOff)));
   });
 
-  it("外面来的看到的变了（Match 没收住）：文件删掉、不重载；最后一行说这台电脑做不到、什么都没改", () => {
+  it("外面来的看到的变了（Match 没收住）：文件删掉、不重载；最后一行说这台电脑做不到、什么都没改", { skip: process.platform === "win32" }, () => {
     const b = bench();
     writeFileSync(join(b.state, "leaky"), "");
     const done = b.run(passwordOffScript(P));
@@ -519,7 +519,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(!reloaded(b));
   });
 
-  it("本机来的还收密码（文件没被读进去）：同样退回；原来就有的那份换回原来的字节", () => {
+  it("本机来的还收密码（文件没被读进去）：同样退回；原来就有的那份换回原来的字节", { skip: process.platform === "win32" }, () => {
     const b = bench();
     writeFileSync(dropOf(b), "PasswordAuthentication no\n");
     writeFileSync(join(b.state, "unread"), "");
@@ -528,7 +528,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(!reloaded(b));
   });
 
-  it("本机来的只关了一样（密码还收、或键盘交互还收）：同样退回、不重载", () => {
+  it("本机来的只关了一样（密码还收、或键盘交互还收）：同样退回、不重载", { skip: process.platform === "win32" }, () => {
     for (const half of ["half-pw", "half-kbd"]) {
       const b = bench();
       writeFileSync(join(b.state, half), "");
@@ -540,7 +540,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     }
   });
 
-  it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", () => {
+  it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", { skip: process.platform === "win32" }, () => {
     const b = bench();
     writeFileSync(join(b.state, "sshd-exit"), "1");
     strictEqual(b.run(passwordOffScript(P)).last, P.failed.test);

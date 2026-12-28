@@ -8,7 +8,7 @@ import { loadRemoteConfig, parseRemoteConfig, saveRemoteConfig } from "./config.
 import { CloudSetupService } from "./setup-service.ts";
 import { syncRemote } from "./source.ts";
 import { cloudUnreachableOf, offlineReasonOf, type SshExecRequest, type SshExecResult } from "./ssh-exec.ts";
-import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { NO_NOTES } from "./notes.ts";
 
 const SECRET = "sk-ant-oat01-THIS-MUST-NEVER-LEAVE-THE-CLOUD";
@@ -156,7 +156,7 @@ describe("连不上的细分原因码（设置页）与侧栏原因码互不串"
 });
 
 describe("探测（测试连接）", () => {
-  test("身份、家目录、claude 路径（只看可执行，不运行）、登录目录候选与自动选择；令牌绝不回传", async () => {
+  test("身份、家目录、claude 路径（只看可执行，不运行）、登录目录候选与自动选择；令牌绝不回传", { skip: POSIX_ONLY }, async () => {
     const { rig, setup } = await makeRig();
     try {
       const home = rig.home;
@@ -195,7 +195,7 @@ describe("探测（测试连接）", () => {
     }
   });
 
-  test("会话保留天数：读 Orbita 用的那个登录目录的 settings.json（只读）；缺省 = default，读不懂 = unknown", async () => {
+  test("会话保留天数：读 Orbita 用的那个登录目录的 settings.json（只读）；缺省 = default，读不懂 = unknown", { skip: POSIX_ONLY }, async () => {
     const { rig, setup } = await makeRig();
     try {
       const home = rig.home;
@@ -250,7 +250,7 @@ describe("探测（测试连接）", () => {
     }
   });
 
-  test("登录三态（真助手）：没文件 / 读不懂 / 没有 claudeAiOauth = unknown，访问令牌过期且无刷新令牌 = expired；自动选 usable → unknown，expired 不选", async () => {
+  test("登录三态（真助手）：没文件 / 读不懂 / 没有 claudeAiOauth = unknown，访问令牌过期且无刷新令牌 = expired；自动选 usable → unknown，expired 不选", { skip: POSIX_ONLY }, async () => {
     const { rig, setup } = await makeRig();
     try {
       const home = rig.home;
@@ -446,7 +446,7 @@ describe("设置页的探测在慢线路上多等、超时再试；发话前的�
   });
 });
 
-describe("自动登录目录与发话", () => {
+describe("自动登录目录与发话", { skip: POSIX_ONLY }, () => {
   async function chatRig(rig: Rig, login: "ok" | "expired" | "no-file"): Promise<{ chat: RemoteChatService; workDir: string; host: string }> {
     const workDir = join(rig.rig.home, "proj");
     await mkdir(workDir, { recursive: true });
@@ -558,7 +558,7 @@ describe("自动登录目录与发话", () => {
   });
 });
 
-describe("共享工作区：列目录 / 登记 / 移除", () => {
+describe("共享工作区：列目录 / 登记 / 移除", { skip: POSIX_ONLY }, () => {
   test("列目录起点是家目录、带已登记标记；没权限 / 不存在分开报；登记重复 duplicate、目录不在 missing；按目录移除", async () => {
     const { rig, setup, syncs } = await makeRig();
     try {
@@ -610,7 +610,7 @@ describe("共享工作区：列目录 / 登记 / 移除", () => {
   });
 });
 
-describe("共享工作区：家目录是顶；新建文件夹一步登记", () => {
+describe("共享工作区：家目录是顶；新建文件夹一步登记", { skip: POSIX_ONLY }, () => {
   test("列目录带回 home；选工作区时家目录外面列不了，附加时照列；登记不了（outside-home）；新建文件夹建好登记，同名已有回 exists", async () => {
     const { rig, setup, syncs } = await makeRig();
     try {
@@ -652,7 +652,7 @@ function routeExec(routes: Record<string, TestRig>): (request: SshExecRequest) =
   };
 }
 
-describe("交接挑引擎时按名字探那台（probeByName）", () => {
+describe("交接挑引擎时按名字探那台（probeByName）", { skip: POSIX_ONLY }, () => {
   test("按名字找到那台、探一次，新鲜的结果直接用不再连；没有这台是 null", async () => {
     const rig = await makeRig();
     try {
@@ -671,7 +671,7 @@ describe("交接挑引擎时按名字探那台（probeByName）", () => {
   });
 });
 
-describe("我在每台互联电脑上的名字（起名 / 改名 / 认领）", () => {
+describe("我在每台互联电脑上的名字（起名 / 改名 / 认领）", { skip: POSIX_ONLY }, () => {
   test("第一次连上：没有身份；起名后本机记下随机 id 与名字，名册里有我；两台互联电脑各起各的名、id 互不相干", async () => {
     const boxA = await makeTestRig();
     const boxB = await makeTestRig();
@@ -850,7 +850,7 @@ function fakeKey(seed: number): string {
   return `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, seed))]).toString("base64")}`;
 }
 
-describe("管理员与成员名单（真助手）", () => {
+describe("管理员与成员名单（真助手）", { skip: POSIX_ONLY }, () => {
   test("第一个起名的是管理员；名册记进本机；设上 / 去掉标记，最后一位管理员取消不了", async () => {
     const rig = await makeRig();
     const rosterPath = join(rig.rig.root, "remote-roster.json");
@@ -1055,7 +1055,7 @@ describe("管理员与成员名单（真助手）", () => {
   });
 });
 
-describe("起好名字才加上（addNamed，2026-12-24）", () => {
+describe("起好名字才加上（addNamed，2026-12-24）", { skip: POSIX_ONLY }, () => {
   test("起一个新名字：互联电脑上的名册与本机 remote.json 一起有了，me 记下；之前 remote.json 里什么都没有", async () => {
     const rig = await makeRig();
     try {

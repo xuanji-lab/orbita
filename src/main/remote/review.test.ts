@@ -10,7 +10,7 @@ import type { RemoteConfig } from "./config.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
 import { parseRemoteReviewDiff, parseRemoteReviewState, remoteReviewKindOf, RemoteReviewService } from "./review.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
 
 const run = promisify(execFile);
 
@@ -216,7 +216,7 @@ describe("RemoteReviewService", () => {
     assert.equal(diff.ok ? diff.diff.error?.reason : null, "outside-workspace");
   });
 
-  test("一整趟：真助手、真 git，列表与正文都到手", async () => {
+  test("一整趟：真助手、真 git，列表与正文都到手", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const me = testPersonId("c");

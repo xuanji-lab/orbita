@@ -229,9 +229,12 @@ describe("边界：符号链接不跟，别的工作区一个文件都不进", (
     const outside = join(dir, "outside");
     await put(join(outside, "leak.txt"), 9_000);
     await put(join(sessions.workbenchPath(B1), "other-ws.md"), 9_000);
-    await symlink(join(outside, "leak.txt"), join(folderA, "leak-link.txt"));
-    await symlink(outside, join(folderA, "outside-dir"));
-    await symlink(sessions.workbenchPath(B1), join(folderA, "b-workbench"));
+    // Windows 上没有开发者模式建不了文件链接（EPERM）：那里少测这一条，目录链接照样测
+    await symlink(join(outside, "leak.txt"), join(folderA, "leak-link.txt")).catch((error: unknown) => {
+      if (process.platform !== "win32") throw error;
+    });
+    await symlink(outside, join(folderA, "outside-dir"), "junction");
+    await symlink(sessions.workbenchPath(B1), join(folderA, "b-workbench"), "junction");
     await put(join(folderA, "own.txt"), 1_000);
     const res = await query(wsA);
     assert.deepEqual(res.files.map((file) => file.name), ["own.txt"]);
@@ -241,14 +244,14 @@ describe("边界：符号链接不跟，别的工作区一个文件都不进", (
     const outside = join(dir, "outside");
     await put(join(outside, "leak.txt"), 9_000);
     await mkdir(sessions.workbenchPath(A2), { recursive: true });
-    await symlink(outside, join(sessions.workbenchPath(A2), "escape"));
+    await symlink(outside, join(sessions.workbenchPath(A2), "escape"), "junction");
     const res = await query(wsA);
     assert.equal(res.files.length, 0);
   });
 
   test("指向根内另一个文件夹的链接也不跟：文件只按真身所在的位置列一次", async () => {
     await put(join(folderA, "deep", "real", "r.md"), 1_000);
-    await symlink(join(folderA, "deep", "real"), join(folderA, "link"));
+    await symlink(join(folderA, "deep", "real"), join(folderA, "link"), "junction");
     const res = await query(wsA);
     assert.deepEqual(res.files.map((file) => [file.place.dir, file.name]), [["deep/real", "r.md"]]);
   });
@@ -268,7 +271,7 @@ describe("边界：符号链接不跟，别的工作区一个文件都不进", (
         calls += 1;
         if (calls === 3) {
           rmSync(swapped, { recursive: true });
-          symlinkSync(outside, swapped);
+          symlinkSync(outside, swapped, "junction");
         }
         return 0;
       },
@@ -281,7 +284,7 @@ describe("边界：符号链接不跟，别的工作区一个文件都不进", (
     const real = join(dir, "real-attached");
     await put(join(real, "r.md"), 1_000);
     const link = join(dir, "attached-link");
-    await symlink(real, link);
+    await symlink(real, link, "junction");
     const res = await listWorkspaceFiles([{ kind: "attached", path: link, label: "attached-link" }], new Map(), 10);
     assert.deepEqual(res.files.map((file) => [file.root, file.path]), [[link, join(link, "r.md")]]);
   });
@@ -407,7 +410,7 @@ describe("出处：工作台确定，工作区文件夹凭写入记录，没有�
 
   test("记录里的路径写法是工作区的原路径（链接），列表走真身：两种拼法都认", async () => {
     const linkToA = join(dir, "alpha-link");
-    await symlink(folderA, linkToA);
+    await symlink(folderA, linkToA, "junction");
     const shared = join(folderA, "via-link.md");
     await put(shared, 5_000);
     const res = await listWorkspaceFiles(

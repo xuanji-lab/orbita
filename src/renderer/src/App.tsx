@@ -551,7 +551,7 @@ export function App() {
   };
   /**
    * 共享工作区（服务器上的 Claude Code 会话）的摘要快照；null = 没开数据源（侧栏不出现它）；loading = 还没回。
-   * 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；fixture 模式（ORBITA_REMOTE_FIXTURE）订阅即推一份。
+   * 订阅推送：主进程有订阅者、配了互联电脑时每 5 秒同步、变了推过来；fixture 模式（ORBITA_REMOTE_FIXTURE）订阅即推一份。
    * 放在 App：侧栏与留言视图、远程会话里的留言标记读同一份（原先在侧栏里）
    */
   const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteSnapshot | null | "loading">("loading");

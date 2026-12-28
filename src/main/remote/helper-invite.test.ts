@@ -11,7 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
 import { inviteKeyPair } from "./invite-keys.ts";
-import { makeTestRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, testPersonId, type TestRig } from "./test-rig.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -140,7 +140,7 @@ function untouched(after: string): void {
   assert.ok(after.startsWith(OTHER_LINES.join("")), "the lines before ours must stay byte for byte, in order");
 }
 
-describe("邀请码：发出去", () => {
+describe("邀请码：发出去", { skip: POSIX_ONLY }, () => {
   test("authorized_keys 里写的就是这一行：restrict + 固定命令 + 临时公钥；别的行逐字节不动；记一条 open、24 小时", async () => {
     const before = Date.now();
     const invite = await createInvite();
@@ -198,7 +198,7 @@ describe("邀请码：发出去", () => {
   });
 });
 
-describe("邀请码：用（sshd 只跑那条固定命令）", () => {
+describe("邀请码：用（sshd 只跑那条固定命令）", { skip: POSIX_ONLY }, () => {
   test("登记成功：补上一行普通的公钥、删掉临时钥那一行，别的行逐字节不动，文件权限不变，记成 used", async () => {
     await chmod(akPath(), 0o640);
     const invite = await createInvite();
@@ -266,7 +266,7 @@ describe("邀请码：用（sshd 只跑那条固定命令）", () => {
   });
 });
 
-describe("邀请码：报上来的公钥逐条校验，不合格就什么都不写", () => {
+describe("邀请码：报上来的公钥逐条校验，不合格就什么都不写", { skip: POSIX_ONLY }, () => {
   const good = ownKey(7);
   const body = good.split(" ")[1] ?? "";
   const refusals: [string, string][] = [
@@ -313,7 +313,7 @@ describe("邀请码：报上来的公钥逐条校验，不合格就什么都不�
   });
 });
 
-describe("邀请码：到期、撤回、收拾", () => {
+describe("邀请码：到期、撤回、收拾", { skip: POSIX_ONLY }, () => {
   test("到了期：登记命令说 expired、什么都不写；助手下一次运行（随便哪个命令）删掉那一行、记成 expired", async () => {
     const invite = await createInvite();
     const line = (await inviteLineOf(invite.id)) ?? "";
@@ -399,7 +399,7 @@ describe("邀请码：到期、撤回、收拾", () => {
   });
 });
 
-describe("邀请码：发出之后助手升级了", () => {
+describe("邀请码：发出之后助手升级了", { skip: POSIX_ONLY }, () => {
   test("发邀请的那份 helper-<哈希>.py 没了、换了一份新的助手：那一行照样能用", async () => {
     const invite = await createInvite();
     const bin = join(home, ".orbita-shared", "bin");
@@ -422,7 +422,7 @@ describe("邀请码：发出之后助手升级了", () => {
   });
 });
 
-describe("别的行一个字节都不动：首尾空白、制表符、CRLF、最后一行没换行", () => {
+describe("别的行一个字节都不动：首尾空白、制表符、CRLF、最后一行没换行", { skip: POSIX_ONLY }, () => {
   const TRICKY = [
     "  # indented comment with trailing spaces   \n",
     `\t${inviteKeyPair(secretOf(203)).publicLine} tabbed\t\n`,

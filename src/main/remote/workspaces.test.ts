@@ -6,11 +6,11 @@ import type { RemoteConfig } from "./config.ts";
 import { HelperCallError } from "./helper-client.ts";
 import { syncRemote } from "./source.ts";
 import { addRemoteWorkspace, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
-import { makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
 
 const ME_ID = testPersonId("a");
 
-describe("workspaces（名单在服务器上：两个人连同一台机器看到同一份）", () => {
+describe("workspaces（名单在服务器上：两个人连同一台机器看到同一份）", { skip: POSIX_ONLY }, () => {
   test("登记 → list 与 syncRemote 都看得见（全链路）；createdBy 是名册里的身份 id；没起名登记不了", async () => {
     const rig = await makeTestRig();
     try {

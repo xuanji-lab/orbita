@@ -16,7 +16,7 @@ import { applyReadOthers, type CloudSessionsReader } from "./read-others.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import { syncRemote } from "./source.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
+import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
 
 const ME_ID = testPersonId("a");
 const SID = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa";
@@ -126,7 +126,7 @@ async function renamedRig(options: { trail?: boolean } = {}) {
   return { rig, chat, workDir, useSnapshot, appendLines };
 }
 
-describe("改名之后，改名前开着的照样能用", () => {
+describe("改名之后，改名前开着的照样能用", { skip: POSIX_ONLY }, () => {
   for (const which of ["stale", "fresh"] as const) {
     test(`从改名前的草稿发出去（快照${which === "stale" ? "还没换名字" : "已经换了名字"}）`, async () => {
       const r = await renamedRig();

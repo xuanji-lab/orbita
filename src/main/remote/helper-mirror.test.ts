@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseMirrorLink, parseMirrorSessionMeta } from "../../shared/cloud-mirror.ts";
 import { HELPER_SOURCE } from "./helper.ts";
-import { readMirrorCopy } from "./test-rig.ts";
+import { POSIX_ONLY, readMirrorCopy } from "./test-rig.ts";
 
 let root = "";
 let home = "";
@@ -91,7 +91,7 @@ async function metaOnDisk(): Promise<ReturnType<typeof parseMirrorSessionMeta>> 
   return parseMirrorSessionMeta(JSON.parse(await readFile(join(sessionsDir(), `${SID}.meta.json`), "utf8")));
 }
 
-describe("helper mirror-link", () => {
+describe("helper mirror-link", { skip: POSIX_ONLY }, () => {
   beforeEach(setup);
 
   test("不在名册里 → no-identity，mirrors/ 都不建；目标共享工作区不在名单里 → unknown-workspace", async () => {
@@ -123,7 +123,7 @@ describe("helper mirror-link", () => {
   });
 });
 
-describe("helper mirror-push", () => {
+describe("helper mirror-push", { skip: POSIX_ONLY }, () => {
   beforeEach(async () => {
     await setup();
     await link();
@@ -226,7 +226,7 @@ describe("helper mirror-push", () => {
   });
 });
 
-describe("读者与换代 / 删除交错（shared/cloud-mirror.ts 的读者规矩）", () => {
+describe("读者与换代 / 删除交错（shared/cloud-mirror.ts 的读者规矩）", { skip: POSIX_ONLY }, () => {
   beforeEach(async () => {
     await setup();
     await link();
@@ -287,7 +287,7 @@ describe("读者与换代 / 删除交错（shared/cloud-mirror.ts 的读者规�
   });
 });
 
-describe("helper mirror-remove / mirror-unlink", () => {
+describe("helper mirror-remove / mirror-unlink", { skip: POSIX_ONLY }, () => {
   beforeEach(async () => {
     await setup();
     await link();
@@ -327,7 +327,7 @@ describe("helper mirror-remove / mirror-unlink", () => {
   });
 });
 
-describe("helper：副本 meta 上的归档标记（2026-12-19）", () => {
+describe("helper：副本 meta 上的归档标记（2026-12-19）", { skip: POSIX_ONLY }, () => {
   beforeEach(async () => {
     await setup();
     await link();
@@ -424,7 +424,7 @@ describe("helper：副本 meta 上的归档标记（2026-12-19）", () => {
   });
 });
 
-describe("helper：副本 meta 上的聊天标记", () => {
+describe("helper：副本 meta 上的聊天标记", { skip: POSIX_ONLY }, () => {
   beforeEach(async () => {
     await setup();
     await link();

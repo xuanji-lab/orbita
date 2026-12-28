@@ -185,7 +185,7 @@ describe("临时私钥文件在每一种出口上的去留", () => {
     it(`${what}：删掉文件，记录留着但不再带码`, async () => {
       const { held, keys, pending, ssh, seen } = await setup(() => Promise.resolve(outcome));
       assert.deepEqual(await held.redeem(ssh), outcome);
-      assert.equal(seen[0]?.mode, 0o600);
+      if (process.platform !== "win32") assert.equal(seen[0]?.mode, 0o600);
       assert.equal(seen[0]?.publicKey, MINE);
       assert.equal(seen[0]?.expiresAt, EXPIRES);
       assert.equal(await keys.pathIfHeld(ssh), null);

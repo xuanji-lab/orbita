@@ -9,7 +9,6 @@
 export const INTERCONNECT_PLUGIN = "interconnect";
 
 export const LINKED_TOOL_NAMES = ["linked_computers", "linked_run", "linked_read_file", "linked_write_file"] as const;
-export type LinkedToolName = (typeof LINKED_TOOL_NAMES)[number];
 
 export const LINKED_RUN_DEFAULT_TIMEOUT_S = 60;
 export const LINKED_RUN_MAX_TIMEOUT_S = 600;

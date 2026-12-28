@@ -1187,8 +1187,6 @@ export function isCloudAuthorizeKeyArgs(value: unknown): value is CloudAuthorize
 
 export type CloudRouteKind = "direct" | "tailscale" | "relay";
 
-export const CLOUD_ROUTE_KINDS: readonly CloudRouteKind[] = ["direct", "tailscale", "relay"];
-
 export interface CloudRelay {
   host: string;
   port: number;

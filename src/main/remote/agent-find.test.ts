@@ -12,7 +12,7 @@ import { AGENT_FIND, agentCopiesOf, agentsFoundOf, installedAtOf, RUNNER_LIST } 
 import { runnerPackage, runnerScript } from "./agent-test-rig.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import { CloudSetupService } from "./setup-service.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 /** 被运行就留下痕迹：测试要的是它从没被运行过 */
 async function tool(path: string, executable = true): Promise<void> {
@@ -43,7 +43,7 @@ function found(all: readonly string[]): string[] {
   });
 }
 
-describe("团队账号下的命令行智能体（每一份）", () => {
+describe("团队账号下的命令行智能体（每一份）", { skip: POSIX_ONLY }, () => {
   test("什么都没装：只回一行「找过了」，于是每一种都是空的，不是没看过", async () => {
     const rig = await makeTestRig();
     try {
@@ -193,7 +193,7 @@ describe("agentsFoundOf：行里的路径", () => {
 });
 
 describe("执行器放没放过", () => {
-  test("只列可执行的执行器文件：传了一半的、锁、别的文件都不列；目录不在也照样回话", async () => {
+  test("只列可执行的执行器文件：传了一半的、锁、别的文件都不列；目录不在也照样回话", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       assert.deepEqual(await lines(rig, RUNNER_LIST), []);
@@ -245,7 +245,7 @@ describe("装上的时刻与旧版的执行器", () => {
 });
 
 describe("探测把它们带回来，不多一趟 ssh", () => {
-  test("同一趟预检里就有：装了 Codex、放过这一份执行器", async () => {
+  test("同一趟预检里就有：装了 Codex、放过这一份执行器", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       await tool(join(rig.home, ".local", "bin", "codex"));
@@ -307,7 +307,7 @@ describe("探测把它们带回来，不多一趟 ssh", () => {
 });
 
 describe("设置页「装 Orbita」：不等发话现在就放", () => {
-  test("走发话时那一条：进度推出去到 ready，放好之后探测就说放过了", async () => {
+  test("走发话时那一条：进度推出去到 ready，放好之后探测就说放过了", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const pkg = runnerPackage(runnerScript());

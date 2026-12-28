@@ -232,12 +232,6 @@ export function recordFingerprints(record: TeamRecord, computerId: string): stri
   return item === undefined ? [] : strings(stampValue(item["fingerprints"]));
 }
 
-export function recordRemovedIds(record: TeamRecord): string[] {
-  return arrayOf(record["removed"])
-    .map((item) => item["id"])
-    .filter(isPersonId);
-}
-
 /** 本机这次运行里连各台的情况（不落盘） */
 export interface ContactNote {
   at: number;

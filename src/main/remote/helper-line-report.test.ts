@@ -10,7 +10,7 @@ import { HELPER_SOURCE } from "./helper.ts";
 import { parseMembers } from "./roster-cache.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
-import { helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -96,7 +96,7 @@ function fixtureAddressValues(): string[] {
   return [...values].filter((value) => value.length >= 3);
 }
 
-describe("助手：每个人报自己的设备走的线路", () => {
+describe("助手：每个人报自己的设备走的线路", { skip: POSIX_ONLY }, () => {
   test("报了：名册里他那一条带上 line，大家读名册时一起拿到；存下的只有种类与数字", async () => {
     await team();
     assert.deepEqual(data(await run("line-report", { identityId: SAM, line: GOOD }))["line"], GOOD);
@@ -176,7 +176,7 @@ describe("助手：每个人报自己的设备走的线路", () => {
   });
 });
 
-describe("报给互联电脑的请求里没有地址", () => {
+describe("报给互联电脑的请求里没有地址", { skip: POSIX_ONLY }, () => {
   test("fixture 每一条线路量出来的结果（Tailscale 带中转区域）变成报告、经设置服务发出去：请求里一个像地址的值都没有", async () => {
     assert.ok(rig !== null);
     const stdins: string[] = [];
@@ -249,7 +249,7 @@ function helperBeforeLineReport(): string {
   return source;
 }
 
-describe("旧助手对着新的名册", () => {
+describe("旧助手对着新的名册", { skip: POSIX_ONLY }, () => {
   test("旧助手：不认 line-report；改名时原样留着名册里的 line；读名册不带它；移除人时连同记录删掉", async () => {
     assert.ok(rig !== null);
     const old = await ensureHelper(rig.exec, "local", helperBeforeLineReport());

@@ -23,6 +23,7 @@ import {
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { describeLatexProject } from "../latex/project.ts";
+import { refuseReadOnlyWrite } from "../files/roots.ts";
 import { locateLatexProject } from "../latex/ipc.ts";
 import { collectCiteLibrary } from "./library.ts";
 import { searchCite } from "./search.ts";
@@ -101,6 +102,7 @@ export function registerCiteIpc(workspaces: WorkspaceStore, sessions: SessionSto
   ipcMain.handle(citeChannels.save, async (_event, req: CiteSaveRequest): Promise<CiteSaveOutcome> => {
     const located = await locateLatexProject(req.context, workspaces, sessions);
     if (located === null) return { ok: false, reason: "outside-project", detail: req.context.path };
+    await refuseReadOnlyWrite(located.dir);
     const project = describeLatexProject(located.dir, {
       ...(/\.tex$/i.test(located.file) ? { file: located.file } : {}),
       boundary: [located.boundary],

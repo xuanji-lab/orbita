@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { startTurn, tailTurn } from "./turns.ts";
 import { addRemoteWorkspace, attachRemoteDir, detachRemoteDir, removeRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const ME = testPersonId("a");
 const SAM = testPersonId("b");
@@ -76,7 +76,7 @@ async function registry(rig: TestRig): Promise<{ workspaces: Record<string, unkn
   return JSON.parse(await readFile(join(rig.home, ".orbita-shared", "workspaces.json"), "utf8")) as { workspaces: Record<string, unknown>[] };
 }
 
-describe("附加文件夹：添加与拿掉（F1、F2）", () => {
+describe("附加文件夹：添加与拿掉（F1、F2）", { skip: POSIX_ONLY }, () => {
   test("添加的人记在条目上，list 给每个人同一份、带名字；存的是 realpath", async () => {
     await withRig(async (rig) => {
       const ws = await prepare(rig);
@@ -215,7 +215,7 @@ describe("附加文件夹：添加与拿掉（F1、F2）", () => {
   });
 });
 
-describe("附加文件夹：坏的一行（F5）", () => {
+describe("附加文件夹：坏的一行（F5）", { skip: POSIX_ONLY }, () => {
   test("不在了、变成文件、读不了：各自那一行带原因，别的照常，工作区本身不算 missing", async () => {
     await withRig(async (rig) => {
       const ws = await prepare(rig);
@@ -263,7 +263,7 @@ async function finished(rig: TestRig, turnId: string): Promise<void> {
   await waitFor(async () => (await tailTurn(rig.exec, "local", { sessionId: SID, turnId, offset: 0 })).done, 8000, "这一轮跑完");
 }
 
-describe("附加文件夹：智能体用得上（F3）", () => {
+describe("附加文件夹：智能体用得上（F3）", { skip: POSIX_ONLY }, () => {
   test("开回合时每个好的附加文件夹一个 --add-dir（argv，不进 shell），坏的跳过、回合照起；续聊读现在的名单", async () => {
     await withRig(
       async (rig) => {
@@ -320,7 +320,7 @@ describe("附加文件夹：智能体用得上（F3）", () => {
   });
 });
 
-describe("附加文件夹：新老版本（F6）", () => {
+describe("附加文件夹：新老版本（F6）", { skip: POSIX_ONLY }, () => {
   test("老格式的 workspaces.json（条目没有 attached 键）：list 回空数组，开回合没有 --add-dir", async () => {
     await withRig(
       async (rig) => {
@@ -375,7 +375,7 @@ describe("附加文件夹：新老版本（F6）", () => {
   });
 });
 
-describe("附加文件夹：会话产出（F4 里现有的那一处）", () => {
+describe("附加文件夹：会话产出（F4 里现有的那一处）", { skip: POSIX_ONLY }, () => {
   test("会话写在附加文件夹里的文件列在产出里、取得到；拿掉附加文件夹之后不再列", async () => {
     await withRig(async (rig) => {
       const ws = await prepare(rig);

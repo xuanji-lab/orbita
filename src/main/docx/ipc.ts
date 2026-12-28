@@ -28,7 +28,7 @@ import type { FileListRequest } from "../../shared/files.ts";
 import { mainWindows } from "../window/main-windows.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
-import { resolvePanelRoots } from "../files/roots.ts";
+import { refuseReadOnlyWrite, resolvePanelRoots } from "../files/roots.ts";
 import { whitelistedTargetPath } from "../files/list.ts";
 import { readDocxFile } from "./read.ts";
 import { ensureParaIdStamp } from "./stamp.ts";
@@ -90,6 +90,7 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
     // 「文件没了」于是走到 saveDocxFile 的 conflict(missing)，而不是一句
     // 「目录不存在」的原始 IPC 报错（2026-10-24 评审复现）
     const target = await whitelistedTargetPath(roots, req.target);
+    await refuseReadOnlyWrite("missing" in target ? req.target.dir : target.path);
     if ("missing" in target) return { kind: "conflict", reason: "missing", modifiedAt: null };
     if (!isDocxFile(target.path)) throw new Error(`Not a Word document: ${target.path}`);
     if (!(req.data instanceof Uint8Array)) throw new Error("docx:save expects the serialized document bytes");

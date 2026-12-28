@@ -1,6 +1,6 @@
 /**
  * remote-team:*：入参在这里校验一遍（当不可信），交给 TeamService；fixture 开着时换成 TeamFixture（不连网、不写盘）。
- * 真实一支启动后过一会儿同步一次，之后每 5 分钟一次：把较新的名册带给落后的电脑、收拾没删完的移除。
+ * 真实一支在本机有互联电脑或团队时，过一会儿同步一次，之后每 5 分钟一次：把较新的名册带给落后的电脑、收拾没删完的移除。
  */
 import { BrowserWindow, ipcMain } from "electron";
 import {
@@ -92,9 +92,5 @@ export function registerRemoteTeamIpc(service: TeamService | null, fixture: Team
     if (!isTeamJoinArgs(raw)) throw new Error("invalid team join args");
     return fixture !== null ? fixture.join(raw.draft, raw.name.trim()) : service === null ? off : service.join(raw.draft, raw.name);
   });
-  if (service !== null && fixture === null) {
-    const tick = (): void => void service.sync().catch((error: unknown) => console.warn(`[remote] 团队同步失败：${error instanceof Error ? error.message : String(error)}`));
-    setTimeout(tick, FIRST_SYNC_MS).unref();
-    setInterval(tick, SYNC_EVERY_MS).unref();
-  }
+  if (service !== null && fixture === null) service.startSchedule(FIRST_SYNC_MS, SYNC_EVERY_MS);
 }

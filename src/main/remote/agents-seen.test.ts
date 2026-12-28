@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { CloudAgentsFound } from "../../shared/remote-setup.ts";
 import { AgentsSeenStore, mergeInstalledAt, presentAgentsOf } from "./agents-seen.ts";
 import { CloudSetupService } from "./setup-service.ts";
-import { makeTestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig } from "./test-rig.ts";
 
 describe("每种智能体装上的时刻：本机记着最早看到的", () => {
   test("这次在的取早的；更新（文件变新）不往后挪；不在的忘掉", () => {
@@ -37,7 +37,7 @@ describe("每种智能体装上的时刻：本机记着最早看到的", () => {
     }
   });
 
-  test("探一台已加的互联电脑：带回来的 installedAt 是记着的最早那个，Codex 更新以后不往后挪", async () => {
+  test("探一台已加的互联电脑：带回来的 installedAt 是记着的最早那个，Codex 更新以后不往后挪", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const codex = join(rig.home, ".local", "bin", "codex");

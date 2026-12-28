@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { HELPER_SOURCE } from "./helper.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { addRemoteWorkspace, attachRemoteDir } from "./workspaces.ts";
-import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { REVIEW_DIFF_MAX_BYTES } from "../../shared/review.ts";
 import { parseRemoteReviewState } from "./review.ts";
 
@@ -107,7 +107,7 @@ function byPath(state: FolderState): Map<string, HelperFile> {
   return new Map((state.files ?? []).map((file) => [file.path, file]));
 }
 
-describe("review-state：工作区的 git 状态", () => {
+describe("review-state：工作区的 git 状态", { skip: POSIX_ONLY }, () => {
   test("主文件夹按 git 列出改、增、删、改名、未跟踪与二进制；附加的仓库自成一份，不是仓库的、不在了的照实说", async () => {
     await withRig(async (rig) => {
       const main = await mainRepo(rig);
@@ -218,7 +218,7 @@ describe("review-state：工作区的 git 状态", () => {
   });
 });
 
-describe("review-diff：一个文件的改动", () => {
+describe("review-diff：一个文件的改动", { skip: POSIX_ONLY }, () => {
   test("改过的、删掉的、改名的、新增的、未跟踪的各给 unified diff；二进制只说是二进制", async () => {
     await withRig(async (rig) => {
       const main = await mainRepo(rig);
@@ -408,7 +408,7 @@ describe("读状态不跑仓库里的任何程序、不写", () => {
     });
   });
 
-  test("review-state 与 review-diff：fsmonitor、外部 diff、textconv、过滤器、分页器、钩子一个都没跑，index 一字节不动、没有锁文件", async () => {
+  test("review-state 与 review-diff：fsmonitor、外部 diff、textconv、过滤器、分页器、钩子一个都没跑，index 一字节不动、没有锁文件", { skip: POSIX_ONLY }, async () => {
     await withRig(async (rig) => {
       const { main, marks } = await hostileRepo(rig);
       await registered(rig, main);
@@ -428,7 +428,7 @@ describe("读状态不跑仓库里的任何程序、不写", () => {
     });
   });
 
-  test("远端 shell 里带着的 GIT_* 变量不带给 git（GIT_EXTERNAL_DIFF、GIT_DIR 都不认）", async () => {
+  test("远端 shell 里带着的 GIT_* 变量不带给 git（GIT_EXTERNAL_DIFF、GIT_DIR 都不认）", { skip: POSIX_ONLY }, async () => {
     const marksRoot = await realpath(process.env["TMPDIR"] ?? "/tmp");
     const marker = join(marksRoot, `orbita-review-env-${process.pid}`);
     await rm(marker, { force: true });
@@ -446,7 +446,7 @@ describe("读状态不跑仓库里的任何程序、不写", () => {
 });
 
 describe("说不出改动的几种原因", () => {
-  test("互联电脑上没有 git：每个文件夹都是 no-git，命令本身照常回", async () => {
+  test("互联电脑上没有 git：每个文件夹都是 no-git，命令本身照常回", { skip: POSIX_ONLY }, async () => {
     const lonely = await realpath(process.env["TMPDIR"] ?? "/tmp");
     const binDir = join(lonely, `orbita-review-nogit-${process.pid}`);
     await mkdir(binDir, { recursive: true });
@@ -472,7 +472,7 @@ describe("说不出改动的几种原因", () => {
     }
   });
 
-  test("git 在时限里没答完：说 timeout，不当成没有改动，卡住的 git 被杀掉", async () => {
+  test("git 在时限里没答完：说 timeout，不当成没有改动，卡住的 git 被杀掉", { skip: POSIX_ONLY }, async () => {
     await withRig(async (rig) => {
       const main = await dir(rig, "srv", "gen");
       const pidFile = join(rig.root, "slow-git.pid");
@@ -490,7 +490,7 @@ describe("说不出改动的几种原因", () => {
     });
   });
 
-  test("git 不肯碰这个仓库（属主不对）：说 unsafe，不说不是仓库；git 太旧：说 old-git", async () => {
+  test("git 不肯碰这个仓库（属主不对）：说 unsafe，不说不是仓库；git 太旧：说 old-git", { skip: POSIX_ONLY }, async () => {
     const cases = [
       {
         code: "unsafe",

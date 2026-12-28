@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { addRemoteWorkspace, listRemoteDirs } from "./workspaces.ts";
-import { makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
 import { syncRemote } from "./source.ts";
 import type { RemoteConfig } from "./config.ts";
 
@@ -15,7 +15,7 @@ function refused(code: string): (error: unknown) => boolean {
   return (error: unknown) => error instanceof HelperCallError && error.code === code;
 }
 
-describe("选工作区的文件夹只在这个账号的家目录里（按真实路径）", () => {
+describe("选工作区的文件夹只在这个账号的家目录里（按真实路径）", { skip: POSIX_ONLY }, () => {
   test("dirs（purpose workspace）：不带路径列家目录并带回 home；家目录外面、家里指到外面的软链都被拒；家里指回家里的软链照列", async () => {
     const rig = await makeTestRig();
     try {
@@ -150,7 +150,7 @@ describe("选工作区的文件夹只在这个账号的家目录里（按真实�
   });
 });
 
-describe("附加文件夹（和不给 purpose 的老客户端）哪里都能列", () => {
+describe("附加文件夹（和不给 purpose 的老客户端）哪里都能列", { skip: POSIX_ONLY }, () => {
   test("purpose attach：家目录上面、家目录外面、家里指到外面的软链都照列", async () => {
     const rig = await makeTestRig();
     try {
@@ -190,7 +190,7 @@ describe("附加文件夹（和不给 purpose 的老客户端）哪里都能列"
   });
 });
 
-describe("新建文件夹：在当前列着的文件夹里建，同一下登记成共享工作区", () => {
+describe("新建文件夹：在当前列着的文件夹里建，同一下登记成共享工作区", { skip: POSIX_ONLY }, () => {
   test("文件夹建好之后登记失败：刚建的文件夹被删掉，什么都不留", async () => {
     const rig = await makeTestRig();
     try {

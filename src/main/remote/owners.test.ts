@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, type TestRig } from "./test-rig.ts";
 
 const ME = { identityId: testPersonId("a") };
 const SAM = { identityId: testPersonId("b") };
@@ -76,7 +76,7 @@ async function holdOwnersLock(rig: TestRig): Promise<{ release: () => Promise<vo
   };
 }
 
-describe("会话的主人（owners.json，2026-12-19）", () => {
+describe("会话的主人（owners.json，2026-12-19）", { skip: POSIX_ONLY }, () => {
   test("账本长过尾窗之后主人还在：主人照样能续、能停，别人照样被拒，列表照样署名；改版前就出了窗的那条一直未署名", async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
     try {
@@ -203,7 +203,7 @@ describe("会话的主人（owners.json，2026-12-19）", () => {
   });
 });
 
-describe("智能体开的会话（交给互联电脑，2026-12-21）", () => {
+describe("智能体开的会话（交给互联电脑，2026-12-21）", { skip: POSIX_ONLY }, () => {
   test("start 带 via agent：owners.json 那条记 via、账本 start 记 via、列表里这条带 byAgent；不带的没有；老的 owners 条目（没有 via）照旧", async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
     try {

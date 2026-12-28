@@ -10,7 +10,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { NotesSeenStore, parseHelperNotes, parseParkedNotes, RemoteNotesService, seenKey, withSeen, workspaceNotes } from "./notes.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const ME = testPersonId("a");
@@ -81,7 +81,7 @@ async function withRig(run: (rig: TestRig, ws: string) => Promise<void>): Promis
   }
 }
 
-describe("助手：发留言", () => {
+describe("助手：发留言", { skip: POSIX_ONLY }, () => {
   test("发出去 list 就带回来：作者是调用方、正文去过首尾空白、文件与锁都是 0600；名册每次都回", async () => {
     await withRig(async (rig, ws) => {
       const id = await post(rig, ME, ws, SAM, "  消融我来跑，\n文字你来写  ", SESSION);
@@ -128,7 +128,7 @@ describe("助手：发留言", () => {
   });
 });
 
-describe("助手：标完成 / 重新打开 / 撤回", () => {
+describe("助手：标完成 / 重新打开 / 撤回", { skip: POSIX_ONLY }, () => {
   test("收件人与作者能标完成、重新打开（记下是谁）；旁人不行；写给所有人的谁都行", async () => {
     await withRig(async (rig, ws) => {
       const toSam = await post(rig, ME, ws, SAM, "给 Sam 的");
@@ -181,7 +181,7 @@ describe("助手：标完成 / 重新打开 / 撤回", () => {
   });
 });
 
-describe("助手：读的界与卫生", () => {
+describe("助手：读的界与卫生", { skip: POSIX_ONLY }, () => {
   test("指纹没变回 unchanged；变了回全量", async () => {
     await withRig(async (rig, ws) => {
       const empty = await listNotes(rig);
@@ -281,7 +281,7 @@ describe("助手：读的界与卫生", () => {
   });
 });
 
-describe("助手：评论串（comment-post / thread-mark）", () => {
+describe("助手：评论串（comment-post / thread-mark）", { skip: POSIX_ONLY }, () => {
   const ANCHOR: NoteAnchor = { turn: 3, role: "assistant", text: "建议用 1% 分位作阈值", before: "建议用训练集内部最近邻距离的", after: "，这样不依赖生成样本。" };
   const LINK = "lk-0123456789abcdef";
 
@@ -814,7 +814,7 @@ const CONFIG: RemoteConfig = {
   links: [],
 };
 
-describe("主进程：发 / 改之前先按快照拒，拒了不调助手", () => {
+describe("主进程：发 / 改之前先按快照拒，拒了不调助手", { skip: POSIX_ONLY }, () => {
   test("每一种拒绝都不连互联电脑；过了才交给助手，成功后同步一次", async () => {
     await withRig(async (rig, ws) => {
       let snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws)] };
@@ -1007,7 +1007,7 @@ describe("主进程：发 / 改之前先按快照拒，拒了不调助手", () =
   });
 });
 
-describe("主进程：评论跟着关联走", () => {
+describe("主进程：评论跟着关联走", { skip: POSIX_ONLY }, () => {
   const LINK = "lk-0123456789abcdef";
   const OTHER_LINK = "lk-fedcba9876543210";
   const OTHER_SESSION = "3f8fad5b-d9cb-469f-a165-70867728950e";

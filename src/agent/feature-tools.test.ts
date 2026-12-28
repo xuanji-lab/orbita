@@ -50,7 +50,7 @@ const BY_FEATURE: Record<"memory" | "automation" | "sub-sessions" | "paper" | "d
 const ALWAYS = [
   ...createStoreTools(broker, "s"),
   createPreferenceTool(broker, null, () => undefined),
-  ...createTaskTools(broker, "s"),
+  ...createTaskTools(broker, "s", true),
 ];
 
 const fullList = (): ToolDefinition[] => [...ALWAYS, ...Object.values(BY_FEATURE).flat()];

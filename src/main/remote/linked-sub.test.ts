@@ -13,7 +13,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner } from "./runner-install.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const ME = { identityId: testPersonId("a") };
 const SAM = { identityId: testPersonId("b") };
@@ -114,7 +114,7 @@ function systemOf(body: string | undefined): string {
 
 const call = (args: Record<string, unknown>): Step[] => [{ tool: { name: "linked_subsession", args } }];
 
-describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude Code", () => {
+describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude Code", { skip: POSIX_ONLY }, () => {
   test("起一条、等它这一轮结束、它最后的回答作为工具结果回到发起会话；子会话署发起会话主人的名、记作智能体开的，带着发起会话与型号", async () => {
     const rig = await makeTestRig();
     const model = await cannedModel([call({ task: "把 README 翻成英文", model: "opus", thinking: "high" }), [{ text: "收到" }]]);

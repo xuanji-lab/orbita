@@ -97,7 +97,7 @@ describe("经引用会话的评论：主人本机留一份", () => {
       assert.equal(list.every((e) => e.attached && e.owner === ME && e.computerId === "h1" && e.linkId === LINK), true);
       assert.deepEqual(await r.store.list(OWN), []);
       assert.deepEqual(r.changed, [REFERRED]);
-      assert.equal((await stat(r.path)).mode & 0o777, 0o600);
+      if (process.platform !== "win32") assert.equal((await stat(r.path)).mode & 0o777, 0o600);
       assert.deepEqual((await r.reopen().list(REFERRED)).map((e) => e.note.from.name), ["Sam Lee", "jordan"]);
       await r.store.observe({ snapshot: snapshotWith(items), links: [keptLink()], metas: quoting });
       assert.deepEqual(r.changed, [REFERRED], "没变不重写、不再推");

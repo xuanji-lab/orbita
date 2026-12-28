@@ -9,7 +9,7 @@ import type { OfferedHostKey } from "./host-key.ts";
 import type { LocalRunResult } from "./local-run.ts";
 import { authMethodsArgs, parseAuthMethods, removeLineAndTunnel, RouteService, type RouteServiceDeps } from "./route.ts";
 import { CloudSetupService } from "./setup-service.ts";
-import { makeTestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig } from "./test-rig.ts";
 
 const OWN: CloudHostFingerprints = [
   { type: "ssh-ed25519", fingerprint: `SHA256:${"A".repeat(43)}` },
@@ -273,7 +273,7 @@ describe("中转站草稿：本机原子写，离开页面再回来还在", () =
   });
 });
 
-describe("设置服务：定线路走真的助手（test-rig），本机记着的跟上，连不上时照样有", () => {
+describe("设置服务：定线路走真的助手（test-rig），本机记着的跟上，连不上时照样有", { skip: POSIX_ONLY }, () => {
   test("管理员定 Tailscale → 探测读回来 → 连不上时设置里还是它", async () => {
     const rig = await makeTestRig();
     try {

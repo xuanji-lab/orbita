@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { cliAgentsOf } from "../../shared/remote-cli-agents.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { CloudSetupService } from "./setup-service.ts";
-import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 
 const SAM = testPersonId("a");
 const KAI = testPersonId("b");
@@ -42,7 +42,7 @@ async function viewsOn(rig: TestRig) {
 
 const claudeLogin = (account: string) => ({ claudeAiOauth: { accessToken: "a", refreshToken: `r-${account}`, expiresAt: Date.now() + 3_600_000 } });
 
-describe("从 Orbita 开的登录记在谁名下", () => {
+describe("从 Orbita 开的登录记在谁名下", { skip: POSIX_ONLY }, () => {
   test("还没起名的人说不了；不认得的智能体拒", async () => {
     const rig = await makeTestRig();
     try {
@@ -300,7 +300,7 @@ const ran = async (rig: TestRig): Promise<boolean> =>
     () => false,
   );
 
-describe("问 Claude Code 它认哪些模型", () => {
+describe("问 Claude Code 它认哪些模型", { skip: POSIX_ONLY }, () => {
   test("只写一行 list_models 控制请求、不发用户消息；带上登录目录；回那一行原样", async () => {
     const rig = await makeTestRig();
     try {

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { HELPER_SOURCE } from "./helper.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
 
 const run = promisify(execFile);
 
@@ -29,7 +30,7 @@ async function osKinds(cases: readonly (readonly [string, string, string])[]): P
   }
 }
 
-describe("助手判断系统 os_kind", () => {
+describe("助手判断系统 os_kind", { skip: POSIX_ONLY }, () => {
   test("看得准的照说；看不准的是 unknown，不猜", async () => {
     const cases: [string, string, string, string][] = [
       ["Linux", "linux", "ubuntu", "linux"],

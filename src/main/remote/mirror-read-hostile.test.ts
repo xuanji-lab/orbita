@@ -13,7 +13,7 @@ import type { RemoteConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { effectiveMirrorRecords, recordFromMirrorLine } from "./mirror-read.ts";
 import { syncRemote } from "./source.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
 
 const OWNER = "bb".repeat(16);
 const READER = "cc".repeat(16);
@@ -113,7 +113,7 @@ afterEach(async () => {
   await rig.cleanup();
 });
 
-describe("坏的关联与 meta：列表跳过它们，好的照常列", () => {
+describe("坏的关联与 meta：列表跳过它们，好的照常列", { skip: POSIX_ONLY }, () => {
   test("坏 JSON / 数组 / linkId 对不上 / 超大 / 缺字段 / 软链目录 / 软链与 FIFO 的 link.json 都不出现", async () => {
     await putLink("lk-00000000000000b1", "{not json");
     await putLink("lk-00000000000000b2", [1, 2, 3]);
@@ -176,7 +176,7 @@ describe("坏的关联与 meta：列表跳过它们，好的照常列", () => {
   });
 });
 
-describe("打开：路径样的入参、软链、FIFO、荒唐的大小、不认识的格式", () => {
+describe("打开：路径样的入参、软链、FIFO、荒唐的大小、不认识的格式", { skip: POSIX_ONLY }, () => {
   test("路径样的 sessionId / linkId / 工作区 id 一律 invalid，不碰盘", async () => {
     const mirror = { linkId: GOOD, cloudWorkspaceId: WS };
     assert.equal(await failure(transcript({ sessionId: "../../../etc/passwd", mirror })), "invalid");
@@ -241,7 +241,7 @@ describe("打开：路径样的入参、软链、FIFO、荒唐的大小、不认
 });
 
 describe("日志行当不可信数据：坏的、不像样的、长着别的脸的都跳过，好的照常", () => {
-  test("经真助手读一份掺了坏行的副本：只留像样的，渲染不会拿到缺字段的记录", async () => {
+  test("经真助手读一份掺了坏行的副本：只留像样的，渲染不会拿到缺字段的记录", { skip: POSIX_ONLY }, async () => {
     const sessions = join(mirrorsDir(), GOOD, "sessions");
     const sid = "71111111-1111-4111-8111-111111111111";
     const bad = [
@@ -279,7 +279,7 @@ describe("日志行当不可信数据：坏的、不像样的、长着别的脸�
     assert.deepEqual(read.records[2], { id: "g3", role: "user", content: [], timestamp: 4, omitted: "too-large", omittedBytes: 9_000_000 });
   });
 
-  test("超过上限的单行（无换行的 10 MiB）：助手跳过它，后面的行照常", async () => {
+  test("超过上限的单行（无换行的 10 MiB）：助手跳过它，后面的行照常", { skip: POSIX_ONLY }, async () => {
     const sessions = join(mirrorsDir(), GOOD, "sessions");
     const sid = "72222222-2222-4222-8222-222222222222";
     const log = line(user("before", "前")) + `${"y".repeat(10 * 1024 * 1024)}\n` + line(user("after", "后"));

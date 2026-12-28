@@ -35,16 +35,3 @@ export function filterMenuItems(items: readonly MenuItem[], q: string): MenuItem
   flush();
   return out;
 }
-
-export interface MenuSection {
-  id: string;
-  title: string;
-  items: readonly MenuItem[];
-}
-
-/** 一节一个组头，空的那节连组头一起不出 */
-export function menuSections(sections: readonly MenuSection[]): MenuItem[] {
-  return sections.flatMap((section) =>
-    section.items.length === 0 ? [] : [{ id: section.id, label: section.title, header: true }, ...section.items],
-  );
-}

@@ -15,7 +15,7 @@ import { mirrorLine } from "./mirror-transform.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
 import { ViewCache } from "./view-cache.ts";
-import { helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
 type MirrorTuning = NonNullable<MirrorDeps["tuning"]>;
@@ -401,7 +401,7 @@ afterEach(async () => {
   }
 });
 
-describe("镜像会话：列表（行为 1、2）", () => {
+describe("镜像会话：列表（行为 1、2）", { skip: POSIX_ONLY }, () => {
   test("没共享的工作区对谁的列表都没有贡献：快照里没有镜像行、没有它的标题或内容", async () => {
     await h.store.ensureSession(meta(S1, WS_PRIVATE, { title: "私有标题" }));
     await h.store.record(S1, userItem(SECRET));
@@ -455,7 +455,7 @@ describe("镜像会话：列表（行为 1、2）", () => {
   });
 });
 
-describe("镜像会话：打开（行为 3）", () => {
+describe("镜像会话：打开（行为 3）", { skip: POSIX_ONLY }, () => {
   test("打开看到与主人本机同一份生效视图，新记录几秒内到；发话 / 停在主进程被拒、不调助手", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED, { title: "调参记录" }));
     await h.store.record(S1, userItem("一"));
@@ -499,7 +499,7 @@ describe("镜像会话：打开（行为 3）", () => {
   });
 });
 
-describe("镜像会话：主人不在线（行为 4）", () => {
+describe("镜像会话：主人不在线（行为 4）", { skip: POSIX_ONLY }, () => {
   test("主人关了应用：照样读到最后提交的；视图说何时同步、主人不在线；行不说在跑；回来后补上，不重不乱序", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED, { title: "调参记录" }));
     await h.store.record(S1, userItem("一"));
@@ -535,7 +535,7 @@ describe("镜像会话：主人不在线（行为 4）", () => {
   });
 });
 
-describe("镜像会话：停止共享（行为 5）", () => {
+describe("镜像会话：停止共享（行为 5）", { skip: POSIX_ONLY }, () => {
   test("下一次同步就从列表里消失；开着的视图被告知「不再共享」，不再连、不再问", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED, { title: "调参记录" }));
     await h.store.record(S1, userItem("一"));
@@ -585,7 +585,7 @@ describe("镜像会话：停止共享（行为 5）", () => {
   });
 });
 
-describe("镜像会话：只给看传上来的（行为 6）", () => {
+describe("镜像会话：只给看传上来的（行为 6）", { skip: POSIX_ONLY }, () => {
   test("图片换成「没有同步」的占位，太大的一条换成「太大」的占位，摆回原位", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, {
@@ -618,7 +618,7 @@ describe("镜像会话：只给看传上来的（行为 6）", () => {
   });
 });
 
-describe("镜像会话：历史改写（行为 7）", () => {
+describe("镜像会话：历史改写（行为 7）", { skip: POSIX_ONLY }, () => {
   test("回退 / 撤销 / 压缩：读时折叠，与主人本机同一份；开着的视图收到 reset", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
@@ -722,7 +722,7 @@ describe("镜像会话：没有互联电脑 / 连不上（行为 8）", () => {
     assert.deepEqual(h.chatCalls, []);
   });
 
-  test("开着的时候连不上：视图停在最后的内容、只告知一次（不是错误循环）；连回来接着跟", async () => {
+  test("开着的时候连不上：视图停在最后的内容、只告知一次（不是错误循环）；连回来接着跟", { skip: POSIX_ONLY }, async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
@@ -748,7 +748,7 @@ describe("镜像会话：没有互联电脑 / 连不上（行为 8）", () => {
   });
 });
 
-describe("镜像会话：没了又回来（开着的视图不用重开就接上）", () => {
+describe("镜像会话：没了又回来（开着的视图不用重开就接上）", { skip: POSIX_ONLY }, () => {
   function resumedAfterMissing(pushes: readonly RemoteTranscriptUpdate[]): boolean {
     const told = pushes.findLastIndex((push) => !push.result.ok && push.result.failure === "missing");
     return told >= 0 && pushes.slice(told + 1).some((push) => push.result.ok && push.result.reset) && last(pushes)?.ok === true;
@@ -866,7 +866,7 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
   });
 });
 
-describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
+describe("镜像会话：follow 掉线时的轮询迟到（时序）", { skip: POSIX_ONLY }, () => {
   async function holdOnePoll(): Promise<() => void> {
     let release: () => void = () => undefined;
     h.hold = new Promise<void>((resolve) => {
@@ -1039,7 +1039,7 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
   });
 });
 
-describe("镜像副本：本机缓存先显示", () => {
+describe("镜像副本：本机缓存先显示", { skip: POSIX_ONLY }, () => {
   async function openOnce(cacheDir: string, id: string): Promise<void> {
     const cache = new ViewCache({ dir: cacheDir, debounceMs: 20 });
     const reader = await makeReader(TEAM, RECHECK_MS, cache);

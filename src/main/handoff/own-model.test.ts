@@ -20,7 +20,7 @@ import { callHelper, ensureHelper } from "../remote/helper-client.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { RunnerSource } from "../remote/runner-install.ts";
 import type { SshExecRequest } from "../remote/ssh-exec.ts";
-import { makeTestRig, nameOnRig, testPersonId, waitFor } from "../remote/test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
 import { HandoffService } from "./service.ts";
@@ -170,7 +170,7 @@ async function settledOnce(service: HandoffService, kind: string, events: Channe
   );
 }
 
-describe("交给互联电脑：这个账号没有 Claude Code，用我自己的服务跑", () => {
+describe("交给互联电脑：这个账号没有 Claude Code，用我自己的服务跑", { skip: POSIX_ONLY }, () => {
   test("起在我的服务上、记作智能体起的、做完照常交回；续同一条同一个引擎；密钥不落在本机的账、通道、日志与那边的任何文件里", async () => {
     let speak = (): void => undefined;
     const silent = new Promise<void>((resolve) => (speak = resolve));

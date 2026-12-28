@@ -16,7 +16,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner, type RunnerPackage } from "./runner-install.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const KEY = TEST_KEY;
 const ME = { identityId: testPersonId("a") };
@@ -149,7 +149,7 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-describe("执行器上传（经 SshExecutor 的接缝）", () => {
+describe("执行器上传（经 SshExecutor 的接缝）", { skip: POSIX_ONLY }, () => {
   test("断在半路：下一次从互联电脑上已有的长度续传；回执丢了也不重复写；传完核对 sha256 才可执行", async () => {
     const rig = await makeTestRig();
     try {
@@ -250,7 +250,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", () => {
   });
 });
 
-describe("用自己的模型跑的回合（真回合引擎 + 回环上的假模型）", () => {
+describe("用自己的模型跑的回合（真回合引擎 + 回环上的假模型）", { skip: POSIX_ONLY }, () => {
   test("断开跟随、再接上：转录完整、按序、不重；与不断开的一轮一样；密钥不在任何留下的文件里", async () => {
     const rig = await makeTestRig();
     const slow: Step[] = Array.from({ length: 12 }, (_, i) => ({ text: `片段${String(i)} `, delayMs: 120 }));
@@ -481,7 +481,7 @@ describe("用自己的模型跑的回合（真回合引擎 + 回环上的假模�
   });
 });
 
-describe("留在互联电脑上的文件", () => {
+describe("留在互联电脑上的文件", { skip: POSIX_ONLY }, () => {
   test("执行器是 0700、名字带内容哈希；会话目录与回合文件都是只给自己的权限", async () => {
     const rig = await makeTestRig();
     const model = await cannedModel([[{ text: "好" }]]);

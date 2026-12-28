@@ -7,10 +7,12 @@
  * 的草稿在这」），排最前；workspace 是 agent 的常驻地盘；attached 是用户后挂的，
  * 按挂上的顺序。每次现算、不缓存——工作台首次写入、挂 / 摘目录，面板下一次展开即生效。
  */
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileRootLabel, type FileRoot, type FileRootsRequest } from "../../shared/files.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
+import { isInside } from "../path-boundary.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { chatFoldersOf } from "../agent/chat-folders.ts";
@@ -194,6 +196,35 @@ let remotePreviewDir: string | null = null;
 
 export function setRemotePreviewRoot(dir: string | null): void {
   remotePreviewDir = dir;
+}
+
+/**
+ * 面板写通道（写回、表格写回、Word 保存、回退、LaTeX 编译 / 清理 / 写配置）落盘前过这一道：目标在互联电脑文件的预览缓存里就拒，
+ * 错误与只读目录在 macOS / Linux 上给的同一种（EACCES，界面按它说「这个文件只读」）。缓存目录的 0o555 在 Windows 上
+ * 挡不住新建与 rename，只读不能只靠它。目标还不存在时按最近一个存在的上级判。
+ */
+export async function refuseReadOnlyWrite(path: string): Promise<void> {
+  const cache = remotePreviewDir;
+  if (cache === null) return;
+  const [cacheReal, targetReal] = await Promise.all([realpath(cache).catch(() => resolve(cache)), nearestRealpath(path)]);
+  if (isInside(cacheReal, targetReal)) {
+    throw Object.assign(new Error(`EACCES: permission denied, this is a read-only copy of a file on a linked computer: '${path}'`), { code: "EACCES", path });
+  }
+}
+
+async function nearestRealpath(path: string): Promise<string> {
+  let current = resolve(path);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return join(await realpath(current), ...rest);
+    } catch (cause) {
+      const parent = dirname(current);
+      if (!isNotFound(cause) || parent === current) return join(current, ...rest);
+      rest.unshift(basename(current));
+      current = parent;
+    }
+  }
 }
 
 /**

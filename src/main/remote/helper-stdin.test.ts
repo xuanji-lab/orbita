@@ -11,7 +11,7 @@ import { followRequest } from "./follow.ts";
 import { HELPER_SOURCE } from "./helper.ts";
 import { callHelper, ensureHelper, helperCommand, helperRemotePath, helperSha } from "./helper-client.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
-import { assertNoRequestOnCommandLine, helperRequestOf, installFakeClaude, makeTestRig, relocateSystemDirs, testPersonId, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, assertNoRequestOnCommandLine, helperRequestOf, installFakeClaude, makeTestRig, relocateSystemDirs, testPersonId, waitFor } from "./test-rig.ts";
 import { startTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
@@ -75,7 +75,7 @@ describe("助手的请求只走 stdin（结构）", () => {
     assertNoRequestOnCommandLine(`test -f "${path}"`);
   });
 
-  test("改了取参方式 = 新的助手文件名：服务器上老客户端用的旧文件原样留着，新客户端传自己那一份", async () => {
+  test("改了取参方式 = 新的助手文件名：服务器上老客户端用的旧文件原样留着，新客户端传自己那一份", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const oldSource = HELPER_SOURCE.replace("MAX_REQUEST_LINE = 1048576", "MAX_REQUEST_LINE = 1048575");
@@ -95,7 +95,7 @@ describe("助手的请求只走 stdin（结构）", () => {
   });
 });
 
-describe("助手的请求只走 stdin（端到端，真 python3）", () => {
+describe("助手的请求只走 stdin（端到端，真 python3）", { skip: POSIX_ONLY }, () => {
   test("起名、登记工作区、起回合、发留言、镜像推送：人写的字都到了，执行器收到的命令串里一个都没有", async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "0" });
     const seen: SshExecRequest[] = [];

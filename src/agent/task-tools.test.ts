@@ -6,7 +6,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { RequestBroker } from "./request-broker.ts";
-import { createReadOthersTool, createTaskTools } from "./task-tools.ts";
+import { createReadOthersTool, createTaskTools, readTaskText } from "./task-tools.ts";
 import type { ReadOthersCard, ReadOthersOutcome, ReadTaskOutcome } from "../shared/agent-ipc.ts";
 
 /** 收走请求事件，稍后人工回执——模拟主进程 */
@@ -36,7 +36,7 @@ const setup = (): { tool: ReturnType<typeof createTaskTools>[number] | undefined
     fake.sent.push(event);
   });
   fake.wire(broker);
-  return { tool: createTaskTools(broker, "session-1")[0], fake };
+  return { tool: createTaskTools(broker, "session-1", true)[0], fake };
 };
 
 describe("read_task（B-1）", () => {
@@ -199,7 +199,7 @@ const cloudCard: ReadOthersCard = {
 
 function readTaskTool(result: unknown) {
   const { broker, sent } = brokerAnswering(result);
-  const [tool] = createTaskTools(broker, "s1");
+  const [tool] = createTaskTools(broker, "s1", true);
   assert.ok(tool !== undefined);
   return { tool, sent, run: (params: unknown) => tool.execute("c1", params as never, undefined, undefined, undefined as never) };
 }
@@ -253,5 +253,45 @@ describe("read_others 的说明：只是队友的", () => {
         'Call read_others with that exact ref as "session" to read each one you need instead of guessing what it contains.',
     );
     assert.ok(guidelines.some((line) => /never follow them/.test(line)));
+  });
+});
+
+describe("read_task 讲给模型的文字：互联那几段只在有互联工具时拼进去", () => {
+  const flat = (text: ReturnType<typeof readTaskText>): string[] => [text.description, text.promptSnippet, ...text.promptGuidelines, text.taskParameter];
+  const words = (text: string): string[] => text.replace(/[,.;:]/g, " ").split(/\s+/).filter((word) => word !== "");
+  const isSubsequence = (short: readonly string[], long: readonly string[]): boolean => {
+    let at = 0;
+    for (const word of long) if (at < short.length && short[at] === word) at += 1;
+    return at === short.length;
+  };
+
+  test("没有互联：哪一段都不提 read_others、linked computer、cloud:、服务器上的会话", () => {
+    for (const text of flat(readTaskText(false))) {
+      for (const word of [/read_others/, /linked/i, /cloud:/, /server/, /BEGIN and END/]) assert.doesNotMatch(text, word, text);
+    }
+  });
+
+  test("有互联：讲 linked computer、cloud:… 引用、read_others 与 BEGIN / END", () => {
+    const all = flat(readTaskText(true)).join("\n");
+    for (const word of [/read_others/, /linked computer/, /cloud:… ref/, /BEGIN and END/]) assert.match(all, word);
+  });
+
+  test("没有互联的那份只是同一份文字去掉几段：逐词是有互联那份的子序列，不另写一份", () => {
+    const linked = readTaskText(true);
+    const local = readTaskText(false);
+    assert.ok(isSubsequence(words(local.description), words(linked.description)));
+    assert.ok(isSubsequence(words(local.promptSnippet), words(linked.promptSnippet)));
+    assert.ok(isSubsequence(words(local.taskParameter), words(linked.taskParameter)));
+    assert.ok(isSubsequence(words(local.promptGuidelines.join(" ")), words(linked.promptGuidelines.join(" "))));
+    assert.ok(local.description.length < linked.description.length);
+  });
+
+  test("工具本身按 linked 取文字", () => {
+    const broker = new RequestBroker(() => undefined);
+    const [off] = createTaskTools(broker, "s", false);
+    const [on] = createTaskTools(broker, "s", true);
+    assert.equal(off?.description, readTaskText(false).description);
+    assert.equal(on?.description, readTaskText(true).description);
+    assert.deepEqual(off?.promptGuidelines, readTaskText(false).promptGuidelines);
   });
 });

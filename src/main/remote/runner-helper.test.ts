@@ -15,7 +15,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner } from "./runner-install.ts";
 import { stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const ME = { identityId: testPersonId("a") };
 const SID = "cccccccc-3333-4333-8333-cccccccccccc";
@@ -53,7 +53,7 @@ function codeIs(code: string): (error: unknown) => boolean {
   };
 }
 
-describe("助手：执行器上传与核对", () => {
+describe("助手：执行器上传与核对", { skip: POSIX_ONLY }, () => {
   test("runner-put 只接在现有长度之后：错位的、跳空的、超出总长的一段都不写，回现有长度", async () => {
     const rig = await makeTestRig();
     try {
@@ -137,7 +137,7 @@ describe("助手：执行器上传与核对", () => {
   });
 });
 
-describe("客户端上传循环：回执原地打转也会停", () => {
+describe("客户端上传循环：回执原地打转也会停", { skip: POSIX_ONLY }, () => {
   const replying = (rig: TestRig, partBytes: (offset: number, n: number) => number): { exec: typeof rig.exec; puts: () => number } => {
     let n = 0;
     const exec: typeof rig.exec = async (request) => {
@@ -170,7 +170,7 @@ describe("客户端上传循环：回执原地打转也会停", () => {
   }
 });
 
-describe("助手：开回合与收尾", () => {
+describe("助手：开回合与收尾", { skip: POSIX_ONLY }, () => {
   async function prepare(rig: TestRig): Promise<string> {
     const workDir = join(rig.home, "proj");
     await mkdir(workDir, { recursive: true });

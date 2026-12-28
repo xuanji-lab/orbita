@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { startTurn, stopTurn, tailTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
 const ME = { identityId: testPersonId("a") };
@@ -19,7 +19,7 @@ async function prepare(rig: TestRig, workDir: string): Promise<void> {
 }
 
 describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命令路径）", () => {
-  test("start 返回后回合还在跑（脱离调用存活），tail 按偏移续读到收尾，账本记 start + turn", async () => {
+  test("start 返回后回合还在跑（脱离调用存活），tail 按偏移续读到收尾，账本记 start + turn", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "2" });
     try {
       const workDir = join(rig.home, "proj");
@@ -74,7 +74,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("同一会话第二个 start（我另一台电脑，同一个身份）吃 busy（带锁里的人）；stop 杀掉进程组、记账、tail 变 done", async () => {
+  test("同一会话第二个 start（我另一台电脑，同一个身份）吃 busy（带锁里的人）；stop 杀掉进程组、记账、tail 变 done", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
     try {
       const workDir = join(rig.home, "proj");
@@ -107,7 +107,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("只有开会话的人能续、能停（助手按 owners.json 认主人，第二道防线）：别人续 / 停我的会话、谁续未署名的会话都吃 not-owner，回合不受影响", async () => {
+  test("只有开会话的人能续、能停（助手按 owners.json 认主人，第二道防线）：别人续 / 停我的会话、谁续未署名的会话都吃 not-owner，回合不受影响", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
     try {
       const workDir = join(rig.home, "proj");
@@ -136,7 +136,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("续会话用 --resume；stop 一个没在跑的回合回 not-running", async () => {
+  test("续会话用 --resume；stop 一个没在跑的回合回 not-running", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "1" });
     try {
       const workDir = join(rig.home, "proj");
@@ -156,7 +156,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("权限：~/.orbita-shared 树一律 0700 目录 / 0600 文件（提示词与对话内容不给同机其他人看）", async () => {
+  test("权限：~/.orbita-shared 树一律 0700 目录 / 0600 文件（提示词与对话内容不给同机其他人看）", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "1" });
     try {
       const workDir = join(rig.home, "proj");
@@ -184,7 +184,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("目录存在但没登记在任何共享工作区：助手拒（任务书口径：必须在名单里）；登记目录的子目录可以", async () => {
+  test("目录存在但没登记在任何共享工作区：助手拒（任务书口径：必须在名单里）；登记目录的子目录可以", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "1" });
     try {
       const workDir = join(rig.home, "proj");
@@ -219,7 +219,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("tail 一个不存在 / 没跑过的回合：not-found；offset 越过末尾钳到末尾", async () => {
+  test("tail 一个不存在 / 没跑过的回合：not-found；offset 越过末尾钳到末尾", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "1" });
     try {
       await assert.rejects(
@@ -242,7 +242,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("claude 秒退（如登录失效）也算起来了：start 不误报 start-failed", async () => {
+  test("claude 秒退（如登录失效）也算起来了：start 不误报 start-failed", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig();
     try {
       const workDir = join(rig.home, "proj");
@@ -269,7 +269,7 @@ describe("这一轮的模型与思考档（2026-12-21，真 python 助手 + 假 
     return (await readFile(record, "utf8")).split("\n")[0] ?? "";
   }
 
-  test("选了：argv 里是 --model <别名> --effort <档>；没选：两个都不出现（互联电脑的默认）", async () => {
+  test("选了：argv 里是 --model <别名> --effort <档>；没选：两个都不出现（互联电脑的默认）", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "0" });
     try {
       const workDir = join(rig.home, "proj");
@@ -315,7 +315,7 @@ describe("这一轮的模型与思考档（2026-12-21，真 python 助手 + 假 
     }
   });
 
-  test("助手再拒（绕过客户端直接调）：坏模型 / 坏档位回 invalid、不起回合；不认得的字段照旧忽略（老助手不认 effort 也是这样：照默认跑、不报错）", async () => {
+  test("助手再拒（绕过客户端直接调）：坏模型 / 坏档位回 invalid、不起回合；不认得的字段照旧忽略（老助手不认 effort 也是这样：照默认跑、不报错）", { skip: POSIX_ONLY }, async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "0" });
     try {
       const workDir = join(rig.home, "proj");

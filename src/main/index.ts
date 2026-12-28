@@ -700,7 +700,7 @@ void app.whenReady().then(async () => {
   registerPanelUsageIpc(new PanelUsageStore(join(configDir, "panel-usage.json")));
   // 共享工作区（remote:*）：数据源二选一——ORBITA_REMOTE_FIXTURE 开 fixture（优先）；
   // 否则走 RemoteService 经 SSH 读服务器，<configDir>/remote.json 不在时 list 回 null、侧栏不出现它。
-  // 订阅按 webContents 记（ipc.ts 把 sender 生命周期翻成退订），有订阅者时每 5 秒同步、变了逐个推
+  // 订阅按 webContents 记（ipc.ts 把 sender 生命周期翻成退订），有订阅者且配了互联电脑时每 5 秒同步（读不出 remote.json 也照常轮询），变了逐个推
   const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
   const handoffStore = new HandoffStore(join(configDir, remoteScene === null ? "handoffs.json" : "handoffs-fixture.json"));
   // 远程会话的本机缓存（view-cache.ts）：打开看过的会话先画上次看到的，再去互联电脑核对。fixture 用另一个目录，

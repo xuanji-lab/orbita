@@ -15,7 +15,7 @@ import { callHelper, ensureHelper } from "./helper-client.ts";
 import { dropRefCopies, refFileKey, type LocalRefSource } from "./linked-refs.ts";
 import { NO_NOTES } from "./notes.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const ME_ID = testPersonId("a");
@@ -190,7 +190,7 @@ async function refsOnDisk(rig: TestRig, sessionId: string): Promise<string[]> {
 const localSource = (meta: SessionMeta = localMeta(), records: SessionRecord[] = LOCAL_RECORDS) => async (id: string): Promise<LocalRefSource | null> =>
   id === LOCAL ? { meta, records } : null;
 
-describe("会话引用交到互联电脑上：Claude Code 的回合", () => {
+describe("会话引用交到互联电脑上：Claude Code 的回合", { skip: POSIX_ONLY }, () => {
   test("三种来源都交过去：同一台的就地（不复制）、本机的与另一台的写成副本；claude 收到的提示词里带着打得开的路径，文件里是整段对话", async () => {
     const rig = await makeRig();
     try {
@@ -286,7 +286,7 @@ describe("会话引用交到互联电脑上：Claude Code 的回合", () => {
   });
 });
 
-describe("留在本地的本机会话：那边的智能体同样拿到全文，队友那侧另由上传服务定", () => {
+describe("留在本地的本机会话：那边的智能体同样拿到全文，队友那侧另由上传服务定", { skip: POSIX_ONLY }, () => {
   test("不开给队友：副本照写，文件、引用文字与别的本机会话一样；不落开给队友的账；这条互联会话删掉时副本一起走", async () => {
     const sendOnce = async (meta: SessionMeta, committed: { count: number }): Promise<{ prompt: string; copy: string; onDisk: string[]; rig: Rig }> => {
       const rig = await makeRig();
@@ -367,7 +367,7 @@ describe("留在本地的本机会话：那边的智能体同样拿到全文，�
   });
 });
 
-describe("老助手", () => {
+describe("老助手", { skip: POSIX_ONLY }, () => {
   test("那台的助手不认 ref-put：整句不发，失败是 old-helper，一轮都不起", async () => {
     const rig = await makeRig();
     try {
@@ -390,7 +390,7 @@ describe("老助手", () => {
   });
 });
 
-describe("会话引用交到互联电脑上：用自己的模型的回合", () => {
+describe("会话引用交到互联电脑上：用自己的模型的回合", { skip: POSIX_ONLY }, () => {
   test("执行器的 read 工具打得开标签里的路径：副本与同一台上的那条记录都读得到全文", async () => {
     const rig = await makeRig();
     try {
@@ -422,7 +422,7 @@ describe("会话引用交到互联电脑上：用自己的模型的回合", () =
   });
 });
 
-describe("助手的 ref-* 命令", () => {
+describe("助手的 ref-* 命令", { skip: POSIX_ONLY }, () => {
   test("ref-put 续传对不上偏移就拒；ref-drop 给 keys 只删那几份、不给删整条会话的；list 说自己收会话引用；标题里的标签换成标题", async () => {
     const rig = await makeRig();
     try {
@@ -459,7 +459,7 @@ describe("助手的 ref-* 命令", () => {
   });
 });
 
-describe("交不过去的引用：整句不发，已写的副本删掉", () => {
+describe("交不过去的引用：整句不发，已写的副本删掉", { skip: POSIX_ONLY }, () => {
   const failsWithoutCopies = async (rig: Rig, chat: RemoteChatService, refs: RemoteSendRef[], text: string): Promise<void> => {
     const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
     assert.ok(!sent.started && "failure" in sent && sent.failure === "ref", JSON.stringify(sent));
@@ -520,7 +520,7 @@ describe("交不过去的引用：整句不发，已写的副本删掉", () => {
   });
 });
 
-describe("副本分块传时不拆开一个字", () => {
+describe("副本分块传时不拆开一个字", { skip: POSIX_ONLY }, () => {
   test("全是要两个 UTF-16 单元的字：不论块的边界落在哪，副本里一个替换符都没有、一个字都不少", async () => {
     const rig = await makeRig();
     try {
@@ -566,7 +566,7 @@ async function mirroredOnRig(rig: TestRig, line: string): Promise<{ workspaceId:
   return { workspaceId, logPath: join(sessions, `${MIRRORED}.g${String(meta.generation)}.jsonl`) };
 }
 
-describe("同一台上的只读副本就地指给它", () => {
+describe("同一台上的只读副本就地指给它", { skip: POSIX_ONLY }, () => {
   test("引用的是那台上的一份副本：按副本找（带关联与工作区），指到那一代的日志，不复制", async () => {
     const rig = await makeRig();
     try {
@@ -629,7 +629,7 @@ describe("同一台上的只读副本就地指给它", () => {
   });
 });
 
-describe("删掉一条互联会话：它的引用副本一起走", () => {
+describe("删掉一条互联会话：它的引用副本一起走", { skip: POSIX_ONLY }, () => {
   test("助手 session-delete 把 refs/<会话>/ 挪进 deleted/ 那一格，恢复时回来", async () => {
     const rig = await makeRig();
     try {
@@ -684,7 +684,7 @@ describe("删掉一条互联会话：它的引用副本一起走", () => {
   });
 });
 
-describe("改过名的会话被引用", () => {
+describe("改过名的会话被引用", { skip: POSIX_ONLY }, () => {
   test("另一台上那条改了名：列表给新名字，副本头一行用新名字", async () => {
     const rig = await makeRig();
     try {

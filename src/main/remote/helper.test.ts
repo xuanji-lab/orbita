@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { personNameKey } from "../../shared/remote-setup.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
 
 let root = "";
 let home = "";
@@ -122,7 +123,7 @@ function assistantText(cwd: string): unknown {
   };
 }
 
-describe("helper 身份：名册、起名、改名", () => {
+describe("helper 身份：名册、起名、改名", { skip: POSIX_ONLY }, () => {
   test("没起名：whoami 的 me 是 null；起名后 me 与名册都有；不再查 Tailscale、不拿任何东西兜底", async () => {
     await rm(join(home, ".orbita-shared"), { recursive: true, force: true });
     // 就算环境里有 SSH_CONNECTION 与一个会回身份的 tailscale，也不该被用上
@@ -284,7 +285,7 @@ describe("helper 身份：名册、起名、改名", () => {
   });
 });
 
-describe("helper list", () => {
+describe("helper list", { skip: POSIX_ONLY }, () => {
   test("名单空 / 没有名单文件：workspaces 是空", async () => {
     await rm(join(home, ".orbita-shared"), { recursive: true, force: true });
     const reply = await runHelper({ cmd: "list", args: {} });
@@ -507,7 +508,7 @@ describe("helper list", () => {
   });
 });
 
-describe("helper transcript", () => {
+describe("helper transcript", { skip: POSIX_ONLY }, () => {
   const SID_T = "55555555-5555-4555-8555-555555555555";
   const SID_OUTSIDE = "66666666-6666-4666-8666-666666666666";
   const SID_MISSING = "77777777-7777-4777-8777-777777777777";

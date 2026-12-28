@@ -10,7 +10,7 @@ import { LineCheckService } from "./line-service.ts";
 import { LinePins } from "./line-pins.ts";
 import { LineStore } from "./line-store.ts";
 import { linesComputerOf, LinesService } from "./lines.ts";
-import { helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -79,7 +79,7 @@ const readJson = async (name: string): Promise<Record<string, unknown>> => JSON.
 const TS = { kind: "tailscale", address: "dev@gpubox.example.ts.net" };
 const DIRECT = { kind: "direct", address: "dev@192.0.2.10" };
 
-describe("助手：一台互联电脑的几条线路", () => {
+describe("助手：一台互联电脑的几条线路", { skip: POSIX_ONLY }, () => {
   test("管理员先定第一条（route-set），再加两条：probe 带回三条、第一条在前；route.json 还是原来的样子，别的记在 lines.json", async () => {
     await team();
     data(await run("route-set", { identityId: ALEX, route: TS }));
@@ -162,7 +162,7 @@ describe("助手：一台互联电脑的几条线路", () => {
   });
 });
 
-describe("新旧助手对着同一份数据：跑分支起点那一版助手（仓库里没有那个提交时跳过）", () => {
+describe("新旧助手对着同一份数据：跑分支起点那一版助手（仓库里没有那个提交时跳过）", { skip: POSIX_ONLY }, () => {
   const needBase = (t: { skip: (message: string) => void }): string | null => {
     if (BASE_SOURCE === null) t.skip(`commit ${BASE} is not in this clone`);
     return BASE_SOURCE;
@@ -237,7 +237,7 @@ describe("新旧助手对着同一份数据：跑分支起点那一版助手（�
   });
 });
 
-describe("兼容约定（不靠 git 历史）", () => {
+describe("兼容约定（不靠 git 历史）", { skip: POSIX_ONLY }, () => {
   const OLD_ROUTE_KEYS = ["address", "kind", "setBy", "updatedAt"];
   const OLD_RELAY_ROUTE_KEYS = ["address", "kind", "relay", "setBy", "updatedAt"];
 

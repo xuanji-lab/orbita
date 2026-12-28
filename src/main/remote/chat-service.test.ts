@@ -6,7 +6,7 @@ import type { RemoteAuthor, RemoteSessionSummary, RemoteSnapshot, RemoteTranscri
 import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { NO_NOTES } from "./notes.ts";
 
 const SID = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa";
@@ -100,7 +100,7 @@ async function readFileOrEmpty(path: string): Promise<string> {
   }
 }
 
-describe("RemoteChatService 读记录", () => {
+describe("RemoteChatService 读记录", { skip: POSIX_ONLY }, () => {
   test("全量读：转换 + 署名 + reset；增量读只给新行；游标对不上自动从头重读", async () => {
     const rig = await makeChatRig();
     try {
@@ -156,7 +156,7 @@ describe("RemoteChatService 读记录", () => {
   });
 });
 
-describe("RemoteChatService watch", () => {
+describe("RemoteChatService watch", { skip: POSIX_ONLY }, () => {
   test("订阅即推全量；有新行推增量；没变化不推；退订停轮询", async () => {
     const rig = await makeChatRig();
     try {
@@ -183,7 +183,7 @@ describe("RemoteChatService watch", () => {
   });
 });
 
-describe("RemoteChatService 发话 / 停", () => {
+describe("RemoteChatService 发话 / 停", { skip: POSIX_ONLY }, () => {
   test("选的模型与思考档原样交到助手的 start、进 claude 的 argv；没选两个字段都不出现", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
@@ -457,7 +457,7 @@ function listed(rig: Rig, id: string, author: RemoteAuthor | null): RemoteSessio
   return { host: "本地扮演的服务器", dir: rig.workDir, id, title: "t", author, state: "idle", lastActiveAt: 1 };
 }
 
-describe("只有开会话的人能接着聊（2026-12-19）", () => {
+describe("只有开会话的人能接着聊（2026-12-19）", { skip: POSIX_ONLY }, () => {
   const SAM: RemoteAuthor = { id: testPersonId("b"), name: "Sam Lee" };
 
   test("别人的、未署名的会话：发话（续 / 冒充新开）与停在主进程就拒（read-only），一个助手调用都不发", async () => {
@@ -570,7 +570,7 @@ describe("parseTurnFailure", () => {
   });
 });
 
-describe("交给互联电脑：问一轮的结局（turnOutcome，2026-12-21）", () => {
+describe("交给互联电脑：问一轮的结局（turnOutcome，2026-12-21）", { skip: POSIX_ONLY }, () => {
   test("在跑 → running；结束 → ended 带最后的 result 正文；智能体开的在账本 start 里记 via agent", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
@@ -656,7 +656,7 @@ describe("turnOutcome 的边角（验收补，2026-12-21）", () => {
     assert.equal(execCalls, 0);
   });
 
-  test("最后的 result 行比 256 KB 的尾窗还长：往前多读一段接起来，照样拿到完整的回答", async () => {
+  test("最后的 result 行比 256 KB 的尾窗还长：往前多读一段接起来，照样拿到完整的回答", { skip: POSIX_ONLY }, async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
       const claudePath = join(rig.rig.fakeBin, "claude");
