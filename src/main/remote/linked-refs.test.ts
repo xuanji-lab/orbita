@@ -286,23 +286,53 @@ describe("会话引用交到互联电脑上：Claude Code 的回合", () => {
   });
 });
 
-describe("留在本地的本机会话（同共享工作区里被引用时的规矩）", () => {
-  test("只给名字：一个字都不写到那台上，标签不带 file；回合照起", async () => {
-    const rig = await makeRig();
-    try {
-      const chat = rig.chat({ refSources: { local: localSource(localMeta({ keepLocal: true })), planOpenOnLinked: async () => ({ keepLocal: true, commit: () => Promise.resolve() }) } });
+describe("留在本地的本机会话：那边的智能体同样拿到全文，队友那侧另由上传服务定", () => {
+  test("不开给队友：副本照写，文件、引用文字与别的本机会话一样；不落开给队友的账；这条互联会话删掉时副本一起走", async () => {
+    const sendOnce = async (meta: SessionMeta, committed: { count: number }): Promise<{ prompt: string; copy: string; onDisk: string[]; rig: Rig }> => {
+      const rig = await makeRig();
+      const chat = rig.chat({
+        refSources: {
+          local: localSource(meta),
+          planOpenOnLinked: async (input) => {
+            assert.equal(input.open, false);
+            return {
+              commit: async () => {
+                committed.count += 1;
+              },
+            };
+          },
+        },
+      });
       const { text, refs } = composed("看看", ["local"]);
       const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: true, text, refs });
-      assert.ok(sent.started);
-      assert.equal(rig.requests.filter((request) => request.cmd === "ref-put").length, 0);
+      assert.ok(sent.started, JSON.stringify(sent));
       const stdinPath = join(rig.rig.root, "record.txt.stdin");
       await waitFor(async () => (await readFile(stdinPath, "utf8").catch(() => "")).includes("referenced"), 6000, "claude 读到提示词");
       const prompt = await readFile(stdinPath, "utf8");
-      assert.deepEqual(filesIn(prompt), []);
-      assert.ok(prompt.includes('title="本机那条"'), prompt);
-      assert.deepEqual(await refsOnDisk(rig.rig, SID), []);
+      const [file] = filesIn(prompt);
+      const copy = (await readFile(file ?? "", "utf8")).replace(/Copied by Orbita at \S+:/, "Copied by Orbita at <at>:");
+      return { prompt: prompt.replaceAll(rig.rig.home, "<home>"), copy, onDisk: await refsOnDisk(rig.rig, SID), rig };
+    };
+    const keptCommits = { count: 0 };
+    const kept = await sendOnce(localMeta({ keepLocal: true }), keptCommits);
+    const plain = await sendOnce(localMeta(), { count: 0 });
+    try {
+      assert.equal(kept.rig.requests.filter((request) => request.cmd === "ref-put").length, 1);
+      assert.deepEqual(kept.onDisk, [`${refFileKey(refKeyOf({ kind: "task", id: LOCAL }))}.txt`]);
+      assert.deepEqual(kept.onDisk, plain.onDisk);
+      assert.equal(filesIn(kept.prompt).length, 1, kept.prompt);
+      assert.equal(kept.prompt, plain.prompt);
+      assert.match(kept.copy, /LOCAL-PHRASE[\s\S]*本机会话里答的/);
+      assert.equal(kept.copy, plain.copy);
+      assert.equal(keptCommits.count, 1, "the plan's commit runs (it records nothing when not opened)");
+      await writeClaudeSession(kept.rig.rig, kept.rig.workDir, SID, ["看看", "好"]);
+      await ownSessionOnRig(kept.rig.rig, SID, ME_ID);
+      const helper = await ensureHelper(kept.rig.rig.exec, "local");
+      await callHelper(kept.rig.rig.exec, "local", helper, { cmd: "session-delete", args: { identityId: ME_ID, sessionId: SID } });
+      assert.deepEqual(await refsOnDisk(kept.rig.rig, SID), []);
     } finally {
-      await rig.rig.cleanup();
+      await kept.rig.rig.cleanup();
+      await plain.rig.rig.cleanup();
     }
   });
 

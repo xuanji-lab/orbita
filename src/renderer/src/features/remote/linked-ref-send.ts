@@ -40,7 +40,7 @@ export function linkedShareScope(input: {
     const fallback = defaultChoice(verdict);
     const choice = fallback === null ? null : (input.choices.get(key) ?? fallback);
     const share = shareOfLine(verdict, choice);
-    lines.push({ key, title: target.title, verdict, choice, share, ...(target.keepLocal === true && share !== "open" ? { agentNameOnly: true as const } : {}) });
+    lines.push({ key, title: target.title, verdict, choice, share });
   }
   for (const hit of resolveLinkedTokens(input.draft, input.linked)) {
     const key = refKeyOf({ kind: "linked", ref: hit.linked.ref });

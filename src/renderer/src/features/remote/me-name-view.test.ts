@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { MeProfile } from "../../../../shared/me-profile.ts";
 import type { CloudComputer } from "../../../../shared/remote-setup.ts";
+import { PERSON_PICTURE_SIZE } from "../../../../shared/remote-pictures.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { joinSuggestion, meNameCommitOf, meRenameNote } from "./me-name-view.ts";
@@ -67,7 +68,7 @@ describe("设置 › 通用的「我」", () => {
     assert.ok(!/\binfo=/.test(row));
     assert.ok(!group.includes("PanelButton"));
     assert.ok(!group.includes("words.nameInfo") && !group.includes("words.pictureInfo"));
-    assert.ok(group.includes("<PersonAvatar name={props.name} size={32}"));
+    assert.ok(group.includes("<PersonAvatar name={props.name} size={48}"));
     assert.ok(group.includes("api.meProfile\n      .setName("));
     assert.ok(group.includes("usePictureEdit()") && group.includes("pictures.mine"));
   });
@@ -83,6 +84,34 @@ describe("设置 › 通用的「我」", () => {
     const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
     assert.match(css, /\.set-me-busy \{\s*position: absolute;\s*inset: 0;/);
     assert.match(css, /\.set-me-picture:hover:not\(:disabled\)/);
+  });
+
+  test("图 48 × 48、方的；行照设置行的上下留白长高；悬停与菜单开着的那一圈碰不到上下行；存着的图够 2 倍屏", () => {
+    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    const rule = /\.set-me-picture \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    assert.match(rule, /\bwidth: 48px;/);
+    assert.match(rule, /\bheight: 48px;/);
+    assert.match(rule, /border-radius: var\(--radius-xs\);/);
+    assert.ok(!/\.set-me-row\b[^{]*\{[^}]*(padding|min-height|height)/.test(css), "the row keeps .set-row's own padding");
+    const ring = /\.set-me-picture\[aria-expanded="true"\] \{\s*box-shadow: 0 0 0 (\d+)px/.exec(css);
+    assert.ok(ring !== null);
+    const page = readFileSync(new URL("../settings/settings-view.css", import.meta.url), "utf8");
+    const rowRule = /\n\.set-row \{([^}]*)\}/.exec(page)?.[1] ?? "";
+    assert.match(rowRule, /padding: var\(--space-3\) 0;/);
+    assert.match(rowRule, /align-items: center;/);
+    const spacing = readFileSync(new URL("../../../../../design-system/tokens/spacing.css", import.meta.url), "utf8");
+    const pad = Number(/--space-3: (\d+)px;/.exec(spacing)?.[1] ?? "0");
+    assert.ok(Number(ring[1]) < pad, `ring ${ring[1]}px inside the row's ${String(pad)}px padding`);
+    assert.ok(PERSON_PICTURE_SIZE >= 96, "a 48 px picture is drawn from at least 96 px");
+  });
+
+  test("名字框与图上下居中：两栏页把行设成顶端对齐，这一行的控件格自己居中", () => {
+    const page = readFileSync(new URL("../settings/settings-view.css", import.meta.url), "utf8");
+    assert.match(page, /\.set-page > \.set-group > \.set-row \{[^}]*align-items: start;/);
+    const css = readFileSync(new URL("../settings/me-group.css", import.meta.url), "utf8");
+    assert.match(css, /\n\.set-me-row > \.set-row-ctl \{\s*align-self: center;\s*\}/);
+    assert.ok(!/\.set-me-row\b[^{]*\{[^}]*align-items/.test(css), "the row's own alignment stays the page's");
+    assert.ok(!/\.set-me-note \{[^}]*(align-self|grid-row)/.test(css));
   });
 
   test("问题与结果的那句在行下面整幅（不在行名下），行里的东西不挪", () => {

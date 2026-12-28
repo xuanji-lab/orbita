@@ -26,8 +26,6 @@ export interface ShareScopeLine {
   choice: ShareChoice | null;
   /** 发出去写进标签的 */
   share: RefShare;
-  /** 互联会话的输入框里留在本地、不开的那条：那边的智能体也只拿到名字（不写副本） */
-  agentNameOnly?: true;
 }
 
 export interface ShareScope {
@@ -139,7 +137,6 @@ export function openedOnSend(scope: ShareScope | null): string[] {
 /** 输入框上方那一行的话 */
 export function shareLineSentence(line: ShareScopeLine, t: Messages): string {
   const title = line.title === "" ? t.common.newTask : line.title;
-  if (line.agentNameOnly === true) return t.shareScope.keptLocalAgent(title);
   switch (line.verdict) {
     case "opens":
       return line.choice === "name" ? t.shareScope.nameOnly(title) : t.shareScope.opens(title);

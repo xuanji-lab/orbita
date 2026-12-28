@@ -632,7 +632,7 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
     const linkId = await sharedAndPrivate();
     const plan = await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: true });
     assert.ok(plan !== null);
-    assert.equal(plan.keepLocal, false);
+    assert.equal((await h.store.list()).find((entry) => entry.id === S4)?.keepLocal, true, "planning alone changes nothing");
     await settledWith(linkId, [S1]);
     await plan.commit();
     await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S4), 8000, "referred copy uploaded");
@@ -650,7 +650,6 @@ describe("互联电脑上的会话里引用的本机会话（planOpenOnLinked）
     const linkId = await sharedAndPrivate();
     const plan = await h.mirror.planOpenOnLinked({ computerId: HOST, referrer, id: S4, open: false });
     assert.ok(plan !== null);
-    assert.equal(plan.keepLocal, true);
     await plan.commit();
     const elsewhere = await h.mirror.planOpenOnLinked({ computerId: "another-computer", referrer, id: S2, open: true });
     await elsewhere?.commit();

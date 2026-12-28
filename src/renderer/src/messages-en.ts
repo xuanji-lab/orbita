@@ -5710,7 +5710,6 @@ export const en = {
     already: (title: string) => `Teammates can already open "${title}"`,
     keptLocal: (title: string) => `"${title}" is kept local, so teammates see only its name`,
     keptLocalOpens: (title: string) => `Teammates will be able to open "${title}"; it will no longer be kept local`,
-    keptLocalAgent: (title: string) => `"${title}" is kept local, so the agent there and teammates get only its name`,
     elsewhere: (title: string) => `"${title}" is on another linked computer, so teammates see only its name`,
     unavailable: (title: string) => `Teammates see only the name "${title}"`,
     giveNameOnly: "Name only",
@@ -6985,15 +6984,7 @@ export const en = {
   share: {
     action: "Share to a linked computer",
     title: "Share this workspace to a linked computer",
-    what: "Uploads a read-only copy of the conversations of this workspace's tasks, archived ones included (sub-tasks excluded), and keeps it up to date.",
-    /** 共享之前：这一下会传多少条（本机算的，不连互联电脑） */
-    preview: (total: number, archived: number) =>
-      total === 0
-        ? "Nothing to upload yet; conversations started here later are uploaded as they go."
-        : `This will upload ${total} conversation${total === 1 ? "" : "s"}${archived === 0 ? "" : `, ${archived} of them archived`}.`,
-    notWhat: "Images, attachments, file snapshots and intent-recall cards stay on this computer.",
-    who: "Anyone who can sign in to that linked computer can read it. Only you can send messages or stop a task.",
-    undo: "Stopping sharing deletes the copy on the linked computer, but what others have already read can't be taken back.",
+    fact: "A read-only copy of every conversation in this workspace, now and later, goes over: files stay here, and teammates can't carry on with them there.",
     pick: "Pick a workspace",
     noTargets: "No workspaces on your linked computers yet. Create one under Interconnect in the sidebar first.",
     offline: "unreachable",
@@ -7030,7 +7021,7 @@ export const en = {
     stop: "Stop sharing…",
     stopAsk: (computer: string) => `The copy on ${computer} is deleted. What others have already read can't be taken back.`,
     commentsBack: (computer: string) => `Comments on these sessions are removed from ${computer} too. You still see them here.`,
-    commentsGo: (n: number) => `${n === 1 ? "1 comment goes" : `${n} comments go`} with them.`,
+    commentsBackOne: (computer: string) => `Comments on this session are removed from ${computer} too. You still see them here.`,
     stopConfirm: "Stop sharing and delete the copy on the linked computer",
     stopping: "Stopping sharing…",
     cancel: "Cancel",

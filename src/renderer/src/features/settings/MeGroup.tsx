@@ -125,7 +125,7 @@ function MePicture(props: { name: string; picture: string | undefined; edit: Ret
   const choose = (): void => input.current?.click();
   const face = (
     <>
-      <PersonAvatar name={props.name} size={32} picture={props.picture} />
+      <PersonAvatar name={props.name} size={48} picture={props.picture} />
       {busy && (
         <span className="set-me-busy" aria-hidden="true">
           <Icon name="loader-circle" size={14} spin />

@@ -1044,7 +1044,6 @@ export function Sidebar(props: {
                             localWorkspaceId={workspace.id}
                             remote={remote}
                             link={cloudLinks.find((link) => link.localWorkspaceId === workspace.id)}
-                            sessions={session.sessions}
                             now={now}
                             onOpenCloudSettings={props.onOpenCloudSettings}
                           />
