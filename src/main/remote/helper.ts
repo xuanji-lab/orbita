@@ -2502,6 +2502,20 @@ def link_dir(home, link_id):
     return os.path.join(mirrors_root(home), link_id)
 
 
+def read_link_strict(directory, link_id):
+    # 不在 = None；在却读不出、不是一个对象：失败。mirror-state 回 not-found 客户端就会 mirror-link 重建，盖掉原件
+    try:
+        with open(os.path.join(directory, "link.json"), "r", encoding="utf-8") as handle:
+            value = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise unreadable_file("mirrors/" + link_id + "/link.json")
+    if not isinstance(value, dict):
+        raise unreadable_file("mirrors/" + link_id + "/link.json")
+    return value
+
+
 def owned_link(home, link_id, owner_id):
     directory = link_dir(home, link_id)
     link = read_json_object(os.path.join(directory, "link.json"))
@@ -2708,7 +2722,7 @@ def cmd_mirror_link(args):
     directory = link_dir(home, link_id)
     ensure_dir0700(os.path.join(directory, "sessions"))
     with LinkLock(directory):
-        existing = read_json_object(os.path.join(directory, "link.json"))
+        existing = read_link_strict(directory, link_id)
         if existing is not None:
             if existing.get("ownerId") != owner or existing.get("cloudWorkspaceId") != ws_id:
                 raise HelperError("conflict", "link id already used for another owner or workspace")
@@ -2727,7 +2741,7 @@ def cmd_mirror_state(args):
     link_id = require_link_id(args)
     sweep_mirror_trash(home)
     directory = link_dir(home, link_id)
-    link = read_json_object(os.path.join(directory, "link.json"))
+    link = read_link_strict(directory, link_id)
     if link is None:
         raise HelperError("not-found", "no such link")
     sessions = []
@@ -8991,13 +9005,27 @@ def subs_path(home, parent):
     return os.path.join(agent_dir(home, parent), "subs.json")
 
 
-def read_subs(home, parent):
-    data = read_json_object(subs_path(home, parent))
+def load_subs(home, parent):
+    # 改它的都走这里：在却读不出、解不开就整条失败，不当空写回去（写回去这条发起会话的子会话就全丢了）
+    try:
+        with open(subs_path(home, parent), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        raise unreadable_file("agent/" + parent + "/subs.json")
     entries = data.get("subs") if isinstance(data, dict) else None
     if not isinstance(entries, list):
-        return []
+        raise unreadable_file("agent/" + parent + "/subs.json")
     return [entry for entry in entries if isinstance(entry, dict) and is_uuid(entry.get("sessionId"))
             and entry.get("agent") in SUB_AGENTS and isinstance(entry.get("turnId"), str)]
+
+
+def read_subs(home, parent):
+    try:
+        return load_subs(home, parent)
+    except HelperError:
+        return []
 
 
 def subs_lock(home, parent):
@@ -9014,7 +9042,7 @@ def write_subs(home, parent, entries):
 def change_sub(home, parent, sid, change):
     fd = subs_lock(home, parent)
     try:
-        entries = read_subs(home, parent)
+        entries = load_subs(home, parent)
         for entry in entries:
             if entry["sessionId"] == sid:
                 change(entry)
@@ -9143,7 +9171,10 @@ def mark_sub_stopped(home, sid, turn_id):
         if entry.get("turnId") == turn_id:
             entry["stopped"] = turn_id
 
-    change_sub(home, parent, sid, change)
+    try:
+        change_sub(home, parent, sid, change)
+    except HelperError:
+        pass
 
 
 def lock_subs_for_delete(home, parent, locks):
@@ -9192,7 +9223,10 @@ def follow_sub_turn(home, sid, turn_id, args):
         entry["turnId"] = turn_id
         entry.pop("stopped", None)
 
-    change_sub(home, parent, sid, change)
+    try:
+        change_sub(home, parent, sid, change)
+    except HelperError:
+        pass
 
 
 def stop_subs_of(home, parent, identity_id):
@@ -9228,11 +9262,13 @@ def sub_earlier(home, parent):
     if reported:
         fd = subs_lock(home, parent)
         try:
-            entries = read_subs(home, parent)
+            entries = load_subs(home, parent)
             for entry in entries:
                 if entry["sessionId"] in reported:
                     entry["reported"] = entry["turnId"]
             write_subs(home, parent, entries)
+        except HelperError:
+            pass
         finally:
             os.close(fd)
     return out[-20:]
@@ -9269,7 +9305,7 @@ def require_sub(home, parent, args):
     turn_id = clean_str(args.get("turnId"), 40)
     if not is_uuid(sid) or TURN_ID_RE.match(turn_id) is None:
         raise HelperError("invalid", "sessionId or turnId is malformed")
-    entry = next((each for each in read_subs(home, parent) if each["sessionId"] == sid), None)
+    entry = next((each for each in load_subs(home, parent) if each["sessionId"] == sid), None)
     if entry is None:
         raise HelperError("not-found", "no sub-session with that id was started by this session")
     return sid, turn_id, entry
@@ -9297,7 +9333,7 @@ def cmd_sub_start(args):
         raise HelperError("invalid", "continue must be the id of a sub-session")
     fd = subs_lock(home, parent)
     try:
-        entries = read_subs(home, parent)
+        entries = load_subs(home, parent)
         running = [entry for entry in entries if sub_outcome(home, entry)[0] == "running"]
         previous = None
         if cont is not None:
