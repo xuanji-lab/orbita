@@ -9,7 +9,7 @@ import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import fsp, { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ import { SessionStore } from "../session/store.ts";
 import { loadRemoteConfig, readRemoteConfigState } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
 import { CloudSetupService } from "./setup-service.ts";
-import type { SshExecutor } from "./ssh-exec.ts";
+import type { SshExecResult, SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
@@ -612,6 +612,157 @@ describe("不用调助手的几种：remote.json 坏着、不在、本来没共�
   });
 });
 
+describe("记着的停止共享与 remote.json 里它指着的那条一起变（同一条链）", { skip: POSIX_ONLY }, () => {
+  const OFFLINE: SshExecResult = { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
+  let offline = false;
+
+  /** 隔一阵重读的那个计时器不自己走：start 只在测试叫的时候跑 */
+  const RETRY_MS = 3_600_000;
+  function quietService(onViews: (views: CloudLinkView[]) => void): MirrorService {
+    const mirror = new MirrorService({
+      configPath,
+      sessions: store,
+      writer: store,
+      hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_OTHER,
+      clientVersion: "0.0.0-test",
+      exec: async (request) => (offline ? OFFLINE : exec(request)),
+      onChange: onViews,
+      tuning: { ...FAST, backoffMs: [80, 160, RETRY_MS] },
+      timers: {
+        set: (run, ms) => (ms === RETRY_MS ? { held: run } : setTimeout(run, ms).unref()),
+        clear: (handle) => {
+          if (!(typeof handle === "object" && handle !== null && "held" in handle)) clearTimeout(handle as ReturnType<typeof setTimeout>);
+        },
+      },
+    });
+    services.push(mirror);
+    return mirror;
+  }
+
+  const linkIds = async (): Promise<string[]> => ((await loadRemoteConfig(configPath))?.links ?? []).map((link) => link.linkId).sort();
+
+  beforeEach(() => {
+    offline = false;
+  });
+
+  test("互联电脑上删掉之后、remote.json 里那条刚去掉，意图还没去掉时来了一次 start：它等这一步做完，不把那条补回去", async () => {
+    let views: CloudLinkView[] = [];
+    const mirror = quietService((next) => (views = next));
+    await mirror.start();
+    const { shared, other } = await twoLinks(mirror, () => views);
+    const warned = mock.method(console, "warn", () => undefined);
+    const realRename = fsp.rename;
+    const realReadFile = fsp.readFile;
+    let refuse = 1;
+    let paused: () => void = () => undefined;
+    const reachedRemoval = new Promise<void>((resolve) => (paused = resolve));
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let intentReads = 0;
+    mock.method(fsp, "rename", async (from: string, to: string) => {
+      if (to === configPath && refuse > 0) {
+        refuse -= 1;
+        throw Object.assign(new Error("EACCES: permission denied, rename"), { code: "EACCES" });
+      }
+      if (to === configPath && !readFileSync(from, "utf8").includes(shared)) {
+        paused();
+        await released;
+      }
+      return realRename(from, to);
+    });
+    mock.method(fsp, "readFile", async (...args: Parameters<typeof fsp.readFile>) => {
+      if (args[0] === intentsFile()) intentReads += 1;
+      return realReadFile(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const unlinked = mirror.unlink({ localWorkspaceId: WS_SHARED });
+      await reachedRemoval;
+      assert.equal(await exists(intentsFile()), true, "停止共享那一笔没写进 remote.json：意图记在旁边");
+      const readsBefore = intentReads;
+      const started = mirror.start();
+      // 补记意图的那一步若插得进来，它先读意图；读到了就放行，读不到（被这一步挡着）等到期限再放行
+      await waitFor(async () => intentReads > readsBefore, 1500, "start reached the intents").catch(() => undefined);
+      release();
+      assert.deepEqual(await unlinked, { ok: true, deleted: true });
+      await started;
+      assert.deepEqual(await sessionsOnCloud(shared), []);
+      assert.deepEqual(await linkIds(), [other], "remote.json 里没有补回去的那条");
+      assert.equal(await exists(intentsFile()), false, "意图也去掉了");
+      await mirror.start();
+      assert.deepEqual(await linkIds(), [other], "再 start 一次也一样");
+      assert.deepEqual(views.map((view) => view.linkId), [other], "那一行没了，不留一条停止共享中的");
+    } finally {
+      release();
+      mock.restoreAll();
+      syncBuiltinESMExports();
+      warned.mock.restore();
+    }
+  });
+
+  test("记着的停止共享补回 remote.json 之后意图照样留着，等互联电脑上删掉时与那一条一起去掉：意图去掉的那一刻 remote.json 里已经没有它", async () => {
+    let views: CloudLinkView[] = [];
+    const mirror = quietService((next) => (views = next));
+    await mirror.start();
+    const { shared, other } = await twoLinks(mirror, () => views);
+    const good = await readFile(configPath, "utf8");
+    const warned = mock.method(console, "warn", () => undefined);
+    const realRm = fsp.rm;
+    const entryAtRemoval: boolean[] = [];
+    try {
+      await writeFile(configPath, "{ not json");
+      offline = true;
+      assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+      assert.equal(await exists(intentsFile()), true, "坏着：记在旁边");
+      mock.method(fsp, "rm", async (...args: Parameters<typeof fsp.rm>) => {
+        if (args[0] === intentsFile()) entryAtRemoval.push(readFileSync(configPath, "utf8").includes(shared));
+        return realRm(...args);
+      });
+      syncBuiltinESMExports();
+      await writeFile(configPath, good);
+      await mirror.start();
+      const entry = (await loadRemoteConfig(configPath))?.links.find((link) => link.linkId === shared);
+      assert.equal(entry?.pendingUnlink, true, "补进 remote.json：停止共享中");
+      assert.equal(await exists(intentsFile()), true, "补进去了，意图照样留着：那边还没删");
+      await waitFor(async () => views.find((view) => view.linkId === shared)?.state === "pending-unlink", 8000, "the row waits for the computer");
+      await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      assert.equal(await exists(intentsFile()), true, "连不上：意图照样留着");
+      assert.deepEqual(entryAtRemoval, []);
+      offline = false;
+      await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await waitFor(async () => !(await exists(intentsFile())), 8000, "intent dropped");
+      assert.deepEqual(await sessionsOnCloud(shared), []);
+      assert.deepEqual(await linkIds(), [other], "意图没了的那一刻起 remote.json 里就没有它");
+      assert.deepEqual(entryAtRemoval, [false], "去掉意图的那一下，remote.json 里那条已经去掉");
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+      warned.mock.restore();
+    }
+  });
+
+  test("移除一台互联电脑：记着的停止它上面那几条关联的意图一起丢掉，不再每隔一阵补一次", async () => {
+    let views: CloudLinkView[] = [];
+    const mirror = quietService((next) => (views = next));
+    await mirror.start();
+    const { other } = await twoLinks(mirror, () => views);
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      await writeFile(configPath, "{ not json");
+      assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+      assert.equal(await exists(intentsFile()), true);
+      await writeFile(configPath, JSON.stringify({ hosts: [], links: [] }));
+      await mirror.dropComputer(HOST);
+      assert.equal(await exists(intentsFile()), false, "那台电脑上的意图同 remote.json 里那几条一起丢掉");
+      await mirror.start();
+      assert.deepEqual(await linkIds(), [], "不补回去");
+      assert.ok(!views.some((view) => view.linkId === other));
+    } finally {
+      warned.mock.restore();
+    }
+  });
+});
+
 describe("守卫：配置与意图的规矩只有一处", () => {
   const source = readSource(fileURLToPath(new URL("mirror.ts", import.meta.url)));
   /** 每一处调用所在的方法名（类里两格缩进的方法头） */
@@ -630,6 +781,25 @@ describe("守卫：配置与意图的规矩只有一处", () => {
   test("改一条已有关联的写都经 updateRemoteLink：直接 mutateRemoteConfig 的只有建关联、撤回新关联、按工作区 id 记停止、补意图这四处", () => {
     assert.deepEqual([...new Set(callersOf("mutateRemoteConfig("))].sort(), ["abandonLink", "applyUnlinkIntents", "link", "unlinkWithoutRuntime"].sort());
     assert.ok(callersOf("updateRemoteLink(").length >= 4);
+  });
+
+  test("记着的停止共享与 remote.json 一起变：读写 remote-unlinks.json 的都在 withIntents 里，同一方法里写 remote.json 的那一笔也在里面；去掉 remote.json 里那条只有 forgetUnlinked 一处", () => {
+    const heads = [...source.matchAll(/^ {2}(?:private |async |static )*([A-Za-z]\w*)\s*(?:<[^>]*>)?\(/gm)].filter((match) => !["if", "for", "while", "switch", "return"].includes(match[1] ?? ""));
+    const bodies = heads.map((match, index) => ({ name: match[1] ?? "", body: source.slice(match.index, heads[index + 1]?.index ?? source.length) }));
+    const intentOps = /this\.(?:readIntents|writeIntents|recordUnlinkIntent)\(/;
+    const configWrites = /(?:mutateRemoteConfig|updateRemoteLink)\(/;
+    const users = bodies.filter(({ name, body }) => !["readIntents", "writeIntents", "recordUnlinkIntent"].includes(name) && intentOps.test(body));
+    assert.deepEqual(users.map(({ name }) => name).sort(), ["abandonLink", "applyUnlinkIntents", "dropComputer", "forgetUnlinked", "markUnlink", "unlinkWithoutRuntime"].sort(), "新的一处读写 remote-unlinks.json：放进 withIntents，并写进这张清单");
+    for (const { name, body } of users) {
+      const chain = body.indexOf("this.withIntents(");
+      assert.ok(chain >= 0, `${name}：不在 withIntents 里`);
+      assert.ok(chain < (intentOps.exec(body)?.index ?? 0), `${name}：读写意图在 withIntents 之前`);
+      const write = configWrites.exec(body)?.index;
+      if (write !== undefined) assert.ok(chain < write, `${name}：写 remote.json 的那一笔在 withIntents 之外`);
+    }
+    const record = bodies.find(({ name }) => name === "recordUnlinkIntent")?.body ?? "";
+    assert.ok(!record.includes("this.withIntents("), "recordUnlinkIntent 只在链里调，自己不再进链");
+    assert.deepEqual(callersOf("linkId, () => null)"), ["forgetUnlinked"], "去掉 remote.json 里的一条关联只经 forgetUnlinked");
   });
 
   test("要据此传、删的读一律 readRemoteConfigState；loadRemoteConfig 只给显示名字与计数", () => {
