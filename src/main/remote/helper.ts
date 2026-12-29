@@ -8008,20 +8008,67 @@ def team_finish(home, record, entries, spared=frozenset()):
     return new_entries
 
 
-def team_locked(home, change):
-    # 名册那把锁（people.lock）：people.json 与 team.json 一起改。change(record, entries) 回 (新 record 或 None, 新 entries 或 None, 结果)
+def team_locked(home, change, whole=False):
+    # 名册那把锁（people.lock）：people.json 与 team.json 一起改。change(record, entries) 回 (新 record 或 None, 新 entries 或 None, 结果)。
+    # whole：change 自己还改 invites.json 与 authorized_keys（team-put 的邀请交换）；中途哪一步失败，这几个文件都换回动手之前的样子
     ensure_dir0700(shared_dir(home))
     lockpath = os.path.join(shared_dir(home), "people.lock")
     with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        entries = read_entries_raw(home, "people")
-        record, new_entries, result = change(read_team(home), entries)
-        if new_entries is not None:
-            write_shared_json(os.path.join(shared_dir(home), "people.json"), {"people": new_entries})
-        if record is not None:
-            write_shared_json(team_path(home), record)
+        before = team_files_snapshot(home) if whole else None
+        try:
+            entries = read_entries_raw(home, "people")
+            record, new_entries, result = change(read_team(home), entries)
+            if new_entries is not None:
+                write_shared_json(os.path.join(shared_dir(home), "people.json"), {"people": new_entries})
+            if record is not None:
+                write_shared_json(team_path(home), record)
+        except BaseException:
+            if before is not None:
+                team_files_restore(home, before)
+            raise
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return result
+
+
+def team_files_snapshot(home):
+    # 路径 → (字节, 权限) 或 None（不在）；authorized_keys 按它真正指向的那个文件记
+    out = {}
+    for path in (os.path.join(shared_dir(home), "people.json"), team_path(home), os.path.join(shared_dir(home), "invites.json"),
+                 os.path.realpath(authorized_keys_path(home))):
+        try:
+            with open(path, "rb") as handle:
+                out[path] = (handle.read(), stat.S_IMODE(os.fstat(handle.fileno()).st_mode))
+        except FileNotFoundError:
+            out[path] = None
+    return out
+
+
+def team_files_restore(home, before):
+    # 调用方持着 people.lock；invites.json 另在 invites.lock 下换回（同 mutate_entries 的锁序：people.lock → invites.lock）
+    invites_lock = os.path.join(shared_dir(home), "invites.lock")
+    with os.fdopen(os.open(invites_lock, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        for path, saved in before.items():
+            try:
+                with open(path, "rb") as handle:
+                    now = handle.read()
+            except FileNotFoundError:
+                now = None
+            except OSError:
+                continue
+            if saved is None:
+                if now is not None:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+            elif now != saved[0]:
+                try:
+                    write_bytes_atomic(path, saved[0], saved[1])
+                except OSError:
+                    pass
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def team_holding(record, entries):
@@ -8146,7 +8193,7 @@ def cmd_team_put(args):
         team_drop_stray_keys(home, record, stray)
         return record, new_entries, team_out(record, identity_id)
 
-    out = team_locked(home, change)
+    out = team_locked(home, change, whole=True)
     if out is None:
         raise HelperError("removed", "someone else used this invitation first")
     out["closedInvites"] = exchanged[-1]
