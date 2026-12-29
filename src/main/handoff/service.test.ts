@@ -98,6 +98,8 @@ class FakeCloud implements HandoffCloud {
   ledgerAsked = 0;
   /** 发出去、回合起来之后（回之前）跑一下：拿来在这一刻弄坏本机的写 */
   afterStart: (() => Promise<void>) | null = null;
+  /** 问账本 / 问结局时、回话之前跑一下：拿来在这一刻关掉总开关 */
+  onAsk: (() => void) | null = null;
   private turn = 0;
 
   workspaces(): Promise<readonly RemoteWorkspace[] | null> {
@@ -136,6 +138,7 @@ class FakeCloud implements HandoffCloud {
   }
   startedTurns(ref: RemoteSessionRef): Promise<TurnStarts> {
     this.ledgerAsked += 1;
+    this.onAsk?.();
     if (this.ledgerAnswer !== null) return Promise.resolve(this.ledgerAnswer);
     if (this.ledgerDown) return Promise.resolve({ kind: "unreachable", detail: "ssh: connect timed out" });
     const turns = (this.ledger.get(ref.sessionId) ?? []).map((turnId) => ({ turnId, notStarted: null, requestId: this.turnRequest.get(turnId) ?? null }));
@@ -147,6 +150,7 @@ class FakeCloud implements HandoffCloud {
   }
   outcome(ref: RemoteSessionRef, turnId: string): Promise<HandoffTurnOutcome> {
     this.asked.push(turnId);
+    this.onAsk?.();
     if (this.hostDown.has(ref.host)) return Promise.resolve({ state: "unreachable", detail: "ssh: connect timed out" });
     return Promise.resolve(this.outcomes.get(turnId) ?? { state: "running" });
   }
@@ -1587,6 +1591,73 @@ describe("互联关着时发起 / 续交接", () => {
     if (!outcome.ok) assert.doesNotMatch(outcome.error, /could not confirm/);
     assert.deepEqual(await svc.views(PARENT), []);
   });
+});
+
+describe("问的那一会儿关了互联：回来的是什么都不收尾、不记，开回来照常", () => {
+  function switched(interconnect: ReturnType<typeof createInterconnectSwitch>): HandoffService {
+    return new HandoffService({
+      store: new HandoffStore(join(dir, "handoffs.json")),
+      cloud,
+      channels,
+      sessions: { readMeta: (id) => Promise.resolve(metas.get(id) ?? null), recordPath: (id) => join(dir, "sessions", `${id}.jsonl`) },
+      broadcastChannel: (event) => channelEvents.push(event),
+      broadcast: (event) => events.push(event),
+      interconnect,
+      now: () => clock,
+      newId: () => {
+        ids += 1;
+        return `00000000-0000-4000-8000-${String(ids).padStart(12, "0")}`;
+      },
+      token: () => "tok",
+    });
+  }
+
+  const offOnce = (interconnect: ReturnType<typeof createInterconnectSwitch>): void => {
+    cloud.onAsk = () => {
+      cloud.onAsk = null;
+      interconnect.set(false);
+    };
+  };
+
+  it("问结局：那边说跑完了、回话前关了——交接账不动、不交回；开回来再问一次才收", async () => {
+    const interconnect = createInterconnectSwitch(true);
+    const svc = switched(interconnect);
+    await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    const path = join(dir, "handoffs.json");
+    const before = await readFile(path, "utf8");
+    offOnce(interconnect);
+    await svc.checkAll(true);
+    assert.equal(await readFile(path, "utf8"), before, "交接账一笔都没写");
+    assert.equal(reports().length, 0);
+    interconnect.set(true);
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "done");
+    assert.equal(reports().length, 1);
+  });
+
+  for (const started of [true, false]) {
+    it(`问账本（${started ? "那边起了" : "那边确知没起"}）：回话前关了——那一笔原样留着，不接上、不判没起；开回来照常`, async () => {
+      const interconnect = createInterconnectSwitch(true);
+      const svc = switched(interconnect);
+      cloud.nextSend = { started: false, failure: "offline", detail: "ssh: Connection reset by peer" };
+      cloud.startedAnyway = started;
+      await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+      cloud.startedAnyway = false;
+      clock += HANDOFF_SENDING_GRACE_MS;
+      const path = join(dir, "handoffs.json");
+      const before = await readFile(path, "utf8");
+      offOnce(interconnect);
+      await svc.checkAll(true);
+      assert.equal(await readFile(path, "utf8"), before, "交接账一笔都没写");
+      assert.equal(reports().length, 0);
+      interconnect.set(true);
+      await svc.checkAll(true);
+      const view = (await svc.views(PARENT))[0];
+      if (started) assert.equal(view?.state, "running");
+      else assert.equal(view?.failure?.code, "not-started");
+    });
+  }
 });
 
 describe("一笔发送只认带着它自己请求 id 的那一轮：放掉的那一笔起的回合，不当成后来这一笔的", () => {

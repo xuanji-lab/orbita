@@ -679,7 +679,7 @@ export class HandoffService {
         outcome = { state: "unreachable", detail: cause instanceof Error ? cause.message : String(cause) };
       }
       const at = this.now();
-      if (outcome.state === "unreachable" && !(this.deps.interconnect ?? ALWAYS_ON).on()) break;
+      if (!this.switchOn()) break;
       if (outcome.state === "unreachable") {
         const failures = (this.hostBackoff.get(record.host)?.failures ?? 0) + 1;
         this.hostBackoff.set(record.host, { failures, nextAt: at + backoffDelay(failures) });
@@ -818,7 +818,7 @@ export class HandoffService {
    * - 起了：本进程里 sentTurns 记着回合 id，或账本里 after 之后（after 不在账本尾窗里 = 列出来的都在它之后）还有 start，最新那一轮就是；
    * - 没起来：那边确知（记了 start 却没起来、起不来留了原因、读全了的账本过了宽限还没有它）——以 not-started 失败收尾，原因交回给模型；
    * - 说不准：问不到（退避再问）、或问到了而那边也说不准（每条单独退避，HANDOFF_UNCONFIRMED_MS 到了以 unconfirmed 收尾）。
-   * 那台电脑从设置里移走了：以 gone 收尾。总开关关着：原样留着，不退避、不记连不上
+   * 那台电脑从设置里移走了：以 gone 收尾。问的那一会儿总开关关了（回来的是什么都一样）：原样留着，不退避、不记、不收尾
    */
   private async resolveAll(records: readonly HandoffRecord[], force: boolean): Promise<HandoffRecord[]> {
     const out: HandoffRecord[] = [];
@@ -845,13 +845,13 @@ export class HandoffService {
       } catch (cause) {
         answer = { kind: "unknown", detail: cause instanceof Error ? cause.message : String(cause) };
       }
+      if (!this.switchOn()) {
+        out.push(record);
+        continue;
+      }
       const now = this.now();
       const verdict = judgeStart(answer, sending, now - sending.at);
       if (verdict.kind === "unreachable") {
-        if (!this.switchOn()) {
-          out.push(record);
-          continue;
-        }
         const failures = (this.hostBackoff.get(record.host)?.failures ?? 0) + 1;
         this.hostBackoff.set(record.host, { failures, nextAt: now + backoffDelay(failures) });
         if (record.unreachableSince !== null) {

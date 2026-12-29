@@ -78,6 +78,10 @@ interface World {
   pinFilesDuringMeasure: string[][];
   reports: { computerId: string; inUse: string; line: CloudLineReport }[];
   reportThrows: boolean;
+  /** 互联开着 */
+  on: boolean;
+  /** 连一次 / 读公钥回来之前跑一下：拿来在这一刻关掉互联 */
+  beforeAnswer: (() => void) | null;
 }
 
 let world: World | null = null;
@@ -110,6 +114,8 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
     pinFilesDuringMeasure: [] as string[][],
     reports: [] as { computerId: string; inUse: string; line: CloudLineReport }[],
     reportThrows: false,
+    on: true,
+    beforeAnswer: null as (() => void) | null,
   };
   const pins = new LinePins({ dir: join(dir, "remote-lines") });
   const store = new LineStore({ path: options.storePath ?? join(dir, "remote-lines.json") });
@@ -139,10 +145,12 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
       partial.inFlight.max = Math.max(partial.inFlight.max, partial.inFlight.now);
       await new Promise((resolve) => setTimeout(resolve, partial.testDelayMs));
       partial.inFlight.now -= 1;
+      partial.beforeAnswer?.();
       return partial.tests.get(target.ssh) ?? { ok: true };
     },
     hostKeys: () => {
       partial.hostKeyReads += 1;
+      partial.beforeAnswer?.();
       return Promise.resolve(partial.hostKeys);
     },
     homeMatches: (home, fingerprints) => {
@@ -173,6 +181,7 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
       partial.reports.push({ computerId, inUse, line });
     },
     now: () => partial.clock.now,
+    live: () => partial.on,
   };
   const lines = new LinesService(deps);
   await lines.init();
@@ -448,6 +457,68 @@ describe("正在用的连不上：自动换到别的能用的", () => {
     const lone = await makeWorld({ computers: [{ id: ID, home: HOME, lines: [RELAY], helper: "route-only" }] });
     assert.equal(await lone.lines.failover(ID, { reason: "timeout", detail: "x" }), null);
     assert.deepEqual(lone.tested, []);
+  });
+});
+
+describe("连 / 读回来之前关了互联：这一轮线路、公钥、被拒都不记，开回来照常", () => {
+  const offNow = (): void => {
+    w().beforeAnswer = () => {
+      w().beforeAnswer = null;
+      w().on = false;
+    };
+  };
+  const fileOf = (): Promise<string> => readFile(join(w().dir, "remote-lines.json"), "utf8").catch(() => "");
+
+  test("自动换线：别的那条连上了、回来前关了——不换、不记、不推；开回来再换照常", async () => {
+    await w().lines.choose(ID, HOME);
+    const before = await fileOf();
+    offNow();
+    assert.equal(await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }), null);
+    assert.equal(await fileOf(), before);
+    assert.equal(w().lines.route(HOME).target, HOME);
+    assert.equal(w().events.length, 0);
+    w().on = true;
+    w().clock.now += 120_000;
+    assert.notEqual(await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }), null);
+    assert.notEqual(w().lines.route(HOME).target, HOME);
+  });
+
+  test("人选线路：连上了、回来前关了——不换、回互联关了；开回来照常换", async () => {
+    w().beforeAnswer = () => {
+      if (w().tested.length === 0) return;
+      w().beforeAnswer = null;
+      w().on = false;
+    };
+    const refused = await w().lines.choose(ID, TS.address);
+    assert.equal(refused.ok, false);
+    assert.equal(w().store.get(ID)?.inUse ?? null, null, "没换");
+    assert.equal(w().lines.route(HOME).target, HOME);
+    w().on = true;
+    assert.equal((await w().lines.choose(ID, TS.address)).ok, true);
+    assert.equal(w().lines.route(HOME).target, TS.address);
+  });
+
+  test("读公钥：家地址读回来之前关了——公钥文件与记录都不写；开回来照常记", async () => {
+    offNow();
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await w().pins.read(ID), "");
+    assert.deepEqual(w().store.get(ID)?.hostKeys ?? [], []);
+    w().on = true;
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${KEY}\n`);
+  });
+
+  test("连的时候那条出示了别的主机密钥、回来前关了：不记成被拒", async () => {
+    await w().lines.choose(ID, HOME);
+    w().tests.set(DIRECT.address, { ok: false, reason: "host-key-changed", detail: "REMOTE HOST IDENTIFICATION HAS CHANGED" });
+    offNow();
+    await w().lines.choose(ID, DIRECT.address);
+    assert.equal((await w().lines.list(ID))?.lines.find((line) => line.line.address === DIRECT.address)?.refused, null);
+    w().on = true;
+    await w().lines.choose(ID, DIRECT.address);
+    assert.notEqual((await w().lines.list(ID))?.lines.find((line) => line.line.address === DIRECT.address)?.refused, null);
   });
 });
 

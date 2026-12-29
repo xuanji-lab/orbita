@@ -267,10 +267,10 @@ export class RemoteService {
     this.broadcast(this.snapshot);
   }
 
-  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。 */
+  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。读配置那一会儿关了：不清不读，开回来那一轮再来 */
   private async storedSnapshot(config: RemoteConfig): Promise<RemoteSnapshot | null> {
     const store = this.deps.lastSync;
-    if (store === null || this.storedLoaded) return null;
+    if (store === null || this.storedLoaded || !this.deps.interconnect.on()) return null;
     this.storedLoaded = true;
     await store.retain(config.hosts.map((host) => host.id)).catch(() => undefined);
     const workspaces: RemoteWorkspace[] = [];
@@ -367,6 +367,7 @@ export class RemoteService {
         },
         notesCache: this.notesCache,
         ...(this.deps.pictures === null ? {} : { pictures: this.deps.pictures }),
+        live: () => this.deps.interconnect.on(),
       });
       // 同步到一半关了互联：这一轮问到的一样都不落（缓存、看到过的、连上过的）
       if (!this.deps.interconnect.on()) return this.snapshot;
