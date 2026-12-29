@@ -2,7 +2,7 @@
  * 验收矩阵 S3：本机的 remote.json 坏了 / 不见了 / 只有一条关联坏了，启动时与运行中；再按「停止共享」。
  * 坏着的时候什么都不传、不删；停止共享不在副本还在时说「停了」；那个意图留着；修好之后在普通的重试里做完，不重启。
  */
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { POSIX_ONLY, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, sleep, waitFor } from "./test-rig.ts";
 import {
   S1,
   WS_SHARED,
@@ -163,6 +163,32 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
     });
   });
 
+  test("S3 · 运行中坏了、设置页开着（配着一台互联电脑，快照照常轮询）· 照常的一轮就推带 configUnreadable 的一份，点开（list）也是、那一句点出 remote.json · 修好之后照常的下一轮去掉，不重启", async () => {
+    await within(async (world) => {
+      const { app } = world;
+      const service = new RemoteService({ configPath: app.configPath, exec: app.exec, intervalMs: 25, heartbeatMs: 60_000, interconnect: app.interconnect });
+      const pushed: (RemoteSnapshot | null)[] = [];
+      try {
+        service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
+        await waitFor(async () => pushed.length > 0, 10_000, "first settings snapshot");
+        assert.equal(pushed.at(-1)?.configUnreadable, undefined, "reads fine before");
+        await writeFile(app.configPath, "{坏了");
+        await waitFor(async () => pushed.at(-1)?.configUnreadable === true, 10_000, "the ordinary polling round pushes the flag");
+        for (const call of ["open 1", "open 2"]) {
+          assert.equal((await service.list())?.configUnreadable, true, `${call}: list() re-reads once`);
+          assert.equal(pushed.at(-1)?.configUnreadable, true, `${call}: the page got the flag`);
+          const lines = await configUnreadableLines(true);
+          for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the line names remote.json: ${line}`);
+        }
+        await writeFile(app.configPath, world.good);
+        await waitFor(async () => pushed.at(-1) !== null && pushed.at(-1)?.configUnreadable === undefined, 10_000, "repaired: the ordinary round clears the flag");
+        assert.equal(pushed.at(-1)?.workspaces.length, 2, "the linked computer's workspaces are listed again");
+      } finally {
+        service.stop();
+      }
+    });
+  });
+
   test("S3 · 运行中 remote.json 不见了、停止共享 · 第一次、第二次都不说停了、意图留着 · 放回去之后在普通重试里删掉", async () => {
     await within(async (world) => {
       const { app } = world;
@@ -252,6 +278,45 @@ describe("S3 · 启动时 remote.json 就坏了：设置页那一句（不经助
         for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the line names remote.json: ${line}`);
         assert.deepEqual(sent, [], `${call}: nothing was sent`);
         assert.equal(await readFile(configPath, "utf8"), spoiled, `${call}: remote.json is left byte for byte`);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("S3 · 运行中坏了、一台互联电脑都没配（没有计时器在看）· 没人点开之前不推标记；点开（list）推一份带 configUnreadable 的、那一句点出 remote.json · 修好之后照常的下一轮去掉，不重启", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-s3-bare-"));
+    try {
+      const configPath = join(dir, "remote.json");
+      const good = JSON.stringify({ hosts: [], links: [] });
+      await writeFile(configPath, good);
+      const sent: string[] = [];
+      const exec: SshExecutor = async (request) => {
+        sent.push(request.target);
+        return { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
+      };
+      const service = new RemoteService({ configPath, exec, intervalMs: 25, heartbeatMs: 60_000, interconnect: createInterconnectSwitch(true) });
+      const pushed: (RemoteSnapshot | null)[] = [];
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
+        await sleep(100);
+        assert.ok(!pushed.some((snapshot) => snapshot?.configUnreadable === true), "reads fine before");
+        await writeFile(configPath, "{坏了");
+        await sleep(300);
+        assert.ok(!pushed.some((snapshot) => snapshot?.configUnreadable === true), "nobody opened anything: no snapshot with the flag yet");
+        for (const call of ["open 1", "open 2"]) {
+          assert.equal((await service.list())?.configUnreadable, true, `${call}: list() re-reads once`);
+          assert.equal(pushed.at(-1)?.configUnreadable, true, `${call}: the page got the flag`);
+          const lines = await configUnreadableLines(true);
+          for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the line names remote.json: ${line}`);
+        }
+        await writeFile(configPath, good);
+        await waitFor(async () => pushed.at(-1)?.configUnreadable !== true, 10_000, "repaired: the ordinary round clears the flag");
+        assert.deepEqual(sent, [], "nothing was sent");
+      } finally {
+        service.stop();
+        warned.mock.restore();
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
