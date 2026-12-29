@@ -6,6 +6,10 @@ import { join } from "node:path";
 import { relayTunnelUnit } from "../../shared/remote-relay.ts";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
 import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
+import { pythonNotLinux } from "../../shared/test-env.test-util.ts";
+
+/** 常驻转发只在 Linux 上装：别处助手照实回 not-linux，下面这几条看的是 Linux 上的样子 */
+const LINUX_ONLY = POSIX_ONLY || pythonNotLinux();
 
 /**
  * PATH 里只有这一个目录：python3、sh 与上传助手要用的几个命令是真的，ssh-keygen / systemctl / loginctl / journalctl 是记账的替身。
@@ -309,7 +313,7 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     await resetCalls();
   }
 
-  test("装上：服务文件与给人复制的那份逐字节相同；重载、开机自启、重启、linger；回 running", async () => {
+  test("装上：服务文件与给人复制的那份逐字节相同；重载、开机自启、重启、linger；回 running", { skip: LINUX_ONLY }, async () => {
     await withKey();
     const done = await ok("relay-tunnel-install", INSTALL);
     assert.deepEqual(done, { changed: true, tunnel: { state: "running", target: { relay: RELAY, relaySshPort: 22, sshdPort: 22 }, atBoot: true } });
@@ -322,14 +326,14 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     ]);
   });
 
-  test("中转站 ssh 端口与这台 sshd 端口不是 22：照样同那份一致", async () => {
+  test("中转站 ssh 端口与这台 sshd 端口不是 22：照样同那份一致", { skip: LINUX_ONLY }, async () => {
     await withKey();
     const done = await ok("relay-tunnel-install", { ...INSTALL, relaySshPort: 2200, sshdPort: 2201 });
     assert.deepEqual((done["tunnel"] as Record<string, unknown>)["target"], { relay: RELAY, relaySshPort: 2200, sshdPort: 2201 });
     assert.equal(await readFile(join(current().home, UNIT), "utf8"), handUnit(RELAY, 2200, 2201));
   });
 
-  test("同样的值再装一次：什么都不改（不写、不重载、不重启）", async () => {
+  test("同样的值再装一次：什么都不改（不写、不重载、不重启）", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await ok("relay-tunnel-install", INSTALL);
     const before = await stat(join(current().home, UNIT));
@@ -341,7 +345,7 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     assert.equal((await stat(join(current().home, UNIT))).mtimeMs, before.mtimeMs);
   });
 
-  test("同一个中转站与端口只换了账号：也换掉、重启", async () => {
+  test("同一个中转站与端口只换了账号：也换掉、重启", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await ok("relay-tunnel-install", INSTALL);
     await resetCalls();
@@ -351,7 +355,7 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     assert.ok(changing(await calls()).some((call) => call[2] === "restart"));
   });
 
-  test("换了值：换掉旧的那一个（还是同一个服务），重启", async () => {
+  test("换了值：换掉旧的那一个（还是同一个服务），重启", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await ok("relay-tunnel-install", INSTALL);
     await resetCalls();
@@ -366,7 +370,7 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     ]);
   });
 
-  test("以前照着复制的命令手装过：认成同一个服务，值一样什么都不改；状态读得出它指向哪里", async () => {
+  test("以前照着复制的命令手装过：认成同一个服务，值一样什么都不改；状态读得出它指向哪里", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await mkdir(join(current().home, ".config/systemd/user"), { recursive: true });
     await writeFile(join(current().home, UNIT), handUnit(RELAY, 2200, 22));
@@ -380,7 +384,7 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     assert.deepEqual(changing(await calls()), [["loginctl", "enable-linger", userInfo().username]]);
   });
 
-  test("装上了但中转站不让连：not-connected，带最后的 ssh 原话（去掉 systemd 自己的话、截短）", async () => {
+  test("装上了但中转站不让连：not-connected，带最后的 ssh 原话（去掉 systemd 自己的话、截短）", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await writeFile(join(current().state, "outcome"), "failing");
     await writeFile(
@@ -405,21 +409,21 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     assert.ok(!detail.includes("orbita-relay.service:"));
   });
 
-  test("没有日志可读：说服务现在的状态", async () => {
+  test("没有日志可读：说服务现在的状态", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await writeFile(join(current().state, "outcome"), "failing");
     const tunnel = (await ok("relay-tunnel-install", INSTALL))["tunnel"] as Record<string, unknown>;
     assert.equal(tunnel["detail"], "orbita-relay.service is activating (auto-restart)");
   });
 
-  test("还没有转发钥匙：no-key，不写服务文件", async () => {
+  test("还没有转发钥匙：no-key，不写服务文件", { skip: LINUX_ONLY }, async () => {
     await team();
     const { reply } = await run("relay-tunnel-install", INSTALL);
     assert.equal(reply.error?.code, "no-key");
     await assert.rejects(stat(join(current().home, ".config")));
   });
 
-  test("没有 systemctl：unsupported（no-systemd），什么都不写", async () => {
+  test("没有 systemctl：unsupported（no-systemd），什么都不写", { skip: LINUX_ONLY }, async () => {
     const bare = await makeBench({ systemctl: false });
     await team(bare);
     await ok("relay-key", { identityId: ALEX }, bare);
@@ -431,7 +435,7 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     assert.deepEqual((await ok("relay-tunnel-status", { identityId: ALEX }, bare))["tunnel"], done["tunnel"]);
   });
 
-  test("有 systemctl 但没有用户实例：unsupported（no-user-manager），不写、不调别的", async () => {
+  test("有 systemctl 但没有用户实例：unsupported（no-user-manager），不写、不调别的", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await writeFile(join(current().state, "no-user-manager"), "");
     const done = await ok("relay-tunnel-install", INSTALL);
@@ -455,12 +459,12 @@ describe("助手：常驻转发", { skip: POSIX_ONLY }, () => {
     await assert.rejects(stat(join(current().home, ".config")));
   });
 
-  test("状态：没装过是 absent", async () => {
+  test("状态：没装过是 absent", { skip: LINUX_ONLY }, async () => {
     await team();
     assert.deepEqual(await ok("relay-tunnel-status", { identityId: SAM }), { tunnel: { state: "absent" } });
   });
 
-  test("删：指向这个中转站与端口的才删；停掉、删文件、重载；钥匙留着", async () => {
+  test("删：指向这个中转站与端口的才删；停掉、删文件、重载；钥匙留着", { skip: LINUX_ONLY }, async () => {
     await withKey();
     await ok("relay-tunnel-install", INSTALL);
     const other = await ok("relay-tunnel-remove", { identityId: ALEX, relay: { host: "relay.example.net", port: 2223 } });
