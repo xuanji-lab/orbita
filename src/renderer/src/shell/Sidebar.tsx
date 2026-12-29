@@ -64,7 +64,7 @@ import {
   type SidebarInterconnectLayout,
   type UsagePetPref,
 } from "@shared/settings";
-import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, myRunStates, nextOpened, openedSince, shownSide, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
+import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, myRunStates, nextOpened, openedSince, shownSide, sideChangeOrigin, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
 import { useSidebarSide, useTeamFolded } from "./use-sidebar-interconnect.ts";
 import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "../features/settings/settings-tabs.ts";
 import { describeList } from "../features/chat/load-state.ts";
@@ -344,12 +344,26 @@ export function Sidebar(props: {
   const activeSide = activeSideOf(mainView);
   const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, active: activeSide });
   const activeKey = activeKeyOf(mainView);
+  const openedMeta = session.sessions.find((m) => m.id === mainView.local) ?? session.opened;
+  const sideOrigin = sideChangeOrigin({
+    overlay: overlayOpen,
+    appMode: props.appMode,
+    openedKind: mainView.remote !== null || openedMeta == null ? null : openedMeta.kind === "chat" ? "chat" : "task",
+  });
   const seenActiveKey = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    const next = followedSide(seenActiveKey.current, activeKey, activeSide, side);
+    const next = followedSide(seenActiveKey.current, activeKey, activeSide, side, sideOrigin);
     seenActiveKey.current = activeKey;
     if (next !== null) setStoredSide(next);
   }, [activeKey]);
+  // 多选属于做出它的那张列表：切到另一边就结束（多选条收起，切回来也不剩勾选）
+  const [selectionSide, setSelectionSide] = useState(side);
+  if (selectionSide !== side) {
+    setSelectionSide(side);
+    setSelection(EMPTY_SELECTION);
+    setMoveNote(null);
+    setCheckFor(null);
+  }
   const seen = useRemoteSeenBook();
   /** 分开看的互联一边：互联节标题上的「+」画进切换那一行右端（SharedSection 经 portal 放进来） */
   const [linkedActsSlot, setLinkedActsSlot] = useState<HTMLElement | null>(null);

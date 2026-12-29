@@ -10,6 +10,7 @@ import {
   linkedMarks,
   nextOpened,
   openedSince,
+  sideChangeOrigin,
   localMarks,
   looseCardKey,
   looseCards,
@@ -91,18 +92,28 @@ describe("activeSideOf / activeKeyOf：主区放着的会话在哪一边", () =>
 
 describe("followedSide：主区换到另一边的一条时跟过去", () => {
   it("换到另一边的一条：切过去", () => {
-    strictEqual(followedSide("local:a", "remote:b", "linked", "local"), "linked");
-    strictEqual(followedSide("remote:b", "local:a", "local", "linked"), "local");
-    strictEqual(followedSide(null, "remote:b", "linked", "local"), "linked");
+    strictEqual(followedSide("local:a", "remote:b", "linked", "local", "list"), "linked");
+    strictEqual(followedSide("remote:b", "local:a", "local", "linked", "list"), "local");
+    strictEqual(followedSide(null, "remote:b", "linked", "local", "list"), "linked");
   });
   it("同一边的、没换的、换到什么都没开：不动", () => {
-    strictEqual(followedSide("local:a", "local:c", "local", "local"), null);
-    strictEqual(followedSide("remote:b", "remote:b", "linked", "local"), null);
-    strictEqual(followedSide("remote:b", null, null, "linked"), null);
+    strictEqual(followedSide("local:a", "local:c", "local", "local", "list"), null);
+    strictEqual(followedSide("remote:b", "remote:b", "linked", "local", "list"), null);
+    strictEqual(followedSide("remote:b", null, null, "linked", "list"), null);
   });
   it("第一次看到（启动）不盖掉记着的一边；不分边时不动", () => {
-    strictEqual(followedSide(undefined, "local:a", "local", "linked"), null);
-    strictEqual(followedSide("local:a", "remote:b", "linked", null), null);
+    strictEqual(followedSide(undefined, "local:a", "local", "linked", "list"), null);
+    strictEqual(followedSide("local:a", "remote:b", "linked", null, "list"), null);
+  });
+  it("别的页签换的条（聊天页签开聊天、编排页签开会话、设置盖着）：记着的一边不动；聊天里点链接要一条任务：照样跟", () => {
+    strictEqual(followedSide("remote:b", "local:a", "local", "linked", "elsewhere"), null);
+    strictEqual(followedSide("remote:b", "local:a", "local", "linked", "link"), "local");
+    strictEqual(sideChangeOrigin({ overlay: false, appMode: "chat", openedKind: "chat" }), "elsewhere");
+    strictEqual(sideChangeOrigin({ overlay: false, appMode: "orchestrate", openedKind: "task" }), "elsewhere");
+    strictEqual(sideChangeOrigin({ overlay: false, appMode: "chat", openedKind: "task" }), "link");
+    strictEqual(sideChangeOrigin({ overlay: false, appMode: "chat", openedKind: null }), "link");
+    strictEqual(sideChangeOrigin({ overlay: false, appMode: "agent", openedKind: "task" }), "list");
+    strictEqual(sideChangeOrigin({ overlay: true, appMode: "agent", openedKind: "task" }), "elsewhere");
   });
 });
 
@@ -240,5 +251,18 @@ describe("侧栏接线（读源码）：收起的记忆、记着的一边、多�
     ok(sidebar.includes("if (remoteOpened.id !== props.remoteChat.activeId) setRemoteOpened(nextOpened(remoteOpened, props.remoteChat.activeId));"));
     ok(sidebar.includes("opened={remoteOpened.opened}"));
     strictEqual([...sidebar.matchAll(/opened=\{props\.opened\}/g)].length, 3);
+  });
+  it("记着的一边只有两处写：切换上的点击（onSide），与跟着主区换条（followedSide，带上换条从哪儿来）", () => {
+    strictEqual([...sidebar.matchAll(/setStoredSide\b/g)].length, 3, "多了一处写记着的一边的地方");
+    ok(sidebar.includes("onSide={setStoredSide}"));
+    ok(sidebar.includes("followedSide(seenActiveKey.current, activeKey, activeSide, side, sideOrigin)"));
+    ok(sidebar.includes("const sideOrigin = sideChangeOrigin({"));
+    ok(sidebar.includes("appMode: props.appMode,"));
+    ok(sidebar.includes("overlay: overlayOpen,"));
+  });
+  it("切到另一边：多选与勾选态结束", () => {
+    const block = between("const [selectionSide, setSelectionSide] = useState(side);", "\n  }\n");
+    for (const line of ["setSelection(EMPTY_SELECTION);", "setMoveNote(null);", "setCheckFor(null);", "setSelectionSide(side);"]) ok(block.includes(line), line);
+    ok(block.includes("if (selectionSide !== side) {"));
   });
 });

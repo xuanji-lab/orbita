@@ -49,10 +49,33 @@ export function shownSide(input: {
 }
 
 /**
- * 主区换了一条（prev → next）：它在另一边就切过去，让亮着的那一行看得见。
- * prev 为 undefined = 第一次看到（启动时记着的那一边不被盖掉）；换到「什么都没开」不动
+ * 主区这次换条是从哪儿来的：
+ * list = 单智能体页签的侧栏（本机 / 互联切换就在这里）或从别处点进来要这一条；
+ * link = 聊天页签里点了指向一条任务 / 远程会话的链接（App 随后把侧栏切回单智能体，切换跟着它走）；
+ * elsewhere = 聊天页签开了一条聊天、编排页签开了一条会话、设置盖着——别的页签在做自己的事，不改记着的那一边
  */
-export function followedSide(prev: string | null | undefined, next: string | null, nextSide: SidebarSide | null, shown: SidebarSide | null): SidebarSide | null {
+export type SideChangeOrigin = "list" | "link" | "elsewhere";
+
+export function sideChangeOrigin(view: { overlay: boolean; appMode: "chat" | "agent" | "orchestrate"; openedKind: "chat" | "task" | null }): SideChangeOrigin {
+  if (view.overlay) return "elsewhere";
+  if (view.appMode === "agent") return "list";
+  if (view.appMode === "chat" && view.openedKind !== "chat") return "link";
+  return "elsewhere";
+}
+
+/**
+ * 主区换了一条（prev → next）：它在另一边就切过去，让亮着的那一行看得见。
+ * prev 为 undefined = 第一次看到（启动时记着的那一边不被盖掉）；换到「什么都没开」不动；
+ * 别的页签换的条（origin = elsewhere）不动
+ */
+export function followedSide(
+  prev: string | null | undefined,
+  next: string | null,
+  nextSide: SidebarSide | null,
+  shown: SidebarSide | null,
+  origin: SideChangeOrigin,
+): SidebarSide | null {
+  if (origin === "elsewhere") return null;
   if (prev === undefined || prev === next || next === null || nextSide === null || shown === null) return null;
   return nextSide === shown ? null : nextSide;
 }
