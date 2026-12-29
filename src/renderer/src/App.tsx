@@ -1219,19 +1219,33 @@ export function App() {
         .flatMap((result) => {
           if (result.kind !== "sessions") return [];
           const workspace = result.session.workspaceId === null ? undefined : session.workspaces.find((item) => item.id === result.session.workspaceId);
-          return [`- ${result.title} · id: ${result.session.id} · workspace: ${workspace?.name ?? t.search.noWorkspace}`];
+          const title = result.title.replace(/\s+/g, " ").trim();
+          const workspaceName = (workspace?.name ?? t.search.noWorkspace).replace(/\s+/g, " ").trim();
+          return [`- ${title} · id: ${result.session.id} · workspace: ${workspaceName}`];
         });
       prompt = `${prompt}\n\n${lines.length === 0 ? t.search.agentNoCandidates : t.search.agentCandidates(lines.join("\n"))}`;
     }
     setOverlay(null);
+    const staleId = drawerView.sessionId;
     drawerFocusTokenRef.current += 1;
     // 发 focus 时采样旧 id：即使它与新会话 id 同帧到达，收编也能分清旧会话与新任务。
-    setDrawerFocus({ tab: NEW_TASK_TAB, token: drawerFocusTokenRef.current, staleId: drawerView.sessionId });
+    setDrawerFocus({ tab: NEW_TASK_TAB, token: drawerFocusTokenRef.current, staleId });
     setRightPanel("drawer");
-    void drawerView.startTaskAndSend(searchWorkspace ?? null, query, prompt).then((ok) => {
-      // 没模型 / 没工作目录 / docx 未存导致没开成：搜索面虽已关，原查询仍留在辅助输入卡里。
-      if (!ok) drawerView.setDraft(query);
-    });
+    const restoreFailure = (): void => {
+      if (staleId !== null) {
+        // 没开成且槽里还是旧会话：切回旧标签，别让「新任务」页签配旧内容，也别误把查询续写进旧会话。
+        drawerFocusTokenRef.current += 1;
+        setDrawerFocus({ tab: staleId, token: drawerFocusTokenRef.current });
+        return;
+      }
+      // 空槽失败：查询留在新任务的辅助输入卡里。
+      drawerView.setDraft(query);
+    };
+    void drawerView.startTaskAndSend(searchWorkspace ?? null, query, prompt)
+      .then((ok) => {
+        if (!ok) restoreFailure();
+      })
+      .catch(restoreFailure);
   };
   /**
    * 意图条目的「打开会话」（2026-10-14 用户裁决）：在**辅助对话**（右栏 drawer）里
