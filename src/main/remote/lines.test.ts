@@ -469,6 +469,24 @@ describe("连 / 读回来之前关了互联：这一轮线路、公钥、被拒�
   };
   const fileOf = (): Promise<string> => readFile(join(w().dir, "remote-lines.json"), "utf8").catch(() => "");
 
+  test("一开始就关着：自动换线、人选线路、读公钥、记被拒都不写；开回来照常", async () => {
+    w().on = false;
+    const before = await fileOf();
+    assert.equal(await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }), null);
+    assert.equal((await w().lines.choose(ID, TS.address)).ok, false);
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await w().lines.observe(unreachable({ ssh: DIRECT.address, host: "labbox", kind: "direct" }, "host-key-changed"));
+    assert.equal(await fileOf(), before);
+    assert.equal(await w().pins.read(ID), "");
+    assert.equal(w().events.length, 0);
+    assert.equal(w().lines.route(HOME).target, HOME);
+    w().on = true;
+    assert.equal((await w().lines.choose(ID, TS.address)).ok, true);
+    assert.equal(w().lines.route(HOME).target, TS.address);
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${KEY}\n`);
+  });
+
   test("自动换线：别的那条连上了、回来前关了——不换、不记、不推；开回来再换照常", async () => {
     await w().lines.choose(ID, HOME);
     const before = await fileOf();

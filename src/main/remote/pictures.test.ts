@@ -680,6 +680,35 @@ describe("同步的半路关了互联：图的这一步一样都不落盘，开�
     assert.deepEqual(bytesOf(await store.view(), SAM), png(12));
   });
 
+  test("已经有同事的图、取新图的那一下关了：内存里的那份也不动（换了的不换、去掉的不去掉）；开回来再换", { skip: POSIX_ONLY }, async () => {
+    const JO = "c".repeat(32);
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await nameOnRig(rig, SAM, "Sam Lee");
+    await nameOnRig(rig, JO, "Jo Park");
+    await helper("picture-set", { identityId: SAM, data: png(12).toString("base64") });
+    await helper("picture-set", { identityId: JO, data: png(14).toString("base64") });
+    const store = new PersonPictureStore({ dir });
+    await sync(store, host(ALEX));
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(12));
+    const cacheBefore = await readFile(join(dir, "remote-pictures.json"), "utf8");
+    await helper("picture-set", { identityId: SAM, data: png(13).toString("base64") });
+    await helper("picture-remove", { identityId: JO });
+    const on = { value: true };
+    const offOnGet: SshExecutor = async (request) => {
+      const result = await rig.exec(request);
+      if (helperRequestOf(request)?.cmd === "picture-get") on.value = false;
+      return result;
+    };
+    await syncLive(store, host(ALEX), offOnGet, on);
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(12), "换了的那张不换");
+    assert.deepEqual(bytesOf(await store.view(), JO), png(14), "去掉的那张不去掉");
+    assert.equal(await readFile(join(dir, "remote-pictures.json"), "utf8"), cacheBefore);
+    on.value = true;
+    await syncLive(store, host(ALEX), rig.exec, on);
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(13));
+    assert.equal(bytesOf(await store.view(), JO), null);
+  });
+
   test("另一台按了「去掉」、这一台 list 回来就关了：本机的图不删、不留 previous、记录不改；开回来下一轮才跟着去掉", { skip: POSIX_ONLY }, async () => {
     await nameOnRig(rig, ALEX, "Alex Lin");
     const dirB = join(dir, "install-b");

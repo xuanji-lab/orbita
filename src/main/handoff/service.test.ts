@@ -1099,6 +1099,20 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     assert.equal((await onDisk(id))?.["turnId"], "turn-2");
   });
 
+  it("续一轮写账失败、按 start 回话里的回合 id 接上的：没有输出就是没有，不给起步时间（那一轮已经起来了）", { skip: CHMOD_DENIES }, async () => {
+    const svc = service();
+    const id = await doneOne(svc);
+    cloud.afterStart = lockStoreDir;
+    assert.equal((await svc.reply(PARENT, id, "再跑一组", "user")).ok, true);
+    cloud.afterStart = null;
+    await unlockStoreDir();
+    cloud.outcomes.set("turn-2", { state: "ended", failure: { code: "failed", detail: "the turn left no output (it did not start)" }, finalText: null, noOutput: true });
+    await svc.checkAll(true);
+    assert.equal(cloud.ledgerAsked, 0, "按记着的回合 id 接上，没问账本");
+    assert.equal((await onDisk(id))?.["startingUntil"], undefined);
+    assert.equal((await svc.views(PARENT))[0]?.state, "failed");
+  });
+
   it("新交接：起来之后写账失败、账本又问不到：同一个进程里按记着的回合 id 接上，不去问账本", { skip: CHMOD_DENIES }, async () => {
     const svc = service();
     cloud.afterStart = lockStoreDir;
@@ -1532,6 +1546,65 @@ describe("发出去了、说不准起没起来：三种回答不折在一起", (
   });
 });
 
+describe("那边正在起的那一次读不出是哪一笔发的：一直说不准，不判没起来；读得出、或列出这一轮时再认", () => {
+  async function lostStart(svc: HandoffService): Promise<string> {
+    cloud.nextSend = { started: false, failure: "offline", detail: "ssh: Connection reset by peer" };
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+    const id = (await svc.views(PARENT))[0]?.id;
+    assert.ok(id !== undefined);
+    return id;
+  }
+  const listed = (patch: Partial<Extract<TurnStarts, { kind: "listed" }>> = {}): TurnStarts => ({ kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true, requestIds: true, ...patch });
+  const mine = (): string | null => cloud.sent.at(-1)?.requestId ?? null;
+  const unreadable = { age: 5_000, failed: null, requestId: null, turnId: null, started: false };
+  const stillSending = async (): Promise<boolean> => {
+    const file = JSON.parse(await readFile(join(dir, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; state: string }[] };
+    return file.handoffs[0]?.sending !== undefined && file.handoffs[0]?.state === "running";
+  };
+
+  async function waitedPastGrace(svc: HandoffService): Promise<string> {
+    const id = await lostStart(svc);
+    cloud.ledgerAnswer = listed({ attempts: [unreadable] });
+    for (const step of [HANDOFF_SENDING_GRACE_MS, 60_000, 120_000]) {
+      clock += step;
+      await svc.checkAll(true);
+      assert.equal(await stillSending(), true, "过了宽限也还在等");
+    }
+    assert.equal(reports().length, 0, "没交回「没起来」");
+    const status = await svc.handle(PARENT, { action: "status", handoffId: id });
+    assert.ok(status.ok);
+    if (status.ok) assert.doesNotMatch(status.text, /did not start/);
+    return id;
+  }
+
+  it("读得出 id 了（包装进程起来了、带着这一笔的 id）：认成起了，接着跟", async () => {
+    const svc = service();
+    await waitedPastGrace(svc);
+    cloud.ledgerAnswer = listed({ attempts: [{ ...unreadable, requestId: mine(), started: true, turnId: "0123456789ab" }] });
+    await svc.checkAll(true);
+    assert.equal(await stillSending(), false);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+    assert.deepEqual(cloud.asked.slice(-1), ["0123456789ab"]);
+  });
+
+  it("账本列出带这一笔 id 的那一轮：认成起了；读出那一次是别的发送的、这一笔也不在：照常过宽限判没起来", async () => {
+    const svc = service();
+    await waitedPastGrace(svc);
+    cloud.ledgerAnswer = listed({ turns: [{ turnId: "0123456789ac", notStarted: null, requestId: mine() }], attempts: [unreadable] });
+    await svc.checkAll(true);
+    assert.equal(await stillSending(), false);
+    assert.deepEqual(cloud.asked.slice(-1), ["0123456789ac"]);
+
+    const other = service();
+    await lostStart(other);
+    cloud.ledgerAnswer = listed({ attempts: [{ ...unreadable, requestId: "0f0f0f0f-0000-4000-8000-000000000999" }] });
+    clock += HANDOFF_SENDING_GRACE_MS;
+    await other.checkAll(true);
+    assert.equal((await other.views(PARENT)).find((view) => view.failure !== undefined)?.failure?.code, "not-started");
+  });
+});
+
 describe("互联关着时发起 / 续交接", () => {
   it("关着：起交接当场拒，同其他过闸的调用一样说互联关了；不记账、不占名额、不发", async () => {
     const interconnect = createInterconnectSwitch(false);
@@ -1682,7 +1755,7 @@ describe("一笔发送只认带着它自己请求 id 的那一轮：放掉的那
 
   const handedBack = (): string[] => reports().map((event) => event.message.text).filter((text) => text.includes("OLD REPLY RESULT"));
 
-  it("D4-01 全程：turn-1 完成 → reply1 说不准、那边其实起了 turn-2 → 账本读不了满 10 分钟 unconfirmed → reply2 也说不准、没起 → 账本恢复：不交回 OLD、不改成 done", async () => {
+  it("一轮做完 → reply1 说不准、那边其实起了 turn-2 → 账本读不了满 10 分钟 unconfirmed → reply2 也说不准、没起 → 账本恢复：不交回 OLD、不改成 done", async () => {
     const svc = service();
     const id = await doneFirst(svc);
     await lostReply(svc, id, true);
@@ -1705,7 +1778,7 @@ describe("一笔发送只认带着它自己请求 id 的那一轮：放掉的那
     assert.equal(view?.failure?.code, "not-started", "这一笔确实没起：读全的账本里没有带它 id 的那一轮");
   });
 
-  it("mac 窗内：MSG-TWO 说不准、那边起了，stop_handoff 放掉；MSG-THREE 说不准、没起；账本很小、after 在窗里——MSG-TWO 的回答不交给 MSG-THREE", async () => {
+  it("账本很小、after 在窗里：MSG-TWO 说不准、那边起了，stop_handoff 放掉；MSG-THREE 说不准、没起；账本很小、after 在窗里——MSG-TWO 的回答不交给 MSG-THREE", async () => {
     const svc = service();
     const id = await doneFirst(svc);
     await lostReply(svc, id, true);

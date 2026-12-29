@@ -514,7 +514,7 @@ describe("一笔发送只交回它自己起的那一轮（真的助手、真的�
     return b.view();
   }
 
-  test("mac 反例：账本很小、after 在窗里；第二笔起了、被 stop_handoff 放掉；第三笔没起 → 以 not-started 收尾，第二笔的回答不交给它", async () => {
+  test("账本很小、after 在窗里：第二笔起了、被 stop_handoff 放掉；第三笔没起 → 以 not-started 收尾，第二笔的回答不交给它", async () => {
     const b = (bench = await makeBench("hold"));
     const ids = await firstDone(b);
     await secondLetGo(b, ids, "stop");
@@ -523,7 +523,7 @@ describe("一笔发送只交回它自己起的那一轮（真的助手、真的�
     assert.equal(view?.failure?.code, "not-started");
   });
 
-  test("D4-01：第二笔起了、账本读不了满 10 分钟以 unconfirmed 放掉；第三笔没起、账本恢复 → 不交回 answer-2、不改成 done", async () => {
+  test("第二笔起了、账本读不了满 10 分钟以 unconfirmed 放掉；第三笔没起、账本恢复 → 不交回 answer-2、不改成 done", async () => {
     const b = (bench = await makeBench("hold"));
     const ids = await firstDone(b);
     await secondLetGo(b, ids, "unconfirmed");

@@ -13,7 +13,7 @@ import { decodeInviteCode } from "../../shared/invite-code.ts";
 import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type CloudTeams } from "../../shared/remote-team.ts";
 import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { createInterconnectSwitch } from "./interconnect-switch.ts";
+import { createInterconnectSwitch, gateExecutor } from "./interconnect-switch.ts";
 import { TeamService } from "./team-service.ts";
 import { makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
 
@@ -649,5 +649,31 @@ describe("同步 / 加入到一半关了互联：之后什么都不写", { skip:
     await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam");
     assert.equal(trusted.length, 1, JSON.stringify(trusted));
     assert.equal(redeemed.length, 1);
+    interconnect.set(true);
+    ok(await sam.service.sync());
+    assert.ok(trusted.includes(extra.ssh), "开回来同步时照常信任后面那台的主机钥");
+  });
+
+  test("加入：一开始就关着——什么都不连、不写、不信任；开回来再加入照常", async () => {
+    const { alex, teamId, gpu, lab, computers } = await alexTeam();
+    ok(await alex.service.inviteCreate(teamId));
+    await writeFile(join(gpu.rig.home, ".ssh", "authorized_keys"), `${await authorized(gpu)}${SAM_KEY}\n`);
+    const interconnect = createInterconnectSwitch(false);
+    const trusted: string[] = [];
+    const sam = await device(computers, SAM_KEY, [], {
+      exec: gateExecutor(interconnect, executor(computers, SAM_KEY)),
+      interconnect,
+      trustHost: async (ssh) => void trusted.push(ssh),
+      redeemTeamInvite: async () => ({ ok: true, added: true }),
+    });
+    const refused = await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam");
+    assert.equal(refused.ok, false);
+    assert.deepEqual((await loadRemoteConfig(sam.configPath))?.hosts, []);
+    await assert.rejects(readFile(join(sam.configPath, "..", "remote-teams.json")), "团队账一笔都没写");
+    assert.equal(trusted.length, 0);
+    interconnect.set(true);
+    ok(await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam"));
+    assert.deepEqual(((await loadRemoteConfig(sam.configPath))?.hosts ?? []).map((host) => host.ssh).sort(), [gpu.ssh, lab.ssh].sort());
+    assert.ok(trusted.includes(lab.ssh));
   });
 });
