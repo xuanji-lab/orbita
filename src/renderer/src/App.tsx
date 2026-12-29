@@ -155,6 +155,7 @@ import { PAPER_CHAT_WIDTH_RANGE } from "@shared/settings";
 
 import { TerminalPanel } from "./features/terminal/TerminalPanel";
 import { RunInTerminalContext, type TerminalInput } from "./features/terminal/terminal-input.ts";
+import { RemoteConfigUnreadableContext } from "./features/remote/config-unreadable.ts";
 import { ReviewPanel } from "./features/review/ReviewPanel";
 import { RemoteReviewPanel } from "./features/review/RemoteReviewPanel";
 import { reviewPanelTargetOf } from "./features/review/remote-review-panel.ts";
@@ -2589,6 +2590,7 @@ export function App() {
               <AskOrbitaContext.Provider value={askReporter}>
               <AskOrbitaActionsContext.Provider value={{ enabled: askAvailability(session.usable.length).enabled, ask: askOrbita, addProvider: openProvidersTab }}>
               <RunInTerminalContext.Provider value={terminalOn ? runCommandInTerminal : null}>
+              <RemoteConfigUnreadableContext.Provider value={remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.configUnreadable === true}>
               <SettingsView
                 tab={settingsTab}
                 settings={settings}
@@ -2631,6 +2633,7 @@ export function App() {
                   return { ok };
                 }}
               />
+              </RemoteConfigUnreadableContext.Provider>
               </RunInTerminalContext.Provider>
               </AskOrbitaActionsContext.Provider>
               </AskOrbitaContext.Provider>

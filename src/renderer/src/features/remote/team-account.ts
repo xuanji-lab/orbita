@@ -280,14 +280,15 @@ export function teamAddStageOf(input: {
 
 type TeamWords = Messages["cloud"]["teamAccount"]["team"];
 
-/** 团队那边没成：每一种一句话；other-team 用「换一个账号」那一句 */
-export function teamFailureSentenceOf(failure: TeamFailure, computer: string, words: TeamWords, taken: string): string {
+/** 团队那边没成：每一种一句话；other-team 用「换一个账号」那一句，config-damaged 用 unreadable（configUnreadableLine，与侧栏、设置页同一句） */
+export function teamFailureSentenceOf(failure: TeamFailure, computer: string, words: TeamWords, taken: string, unreadable: string): string {
+  if (failure === "config-damaged") return unreadable;
   return failure === "other-team" ? taken : words.failure[failure](computer);
 }
 
 /** 加入没成：码在团队的另一台上先被别人用了，说的就是用码那一步的「已经用过了」 */
-export function teamJoinFailureSentenceOf(failure: Extract<TeamJoinResult, { ok: false }>["failure"], computer: string, words: TeamWords, taken: string, used: string): string {
-  return failure === "used" ? used : teamFailureSentenceOf(failure, computer, words, taken);
+export function teamJoinFailureSentenceOf(failure: Extract<TeamJoinResult, { ok: false }>["failure"], computer: string, words: TeamWords, taken: string, used: string, unreadable: string): string {
+  return failure === "used" ? used : teamFailureSentenceOf(failure, computer, words, taken, unreadable);
 }
 
 /** 没成之后能做的：other-team 换账号；连不上、回答看不懂再试；其余（不是管理员、不在团队里、已经加过……）只能回去 */

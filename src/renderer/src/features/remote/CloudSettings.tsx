@@ -21,6 +21,8 @@ import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
+import { RemoteConfigUnreadableContext, remoteEmptyLine } from "./config-unreadable.ts";
+import { recheckRemoteConfig } from "./config-recheck.ts";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
 import {
@@ -133,6 +135,7 @@ export function CloudSettingsOff(props: { onTurnOn: () => void }) {
 
 export function CloudSettingsView(props: { now?: number; providers?: readonly ProviderDto[] }) {
   const t = useT();
+  const configUnreadable = useContext(RemoteConfigUnreadableContext);
   const [settings, setSettings] = useState<CloudSettings | null>(null);
   const [probes, setProbes] = useState<ReadonlyMap<string, CloudProbe>>(new Map());
   /** 这次运行里上一次连上时的探测：连不上时后面几格按它算 */
@@ -190,6 +193,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
     if (reprobe.length > 0) probeAll(next.computers.filter((c) => reprobe.includes(c.id)));
   };
   useEffect(() => {
+    recheckRemoteConfig();
     api.remoteSetup
       .get()
       .then((next) => {
@@ -467,7 +471,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
             {t.cloud.ownKey}
           </p>
         )}
-        {teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{t.team.none}</p>}
+        {(configUnreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}
         {creating && (
           <section className="pv-wall-group cl-start" data-team="start">
             <WallGroupHead title={t.team.create} />

@@ -14,6 +14,7 @@ import { showInvites, showTeams, teamSource } from "./team-source.ts";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { isUnclaimedEscape } from "../../shell/escape-key.ts";
 import { failureNeedsSync, hoursLeftOf, memberActionsOf, memberLinesOf, memberStripOf, missedNamesOf, rolePickerOf, saveTeamName, teamBlockOf, teamInviteAsCloud, teamRenameReady, teamWithdrawAsCloud } from "./team-view.ts";
+import { configUnreadableLine } from "./config-unreadable.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -272,7 +273,7 @@ function MemberList(props: { team: CloudTeam; pictureFor: (personId: string) => 
           setAsking(null);
           return;
         }
-        setProblem(w.failed[result.failure]);
+        setProblem(result.failure === "config-damaged" ? configUnreadableLine(t) : w.failed[result.failure]);
         if (failureNeedsSync(result.failure)) void teamSource.sync({ teamId: team.id });
       })
       .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))

@@ -1681,8 +1681,8 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       interconnect.set(true);
       await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
-      assert.ok(!(await exists(intentsFile())));
       await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link record dropped");
+      assert.ok(!(await exists(intentsFile())), "意图同 remote.json 里那条一起去掉");
     } finally {
       warned.mock.restore();
       await mirror.stop();
@@ -1710,9 +1710,8 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
       await writeFile(h.configPath, good);
       interconnect.set(true);
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link removed");
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await exists(intentsFile())), 8000, "link removed, and the intent with it");
       assert.deepEqual(await sessionsOnCloud(linkId), []);
-      assert.ok(!(await exists(intentsFile())));
       await h.store.ensureSession(meta(S2, WS_PRIVATE));
       await h.store.record(S2, userItem("后来共享的"));
       assert.deepEqual(await mirror.link({ localWorkspaceId: sessionLinkKey(S2), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });

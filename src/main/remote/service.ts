@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { findRemoteHost, loadRemoteConfig, onRemoteConfigWritten, renamedOf, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, loadRemoteConfig, onRemoteConfigWritten, readRemoteConfigState, renamedOf, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
@@ -42,6 +42,8 @@ export interface RemoteServiceDeps {
   now?: () => number;
   intervalMs?: number;
   loadConfig?: () => Promise<RemoteConfig | null>;
+  /** remote.json 在却读不出来（快照带 configUnreadable）；给了 loadConfig 而没给它 = 总读得出来 */
+  configUnreadable?: () => Promise<boolean>;
   /** 内容没变时也推一次的心跳间隔（刷新「上次同步」的显示） */
   heartbeatMs?: number;
   notesSeenPath?: string;
@@ -64,13 +66,14 @@ export interface RemoteServiceDeps {
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "probeIds" | "interconnect">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "configUnreadable" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "probeIds" | "interconnect">> & {
     exec: SshExecutor;
     probeIds: () => Promise<ReadonlyMap<string, readonly string[]>>;
     onHostsListed: (listed: readonly HostListed[], at: number, failed: readonly string[]) => void;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     onHostReached: (host: RemoteHostConfig) => void;
     loadConfig: () => Promise<RemoteConfig | null>;
+    configUnreadable: () => Promise<boolean>;
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
     pictures: PersonPictureStore | null;
@@ -115,6 +118,9 @@ export class RemoteService {
       heartbeatMs: deps.heartbeatMs ?? 60_000,
       configPath: deps.configPath,
       loadConfig: deps.loadConfig ?? (() => loadRemoteConfig(deps.configPath)),
+      configUnreadable:
+        deps.configUnreadable ??
+        (deps.loadConfig !== undefined ? async () => false : async () => (await readRemoteConfigState(deps.configPath)).state === "damaged"),
       lastSync: deps.lastSync ?? null,
       viewCache: deps.viewCache ?? null,
       pictures: deps.pictures ?? null,
@@ -141,7 +147,8 @@ export class RemoteService {
       this.synced = true;
       return null;
     }
-    if (this.synced) return this.snapshot;
+    // 人点开设置 › 互联、侧栏的互联、共享菜单时走这里：本机重读一次 remote.json 读不读得出来，跟快照对不上才同步（不加计时器）
+    if (this.synced && this.snapshot !== null && (await this.deps.configUnreadable()) === (this.snapshot.configUnreadable === true)) return this.snapshot;
     return this.sync();
   }
 
@@ -318,8 +325,10 @@ export class RemoteService {
       return this.snapshot;
     }
     let config: RemoteConfig | null;
+    let unreadable: boolean;
     try {
       config = await this.deps.loadConfig();
+      unreadable = config !== null && (await this.deps.configUnreadable());
     } catch (error) {
       // 读配置本身失败（磁盘错误、杀毒软件一时占着等）：保留现状，本轮不推；读不出不等于没配，轮询照旧
       const message = error instanceof Error ? error.message : String(error);
@@ -329,7 +338,8 @@ export class RemoteService {
       return this.snapshot;
     }
     this.readFailure = null;
-    this.pace(config !== null && config.hosts.length > 0);
+    // 读不出来时照样轮询：修好之后下一轮就换回真的内容
+    this.pace(config !== null && (config.hosts.length > 0 || unreadable));
     if (config === null) {
       if (!this.synced || this.snapshot !== null) {
         this.snapshot = null;
@@ -378,6 +388,7 @@ export class RemoteService {
       const renamed = renamedOf(config);
       if (renamed !== undefined) next = { ...next, renamed };
       next = this.local.apply(next, now, this.deps.now());
+      if (unreadable) next = { ...next, configUnreadable: true };
     } catch (error) {
       // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug；别让定时器每 5 秒抛一次未处理的 rejection
       console.warn(`[remote] 同步出错了：${error instanceof Error ? error.message : String(error)}`);
@@ -412,6 +423,7 @@ function cacheKeysOf(hostId: string, workspace: RemoteWorkspace): ViewCacheKey[]
 /** 连接时刻（syncedAt / triedAt）每次同步都变，不参与「变没变」的判断 */
 function contentKey(snapshot: RemoteSnapshot): string {
   return JSON.stringify({
+    configUnreadable: snapshot.configUnreadable === true,
     renamed: snapshot.renamed ?? null,
     workspaces: snapshot.workspaces.map((workspace) => ({
       host: workspace.host,

@@ -20,7 +20,7 @@ const WRITERS: Record<string, { writes: number; switch: string }> = {
   "src/main/handoff/store.ts": { writes: 1, switch: "存取层；handoff/service.ts 问回来时关了就不写（resolveAll / checkRecords），人停、发起、投递已收下的结局是本机的事，不看开关" },
   "src/main/remote/agents-seen.ts": { writes: 2, switch: "setup-service 探测之后写；探测经 ssh 总闸，回来时关了照写（不在本轮范围）" },
   "src/main/remote/cli-agents.ts": { writes: 1, switch: "模型列表缓存，不经 ssh 也写（不在本轮范围）" },
-  "src/main/remote/config.ts": { writes: 6, switch: "remote.json 存取层；调用方各自看开关" },
+  "src/main/remote/config.ts": { writes: 7, switch: "remote.json 存取层（只改一条关联的 updateRemoteLink 也在这里）；调用方各自看开关" },
   "src/main/remote/fixture.ts": { writes: 3, switch: "演示数据，不连互联电脑" },
   "src/main/remote/host-key.ts": { writes: 5, switch: "known_hosts：appendKnownHost 之前 sshAllowed()；rm 是临时文件" },
   "src/main/remote/invite-keys.ts": { writes: 11, switch: "邀请的临时钥：人在设置里点（关着设置页不显示）" },
@@ -30,7 +30,7 @@ const WRITERS: Record<string, { writes: number; switch: string }> = {
   "src/main/remote/line-store.ts": { writes: 1, switch: "存取层；lines.ts 写之前 live()；建出来不读盘" },
   "src/main/remote/local-keys.ts": { writes: 3, switch: "本机公钥：人在设置里点" },
   "src/main/remote/me-names.ts": { writes: 2, switch: "「我」的名字：ipc.ts 里经 onceOn（不在本轮范围）" },
-  "src/main/remote/mirror.ts": { writes: 11, switch: "共享上传：mirror.ts 自己看开关（不在本轮范围）" },
+  "src/main/remote/mirror.ts": { writes: 7, switch: "共享上传：mirror.ts 自己看开关（不在本轮范围）；只改一条关联的那几处经 updateRemoteLink，数在下面那张表里" },
   "src/main/remote/notes.ts": { writes: 1, switch: "留言已读（不在本轮范围）" },
   "src/main/remote/outputs.ts": { writes: 2, switch: "产出预览下载（不在本轮范围）" },
   "src/main/remote/pending-additions.ts": { writes: 3, switch: "待加入（不在本轮范围）" },
@@ -52,6 +52,7 @@ const VIA_STORES: Record<string, [RegExp, number]> = {
   "src/main/remote/lines.ts": [/this\.deps\.(?:store\.(?:update|remove)|pins\.(?:write|remove))\(/g, 8],
   "src/main/remote/team-service.ts": [/this\.store\.mutate\(|this\.(?:putTeam|dropTeam)\(|this\.deps\.removeHost\?\.\(|this\.deps\.trustHost\?\.\(/g, 19],
   "src/main/remote/service.ts": [/lastSync\.(?:save|retain)\(|cache\.pruneHost\(/g, 2],
+  "src/main/remote/mirror.ts": [/(?<![\w.])updateRemoteLink\(/g, 4],
 };
 
 /** 看开关的那几处：文件 → [式样, 处数] */

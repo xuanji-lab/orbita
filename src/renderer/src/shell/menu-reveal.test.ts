@@ -95,3 +95,8 @@ test("面板定了位才交焦点：打开那一刻它还 visibility: hidden，f
 test("Esc 关菜单时焦点在面板里，就交还给触发键", () => {
   assert.match(menu, /const focusInPanel = menuRef\.current\?\.contains\(document\.activeElement\) === true;\n\s*close\(\);\n\s*if \(focusInPanel\) anchorRef\.current\?\.querySelector<HTMLElement>\("button, \[tabindex\]"\)\?\.focus\(\);/);
 });
+
+test("行数不变、某一行的字变了也重新定位：面板被上一次的高度封着，ResizeObserver 看不见里面长高", () => {
+  assert.match(menu, /const labels = visible\.map\(\(item\) => item\.label\)\.join\("\\n"\);/);
+  assert.match(menu, /useLayoutEffect\(\(\) => \{\n\s*if \(open\) positionMenu\(\);\n\s*\}, \[open, labels, positionMenu\]\);/);
+});

@@ -152,6 +152,8 @@ export interface RemoteSnapshot {
   renamed?: Record<string, string>;
   /** 开发用合成数据（ORBITA_REMOTE_FIXTURE）；真实数据源不给这个字段 */
   fixture?: true;
+  /** 本机的 remote.json 在却读不出来（不是 JSON，或有读不出来的条目）：列出来的只是读得出的那部分，空着不等于没配 */
+  configUnreadable?: true;
 }
 
 export const remoteChannels = {
@@ -476,7 +478,8 @@ export interface RemoteRenameSessionArgs extends RemoteSessionRef {
  */
 export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "unreadable" | "old-helper" | "invalid";
 
-export type RemoteSessionEditResult = { ok: true } | { ok: false; failure: RemoteSessionEditFailure; detail: string };
+/** file：unreadable 时那份记录相对 ~/.orbita-shared 的路径（助手说得出时才有） */
+export type RemoteSessionEditResult = { ok: true } | { ok: false; failure: RemoteSessionEditFailure; detail: string; file?: string };
 
 /** 「工作区必须在当前快照里」只有主进程知道，由 handler 再查一遍 */
 export function isRemoteSessionRef(value: unknown): value is RemoteSessionRef {

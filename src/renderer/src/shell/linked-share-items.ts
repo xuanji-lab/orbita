@@ -10,7 +10,7 @@ import type { CloudComputer, CloudLinkView } from "@shared/remote-setup";
 import type { SessionMeta } from "@shared/session";
 import type { Messages } from "../messages-en.ts";
 import type { MenuItem } from "./Menu";
-import { shareStateLine } from "./share-text.ts";
+import { shareLocalLines, shareStateLine } from "./share-text.ts";
 
 export type LinkedShareStep = "linked-share" | "linked-stop";
 
@@ -112,7 +112,8 @@ export function linkedShareMainItems(state: LinkedShareState, t: Messages, actio
   }
   if (link.state === "pending-unlink") return [{ id: "linked-pending", label: shareStateLine(link, state.now, t), fact: true }];
   const stop: MenuItem = { id: "linked-stop", label: t.share.stop, icon: "unlink", danger: true, keepOpen: true, onSelect: () => actions.setStep("linked-stop") };
-  if (link.failure?.reason !== "local" || link.failure.cause !== "intents-unreadable") return [stop];
+  const held: MenuItem[] = shareLocalLines(link, t).map((line, index) => ({ id: `linked-local-${String(index)}`, label: line, fact: true }));
+  if (link.failure?.reason !== "local" || link.failure.cause !== "intents-unreadable") return [...held, stop];
   return [
     { id: "linked-paused", label: shareStateLine(link, state.now, t), fact: true },
     { id: "linked-resume", label: t.share.syncNow, icon: "refresh-cw", disabled: state.busy, onSelect: actions.resume },

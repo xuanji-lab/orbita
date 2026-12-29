@@ -677,3 +677,118 @@ describe("同步 / 加入到一半关了互联：之后什么都不写", { skip:
     assert.ok(trusted.includes(lab.ssh));
   });
 });
+
+describe("本机 remote.json 读不出来：加入团队、往团队里加电脑都在发给那台电脑之前就拒，谁都不写", { skip: POSIX_ONLY }, () => {
+  test("加入：拒 config-damaged，一次 ssh 都没有，原件一个字节不动；移走它（没有记着的东西 = 空配置）之后同一份邀请照新装加入", async () => {
+    const { alex, teamId, gpu, computers } = await alexTeam();
+    ok(await alex.service.inviteCreate(teamId));
+    await writeFile(join(gpu.rig.home, ".ssh", "authorized_keys"), `${await authorized(gpu)}${SAM_KEY}\n`);
+    const sent: string[] = [];
+    const samExec = executor(computers, SAM_KEY);
+    const sam = await device(computers, SAM_KEY, [], {
+      exec: (request) => {
+        sent.push(request.target);
+        return samExec(request);
+      },
+      redeemTeamInvite: async (ssh) => {
+        const at = computers.find((each) => each.ssh === ssh);
+        if (at === undefined) return { ok: false, failure: "offline", detail: "timeout" };
+        await writeFile(join(at.rig.home, ".ssh", "authorized_keys"), `${await authorized(at)}${SAM_KEY}\n`);
+        return { ok: true, added: true };
+      },
+    });
+    const spoiled = '{"hosts": [{"id": "h-gpubox", 写坏';
+    await writeFile(sam.configPath, spoiled);
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const refused = await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam");
+      assert.equal(refused.ok, false);
+      assert.equal(refused.ok ? null : refused.failure, "config-damaged");
+      assert.deepEqual(sent, [], "什么都没发给那台电脑");
+      assert.equal(await readFile(sam.configPath, "utf8"), spoiled);
+      await fsp.rm(sam.configPath);
+      const joined = ok(await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam"));
+      assert.equal(only(joined.teams).id, teamId);
+      assert.equal((await loadRemoteConfig(sam.configPath))?.hosts.length, 2);
+    } finally {
+      warned.mock.restore();
+    }
+  });
+
+  test("加电脑：拒 config-damaged，一次 ssh 都没有，原件不动；修好之后加得进去，文件里原有的关联都还在", async () => {
+    const { alex, teamId, computers } = await alexTeam();
+    const third = await computer("orbita-t1@thirdbox", [ALEX_KEY]);
+    computers.push(third);
+    const config = await loadRemoteConfig(alex.configPath);
+    const host = config?.hosts[0];
+    assert.ok(host !== undefined && host.me !== null);
+    const link = { linkId: "lk-0123456789abcdef", localWorkspaceId: "0a0a0a0a-0000-4000-8000-000000000001", computerId: host.id, cloudWorkspaceId: "ws-0123456789ab", cloudWorkspaceName: "game", ownerId: host.me.id, linkedAt: 1, pendingUnlink: false };
+    await saveRemoteConfig(alex.configPath, { hosts: config?.hosts ?? [], links: [link] });
+    const good = await readFile(alex.configPath, "utf8");
+    const raw = JSON.parse(good) as { links: Record<string, unknown>[] };
+    const first = raw.links[0];
+    if (first !== undefined) first["ownerId"] = 7;
+    const spoiled = JSON.stringify(raw);
+    await writeFile(alex.configPath, spoiled);
+    const sent: string[] = [];
+    const alexExec = executor(computers, ALEX_KEY);
+    const svc = new TeamService({
+      configPath: alex.configPath,
+      exec: (request) => {
+        sent.push(request.target);
+        return alexExec(request);
+      },
+      storePath: join(dirname(alex.configPath), "remote-teams.json"),
+      localKeys: async () => [ALEX_KEY],
+    });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const refused = await svc.addComputer(teamId, { name: "thirdbox", ssh: third.ssh, claudeConfigDir: null });
+      assert.equal(refused.ok ? null : refused.failure, "config-damaged");
+      assert.deepEqual(sent, [], "什么都没发给那台电脑");
+      assert.equal(await readFile(alex.configPath, "utf8"), spoiled);
+      await writeFile(alex.configPath, good);
+      ok(await svc.addComputer(teamId, { name: "thirdbox", ssh: third.ssh, claudeConfigDir: null }));
+      const after = await loadRemoteConfig(alex.configPath);
+      assert.equal(after?.hosts.length, 3);
+      assert.deepEqual(after?.links.map((each) => each.linkId), [link.linkId], "原有的关联一条不少");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+});
+
+describe("本机 remote.json 读不出来：加入团队不用连任何电脑就拒（Windows 上也跑）", () => {
+  test("不是 JSON、或有一条读不出来：加入回 config-damaged，执行器一次都没调，原件一个字节不动，邀请的临时钥匙留着", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-team-unreadable-"));
+    const configPath = join(dir, "remote.json");
+    const sent: string[] = [];
+    let dropped = 0;
+    const svc = new TeamService({
+      configPath,
+      exec: async (request) => {
+        sent.push(request.target);
+        return { code: 255, stdout: "", stderr: "not expected", timedOut: false, spawnError: null };
+      },
+      storePath: join(dir, "remote-teams.json"),
+      localKeys: async () => [SAM_KEY],
+      dropTeamInvite: async () => {
+        dropped += 1;
+      },
+    });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const entry = JSON.stringify({ hosts: [{ id: "h-gpubox", name: "gpubox", ssh: "orbita-t1@gpubox", claudeConfigDir: null, me: { id: 7 } }], links: [] });
+      for (const spoiled of ["{ 坏的", entry]) {
+        await writeFile(configPath, spoiled);
+        const refused = await svc.join({ name: "gpubox", ssh: "orbita-t1@gpubox", claudeConfigDir: null }, "Sam");
+        assert.equal(refused.ok ? null : refused.failure, "config-damaged");
+        assert.equal(await readFile(configPath, "utf8"), spoiled);
+      }
+      assert.deepEqual(sent, []);
+      assert.equal(dropped, 0, "同一份码修好之后还能用");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+});

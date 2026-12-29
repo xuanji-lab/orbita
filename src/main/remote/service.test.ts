@@ -1,10 +1,10 @@
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import type { RemoteConfig } from "./config.ts";
+import { saveRemoteConfig, type RemoteConfig } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { LastSyncStore } from "./last-sync.ts";
@@ -345,4 +345,90 @@ describe("RemoteService 启动后第一轮读上次同步的那份", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("remote.json 在却读不出来：快照带 configUnreadable，修好之后照常的下一轮就换回真的内容，不用重启", () => {
+  test("启动时就坏着 → 推出去的快照带标记 → 修好 → 下一轮推一份不带标记、有真内容的", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-unreadable-"));
+    const configPath = join(dir, "remote.json");
+    await writeFile(configPath, '{"hosts": [{"id": "gpubox", 写坏');
+    const warned = mock.method(console, "warn", () => undefined);
+    const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000 });
+    const sub = makeSubscriber();
+    try {
+      service.subscribe(sub.key, sub.sink);
+      await sleep(60);
+      const first = sub.pushed.at(-1);
+      assert.equal(first?.configUnreadable, true);
+      assert.deepEqual(first?.workspaces, []);
+      await saveRemoteConfig(configPath, CONFIG);
+      await sleep(120);
+      const repaired = sub.pushed.at(-1);
+      assert.equal(repaired?.configUnreadable, undefined);
+      assert.equal(repaired?.workspaces.length, 1);
+    } finally {
+      service.stop();
+      warned.mock.restore();
+    }
+  });
+
+  test("只有一条关联读不出来（电脑都读得出）：同样的工作区带着标记；修好那一条 → 工作区一样也推一份不带标记的", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-unreadable-"));
+    const configPath = join(dir, "remote.json");
+    await saveRemoteConfig(configPath, CONFIG);
+    const good = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;
+    await writeFile(configPath, JSON.stringify({ ...good, links: [{ linkId: "lk-0123456789abcdef", ownerId: 7 }] }));
+    const warned = mock.method(console, "warn", () => undefined);
+    const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000 });
+    const sub = makeSubscriber();
+    try {
+      service.subscribe(sub.key, sub.sink);
+      await sleep(80);
+      assert.equal(sub.pushed.at(-1)?.configUnreadable, true);
+      assert.equal(sub.pushed.at(-1)?.workspaces.length, 1);
+      await saveRemoteConfig(configPath, CONFIG);
+      await sleep(150);
+      assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined, "只变了标记也推");
+      assert.equal(sub.pushed.at(-1)?.workspaces.length, 1);
+    } finally {
+      service.stop();
+      warned.mock.restore();
+    }
+  });
+});
+
+describe("运行中 remote.json 才坏：没有计时器在看，人点开那几处（list）时本机重读一次", () => {
+  for (const [label, before] of [
+    ["启动时读得出、一台电脑都没有", "fine"],
+    ["启动时不在", "missing"],
+  ] as const) {
+    test(`${label} → 运行中写坏：没人点就不推；点开（list）→ 推一份带标记的；修好 → 照常的下一轮去掉，不用重启`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "orbita-remote-unreadable-"));
+      const configPath = join(dir, "remote.json");
+      if (before === "fine") await saveRemoteConfig(configPath, { hosts: [], links: [] });
+      const warned = mock.method(console, "warn", () => undefined);
+      const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000 });
+      const sub = makeSubscriber();
+      try {
+        service.subscribe(sub.key, sub.sink);
+        await sleep(80);
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined);
+        await writeFile(configPath, "{ 写坏了");
+        await sleep(150);
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined, "没有计时器在看：没人点就不知道");
+        assert.equal((await service.list())?.configUnreadable, true, "点开：本机重读一次");
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, true, "推给了页面");
+        const pushes = sub.pushed.length;
+        assert.equal((await service.list())?.configUnreadable, true);
+        assert.equal(sub.pushed.length >= pushes, true);
+        await saveRemoteConfig(configPath, CONFIG);
+        await sleep(150);
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined, "修好：读不出来期间照常轮询，下一轮就去掉");
+        assert.equal(sub.pushed.at(-1)?.workspaces.length, 1);
+      } finally {
+        service.stop();
+        warned.mock.restore();
+      }
+    });
+  }
 });

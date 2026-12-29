@@ -27,6 +27,7 @@ import {
   teamJoinSummaryOf,
   teamLoginCheckOf,
 } from "./team-account.ts";
+import { configUnreadableLine } from "./config-unreadable.ts";
 import { relayPrepareRemote } from "./relay-prepare.ts";
 import { childEnv, NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
 
@@ -165,15 +166,18 @@ describe("加进团队：走哪条路、到了哪一步、没成说什么", () =
     deepStrictEqual(teamAddStageOf({ admitted: true, check: check("fits"), add: failed("not-manager") }), { kind: "failed", failure: "not-manager" });
   });
 
-  const FAILURES: TeamFailure[] = ["offline", "not-found", "not-manager", "not-allowed", "last-manager", "self", "other-team", "duplicate", "provisional", "taken", "removed", "invalid"];
+  const FAILURES: TeamFailure[] = ["offline", "not-found", "not-manager", "not-allowed", "last-manager", "self", "other-team", "duplicate", "provisional", "taken", "removed", "config-damaged", "invalid"];
 
-  it("每一种没成各有一句（中英都是），说得出是哪台；别的团队就是「换一个账号」那一句；之后能做的只有一个", () => {
-    for (const words of [en.cloud.teamAccount, zh.cloud.teamAccount]) {
-      const said = FAILURES.map((failure) => teamFailureSentenceOf(failure, "gpubox", words.team, words.taken));
+  it("每一种没成各有一句（中英都是），说得出是哪台；别的团队就是「换一个账号」那一句；本机 remote.json 读不出来就是侧栏那一句；之后能做的只有一个", () => {
+    for (const all of [en, zh]) {
+      const words = all.cloud.teamAccount;
+      const unreadable = configUnreadableLine(all);
+      const said = FAILURES.map((failure) => teamFailureSentenceOf(failure, "gpubox", words.team, words.taken, unreadable));
       strictEqual(new Set(said).size, FAILURES.length);
       for (const text of said) ok(text.length > 0 && !text.includes("undefined"), text);
-      strictEqual(teamFailureSentenceOf("other-team", "gpubox", words.team, words.taken), words.taken);
-      for (const failure of ["offline", "duplicate", "invalid"] as const) ok(teamFailureSentenceOf(failure, "gpubox", words.team, words.taken).includes("gpubox"), failure);
+      strictEqual(teamFailureSentenceOf("other-team", "gpubox", words.team, words.taken, unreadable), words.taken);
+      strictEqual(teamFailureSentenceOf("config-damaged", "gpubox", words.team, words.taken, unreadable), all.remote.configUnreadable);
+      for (const failure of ["offline", "duplicate", "invalid"] as const) ok(teamFailureSentenceOf(failure, "gpubox", words.team, words.taken, unreadable).includes("gpubox"), failure);
     }
     deepStrictEqual(
       FAILURES.map((failure) => [failure, teamFailureActionOf(failure)]),
@@ -183,11 +187,12 @@ describe("加进团队：走哪条路、到了哪一步、没成说什么", () =
 
   it("加入没成、码在另一台上先被别人用了：说的是用码那一步的「已经用过了」；别的没成照旧", () => {
     for (const words of [en.cloud, zh.cloud]) {
-      strictEqual(teamJoinFailureSentenceOf("used", "gpubox", words.teamAccount.team, words.teamAccount.taken, words.join.inviteGone.used), words.join.inviteGone.used);
+      strictEqual(teamJoinFailureSentenceOf("used", "gpubox", words.teamAccount.team, words.teamAccount.taken, words.join.inviteGone.used, "x"), words.join.inviteGone.used);
       strictEqual(
-        teamJoinFailureSentenceOf("offline", "gpubox", words.teamAccount.team, words.teamAccount.taken, words.join.inviteGone.used),
-        teamFailureSentenceOf("offline", "gpubox", words.teamAccount.team, words.teamAccount.taken),
+        teamJoinFailureSentenceOf("offline", "gpubox", words.teamAccount.team, words.teamAccount.taken, words.join.inviteGone.used, "x"),
+        teamFailureSentenceOf("offline", "gpubox", words.teamAccount.team, words.teamAccount.taken, "x"),
       );
+      strictEqual(teamJoinFailureSentenceOf("config-damaged", "gpubox", words.teamAccount.team, words.teamAccount.taken, words.join.inviteGone.used, "x"), "x");
     }
   });
 

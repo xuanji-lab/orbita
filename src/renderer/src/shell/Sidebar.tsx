@@ -25,6 +25,7 @@ import {
   type SidebarSelection,
 } from "./sidebar-selection.ts";
 import { api } from "../api";
+import { recheckRemoteConfig } from "../features/remote/config-recheck.ts";
 import { useExperimentalFeature } from "../experimental.ts";
 import { useFeature } from "../feature-switches.ts";
 import type { ChatSession } from "../features/chat/useChatSession";
@@ -45,7 +46,8 @@ import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sect
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds, type LinkedShareScope } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
-import { shareStateLine } from "./share-text.ts";
+import { sessionFailedLine, shareStateLine } from "./share-text.ts";
+import { remoteEmptyLine } from "../features/remote/config-unreadable.ts";
 import { linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
 import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
@@ -1928,7 +1930,10 @@ function SharedSection(props: {
                 onAddMenuOpenChange: flow.onOpenChange,
               })}
           folded={folded}
-          onToggleFold={() => props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY))}
+          onToggleFold={() => {
+            if (folded) recheckRemoteConfig();
+            props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY));
+          }}
         />
         )}
       <SharedNaming flow={flow} />
@@ -1975,8 +1980,8 @@ function SharedSection(props: {
           </>
         ) : snapshot.workspaces.length === 0 ? (
           // 配了互联电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
-          <Empty icon="server" hint={t.remote.noneHint}>
-            {t.remote.noneYet}
+          <Empty icon="server" hint={snapshot.configUnreadable === true ? undefined : t.remote.noneHint}>
+            {remoteEmptyLine(snapshot.configUnreadable === true, t.remote.noneYet, t)}
           </Empty>
         ) : (
           snapshot.workspaces.map(sharedGroup)
@@ -2212,7 +2217,7 @@ function SharedWorkspaceGroup(props: {
       .then((result) => {
         if (result.ok) return;
         forget();
-        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+        props.onNote(sessionFailedLine(result, workspace.host, t), result.failure === "offline" ? workspace.host : undefined);
       })
       .catch((cause: unknown) => {
         forget();
@@ -2227,7 +2232,7 @@ function SharedWorkspaceGroup(props: {
           setDeletedIds((current) => new Set([...current, session.id]));
           return;
         }
-        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+        props.onNote(sessionFailedLine(result, workspace.host, t), result.failure === "offline" ? workspace.host : undefined);
       })
       .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause)));
   };
@@ -2776,7 +2781,15 @@ function SideSwitch(props: {
 }) {
   const t = useT();
   const segment = (value: SidebarSide, word: string, runs: RunMarks, notes: number): React.ReactNode => (
-    <button type="button" aria-pressed={props.side === value} onClick={() => props.onSide(value)} data-side={value}>
+    <button
+      type="button"
+      aria-pressed={props.side === value}
+      onClick={() => {
+        if (value === "linked") recheckRemoteConfig();
+        props.onSide(value);
+      }}
+      data-side={value}
+    >
       <span className="side-switch-word">{word}</span>
       <NotesAndRuns notes={notes} runs={runs} />
     </button>

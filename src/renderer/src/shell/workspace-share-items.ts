@@ -3,6 +3,7 @@ import type { RemoteWorkspace } from "@shared/remote-sessions";
 import type { CloudComputer } from "@shared/remote-setup";
 import type { Messages } from "../messages-en.ts";
 import type { MenuItem } from "./Menu";
+import { remoteEmptyLine } from "../features/remote/config-unreadable.ts";
 
 export function workspaceShareItems(
   input: {
@@ -10,6 +11,8 @@ export function workspaceShareItems(
     computers: readonly Pick<CloudComputer, "id" | "name">[];
     busy: boolean;
     note: string | null;
+    /** 本机 remote.json 读不出来（快照的 configUnreadable）：没有目标不说「还没有工作区」 */
+    configUnreadable?: boolean;
   },
   t: Messages,
   actions: { share: (computer: Pick<CloudComputer, "id" | "name">, cloudWorkspaceId: string) => void; openSettings: () => void },
@@ -25,12 +28,12 @@ export function workspaceShareItems(
 }
 
 function pickItems(
-  input: { targets: readonly RemoteWorkspace[]; computers: readonly Pick<CloudComputer, "id" | "name">[]; busy: boolean },
+  input: { targets: readonly RemoteWorkspace[]; computers: readonly Pick<CloudComputer, "id" | "name">[]; busy: boolean; configUnreadable?: boolean },
   t: Messages,
   actions: { share: (computer: Pick<CloudComputer, "id" | "name">, cloudWorkspaceId: string) => void; openSettings: () => void },
 ): MenuItem[] {
   const { targets } = input;
-  if (targets.length === 0) return [{ id: "none", label: t.share.noTargets, fact: true }];
+  if (targets.length === 0) return [{ id: "none", label: remoteEmptyLine(input.configUnreadable === true, t.share.noTargets, t), fact: true }];
   const items: MenuItem[] = [{ id: "pick", label: t.share.pick, header: true }];
   const hosts = [...new Set(targets.map((w) => w.host))];
   for (const host of hosts) {
