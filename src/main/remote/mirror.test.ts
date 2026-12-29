@@ -2662,6 +2662,51 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     }
   });
 
+  test("改不回不留在本地、remote.json 也记不下停止共享：修好之后不重启、不关开互联，排着的那次重试就把它记成停止共享并删掉", async () => {
+    const RETRY_MS = 7_777;
+    const held: { run: () => void; cleared: boolean }[] = [];
+    const timers: MirrorTimers = {
+      set: (run, ms) => {
+        if (ms !== RETRY_MS) return setTimeout(run, ms);
+        const timer = { run, cleared: false };
+        held.push(timer);
+        return timer;
+      },
+      clear: (handle) => {
+        if (held.includes(handle as (typeof held)[number])) (handle as (typeof held)[number]).cleared = true;
+        else clearTimeout(handle as ReturnType<typeof setTimeout>);
+      },
+    };
+    await h.restart({ ...FAST, backoffMs: [80, 160, RETRY_MS] }, undefined, { timers });
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const original = h.store.setKeepLocal.bind(h.store);
+    let recorded = "";
+    h.store.setKeepLocal = async () => {
+      recorded = await readFile(h.configPath, "utf8");
+      await writeFile(h.configPath, "{坏了");
+      throw new Error("EACCES: permission denied");
+    };
+    try {
+      assert.equal((await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS })).ok, false);
+      h.store.setKeepLocal = original;
+      const pending = held.filter((timer) => !timer.cleared);
+      assert.equal(pending.length, 1, "排了一次重试");
+      await writeFile(h.configPath, recorded);
+      assert.deepEqual(h.views, [], "修好之后、重试之前什么都没接上");
+      const statesBefore = h.states.length;
+      pending[0]?.run();
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && h.views.length === 0, 5000, "the retry withdrew the link");
+      assert.ok(!h.states.slice(statesBefore).includes("synced"), "一刻也没显示照常共享");
+      assert.ok(h.states.slice(statesBefore).includes("pending-unlink"), "重试接上的就是停止共享中的那条");
+      assert.deepEqual(await linksOnCloud(), []);
+      assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
+      await assert.rejects(readFile(join(dirname(h.configPath), "remote-unlinks.json"), "utf8"), "补记完了，意图清掉");
+    } finally {
+      h.store.setKeepLocal = original;
+    }
+  });
+
   test("三处都记不下（meta、remote.json、remote-unlinks.json 都写不进）：重启之后那条关联暂停、说本机的记录读不出来，不显示照常共享、什么都不传", async () => {
     await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
     await h.store.record(S1, userItem(ONE_SECRET));
