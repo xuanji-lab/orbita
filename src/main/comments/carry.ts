@@ -127,22 +127,41 @@ export class CommentCarry {
     if (places.length === 1 && places[0] !== undefined) await this.share(places[0].localWorkspaceId, [meta.id]);
   }
 
+  /**
+   * 改动之前：副本此刻所在（copyLinksOf）、改完就不在的每一处，抄回本机。改完还在的那处不抄：抄了本机与互联电脑上
+   * 就各有一份同一串
+   */
+  private async takeBackLeaving(meta: SessionMeta, after: SessionMeta): Promise<void> {
+    const links = await this.deps.remote.links();
+    const staying = new Set(copyLinksOf(after, links).map((link) => link.linkId));
+    for (const link of copyLinksOf(meta, links)) {
+      if (!staying.has(link.linkId)) await this.takeBack(link.localWorkspaceId, [meta.id]);
+    }
+  }
+
   /** 改「留在本地」之前 / 之后各调一次：之前把副本所在的每一处抄回本机，之后把本机的传上去 */
   async keepLocalChanging(sessionId: string, keepLocal: boolean, phase: "before" | "after"): Promise<void> {
     const meta = await this.deps.meta(sessionId);
     if (meta === null) return;
-    if (keepLocal && phase === "before") {
-      for (const link of copyLinksOf(meta, await this.deps.remote.links())) await this.takeBack(link.localWorkspaceId, [sessionId]);
-    }
+    if (keepLocal && phase === "before") await this.takeBackLeaving(meta, { ...meta, keepLocal: true });
     if (!keepLocal && phase === "after") await this.shareWherever(meta);
   }
 
-  /** 聊天放进 / 拿出共享工作区之前 / 之后各调一次：拿出（或换到别处）之前抄回本机，放进之后传上去 */
+  /**
+   * 聊天放进 / 拿出共享工作区之前 / 之后各调一次：之前把改完不再有副本的那几处抄回本机（拿出 = 记成留在本地，
+   * 换到别处 = 放进那里的这一次关联，同 SessionStore.setChatShare），放进之后传上去
+   */
   async chatShareChanging(sessionId: string, workspaceId: string | null, phase: "before" | "after"): Promise<void> {
     const meta = await this.deps.meta(sessionId);
     if (meta === null || meta.kind !== "chat") return;
-    const from = meta.sharedTo?.workspaceId ?? null;
-    if (phase === "before" && from !== null && from !== workspaceId) await this.takeBack(from, [sessionId]);
+    if (phase === "before") {
+      const linkId = workspaceId === null ? undefined : (await this.deps.remote.links()).find((link) => link.localWorkspaceId === workspaceId && !link.pendingUnlink)?.linkId;
+      const after: SessionMeta =
+        workspaceId === null
+          ? { ...meta, sharedTo: undefined, keepLocal: true }
+          : { ...meta, sharedTo: linkId === undefined ? undefined : { workspaceId, linkId }, keepLocal: undefined };
+      await this.takeBackLeaving(meta, after);
+    }
     if (phase === "after" && workspaceId !== null) await this.shareWherever(meta);
   }
 }
