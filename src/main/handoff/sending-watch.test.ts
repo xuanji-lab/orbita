@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
@@ -18,7 +19,7 @@ import { RemoteChatService } from "../remote/chat-service.ts";
 import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
 import { HANDOFF_CHECK_MS, HandoffService } from "./service.ts";
@@ -95,22 +96,9 @@ async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
   await mkdir(workDir, { recursive: true });
   await nameOnRig(rig, ME_ID, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
-  // 不写会话文件的 claude：一直跑到测试放它走（$HOME/release），再回一句带状态行的 result；第几轮回 answer-<几>，认得出交回的是哪一轮的
   const claudePath = claude === "hold" ? join(rig.fakeBin, "claude") : join(rig.root, "no-such-dir", "claude");
   if (claude === "hold") {
-    await writeFile(
-      claudePath,
-      [
-        "#!/bin/sh",
-        "cat > /dev/null",
-        'n=$(cat "$HOME/turn-count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$HOME/turn-count"',
-        'echo \'{"type":"system","subtype":"init"}\'',
-        'while [ ! -f "$HOME/release" ]; do sleep 0.05; done',
-        'printf \'{"type":"result","subtype":"success","is_error":false,"result":"answer-%s\\\\nORBITA-STATUS: done"}\\n\' "$n"',
-        "",
-      ].join("\n"),
-      "utf8",
-    );
+    await writeFile(claudePath, HOLD_CLAUDE, "utf8");
     await chmod(claudePath, 0o755);
   }
   const config = { current: { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: ME_ID, name: "Alex" } }], links: [] } as RemoteConfig };
@@ -315,6 +303,47 @@ async function startLost(bench: Bench): Promise<{ id: string; sessionId: string 
 
 const childReports = (events: readonly ChannelEvent[]): Extract<ChannelEvent, { type: "message" }>["message"][] =>
   events.flatMap((event) => (event.type === "message" && event.message.from === "child" ? [event.message] : []));
+
+/**
+ * 不写会话文件的 claude：一直跑到测试放它走（$HOME/release），再回一句带状态行的 result；第几轮回 answer-<几>，认得出交回的是哪一轮的。
+ * 临时 HOME 没了也退：起得晚的那一个（测试收尾时 start 还在路上）看不到 release，不能在删掉的目录上一直等
+ */
+const HOLD_CLAUDE = [
+  "#!/bin/sh",
+  "cat > /dev/null",
+  'n=$(cat "$HOME/turn-count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$HOME/turn-count"',
+  'echo \'{"type":"system","subtype":"init"}\'',
+  'while [ ! -f "$HOME/release" ] && [ -d "$HOME" ]; do sleep 0.05; done',
+  'printf \'{"type":"result","subtype":"success","is_error":false,"result":"answer-%s\\\\nORBITA-STATUS: done"}\\n\' "$n"',
+  "",
+].join("\n");
+
+describe("假 claude 不比它的临时 HOME 活得长", { skip: POSIX_ONLY }, () => {
+  test("HOME 删掉、没写 release：几秒内退出", async () => {
+    const home = await mkdtemp(join(tmpdir(), "orbita-hold-claude-"));
+    const script = join(home, "claude");
+    await writeFile(script, HOLD_CLAUDE, "utf8");
+    await chmod(script, 0o755);
+    const child = spawn("sh", [script], { env: { PATH: "/usr/bin:/bin", HOME: home }, stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+      await new Promise<void>((resolve, reject) => {
+        child.stdout.on("data", (chunk: Buffer) => {
+          if (chunk.toString("utf8").includes('"init"')) resolve();
+        });
+        child.once("exit", () => reject(new Error("the fake claude ended before it started waiting")));
+      });
+      await sleep(150);
+      assert.equal(child.exitCode, null, "still waiting while HOME is there and release is not");
+      await rm(home, { recursive: true, force: true });
+      const code = await Promise.race([exited, sleep(5_000).then(() => "still running" as const)]);
+      assert.notEqual(code, "still running", "it ends once its HOME is gone");
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("回话丢了的交接，按看守的真实节拍问真的助手", { skip: POSIX_ONLY }, () => {
   let bench: Bench | null = null;

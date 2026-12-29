@@ -29,7 +29,7 @@ state = {"failed": False}
 def hold():
     open(marker, "w").close()
     deadline = time.time() + 60
-    while not os.path.exists(go) and time.time() < deadline:
+    while not os.path.exists(go) and os.path.isdir(os.path.dirname(go)) and time.time() < deadline:
         time.sleep(0.02)
 real_write = ns["write_shared_json"]
 def write_shared_json(path, value):

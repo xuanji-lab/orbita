@@ -28,7 +28,7 @@ def hold():
     with open(os.path.join(pause_dir, "paused"), "w") as handle:
         handle.write("1")
     deadline = time.time() + 60
-    while not os.path.exists(os.path.join(pause_dir, "go")) and time.time() < deadline:
+    while not os.path.exists(os.path.join(pause_dir, "go")) and os.path.isdir(pause_dir) and time.time() < deadline:
         time.sleep(0.01)
 real_replace = os.replace
 def replace(src, dst, *args, **kwargs):
