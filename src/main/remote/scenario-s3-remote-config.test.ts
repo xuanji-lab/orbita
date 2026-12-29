@@ -4,18 +4,26 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import { createInterconnectSwitch } from "./interconnect-switch.ts";
+import { RemoteService } from "./service.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, waitFor } from "./test-rig.ts";
 import {
   S1,
   WS_SHARED,
+  configUnreadableLines,
   copiesDir,
   inSync,
   linkWorkspace,
   makeScenarioApp,
   meta,
+  renderedShare,
   sessionsOnCloud,
+  settingsSnapshot,
   settled,
   userItem,
   viewOf,
@@ -71,6 +79,30 @@ async function intentRecorded(app: ScenarioApp): Promise<boolean> {
   return text.includes(WS_SHARED) || /"pendingUnlink":\s*true/.test(config);
 }
 
+/** 设置页与共享菜单那一句：读不出来时快照带 configUnreadable，那一句（中英）点出 remote.json */
+async function settingsSayDamaged(app: ScenarioApp, what: string): Promise<void> {
+  const snapshot = await settingsSnapshot(app);
+  assert.equal(snapshot?.configUnreadable, true, `${what}: the settings snapshot says remote.json can't be read (${JSON.stringify(snapshot)})`);
+  const lines = await configUnreadableLines(snapshot?.configUnreadable === true);
+  for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${what}: the line names remote.json: ${line}`);
+}
+
+const CONFIG_DAMAGED = { en: /interconnect settings can't be read/, zh: /互联设置读不出来/ };
+const COPY_REMAINS = { en: /isn't deleted yet/, zh: /还没删/ };
+
+/** 关联那一行（中英）说本机设置读不出来；remains = 停止共享了：还说副本还在 */
+async function lineSaysConfigDamaged(world: Shared, what: string, remains: boolean): Promise<void> {
+  const view = viewOf(world.app, world.linkId);
+  assert.ok(view !== undefined, `${what}: the link is still listed`);
+  const failure = view.failure;
+  assert.ok(failure?.reason === "local" && failure.cause === "config-damaged", `${what}: ${JSON.stringify(view)}`);
+  const lines = await renderedShare(view);
+  for (const lang of ["en", "zh"] as const) {
+    assert.match(lines[lang].state, CONFIG_DAMAGED[lang], `${what}: ${lines[lang].state}`);
+    if (remains) assert.match(lines[lang].state, COPY_REMAINS[lang], `${what}: the line says the copy is still there: ${lines[lang].state}`);
+  }
+}
+
 /** 停止共享两次（第二次什么都没变）：都不说删掉了，副本还在，意图记着；坏着的时候一样写都不发 */
 async function stopTwice(world: Shared, since: number): Promise<void> {
   const { app } = world;
@@ -93,10 +125,10 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await app.boot();
       await app.store.record(S1, userItem("坏着的时候说的"));
       assert.deepEqual(writesIn(app.requests.slice(since)), [], "nothing uploaded or deleted");
-      const line = JSON.stringify(await app.mirror.links());
+      await settingsSayDamaged(app, "at start-up");
       await writeFile(app.configPath, world.good);
       await waitFor(async () => inSync(app, linkId, S1), 10_000, "the share resumes within the ordinary retry");
-      assert.match(line, /remote\.json|config-damaged/, "while it was damaged, a line said this computer's settings can't be read, also at start-up");
+      assert.equal((await settingsSnapshot(app))?.configUnreadable, undefined, "the line goes once it reads again");
     });
   });
 
@@ -108,10 +140,9 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       const since = app.requests.length;
       await app.boot();
       await stopTwice(world, since);
-      const line = JSON.stringify(await app.mirror.links());
+      await settingsSayDamaged(app, "after stop sharing at start-up");
       await writeFile(app.configPath, world.good);
       await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry");
-      assert.match(line, /remote\.json|config-damaged|pending-unlink/, "while it was damaged, a line said what remains");
     });
   });
 
@@ -124,7 +155,9 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await waitFor(async () => viewOf(app, linkId)?.state === "failing", 10_000, "the link says it is failing");
       const failure = viewOf(app, linkId)?.failure;
       assert.ok(failure?.reason === "local" && failure.cause === "config-damaged", JSON.stringify(failure));
+      await lineSaysConfigDamaged(world, "while running", false);
       await stopTwice(world, since);
+      await lineSaysConfigDamaged(world, "after stop sharing", true);
       await writeFile(app.configPath, world.good);
       await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry");
     });
@@ -136,6 +169,8 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await rm(app.configPath);
       const since = app.requests.length;
       await stopTwice(world, since);
+      await waitFor(async () => viewOf(app, world.linkId)?.failure !== null && viewOf(app, world.linkId)?.failure !== undefined, 10_000, "the stop has run once");
+      await lineSaysConfigDamaged(world, "after stop sharing", true);
       await mkdir(dirname(app.configPath), { recursive: true });
       await writeFile(app.configPath, world.good);
       await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry once the file is back");
@@ -150,8 +185,10 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await writeFile(app.configPath, JSON.stringify(broken));
       const since = app.requests.length;
       await app.store.record(S1, userItem("关联坏了之后说的"));
-      await waitFor(async () => viewOf(app, linkId) === undefined || viewOf(app, linkId)?.state === "failing", 10_000, "one run with the broken entry");
+      await waitFor(async () => viewOf(app, linkId)?.state === "failing", 10_000, "one run with the broken entry");
+      await lineSaysConfigDamaged(world, "with the broken entry", false);
       await stopTwice(world, since);
+      await lineSaysConfigDamaged(world, "after stop sharing", true);
       await writeFile(app.configPath, world.good);
       await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry");
     });
@@ -177,7 +214,47 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       assert.deepEqual(app.requests.slice(since).filter((request) => request.cmd === "mirror-push"), [], "an existing runtime picks up the pause: nothing is pushed");
       const failure = viewOf(app, linkId)?.failure;
       assert.ok(failure?.reason === "local" && failure.cause === "intents-unreadable", `paused, and says why (${JSON.stringify(failure)})`);
+      const view = viewOf(app, linkId);
+      assert.ok(view !== undefined);
+      const lines = await renderedShare(view);
+      assert.match(lines.en.state, /^Upload paused/, lines.en.state);
+      assert.match(lines.zh.state, /^暂停上传/, lines.zh.state);
       await rm(intentsPath(app), { recursive: true });
     });
+  });
+});
+
+/** 不用助手的那一半（Windows 也跑）：启动时 remote.json 就坏了，设置页那份快照与那一句；坏着的时候一次都不发 */
+describe("S3 · 启动时 remote.json 就坏了：设置页那一句（不经助手）", () => {
+  test("S3 · 启动时就坏了 · 设置快照 configUnreadable、那一句（中英）点出 remote.json；一次都没发、原件不动", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-s3-bare-"));
+    try {
+      const configPath = join(dir, "remote.json");
+      const spoiled = '{"hosts": [{"id": "cloud-1", 写坏';
+      await writeFile(configPath, spoiled);
+      const sent: string[] = [];
+      const exec: SshExecutor = async (request) => {
+        sent.push(request.target);
+        return { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
+      };
+      for (const call of ["call 1", "call 2"]) {
+        const service = new RemoteService({ configPath, exec, intervalMs: 25, heartbeatMs: 60_000, interconnect: createInterconnectSwitch(true) });
+        const pushed: (RemoteSnapshot | null)[] = [];
+        try {
+          service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
+          await waitFor(async () => pushed.length > 0, 10_000, `${call}: the settings snapshot is pushed`);
+        } finally {
+          service.stop();
+        }
+        const snapshot = pushed.at(-1) ?? null;
+        assert.equal(snapshot?.configUnreadable, true, `${call}: ${JSON.stringify(snapshot)}`);
+        const lines = await configUnreadableLines(true);
+        for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the line names remote.json: ${line}`);
+        assert.deepEqual(sent, [], `${call}: nothing was sent`);
+        assert.equal(await readFile(configPath, "utf8"), spoiled, `${call}: remote.json is left byte for byte`);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

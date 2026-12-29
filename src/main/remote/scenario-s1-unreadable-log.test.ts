@@ -23,6 +23,7 @@ import {
   meta,
   nextRun,
   outputId,
+  renderedShare,
   settled,
   userItem,
   viewOf,
@@ -65,7 +66,7 @@ async function syncNow(world: World): Promise<void> {
 }
 
 /** 读不出来的这一轮（第一次、第二次）之后：S1 的副本与产出原样、没有发出会删产出的请求、别的照传、关联不挂在同步中、没有留着的句柄 */
-async function heldBack(world: World, call: string, copyBefore: string, since: number): Promise<void> {
+async function heldBack(world: World, call: string, copyBefore: string, since: number, named = true): Promise<void> {
   const { app, linkId } = world;
   assert.deepEqual(filesSetsDropping(app.requests.slice(since), S1, outputId(world.report)), [], `${call}: no request that empties S1's outputs`);
   assert.deepEqual(await cloudOutputNames(app, linkId, S1), ["report.md"], `${call}: S1's outputs on the linked computer untouched`);
@@ -75,6 +76,21 @@ async function heldBack(world: World, call: string, copyBefore: string, since: n
   assert.notEqual(view?.state, "syncing", `${call}: the link is not left syncing (${JSON.stringify(view)})`);
   assert.equal(view?.pendingSessions, 0, `${call}: the pending count does not include S1`);
   assert.equal(world.faults.stillOpen(world.log), 0, `${call}: no handle on S1's log left open`);
+  if (named) await skippedNamed(world, call);
+  else assert.equal(view?.unreadableLogs, undefined, `${call}: a log that is known gone is not named as unreadable`);
+}
+
+const SKIPPED_FILE = `sessions/${S1.slice(0, 8)}….jsonl`;
+
+/** 跳过的那条在关联的视图上点名，界面那一行（中英）说出是哪份日志 */
+async function skippedNamed(world: World, call: string): Promise<void> {
+  const view = viewOf(world.app, world.linkId);
+  assert.ok(view !== undefined);
+  assert.deepEqual(view.unreadableLogs, [S1], `${call}: the view names the skipped session (${JSON.stringify(view)})`);
+  const lines = await renderedShare(view);
+  for (const [lang, rendered] of Object.entries(lines)) {
+    assert.ok(rendered.local.some((line) => line.includes(SKIPPED_FILE)), `${call}: the ${lang} line names ${SKIPPED_FILE} (${JSON.stringify(rendered)})`);
+  }
 }
 
 async function recovered(world: World): Promise<void> {
@@ -85,10 +101,13 @@ async function recovered(world: World): Promise<void> {
   await settled(app, linkId, "after the repair");
   assert.equal(viewOf(app, linkId)?.pendingSessions, 0);
   assert.equal(world.faults.stillOpen(world.log), 0, "no handle left open after the repair");
+  const view = viewOf(app, linkId);
+  assert.equal(view?.unreadableLogs, undefined, "after the repair nothing is named as skipped");
+  assert.deepEqual(view === undefined ? [] : (await renderedShare(view)).en.local, [], "and no line says so");
 }
 
 /** break_ 之后同步两次、修好、同步一次；break_ 返回修好的办法 */
-async function walk(world: World, break_: () => Promise<() => Promise<void>>): Promise<void> {
+async function walk(world: World, break_: () => Promise<() => Promise<void>>, named = true): Promise<void> {
   const { app, linkId } = world;
   const copyBefore = (await cloudCopy(app, linkId, S1))?.text ?? "";
   let since = app.requests.length;
@@ -96,10 +115,10 @@ async function walk(world: World, break_: () => Promise<() => Promise<void>>): P
   await app.store.record(S2, userItem("二之后"));
   await syncNow(world);
   await waitFor(async () => inSync(app, linkId, S2), 10_000, "call 1: S2 uploaded");
-  await heldBack(world, "call 1", copyBefore, since);
+  await heldBack(world, "call 1", copyBefore, since, named);
   since = app.requests.length;
   await syncNow(world);
-  await heldBack(world, "call 2", copyBefore, since);
+  await heldBack(world, "call 2", copyBefore, since, named);
   await repair();
   await recovered(world);
 }
@@ -214,7 +233,7 @@ describe("S1 · 一条共享会话的日志读不出来", { skip: POSIX_ONLY }, 
         await rename(world.log, `${world.log}.aside`);
         await appendFile(`${world.log}.aside`, extraLine());
         return async () => rename(`${world.log}.aside`, world.log);
-      });
+      }, false);
     });
   });
 

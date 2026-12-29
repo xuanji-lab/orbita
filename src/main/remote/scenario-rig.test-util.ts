@@ -10,13 +10,17 @@ import type * as Fs from "node:fs";
 import { join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { parseMirrorFilesIndex, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
+import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
+import { keepTakenBack } from "../comments/carry.ts";
+import { LocalCommentStore } from "../comments/local-store.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { createInterconnectSwitch, gateExecutor, type InterconnectSwitchControl } from "./interconnect-switch.ts";
 import { MirrorService } from "./mirror.ts";
+import { RemoteService } from "./service.ts";
 import { localOutputs, localOutputsDeps, outputIdOf } from "./mirror-files.ts";
 import { mirrorLine } from "./mirror-transform.ts";
 import type { SshExecResult, SshExecutor } from "./ssh-exec.ts";
@@ -54,12 +58,16 @@ export interface ScenarioApp {
   work: string;
   store: SessionStore;
   digests: StatusDigestStore;
+  /** 本机私人评论（生产里那一份）：上传服务删副本之前把副本上的评论收进这里 */
+  localComments: LocalCommentStore;
   mirror: MirrorService;
   views: CloudLinkView[];
   /** 每次助手调用，按先后（含 ensureHelper 之外的全部 --stdin 请求） */
   requests: SentRequest[];
   offline: boolean;
   interconnect: InterconnectSwitchControl;
+  /** 经总开关的那一个执行器（生产里所有服务共用的那种），测试另起的服务也用它 */
+  exec: SshExecutor;
   /** 本机钩子转给摘要与上传服务之前先调（同步）：测试在「日志刚整份换掉」那一刻插一件事 */
   interpose: { logReplaced?: (id: string) => void };
   /** 应用重启：新的 SessionStore、StatusDigestStore、上传服务（读盘重建），并 start */
@@ -131,6 +139,7 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
     return rig.exec(request);
   };
   const gated = gateExecutor(app.interconnect, exec);
+  app.exec = gated;
   app.boot = async () => {
     let current: MirrorService | null = null;
     const digests = new StatusDigestStore(sessionsDir, { persistDelayMs: 5 });
@@ -173,11 +182,13 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
           ),
           owner,
         ),
+      takeBack: (link, notes) => keepTakenBack(app.localComments, notes, link, null),
       tuning: { ...FAST, ...options.tuning },
     });
     current = mirror;
     app.store = store;
     app.digests = digests;
+    app.localComments = new LocalCommentStore(join(rig.root, "local", "comments.json"));
     app.mirror = mirror;
     await mirror.start();
   };
@@ -265,6 +276,48 @@ export function filesSetsDropping(requests: readonly SentRequest[], sessionId: s
 
 export function outputId(path: string): string {
   return outputIdOf(path);
+}
+
+type Messages = { readonly share: unknown };
+
+interface ShareText {
+  shareStateLine: (link: CloudLinkView, now: number, t: Messages) => string;
+  shareLocalLines: (link: CloudLinkView, t: Messages) => string[];
+}
+
+/** 一条关联在两种语言下界面上的那几行：state = 状态那一行，local = 「留着 / 先不传」那几行 */
+export interface RenderedShare {
+  state: string;
+  local: string[];
+}
+
+export async function renderedShare(view: CloudLinkView): Promise<{ en: RenderedShare; zh: RenderedShare }> {
+  const text = await rendererModule<ShareText>("shell/share-text.ts");
+  const { en } = await rendererModule<{ en: Messages }>("messages-en.ts");
+  const { zh } = await rendererModule<{ zh: Messages }>("messages-zh.ts");
+  const render = (t: Messages): RenderedShare => ({ state: text.shareStateLine(view, Date.now(), t), local: text.shareLocalLines(view, t) });
+  return { en: render(en), zh: render(zh) };
+}
+
+/** 设置页与侧栏用的快照（RemoteService，接法同 index.ts）推出来的第一份：读 remote.json 读不出来时它带 configUnreadable */
+export async function settingsSnapshot(app: ScenarioApp): Promise<RemoteSnapshot | null> {
+  const service = new RemoteService({ configPath: app.configPath, exec: app.exec, intervalMs: 25, heartbeatMs: 60_000, interconnect: app.interconnect });
+  const pushed: (RemoteSnapshot | null)[] = [];
+  try {
+    service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
+    await waitFor(async () => pushed.length > 0, 10_000, "the settings snapshot is pushed");
+    return pushed.at(-1) ?? null;
+  } finally {
+    service.stop();
+  }
+}
+
+/** 那几处「还没有……」在 remote.json 读不出来时换成的那一句（中英） */
+export async function configUnreadableLines(unreadable: boolean): Promise<{ en: string; zh: string }> {
+  const { remoteEmptyLine } = await rendererModule<{ remoteEmptyLine: (unreadable: boolean, empty: string, t: Messages) => string }>("features/remote/config-unreadable.ts");
+  const { en } = await rendererModule<{ en: Messages }>("messages-en.ts");
+  const { zh } = await rendererModule<{ zh: Messages }>("messages-zh.ts");
+  return { en: remoteEmptyLine(unreadable, "", en), zh: remoteEmptyLine(unreadable, "", zh) };
 }
 
 /** 界面那一侧的纯函数（渲染进程的源码不在主进程的类型工程里）：按路径在运行时载入，类型由调用方给出 */

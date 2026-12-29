@@ -4,24 +4,14 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { CloudLinkView } from "../../shared/remote-setup.ts";
-import { HELPER_SOURCE } from "./helper.ts";
-import { POSIX_ONLY, waitFor } from "./test-rig.ts";
-import { ME, S1, WS_SHARED, copiesDir, inSync, linkWorkspace, makeScenarioApp, meta, rendererModule, settled, userItem, viewOf } from "./scenario-rig.test-util.ts";
-
-type Messages = { readonly share: unknown };
-
-async function shareLines(view: CloudLinkView): Promise<string[]> {
-  const { shareStateLine } = await rendererModule<{ shareStateLine: (link: CloudLinkView, now: number, t: Messages) => string }>("shell/share-text.ts");
-  const { en } = await rendererModule<{ en: Messages }>("messages-en.ts");
-  const { zh } = await rendererModule<{ zh: Messages }>("messages-zh.ts");
-  return [shareStateLine(view, Date.now(), en), shareStateLine(view, Date.now(), zh)];
-}
+import type { RemoteSessionEditResult } from "../../shared/remote-sessions.ts";
+import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
+import { deleteRemoteSession, sessionEditFailure } from "./session-edit.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
+import { POSIX_ONLY, makeTestRig, waitFor } from "./test-rig.ts";
+import { ME, S1, WS_SHARED, copiesDir, inSync, linkWorkspace, makeScenarioApp, meta, renderedShare, rendererModule, settled, userItem, viewOf } from "./scenario-rig.test-util.ts";
 
 const SAM = "bb".repeat(16);
 const WS = "ws-0123456789ab";
@@ -41,18 +31,17 @@ interface Box {
   home: string;
   shared: string;
   ws: string;
+  exec: SshExecutor;
   run: (cmd: string, args: Record<string, unknown>) => Promise<Reply>;
 }
 
+/** 互联电脑 = test-rig 的临时 HOME，助手经 ensureHelper 装上、经 rig 的执行器调（同客户端的路） */
 async function withBox(body: (box: Box) => Promise<void>): Promise<void> {
-  const root = await mkdtemp(join(realpathSync(tmpdir()), "orbita-s4-"));
-  const home = join(root, "home");
-  const shared = join(home, ".orbita-shared");
-  const ws = join(home, "ws");
-  const helperPath = join(root, "helper.py");
+  const rig = await makeTestRig();
+  const shared = join(rig.home, ".orbita-shared");
+  const ws = join(rig.home, "ws");
   await mkdir(ws, { recursive: true });
   await mkdir(shared, { recursive: true });
-  await writeFile(helperPath, HELPER_SOURCE, "utf8");
   await writeFile(
     join(shared, "people.json"),
     JSON.stringify({
@@ -63,26 +52,34 @@ async function withBox(body: (box: Box) => Promise<void>): Promise<void> {
     }),
   );
   await writeFile(join(shared, "workspaces.json"), JSON.stringify({ workspaces: [{ id: WS, dir: ws, name: "ws", createdBy: { id: ME }, createdAt: 1 }] }));
-  const run = (cmd: string, args: Record<string, unknown>): Promise<Reply> =>
-    new Promise((resolve, reject) => {
-      const child = spawn("python3", [helperPath, "--stdin"], { env: { PATH: "/usr/bin:/bin", HOME: home } });
-      let stdout = "";
-      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
-      child.on("error", reject);
-      child.on("close", () => {
-        const line = stdout.split("\n").filter((each) => each.trim() !== "").at(-1) ?? "";
-        try {
-          resolve(JSON.parse(line) as Reply);
-        } catch {
-          reject(new Error(`helper printed no JSON: ${stdout}`));
-        }
-      });
-      child.stdin.end(`${JSON.stringify({ cmd, args })}\n`);
-    });
   try {
-    await body({ home, shared, ws, run });
+    const helper = await ensureHelper(rig.exec, "local");
+    const run = async (cmd: string, args: Record<string, unknown>): Promise<Reply> => {
+      const result = await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: 30_000 });
+      return JSON.parse(result.stdout.split("\n").filter((line) => line.trim() !== "").at(-1) ?? "") as Reply;
+    };
+    await body({ home: rig.home, shared, ws, exec: rig.exec, run });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rig.cleanup();
+  }
+}
+
+type Messages = { readonly linkedEdit: unknown };
+
+/** 删互联会话没删成时界面那一句（中英） */
+async function sessionFailedLines(result: Extract<RemoteSessionEditResult, { ok: false }>): Promise<string[]> {
+  const { sessionFailedLine } = await rendererModule<{ sessionFailedLine: (result: Extract<RemoteSessionEditResult, { ok: false }>, computer: string, t: Messages) => string }>("shell/share-text.ts");
+  const { en } = await rendererModule<{ en: Messages }>("messages-en.ts");
+  const { zh } = await rendererModule<{ zh: Messages }>("messages-zh.ts");
+  return [sessionFailedLine(result, "Lab box", en), sessionFailedLine(result, "Lab box", zh)];
+}
+
+async function deleteThroughClient(box: Box, sessionId: string): Promise<RemoteSessionEditResult> {
+  try {
+    await deleteRemoteSession(box.exec, "local", { sessionId, identityId: ME });
+    return { ok: true };
+  } catch (error) {
+    return sessionEditFailure(error);
   }
 }
 
@@ -126,12 +123,14 @@ describe("S4 · subs.json 坏了", { skip: POSIX_ONLY }, () => {
       const subs = await agentParent(box);
       await writeFile(subs, '{"subs": [');
       for (const call of ["call 1", "call 2"]) {
-        const reply = await box.run("session-delete", { identityId: ME, sessionId: PARENT });
-        refusedNaming(reply, new RegExp(`agent/${PARENT}/subs\\.json`));
+        const result = await deleteThroughClient(box, PARENT);
+        assert.ok(!result.ok && result.failure === "unreadable", `${call}: refused as unreadable (${JSON.stringify(result)})`);
+        assert.equal(result.file, `agent/${PARENT}/subs.json`, `${call}: the result names the file`);
+        for (const line of await sessionFailedLines(result)) assert.ok(line.includes(`~/.orbita-shared/agent/${PARENT}/subs.json`), `${call}: the line names the file: ${line}`);
         assert.ok(await readFile(join(box.shared, "agent", PARENT, "log.jsonl"), "utf8").then(() => true, () => false), `${call}: the parent stays`);
       }
       await writeFile(subs, JSON.stringify({ subs: [SUB_ENTRY] }));
-      ok(await box.run("session-delete", { identityId: ME, sessionId: PARENT }));
+      assert.deepEqual(await deleteThroughClient(box, PARENT), { ok: true }, "deleted once repaired");
       assert.equal(await readFile(join(box.shared, "agent", PARENT, "log.jsonl"), "utf8").then(() => true, () => false), false, "deleted once repaired");
     });
   });
@@ -174,7 +173,7 @@ describe("S4 · parked-comments.json 坏了", { skip: POSIX_ONLY }, () => {
     });
   });
 
-  test("S4 · parked-comments.json 坏了、停止共享 · 第一次、第二次：副本留着，那一行点出这份文件、不说已停止、不说过一会儿再试 · 修好之后在普通重试里删掉", async () => {
+  test("S4 · parked-comments.json 坏了、停止共享 · 第一次、第二次：副本留着，那一行点出这份文件、说副本还没删、不说过一会儿再试 · 修好之后在普通重试里删掉", async () => {
     const app = await makeScenarioApp({ tuning: { slowRetryMs: 400 } });
     try {
       await app.store.ensureSession(meta(S1, WS_SHARED, app.work));
@@ -185,7 +184,7 @@ describe("S4 · parked-comments.json 坏了", { skip: POSIX_ONLY }, () => {
       const parked = join(app.rig.home, ".orbita-shared", "parked-comments.json");
       await writeFile(parked, "{坏了");
       const linkFile = join(copiesDir(app, linkId), "link.json");
-      const lines: string[] = [];
+      const lines: { en: string; zh: string }[] = [];
       for (const call of ["call 1", "call 2"]) {
         const result = await app.mirror.unlink({ localWorkspaceId: WS_SHARED });
         assert.equal(result.ok && result.deleted, false, `${call}: not reported as deleted (${JSON.stringify(result)})`);
@@ -193,16 +192,19 @@ describe("S4 · parked-comments.json 坏了", { skip: POSIX_ONLY }, () => {
         const view = viewOf(app, linkId);
         assert.ok(view !== undefined, `${call}: the link is still listed`);
         assert.equal(view.state, "pending-unlink", `${call}: ${JSON.stringify(view)}`);
-        assert.equal(view.failure?.reason, "damaged", `${call}: ${JSON.stringify(view.failure)}`);
-        assert.match(view.failure.detail, /parked-comments\.json/, `${call}: the view carries the file name`);
-        lines.push(...(await shareLines(view)));
+        assert.ok(view.failure?.reason === "damaged" && view.failure.file === "parked-comments.json", `${call}: the view names the file (${JSON.stringify(view.failure)})`);
+        const rendered = await renderedShare(view);
+        lines.push({ en: rendered.en.state, zh: rendered.zh.state });
       }
       await writeFile(parked, JSON.stringify({ v: 1, notes: [] }));
       await waitFor(async () => readFile(linkFile, "utf8").then(() => false, () => true), 10_000, "the withdrawal completes within the ordinary retry");
-      for (const line of lines) {
-        assert.match(line, /parked-comments\.json/, `the line names the file: ${line}`);
-        assert.doesNotMatch(line, /tries again later|过一会儿再试/, `no promise of a retry the user can't see: ${line}`);
-        assert.doesNotMatch(line, /^Sharing stopped|^已停止共享/, `not "stopped" while the copy is still there: ${line}`);
+      for (const { en, zh } of lines) {
+        for (const line of [en, zh]) {
+          assert.ok(line.includes("~/.orbita-shared/parked-comments.json"), `the line names the file: ${line}`);
+          assert.doesNotMatch(line, /tries again later|过一会儿再试/, `no promise of a retry the user can't see: ${line}`);
+        }
+        assert.match(en, /isn't deleted yet/, `the line says the copy is still there: ${en}`);
+        assert.match(zh, /还没删/, `the line says the copy is still there: ${zh}`);
       }
     } finally {
       await app.cleanup();
