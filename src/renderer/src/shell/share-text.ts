@@ -47,7 +47,7 @@ export function shareHeldLine(link: CloudLinkView, t: Messages): string | null {
   const ids = link.heldBy ?? [];
   const first = ids[0];
   if (first === undefined) return null;
-  return t.share.held(link.computerName, `${first}.meta.json`, ids.length - 1);
+  return t.share.held(link.computerName, `sessions/${first.slice(0, 8)}….meta.json`, ids.length - 1);
 }
 
 /** 改名 / 删掉互联会话没做成的那一句：那边一份记录读不出来、又说得出是哪份时点名它 */

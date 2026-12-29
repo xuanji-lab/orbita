@@ -133,8 +133,8 @@ describe("那边一份记录读不出来、说得出是哪份：点名那份文�
   });
   it("删互联会话：那边的 unreadable 说得出文件时点名，说不出时照旧一句", () => {
     const failed = { ok: false, failure: "unreadable", detail: "x", file: "sessions.json" } as const;
-    strictEqual(sessionFailedLine(failed, "Lab box", zh), "Lab box 上的 ~/.orbita-shared/sessions.json 读不出来，什么都没删；这条会话和它的子会话都还在。到那台电脑上修好或移走它。");
-    strictEqual(sessionFailedLine(failed, "Lab box", en), "~/.orbita-shared/sessions.json on Lab box can't be read, so nothing was deleted. The session and its sub-sessions are still there. Fix or move it on that computer.");
+    strictEqual(sessionFailedLine(failed, "Lab box", zh), "没删：Lab box 上的 ~/.orbita-shared/sessions.json 读不出来。到那台电脑上修好或移走它。");
+    strictEqual(sessionFailedLine(failed, "Lab box", en), "Not deleted: ~/.orbita-shared/sessions.json on Lab box can't be read. Fix or move it on that computer.");
     strictEqual(sessionFailedLine({ ok: false, failure: "unreadable", detail: "x" }, "Lab box", zh), zh.linkedEdit.sessionFailed.unreadable("Lab box"));
     strictEqual(sessionFailedLine({ ok: false, failure: "missing", detail: "x" }, "Lab box", en), en.linkedEdit.sessionFailed.missing("Lab box"));
   });
@@ -152,10 +152,10 @@ describe("本机一份会话记录读不出来而留在那边的东西：那一�
   it("一份 / 几份 / 没有", () => {
     const id = "11111111-1111-4111-8111-111111111111";
     const other = "22222222-2222-4222-8222-222222222222";
-    strictEqual(shareHeldLine(link({ heldBy: [id] }), zh), `本机有任务的记录读不出来（${id}.meta.json），它可能还用着的副本和产出先留在 Lab box 上；修好或移走它就接着清理。`);
-    strictEqual(shareHeldLine(link({ heldBy: [id, other] }), zh), `本机有任务的记录读不出来（${id}.meta.json 等 2 个），它可能还用着的副本和产出先留在 Lab box 上；修好或移走它就接着清理。`);
-    strictEqual(shareHeldLine(link({ heldBy: [id] }), en), `A task record on this computer can't be read (${id}.meta.json), so copies and outputs it may still use stay on Lab box; fix or move it and the cleanup continues.`);
-    strictEqual(shareHeldLine(link({ heldBy: [id, other] }), en), `A task record on this computer can't be read (${id}.meta.json and 1 more), so copies and outputs it may still use stay on Lab box; fix or move it and the cleanup continues.`);
+    strictEqual(shareHeldLine(link({ heldBy: [id] }), zh), "本机 sessions/11111111….meta.json 记录读不出来，Lab box 上该清的先留着。修好或移走就接着清。");
+    strictEqual(shareHeldLine(link({ heldBy: [id, other] }), zh), "本机 sessions/11111111….meta.json 等 2 份记录读不出来，Lab box 上该清的先留着。修好或移走就接着清。");
+    strictEqual(shareHeldLine(link({ heldBy: [id] }), en), "sessions/11111111….meta.json on this computer can't be read, so cleanup on Lab box is on hold. Fix or move it and cleanup continues.");
+    strictEqual(shareHeldLine(link({ heldBy: [id, other] }), en), "sessions/11111111….meta.json and 1 more on this computer can't be read, so cleanup on Lab box is on hold. Fix or move it and cleanup continues.");
     strictEqual(shareHeldLine(link({}), zh), null);
     strictEqual(shareHeldLine(link({ heldBy: [] }), en), null);
   });
@@ -169,7 +169,7 @@ describe("本机一份会话记录读不出来而留在那边的东西：那一�
 
 describe("共享这一步：本机 remote.json 读不出来时回 config-damaged，不说「不在了」", () => {
   it("两种语言", () => {
-    strictEqual(zh.share.failed["config-damaged"]("Lab box"), "本机的互联设置读不出来，没有共享。");
-    strictEqual(en.share.failed["config-damaged"]("Lab box"), "This computer's interconnect settings can't be read; nothing was shared.");
+    strictEqual(zh.share.failed["config-damaged"]("Lab box"), "本机的互联设置（remote.json）读不出来，没有共享。");
+    strictEqual(en.share.failed["config-damaged"]("Lab box"), "This computer's interconnect settings (remote.json) can't be read; nothing was shared.");
   });
 });
