@@ -6,9 +6,12 @@
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { StatusDigestStore } from "./status-digest.ts";
 import { SessionStore } from "./store.ts";
 import {
@@ -207,5 +210,171 @@ describe("StatusDigestStore", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     const onDisk = JSON.parse(await readFile(join(dir, `${CHILD}.status.json`), "utf8")) as { state: StatusDigestState };
     assertSameDigest(onDisk.state, await expectedState(dir, CHILD), "落盘");
+  });
+});
+
+describe("StatusDigestStore：读不出来的那一次不记下，之后每一次都还是不知道，直到读得出来", () => {
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const realCreateReadStream = fsc.createReadStream;
+  /** 日志路径 → 读它时报的错；afterBytes = 先照实给出这么多字节再报（读到一半坏了） */
+  const failing = new Map<string, { error: () => Error; afterBytes?: number }>();
+  const reads = new Map<string, number>();
+  const ioError = (code: string, path: string): Error => Object.assign(new Error(`${code}: resource busy or locked, read '${path}'`), { code, syscall: "read", path });
+  const breakRead = (path: string, how: { error: () => Error; afterBytes?: number }): void => {
+    failing.set(path, how);
+    fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
+      const key = String(path);
+      reads.set(key, (reads.get(key) ?? 0) + 1);
+      const fault = failing.get(key);
+      if (fault === undefined) return realCreateReadStream(path, options);
+      const start = typeof options === "object" && typeof options.start === "number" ? options.start : 0;
+      const head = fault.afterBytes === undefined ? Buffer.alloc(0) : readFileSync(key).subarray(start, start + fault.afterBytes);
+      let given = head.length === 0;
+      return new Readable({
+        read() {
+          if (!given) {
+            given = true;
+            this.push(head);
+            return;
+          }
+          this.destroy(fault.error());
+        },
+      });
+    }) as typeof realCreateReadStream;
+    syncBuiltinESMExports();
+  };
+  const mend = (): void => {
+    failing.clear();
+    fsc.createReadStream = realCreateReadStream;
+    syncBuiltinESMExports();
+  };
+
+  let dir = "";
+  let store: StatusDigestStore;
+  const logOf = (id: string): string => join(dir, `${id}.jsonl`);
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-unknown-"));
+    store = new StatusDigestStore(dir, { persistDelayMs: 5 });
+    reads.clear();
+  });
+  afterEach(async () => {
+    mend();
+    await store.flush().catch(() => undefined);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("空日志、没有 status.json、读的时候被独占（EBUSY）：连着两次都是 unknown，状态卡两次都报错，不是空摘要；放开后同一个 store 回真的摘要", async () => {
+    await writeLog(dir, ID, []);
+    breakRead(logOf(ID), { error: () => ioError("EBUSY", logOf(ID)) });
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown", "第二次也不知道");
+    store.touch(ID);
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown", "touch 之后也不知道");
+    await assert.rejects(store.digests([ID]), /EBUSY/);
+    await assert.rejects(store.digests([ID]), /EBUSY/, "状态卡第二次也不是空摘要");
+    assert.ok((reads.get(logOf(ID)) ?? 0) >= 4, "每一次都重新去读");
+    mend();
+    const records = [user("放开之后", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)];
+    await writeLog(dir, ID, records);
+    const back = (await store.outputDigests([ID]))[ID];
+    assert.ok(back !== null && back !== undefined && back !== "unknown");
+    assertSameDigest(back, await expectedState(dir, ID), "放开之后");
+  });
+
+  test("非空日志被独占：两次都是 unknown；放开后回真的摘要", async () => {
+    await writeLog(dir, ID, [user("有内容", 1000), fileTurn(["/w/b.md"], 1001)]);
+    breakRead(logOf(ID), { error: () => ioError("EBUSY", logOf(ID)) });
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+    mend();
+    const back = (await store.outputDigests([ID]))[ID];
+    assert.ok(back !== null && back !== undefined && back !== "unknown");
+    assertSameDigest(back, await expectedState(dir, ID), "放开之后");
+    assert.equal(back.meta.records, 2);
+  });
+
+  test("日志的位置上是个目录（没有 status.json / 有、且记的偏移恰好等于目录的 size，同 Windows 上 size 0）：连着两次 unknown；换回日志后回真的摘要", async () => {
+    for (const withStatus of [false, true]) {
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(dir, { recursive: true });
+      const fresh = new StatusDigestStore(dir, { persistDelayMs: 5 });
+      await writeLog(dir, ID, []);
+      await rm(logOf(ID));
+      await mkdir(logOf(ID));
+      const label = withStatus ? "status.json 在" : "status.json 没有";
+      if (withStatus) {
+        const state = foldStatusRecords([fileTurn(["/w/stale.md"], 900)]);
+        await writeFile(join(dir, `${ID}.status.json`), JSON.stringify({ version: 1, logOffset: (await stat(logOf(ID))).size, state }));
+      }
+      assert.equal((await fresh.outputDigests([ID]))[ID], "unknown", `${label}：第一次`);
+      assert.equal((await fresh.outputDigests([ID]))[ID], "unknown", `${label}：第二次`);
+      await rm(logOf(ID), { recursive: true });
+      await writeLog(dir, ID, [user("回来了", 1000), fileTurn(["/w/c.md"], 1001)]);
+      const back = (await fresh.outputDigests([ID]))[ID];
+      assert.ok(back !== null && back !== undefined && back !== "unknown");
+      assertSameDigest(back, await expectedState(dir, ID), "换回日志之后");
+      await fresh.flush();
+    }
+  });
+
+  test("增量补扫读到一半坏了：之后读得出来时摘要恰好等于日志，折了一半的那几行不重复算", async () => {
+    await writeLog(dir, ID, [user("第一句", 1000)]);
+    await store.outputDigests([ID]);
+    const first = (await stat(logOf(ID))).size;
+    const more = [fileTurn(["/w/one.md"], 1001), user("又一句", 1002), fileTurn(["/w/two.md"], 1003)];
+    const text = more.map((record) => JSON.stringify(record)).join("\n") + "\n";
+    await appendFile(logOf(ID), text, "utf8");
+    breakRead(logOf(ID), { error: () => ioError("EIO", logOf(ID)), afterBytes: Buffer.byteLength(JSON.stringify(more[0])) + 1 });
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+    mend();
+    const back = (await store.outputDigests([ID]))[ID];
+    assert.ok(back !== null && back !== undefined && back !== "unknown");
+    const expected = await expectedState(dir, ID);
+    assertSameDigest(back, expected, "坏了一半之后");
+    assert.equal(back.meta.records, expected.meta.records, "记录数不重复");
+    assert.ok(first > 0);
+  });
+
+  test("读的时候出的是程序错（TypeError，不是 errno）：照抛，不吞成 unknown", async () => {
+    await writeLog(dir, ID, [user("你好", 1000)]);
+    breakRead(logOf(ID), { error: () => new TypeError("chunk.indexOf is not a function") });
+    await assert.rejects(store.outputDigests([ID]), TypeError);
+    await assert.rejects(store.outputDigests([ID]), TypeError);
+  });
+});
+
+describe("StatusDigestStore 守卫：读盘只经 refresh 一处，读失败的那一次在那里整个忘掉", () => {
+  const source = readFileSync(new URL("./status-digest.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  /** 类里每个成员（两格缩进的方法签名起头）到下一个成员之前的源码 */
+  const members = new Map<string, string>();
+  let current: string | null = null;
+  for (const line of source.split("\n")) {
+    const head = /^  (?:private |static |readonly )*(?:async )?([A-Za-z]\w*)\(/.exec(line);
+    if (head?.[1] !== undefined) {
+      current = head[1];
+      members.set(current, "");
+    }
+    if (current !== null) members.set(current, `${members.get(current) ?? ""}${line}\n`);
+  }
+  const callers = (callee: string): string[] => [...members].filter(([name, body]) => name !== callee && body.includes(`this.${callee}(`)).map(([name]) => name).sort();
+
+  test("ensureLoaded 只由 refresh 调；catchUp 只由 refresh 与 ensureLoaded（装载里的补扫）调；recompute 只在装载与补扫里", () => {
+    assert.ok(members.size > 10, "认出了类的成员");
+    assert.deepEqual(callers("ensureLoaded"), ["refresh"]);
+    assert.deepEqual(callers("catchUp"), ["ensureLoaded", "refresh"]);
+    assert.deepEqual(callers("recompute"), ["catchUp", "ensureLoaded"]);
+  });
+
+  test("对外取摘要的入口都走 refresh；refresh 的 catch 把这条会话打回没装载过再抛", () => {
+    for (const name of ["touch", "digests", "outputDigests"]) assert.ok(members.get(name)?.includes("this.refresh("), name);
+    const refresh = members.get("refresh") ?? "";
+    const caught = refresh.slice(refresh.indexOf("catch"));
+    assert.ok(caught.includes("entry.loaded = false") && caught.includes("throw"), "catch 里忘掉并照抛");
+  });
+
+  test("outputDigests 只把系统报的读错当成 unknown（ioErrorCode），不是一律吞", () => {
+    const body = members.get("outputDigests") ?? "";
+    assert.ok(body.includes("ioErrorCode("));
+    assert.ok(!/catch\s*\{/.test(body), "没有不看原因的 catch");
   });
 });

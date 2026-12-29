@@ -33,7 +33,7 @@ import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { headStringField, scanJsonlLines, timeSlicer } from "../jsonl-scan.ts";
-import { isNotFound, isReadableDir } from "../fs-errors.ts";
+import { ioErrorCode, isNotFound, isReadableDir } from "../fs-errors.ts";
 import {
   emptyStatusDigestState,
   foldStatusRecord,
@@ -143,9 +143,26 @@ export class StatusDigestStore {
    */
   touch(id: string): void {
     if (!isSessionId(id)) return;
-    void this.enqueue(id, async (entry) => {
-      await this.ensureLoaded(id, entry);
-      await this.catchUp(id, entry);
+    void this.refresh(id);
+  }
+
+  /**
+   * 补到最新。只有读成功了才算数：装载或补扫中途出错，这条会话整个回到「没装载过」（内存里折了一半的、
+   * 当时的指纹都不要），错照抛；下一次从盘上重新来，读得出来就是真的摘要，不用重启。读不出来绝不记成空摘要
+   */
+  private refresh(id: string): Promise<void> {
+    return this.enqueue(id, async (entry) => {
+      try {
+        await this.ensureLoaded(id, entry);
+        await this.catchUp(id, entry);
+      } catch (cause) {
+        entry.state = emptyStatusDigestState();
+        entry.logOffset = 0;
+        entry.loaded = false;
+        entry.dirty = false;
+        entry.logMissing = false;
+        throw cause;
+      }
     });
   }
 
@@ -161,10 +178,7 @@ export class StatusDigestStore {
           out[id] = null;
           return;
         }
-        await this.enqueue(id, async (entry) => {
-          await this.ensureLoaded(id, entry);
-          await this.catchUp(id, entry);
-        });
+        await this.refresh(id);
         const entry = this.entries.get(id);
         if (entry === undefined) {
           out[id] = null;
@@ -194,11 +208,9 @@ export class StatusDigestStore {
           return;
         }
         try {
-          await this.enqueue(id, async (entry) => {
-            await this.ensureLoaded(id, entry);
-            await this.catchUp(id, entry);
-          });
-        } catch {
+          await this.refresh(id);
+        } catch (cause) {
+          if (ioErrorCode(cause) === null) throw cause;
           out[id] = "unknown";
           return;
         }
@@ -279,29 +291,35 @@ export class StatusDigestStore {
   /** 首次摸：读 status.json，按指纹决定信任 / 增量补 / 重算 */
   private async ensureLoaded(id: string, entry: Entry): Promise<void> {
     if (entry.loaded) return;
-    entry.loaded = true;
-    const logSize = await stat(this.logPath(id))
-      .then((s) => s.size)
-      .catch((cause: unknown) => {
-        if (isNotFound(cause)) return null;
-        throw cause;
-      });
+    const logSize = await this.logSize(id);
     if (logSize === null) {
       // 没有日志（新会话还没说话 / 会话已删——digests 另判 gone / 日志暂时不在）：有上次记下的就先用它
       entry.logMissing = true;
       const kept = await this.readStatusFile(id);
       entry.state = kept?.state ?? emptyStatusDigestState();
       entry.logOffset = kept?.logOffset ?? 0;
-      return;
+    } else {
+      const parsed = await this.readStatusFile(id);
+      if (parsed === null || parsed.logOffset > logSize) await this.recompute(id, entry);
+      else {
+        entry.state = parsed.state;
+        entry.logOffset = parsed.logOffset;
+        if (logSize > parsed.logOffset) await this.catchUp(id, entry);
+      }
     }
-    const parsed = await this.readStatusFile(id);
-    if (parsed === null || parsed.logOffset > logSize) {
-      await this.recompute(id, entry);
-      return;
-    }
-    entry.state = parsed.state;
-    entry.logOffset = parsed.logOffset;
-    if (logSize > parsed.logOffset) await this.catchUp(id, entry);
+    entry.loaded = true;
+  }
+
+  /** null = 日志不在（ENOENT）。它的位置上是目录或别的不是普通文件的东西：同读不出来，抛（Windows 上目录的 size 是 0，不能当成空日志） */
+  private async logSize(id: string): Promise<number | null> {
+    const path = this.logPath(id);
+    const info = await stat(path).catch((cause: unknown) => {
+      if (isNotFound(cause)) return null;
+      throw cause;
+    });
+    if (info === null) return null;
+    if (!info.isFile()) throw Object.assign(new Error(`${path} is not a regular file`), { code: info.isDirectory() ? "EISDIR" : "EINVAL", syscall: "stat", path });
+    return info.size;
   }
 
   private async readStatusFile(id: string): Promise<{ logOffset: number; state: StatusDigestState } | null> {
@@ -332,12 +350,7 @@ export class StatusDigestStore {
    */
   private async catchUp(id: string, entry: Entry): Promise<void> {
     const path = this.logPath(id);
-    const size = await stat(path)
-      .then((s) => s.size)
-      .catch((cause: unknown) => {
-        if (isNotFound(cause)) return null;
-        throw cause;
-      });
+    const size = await this.logSize(id);
     entry.logMissing = size === null;
     if (size === null) return; // 日志没了（会话刚删、暂时不在）：保持现状，remove 会收
     if (size < entry.logOffset) {

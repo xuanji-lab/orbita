@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
@@ -181,6 +182,59 @@ describe("日志此刻读不出来（同步盘改名、备份工具挪走、盘�
     const result = await syncSessionFiles({ sessionId: S, local: out, cloud, call: (async (cmd: string) => (calls.push(cmd), {})) as FilesSyncCall, budget: 1e9 });
     assert.deepEqual(calls, []);
     assert.deepEqual(result.index, cloud);
+  });
+});
+
+describe("日志读不出来的那一次不被记成「没有产出」：第二次、第三次对账也一项不删", () => {
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const realCreateReadStream = fsc.createReadStream;
+  const lockedLogs = new Set<string>();
+  const lock = (path: string): void => {
+    lockedLogs.add(path);
+    fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
+      const key = String(path);
+      if (!lockedLogs.has(key)) return realCreateReadStream(path, options);
+      return new Readable({
+        read() {
+          this.destroy(Object.assign(new Error(`EBUSY: resource busy or locked, open '${key}'`), { code: "EBUSY", syscall: "open", path: key }));
+        },
+      });
+    }) as typeof realCreateReadStream;
+    syncBuiltinESMExports();
+  };
+  const unlock = (): void => {
+    lockedLogs.clear();
+    fsc.createReadStream = realCreateReadStream;
+    syncBuiltinESMExports();
+  };
+  afterEach(unlock);
+
+  const spoils: readonly (readonly [string, string, (log: string) => Promise<void>, (log: string) => Promise<void>])[] = [
+    ["空日志被独占（EBUSY）", "", async (log) => lock(log), async () => unlock()],
+    ["非空日志被独占（EBUSY）", `${JSON.stringify({ role: "user", id: "u-1", timestamp: 1, content: [{ type: "text", text: "做一份报告" }] })}\n`, async (log) => lock(log), async () => unlock()],
+    ["日志的位置上是个目录", "", async (log) => (await rm(log), await mkdir(log)), async (log) => (await rm(log, { recursive: true }), await writeFile(log, ""))],
+  ];
+  for (const [how, text, spoil, repair] of spoils) test(`${how}、没有 status.json：同一个摘要 store 连着三轮都回 DIGEST_UNKNOWN，一次 mirror-files-set 都不发、index 原样；修好不重启就照常`, async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    const log = join(dir, `${S}.jsonl`);
+    await writeFile(join(dir, `${S}.meta.json`), "{}");
+    await writeFile(log, text);
+    await spoil(log);
+    const digests = new StatusDigestStore(dir);
+    const deps = localOutputsDeps(digests, async () => [], async () => [work]);
+    const cloud: MirrorFilesIndex = { v: 1, files: [{ id: outputIdOf(join(work, "report.md")), name: "report.md", kind: "doc", size: 6, mtime: 1, sha256: "a".repeat(64), by: null }] };
+    for (const round of [1, 2, 3]) {
+      const out = await localOutputs(deps, meta(S, "主"));
+      assert.deepEqual(out, [DIGEST_UNKNOWN], `第 ${String(round)} 轮`);
+      const calls: string[] = [];
+      const result = await syncSessionFiles({ sessionId: S, local: out, cloud, call: (async (cmd: string) => (calls.push(cmd), {})) as FilesSyncCall, budget: 1e9 });
+      assert.deepEqual(calls, [], `第 ${String(round)} 轮不发空的 mirror-files-set`);
+      assert.deepEqual(result.index, cloud);
+    }
+    await repair(log);
+    const back = (await digests.outputDigests([S]))[S];
+    assert.ok(back !== null && back !== undefined && back !== "unknown", "读得出来之后同一个 store 回真的摘要");
   });
 });
 
