@@ -243,6 +243,92 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
     }
   });
 
+  /** 运行着时 remote.json 被移走、停止共享记进了意图（连同整条关联），然后应用退出：下次启动时就是「不在、记着一条停止共享」 */
+  async function missingWithRecordedStop(): Promise<{ shared: string; other: string; good: string }> {
+    let views: CloudLinkView[] = [];
+    const first = service((next) => (views = next));
+    await first.start();
+    const links = await twoLinks(first, () => views);
+    const good = await readFile(configPath, "utf8");
+    await rm(configPath);
+    assert.deepEqual(await first.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    await first.stop();
+    return { ...links, good };
+  }
+
+  test("启动时 remote.json 不在、记着一条停止共享：不传不删，那一行说还没删、设置读不出来，再停一次也回还没删；文件带着那条回来 → 不重启，普通重试里删掉、意图去掉", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const failed = mock.method(console, "error", () => undefined);
+    try {
+      const { shared, other, good } = await missingWithRecordedStop();
+      let views: CloudLinkView[] = [];
+      const second = service((next) => (views = next));
+      const since = calls.length;
+      await second.start();
+      await waitFor(async () => causeOf(views.find((view) => view.localWorkspaceId === WS_SHARED)) === "config-damaged", 8000, "the line says the settings can't be read");
+      assert.equal(views.find((view) => view.localWorkspaceId === WS_SHARED)?.state, "pending-unlink");
+      assert.deepEqual(await second.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false }, "不说删了");
+      await sleep(500);
+      assert.deepEqual(helperCalls(since), [], "不在的期间什么都不传、不删");
+      assert.deepEqual(await sessionsOnCloud(shared), [S1]);
+      assert.ok(!(await exists(configPath)), "不拿空配置建 remote.json");
+      await writeFile(configPath, good);
+      await waitFor(async () => (await sessionsOnCloud(shared)).length === 0, 8000, "withdrawn once remote.json is back");
+      await waitFor(async () => !(await exists(intentsFile())), 8000, "intent dropped");
+      await waitFor(async () => JSON.stringify((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId)) === JSON.stringify([other]), 8000, "the link record dropped");
+      await waitFor(async () => views.length === 1 && views[0]?.localWorkspaceId === WS_OTHER && views[0].state === "synced", 8000, "the other link syncs again");
+    } finally {
+      warned.mock.restore();
+      failed.mock.restore();
+    }
+  });
+
+  test("启动时 remote.json 不在、记着一条停止共享；回来的文件里有那台电脑、没有那条关联 → 照记着的那条补回去删掉，不重启", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const failed = mock.method(console, "error", () => undefined);
+    try {
+      const { shared } = await missingWithRecordedStop();
+      let views: CloudLinkView[] = [];
+      const second = service((next) => (views = next));
+      await second.start();
+      await waitFor(async () => causeOf(views.find((view) => view.localWorkspaceId === WS_SHARED)) === "config-damaged", 8000, "held");
+      await writeFile(configPath, JSON.stringify({ hosts: [HOST_LINE] }));
+      await waitFor(async () => (await sessionsOnCloud(shared)).length === 0, 8000, "withdrawn from the recorded link");
+      await waitFor(async () => !(await exists(intentsFile())) && (await loadRemoteConfig(configPath))?.links.length === 0, 8000, "intent and link record dropped");
+      await waitFor(async () => views.length === 0, 8000, "no line left");
+    } finally {
+      warned.mock.restore();
+      failed.mock.restore();
+    }
+  });
+
+  test("启动时 remote.json 不在、记着一条停止共享；回来的文件里连那台电脑都没有 → 同移除电脑：副本不动、不说删了，意图留着；那台电脑加回来 → 不重启，普通重试里删掉", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const failed = mock.method(console, "error", () => undefined);
+    try {
+      const { shared } = await missingWithRecordedStop();
+      let views: CloudLinkView[] = [];
+      const second = service((next) => (views = next));
+      await second.start();
+      await waitFor(async () => causeOf(views.find((view) => view.localWorkspaceId === WS_SHARED)) === "config-damaged", 8000, "held");
+      const since = calls.length;
+      await writeFile(configPath, JSON.stringify({ hosts: [] }));
+      await waitFor(async () => views.length === 0, 8000, "the line goes with the computer");
+      await sleep(600);
+      assert.deepEqual(helperCalls(since), [], "那台电脑不在名单里：不连它");
+      assert.deepEqual(await sessionsOnCloud(shared), [S1], "副本不动");
+      const recorded = JSON.parse(await readFile(intentsFile(), "utf8")) as { links?: { link: { linkId: string } }[] };
+      assert.deepEqual(recorded.links?.map((entry) => entry.link.linkId), [shared], "意图连同关联留着");
+      assert.deepEqual(await second.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false }, "再停一次也不说删了");
+      await writeFile(configPath, JSON.stringify({ hosts: [HOST_LINE] }));
+      await waitFor(async () => (await sessionsOnCloud(shared)).length === 0, 8000, "withdrawn once the computer is back");
+      await waitFor(async () => !(await exists(intentsFile())), 8000, "intent dropped");
+    } finally {
+      warned.mock.restore();
+      failed.mock.restore();
+    }
+  });
+
   for (const [what, spoil] of [
     ["ownerId 类型不对", (raw: { links: Record<string, unknown>[] }) => void ((raw.links[0] as Record<string, unknown>)["ownerId"] = 7)],
     ["links 不是数组", (raw: { links: unknown }) => void (raw.links = { broken: true })],

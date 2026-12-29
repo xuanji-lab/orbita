@@ -629,10 +629,16 @@ export class MirrorService {
         rt.paused = derived.paused;
         this.schedule(rt, 0);
       }
+      for (const lost of intents.links) {
+        if (this.runtimes.has(lost.link.localWorkspaceId)) continue;
+        this.schedule(this.addRuntime({ ...lost.link, pendingUnlink: true }, partial), 0);
+      }
       this.emit();
       return;
     }
     this.configProblem = null;
+    // 记着的停止共享在等它那台电脑回到名单里：加电脑不会叫 start，自己隔一阵再看
+    if (intents.links.length > 0) this.retryStartLater();
     const config = read.config;
     for (const link of config.links) {
       const derived = deriveLink(link, intents);
@@ -1079,7 +1085,11 @@ export class MirrorService {
         return { ...current, links: current.links.map((link) => (link.localWorkspaceId === localWorkspaceId ? { ...link, pendingUnlink: true } : link)) };
       });
     } catch (error) {
-      if (error instanceof NotLinked) return { ok: true, deleted: true };
+      if (error instanceof NotLinked) {
+        const recorded = await this.readIntents().catch(() => null);
+        if (recorded === null || recorded.links.some((lost) => lost.link.localWorkspaceId === localWorkspaceId)) return { ok: true, deleted: false };
+        return { ok: true, deleted: true };
+      }
       await this.recordUnlinkIntent(localWorkspaceId);
       console.warn(`[mirror] remote.json 记不下停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}，读得出来时补上`);
       this.retryStartLater();
