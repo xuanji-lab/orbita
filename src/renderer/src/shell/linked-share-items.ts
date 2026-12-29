@@ -42,6 +42,8 @@ export interface LinkedShareActions {
   setStep: (step: LinkedShareStep | "main") => void;
   share: (target: LinkedShareTarget) => void;
   stop: () => void;
+  /** 暂停着的（本机记着的停止共享读不出来）：用户确认照常共享 */
+  resume: () => void;
   openSettings: () => void;
 }
 
@@ -109,7 +111,13 @@ export function linkedShareMainItems(state: LinkedShareState, t: Messages, actio
     return [{ id: "linked-share", label: t.linkedShare.action, icon: "server", keepOpen: true, onSelect: () => actions.setStep("linked-share") }];
   }
   if (link.state === "pending-unlink") return [{ id: "linked-pending", label: shareStateLine(link, state.now, t), fact: true }];
-  return [{ id: "linked-stop", label: t.share.stop, icon: "unlink", danger: true, keepOpen: true, onSelect: () => actions.setStep("linked-stop") }];
+  const stop: MenuItem = { id: "linked-stop", label: t.share.stop, icon: "unlink", danger: true, keepOpen: true, onSelect: () => actions.setStep("linked-stop") };
+  if (link.failure?.reason !== "local" || link.failure.cause !== "intents-unreadable") return [stop];
+  return [
+    { id: "linked-paused", label: shareStateLine(link, state.now, t), fact: true },
+    { id: "linked-resume", label: t.share.syncNow, icon: "refresh-cw", disabled: state.busy, onSelect: actions.resume },
+    stop,
+  ];
 }
 
 export function linkedShareStepItems(step: LinkedShareStep, state: LinkedShareState, t: Messages, actions: LinkedShareActions): MenuItem[] {
