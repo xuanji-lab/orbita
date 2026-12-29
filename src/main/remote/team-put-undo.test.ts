@@ -226,6 +226,18 @@ describe("助手：team-put 写不进去时，别的进程这期间做成的邀�
     assert.ok(!(await authorized()).includes(INVITE_KEY));
   });
 
+  test("team-put 改过的那份邀请（记成 tied），这期间又被另一进程撤回：失败后仍是 withdrawn，不换回 open、行不回来", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] }, "replace:team.json", "team.json");
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "tied");
+    ok(await run("invite-withdraw", { identityId: ALEX, inviteId }));
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "withdrawn");
+    assert.ok(!(await authorized()).includes(INVITE_KEY));
+    assert.ok((await authorized()).includes(SAM_KEY), "this command's own key removal is still undone");
+  });
+
   test("这期间有人拿邀请登记了：team-put 失败后登记的钥还在，邀请仍是 used", async () => {
     const { record, inviteId } = await teamWithInvite();
     const put = await pausedTeamPut({ identityId: SAM, keys: [SAM_KEY], team: record }, "replace:team.json", "team.json");
@@ -236,6 +248,28 @@ describe("助手：team-put 写不进去时，别的进程这期间做成的邀�
     assert.ok(keys.includes(NEWCOMER_KEY), "the enrolled key survives");
     assert.ok(!keys.includes(INVITE_KEY));
     assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "used");
+  });
+
+  test("team-put 补上的一把钥、这期间又被人拿邀请登记了同一把（登记命令见它已在、不再加行）：失败后那一行留着", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record }, "replace:team.json", "team.json");
+    assert.ok((await authorized()).includes(SAM_KEY), "team-put put Sam's key back before it stopped");
+    const enrolled = ok(await enrol(inviteId, SAM_KEY));
+    assert.equal(enrolled["added"], false);
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.ok((await authorized()).includes(SAM_KEY), "the key the enrolment counts on stays");
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "used");
+  });
+
+  test("对照：同样补上的钥、这期间没人登记：失败后那一行撤掉（这一次加的，撤）", async () => {
+    const { record } = await teamWithInvite();
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+    const before = await authorized();
+    const reply = await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }, { FAIL_REPLACE: "team.json" });
+    assert.equal(reply.ok, false);
+    assert.equal(await authorized(), before);
   });
 
   test("还没改任何东西就被拒（other-team）：这期间的登记一点不动，什么都不换回", async () => {
@@ -263,6 +297,21 @@ describe("助手：team-put 写不进去时，别的进程这期间做成的邀�
     assert.match(reply.error?.message ?? "", /half-changed: [^(]*people\.json/);
     assert.doesNotMatch(reply.error?.message ?? "", /half-changed: [^(]*authorized_keys/, "the files that were put back are not named");
     assert.ok((await authorized()).includes(SAM_KEY));
+  });
+});
+
+describe("助手：换回 invites.json 失败时，临时钥那一行不单独回来", { skip: POSIX_ONLY }, () => {
+  test("别处撤回的事实让这台撤回了邀请、删了行；写 team.json 与换回 invites.json 都失败：回执点名 invites.json，邀请仍关着，行也不回来", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const reply = await run(
+      "team-put",
+      { identityId: SAM, keys: [SAM_KEY], team: record, closedInvites: [{ key: INVITE_KEY, state: "withdrawn", expiresAt: Date.now() + 3_600_000, uses: [] }] },
+      { FAIL_REPLACE: "team.json#1,invites.json#2" },
+    );
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error?.message ?? "", /half-changed: [^(]*invites\.json/);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "withdrawn");
+    assert.ok(!(await authorized()).includes(INVITE_KEY), "no enrolment line without an open invitation");
   });
 });
 
