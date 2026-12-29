@@ -1,16 +1,18 @@
 /**
  * 互联关着：启动时与开关一拨下去时不读互联的记录（remote.json、团队账）、不写线路公钥；开回来才读。
- * 读盘数的是本测试临时目录下经 node:fs/promises 的 readFile（内置模块的导出换成数数的那一份）。
+ * 读盘数的是本测试临时目录下经 node:fs/promises 的 readFile 与 node:fs 的 readFileSync（内置模块的导出换成数数的那一份）。
  * 关着仍会读的只有人在设置页点名要看的（「我」的名字那一行），那不在这里。
  */
 import { after, before, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import fsp, { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serializeRemoteConfig } from "./config.ts";
 import { createInterconnectSwitch, onceOn } from "./interconnect-switch.ts";
+import { LineStore } from "./line-store.ts";
 import { MirrorService } from "./mirror.ts";
 import { SessionStore } from "../session/store.ts";
 import { TeamService } from "./team-service.ts";
@@ -22,6 +24,7 @@ const REPO = join(import.meta.dirname, "..", "..", "..");
 let root = "";
 const reads: string[] = [];
 const realReadFile = fsp.readFile;
+const realReadFileSync = fs.readFileSync;
 
 before(async () => {
   root = await mkdtemp(join(tmpdir(), "orbita-off-reads-"));
@@ -29,6 +32,11 @@ before(async () => {
     const [path] = args;
     if (typeof path === "string" && path.startsWith(root)) reads.push(path);
     return realReadFile(...args);
+  });
+  mock.method(fs, "readFileSync", (...args: Parameters<typeof realReadFileSync>) => {
+    const [path] = args;
+    if (typeof path === "string" && path.startsWith(root)) reads.push(path);
+    return realReadFileSync(...args);
   });
   syncBuiltinESMExports();
 });
@@ -121,6 +129,18 @@ describe("关着启动：不读互联的记录，开回来才读", () => {
     }
   });
 
+  test("线路：LineStore 建出来不读 remote-lines.json，第一次用到才读、只读一次", async () => {
+    const dir = join(root, "lines");
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, "remote-lines.json");
+    await writeFile(path, JSON.stringify({ v: 1, computers: {} }));
+    const store = new LineStore({ path });
+    assert.deepEqual(readsUnder(dir), []);
+    assert.equal(store.get("cloud-a"), null);
+    store.all();
+    assert.deepEqual(readsUnder(dir), [path]);
+  });
+
   test("启动时要做一次的（补「我」的名字、重写线路公钥）：关着不做，第一次打开时做一次，之后不再做", () => {
     const interconnect = createInterconnectSwitch(false);
     let ran = 0;
@@ -150,5 +170,10 @@ describe("关着启动：不读互联的记录，开回来才读", () => {
     const teams = readSource(join(REPO, "src/renderer/src/features/remote/team-source.ts"));
     assert.match(teams, /useEffect\(\(\) => \{\n\s+if \(!on \|\| subscribed\) return;[\s\S]*\}, \[on\]\);/);
     assert.match(teams, /return on \? teams : null;/);
+    const app = readSource(join(REPO, "src/renderer/src/App.tsx"));
+    assert.match(app, /const FEATURES_UNKNOWN: [^=]+= \{ interconnect: false \};/);
+    assert.match(app, /const features = featuresKnown \? \(settings\.features \?\? NO_FEATURES_SET\) : FEATURES_UNKNOWN;/);
+    assert.match(app, /const interconnectOn = featuresKnown && featureOn\(settings, "interconnect"\);/);
+    assert.match(app, /<FeaturesContext\.Provider value=\{features\}>/);
   });
 });
