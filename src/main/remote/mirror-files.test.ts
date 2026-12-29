@@ -285,20 +285,23 @@ describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在�
       async () => (await store.unreadableMetas()).size > 0,
     );
     assert.deepEqual((await store.list()).map((entry) => entry.id), [S]);
-    assert.deepEqual([...(await store.unreadableMetas())], [KID]);
-    const out = await localOutputs(deps, (await store.readMeta(S)) ?? meta(S, "主"));
-    assert.ok(out.includes(CHILDREN_UNKNOWN));
     const kidEntry = { id: outputIdOf(join(work, "kid.md")), name: "kid.md", kind: "doc" as const, size: 6, mtime: 1, sha256: "b".repeat(64), by: "子" };
-    const cloud: MirrorFilesIndex = { v: 1, files: [kidEntry] };
+    let cloud: MirrorFilesIndex = { v: 1, files: [kidEntry] };
     const sets: unknown[] = [];
     const call = (async (cmd: string, args: Record<string, unknown>) => {
       if (cmd === "mirror-files-set") sets.push(args["files"]);
       return cmd === "mirror-file-put" ? { done: true } : { files: args["files"] };
     }) as FilesSyncCall;
-    const result = await syncSessionFiles({ sessionId: S, local: out, cloud, call, budget: 1e9 });
-    assert.ok(result.index?.files.some((entry) => entry.id === kidEntry.id), "子会话那一项留着");
-    assert.ok(result.index?.files.some((entry) => entry.name === "mine.md"), "父会话自己的照传");
-    assert.ok(sets.every((files) => Array.isArray(files) && files.some((entry: { id?: string }) => entry.id === kidEntry.id)));
+    for (const round of ["第一次", "第二次（什么都没变）"]) {
+      assert.deepEqual([...(await store.unreadableMetas())], [KID], round);
+      const out = await localOutputs(deps, (await store.readMeta(S)) ?? meta(S, "主"));
+      assert.ok(out.includes(CHILDREN_UNKNOWN), round);
+      const result = await syncSessionFiles({ sessionId: S, local: out, cloud, call, budget: 1e9 });
+      assert.ok(result.index?.files.some((entry) => entry.id === kidEntry.id), `${round}：子会话那一项留着`);
+      assert.ok(result.index?.files.some((entry) => entry.name === "mine.md"), `${round}：父会话自己的照传`);
+      cloud = result.index ?? cloud;
+    }
+    assert.ok(sets.length >= 1 && sets.every((files) => Array.isArray(files) && files.some((entry: { id?: string }) => entry.id === kidEntry.id)));
     await repair(join(dir, `${KID}.meta.json`), kidMeta);
     const again = await localOutputs(deps, (await store.readMeta(S)) ?? meta(S, "主"));
     assert.ok(!again.includes(CHILDREN_UNKNOWN));
@@ -600,18 +603,82 @@ describe("读不出来不等于不在了：index 只因确知不在了才少一�
     assert.deepEqual(sets.at(-1), ["a.md", "z.md"]);
   });
 
-  test(`对不上的都留着、凑出来超过 ${String(MIRROR_FILES_MAX)} 份：这一轮不换 index`, async () => {
-    const cloud: MirrorFilesIndex = {
-      v: 1,
-      files: Array.from({ length: MIRROR_FILES_MAX }, (_, index) => ({ id: index.toString(16).padStart(16, "0"), name: `${String(index)}.mp4`, kind: "video" as const, size: MIRROR_FILE_MAX_BYTES + 1, mtime: 1, sha256: null, by: null })),
+  test("守卫：无论怎么组合，发出去的 index 不超过上限，互联电脑上没被确知去掉的一项（有对不上的未知时）都不少；不因为满了整轮不换", async () => {
+    const source = (await readFile(new URL("./mirror-files.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+    assert.ok(!/entries\.length > MIRROR_FILES_MAX/.test(source), "不再因为凑出来超了就整轮不换");
+    let seed = 7;
+    const next = (bound: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % bound;
     };
-    const big = join(work, "new.mp4");
-    await writeFile(big, "");
-    await truncate(big, MIRROR_FILE_MAX_BYTES + 1);
-    const local: LocalOutput[] = [{ id: "f".repeat(16), missing: "unknown" }, { id: outputIdOf(big), name: "new.mp4", kind: "video", size: MIRROR_FILE_MAX_BYTES + 1, mtime: 2, by: null, path: big }];
+    const path = join(work, "any.mp4");
+    await writeFile(path, "");
+    await truncate(path, MIRROR_FILE_MAX_BYTES + 1);
+    for (let round = 0; round < 60; round += 1) {
+      const cloudCount = next(MIRROR_FILES_MAX + 1);
+      const files = Array.from({ length: cloudCount }, (_, index) => ({ id: `c${index.toString(16).padStart(15, "0")}`, name: `${String(index)}.mp4`, kind: "video" as const, size: MIRROR_FILE_MAX_BYTES + 1, mtime: 1, sha256: null, by: null }));
+      const cloud: MirrorFilesIndex = { v: 1, files };
+      const local: LocalOutput[] = [];
+      const known = new Set<string>();
+      for (const entry of files) {
+        const pick = next(8);
+        if (pick === 0) {
+          local.push({ id: entry.id, missing: "known" });
+          known.add(entry.id);
+        } else if (pick <= 2) local.push({ id: entry.id, missing: "unknown" });
+      }
+      const unsure = next(2) === 0;
+      if (unsure) local.push({ id: "u".repeat(16), missing: "unknown" });
+      for (let index = 0, count = next(80); index < count && local.length < MIRROR_FILES_MAX; index += 1) {
+        local.push({ id: `n${index.toString(16).padStart(15, "0")}`, name: `new-${String(index)}.mp4`, kind: "video", size: MIRROR_FILE_MAX_BYTES + 1, mtime: 2, by: null, path });
+      }
+      const { sets, call } = helperLike();
+      const result = await syncSessionFiles({ sessionId: S, local, cloud, call, budget: 1e12 });
+      const ids = new Set(result.index?.files.map((entry) => entry.id));
+      assert.ok(ids.size <= MIRROR_FILES_MAX, `第 ${String(round)} 轮超了上限`);
+      for (const entry of files) {
+        const listed = local.some((file) => file.id === entry.id && file.missing !== "known");
+        if (!known.has(entry.id) && (listed || unsure)) assert.ok(ids.has(entry.id), `第 ${String(round)} 轮丢了留着的 ${entry.id}`);
+        if (known.has(entry.id)) assert.ok(!ids.has(entry.id), `第 ${String(round)} 轮确知不在的还在`);
+      }
+      assert.ok(sets.every((set) => set.length <= MIRROR_FILES_MAX));
+    }
+  });
+
+  test(`对不上的都留着、index 已满 ${String(MIRROR_FILES_MAX)} 项：留着的一项不少，已有项的更新与确知不在的照常换，新的按顺序填空出来的位置，填不下的这一轮不传（leftOut）`, async () => {
+    const old = (index: number) => ({ id: index.toString(16).padStart(16, "0"), name: `${String(index)}.mp4`, kind: "video" as const, size: MIRROR_FILE_MAX_BYTES + 1, mtime: 1, sha256: null, by: null });
+    const cloud: MirrorFilesIndex = { v: 1, files: Array.from({ length: MIRROR_FILES_MAX }, (_, index) => old(index)) };
+    const bigFile = async (name: string): Promise<ReadableOutput> => {
+      const path = join(work, name);
+      await writeFile(path, "");
+      await truncate(path, MIRROR_FILE_MAX_BYTES + 1);
+      return { id: outputIdOf(path), name, kind: "video", size: MIRROR_FILE_MAX_BYTES + 1, mtime: 2, by: null, path };
+    };
+    const first = await bigFile("first-new.mp4");
+    const second = await bigFile("second-new.mp4");
+    const updated = { ...(await bigFile("0.mp4")), id: old(0).id, mtime: 9 };
+    const gone = old(1).id;
+    const local: LocalOutput[] = [{ id: "f".repeat(16), missing: "unknown" }, updated, { id: gone, missing: "known" }, first, second];
     const { sets, call } = helperLike();
     const result = await syncSessionFiles({ sessionId: S, local, cloud, call, budget: 1e12 });
-    assert.deepEqual(sets, []);
-    assert.equal(result.index, cloud);
+    assert.equal(sets.length, 1, "index 照常换");
+    const ids = result.index?.files.map((entry) => entry.id) ?? [];
+    assert.ok(ids.length <= MIRROR_FILES_MAX);
+    assert.ok(!ids.includes(gone), "确知不在的去掉");
+    assert.equal(result.index?.files.find((entry) => entry.id === old(0).id)?.mtime, 9, "已有项照常更新");
+    for (let index = 2; index < MIRROR_FILES_MAX; index += 1) assert.ok(ids.includes(old(index).id), `留着的 ${String(index)} 不少`);
+    assert.ok(ids.includes(first.id), "新的填进空出来的那一格");
+    assert.ok(!ids.includes(second.id), "填不下的不进");
+    assert.equal(result.leftOut, 1);
+    const again = await syncSessionFiles({ sessionId: S, local, cloud: result.index ?? undefined, call, budget: 1e12 });
+    assert.equal(sets.length, 1, "第二次：一样的，不再发");
+    assert.equal(again.leftOut, 1);
+    assert.deepEqual(again.index, result.index);
+    const freed: LocalOutput[] = [...local, { id: old(2).id, missing: "known" }];
+    const third = await syncSessionFiles({ sessionId: S, local: freed, cloud: again.index ?? undefined, call, budget: 1e12 });
+    assert.ok(third.index?.files.some((entry) => entry.id === second.id), "位置空出来之后下一轮补上");
+    assert.equal(third.leftOut, 0);
   });
 });

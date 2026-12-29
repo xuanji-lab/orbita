@@ -28,6 +28,7 @@ import {
   isMirroredSession,
   isReferableSession,
   linkedOpenOnSend,
+  MIRROR_FILES_MAX,
   mirrorWorkspaceOf,
   MIRROR_OWNER_ONLINE_MS,
   openableOnSend,
@@ -1681,6 +1682,7 @@ export class MirrorService {
       try {
         const result = await syncSessionFiles({ sessionId: id, local, cloud: rt.cloudFiles.get(id), call, budget });
         budget -= result.uploaded;
+        if (result.leftOut > 0) console.warn(`[mirror] ${id} 的产出 index 已满（${String(MIRROR_FILES_MAX)} 项，其中有读不出来而留着的）：${String(result.leftOut)} 份新的这一轮没传，等位置空出来`);
         if (result.index === null) return;
         rt.cloudFiles.set(id, result.index);
         rt.filesDirty.delete(id);
