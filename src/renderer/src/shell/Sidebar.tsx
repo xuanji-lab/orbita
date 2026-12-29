@@ -64,7 +64,7 @@ import {
   type SidebarInterconnectLayout,
   type UsagePetPref,
 } from "@shared/settings";
-import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, myRunStates, nextOpened, openedSince, shownSide, sideChangeOrigin, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
+import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, claimReveal, myRunStates, nextOpened, shownSide, sideChangeOrigin, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
 import { useSidebarSide, useTeamFolded } from "./use-sidebar-interconnect.ts";
 import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "../features/settings/settings-tabs.ts";
 import { describeList } from "../features/chat/load-state.ts";
@@ -1856,11 +1856,9 @@ function SharedSection(props: {
   const activeId = props.chat.activeId;
   const { onGroups } = props;
   useEffect(() => {
-    const due = openedSince(revealedOpen.get(SHARED_SECTION_FOLD_KEY), props.opened, "reveal");
-    revealedOpen.set(SHARED_SECTION_FOLD_KEY, props.opened);
-    if (!due || snapshot === "loading" || activeId === null) return undefined;
-    const workspace = snapshot.workspaces.find((w) => w.sessions.some((s) => s.id === activeId));
-    if (workspace === undefined) return undefined;
+    const workspace = snapshot === "loading" || activeId === null ? undefined : snapshot.workspaces.find((w) => w.sessions.some((s) => s.id === activeId));
+    const reveal = claimReveal(revealedOpen, SHARED_SECTION_FOLD_KEY, { opened: props.opened, firstMount: "reveal", needed: workspace !== undefined });
+    if (!reveal || workspace === undefined || activeId === null) return undefined;
     const wsKey = foldKeyForShared(workspace.host, workspace.dir);
     onGroups((current) => unfoldGroup(unfoldGroup(current, SHARED_SECTION_FOLD_KEY), wsKey));
     const frame = requestAnimationFrame(() => document.querySelector(`[data-remote-id="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" }));
@@ -2064,9 +2062,7 @@ function LinkedCard(props: {
   const seen = useRemoteSeenBook();
   const holdsActive = props.activeRemote !== null && props.members.some((workspace) => workspace.sessions.some((item) => item.id === props.activeRemote));
   useEffect(() => {
-    const due = openedSince(revealedOpen.get(props.cardKey), props.opened, "keep");
-    revealedOpen.set(props.cardKey, props.opened);
-    if (due && holdsActive && folded) setFolded(false);
+    if (claimReveal(revealedOpen, props.cardKey, { opened: props.opened, firstMount: "keep", needed: holdsActive && folded })) setFolded(false);
   }, [props.opened]);
   const marks = folded ? linkedMarks(props.members, (workspace, item) => remoteUnread(item, seen.get(seenKeyOf(workspace, item)), item.id === props.activeRemote)) : null;
   const toggle = (): void => setFolded(!folded);

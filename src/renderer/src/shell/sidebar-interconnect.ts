@@ -165,6 +165,20 @@ export function openedSince(handled: number | undefined, opened: number, firstMo
   return opened > handled;
 }
 
+/**
+ * 一处（卡片 / 共享节）此刻要不要替人展开：认领这一次的打开号（book 里记下），刚打开了一条（openedSince）
+ * 且这里真有要展开的（needed：卡片 = 装着那条且收着；共享节 = 快照里找得到那条）才展开
+ */
+export function claimReveal(
+  book: Map<string, number>,
+  place: string,
+  input: { opened: number; firstMount: "reveal" | "keep"; needed: boolean },
+): boolean {
+  const due = openedSince(book.get(place), input.opened, input.firstMount);
+  book.set(place, input.opened);
+  return due && input.needed;
+}
+
 /** 主区放着的远程会话换了（换成另一条才算，换成「没开」不算）：号加一 */
 export function nextOpened(prev: { id: string | null; opened: number }, id: string | null): { id: string | null; opened: number } {
   if (prev.id === id) return prev;
