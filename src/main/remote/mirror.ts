@@ -1876,7 +1876,7 @@ export class MirrorService {
         const result = await syncSessionFiles({ sessionId: id, local, cloud: rt.cloudFiles.get(id), call, budget });
         budget -= result.uploaded;
         if (result.leftOut > 0) console.warn(`[mirror] ${id} 的产出 index 已满（${String(MIRROR_FILES_MAX)} 项，其中有读不出来而留着的）：${String(result.leftOut)} 份新的这一轮没传，等位置空出来`);
-        if ((result.heldBack ?? 0) > 0) rt.filesHeld.add(id);
+        if ((result.heldBack ?? 0) > 0) await this.hold(rt, id, "outputs");
         else rt.filesHeld.delete(id);
         if (result.index === null) return;
         rt.cloudFiles.set(id, result.index);
@@ -2171,7 +2171,7 @@ export class MirrorService {
    * （引用它的那条可能就是，openedRefs 看不全；meta 读不出来的那几条只算这条关联上有过副本的）。先重读读不出来的那几份：刚修好的回到索引里，若它又要这份副本就留着
    */
   private async guardUnsure(rt: LinkRuntime, meta: SessionMeta): Promise<boolean> {
-    const unreadable = await this.refreshUnreadable();
+    await this.refreshUnreadable();
     rt.heldBy.delete(meta.id);
     if (this.targetsOf(meta).has(rt)) return true;
     const unknown = this.deps.sessions.unknownGuards?.() ?? new Set<string>();
@@ -2180,9 +2180,22 @@ export class MirrorService {
     if (rt.cloud?.get(meta.id)?.referred !== true || !isReferableSession(meta, this.referenceLinks())) return false;
     if (unknown.size > 0) return true;
     // 引用它而让它在这条关联上的，只能是这条关联上有自己副本的会话：读不出来的那几条里不在这上面的，不是它的引用者
-    const by = [...unreadable].filter((id) => id !== meta.id && this.hasCopyOn(rt, id));
-    if (by.length === 0) return false;
-    rt.heldBy.set(meta.id, new Set(by));
+    return this.hold(rt, meta.id, (now) => [...now].filter((id) => id !== meta.id && this.hasCopyOn(rt, id)));
+  }
+
+  /**
+   * heldBy 与 filesHeld 只经这里加：扣下的同一刻重读读不出来的那几份，视图点名用的 lastUnreadable 与这次扣下出自同一次读。
+   * outputs = 这条会话的产出 index 里有项因说不出是谁的子会话而留着；否则 by 从这一次读出的那几份里挑引用者可能是谁
+   */
+  private async hold(rt: LinkRuntime, id: string, by: "outputs" | ((unreadable: ReadonlySet<string>) => string[])): Promise<boolean> {
+    const unreadable = await this.refreshUnreadable();
+    if (by === "outputs") {
+      rt.filesHeld.add(id);
+      return true;
+    }
+    const ids = by(unreadable);
+    if (ids.length === 0) return false;
+    rt.heldBy.set(id, new Set(ids));
     return true;
   }
 
