@@ -6,6 +6,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -88,7 +89,7 @@ async function broken(home: string, helper: string, failAt: string, stdin: strin
 async function computer(): Promise<{ rig: TestRig; run: Run }> {
   const rig = await makeTestRig();
   rigs.push(rig);
-  assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+  assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
   await mkdir(join(rig.home, ".ssh"), { recursive: true, mode: 0o700 });
   await writeFile(join(rig.home, ".ssh", "authorized_keys"), `${ALEX_KEY} alex\n${SAM_KEY} sam\n`, { mode: 0o600 });
   const helper = await ensureHelper(rig.exec, "local");
