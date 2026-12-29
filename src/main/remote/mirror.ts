@@ -288,7 +288,8 @@ interface PushResult {
 }
 
 const ANCHOR_WINDOW = 4096;
-const UNREADABLE_LOG: ReadonlySet<string> = new Set(["EISDIR", "EACCES", "EPERM", "EIO"]);
+/** EBUSY：Windows 上别的进程独占着这份日志；ELOOP：路径上有符号链接环 */
+const UNREADABLE_LOG: ReadonlySet<string> = new Set(["EISDIR", "EACCES", "EPERM", "EIO", "EBUSY", "ELOOP"]);
 const MAX_CONFLICTS = 3;
 /** 助手的上限是 500 */
 const REMOVE_BATCH = 100;

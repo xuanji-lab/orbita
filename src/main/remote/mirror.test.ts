@@ -2,6 +2,7 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports, createRequire } from "node:module";
 import { join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { linkedReferenceVerdict, referenceVerdict, sessionLinkKey } from "../../shared/cloud-mirror.ts";
@@ -1530,6 +1531,40 @@ describe("共享上传：读别的会话的工具结果不进副本（2026-12-19
     await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
     await waitFor(async () => (await rev()) === 3, 5000, "recorded after the rescan");
   });
+
+  for (const code of ["EBUSY", "ELOOP"]) {
+    test(`上传时一条会话的本地日志打不开（${code}）：只跳过这一条，同一关联里别的会话这一轮照传，关联不报错；打得开之后再同步就补上`, async () => {
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      await h.store.ensureSession(meta(S2, WS_SHARED));
+      await h.store.record(S1, userItem("一"));
+      await h.store.record(S2, userItem("二"));
+      const linkId = await linkShared();
+      await settled(linkId, S1);
+      await waitFor(async () => inSync(linkId, S2), 5000, "S2 in sync");
+      await h.mirror.stop();
+      await h.store.record(S1, userItem("一之后"));
+      await h.store.record(S2, userItem("二之后"));
+      const locked = join(h.sessionsDir, `${S1}.jsonl`);
+      const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+      const realOpen = fsp.open;
+      fsp.open = (async (...args: Parameters<typeof realOpen>) => {
+        if (String(args[0]) === locked) throw Object.assign(new Error(`${code}: cannot open '${locked}'`), { code, syscall: "open", path: locked });
+        return realOpen(...args);
+      }) as typeof realOpen;
+      syncBuiltinESMExports();
+      try {
+        await h.restart();
+        await waitFor(async () => inSync(linkId, S2), 5000, "the healthy session uploaded in the same round");
+        await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+        assert.equal(await inSync(linkId, S1), false, "打不开的那条这一轮没传");
+      } finally {
+        fsp.open = realOpen;
+        syncBuiltinESMExports();
+      }
+      await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await waitFor(async () => inSync(linkId, S1), 5000, "caught up once the log opens again");
+    });
+  }
 
   test("升级清扫撞上故障（换代推送在路上被杀、断网）：重启后接着换，最终干净；没换完之前不记 transformRev", async () => {
     await sessionReading(S1);
