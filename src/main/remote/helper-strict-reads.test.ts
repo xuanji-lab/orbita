@@ -257,6 +257,56 @@ function inProcess(parent: string): Promise<{ stop: unknown; earlier: unknown; e
   });
 }
 
+/**
+ * 在一个 python 进程里直接调助手的 cmd_stop：这一轮的 pid 文件照真的写；只换掉它认包装进程、发信号的那几处
+ * （pid_alive、ps、os.killpg），让发起会话算在跑、停它不真杀任何进程。回 {reply, killed}
+ */
+const STOP_IN_PROCESS = String.raw`import json, os, subprocess, sys
+ns = {"__name__": "orbita_helper", "__file__": sys.argv[1]}
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    exec(compile(handle.read(), sys.argv[1], "exec"), ns)
+home = os.path.expanduser("~")
+sid, turn, me = sys.argv[2], sys.argv[3], sys.argv[4]
+runs = os.path.join(home, ".orbita-shared", "runs", sid)
+os.makedirs(runs, exist_ok=True)
+with open(os.path.join(runs, turn + ".pid"), "w", encoding="utf-8") as handle:
+    json.dump({"pid": 424242, "pgid": 424242}, handle)
+killed = []
+ns["pid_alive"] = lambda pid: pid == 424242 and not killed
+real_run = subprocess.run
+class Ps:
+    stdout = b"python3 /home/x/.orbita-shared/bin/helper-0123456789ab.py --run"
+def run(argv, *args, **kwargs):
+    if argv[:1] == ["ps"]:
+        return Ps()
+    return real_run(argv, *args, **kwargs)
+subprocess.run = run
+os.killpg = lambda pgid, sig: killed.append(pgid)
+reply = ns["cmd_stop"]({"sessionId": sid, "turnId": turn, "identityId": me})
+print(json.dumps({"reply": reply, "killed": killed}))
+`;
+
+function stopInProcess(parent: string, turn: string): Promise<{ reply: Record<string, unknown>; killed: number[] }> {
+  return new Promise((resolve, reject) => {
+    const script = join(root, "stop-in-process.py");
+    void writeFile(script, STOP_IN_PROCESS, "utf8").then(() => {
+      const child = spawn("python3", [script, helperPath, parent, turn, ME], { env: { PATH: "/usr/bin:/bin", HOME: home } });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", () => {
+        try {
+          resolve(JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as { reply: Record<string, unknown>; killed: number[] });
+        } catch {
+          reject(new Error(`no JSON: ${stdout} ${stderr}`));
+        }
+      });
+    }, reject);
+  });
+}
+
 async function noteIds(): Promise<string[]> {
   const notes = await notesBytes();
   return notes
@@ -321,6 +371,23 @@ describe("删发起会话时 subs.json 读不出：拒（unreadable-file），�
     assert.deepEqual(broken.earlier, []);
     assert.equal(broken.earlierUnreadable, true, "the next turn is told the list could not be read");
     assert.deepEqual(ok(await run("list", { identityId: ME }))["subsUnreadable"], [PARENT]);
+  });
+
+  test("停发起会话正在跑的一轮（cmd_stop）：subs.json 读不出时照样停这一轮，回执说子会话没停（subs-unreadable）", async () => {
+    const { subsJson } = await parentWithSub();
+    await writeFile(subsJson, '{"subs": [');
+    const { reply, killed } = await stopInProcess(PARENT, "bbbbbbbbbbbb");
+    assert.deepEqual(killed, [424242], "the parent's turn is stopped anyway");
+    assert.equal(reply["stopped"], true);
+    assert.equal(reply["reason"], "subs-unreadable", "the reply does not pretend there were no sub-sessions");
+    assert.match(String(reply["detail"]), /subs\.json/);
+  });
+
+  test("对照：subs.json 读得出时停这一轮，回执只有 stopped，没有 reason", async () => {
+    await parentWithSub();
+    const { reply, killed } = await stopInProcess(PARENT, "bbbbbbbbbbbb");
+    assert.deepEqual(killed, [424242]);
+    assert.deepEqual(reply, { stopped: true });
   });
 
   test("对照：读得出时子会话跟发起会话一起进 deleted/；单独删子会话拒（invalid）", async () => {
