@@ -4,7 +4,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
@@ -321,6 +321,66 @@ describe("交给互联电脑：这个账号没有 Claude Code，用我自己的�
       const second = (await starts()).at(-1);
       assert.equal(second?.requestId, sending.requestId, "账本里第二轮带的就是这一笔的 id");
       assert.match(done().at(-1) ?? "", /第二轮也跑完了/);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("续一轮时那边的 agent/<会话>/session.json 读不出：起进程之前就拒，当场说没起来、点名那个文件，不进说不准；修好后同一句照常发、凭 id 交回", async () => {
+    const h = await makeHandoffRig([[{ text: "第一轮跑完了。\nORBITA-STATUS: done" }], [{ text: "修好后这一轮跑完了。\nORBITA-STATUS: done" }]]);
+    try {
+      const outcome = await h.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      if (!outcome.ok || outcome.card === null) return;
+      const id = outcome.card.handoffId;
+      const sessionId = outcome.card.sessionId;
+      await settledOnce(h.service, "done", h.channelEvents);
+      const shared = join(h.rig.home, ".orbita-shared");
+      const starts = async (): Promise<{ turnId?: string; requestId?: string }[]> =>
+        (await readFile(join(shared, "ledger.jsonl"), "utf8"))
+          .split("\n")
+          .filter((line) => line.trim() !== "")
+          .map((line) => JSON.parse(line) as { kind?: string; sessionId?: string; turnId?: string; requestId?: string })
+          .filter((entry) => entry.kind === "start" && entry.sessionId === sessionId);
+      const payloads = async (): Promise<string[]> => (await readdir(join(shared, "runs", sessionId)).catch((): string[] => [])).filter((name) => name.endsWith(".json")).sort();
+      const sessionFile = join(shared, "agent", sessionId, "session.json");
+      const good = await readFile(sessionFile, "utf8");
+      const startsBefore = await starts();
+      const payloadsBefore = await payloads();
+      const modelAsked = h.model.requests();
+      await writeFile(sessionFile, "{ not json");
+
+      const refused = await h.service.reply(PARENT, id, "再跑一组", "model");
+      assert.equal(refused.ok, false);
+      if (!refused.ok) {
+        assert.ok(refused.error.includes(`agent/${sessionId}/session.json`), refused.error);
+        assert.ok(!/[\n\u2028\u2029]/.test(refused.error), "原话收成一行");
+        assert.doesNotMatch(refused.error, /Not confirmed|could not confirm/i);
+      }
+      const stored = JSON.parse(await readFile(join(h.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; state: string; failure?: { code: string } }[] };
+      assert.equal(stored.handoffs[0]?.sending, undefined, "不留说不准的那一笔，不等十分钟");
+      assert.notEqual(stored.handoffs[0]?.failure?.code, "unconfirmed");
+      assert.deepEqual(await starts(), startsBefore, "账本里没有新的 start 行");
+      assert.deepEqual(await payloads(), payloadsBefore, "没有新的 run payload");
+      assert.equal(h.model.requests(), modelAsked, "什么都没起");
+
+      await writeFile(sessionFile, good);
+      h.lose.nextAgentStart = true;
+      const again = await h.service.reply(PARENT, id, "再跑一组", "model");
+      assert.equal(again.ok, false, "回话丢了：说不准，等账本认");
+      const sending = (JSON.parse(await readFile(join(h.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: { requestId?: string } }[] }).handoffs[0]?.sending;
+      assert.ok(sending?.requestId !== undefined);
+      const done = (): string[] => h.channelEvents.flatMap((event) => (event.type === "message" && event.message.from === "child" && event.message.kind === "done" ? [event.message.text] : []));
+      await waitFor(
+        async () => {
+          await h.service.checkAll(true);
+          return done().length === 2;
+        },
+        30_000,
+        "the repaired reply was recognised by its request id and handed back",
+      );
+      assert.equal((await starts()).at(-1)?.requestId, sending.requestId);
+      assert.match(done().at(-1) ?? "", /修好后这一轮跑完了/);
     } finally {
       await h.cleanup();
     }
