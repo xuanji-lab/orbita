@@ -1295,7 +1295,7 @@ export class MirrorService {
     } catch (error) {
       if (error instanceof RunAborted || rt.disposed) return;
       if (localCauseOf(error) === "config-damaged") this.retryStartLater();
-      for (const id of pending) rt.dirty.add(id);
+      this.requeue(rt, pending);
       for (const id of [...rt.rejected.keys()]) {
         if (rejectedBefore.has(id)) continue;
         rt.rejected.delete(id); // 整个关联都出了错，这一轮的隔离不作数
@@ -1581,6 +1581,14 @@ export class MirrorService {
     if (restored > 0) comments.restored();
   }
 
+  /** 整轮出错时放回 dirty；这一轮因日志读不出来跳过、正等着到点再试的不放（不算待同步，到点由 upload 放回） */
+  private requeue(rt: LinkRuntime, ids: Iterable<string>): void {
+    for (const id of ids) {
+      const at = rt.unreadableLogs.get(id);
+      if (at === undefined || at === Number.POSITIVE_INFINITY) rt.dirty.add(id);
+    }
+  }
+
   private async uploadQueue(rt: LinkRuntime, host: RemoteHostConfig, cloud: Map<string, CloudCopy>, queue: string[]): Promise<void> {
     const conflicts = new Map<string, number>();
     let active = queue;
@@ -1619,7 +1627,7 @@ export class MirrorService {
         }
       } catch (error) {
         for (const step of steps) await step.discard();
-        for (const id of active) rt.dirty.add(id);
+        this.requeue(rt, active);
         throw error;
       }
       if (steps.length === 0) return;
@@ -1628,7 +1636,7 @@ export class MirrorService {
         results = await this.pushIsolating(rt, host, steps);
       } catch (error) {
         for (const step of steps) await step.discard();
-        for (const id of active) rt.dirty.add(id);
+        this.requeue(rt, active);
         throw error;
       }
       for (const [index, step] of steps.entries()) {

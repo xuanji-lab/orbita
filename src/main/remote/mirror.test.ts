@@ -1874,6 +1874,61 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
       syncBuiltinESMExports();
     }
   });
+
+  test("跳过一条读不出来的会话的那一轮，推送回 unreadable（那边 link.json 坏了）：关联报坏了；待同步只算那条好的，跳过的那条不算、不留 staging；那边修好后照常传，日志修好后那条也补上", async () => {
+    await h.restart(QUICK);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await waitFor(async () => inSync(linkId, S2), 5000, "S2 in sync");
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    breakLog(log, "open", () => ioError("EBUSY", "open", log));
+    h.pushFailure = { code: "unreadable", when: () => true };
+    await h.store.record(S1, userItem("一之后"));
+    await h.store.record(S2, userItem("二之后"));
+    await waitFor(async () => h.views[0]?.state === "failing" && h.inFlight === 0, 5000, "failing");
+    assert.ok(fault.opens >= 1, "tried the unreadable log in that run");
+    assert.equal(h.views[0]?.failure?.reason, "damaged");
+    assert.equal(h.views[0]?.pendingSessions, 1, "only the healthy session waits; the skipped one is not pending and holds no staging");
+    assert.equal(h.views[0]?.rejectedSessions, 0, "nothing isolated");
+    h.pushFailure = null;
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => inSync(linkId, S2), 5000, "the healthy session uploaded once the link reads again");
+    await waitFor(idle, 5000, "synced with nothing pending");
+    assert.equal(await inSync(linkId, S1), false);
+    mendLog();
+    await waitFor(async () => inSync(linkId, S1), 5000, "caught up once the log reads again");
+    await waitFor(idle, 5000, "synced after both repairs");
+  });
+
+  test("换代的 staging 登记着、推送回 unreadable：句柄关上、staging 撤掉、关联报坏了（那条仍算待同步）；修好后照常换一代传上去", async () => {
+    await h.restart(QUICK);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S1, userItem("一之二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const before = (await cloud(linkId, S1))?.generation ?? -1;
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    await replaceShorter(S1);
+    breakLog(log, "none", () => new Error("unused"));
+    h.pushFailure = { code: "unreadable", when: () => true };
+    h.mirror.onLogReplaced(S1);
+    await waitFor(async () => h.views[0]?.state === "failing" && h.inFlight === 0, 5000, "failing");
+    assert.ok(fault.handles.length > 0, "a regeneration was staged");
+    assert.ok(fault.handles.every((handle) => handle.closed), "the staged handle is closed");
+    assert.equal(h.views[0]?.failure?.reason, "damaged");
+    assert.equal(h.views[0]?.pendingSessions, 1);
+    assert.equal(h.views[0]?.rejectedSessions, 0);
+    h.pushFailure = null;
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => ((await cloud(linkId, S1))?.generation ?? -1) > before && (await inSync(linkId, S1)), 5000, "regenerated once repaired");
+    await waitFor(idle, 5000, "synced with nothing pending");
+    assert.ok(fault.handles.every((handle) => handle.closed));
+  });
 });
 
 describe("守卫：日志读不出来只有一条判法，跳过的会话不留 staging", () => {
