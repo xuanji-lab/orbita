@@ -458,6 +458,7 @@ function lastBytes(previous: Buffer, more: Buffer, max: number): Buffer {
  */
 const LINK_LEVEL_CODES = new Set([
   "not-found",
+  "unreadable", // link.json 在却读不出：整条关联停下、说坏了，不逐条隔离也不丢产出
   "target-missing",
   "no-identity",
   "refused",
@@ -1551,7 +1552,7 @@ export class MirrorService {
     if (Array.isArray(parked) && parked.length > 0) this.deps.comments?.parked(rt.link, parked);
   }
 
-  /** 助手确定地拒了（旧助手不认这条命令、关联不是我的）也记作请过，否则每轮都会再请 */
+  /** 助手确定地拒了（旧助手不认这条命令、关联不是我的）也记作请过，否则每轮都会再请；那边文件坏了（unreadable）不算，修好后再请 */
   private async restoreComments(rt: LinkRuntime, host: RemoteHostConfig): Promise<void> {
     const comments = this.deps.comments;
     const cloud = rt.cloud;
@@ -1573,7 +1574,7 @@ export class MirrorService {
         const count = typeof data === "object" && data !== null ? Reflect.get(data, "restored") : 0;
         if (typeof count === "number" && count > 0) restored += count;
       } catch (error) {
-        if (!(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code)) throw error;
+        if (!(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code) || error.code === "unreadable") throw error;
       }
       for (const id of chunk) rt.restored.add(id);
     }

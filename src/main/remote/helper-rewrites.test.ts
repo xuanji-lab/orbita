@@ -6,6 +6,7 @@
 import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -93,8 +94,8 @@ function spawnJson<T>(argv: string[], stdin: string): Promise<T> {
   });
 }
 
-function run(cmd: string, args: Record<string, unknown>): Promise<Reply> {
-  return spawnJson<Reply>([join(root, "helper.py"), "--stdin"], `${JSON.stringify({ cmd, args })}\n`);
+function run(cmd: string, args: Record<string, unknown>, body = ""): Promise<Reply> {
+  return spawnJson<Reply>([join(root, "helper.py"), "--stdin"], `${JSON.stringify({ cmd, args })}\n${body}`);
 }
 
 function ok(reply: Reply): Record<string, unknown> {
@@ -136,12 +137,13 @@ async function parentSession(): Promise<string> {
 }
 
 describe("subs.json：认不出的条目与顶层键写回后还在", { skip: POSIX_ONLY }, () => {
-  test("一条认得的 + 不认得的智能体 + 缺 turnId + 不是对象 + 顶层 v / future：开下一轮记 reported 之后一个不少", async () => {
+  test("一条认得的 + 不认得的智能体 + 缺 turnId + 缺 sessionId + 不是对象 + 顶层 v / future：开下一轮记 reported 之后一个不少", async () => {
     const subsJson = await parentSession();
     const known = { sessionId: SUB, agent: "claude-code", title: "子会话", at: 1, turnId: "aaaaaaaaaaaa", future: { kept: 1 } };
     const odd: unknown[] = [
       { sessionId: "66666666-6666-4666-8666-666666666666", agent: "codex", title: "别的智能体", at: 2, turnId: "bbbbbbbbbbbb" },
       { sessionId: "77777777-7777-4777-8777-777777777777", agent: "claude-code", title: "缺 turnId", at: 3 },
+      { agent: "claude-code", title: "缺 sessionId", at: 4, turnId: "cccccccccccc" },
       "一个字符串",
       7,
     ];
@@ -366,5 +368,178 @@ describe("坏了 → 拒并点名 → 修好 → 同一条命令照常（指到�
     await symlink(join(home, "nowhere", "team.json"), path);
     failed(await run("team-get", { identityId: ME, seedName: "lab" }), "unreadable-file", /team\.json/);
     assert.ok((await lstat(path)).isSymbolicLink());
+  });
+});
+
+const IN_PROCESS_SUB_START = String.raw`import json, os, sys
+ns = {"__name__": "orbita_helper", "__file__": sys.argv[1]}
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    exec(compile(handle.read(), sys.argv[1], "exec"), ns)
+ns["live_turn"] = lambda home, parent: {"turnId": "eeeeeeeeeeee"}
+ns["parent_turn_goes_on"] = lambda home, parent, before: True
+ns["login_dir_state"] = lambda path, now: {"state": "ok"}
+ns["cmd_start"] = lambda args: {"started": True, "turnId": "dddddddddddd"}
+try:
+    print(json.dumps({"ok": True, "data": ns["cmd_sub_start"]({"parentId": sys.argv[2], "agent": "claude-code", "task": "看一下"})}))
+except ns["HelperError"] as error:
+    print(json.dumps({"ok": False, "error": {"code": error.code, "message": error.message}}))
+`;
+
+describe("subs.json：开子会话（sub-start）之后，缺 sessionId 的条目等认不出的还在", { skip: POSIX_ONLY }, () => {
+  test("起子会话的那一步（cmd_start 换成回 started 的假的，不起进程）：新条目写进去，缺 sessionId / 不认得的智能体 / 不是对象的原样", async () => {
+    const subsJson = await parentSession();
+    const odd: unknown[] = [
+      { agent: "claude-code", title: "缺 sessionId", at: 4, turnId: "cccccccccccc" },
+      { sessionId: "66666666-6666-4666-8666-666666666666", agent: "codex", title: "别的智能体", at: 2, turnId: "bbbbbbbbbbbb" },
+      "一个字符串",
+    ];
+    await writeJson(subsJson, { subs: odd, future: 1 });
+    await writeFile(join(root, "sub-start.py"), IN_PROCESS_SUB_START, "utf8");
+    const reply = await spawnJson<Reply>([join(root, "sub-start.py"), join(root, "helper.py"), PARENT], "");
+    const started = ok(reply);
+    const now = await readJson(subsJson);
+    assert.equal(now["future"], 1);
+    const subs = now["subs"] as Record<string, unknown>[];
+    keptAll(subs, odd, "subs.json");
+    assert.ok(subs.some((each) => each["sessionId"] === started["sessionId"] && each["turnId"] === "dddddddddddd"), JSON.stringify(subs));
+  });
+});
+
+describe("route.json：route-set 与第一条 line-add 留着别的顶层键", { skip: POSIX_ONLY }, () => {
+  test("route-set 换线路：future / v 还在", async () => {
+    await writeJson(join(shared(), "route.json"), { route: { kind: "direct", address: "alex@host-a", setBy: ME, updatedAt: 1 }, future: { kept: 1 }, v: 4 });
+    ok(await run("route-set", { identityId: ME, route: { kind: "direct", address: "alex@host-z" } }));
+    const now = await readJson(join(shared(), "route.json"));
+    assert.equal((now["route"] as { address: string }).address, "alex@host-z");
+    assert.deepEqual(now["future"], { kept: 1 });
+    assert.equal(now["v"], 4);
+  });
+
+  test("还没有线路、route.json 里只有别的顶层键：line-add 写成第一条，那些键还在", async () => {
+    await writeJson(join(shared(), "route.json"), { future: { kept: 1 }, v: 4 });
+    ok(await run("line-add", { identityId: ME, line: { kind: "direct", address: "alex@host-c" } }));
+    const now = await readJson(join(shared(), "route.json"));
+    assert.equal((now["route"] as { address: string }).address, "alex@host-c");
+    assert.deepEqual(now["future"], { kept: 1 });
+    assert.equal(now["v"], 4);
+    assert.equal(await exists(join(shared(), "lines.json")), false, "the first line lives in route.json only");
+  });
+});
+
+const IN_PROCESS_REWRITE_PARKED = String.raw`import json, os, sys
+ns = {"__name__": "orbita_helper", "__file__": sys.argv[1]}
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    exec(compile(handle.read(), sys.argv[1], "exec"), ns)
+try:
+    ns["rewrite_parked"](os.path.expanduser("~"), set(), [])
+    print(json.dumps({"ok": True}))
+except ns["HelperError"] as error:
+    print(json.dumps({"ok": False, "error": {"code": error.code, "message": error.message}}))
+`;
+
+describe("parked-comments.json 的 v 不是 1：停止共享与改写都拒，字节不动", { skip: POSIX_ONLY }, () => {
+  test("v: 2：mirror-unlink 拒（unreadable、点名），rewrite_parked 拒，文件逐字节同前；换回 v: 1 后停止共享照常", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    const path = join(shared(), "parked-comments.json");
+    const bytes = JSON.stringify({ v: 2, notes: [{ id: "0123456789abcdef", future: true }], extra: 1 });
+    await writeFile(path, bytes, "utf8");
+    failed(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids }), "unreadable", /parked-comments\.json/);
+    assert.equal(await readFile(path, "utf8"), bytes);
+    assert.ok(await exists(join(directory, "sessions", `${COPY}.meta.json`)));
+    await writeFile(join(root, "rewrite-parked.py"), IN_PROCESS_REWRITE_PARKED, "utf8");
+    failed(await spawnJson<Reply>([join(root, "rewrite-parked.py"), join(root, "helper.py")], ""), "unreadable", /parked-comments\.json/);
+    assert.equal(await readFile(path, "utf8"), bytes);
+    await writeJson(path, { v: 1, notes: [] });
+    ok(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids }));
+  });
+
+  test("v: 2 里有一条能放回的：comment-restore 拒（unreadable、点名），文件逐字节同前，评论日志里没多出一条", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    await writeJson(join(shared(), "mirrors", LINK, "sessions", `${COPY}.meta.json`), { sessionId: COPY, generation: 1, bytes: 0, title: "副本", referred: true });
+    const note = {
+      id: "0123456789abcdef", ws: WS, from: SAM, to: ME, text: "看看", about: COPY, at: 1, state: "open", doneBy: null, doneAt: null,
+      anchor: ANCHOR, link: LINK, owner: ME, parkedAt: Date.now(),
+    };
+    const path = join(shared(), "parked-comments.json");
+    const bytes = JSON.stringify({ v: 2, notes: [note] });
+    await writeFile(path, bytes, "utf8");
+    failed(await run("comment-restore", { identityId: ME, linkId: LINK, sessionIds: [COPY] }), "unreadable", /parked-comments\.json/);
+    assert.equal(await readFile(path, "utf8"), bytes);
+    assert.equal(await exists(join(shared(), "notes.jsonl")), false, "nothing was restored into the comment log");
+  });
+});
+
+describe("comment-restore：parked-comments.json 坏了不答「放回 0 条」", { skip: POSIX_ONLY }, () => {
+  test("解不开 → 拒（unreadable、点名），原件不动 → 修好 → 同一条命令放回 1 条", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    await writeJson(join(shared(), "mirrors", LINK, "sessions", `${COPY}.meta.json`), { sessionId: COPY, generation: 1, bytes: 0, title: "副本", referred: true });
+    const path = join(shared(), "parked-comments.json");
+    await writeFile(path, '{"v": 1, "notes": [', "utf8");
+    const args = { identityId: ME, linkId: LINK, sessionIds: [COPY] };
+    failed(await run("comment-restore", args), "unreadable", /parked-comments\.json/);
+    assert.equal(await readFile(path, "utf8"), '{"v": 1, "notes": [');
+    const note = {
+      id: "0123456789abcdef", ws: WS, from: SAM, to: ME, text: "看看", about: COPY, at: 1, state: "open", doneBy: null, doneAt: null,
+      anchor: ANCHOR, link: LINK, owner: ME, parkedAt: Date.now(),
+    };
+    await writeJson(path, { v: 1, notes: [note] });
+    assert.equal(ok(await run("comment-restore", args))["restored"], 1);
+  });
+});
+
+describe("link.json 在却读不出（悬空软链）：用到它的命令都说坏了、点名，不说没有这条关联", { skip: SKIP }, () => {
+  test("mirror-push / mirror-files-set / mirror-file-put / comment-import / comment-restore / comment-post：unreadable 点名 link.json，软链不动；修好后照常", async () => {
+    const directory = await linkWithComment();
+    const linkJson = join(directory, "link.json");
+    const saved = await readFile(linkJson, "utf8");
+    await rm(linkJson);
+    await symlink(join(home, "nowhere", "link.json"), linkJson);
+    const chunk = Buffer.from("hi");
+    const digest = createHash("sha256").update(chunk).digest("hex");
+    const calls: [string, Record<string, unknown>, string?][] = [
+      ["mirror-push", { identityId: ME, linkId: LINK, items: [], running: [] }],
+      ["mirror-files-set", { identityId: ME, linkId: LINK, sessionId: COPY, files: [] }],
+      ["mirror-file-put", { identityId: ME, linkId: LINK, sessionId: COPY, sha256: digest, size: 2, offset: 0, chunkSha256: digest }, chunk.toString("base64")],
+      ["comment-import", { identityId: ME, linkId: LINK, entries: [] }],
+      ["comment-restore", { identityId: ME, linkId: LINK, sessionIds: [COPY] }],
+      ["comment-post", { identityId: SAM, workspaceId: WS, about: COPY, link: LINK, text: "再看看", anchor: ANCHOR }],
+    ];
+    for (const [cmd, args, body] of calls) failed(await run(cmd, args, body), "unreadable", new RegExp(`mirrors/${LINK}/link\\.json`));
+    assert.ok((await lstat(linkJson)).isSymbolicLink());
+    await rm(linkJson);
+    await writeFile(linkJson, saved);
+    for (const [cmd, args, body] of calls) ok(await run(cmd, args, body));
+  });
+});
+
+describe("agent-start：session.json 在却读不出", { skip: POSIX_ONLY }, () => {
+  const SID = "88888888-8888-4888-8888-888888888888";
+  const start = (): Promise<Reply> =>
+    run("agent-start", {
+      identityId: ME,
+      dir: ws,
+      sessionId: SID,
+      prompt: "x",
+      runner: "orbita-runner-v1-linux-x64-0123456789abcdef",
+      provider: { id: "canned", api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "k", models: [] },
+      label: { name: "我的服务", kind: "openai" },
+      modelId: "canned-model",
+      thinkingLevel: "off",
+    });
+
+  test("解不开、再加上 runs/<id> 在：都拒（unreadable-file、点名 agent/<id>/session.json），什么都不写；修好后过了这一关（这台没装执行器：no-runner）", async () => {
+    const dir = join(shared(), "agent", SID);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "session.json"), "{", "utf8");
+    failed(await start(), "unreadable-file", new RegExp(`agent/${SID}/session\\.json`));
+    assert.equal(await readFile(join(dir, "session.json"), "utf8"), "{");
+    assert.equal(await exists(join(shared(), "runs", SID)), false);
+    assert.equal(await exists(join(dir, "log.jsonl")), false);
+    await mkdir(join(shared(), "runs", SID), { recursive: true });
+    failed(await start(), "unreadable-file", new RegExp(`agent/${SID}/session\\.json`));
+    assert.equal(await readFile(join(dir, "session.json"), "utf8"), "{");
+    await writeJson(join(dir, "session.json"), { sessionId: SID, dir: ws, title: "t", createdAt: 1, by: { id: ME } });
+    failed(await start(), "no-runner", /runner/);
   });
 });

@@ -48,6 +48,18 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
     assert.deepEqual(callers("json.dump("), ["cmd_run", "cmd_start", "write_json_file", "write_private_json"].sort());
   });
 
+  test("json.dumps( 再写出去的：只有追加一行（台账、评论、回合日志）、锁文件、管道与标准输出，以及整份重写评论日志的 compact_notes", () => {
+    const writes = ["os.replace(", "os.rename(", ".write(", "os.write(", "write_all(", "write_bytes_atomic(", "write_to_pipe("];
+    const found: string[] = [];
+    for (const [name, body] of bodies()) if (body.includes("json.dumps(") && writes.some((token) => body.includes(token))) found.push(name);
+    assert.deepEqual(
+      found.sort(),
+      ["append_ledger", "append_locked", "cmd_agent_start", "cmd_claude_models", "cmd_run_agent", "cmd_start", "compact_notes", "follow_emit"].sort(),
+    );
+    const replacing = [...bodies()].filter(([, body]) => body.includes("json.dumps(") && /os\.(replace|rename)\(/.test(body)).map(([name]) => name);
+    assert.deepEqual(replacing, ["compact_notes"]);
+  });
+
   test("write_json_file：只有 rewrite_entries、write_shared_json 与撤回", () => {
     assert.deepEqual(callers("write_json_file("), ["Undo", "rewrite_entries", "write_shared_json"].sort());
   });
@@ -92,6 +104,8 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
       assert.match(all.get(name) ?? "", /read_json_strict\(|read_entries_at\(/, name);
     }
     for (const name of ["load_subs", "read_parked", "read_entries_file"]) assert.match(all.get(name) ?? "", /read_entries_at\(/, name);
+    assert.doesNotMatch(all.get("read_parked") ?? "", /read_json_object\(/, "read_parked has no lenient branch");
+    assert.doesNotMatch(HELPER_SOURCE, /read_json_object\([^\n]*"link\.json"/, "link.json is read through read_link_strict (or read_small_json for list / follow)");
     assert.match(all.get("fold_notes") ?? "", /except FileNotFoundError:\n\s+#[^\n]*\n\s+if whole and os\.path\.lexists/);
   });
 });
@@ -108,9 +122,11 @@ describe("助手源码：team_locked 里会走到的函数不自己写文件", (
 
   test("记账挂在这几个底层写法上", () => {
     const all = bodies();
-    for (const name of ["rewrite_entries", "write_shared_json", "rewrite_authorized", "append_authorized", "drop_picture_file"]) {
+    for (const name of ["rewrite_entries", "rewrite_authorized", "append_authorized", "drop_picture_file"]) {
       assert.match(all.get(name) ?? "", /UNDO/, name);
     }
+    // team.json 不记账：它是 team_locked 里最后一笔写
+    assert.match(all.get("team_locked") ?? "", /write_shared_json\(team_path\(home\), record\)\n\s+except BaseException/);
     assert.doesNotMatch(HELPER_SOURCE, /team_files_snapshot|team_files_restore/);
   });
 });
@@ -124,11 +140,13 @@ describe("助手源码：probe 与受保护目录", () => {
     }
   });
 
-  test("agent_protected_places 用 scandir 往下看、不截前多少条；读、写、tree-read、cwd 都过 agent_protected", () => {
+  test("agent_protected_places 用 scandir 往下看、不截前多少条、不设条目上限；读、写、tree-read、cwd 都过 agent_protected", () => {
     const all = bodies();
     const places = all.get("agent_protected_places") ?? "";
     assert.match(places, /os\.scandir\(/);
     assert.doesNotMatch(places, /\[:\w+\]|listdir\(path\)/);
+    assert.doesNotMatch(HELPER_SOURCE, /AGENT_PROTECTED_BUDGET/);
+    assert.doesNotMatch(places, /budget/);
     for (const name of ["cmd_agent_read", "cmd_agent_write", "cmd_tree_read", "agent_cwd"]) assert.match(all.get(name) ?? "", /agent_protected\(/, name);
   });
 });

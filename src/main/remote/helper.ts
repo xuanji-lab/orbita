@@ -2926,7 +2926,7 @@ def link_dir_present(directory, link_id):
 
 def owned_link(home, link_id, owner_id):
     directory = link_dir(home, link_id)
-    link = read_json_object(os.path.join(directory, "link.json"))
+    link = read_link_strict(directory, link_id, "unreadable")
     if link is None:
         raise HelperError("not-found", "no such link")
     if link.get("ownerId") != owner_id:
@@ -3207,7 +3207,7 @@ def cmd_mirror_push(args, data):
     results = []
     with LinkLock(directory):
         # 锁里再确认关联还在：拿锁之前它可能刚被 mirror-unlink 改名进 .trash
-        link = read_json_object(os.path.join(directory, "link.json"))
+        link = read_link_strict(directory, link_id, "unreadable")
         if link is None:
             raise HelperError("not-found", "no such link")
         now = now_ms()
@@ -3374,7 +3374,7 @@ def locked_copy(home, args):
     sid = require_file_session(args)
     sweep_mirror_trash(home)
     directory, _link = owned_link(home, link_id, owner)
-    return directory, sid
+    return directory, sid, link_id
 
 
 def cmd_mirror_file_put(args, data):
@@ -3397,9 +3397,9 @@ def cmd_mirror_file_put(args, data):
         raise HelperError("invalid", "chunk out of range")
     if hashlib.sha256(chunk).hexdigest() != chunk_digest:
         raise HelperError("bad-digest", "chunk sha256 mismatch")
-    directory, sid = locked_copy(home, args)
+    directory, sid, link_id = locked_copy(home, args)
     with LinkLock(directory):
-        if read_json_object(os.path.join(directory, "link.json")) is None:
+        if read_link_strict(directory, link_id, "unreadable") is None:
             raise HelperError("not-found", "no such link")
         if read_session_meta(directory, sid) is None:
             raise HelperError("no-copy", "upload the session copy before its files")
@@ -3445,9 +3445,9 @@ def cmd_mirror_files_set(args):
     entries = [parse_file_entry(raw) for raw in raw_files]
     if any(entry is None for entry in entries) or len({entry["id"] for entry in entries}) != len(entries):
         raise HelperError("invalid", "malformed or duplicate file entry")
-    directory, sid = locked_copy(home, args)
+    directory, sid, link_id = locked_copy(home, args)
     with LinkLock(directory):
-        if read_json_object(os.path.join(directory, "link.json")) is None:
+        if read_link_strict(directory, link_id, "unreadable") is None:
             raise HelperError("not-found", "no such link")
         if read_session_meta(directory, sid) is None:
             raise HelperError("no-copy", "upload the session copy before its files")
@@ -4298,7 +4298,6 @@ AGENT_SNIFF = 8192
 
 
 AGENT_PROTECTED_NAMES = (".orbita-shared", ".ssh")
-AGENT_PROTECTED_BUDGET = 20000
 
 
 def agent_protected_text(path):
@@ -4333,7 +4332,8 @@ def agent_protected_places(home):
     # 还有：目录里（任意深处）指到外面的软链，它指向的那个文件或那整个目录（经那条外面的路径读写，等于读写目录里的这一个），
     # 指到的目录照样往里看（visited 按 inode，绕圈的软链只看一次）；悬空的软链，它将要指向的那条路径。
     # 指到这几个目录自己的上级（.ssh/up -> ..）的不算：那样整个家目录都成了禁区，而经它走到的受保护的东西本来就认得出。
-    # 看不完（列不出却进得去的文件夹、软链指向 stat 不了、条目超过 AGENT_PROTECTED_BUDGET）：unsure 里记下是哪一个，
+    # 每一条都看，不设上限：普通文件与文件夹凭 scandir 带回的类型就分得出，不多一次系统调用，几万条也只要几十毫秒。
+    # 看不清的只有两种：列不出却进得去的文件夹、指向 stat 不了的软链。unsure 里记下 (哪一个, 为什么)，
     # 由 agent_protected 决定怎么办。回 (dirs, files, pending, unsure)
     names = [".ssh", ".orbita-shared"]
     try:
@@ -4355,7 +4355,7 @@ def agent_protected_places(home):
                 pending.append(os.path.realpath(path))
             continue
         except OSError:
-            unsure.append("~/" + name)
+            unsure.append(("~/" + name, "cannot be checked"))
             continue
         if not stat.S_ISDIR(st.st_mode):
             continue
@@ -4363,7 +4363,11 @@ def agent_protected_places(home):
         ancestors |= agent_ancestors(os.path.dirname(os.path.realpath(path)))
         roots.append((name, path))
     visited = set(dirs)
-    budget = [AGENT_PROTECTED_BUDGET]
+    top = home.rstrip("/") + "/"
+
+    def shown(path):
+        return "~/" + path[len(top):] if path.startswith(top) else path
+
     for name, path in roots:
         todo = [path]
         while todo:
@@ -4375,14 +4379,10 @@ def agent_protected_places(home):
             except OSError:
                 # 列不出也进不去：里面的软链谁都走不通，不算看漏
                 if os.access(directory, os.X_OK):
-                    unsure.append("~/" + name)
+                    unsure.append((shown(directory), "cannot be listed"))
                 continue
             with listing:
                 for entry in listing:
-                    budget[0] -= 1
-                    if budget[0] < 0:
-                        unsure.append("~/" + name)
-                        return dirs, files, pending, unsure
                     try:
                         if entry.is_symlink():
                             try:
@@ -4392,7 +4392,7 @@ def agent_protected_places(home):
                                 continue
                             except OSError as error:
                                 if error.errno != errno.ELOOP:
-                                    unsure.append("~/" + name)
+                                    unsure.append((shown(entry.path), "is a link whose target cannot be checked"))
                                 continue
                             place = (target.st_dev, target.st_ino)
                             if stat.S_ISDIR(target.st_mode):
@@ -4407,14 +4407,14 @@ def agent_protected_places(home):
                         elif entry.is_dir(follow_symlinks=False):
                             todo.append(entry.path)
                     except OSError:
-                        unsure.append("~/" + name)
+                        unsure.append((shown(entry.path), "cannot be checked"))
     return dirs, files, pending, unsure
 
 
 def agent_protected(real, home, written=None, cwd=False):
     # 防失误的护栏，不是沙箱：命令（agent-run）照样能碰这些地方。real = 这一次真正会打开或新建的那个文件。
-    # 回 None = 可以；True = 受保护；一句话 = 受保护目录没看完、这个文件又不在共享工作区里：看不完就不知道它是不是经软链连着
-    # 那里面的东西，拒。只拒工作区外的文件：工作区里的照常（只按看到了的那些判），命令的 cwd 也只按看到了的判，人不会被整个关在外面
+    # 回 None = 可以；True = 受保护；一句话 = 受保护目录里有看不清的（列不出的文件夹、查不了目标的软链）、这个文件又不在共享工作区里：
+    # 看不清就不知道它是不是经软链连着那里面的东西，拒，并说出是哪一个、怎么办。只拒工作区外的文件：工作区里的照常（只按看到了的那些判），命令的 cwd 也只按看到了的判，人不会被整个关在外面
     if any(agent_protected_text(each) for each in (written, real) if isinstance(each, str)):
         return True
     dirs, files, pending, unsure = agent_protected_places(home)
@@ -4440,8 +4440,10 @@ def agent_protected(real, home, written=None, cwd=False):
         except HelperError:
             roots = []
         if not any(inside(real, root) for root in roots):
-            return ("could not finish checking " + ", ".join(sorted(set(unsure))) + " for links (a folder there cannot be listed, or it holds over "
-                    + str(AGENT_PROTECTED_BUDGET) + " entries); until that is fixed, files outside the shared workspaces are not read or written through this tool")
+            seen = sorted(set(unsure))
+            said = "; ".join(path + " " + why for path, why in seen[:3]) + ("; and " + str(len(seen) - 3) + " more" if len(seen) > 3 else "")
+            return ("cannot tell whether this file is reached through a link into a protected folder: " + said
+                    + ". Make it readable to this account (or remove it); until then only files inside the shared workspaces are read or written through this tool")
     return None
 
 
@@ -5608,18 +5610,8 @@ def requested_route(raw, what):
 
 
 def write_shared_json(path, value):
-    # 整份写一个只有这个助手认得全的记录（团队记录、线路）。在 team_locked 里时，写之前的字节记进 UNDO
-    before = None
-    if UNDO is not None:
-        try:
-            with open(path, "rb") as handle:
-                before = (handle.read(), stat.S_IMODE(os.fstat(handle.fileno()).st_mode))
-        except FileNotFoundError:
-            before = (None, 0o600)
+    # 整份写一个只有这个助手认得全的记录（团队记录、线路）。team_locked 里它是最后一笔：它失败时 team.json 没换，不用撤
     write_json_file(path, value)
-    if before is not None:
-        with open(path, "rb") as handle:
-            UNDO.steps.append({"kind": "bytes", "path": path, "before": before[0], "mode": before[1], "after": handle.read()})
 
 
 def manager_identity(home, args):
@@ -6560,7 +6552,7 @@ def comment_owner(home, people, ws, about, link, me):
         owner = session_owners(home, people).get(about)
         return None if owner is None else owner["id"]
     directory = link_dir(home, link)
-    data = read_json_object(os.path.join(directory, "link.json"))
+    data = read_link_strict(directory, link, "unreadable")
     if data is None or data.get("cloudWorkspaceId") != ws:
         return None
     owner = data.get("ownerId")
@@ -6763,15 +6755,11 @@ def parked_ok(obj):
     return parked_note(obj) is not None
 
 
-def read_parked(home, strict=False):
-    # strict：要据此改写这份文件、删副本时，在却读不出（指到不存在处的软链也算）、版本不认得就整条命令失败，不当成空。
+def read_parked(home):
+    # 在却读不出（指到不存在处的软链也算）、版本不认得：整条命令失败，不当成空——当成空，收回就答「0 条」、客户端从此不再请。
     # unreadable：主人那一行据它说「那边的一份记录坏了、原样留着」；挪开过的评论只记在这一份里，读不出就不知道这条副本有没有，什么都不删
-    if strict:
-        raw = read_entries_at(parked_path(home), "notes", "parked-comments.json", "unreadable", 1)
-        objs = [] if raw is None else raw["notes"]
-    else:
-        data = read_json_object(parked_path(home))
-        objs = data.get("notes") if data is not None and data.get("v") == 1 and isinstance(data.get("notes"), list) else []
+    raw = read_entries_at(parked_path(home), "notes", "parked-comments.json", "unreadable", 1)
+    objs = [] if raw is None else raw["notes"]
     return [note for note in (parked_note(obj) for obj in objs) if note is not None]
 
 
@@ -6837,7 +6825,7 @@ def drop_link_comments(home, link_id, sids, park=frozenset(), owner=None):
     # 调用方持着 notes.lock。副本删了，写在它上面的评论也不留：把整份改写成不含它们的样子（同 compact_notes 的原子替换）。
     # sids 为 None = 这个关联下的全部。回执也带之前挪开的：回执丢了，重来一次照样拿得到
     path = notes_path(home)
-    parked = read_parked(home, True) if park or owner is not None else []
+    parked = read_parked(home) if park or owner is not None else []
     if park and owner is not None:
         fresh = [n for n in link_notes(home, link_id, None) if n["about"] in park and "anchor" in n]
         if fresh:
@@ -8453,7 +8441,7 @@ def line_text(line):
 
 
 class Undo:
-    # 一次 team_locked 里真改过的：条目文件按条（id）、整份写的文件按字节、authorized_keys 按行。
+    # 一次 team_locked 里真改过的：条目文件按条（id）、authorized_keys 按行（team.json 是最后一笔，不记）。
     # 撤回时每一处都核对「现在还是这一次写下的样子」才换回，别人后来改过的留着
     def __init__(self, home):
         self.home = home
@@ -8469,9 +8457,7 @@ class Undo:
         invites = os.path.join(shared_dir(self.home), "invites.json")
         for step in reversed(self.steps):
             try:
-                if step["kind"] == "bytes":
-                    self.revert_bytes(step)
-                elif step["kind"] == "entries" and step["path"] != invites:
+                if step["kind"] == "entries" and step["path"] != invites:
                     if step["lock"] is None:
                         self.revert_entries(step)
                     else:
@@ -8497,19 +8483,6 @@ class Undo:
             except OSError:
                 left.append(shown_path(self.home, invites))
         return sorted(set(left))
-
-    def revert_bytes(self, step):
-        try:
-            with open(step["path"], "rb") as handle:
-                now = handle.read()
-        except FileNotFoundError:
-            return
-        if now != step["after"]:
-            return
-        if step["before"] is None:
-            os.unlink(step["path"])
-        else:
-            write_bytes_atomic(step["path"], step["before"], step["mode"])
 
     def revert_entries(self, step):
         path = step["path"]
@@ -9248,6 +9221,8 @@ def cmd_agent_start(args):
     provider = clean_agent_provider(args.get("provider"))
     label = clean_agent_label(args.get("label"))
     home = os.path.expanduser("~")
+    if agent_session_info(home, sid) is None and os.path.lexists(os.path.join(agent_dir(home, sid), "session.json")):
+        raise unreadable_file("agent/" + sid + "/session.json")
     # 从核对执行器在不在到 run-info 落盘：持着它的共享锁，收尾删旧份的那位（拿排他锁）只能等 run-info 在了再看
     runner_hold = runner_lock(home, runner, shared=True)
     try:
