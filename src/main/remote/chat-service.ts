@@ -1274,7 +1274,7 @@ export class RemoteChatService {
         return { started: false, failure: "read-only", detail: error.message };
       }
       if (error instanceof HelperCallError && error.code === "engine") return { started: false, failure: "engine", detail: error.message };
-      return { started: false, failure: "spawn", detail: error instanceof Error ? error.message : String(error) };
+      return { started: false, failure: "spawn", detail: error instanceof Error ? error.message : String(error), ...(refusedBeforeSpawn(error) ? { notStarted: true as const } : {}) };
     }
   }
 
@@ -1347,7 +1347,7 @@ export class RemoteChatService {
           fresh = true;
           continue;
         }
-        return { started: false, ...agentStartFailure(error) };
+        return { started: false, ...agentStartFailure(error), ...(refusedBeforeSpawn(error) ? { notStarted: true as const } : {}) };
       }
     }
     return { started: false, failure: "runner", detail: "the runner went missing right after it was installed" };
@@ -1642,6 +1642,16 @@ function partialOf(view: WatchView): Partial | null {
 /** Claude Code 认证失败的说法（code.claude.com/docs/en/errors「Authentication errors」，及 -p / SDK 的「Failed to authenticate」） */
 const AUTH_FAILURE =
   /failed to authenticate|authentication|oauth|invalid.{0,20}(api.?key|token)|unauthorized|not logged in|login expired|please run \/login|apikeyhelper script is failing/i;
+
+/**
+ * 起进程之后才可能出的错（start-failed：包装进程已经起了、等不到它报到；internal：没想到的异常，位置不明），
+ * 以及没读懂助手回话的（bad-output / bad-exit / unknown）：说不准。其余是助手答了话、拒在起进程之前
+ */
+const AFTER_SPAWN_OR_UNREAD = new Set(["start-failed", "internal", "bad-output", "bad-exit", "unknown"]);
+
+function refusedBeforeSpawn(error: unknown): boolean {
+  return error instanceof HelperCallError && !AFTER_SPAWN_OR_UNREAD.has(error.code);
+}
 
 function agentStartFailure(error: unknown): { failure: Extract<RemoteSendResult, { failure: string }>["failure"]; detail: string } {
   const detail = error instanceof Error ? error.message : String(error);

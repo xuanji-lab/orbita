@@ -1495,6 +1495,21 @@ describe("互联关着时发起 / 续交接", () => {
     assert.equal(cloud.sent.length, 1);
   });
 
+  it("助手答了话、说没起（notStarted）：当场撤掉那一笔、照原因说没起来；没带 notStarted 的 spawn 仍按说不准留着", async () => {
+    const svc = service();
+    cloud.nextSend = { started: false, failure: "spawn", detail: "助手报错（unreadable-file）：workspaces.json exists but could not be read", notStarted: true };
+    const refused = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) {
+      assert.match(refused.error, /workspaces\.json exists but could not be read/);
+      assert.doesNotMatch(refused.error, /could not confirm/);
+    }
+    assert.deepEqual(await svc.views(PARENT), []);
+    cloud.nextSend = { started: false, failure: "spawn", detail: "turn failed to start" };
+    await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal((await svc.views(PARENT)).length, 1);
+  });
+
   it("发的半路被总开关挡下（gateExecutor 根本没起 ssh）：确定没起来，当场撤掉那一笔，不说「没法确认」", async () => {
     const svc = service();
     cloud.nextSend = { started: false, failure: "offline", detail: "ssh transport failed (unknown): Interconnect is turned off (Settings › Features)" };

@@ -204,7 +204,7 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
  * 这一笔留着、带着 sending，由看守问互联电脑的账本认（同发出去之后、记下之前崩了）；只有确定没起来的才当场删
  */
 function mayHaveStarted(result: Extract<RemoteSendResult, { started: false }>): result is Extract<RemoteSendResult, { failure: string }> {
-  if (!("failure" in result)) return false;
+  if (!("failure" in result) || result.notStarted === true) return false;
   // 被总开关挡下的那一次根本没起 ssh（gateExecutor 不 spawn）：确定没起来
   if (result.failure === "offline" && result.detail.includes(INTERCONNECT_OFF_DETAIL)) return false;
   return result.failure === "offline" || result.failure === "spawn";
