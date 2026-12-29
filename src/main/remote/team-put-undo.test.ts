@@ -1,0 +1,392 @@
+/**
+ * team-put 失败或被拒时只撤它自己这一次真改过的：别的进程在这期间做成的发邀请、撤回、登记（与 authorized_keys 里那一行）都留着。
+ * 交错是定死的：包装在指定的那一步停下、写一个 paused，测试在这时跑另一条命令到成功，再写 go 让它接着走（写不进去的那一步照样失败）。
+ * HOME 恒为 TMPDIR 下新建的临时目录，直接调真的助手。
+ */
+import { after, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HELPER_SOURCE } from "./helper.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
+
+const WRAPPER = String.raw`import builtins, errno, os, sys, time
+helper = sys.argv[1]
+fails = {}
+for part in [each for each in os.environ.get("FAIL_REPLACE", "").split(",") if each]:
+    name, _, nth = part.partition("#")
+    fails[name] = int(nth or "1")
+seen = {}
+pause = os.environ.get("PAUSE_AT", "")
+pause_dir = os.environ.get("PAUSE_DIR", "")
+held = []
+def hold():
+    held.append(1)
+    with open(os.path.join(pause_dir, "paused"), "w") as handle:
+        handle.write("1")
+    deadline = time.time() + 60
+    while not os.path.exists(os.path.join(pause_dir, "go")) and time.time() < deadline:
+        time.sleep(0.01)
+real_replace = os.replace
+def replace(src, dst, *args, **kwargs):
+    name = os.path.basename(str(dst))
+    if pause == "replace:" + name and not held:
+        hold()
+    seen[name] = seen.get(name, 0) + 1
+    if fails.get(name) == seen[name]:
+        raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+    return real_replace(src, dst, *args, **kwargs)
+os.replace = replace
+real_open = builtins.open
+def opener(file, mode="r", *args, **kwargs):
+    if pause.startswith("open:") and not held and isinstance(file, str) and os.path.basename(file) == pause[5:] and mode == "r":
+        hold()
+    return real_open(file, mode, *args, **kwargs)
+builtins.open = opener
+sys.argv = [helper] + sys.argv[2:]
+with real_open(helper, "r", encoding="utf-8") as handle:
+    source = handle.read()
+exec(compile(source, helper, "exec"), {"__name__": "__main__", "__file__": helper})
+`;
+
+const ALEX = "a".repeat(32);
+const SAM = "b".repeat(32);
+
+function field(bytes: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(bytes.length);
+  return Buffer.concat([length, bytes]);
+}
+
+function ed25519(seed: number): string {
+  return `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, seed))]).toString("base64")}`;
+}
+
+const ALEX_KEY = ed25519(1);
+const SAM_KEY = ed25519(2);
+const WINNER_KEY = ed25519(3);
+const NEWCOMER_KEY = ed25519(4);
+const INVITE_KEY = ed25519(9);
+const SECOND_INVITE_KEY = ed25519(10);
+
+interface Reply {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: { code: string; message: string };
+}
+
+interface Invite {
+  id: string;
+  key: string;
+  state: string;
+  by?: string;
+}
+
+let root = "";
+let home = "";
+let helperPath = "";
+let wrapperPath = "";
+const roots: string[] = [];
+
+beforeEach(async () => {
+  root = await mkdtemp(join(realpathSync(tmpdir()), "orbita-team-undo-"));
+  roots.push(root);
+  home = join(root, "home");
+  helperPath = join(root, "helper.py");
+  wrapperPath = join(root, "wrapper.py");
+  assert.ok(home.startsWith(realpathSync(tmpdir())), home);
+  await mkdir(join(home, ".ssh"), { recursive: true, mode: 0o700 });
+  await writeFile(join(home, ".ssh", "authorized_keys"), `${ALEX_KEY} alex\n${SAM_KEY} sam\n`, { mode: 0o600 });
+  await writeFile(helperPath, HELPER_SOURCE, "utf8");
+  await writeFile(wrapperPath, WRAPPER, "utf8");
+});
+
+after(async () => {
+  for (const each of roots) await rm(each, { recursive: true, force: true });
+});
+
+function spawnHelper(argv: string[], stdin: string, env: Record<string, string> = {}): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("python3", [wrapperPath, helperPath, ...argv], { env: { PATH: "/usr/bin:/bin", HOME: home, ...env } });
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+    child.on("error", reject);
+    child.on("close", () => {
+      const line = stdout.split("\n").filter((l) => l.trim() !== "").at(-1) ?? "";
+      try {
+        resolve(JSON.parse(line) as Reply);
+      } catch {
+        reject(new Error(`helper printed no JSON: ${stdout}`));
+      }
+    });
+    child.stdin.end(stdin);
+  });
+}
+
+function run(cmd: string, args: Record<string, unknown>, env: Record<string, string> = {}): Promise<Reply> {
+  return spawnHelper(["--stdin"], `${JSON.stringify({ cmd, args })}\n`, env);
+}
+
+function enrol(inviteId: string, key: string): Promise<Reply> {
+  return spawnHelper(["--enrol", inviteId], `${key}\n`);
+}
+
+function ok(reply: Reply): Record<string, unknown> {
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  return reply.data ?? {};
+}
+
+const shared = (): string => join(home, ".orbita-shared");
+const authorized = (): Promise<string> => readFile(join(home, ".ssh", "authorized_keys"), "utf8");
+
+async function invites(): Promise<Invite[]> {
+  return (JSON.parse(await readFile(join(shared(), "invites.json"), "utf8")) as { invites: Invite[] }).invites;
+}
+
+async function exists(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Alex（管理员）与 Sam，一份团队记录，一份开着的邀请（临时钥 INVITE_KEY）；回团队记录与邀请 id */
+async function teamWithInvite(): Promise<{ record: Record<string, unknown>; inviteId: string }> {
+  ok(await run("name-set", { identityId: ALEX, name: "Alex", keys: [ALEX_KEY] }));
+  ok(await run("name-set", { identityId: SAM, name: "Sam", keys: [SAM_KEY] }));
+  const record = ok(await run("team-get", { identityId: ALEX, keys: [ALEX_KEY], seedName: "lab" }))["team"] as Record<string, unknown>;
+  const made = ok(await run("invite-create", { identityId: ALEX, key: INVITE_KEY }));
+  return { record, inviteId: (made["invite"] as { id: string }).id };
+}
+
+/** 起一条在 pauseAt 停下的 team-put；回它的结果与「接着走」 */
+async function pausedTeamPut(args: Record<string, unknown>, pauseAt: string, failAt: string): Promise<{ done: Promise<Reply>; go: () => Promise<void> }> {
+  const pauseDir = join(root, `pause-${String(Date.now())}-${String(Math.random()).slice(2)}`);
+  await mkdir(pauseDir);
+  const done = run("team-put", args, { PAUSE_AT: pauseAt, PAUSE_DIR: pauseDir, FAIL_REPLACE: failAt });
+  const deadline = Date.now() + 30_000;
+  let settled = false;
+  void done.finally(() => (settled = true));
+  while (!(await exists(join(pauseDir, "paused")))) {
+    if (settled) assert.fail(`team-put finished without reaching ${pauseAt}: ${JSON.stringify(await done)}`);
+    if (Date.now() > deadline) assert.fail(`team-put never reached ${pauseAt}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return { done, go: () => writeFile(join(pauseDir, "go"), "1") };
+}
+
+function usedFact(key: string, loser: string): Record<string, unknown> {
+  return { key, state: "used", expiresAt: Date.now() + 3_600_000, uses: [{ by: WINNER_KEY, at: 1, added: true }, { by: loser, at: 2, added: true }] };
+}
+
+describe("助手：team-put 写不进去时，别的进程这期间做成的邀请改动都留着", { skip: POSIX_ONLY }, () => {
+  test("停在写 team.json 之前，另一进程发了第二份邀请：team-put 失败，第二份邀请与它的临时钥那一行还在；自己改过的（抢输的 Sam、tied）换回", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] }, "replace:team.json", "team.json");
+    const second = ok(await run("invite-create", { identityId: ALEX, key: SECOND_INVITE_KEY }));
+    await put.go();
+    const reply = await put.done;
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    const now = await invites();
+    const secondId = (second["invite"] as { id: string }).id;
+    assert.equal(now.find((each) => each.id === secondId)?.state, "open", "the other process's invitation survives");
+    assert.equal(now.find((each) => each.id === inviteId)?.state, "open", "this command's own change (tied) is undone");
+    const keys = await authorized();
+    assert.ok(keys.includes(SECOND_INVITE_KEY), "the other invitation's line survives");
+    assert.ok(keys.includes(SAM_KEY), "Sam's key, removed by this command, is back");
+    assert.ok(keys.includes(INVITE_KEY));
+    const people = JSON.parse(await readFile(join(shared(), "people.json"), "utf8")) as { people: { id: string }[] };
+    assert.deepEqual(people.people.map((each) => each.id).sort(), [ALEX, SAM]);
+    assert.equal(await exists(join(shared(), "removed.json")), false, "Sam's removal record, made by this command, is gone again");
+  });
+
+  test("重来一次（第二次调用，什么都不弄坏）：照常移走 Sam，另一进程的邀请仍然开着", async () => {
+    const { record } = await teamWithInvite();
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] }, "replace:team.json", "team.json");
+    const second = ok(await run("invite-create", { identityId: ALEX, key: SECOND_INVITE_KEY }));
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    const out = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] }));
+    assert.deepEqual((out["team"] as { members: { id: string }[] }).members.map((each) => each.id), [ALEX]);
+    assert.ok(!(await authorized()).includes(SAM_KEY));
+    assert.equal((await invites()).find((each) => each.id === (second["invite"] as { id: string }).id)?.state, "open");
+    assert.ok((await authorized()).includes(SECOND_INVITE_KEY));
+  });
+
+  test("这期间另一进程撤回了邀请：team-put 失败后它仍是 withdrawn，临时钥那一行不回来", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const put = await pausedTeamPut({ identityId: SAM, keys: [SAM_KEY], team: record }, "replace:team.json", "team.json");
+    ok(await run("invite-withdraw", { identityId: ALEX, inviteId }));
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "withdrawn");
+    assert.ok(!(await authorized()).includes(INVITE_KEY));
+  });
+
+  test("team-put 改过的那份邀请（记成 tied），这期间又被另一进程撤回：失败后仍是 withdrawn，不换回 open、行不回来", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] }, "replace:team.json", "team.json");
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "tied");
+    ok(await run("invite-withdraw", { identityId: ALEX, inviteId }));
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "withdrawn");
+    assert.ok(!(await authorized()).includes(INVITE_KEY));
+    assert.ok((await authorized()).includes(SAM_KEY), "this command's own key removal is still undone");
+  });
+
+  test("这期间有人拿邀请登记了：team-put 失败后登记的钥还在，邀请仍是 used", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const put = await pausedTeamPut({ identityId: SAM, keys: [SAM_KEY], team: record }, "replace:team.json", "team.json");
+    assert.equal(ok(await enrol(inviteId, NEWCOMER_KEY))["enrolled"], true);
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    const keys = await authorized();
+    assert.ok(keys.includes(NEWCOMER_KEY), "the enrolled key survives");
+    assert.ok(!keys.includes(INVITE_KEY));
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "used");
+  });
+
+  test("team-put 补上的一把钥、这期间又被人拿邀请登记了同一把（登记命令见它已在、不再加行）：失败后那一行留着", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record }, "replace:team.json", "team.json");
+    assert.ok((await authorized()).includes(SAM_KEY), "team-put put Sam's key back before it stopped");
+    const enrolled = ok(await enrol(inviteId, SAM_KEY));
+    assert.equal(enrolled["added"], false);
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.ok((await authorized()).includes(SAM_KEY), "the key the enrolment counts on stays");
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "used");
+  });
+
+  test("对照：同样补上的钥、这期间没人登记：失败后那一行撤掉（这一次加的，撤）", async () => {
+    const { record } = await teamWithInvite();
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+    const before = await authorized();
+    const reply = await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }, { FAIL_REPLACE: "team.json" });
+    assert.equal(reply.ok, false);
+    assert.equal(await authorized(), before);
+  });
+
+  test("还没改任何东西就被拒（other-team）：这期间的登记一点不动，什么都不换回", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const id = String(record["id"]);
+    const other = { ...record, id: id.slice(0, -1) + (id.endsWith("0") ? "1" : "0") };
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: other }, "open:team.json", "");
+    assert.equal(ok(await enrol(inviteId, NEWCOMER_KEY))["enrolled"], true);
+    const afterEnrol = { keys: await authorized(), invites: await readFile(join(shared(), "invites.json"), "utf8") };
+    await put.go();
+    const reply = await put.done;
+    assert.equal(reply.error?.code, "other-team", JSON.stringify(reply));
+    assert.equal(await authorized(), afterEnrol.keys);
+    assert.equal(await readFile(join(shared(), "invites.json"), "utf8"), afterEnrol.invites);
+  });
+
+  test("换回本身也写不进去：回执点名留在半截的文件（people.json），不吞掉", async () => {
+    const { record } = await teamWithInvite();
+    const reply = await run(
+      "team-put",
+      { identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] },
+      { FAIL_REPLACE: "team.json#1,people.json#2" },
+    );
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error?.message ?? "", /half-changed: [^(]*people\.json/);
+    assert.doesNotMatch(reply.error?.message ?? "", /half-changed: [^(]*authorized_keys/, "the files that were put back are not named");
+    assert.ok((await authorized()).includes(SAM_KEY));
+  });
+});
+
+describe("助手：换回 invites.json 失败时，临时钥那一行不单独回来", { skip: POSIX_ONLY }, () => {
+  test("别处撤回的事实让这台撤回了邀请、删了行；写 team.json 与换回 invites.json 都失败：回执点名 invites.json，邀请仍关着，行也不回来", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const reply = await run(
+      "team-put",
+      { identityId: SAM, keys: [SAM_KEY], team: record, closedInvites: [{ key: INVITE_KEY, state: "withdrawn", expiresAt: Date.now() + 3_600_000, uses: [] }] },
+      { FAIL_REPLACE: "team.json#1,invites.json#2" },
+    );
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error?.message ?? "", /half-changed: [^(]*invites\.json/);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "withdrawn");
+    assert.ok(!(await authorized()).includes(INVITE_KEY), "no enrolment line without an open invitation");
+  });
+});
+
+describe("助手：team_locked 改写 people.json 时认不出的条目与顶层别的键原样留着", { skip: POSIX_ONLY }, () => {
+  test("3 个对象 + 4 个不是对象的条目 + v / note / future：team-get、team-put 之后一个不少", async () => {
+    const odd: unknown[] = ["一个字符串", 42, null, [1, 2]];
+    await mkdir(shared(), { recursive: true });
+    const people = [
+      { id: ALEX, name: "Alex", createdAt: 1, updatedAt: 1, keys: [ALEX_KEY], future: { kept: true } },
+      { id: SAM, name: "Sam", createdAt: 1, updatedAt: 1, keys: [SAM_KEY] },
+      { id: "not-a-person", name: "?" },
+    ];
+    await writeFile(join(shared(), "people.json"), JSON.stringify({ v: 7, people: [...people, ...odd], note: "别的键", future: [1] }), "utf8");
+    const record = ok(await run("team-get", { identityId: ALEX, keys: [ALEX_KEY], seedName: "lab" }))["team"] as Record<string, unknown>;
+    const check = async (why: string): Promise<void> => {
+      const now = JSON.parse(await readFile(join(shared(), "people.json"), "utf8")) as Record<string, unknown> & { people: unknown[] };
+      assert.equal(now["v"], 7, why);
+      assert.equal(now["note"], "别的键", why);
+      assert.deepEqual(now["future"], [1], why);
+      for (const each of [...odd, people[2]]) assert.ok(now.people.some((one) => JSON.stringify(one) === JSON.stringify(each)), `${why}: ${JSON.stringify(each)}`);
+      assert.deepEqual((now.people.find((one) => (one as { id?: string }).id === ALEX) as { future?: unknown }).future, { kept: true }, why);
+    };
+    await check("team-get");
+    ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }));
+    await check("team-put");
+  });
+});
+
+describe("助手：撤回时要放回的钥这期间已经在了，不再放第二行", { skip: POSIX_ONLY }, () => {
+  const lines = async (key: string): Promise<string[]> => (await authorized()).split("\n").filter((each) => each.includes(key));
+
+  test("team-put 删了 Sam 那一行；这期间 Sam 拿第二份邀请用同一把钥登记（又加了一行）：失败后 Sam 的钥只有一行", async () => {
+    const { record } = await teamWithInvite();
+    const second = (ok(await run("invite-create", { identityId: ALEX, key: SECOND_INVITE_KEY }))["invite"] as { id: string }).id;
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] }, "replace:team.json", "team.json");
+    assert.deepEqual(await lines(SAM_KEY), [], "team-put removed Sam's line before it stopped");
+    assert.equal(ok(await enrol(second, SAM_KEY))["enrolled"], true);
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.equal((await lines(SAM_KEY)).length, 1, await authorized());
+  });
+
+  // 登记命令不收邀请的临时钥（an invitation key cannot be enrolled），那一整行只能是助手之外写进来的：测试在停下时直接追加
+  test("要放回的是邀请的受限那一行，这期间同一把钥已经作为不受限的整行在了：失败后只有那一整行，受限行不回来", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const withdrawn = { key: INVITE_KEY, state: "withdrawn", expiresAt: Date.now() + 3_600_000, uses: [] };
+    const put = await pausedTeamPut({ identityId: SAM, keys: [SAM_KEY], team: record, closedInvites: [withdrawn] }, "replace:team.json", "team.json");
+    assert.deepEqual(await lines(INVITE_KEY), [], "team-put dropped the invitation's line before it stopped");
+    await writeFile(join(home, ".ssh", "authorized_keys"), `${await authorized()}${INVITE_KEY} added-meanwhile\n`);
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "open", "this command's withdrawal is undone");
+    const now = await lines(INVITE_KEY);
+    assert.equal(now.length, 1, await authorized());
+    assert.ok(now[0]?.startsWith(INVITE_KEY), `the full enrolled line stays, not the restricted one: ${String(now[0])}`);
+  });
+});
+
+describe("助手：team-put 做成了、移走了一个人：他的头像文件跟着删", { skip: POSIX_ONLY }, () => {
+  function png(seed: number): Buffer {
+    const bytes = Buffer.alloc(64, seed);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
+    return bytes;
+  }
+
+  test("Sam 有头像；team-put 移走 Sam 成功：pictures/<Sam> 不在了。写不进去的那一次：头像还在", async () => {
+    const { record } = await teamWithInvite();
+    ok(await run("picture-set", { identityId: SAM, data: png(3).toString("base64") }));
+    const file = join(shared(), "pictures", SAM);
+    assert.equal(await exists(file), true);
+    const args = { identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] };
+    assert.equal((await run("team-put", args, { FAIL_REPLACE: "team.json" })).ok, false);
+    assert.equal(await exists(file), true, "a failed team-put keeps the picture");
+    const out = ok(await run("team-put", args));
+    assert.deepEqual((out["team"] as { members: { id: string }[] }).members.map((each) => each.id), [ALEX]);
+    assert.equal(await exists(file), false, "a successful removal deletes the picture");
+  });
+});

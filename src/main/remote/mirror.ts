@@ -458,6 +458,7 @@ function lastBytes(previous: Buffer, more: Buffer, max: number): Buffer {
  */
 const LINK_LEVEL_CODES = new Set([
   "not-found",
+  "unreadable", // link.json 在却读不出：整条关联停下、说坏了，不逐条隔离也不丢产出
   "target-missing",
   "no-identity",
   "refused",
@@ -1294,7 +1295,7 @@ export class MirrorService {
     } catch (error) {
       if (error instanceof RunAborted || rt.disposed) return;
       if (localCauseOf(error) === "config-damaged") this.retryStartLater();
-      for (const id of pending) rt.dirty.add(id);
+      this.requeue(rt, pending);
       for (const id of [...rt.rejected.keys()]) {
         if (rejectedBefore.has(id)) continue;
         rt.rejected.delete(id); // 整个关联都出了错，这一轮的隔离不作数
@@ -1551,7 +1552,7 @@ export class MirrorService {
     if (Array.isArray(parked) && parked.length > 0) this.deps.comments?.parked(rt.link, parked);
   }
 
-  /** 助手确定地拒了（旧助手不认这条命令、关联不是我的）也记作请过，否则每轮都会再请 */
+  /** 助手确定地拒了（旧助手不认这条命令、关联不是我的）也记作请过，否则每轮都会再请；那边文件坏了（unreadable）不算，修好后再请 */
   private async restoreComments(rt: LinkRuntime, host: RemoteHostConfig): Promise<void> {
     const comments = this.deps.comments;
     const cloud = rt.cloud;
@@ -1573,11 +1574,19 @@ export class MirrorService {
         const count = typeof data === "object" && data !== null ? Reflect.get(data, "restored") : 0;
         if (typeof count === "number" && count > 0) restored += count;
       } catch (error) {
-        if (!(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code)) throw error;
+        if (!(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code) || error.code === "unreadable") throw error;
       }
       for (const id of chunk) rt.restored.add(id);
     }
     if (restored > 0) comments.restored();
+  }
+
+  /** 整轮出错时放回 dirty；这一轮因日志读不出来跳过、正等着到点再试的不放（不算待同步，到点由 upload 放回） */
+  private requeue(rt: LinkRuntime, ids: Iterable<string>): void {
+    for (const id of ids) {
+      const at = rt.unreadableLogs.get(id);
+      if (at === undefined || at === Number.POSITIVE_INFINITY) rt.dirty.add(id);
+    }
   }
 
   private async uploadQueue(rt: LinkRuntime, host: RemoteHostConfig, cloud: Map<string, CloudCopy>, queue: string[]): Promise<void> {
@@ -1618,7 +1627,7 @@ export class MirrorService {
         }
       } catch (error) {
         for (const step of steps) await step.discard();
-        for (const id of active) rt.dirty.add(id);
+        this.requeue(rt, active);
         throw error;
       }
       if (steps.length === 0) return;
@@ -1627,7 +1636,7 @@ export class MirrorService {
         results = await this.pushIsolating(rt, host, steps);
       } catch (error) {
         for (const step of steps) await step.discard();
-        for (const id of active) rt.dirty.add(id);
+        this.requeue(rt, active);
         throw error;
       }
       for (const [index, step] of steps.entries()) {

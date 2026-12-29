@@ -634,6 +634,34 @@ describe("经引用开给队友的会话：副本删了，队友写在上面的�
     await settledIdle();
     assert.equal(h.calls.filter((c) => c === "comment-restore").length, asked);
   });
+
+  test("comment-restore 回 unreadable（那边 parked-comments.json 坏了）：关联报坏了、不记作请过；修好后再请一次就照常 synced", async () => {
+    h.restoreFailure = "unreadable";
+    await withSam();
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await waitFor(async () => h.views[0]?.state === "failing", 8000, "failing while the parked file is damaged");
+    assert.equal(h.views[0]?.failure?.reason, "damaged");
+    const asked = h.calls.filter((c) => c === "comment-restore").length;
+    h.restoreFailure = null;
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => h.views[0]?.state === "synced", 8000, "synced once the file is repaired");
+    assert.ok(h.calls.filter((c) => c === "comment-restore").length > asked, "asked again after the repair");
+  });
+
+  test("mirror-push 回 unreadable（那边 link.json 坏了）：整条关联报坏了，不把会话一条条隔离掉；修好后照常传上去", async () => {
+    h.helperFailure = { cmd: "mirror-push", code: "unreadable" };
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("写的这条"));
+    const linkId = await linkShared();
+    await waitFor(async () => h.views[0]?.state === "failing", 8000, "failing while link.json is damaged");
+    assert.equal(h.views[0]?.failure?.reason, "damaged");
+    assert.equal(h.calls.filter((c) => c === "mirror-push").length, 1, "one link-level push, no per-session retries");
+    h.helperFailure = null;
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S1), 8000, "uploaded once repaired");
+  });
 });
 
 describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
