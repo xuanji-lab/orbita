@@ -1,11 +1,12 @@
-import { match, ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readSource } from "../../../shared/source-text.test-util.ts";
 import type { CloudLinkView } from "../../../shared/remote-setup.ts";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
-import { sessionFailedLine, shareHeldLine, shareStateLine } from "./share-text.ts";
+import { sessionFailedLine, shareHeldLine, shareLocalLines, shareSkippedLine, shareStateLine } from "./share-text.ts";
+import { linkedShareMainItems, type LinkedShareActions } from "./linked-share-items.ts";
 
 const NOW = new Date(2026, 11, 19, 15, 0).getTime();
 const HOUR = 3_600_000;
@@ -159,8 +160,12 @@ describe("本机一份会话记录读不出来而留在那边的东西：那一�
     strictEqual(shareHeldLine(link({}), zh), null);
     strictEqual(shareHeldLine(link({ heldBy: [] }), en), null);
   });
-  it("工作区菜单与互联会话菜单都经 shareHeldLine 出这一行；删会话的一句两处都经 sessionFailedLine", () => {
-    for (const name of ["WorkspaceShare.tsx", "linked-share-items.ts"]) ok(/shareHeldLine\(/.test(readSource(fileURLToPath(new URL(name, import.meta.url)))), name);
+  it("工作区菜单与互联会话菜单都经 shareLocalLines 出这几行（不各自拼）；删会话的一句两处都经 sessionFailedLine", () => {
+    for (const name of ["WorkspaceShare.tsx", "linked-share-items.ts"]) {
+      const source = readSource(fileURLToPath(new URL(name, import.meta.url)));
+      ok(/shareLocalLines\(/.test(source), name);
+      ok(!/shareHeldLine\(|shareSkippedLine\(|t\.share\.(?:held|skipped)\(/.test(source), name);
+    }
     const sidebar = readSource(fileURLToPath(new URL("Sidebar.tsx", import.meta.url)));
     ok(!/sessionFailed\[/.test(sidebar), "Sidebar 不再直接查 sessionFailed 表");
     ok(/sessionFailedLine\(/.test(sidebar));
@@ -171,5 +176,32 @@ describe("共享这一步：本机 remote.json 读不出来时回 config-damaged
   it("两种语言", () => {
     strictEqual(zh.share.failed["config-damaged"]("Lab box"), "本机的互联设置（remote.json）读不出来，没有共享。");
     strictEqual(en.share.failed["config-damaged"]("Lab box"), "This computer's interconnect settings (remote.json) can't be read; nothing was shared.");
+  });
+});
+
+describe("本机日志读不出来、先不传的会话：那一行点名第一份，几份时带个数；和留着的那一行一起时留着的在前", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const other = "22222222-2222-4222-8222-222222222222";
+  it("一份 / 几份 / 没有", () => {
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id] }), zh), "本机 sessions/11111111….jsonl 读不出来，这条会话先不传。修好就接着传。");
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id, other] }), zh), "本机 sessions/11111111….jsonl 等 2 份读不出来，这几条会话先不传。修好就接着传。");
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id] }), en), "sessions/11111111….jsonl on this computer can't be read, so that session isn't uploaded yet. It uploads once the file is fixed.");
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id, other] }), en), "sessions/11111111….jsonl and 1 more on this computer can't be read, so those sessions aren't uploaded yet. They upload once the files are fixed.");
+    strictEqual(shareSkippedLine(link({}), zh), null);
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [] }), en), null);
+  });
+  it("两样都有：两行都出，留着的在前；只有一样就一行", () => {
+    deepStrictEqual(shareLocalLines(link({ heldBy: [other], unreadableLogs: [id] }), zh), [shareHeldLine(link({ heldBy: [other] }), zh), shareSkippedLine(link({ unreadableLogs: [id] }), zh)]);
+    deepStrictEqual(shareLocalLines(link({ unreadableLogs: [id] }), en), [shareSkippedLine(link({ unreadableLogs: [id] }), en)]);
+    deepStrictEqual(shareLocalLines(link({}), en), []);
+  });
+  it("互联会话菜单：两行都在「停止共享」前面，留着的在前", () => {
+    const noop = (): void => undefined;
+    const actions: LinkedShareActions = { setStep: noop, share: noop, stop: noop, resume: noop, openSettings: noop };
+    const items = linkedShareMainItems({ link: link({ heldBy: [other], unreadableLogs: [id] }), targets: [], busy: false, note: null, now: 0 }, zh, actions);
+    deepStrictEqual(
+      items.map((item) => item.label),
+      [shareHeldLine(link({ heldBy: [other] }), zh), shareSkippedLine(link({ unreadableLogs: [id] }), zh), zh.share.stop],
+    );
   });
 });

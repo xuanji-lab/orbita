@@ -50,6 +50,19 @@ export function shareHeldLine(link: CloudLinkView, t: Messages): string | null {
   return t.share.held(link.computerName, `sessions/${first.slice(0, 8)}….meta.json`, ids.length - 1);
 }
 
+/** 本机日志读不出来、这条会话先不传的那一行（与 shareHeldLine 同一处、排在它后面）；没有回 null */
+export function shareSkippedLine(link: CloudLinkView, t: Messages): string | null {
+  const ids = link.unreadableLogs ?? [];
+  const first = ids[0];
+  if (first === undefined) return null;
+  return t.share.skipped(`sessions/${first.slice(0, 8)}….jsonl`, ids.length - 1);
+}
+
+/** 读不出来而留着、先不传的那几行，留着的在前：两个菜单都经它 */
+export function shareLocalLines(link: CloudLinkView, t: Messages): string[] {
+  return [shareHeldLine(link, t), shareSkippedLine(link, t)].filter((line): line is string => line !== null);
+}
+
 /** 改名 / 删掉互联会话没做成的那一句：那边一份记录读不出来、又说得出是哪份时点名它 */
 export function sessionFailedLine(result: Extract<RemoteSessionEditResult, { ok: false }>, computer: string, t: Messages): string {
   if (result.failure === "unreadable" && result.file !== undefined) return t.linkedEdit.sessionFailed.unreadableFile(computer, sharedRecordPath(result.file));

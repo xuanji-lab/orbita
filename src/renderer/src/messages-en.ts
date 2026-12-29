@@ -7053,6 +7053,11 @@ export const en = {
     /** 本机 meta 读不出来的会话可能还用着的副本与产出留在那边（CloudLinkView.heldBy）；file 是第一份的简写（sessions/ + id 前 8 位，全路径在日志里），more 是另外几份 */
     held: (computer: string, file: string, more: number) =>
       `${file}${more > 0 ? ` and ${more} more` : ""} on this computer can't be read, so cleanup on ${computer} is on hold. Fix or move it and cleanup continues.`,
+    /** 本机日志读不出来、先不传的会话（CloudLinkView.unreadableLogs）；file 是第一份的简写（sessions/ + id 前 8 位），more 是另外几份 */
+    skipped: (file: string, more: number) =>
+      more > 0
+        ? `${file} and ${more} more on this computer can't be read, so those sessions aren't uploaded yet. They upload once the files are fixed.`
+        : `${file} on this computer can't be read, so that session isn't uploaded yet. It uploads once the file is fixed.`,
     rejected: (count: number, computer: string) =>
       `${computer} rejected ${count} task${count === 1 ? "" : "s"}; ${count === 1 ? "it is" : "they are"} skipped for now while the rest keep syncing. Retried in an hour, or use Sync now.`,
     reason: {

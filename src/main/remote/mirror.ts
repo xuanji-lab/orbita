@@ -2224,6 +2224,7 @@ export class MirrorService {
       rejectedSessions: rt.link.pendingUnlink ? 0 : [...rt.rejected.keys()].filter((id) => this.targetsOf(this.deps.sessions.indexedMeta(id)).has(rt)).length,
       failure: rt.state !== "failing" || (rt.link.pendingUnlink && rt.waiting) ? null : rt.failure,
       ...this.heldView(rt),
+      ...this.skippedView(rt),
     }));
   }
 
@@ -2234,6 +2235,12 @@ export class MirrorService {
     for (const by of rt.heldBy.values()) for (const id of by) if (this.lastUnreadable.has(id)) ids.add(id);
     if (rt.filesHeld.size > 0) for (const id of this.lastUnreadable) ids.add(id);
     return ids.size === 0 ? {} : { heldBy: [...ids].sort() };
+  }
+
+  /** 本机日志读不出来、先不传的会话：rt.unreadableLogs 是唯一的来源（正在重试的那一轮也算还没传上） */
+  private skippedView(rt: LinkRuntime): { unreadableLogs?: string[] } {
+    if (rt.link.pendingUnlink || rt.unreadableLogs.size === 0) return {};
+    return { unreadableLogs: [...rt.unreadableLogs.keys()].sort() };
   }
 
   private hiddenFrom(rt: LinkRuntime, meta: SessionMeta | undefined): boolean {

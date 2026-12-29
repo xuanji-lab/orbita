@@ -1697,6 +1697,40 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     });
   }
 
+  test("跳过的那条在那一行上说出来（unreadableLogs）：第一次、第二次都点名它，别的照传；修好后普通重试传上去、这一项就没了，不重启、不点立即同步", async () => {
+    await h.restart(QUICK);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await waitFor(async () => inSync(linkId, S2), 5000, "S2 in sync");
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    breakLog(log, "open", () => ioError("EIO", "open", log));
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      await h.store.record(S1, userItem("读不出来之后写的"));
+      await h.store.record(S2, userItem("二之后"));
+      await waitFor(async () => inSync(linkId, S2), 5000, "the healthy session uploaded");
+      await waitFor(idle, 5000, "synced with nothing pending");
+      assert.deepEqual(h.views[0]?.unreadableLogs, [S1], "第一次：那一行点名它");
+      const first = fault.opens;
+      await waitFor(async () => fault.opens > first, 5000, "tried again without anyone asking");
+      await waitFor(idle, 5000, "still synced after the second try");
+      assert.deepEqual(h.views[0]?.unreadableLogs, [S1], "第二次：照样点名它");
+      assert.equal(await inSync(linkId, S1), false);
+      const syncNow = mock.method(h.mirror, "syncNow");
+      mendLog();
+      await waitFor(async () => inSync(linkId, S1), 5000, "uploaded by the ordinary retry once the log reads again");
+      await waitFor(async () => h.views[0]?.unreadableLogs === undefined, 5000, "the field is gone");
+      assert.equal(syncNow.mock.calls.length, 0, "没点立即同步");
+      syncNow.mock.restore();
+    } finally {
+      warned.mock.restore();
+    }
+  });
+
   test("日志的位置上是个目录、原来的日志比目录的 size 长（这样换代的 staging 先登记、读的时候才 EISDIR，macOS 上小日志也是这个顺序）：同上，放回日志后照常补上", async () => {
     await h.restart(QUICK);
     await h.store.ensureSession(meta(S1, WS_SHARED));

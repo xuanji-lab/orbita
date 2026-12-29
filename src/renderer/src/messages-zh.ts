@@ -6667,6 +6667,7 @@ export const zh: Messages = {
       paused: "暂停上传：Orbita 读不出本机记着的「停止共享」，不知道这一条你停过没有。点「立即同步」接着共享。",
     },
     held: (computer, file, more) => `本机 ${file}${more > 0 ? ` 等 ${more + 1} 份` : " "}记录读不出来，${lead(computer)}上该清的先留着。修好或移走就接着清。`,
+    skipped: (file, more) => `本机 ${file}${more > 0 ? ` 等 ${more + 1} 份` : " "}读不出来，${more > 0 ? "这几条" : "这条"}会话先不传。修好就接着传。`,
     rejected: (count, computer) => `有 ${count} 个任务被${spaced(computer)}拒收，暂时跳过（其余照常同步）；1 小时后或点「立即同步」再试。`,
     reason: {
       offline: (computer) => `连不上${latinGap(computer, "before")}${computer}`,
