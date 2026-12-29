@@ -64,7 +64,7 @@ import {
   type SidebarInterconnectLayout,
   type UsagePetPref,
 } from "@shared/settings";
-import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, claimReveal, myRunStates, nextOpened, shownSide, sideChangeOrigin, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
+import { activeSideOf, linkedMarks, listTurns, localMarks, looseCardKey, looseCards, claimReveal, myRunStates, nextOpened, shownSide, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
 import { useSidebarSide, useTeamFolded } from "./use-sidebar-interconnect.ts";
 import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "../features/settings/settings-tabs.ts";
 import { describeList } from "../features/chat/load-state.ts";
@@ -341,24 +341,12 @@ export function Sidebar(props: {
   const cardsOn = teamCardsOn({ interconnectOn: interconnectOn && remote !== null, teamCount: teams?.teams.length ?? 0 });
   const [storedSide, setStoredSide] = useSidebarSide();
   const mainView = { remote: props.remoteChat.activeId, local: session.sessionId ?? session.opened?.id ?? null };
-  const activeSide = activeSideOf(mainView);
-  const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, active: activeSide });
-  const activeKey = activeKeyOf(mainView);
-  const openedMeta = session.sessions.find((m) => m.id === mainView.local) ?? session.opened;
-  const sideOrigin = sideChangeOrigin({
-    overlay: overlayOpen,
-    appMode: props.appMode,
-    openedKind: mainView.remote !== null || openedMeta == null ? null : openedMeta.kind === "chat" ? "chat" : "task",
-  });
-  const seenActiveKey = useRef<string | null | undefined>(undefined);
-  useEffect(() => {
-    const next = followedSide(seenActiveKey.current, activeKey, activeSide, side, sideOrigin);
-    seenActiveKey.current = activeKey;
-    if (next !== null) setStoredSide(next);
-  }, [activeKey]);
-  // 多选属于做出它的那张列表：切到另一边就结束（多选条收起，切回来也不剩勾选）
+  const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, open: activeSideOf(mainView) });
+  // 多选属于做出它的那张列表：切到另一边就结束（多选条收起，切回来也不剩勾选），在途的迁移回来也不再写它
+  const [list] = useState(listTurns);
   const [selectionSide, setSelectionSide] = useState(side);
   if (selectionSide !== side) {
+    list.next();
     setSelectionSide(side);
     setSelection(EMPTY_SELECTION);
     setMoveNote(null);
@@ -605,9 +593,11 @@ export function Sidebar(props: {
    * 在跑的会话被跳过不能是悄悄的。迁过去的那一组展开，让用户看到它们落在哪。
    */
   const moveBatch = (ids: readonly string[], target: string | null): void => {
+    const shown = list.start();
     void session
       .moveSessions(ids, target)
       .then((result) => {
+        if (!shown()) return;
         // 目标工作区在列表里找不到（菜单条目刚过期）：原因码经 IPC 回来，句子按语言拼
         if (result.failure !== undefined) {
           setMoveNote(t.sidebar.moveWorkspaceMissing(result.failure.workspaceId));
@@ -622,7 +612,9 @@ export function Sidebar(props: {
           );
         }
       })
-      .catch((cause: unknown) => setMoveNote(cause instanceof Error ? cause.message : String(cause)));
+      .catch((cause: unknown) => {
+        if (shown()) setMoveNote(cause instanceof Error ? cause.message : String(cause));
+      });
   };
   /** 一条任务（或其子会话）在跑：迁移会跳过它，弹窗里先灰掉 */
   const familyRunning = (id: string): boolean =>

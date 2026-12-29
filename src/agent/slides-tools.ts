@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLinePath } from "../shared/name-chars.ts";
 import type { CommandCardData, OpenPanelHint } from "../shared/builtin-command.ts";
 import { readImageInfo } from "../shared/image-size.ts";
 import { isSlidesExportFormat, SLIDES_EXPORT_FORMATS, type SlidesAgentRequest, type SlidesOutcome } from "../shared/slides-export.ts";
@@ -179,7 +180,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
       const canvas = CANVAS_SIZE[aspect];
       const card: CommandCardData = { kind: "slides", path: target, title, subtitle: `演示文稿 · ${basename(target)}` };
       return ok(
-        `Created ${target} (${aspect}, canvas ${canvas.w}×${canvas.h}, theme ${themeId} — ${THEME_BLURBS[themeId]?.en ?? ""}, 0 slides) and opened it in the right panel.\n` +
+        `Created ${oneLinePath(target)} (${aspect}, canvas ${canvas.w}×${canvas.h}, theme ${themeId} — ${THEME_BLURBS[themeId]?.en ?? ""}, 0 slides) and opened it in the right panel.\n` +
           "Next: fill it with slides_write (slides:[{layout:\"cover\", slots:{...}}, {layout:\"bullets\", slots:{...}}, …] — pictures go in slots.image, no separate insert step needed).\n" +
           LAYOUT_NAMES_LINE,
         { ...openDetails(target, true), card },
@@ -476,7 +477,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
         title: basename(outcome.path),
         subtitle: `${format === "pptx-basic" ? "PPTX 通用字体" : format.toUpperCase()} · ${outcome.pages} 页 · ${Math.max(1, Math.round(outcome.bytes / 1024))} KB`,
       };
-      return ok(`Exported ${format} to ${outcome.path} (${outcome.pages} page(s), ${outcome.bytes} bytes).`, { card });
+      return ok(`Exported ${format} to ${oneLinePath(outcome.path)} (${outcome.pages} page(s), ${outcome.bytes} bytes).`, { card });
     },
   };
 

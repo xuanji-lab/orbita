@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
+import { oneLineName, oneLinePath } from "../shared/name-chars.ts";
 import { DELEGATE_PLAN_STEP_MAX_CHARS, parseDelegatePlanStep, type ChannelDelivery } from "../shared/channel.ts";
 import type { ReplyLang } from "../shared/reply-language.ts";
 import type { ChannelSendOutcome, DelegateCard, DelegateOutcome, ModelCostsOutcome } from "../shared/agent-ipc.ts";
@@ -168,8 +169,8 @@ function delegateTool(broker: RequestBroker, sessionId: string, replyLang: () =>
       if (!result.ok) throw new Error(result.error);
       const card = result.card;
       const text =
-        `Sub-session "${result.title}" (id ${result.childId}) started${card.subAgentId === undefined ? "" : ` as sub-agent ${card.subAgentId}`}, running on ${card.modelId} ` +
-        `(thinking: ${card.thinkingLevel}). Its private scratch workbench is ${card.workbench}. It is now working; its messages will arrive as <channel> ` +
+        `Sub-session "${oneLineName(result.title)}" (id ${result.childId}) started${card.subAgentId === undefined ? "" : ` as sub-agent ${card.subAgentId}`}, running on ${card.modelId} ` +
+        `(thinking: ${card.thinkingLevel}). Its private scratch workbench is ${oneLinePath(card.workbench)}. It is now working; its messages will arrive as <channel> ` +
         "blocks in a later turn. Unless you have unrelated work to do right now, end this turn — do " +
         "not poll or wait for it." +
         (planStep === null

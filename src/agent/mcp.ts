@@ -21,6 +21,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLinePath } from "../shared/name-chars.ts";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
   isHttpServer,
@@ -467,7 +468,7 @@ function toPiTool(
     description:
       label === ""
         ? description
-        : `${description}\n\n(This MCP instance is bound to the workspace: ${label})`,
+        : `${description}\n\n(This MCP instance is bound to the workspace: ${oneLinePath(label)})`,
     // JSON Schema 与 TSchema 结构兼容，pi 不做 typebox 校验，直接透传
     parameters: (tool.inputSchema ?? { type: "object", properties: {} }) as never,
     async execute(_toolCallId, params, signal) {

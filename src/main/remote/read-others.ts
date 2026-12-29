@@ -132,8 +132,10 @@ export function ago(ms: number): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-/** 别人写的字符串（标题、名字）一律按 JSON 字符串引起来：换行、引号都转义，不会断开我们的格式 */
-const quoted = (text: string): string => JSON.stringify(text);
+/** 别人写的字符串（标题、名字）一律按 JSON 字符串引起来：换行、引号、行分隔符与改写方向的控制符都转义，不会断开我们的格式 */
+const quoted = (text: string): string => JSON.stringify(text).replace(/[\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** 连不上、读不出时 ssh 或读的原话：收成一行、截短 */
+const detailOf = (text: string): string => oneLineName(text).slice(0, 200);
 const named = (text: string): string => quoted(oneLineName(text));
 const quotedPath = (text: string): string => quoted(oneLinePath(text));
 
@@ -175,7 +177,7 @@ const REASON_TEXT: Record<CloudUnreachable | RemoteOfflineReason, string> = {
 };
 
 function failurePhrase(reason: CloudUnreachable | RemoteOfflineReason, detail: string): string {
-  const said = detail.trim() === "" ? "" : `: ${detail.trim().slice(0, 200)}`;
+  const said = detail.trim() === "" ? "" : `: ${detailOf(detail)}`;
   return `${REASON_TEXT[reason]} (${reason})${said}`;
 }
 
@@ -362,13 +364,13 @@ function readFailureText(entry: Entry, result: Extract<RemoteReadResult, { ok: f
   const title = quoted(entry.session.title);
   switch (result.failure) {
     case "offline":
-      return `Could not read ${title}: the linked computer ${quoted(entry.workspace.host)} could not be reached (${result.detail.slice(0, 200)}).`;
+      return `Could not read ${title}: the linked computer ${named(entry.workspace.host)} could not be reached (${detailOf(result.detail)}).`;
     case "missing":
       return `${title} is no longer on the linked computer: it was deleted, or its owner stopped sharing it.`;
     case "unsupported-format":
       return `Could not read ${title}: ${UNSUPPORTED}`;
     case "unreadable":
-      return `Could not read ${title}: this session's record can't be read (${result.detail.slice(0, 200)}).`;
+      return `Could not read ${title}: this session's record can't be read (${detailOf(result.detail)}).`;
   }
 }
 
@@ -530,7 +532,7 @@ export function createMyCloudSessions(
   return {
     index: async () => {
       const got = await safeListing();
-      if (!got.ok) return `Your sessions on the linked computers could not be listed: ${got.error.slice(0, 200)}`;
+      if (!got.ok) return `Your sessions on the linked computers could not be listed: ${detailOf(got.error)}`;
       return got.listing === null ? "" : buildMyCloudIndex(got.listing, now());
     },
     read: async (task, rounds) => {
@@ -540,7 +542,7 @@ export function createMyCloudSessions(
       if (!byRef && !(prefix.length >= MY_CLOUD_PREFIX_MIN && /^[0-9a-f]+$/.test(prefix))) return null;
       const got = await safeListing();
       if (!got.ok) {
-        return byRef ? { ok: true, card: null, text: `Could not read ${quoted(wanted)}: the linked computers could not be listed (${got.error.slice(0, 200)}).` } : null;
+        return byRef ? { ok: true, card: null, text: `Could not read ${quoted(wanted)}: the linked computers could not be listed (${detailOf(got.error)}).` } : null;
       }
       if (got.listing === null) return byRef ? { ok: false, error: "No linked computer is set up in this app, so there is no session on a linked computer to read." } : null;
       const all = entriesOf(got.listing.workspaces);

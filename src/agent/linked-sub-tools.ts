@@ -7,6 +7,7 @@
  */
 import { spawn } from "node:child_process";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLineName } from "../shared/name-chars.ts";
 import {
   LINKED_SUB_MAX_RUNNING,
   LINKED_SUB_TOOL,
@@ -180,7 +181,7 @@ export function createLinkedSubTools(input: { sub: RunnerSub; starter: SubStarte
             if (error instanceof SubStateRefused) {
               return finish(
                 "failed",
-                `Orbita can no longer follow it (${error.message}). It may still be running; the user can see it in this session's sub-session column. Do not wait for it.`,
+                `Orbita can no longer follow it (${oneLineName(error.message)}). It may still be running; the user can see it in this session's sub-session column. Do not wait for it.`,
               );
             }
             turn = { done: false };
@@ -223,7 +224,7 @@ function callLocalHelper(sub: Pick<RunnerSub, "python" | "helper">, cmd: string,
 
 function failureText(reply: HelperReply): string {
   const message = reply.error?.message;
-  return typeof message === "string" && message !== "" ? message : "the helper refused";
+  return typeof message === "string" && message !== "" ? oneLineName(message) : "the helper refused";
 }
 
 /** 真的那份：同一台电脑上的助手（助手把自己的路径交给了执行器） */

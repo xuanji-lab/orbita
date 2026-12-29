@@ -181,3 +181,9 @@ test("聊天提示词讲清引用的三种出处与 note，且说明读不到引
     assert.ok(QUOTE_GUIDELINE.includes(piece));
   }
 });
+
+test("聊天自己的文件夹带换行或 U+2028：提示词里的那一行不断开", () => {
+  const plain = chatSystemPrompt("/w/chat", []);
+  const broken = chatSystemPrompt("/w/ch\nat\u2028x", []);
+  assert.equal(broken.split(/\r\n|[\n\r\u2028\u2029]/).length, plain.split(/\r\n|[\n\r\u2028\u2029]/).length);
+});

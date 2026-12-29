@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 function codeOf(error: unknown): string {
   return error instanceof Error && "code" in error ? String(error.code) : "unknown";
@@ -91,13 +91,28 @@ export function testHome(): string {
 const POINTS_AT_REAL_FILES = ["BASH_ENV", "ENV", "ZDOTDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "PYTHONSTARTUP", "PYTHONUSERBASE"];
 
 /**
- * 测试起子进程时给的环境：照这个进程的，HOME 换成 testHome()（不是跑测试的人自己的家），
+ * 子进程据以找家目录的那几个变量，全指到 home。Windows 上 Node 的 os.homedir() 先读 USERPROFILE，
+ * Python 的 expanduser 读 USERPROFILE、再读 HOMEDRIVE + HOMEPATH，只换 HOME 等于没换
+ */
+export function homeVariables(home: string, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  if (platform !== "win32") return { HOME: home };
+  const root = win32.parse(home).root;
+  const drive = root.replace(/[\\/]+$/, "");
+  return { HOME: home, USERPROFILE: home, HOMEDRIVE: drive, HOMEPATH: home.slice(drive.length) };
+}
+
+/**
+ * 测试起子进程时给的环境：照这个进程的，家目录换成 testHome()（不是跑测试的人自己的家），
  * 再去掉会指到真文件的那几个变量；extra 最后盖上去
  */
-export function childEnv(extra: Record<string, string> = {}): Record<string, string> {
+export function childEnv(extra: Record<string, string> = {}, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const home = homeVariables(testHome(), platform);
+  const replaced = Object.keys(home);
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !POINTS_AT_REAL_FILES.includes(key)) env[key] = value;
+    if (value === undefined || POINTS_AT_REAL_FILES.includes(key)) continue;
+    if (platform === "win32" && replaced.includes(key.toUpperCase())) continue;
+    env[key] = value;
   }
-  return { ...env, HOME: testHome(), ...extra };
+  return { ...env, ...home, ...extra };
 }

@@ -6,6 +6,7 @@
  */
 import { gatedCommandTimeout, isComputerUseTool } from "../shared/permission.ts";
 import { judgeComputerUseBudget } from "../shared/computer-guard.ts";
+import { oneLinePath } from "../shared/name-chars.ts";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ContextMessage } from "./image-byte-budget.ts";
 
@@ -164,7 +165,8 @@ export function protectedPathRefusal(
  * 直说「命令里不能出现这个目录，读请换 ls / read / find / grep 工具或 read_task」，
  * 让它第一次撞墙就知道往哪绕。保护强度不变。
  */
-function refusalMessage(dir: string, via: "path" | "command"): string {
+function refusalMessage(path: string, via: "path" | "command"): string {
+  const dir = oneLinePath(path);
   const lead =
     via === "command"
       ? `Session records are immutable: "${dir}" is protected, and shell commands may not reference it ` +
