@@ -339,3 +339,54 @@ describe("助手：team_locked 改写 people.json 时认不出的条目与顶层
     await check("team-put");
   });
 });
+
+describe("助手：撤回时要放回的钥这期间已经在了，不再放第二行", { skip: POSIX_ONLY }, () => {
+  const lines = async (key: string): Promise<string[]> => (await authorized()).split("\n").filter((each) => each.includes(key));
+
+  test("team-put 删了 Sam 那一行；这期间 Sam 拿第二份邀请用同一把钥登记（又加了一行）：失败后 Sam 的钥只有一行", async () => {
+    const { record } = await teamWithInvite();
+    const second = (ok(await run("invite-create", { identityId: ALEX, key: SECOND_INVITE_KEY }))["invite"] as { id: string }).id;
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] }, "replace:team.json", "team.json");
+    assert.deepEqual(await lines(SAM_KEY), [], "team-put removed Sam's line before it stopped");
+    assert.equal(ok(await enrol(second, SAM_KEY))["enrolled"], true);
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.equal((await lines(SAM_KEY)).length, 1, await authorized());
+  });
+
+  // 登记命令不收邀请的临时钥（an invitation key cannot be enrolled），那一整行只能是助手之外写进来的：测试在停下时直接追加
+  test("要放回的是邀请的受限那一行，这期间同一把钥已经作为不受限的整行在了：失败后只有那一整行，受限行不回来", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const withdrawn = { key: INVITE_KEY, state: "withdrawn", expiresAt: Date.now() + 3_600_000, uses: [] };
+    const put = await pausedTeamPut({ identityId: SAM, keys: [SAM_KEY], team: record, closedInvites: [withdrawn] }, "replace:team.json", "team.json");
+    assert.deepEqual(await lines(INVITE_KEY), [], "team-put dropped the invitation's line before it stopped");
+    await writeFile(join(home, ".ssh", "authorized_keys"), `${await authorized()}${INVITE_KEY} added-meanwhile\n`);
+    await put.go();
+    assert.equal((await put.done).ok, false);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "open", "this command's withdrawal is undone");
+    const now = await lines(INVITE_KEY);
+    assert.equal(now.length, 1, await authorized());
+    assert.ok(now[0]?.startsWith(INVITE_KEY), `the full enrolled line stays, not the restricted one: ${String(now[0])}`);
+  });
+});
+
+describe("助手：team-put 做成了、移走了一个人：他的头像文件跟着删", { skip: POSIX_ONLY }, () => {
+  function png(seed: number): Buffer {
+    const bytes = Buffer.alloc(64, seed);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
+    return bytes;
+  }
+
+  test("Sam 有头像；team-put 移走 Sam 成功：pictures/<Sam> 不在了。写不进去的那一次：头像还在", async () => {
+    const { record } = await teamWithInvite();
+    ok(await run("picture-set", { identityId: SAM, data: png(3).toString("base64") }));
+    const file = join(shared(), "pictures", SAM);
+    assert.equal(await exists(file), true);
+    const args = { identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, SAM_KEY)] };
+    assert.equal((await run("team-put", args, { FAIL_REPLACE: "team.json" })).ok, false);
+    assert.equal(await exists(file), true, "a failed team-put keeps the picture");
+    const out = ok(await run("team-put", args));
+    assert.deepEqual((out["team"] as { members: { id: string }[] }).members.map((each) => each.id), [ALEX]);
+    assert.equal(await exists(file), false, "a successful removal deletes the picture");
+  });
+});

@@ -7,11 +7,12 @@ import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
+import { NO_PERMISSION_BITS } from "../../shared/test-env.test-util.ts";
 
 const COUNTER = String.raw`import builtins, json, os, sys
 ns = {"__name__": "orbita_helper", "__file__": sys.argv[1]}
@@ -89,7 +90,10 @@ beforeEach(async () => {
 });
 
 after(async () => {
-  for (const each of roots) await rm(each, { recursive: true, force: true });
+  for (const each of roots) {
+    await chmod(join(each, "home", ".claude", "projects", "-closed"), 0o700).catch(() => undefined);
+    await rm(each, { recursive: true, force: true });
+  }
 });
 
 function probe(sids: string[]): Promise<Counted> {
@@ -178,5 +182,16 @@ describe("助手 probe 的读盘量", { skip: POSIX_ONLY }, () => {
     await writeFile(join(project, `${sid(8)}.jsonl`), line({ type: "user", cwd: ws }).trimEnd(), "utf8");
     const counted = await probe([sid(5), sid(6), sid(7), sid(8)]);
     assert.deepEqual(counted.out, { [sid(5)]: "present", [sid(6)]: "unreadable", [sid(7)]: "gone", [sid(8)]: "present" });
+  });
+});
+
+describe("助手 probe：列不出的项目目录", { skip: POSIX_ONLY || NO_PERMISSION_BITS }, () => {
+  test("projects/-closed 列不出（0300）却放着问的那条会话：按路径去问，答 present 不答 gone；真不在的仍答 gone", async () => {
+    const project = join(home, ".claude", "projects", "-closed");
+    await mkdir(project, { recursive: true });
+    await writeFile(join(project, `${sid(9)}.jsonl`), line({ type: "user", cwd: ws }), "utf8");
+    await chmod(project, 0o300);
+    const counted = await probe([sid(9), sid(10)]);
+    assert.deepEqual(counted.out, { [sid(9)]: "present", [sid(10)]: "gone" });
   });
 });
