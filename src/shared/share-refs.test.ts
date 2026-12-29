@@ -9,6 +9,7 @@ import {
   parseMirrorFilesIndex,
   referenceVerdict,
   referredByLink,
+  sessionLinkKey,
 } from "./cloud-mirror.ts";
 import { isRemoteOutputDownloadArgs, isRemoteOutputDownloadIdArgs, isRemoteOutputRef, remoteOutputKindOf } from "./remote-outputs.ts";
 import { mergeOpenedRefs, OPENED_REFS_MAX, parseSessionMeta, type SessionMeta } from "./session.ts";
@@ -190,6 +191,9 @@ describe("发送时主进程再判一次开给同伴的会话（openableOnSend�
     assert.deepEqual(openableOnSend({ writing: meta(A, WS1, { parentId: D }), ids, links, metas }), { open: [], unkeep: [] });
     assert.deepEqual(openableOnSend({ writing, ids, links: [{ localWorkspaceId: WS1, linkId: L1, computerId: "gpubox", pendingUnlink: true }], metas }), { open: [], unkeep: [] });
     assert.deepEqual(openableOnSend({ writing: null, ids, links, metas }), { open: [], unkeep: [] });
+    const single = [{ localWorkspaceId: sessionLinkKey(A), linkId: "lk-00000000000000ee", computerId: "gpubox", pendingUnlink: false }];
+    assert.deepEqual(openableOnSend({ writing: meta(A, WS2), ids, links: single, metas }).open, [B, C], "单独共享着的：开");
+    assert.deepEqual(openableOnSend({ writing: meta(A, WS2, { keepLocal: true }), ids, links: single, metas }), { open: [], unkeep: [] }, "单独共享过、又设成留在本地：不开");
   });
 
   test("写的是放进共享工作区的聊天：放进去的那次关联还在才开；关联换过（linkId 对不上）或收回了 → 什么都不开", () => {

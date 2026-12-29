@@ -2217,7 +2217,12 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, undefined);
   });
 
-  test("单独共享一条留在本地的、改不回不留在本地（写 meta 失败）：拒，不记关联、什么都不传、仍留在本地", async () => {
+  async function linksOnCloud(): Promise<string[]> {
+    const names = await readdir(join(h.rig.home, ".orbita-shared", "mirrors")).catch(() => []);
+    return names.filter((name) => !name.startsWith("."));
+  }
+
+  test("单独共享一条留在本地的、改不回不留在本地（写 meta 失败）：拒，不记关联、互联电脑上也不留关联、什么都不传、仍留在本地", async () => {
     await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
     await h.store.record(S1, userItem(ONE_SECRET));
     const original = h.store.setKeepLocal.bind(h.store);
@@ -2225,13 +2230,62 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     try {
       const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
       assert.equal(result.ok, false);
-      await sleep(300);
-      assert.deepEqual((await loadRemoteConfig(h.configPath))?.links ?? [], []);
+      await waitFor(async () => ((await loadRemoteConfig(h.configPath))?.links ?? []).length === 0 && h.views.length === 0, 5000, "abandoned link removed");
+      assert.deepEqual(await linksOnCloud(), [], "互联电脑上 mirror-link 建的那个关联删掉了");
       assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
       assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
       assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
     } finally {
       h.store.setKeepLocal = original;
+    }
+  });
+
+  test("改不回不留在本地、这时又连不上：关联记成停止共享（不传、不算共享着），连上了删掉互联电脑上那个", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const original = h.store.setKeepLocal.bind(h.store);
+    h.store.setKeepLocal = () => {
+      h.offline = true;
+      return Promise.reject(new Error("EACCES: permission denied"));
+    };
+    try {
+      const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+      assert.equal(result.ok, false);
+      const recorded = (await loadRemoteConfig(h.configPath))?.links ?? [];
+      assert.deepEqual(recorded.map((link) => [link.localWorkspaceId, link.pendingUnlink]), [[sessionLinkKey(S1), true]], "删的意图记在 remote.json 里");
+      assert.deepEqual(await linksOnCloud(), [recorded[0]?.linkId]);
+      assert.deepEqual(h.views.map((view) => view.state), ["pending-unlink"]);
+      await sleep(200);
+      assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
+      h.offline = false;
+      await waitFor(async () => (await linksOnCloud()).length === 0 && ((await loadRemoteConfig(h.configPath))?.links ?? []).length === 0, 5000, "removed once back online");
+      assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
+      assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
+    } finally {
+      h.store.setKeepLocal = original;
+      h.offline = false;
+    }
+  });
+
+  test("单独共享时本机记不下关联（remote.json 坏了）：拒，互联电脑上刚建的空关联删掉，仍留在本地", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const good = await readFile(h.configPath, "utf8");
+    const reply = held("mirror-link");
+    const pending = h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    await waitFor(async () => h.sent.includes("mirror-link"), 5000, "mirror-link sent");
+    delete h.holdReply["mirror-link"];
+    await writeFile(h.configPath, "{坏了");
+    reply();
+    try {
+      const result = await pending;
+      assert.equal(result.ok, false);
+      assert.deepEqual(await linksOnCloud(), [], "互联电脑上不留关联");
+      assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true, "留在本地没动");
+      assert.deepEqual(h.views, []);
+      assert.ok(!h.sent.includes("mirror-push"));
+    } finally {
+      await writeFile(h.configPath, good);
     }
   });
 

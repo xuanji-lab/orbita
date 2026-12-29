@@ -344,7 +344,7 @@ describe("发送时开给同伴的会话只认发送请求里的清单", { skip:
           return true;
         },
         dropped: () => undefined,
-        linkId: async (workspace) => (workspace === WS_SHARED ? linkId : null),
+        links: async () => [{ localWorkspaceId: WS_SHARED, linkId, computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false }],
       },
       sessions: () => h.store.list(),
       meta: (id) => h.store.readMeta(id),

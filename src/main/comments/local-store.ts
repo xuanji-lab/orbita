@@ -173,8 +173,8 @@ export class LocalCommentStore {
   }
 
   /**
-   * 收回本机时抄下来的：id 已经在的不重复收。回其中重新读盘读得到的 id：互联电脑上只许删这些，
-   * 内存里有、盘上没有的不算收下了
+   * 收回本机时抄下来的：id 已经在的不重复收。回其中重新读盘读得到的 id：互联电脑上只许删这些。
+   * 内存里有、盘上没有的（盘上那份被换掉、删掉、坏了）整份照内存写回再确认；盘上那份读不出来就抛，什么都不写
    */
   keep(copies: readonly LocalComment[]): Promise<Set<string>> {
     return this.exclusive(async () => {
@@ -186,10 +186,12 @@ export class LocalCommentStore {
         known.add(item.id);
         return true;
       });
-      if (fresh.length > 0) {
+      const before = await this.idsOnDisk();
+      const missing = copies.filter((item) => !before.has(item.id));
+      if (fresh.length > 0 || missing.length > 0) {
         await this.save(
           [...items, ...fresh],
-          fresh.map((item) => item.sessionId),
+          [...fresh, ...missing].map((item) => item.sessionId),
         );
       }
       const onDisk = await this.idsOnDisk();

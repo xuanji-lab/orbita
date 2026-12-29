@@ -136,6 +136,7 @@ import {
   type CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
 import type { CloudTeams } from "../../shared/remote-team.ts";
+import { copyLinkOfView } from "../../shared/cloud-mirror.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import { generatePersonKey, personPublicKeys } from "./ssh-identity.ts";
 import { HostKeyService, trustRecordedHost } from "./host-key.ts";
@@ -417,13 +418,13 @@ export function registerRemoteIpc(
             const view = setupFixture.links().find((link) => link.localWorkspaceId === local);
             if (view !== undefined) notesFixture.dropLinkComments(view.linkId, sessionIds);
           },
-          linkId: async (local) => setupFixture.links().find((link) => link.localWorkspaceId === local && link.state !== "pending-unlink")?.linkId ?? null,
+          links: async () => setupFixture.links().map(copyLinkOfView),
         }
       : {
           commentsOf: (local, sessionIds) => notes?.linkComments(local, sessionIds) ?? Promise.resolve(null),
           upload: (local, entries) => notes?.importComments(local, entries) ?? Promise.resolve(false),
           dropped: () => undefined,
-          linkId: async (local) => (await cloudLinks()).find((link) => link.localWorkspaceId === local && link.state !== "pending-unlink")?.linkId ?? null,
+          links: async () => (await cloudLinks()).map(copyLinkOfView),
         };
   if (setupFixture !== null) onFixtureLinks?.({ links: () => setupFixture.links(), broadcast: broadcastFixture });
   registerRemoteOutputsIpc(scene === null ? outputs : new RemoteOutputsFixture(scene), scene !== null);

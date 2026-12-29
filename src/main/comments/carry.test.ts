@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import type { NoteAnchor, RemoteNote } from "../../shared/remote-notes.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import { sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import { CommentCarry, keepTakenBack, localCopyOf, type CarryRemote } from "./carry.ts";
 import { LocalCommentStore } from "./local-store.ts";
 
@@ -50,7 +51,7 @@ async function rig(remote: Partial<CarryRemote>, metas: SessionMeta[]) {
         return true;
       },
       dropped: (_ws, sids) => dropped.push(sids),
-      linkId: async (ws) => (ws === WS ? LINK : null),
+      links: async () => [{ localWorkspaceId: WS, linkId: LINK, computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false }],
       ...remote,
     },
     sessions: async () => metas,
@@ -162,6 +163,59 @@ describe("评论跟着会话走", () => {
     }
   });
 
+  test("单独共享 + 所在工作区共享、通往同一个共享工作区：副本只在单独共享的那条，评论传到那里、从那里抄回", async () => {
+    const SINGLE = "lk-00000000000000aa";
+    const place = { computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false };
+    const links = [
+      { localWorkspaceId: WS, linkId: LINK, ...place },
+      { localWorkspaceId: sessionLinkKey(SESSION), linkId: SINGLE, ...place },
+    ];
+    const sent: string[] = [];
+    const asked: string[] = [];
+    const metas = [meta(SESSION)];
+    const { store, carry, cleanup } = await rig(
+      {
+        links: async () => links,
+        upload: async (ws) => {
+          sent.push(ws);
+          return true;
+        },
+        commentsOf: async (ws) => {
+          asked.push(ws);
+          return { me: ME, notes: [note({ link: ws === WS ? LINK : SINGLE })] };
+        },
+      },
+      metas,
+    );
+    try {
+      await store.post({ sessionId: SESSION, text: "我的批注", anchor: ANCHOR });
+      assert.equal(await carry.share(WS, [SESSION]), 0, "工作区那条下没有它的副本");
+      await carry.keepLocalChanging(SESSION, false, "after");
+      assert.deepEqual(sent, [sessionLinkKey(SESSION)]);
+      await carry.keepLocalChanging(SESSION, true, "before");
+      assert.deepEqual(asked, [sessionLinkKey(SESSION)]);
+      assert.deepEqual((await store.list(SESSION)).map((item) => item.id), ["00000000000000a1"]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("副本在两处（通往不同的共享工作区）：改回不留在本地时本机的不替主人挑一处传", async () => {
+    const links = [
+      { localWorkspaceId: WS, linkId: LINK, computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false },
+      { localWorkspaceId: sessionLinkKey(SESSION), linkId: "lk-00000000000000aa", computerId: "c-gpu", cloudWorkspaceId: "ws-ffffffffffff", pendingUnlink: false },
+    ];
+    const { store, carry, uploads, cleanup } = await rig({ links: async () => links }, [meta(SESSION)]);
+    try {
+      await store.post({ sessionId: SESSION, text: "我的批注", anchor: ANCHOR });
+      await carry.keepLocalChanging(SESSION, false, "after");
+      assert.deepEqual(uploads, []);
+      assert.equal((await store.list(SESSION)).length, 1);
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("传不上去（连不上、助手拒了）：本机那份留着", async () => {
     const { store, carry, cleanup } = await rig({ upload: async () => false }, [meta(SESSION)]);
     try {
@@ -258,7 +312,7 @@ describe("keepTakenBack：删副本前助手回的评论存进本机", () => {
     }
   });
 
-  test("真的 LocalCommentStore：回的是读盘确认的 id——写不进去就抛；内存里有、盘上那份已经没有它就不确认", async () => {
+  test("真的 LocalCommentStore：回的是读盘确认的 id——写不进去就抛；内存里有、盘上那份已经没有它：这次写回去再确认（停止共享重试不用重启）", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-carry-disk-"));
     const path = join(dir, "c.json");
     try {
@@ -269,7 +323,11 @@ describe("keepTakenBack：删副本前助手回的评论存进本机", () => {
       await rm(path, { recursive: true });
       assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], ["00000000000000b1"]);
       await writeFile(path, JSON.stringify({ version: 1, items: [] }));
-      assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], [], "内存里有，盘上没有：不交给助手删");
+      for (let round = 1; round <= 3; round += 1) {
+        await writeFile(path, JSON.stringify({ version: 1, items: [] }));
+        assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], ["00000000000000b1"], `第 ${String(round)} 次：内存里有、盘上没有，写回去了才交给助手删`);
+        assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id), ["00000000000000b1"]);
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

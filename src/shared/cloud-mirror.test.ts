@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
-import { isMirroredSession, isReferableSession, linkedReferenceVerdict, mirrorWorkspaceOf, parseMirrorSessionMeta, referenceVerdict, referredByLink, sessionLinkKey, sessionOfLinkKey } from "./cloud-mirror.ts";
+import { copyLinksOf, isMirroredSession, isReferableSession, linkedReferenceVerdict, mirrorWorkspaceOf, parseMirrorSessionMeta, referenceVerdict, referredByLink, sessionLinkKey, sessionOfLinkKey } from "./cloud-mirror.ts";
 import type { SessionMeta } from "./session.ts";
 
 const WS = "ws-local-a";
@@ -126,5 +126,56 @@ describe("单独共享一条会话的关联（sessionLinkKey）", () => {
     const links = [{ localWorkspaceId: KEY, linkId: LINK, computerId: "box-a", pendingUnlink: false }];
     deepStrictEqual([...(referredByLink([meta({ id: ID, openedRefs: ["s-referred"] }), referred], links).get(KEY) ?? [])], ["s-referred"]);
     strictEqual(referredByLink([meta({ id: ID, openedRefs: ["s-referred"], keepLocal: true }), referred], links).get(KEY), undefined);
+  });
+});
+
+describe("copyLinksOf：这条会话自己的副本放在哪", () => {
+  const S = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const SINGLE = "lk-00000000000000aa";
+  const OWN = "lk-00000000000000bb";
+  const link = (localWorkspaceId: string, linkId: string, over: Partial<{ computerId: string; cloudWorkspaceId: string; pendingUnlink: boolean }> = {}) => ({
+    localWorkspaceId,
+    linkId,
+    computerId: "c-gpu",
+    cloudWorkspaceId: "ws-0123456789ab",
+    pendingUnlink: false,
+    ...over,
+  });
+  const task = (over: Partial<SessionMeta> = {}) => meta({ id: S, workspaceId: WS, ...over });
+  const ids = (links: readonly { linkId: string }[]) => links.map((entry) => entry.linkId);
+
+  it("单独共享 + 所在工作区共享、通往同一个共享工作区：只有一份，归单独共享的那条（先后顺序不论）", () => {
+    const single = link(sessionLinkKey(S), SINGLE);
+    const own = link(WS, OWN);
+    deepStrictEqual(ids(copyLinksOf(task(), [own, single])), [SINGLE]);
+    deepStrictEqual(ids(copyLinksOf(task(), [single, own])), [SINGLE]);
+  });
+
+  it("单独共享的那条正在停止共享：同一处哪条都不放（删完了才由工作区的接着放）", () => {
+    deepStrictEqual(ids(copyLinksOf(task(), [link(WS, OWN), link(sessionLinkKey(S), SINGLE, { pendingUnlink: true })])), []);
+    deepStrictEqual(ids(copyLinksOf(task(), [link(WS, OWN)])), [OWN]);
+  });
+
+  it("通往别处（另一台，或同一台上另一个共享工作区）：两份", () => {
+    deepStrictEqual(ids(copyLinksOf(task(), [link(sessionLinkKey(S), SINGLE, { computerId: "c-other" }), link(WS, OWN)])), [SINGLE, OWN]);
+    deepStrictEqual(ids(copyLinksOf(task(), [link(sessionLinkKey(S), SINGLE, { cloudWorkspaceId: "ws-ffffffffffff" }), link(WS, OWN)])), [SINGLE, OWN]);
+  });
+
+  it("留在本地：单独共享的那条也不放", () => {
+    deepStrictEqual(ids(copyLinksOf(task({ keepLocal: true }), [link(sessionLinkKey(S), SINGLE)])), []);
+    deepStrictEqual(ids(copyLinksOf(task({ keepLocal: true }), [link(sessionLinkKey(S), SINGLE), link(WS, OWN)])), []);
+  });
+
+  it("子会话、别的会话的单独共享、工作区停止共享中：不放", () => {
+    deepStrictEqual(ids(copyLinksOf(task({ parentId: "p" }), [link(sessionLinkKey(S), SINGLE), link(WS, OWN)])), []);
+    deepStrictEqual(ids(copyLinksOf(task(), [link(sessionLinkKey("other"), SINGLE)])), []);
+    deepStrictEqual(ids(copyLinksOf(task(), [link(WS, OWN, { pendingUnlink: true })])), []);
+  });
+
+  it("聊天：只认放进的那一次；单独共享的照常", () => {
+    const chat = (over: Partial<SessionMeta>) => meta({ id: S, kind: "chat", ...over });
+    deepStrictEqual(ids(copyLinksOf(chat({ sharedTo: { workspaceId: WS, linkId: OWN } }), [link(WS, OWN)])), [OWN]);
+    deepStrictEqual(ids(copyLinksOf(chat({ sharedTo: { workspaceId: WS, linkId: "lk-00000000000000ff" } }), [link(WS, OWN)])), []);
+    deepStrictEqual(ids(copyLinksOf(chat({ sharedTo: { workspaceId: WS, linkId: OWN } }), [link(WS, OWN), link(sessionLinkKey(S), SINGLE)])), [SINGLE]);
   });
 });
