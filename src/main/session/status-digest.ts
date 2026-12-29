@@ -33,7 +33,7 @@ import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { headStringField, scanJsonlLines, timeSlicer } from "../jsonl-scan.ts";
-import { isNotFound } from "../fs-errors.ts";
+import { isNotFound, isReadableDir } from "../fs-errors.ts";
 import {
   emptyStatusDigestState,
   foldStatusRecord,
@@ -261,11 +261,17 @@ export class StatusDigestStore {
     );
   }
 
+  /** 只有会话目录读得了、meta 与日志的 stat 都是 ENOENT 才算没了；别的错（ELOOP、EACCES……）、整个目录不见了都是不知道 */
   private async gone(id: string): Promise<boolean> {
-    const meta = await stat(join(this.dir, `${id}.meta.json`)).then(() => true).catch(() => false);
-    if (meta) return false;
-    const log = await stat(this.logPath(id)).then(() => true).catch(() => false);
-    return !log;
+    if (!(await isReadableDir(this.dir))) return false;
+    for (const path of [join(this.dir, `${id}.meta.json`), this.logPath(id)]) {
+      const absent = await stat(path).then(
+        () => false,
+        (cause: unknown) => isNotFound(cause),
+      );
+      if (!absent) return false;
+    }
+    return true;
   }
 
   // ───────────────────────── 装载与补扫 ─────────────────────────

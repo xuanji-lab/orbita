@@ -8,6 +8,7 @@
  *
  * 所以 catch 里必须看一眼原因：只有「查无此物」才配返回空。
  */
+import { opendir } from "node:fs/promises";
 
 /** 取 Node 的 errno（ENOENT / EACCES / ...）。不是 errno 错误就返回 null。 */
 export function errorCode(error: unknown): string | null {
@@ -24,4 +25,18 @@ export function errorCode(error: unknown): string | null {
  */
 export function isNotFound(error: unknown): boolean {
   return errorCode(error) === "ENOENT";
+}
+
+/**
+ * 这个目录在、是目录、读得了。「某样东西不在了」只在它所在的目录读得出来时才是证据：
+ * 整个目录不见了（盘没挂上、配置目录挪了）或读不了时，里面的每一样都是不知道
+ */
+export async function isReadableDir(path: string): Promise<boolean> {
+  try {
+    const dir = await opendir(path);
+    await dir.close();
+    return true;
+  } catch {
+    return false;
+  }
 }
