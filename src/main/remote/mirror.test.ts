@@ -112,6 +112,7 @@ interface Harness {
   replyDelayMs: Partial<Record<string, number>>;
   /** 按命令名：真执行完之后等这个 promise 落定才回（测试自己决定回执什么时候到；在发出时定） */
   holdReply: Partial<Record<string, Promise<void>>>;
+  rewriteReply: Partial<Record<string, (stdout: string) => string>>;
   /** 只对 mirror-push：带了 when 认的会话就不执行，回助手的确定性报错 code（整批拒，与真助手的校验失败同形） */
   pushFailure: { code: string; when: (ids: string[]) => boolean } | null;
   pushes: string[][];
@@ -151,6 +152,7 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
     peakInFlight: 0,
     replyDelayMs: {},
     holdReply: {},
+    rewriteReply: {},
     pushFailure: null,
     pushes: [],
     running: [],
@@ -187,7 +189,9 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
       const result = await rig.exec(request);
       if (delayMs > 0) await sleep(delayMs);
       if (hold !== undefined) await hold;
-      return drop ? { ...result, code: null, stdout: "", timedOut: true } : result;
+      const rewrite = harness.rewriteReply[commandOf(request)];
+      if (drop) return { ...result, code: null, stdout: "", timedOut: true };
+      return rewrite === undefined ? result : { ...result, stdout: rewrite(result.stdout) };
     } finally {
       harness.inFlight -= 1;
     }
@@ -2685,6 +2689,24 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
       h.store.setKeepLocal = original;
       await rm(intentsPath, { recursive: true, force: true });
     }
+  });
+
+  test("mirror-link 回的形状不对：拒，当场撤回互联电脑上建的那个、本机不记、不算共享着；再共享一次照常成", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    h.rewriteReply["mirror-link"] = (stdout) => stdout.replace('"link"', '"linkk"');
+    const first = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    delete h.rewriteReply["mirror-link"];
+    assert.equal(first.ok, false);
+    assert.deepEqual(h.sent.filter((cmd) => cmd === "mirror-link" || cmd === "mirror-unlink"), ["mirror-link", "mirror-unlink"], "撤回当场发出");
+    assert.deepEqual(await linksOnCloud(), [], "互联电脑上不留关联");
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links ?? [], []);
+    assert.deepEqual(h.views, []);
+    assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
+    const linkId = await linkOne(S1);
+    await settled(linkId, S1);
+    assert.deepEqual(await linksOnCloud(), [linkId]);
+    assert.deepEqual((h.views as CloudLinkView[]).map((view) => [view.localWorkspaceId, view.state]), [[sessionLinkKey(S1), "synced"]]);
   });
 
   test("单独共享时本机记不下关联（remote.json 坏了）：拒，互联电脑上刚建的空关联删掉，仍留在本地", async () => {

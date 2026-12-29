@@ -815,6 +815,7 @@ export class MirrorService {
       const name = typeof data === "object" && data !== null ? Reflect.get(data, "workspaceName") : null;
       workspaceName = typeof name === "string" ? name : "";
       if (parseMirrorLink(typeof data === "object" && data !== null ? Reflect.get(data, "link") : null) === null) {
+        await this.withdrawNewLink(host, { linkId, ownerId: host.me.id });
         return { ok: false, failure: "invalid", detail: "mirror-link returned an unexpected shape" };
       }
     } catch (error) {
@@ -870,7 +871,7 @@ export class MirrorService {
   }
 
   /** 刚建、还没传过任何东西的关联在互联电脑上删掉；删不成只记日志：那里只有一个没有副本的空关联 */
-  private async withdrawNewLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
+  private async withdrawNewLink(host: RemoteHostConfig, link: Pick<RemoteLinkConfig, "linkId" | "ownerId">): Promise<void> {
     try {
       await this.call(null, host, "mirror-unlink", { linkId: link.linkId, identityId: link.ownerId, known: [] });
     } catch (error) {
@@ -878,11 +879,7 @@ export class MirrorService {
     }
   }
 
-  /**
-   * 已记进 remote.json 的新关联不要了：记成停止共享，运行时删掉互联电脑上那个、再从 remote.json 里去掉。
-   * remote.json 记不成时它里面还是一条照常共享的关联：同停止共享，记进 remote-unlinks.json，start 读得出 remote.json 时
-   * 补记、照删，不会自己接上；再当场删一次互联电脑上那个
-   */
+  /** remote.json 记不成停止共享时，它里面留着的是一条照常共享的关联：只有 remote-unlinks.json 里的意图能拦住下次 start 把它接上 */
   private async abandonLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
     let next: RemoteConfig;
     try {
