@@ -2,14 +2,16 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
 import { emptyStatusDigestState, type StatusDigestState } from "../../shared/status-digest.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
-import { DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
+import { SessionStore } from "../session/store.ts";
+import { CHILDREN_UNKNOWN, DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
 import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
@@ -164,6 +166,95 @@ describe("日志此刻读不出来（同步盘改名、备份工具挪走、盘�
     await rm(join(dir, `${KID}.meta.json`));
     await rm(join(dir, `${KID}.status.json`));
     assert.equal((await new StatusDigestStore(dir).outputDigests([KID]))[KID], null);
+  });
+
+  test("日志不在、meta 的 stat 出的错不是「不在」（软链绕成圈）：unknown，不是 null；不发空的 mirror-files-set", { skip: NO_SYMLINKS }, async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    await symlink(join(dir, `${S}.meta.json`), join(dir, `${S}.meta.json`));
+    const store = new StatusDigestStore(dir);
+    assert.equal((await store.outputDigests([S]))[S], "unknown");
+    const out = await localOutputs(localOutputsDeps(store, async () => [], async () => [work]), meta(S, "主"));
+    assert.deepEqual(out, [DIGEST_UNKNOWN]);
+    const cloud: MirrorFilesIndex = { v: 1, files: [{ id: outputIdOf(join(work, "report.md")), name: "report.md", kind: "doc", size: 6, mtime: 1, sha256: "a".repeat(64), by: null }] };
+    const calls: string[] = [];
+    const result = await syncSessionFiles({ sessionId: S, local: out, cloud, call: (async (cmd: string) => (calls.push(cmd), {})) as FilesSyncCall, budget: 1e9 });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(result.index, cloud);
+  });
+});
+
+describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在列表里，但不是没有", () => {
+  const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const realReadFile = fsp.readFile;
+  const failing = new Map<string, string>();
+  const injectReadError = (path: string, code: string): void => {
+    failing.set(path, code);
+    fsp.readFile = (async (...args: Parameters<typeof realReadFile>) => {
+      const code = failing.get(String(args[0]));
+      if (code !== undefined) throw Object.assign(new Error(`${code}: cannot read '${String(args[0])}'`), { code, syscall: "open", path: String(args[0]) });
+      return realReadFile(...args);
+    }) as typeof realReadFile;
+    syncBuiltinESMExports();
+  };
+  const clearReadErrors = (): void => {
+    failing.clear();
+    fsp.readFile = realReadFile;
+    syncBuiltinESMExports();
+  };
+  afterEach(clearReadErrors);
+  const spoils: readonly (readonly [string, (path: string) => Promise<void>, (path: string, good: string) => Promise<void>])[] = [
+    ["坏 JSON", (path) => writeFile(path, "{坏了"), (path, good) => writeFile(path, good)],
+    ["它的位置上是个目录（读的时候 EISDIR）", async (path) => (await rm(path), await mkdir(path)), async (path, good) => (await rm(path, { recursive: true }), await writeFile(path, good))],
+    ["被别的进程占着（EBUSY）", async (path) => injectReadError(path, "EBUSY"), async () => clearReadErrors()],
+  ];
+  for (const [how, spoil, repair] of spoils) test(`${how}：父会话的产出照传；互联电脑上对不上的（子会话的）一项不删；修好之后不重启就认得它`, async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    const sessions = new SessionStore(dir);
+    await sessions.ensureSession(meta(S, "主"));
+    await sessions.ensureSession(meta(KID, "子", { parentId: S }));
+    const kidMeta = await readFile(join(dir, `${KID}.meta.json`), "utf8");
+    await writeFile(join(work, "mine.md"), "主的");
+    await writeFile(join(work, "kid.md"), "子的");
+    await writeFile(join(dir, `${S}.jsonl`), "");
+    await writeFile(join(dir, `${KID}.jsonl`), "");
+    await writeFile(join(dir, `${S}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, "mine.md")] }) }));
+    await writeFile(join(dir, `${KID}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, "kid.md")] }) }));
+    await spoil(join(dir, `${KID}.meta.json`));
+    const store = new SessionStore(dir);
+    const digests = new StatusDigestStore(dir);
+    const deps = localOutputsDeps(
+      digests,
+      async (id) => (await store.list()).filter((entry) => entry.parentId === id),
+      async () => [work],
+      async () => (await store.unreadableMetas()).size > 0,
+    );
+    assert.deepEqual((await store.list()).map((entry) => entry.id), [S]);
+    assert.deepEqual([...(await store.unreadableMetas())], [KID]);
+    const out = await localOutputs(deps, (await store.readMeta(S)) ?? meta(S, "主"));
+    assert.ok(out.includes(CHILDREN_UNKNOWN));
+    const kidEntry = { id: outputIdOf(join(work, "kid.md")), name: "kid.md", kind: "doc" as const, size: 6, mtime: 1, sha256: "b".repeat(64), by: "子" };
+    const cloud: MirrorFilesIndex = { v: 1, files: [kidEntry] };
+    const sets: unknown[] = [];
+    const call = (async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "mirror-files-set") sets.push(args["files"]);
+      return cmd === "mirror-file-put" ? { done: true } : { files: args["files"] };
+    }) as FilesSyncCall;
+    const result = await syncSessionFiles({ sessionId: S, local: out, cloud, call, budget: 1e9 });
+    assert.ok(result.index?.files.some((entry) => entry.id === kidEntry.id), "子会话那一项留着");
+    assert.ok(result.index?.files.some((entry) => entry.name === "mine.md"), "父会话自己的照传");
+    assert.ok(sets.every((files) => Array.isArray(files) && files.some((entry: { id?: string }) => entry.id === kidEntry.id)));
+    await repair(join(dir, `${KID}.meta.json`), kidMeta);
+    const again = await localOutputs(deps, (await store.readMeta(S)) ?? meta(S, "主"));
+    assert.ok(!again.includes(CHILDREN_UNKNOWN));
+    assert.deepEqual((await store.list()).map((entry) => entry.id).sort(), [S, KID].sort(), "修好的子会话回到列表里");
+    assert.ok(again.some((file) => file.missing === undefined && file.name === "kid.md"));
+  });
+
+  test("整个会话目录不见了（盘没挂上）：谁都不算删了，摘要是 unknown 不是 null", async () => {
+    const dir = join(root, "sessions-not-mounted");
+    assert.equal((await new StatusDigestStore(dir).outputDigests([S]))[S], "unknown");
   });
 });
 

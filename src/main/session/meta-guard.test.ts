@@ -231,3 +231,100 @@ describe("崩溃与读不出来：拿不准就当留在本地", () => {
     assert.equal(shared(await new SessionStore(sessions).readMeta(ID)), true);
   });
 });
+
+describe("记录读不出来之后：不相干的写入不把「不知道」变成一个值", () => {
+  const damaged = "{\"keepLocal\": tr";
+
+  async function withDamagedGuard(patch: Partial<SessionMeta> = {}): Promise<void> {
+    await mkdir(sessions, { recursive: true });
+    await writeFile(metaPath(ID), JSON.stringify(meta(ID, patch)), "utf8");
+    await writeFile(guardPath(ID), damaged, "utf8");
+  }
+
+  test("未读、用量、改名、记消息、归档、换模型都写过：记录原样、meta 里没写进猜的留在本地；重启之后照样不知道、照样不传", async () => {
+    await withDamagedGuard();
+    const store = new SessionStore(sessions);
+    await store.list();
+    await store.setUnread(ID, { at: 5, failed: false });
+    await store.setStats(ID, { tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 }, cost: 0, contextUsage: null });
+    await store.rename(ID, "改个名");
+    await store.record(ID, userItem("又说一句"));
+    await store.setArchived(ID, true);
+    await store.setModel(ID, "zai", "glm-5.4");
+    assert.equal(await readFile(guardPath(ID), "utf8"), damaged);
+    assert.equal((await rawMeta(ID))["keepLocal"], undefined);
+    assert.equal((await rawMeta(ID))["title"], "改个名");
+    assert.deepEqual([...store.unknownGuards()], [ID]);
+    assert.deepEqual([...store.assumedLocal()], [ID]);
+    assert.equal(store.indexedMeta(ID)?.keepLocal, true, "这期间照样按留在本地读：不传");
+    const restarted = new SessionStore(sessions);
+    assert.equal(shared(await restarted.readMeta(ID)), false);
+    assert.deepEqual([...restarted.unknownGuards()], [ID]);
+  });
+
+  test("openedRefs 只在读不出来的那份里：用户又加一条引用，记录照样不动；记录修好之后下一次写 meta 两边并起来", async () => {
+    await withDamagedGuard({ openedRefs: [CHAT] });
+    const store = new SessionStore(sessions);
+    await store.list();
+    await store.addOpenedRefs(ID, [REF]);
+    assert.equal(await readFile(guardPath(ID), "utf8"), damaged);
+    assert.deepEqual((await rawMeta(ID))["openedRefs"], [CHAT, REF]);
+    const lost = "c9d8e7f6-0718-4293-a4b5-c6d7e8f90a1b";
+    await writeFile(guardPath(ID), JSON.stringify({ openedRefs: [lost] }), "utf8");
+    await store.setUnread(ID, null);
+    assert.deepEqual([...store.unknownGuards()], []);
+    assert.deepEqual([...store.assumedLocal()], []);
+    const read = await new SessionStore(sessions).readMeta(ID);
+    assert.deepEqual([...(read?.openedRefs ?? [])].sort(), [CHAT, REF, lost].sort());
+    assert.equal(read?.keepLocal, undefined, "修好的那份里没有留在本地：不再是猜的");
+  });
+
+  test("用户亲手设留在本地 / 改回共享：这一项照用户的，重启、旧版写过之后都还在；记录照样不动（openedRefs 仍不知道）", async () => {
+    await withDamagedGuard();
+    const store = new SessionStore(sessions);
+    await store.list();
+    await store.setKeepLocal(ID, false);
+    assert.equal((await rawMeta(ID))["keepLocal"], false);
+    assert.equal(await readFile(guardPath(ID), "utf8"), damaged);
+    assert.deepEqual([...store.assumedLocal()], []);
+    assert.deepEqual([...store.unknownGuards()], [ID]);
+    await store.setUnread(ID, { at: 5, failed: false });
+    assert.equal(shared(await new SessionStore(sessions).readMeta(ID)), true, "改回共享，重启之后照样共享");
+    await store.setKeepLocal(ID, true);
+    await oldVersionWrites(ID);
+    const restarted = new SessionStore(sessions);
+    assert.equal(shared(await restarted.readMeta(ID)), false, "旧版写过之后仍是留在本地");
+    assert.equal(await readFile(guardPath(ID), "utf8"), damaged);
+  });
+
+  test("旧版（0.1.20）在记录读不出来时写 meta：仍按留在本地读", async () => {
+    await withDamagedGuard({ keepLocal: true });
+    await oldVersionWrites(ID);
+    assert.equal((await rawMeta(ID))["keepLocal"], undefined);
+    const store = new SessionStore(sessions);
+    assert.equal(shared(await store.readMeta(ID)), false);
+    await store.setUnread(ID, { at: 5, failed: false });
+    assert.equal(shared(await new SessionStore(sessions).readMeta(ID)), false);
+  });
+
+  test("读不了（没权限）后来又能读了：下一次写 meta 按读出来的那份", { skip: process.platform === "win32" || process.getuid?.() === 0 ? "要 POSIX 权限位、不是 root" : false }, async () => {
+    await mkdir(sessions, { recursive: true });
+    await writeFile(metaPath(ID), JSON.stringify(meta(ID)), "utf8");
+    await writeFile(guardPath(ID), JSON.stringify({ openedRefs: [REF] }), "utf8");
+    await chmod(guardPath(ID), 0o000);
+    const store = new SessionStore(sessions);
+    try {
+      await store.list();
+      assert.deepEqual([...store.unknownGuards()], [ID]);
+      await store.setUnread(ID, { at: 5, failed: false });
+      assert.deepEqual([...store.unknownGuards()], [ID]);
+    } finally {
+      await chmod(guardPath(ID), 0o600);
+    }
+    await store.setUnread(ID, null);
+    assert.deepEqual([...store.unknownGuards()], []);
+    assert.deepEqual(store.indexedMeta(ID)?.openedRefs, [REF]);
+    assert.equal(store.indexedMeta(ID)?.keepLocal, undefined);
+    assert.equal(shared(await new SessionStore(sessions).readMeta(ID)), true);
+  });
+});

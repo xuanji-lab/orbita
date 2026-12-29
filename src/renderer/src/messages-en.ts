@@ -7037,6 +7037,10 @@ export const en = {
       "pending-unlink": (computer: string) => `Sharing stopped. The copy on ${computer} will be deleted as soon as ${computer} is reachable.`,
       /** 停止共享在等，卡住的是本机这边（reason 是 localReason 里的一句） */
       unlinkFailing: (computer: string, reason: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: ${reason}. It retries by itself.`,
+      /** 那台回 unreadable：它那边这份共享的记录坏了 */
+      unlinkDamaged: (computer: string) => `Sharing stopped. One of Orbita's records on ${computer} can't be read, so the copy was left as it is; Orbita tries again later.`,
+      /** 本机记着的停止共享读不出来：这条先不传，等用户确认 */
+      paused: "Upload paused: Orbita can't read its record of the shares you stopped on this computer, so it doesn't know whether you stopped this one. Use Sync now to keep sharing.",
     },
     rejected: (count: number, computer: string) =>
       `${computer} rejected ${count} task${count === 1 ? "" : "s"}; ${count === 1 ? "it is" : "they are"} skipped for now while the rest keep syncing. Retried in an hour, or use Sync now.`,
@@ -7044,13 +7048,20 @@ export const en = {
       offline: (computer: string) => `can't reach ${computer}`,
       "no-name": (computer: string) => `your name is no longer on ${computer}`,
       helper: (computer: string) => `the helper on ${computer} reported an error`,
+      damaged: (computer: string) => `one of Orbita's records on ${computer} can't be read, so the copy was left as it is`,
     },
     /** 本机这边的失败（CloudLinkFailure 的 local），填进 failing / unlinkFailing */
     localReason: {
       "no-space": "this computer's disk is full",
       "no-permission": "this computer won't let Orbita read or write one of its files",
+      "session-unreadable": "a task's record on this computer can't be read",
+      "comments-unsaved": "the comments taken back aren't saved on this computer yet",
+      "config-damaged": "this computer's interconnect settings can't be read",
+      "intents-unreadable": "Orbita can't read its record of the shares you stopped",
       other: "something went wrong on this computer",
     },
+    /** 主进程这一步抛了错：不把它的英文原话放进界面 */
+    callFailed: "That didn't work: something went wrong on this computer.",
     chooseName: "Choose a name",
     syncNow: "Sync now",
     syncingNow: "Syncing…",

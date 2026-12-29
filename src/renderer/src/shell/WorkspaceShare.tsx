@@ -42,7 +42,10 @@ export function WorkspaceShare(props: {
   const local = props.localWorkspaceId;
   const rejected = link !== undefined && link.rejectedSessions > 0 && link.state !== "pending-unlink";
 
-  const fail = (cause: unknown): void => setNote(cause instanceof Error ? cause.message : String(cause));
+  const fail = (cause: unknown): void => {
+    console.error("[share] 共享这一步没做成", cause);
+    setNote(t.share.callFailed);
+  };
 
   const syncNow = (): void => {
     if (syncing) return;

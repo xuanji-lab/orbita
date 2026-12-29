@@ -855,6 +855,7 @@ void app.whenReady().then(async () => {
             statusDigests,
             async (id) => childSessions(await sessions.list(), id),
             async (owner) => mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),
+            async () => (await sessions.unreadableMetas()).size > 0,
           ),
           meta,
         ),

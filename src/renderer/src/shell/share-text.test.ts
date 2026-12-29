@@ -1,5 +1,7 @@
-import { match, strictEqual } from "node:assert/strict";
+import { match, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 import type { CloudLinkView } from "../../../shared/remote-setup.ts";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
@@ -73,16 +75,47 @@ describe("留在本地", () => {
 describe("本机这边的失败：说本机的原因，不说助手、不当成等连上", () => {
   const local = (cause: "no-space" | "no-permission" | "other"): CloudLinkView["failure"] => ({ reason: "local", cause, detail: "ENOSPC: no space left on device" });
 
-  it("停止共享在等：卡在本机就说本机的原因；连不上、助手的错照旧说等连上", () => {
+  it("停止共享在等：卡在本机就说本机的原因；只有连不上才说等连上", () => {
     strictEqual(shareStateLine(link({ state: "pending-unlink", failure: local("no-space") }), NOW, zh), "已停止共享，Lab box 上的副本还没删：本机磁盘满了。会自动重试。");
     strictEqual(shareStateLine(link({ state: "pending-unlink", failure: local("no-permission") }), NOW, en), "Sharing stopped, but the copy on Lab box isn't deleted yet: this computer won't let Orbita read or write one of its files. It retries by itself.");
     strictEqual(shareStateLine(link({ state: "pending-unlink", failure: null }), NOW, zh), "已停止共享。Lab box 上的副本等连上就删掉。");
-    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "helper", detail: "x" } }), NOW, en), "Sharing stopped. The copy on Lab box will be deleted as soon as Lab box is reachable.");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "offline", unreachable: "timeout", detail: "x" } }), NOW, en), "Sharing stopped. The copy on Lab box will be deleted as soon as Lab box is reachable.");
+  });
+
+  it("停止共享在等、卡在互联电脑那边：说那台回了错、会再试；那边的副本读不出来就说原样留着", () => {
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "helper", detail: "x" } }), NOW, zh), "已停止共享，Lab box 上的副本还没删：Lab box 上的助手报错。会自动重试。");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "helper", detail: "x" } }), NOW, en), "Sharing stopped, but the copy on Lab box isn't deleted yet: the helper on Lab box reported an error. It retries by itself.");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "damaged", detail: "x" } }), NOW, zh), "已停止共享。Lab box 上有一份 Orbita 的记录读不出来，副本原样留着；过一会儿再试。");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "damaged", detail: "x" } }), NOW, en), "Sharing stopped. One of Orbita's records on Lab box can't be read, so the copy was left as it is; Orbita tries again later.");
+    strictEqual(shareStateLine(link({ state: "failing", failure: { reason: "damaged", detail: "x" } }), NOW, zh), "传不上去（Lab box 上有一份 Orbita 的记录读不出来，副本原样留着），在自动重试；本机照常干活，不受影响。");
+  });
+
+  it("本机这边的几种原因各说各的，中文界面里没有主进程的英文原话", () => {
+    const causes = ["no-space", "no-permission", "session-unreadable", "comments-unsaved", "config-damaged", "intents-unreadable", "other"] as const;
+    for (const cause of causes) {
+      const line = shareStateLine(link({ state: "pending-unlink", failure: { reason: "local", cause, detail: "remote.json does not parse; not writing over it" } }), NOW, zh);
+      ok(!/does not parse|not writing/.test(line), line);
+      ok(line.includes(zh.share.localReason[cause]), line);
+    }
+    strictEqual(shareStateLine(link({ state: "failing", failure: { reason: "local", cause: "config-damaged", detail: "x" } }), NOW, zh), "传不上去（本机的互联设置读不出来），在自动重试；本机照常干活，不受影响。");
+    strictEqual(shareStateLine(link({ state: "failing", failure: { reason: "local", cause: "intents-unreadable", detail: "x" } }), NOW, zh), zh.share.state.paused, "暂停着不说「在自动重试」");
+    strictEqual(new Set(causes.map((cause) => zh.share.localReason[cause])).size, causes.length, "每种原因一句，不混成一句");
   });
 
   it("同步传不上去、原因在本机：不说「助手报错」", () => {
     strictEqual(shareStateLine(link({ state: "failing", failure: local("other") }), NOW, zh), "传不上去（本机这边出了错），在自动重试；本机照常干活，不受影响。");
     strictEqual(shareStateLine(link({ state: "failing", failure: local("no-space") }), NOW, en), "Not syncing (this computer's disk is full). Work here is unaffected; it retries by itself.");
     match(shareStateLine(link({ state: "failing", failure: { reason: "helper", detail: "x" } }), NOW, zh), /助手报错/);
+  });
+});
+
+describe("共享 / 停止共享这一步主进程抛了错：菜单里那一行是界面自己的话", () => {
+  it("工作区与单独共享两处都不把错误的原话放进 note", () => {
+    for (const name of ["WorkspaceShare.tsx", "use-session-menu.ts"]) {
+      const source = readSource(fileURLToPath(new URL(name, import.meta.url)));
+      ok(!/Note\(\s*cause instanceof Error \? cause\.message/.test(source), name);
+      ok(/Note\(t\.share\.callFailed\)/.test(source), name);
+    }
+    ok(zh.share.callFailed !== en.share.callFailed && !/[A-Za-z]{4,}/.test(zh.share.callFailed));
   });
 });
