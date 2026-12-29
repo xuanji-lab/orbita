@@ -757,3 +757,38 @@ describe("本机 remote.json 读不出来：加入团队、往团队里加电脑
     }
   });
 });
+
+describe("本机 remote.json 读不出来：加入团队不用连任何电脑就拒（Windows 上也跑）", () => {
+  test("不是 JSON、或有一条读不出来：加入回 config-damaged，执行器一次都没调，原件一个字节不动，邀请的临时钥匙留着", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-team-unreadable-"));
+    const configPath = join(dir, "remote.json");
+    const sent: string[] = [];
+    let dropped = 0;
+    const svc = new TeamService({
+      configPath,
+      exec: async (request) => {
+        sent.push(request.target);
+        return { code: 255, stdout: "", stderr: "not expected", timedOut: false, spawnError: null };
+      },
+      storePath: join(dir, "remote-teams.json"),
+      localKeys: async () => [SAM_KEY],
+      dropTeamInvite: async () => {
+        dropped += 1;
+      },
+    });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const entry = JSON.stringify({ hosts: [{ id: "h-gpubox", name: "gpubox", ssh: "orbita-t1@gpubox", claudeConfigDir: null, me: { id: 7 } }], links: [] });
+      for (const spoiled of ["{ 坏的", entry]) {
+        await writeFile(configPath, spoiled);
+        const refused = await svc.join({ name: "gpubox", ssh: "orbita-t1@gpubox", claudeConfigDir: null }, "Sam");
+        assert.equal(refused.ok ? null : refused.failure, "config-damaged");
+        assert.equal(await readFile(configPath, "utf8"), spoiled);
+      }
+      assert.deepEqual(sent, []);
+      assert.equal(dropped, 0, "同一份码修好之后还能用");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+});

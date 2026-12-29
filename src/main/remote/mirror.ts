@@ -675,6 +675,9 @@ export class MirrorService {
     this.emit();
   }
 
+  /** 位置被占着、先不补回去的停止共享：每条只记一次日志 */
+  private readonly slotTakenNoted = new Set<string>();
+
   /** 上一次记进日志的配置问题：同一个问题每 60 秒重试一次也只说一次 */
   private configProblem: string | null = null;
 
@@ -1188,7 +1191,7 @@ export class MirrorService {
         await this.writeIntents(intents).catch(() => undefined);
         return intents;
       }
-      // 补不回去的（那台互联电脑不在配置里）留着，等它回来；位置被后来的一次共享占了的那条只记日志
+      // 补不回去的留着：那台互联电脑不在配置里的等它回来，位置被后来的一次共享占着的等那一次停了
       let waiting: LostLink[] = intents.links;
       try {
         const read = await readRemoteConfigState(this.deps.configPath);
@@ -1201,7 +1204,11 @@ export class MirrorService {
             if (current.links.some((link) => link.linkId === lost.link.linkId)) continue;
             if (!current.hosts.some((host) => host.id === lost.link.computerId)) waiting.push(lost);
             else if (current.links.some((link) => link.localWorkspaceId === lost.link.localWorkspaceId)) {
-              console.warn(`[mirror] 停止共享的 ${lost.link.linkId} 补不回 remote.json（${lost.link.localWorkspaceId} 已经又共享了一次），它在互联电脑上的副本留着`);
+              waiting.push(lost);
+              if (!this.slotTakenNoted.has(lost.link.linkId)) {
+                this.slotTakenNoted.add(lost.link.linkId);
+                console.warn(`[mirror] 停止共享的 ${lost.link.linkId} 先不补回 remote.json（${lost.link.localWorkspaceId} 又共享着一次）：那一次停了之后再补回去删副本`);
+              }
             } else back.push(lost.link);
           }
           if (!current.links.some(due) && back.length === 0) throw new NotLinked();

@@ -1,6 +1,6 @@
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
@@ -366,6 +366,30 @@ describe("remote.json 在却读不出来：快照带 configUnreadable，修好�
       const repaired = sub.pushed.at(-1);
       assert.equal(repaired?.configUnreadable, undefined);
       assert.equal(repaired?.workspaces.length, 1);
+    } finally {
+      service.stop();
+      warned.mock.restore();
+    }
+  });
+
+  test("只有一条关联读不出来（电脑都读得出）：同样的工作区带着标记；修好那一条 → 工作区一样也推一份不带标记的", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-unreadable-"));
+    const configPath = join(dir, "remote.json");
+    await saveRemoteConfig(configPath, CONFIG);
+    const good = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;
+    await writeFile(configPath, JSON.stringify({ ...good, links: [{ linkId: "lk-0123456789abcdef", ownerId: 7 }] }));
+    const warned = mock.method(console, "warn", () => undefined);
+    const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000 });
+    const sub = makeSubscriber();
+    try {
+      service.subscribe(sub.key, sub.sink);
+      await sleep(80);
+      assert.equal(sub.pushed.at(-1)?.configUnreadable, true);
+      assert.equal(sub.pushed.at(-1)?.workspaces.length, 1);
+      await saveRemoteConfig(configPath, CONFIG);
+      await sleep(150);
+      assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined, "只变了标记也推");
+      assert.equal(sub.pushed.at(-1)?.workspaces.length, 1);
     } finally {
       service.stop();
       warned.mock.restore();

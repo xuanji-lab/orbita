@@ -7,7 +7,8 @@
  */
 import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import fsp, { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -169,6 +170,30 @@ describe("已有的运行时按此刻的配置与意图重推（A-R4-04）", { s
     }
   });
 
+  test("运行着时 remote.json 被移走、没人按停止共享：什么都不传；放回来 → 不重启，普通重试里接着传", async () => {
+    let views: CloudLinkView[] = [];
+    const mirror = service((next) => (views = next));
+    await mirror.start();
+    await twoLinks(mirror, () => views);
+    const good = await readFile(configPath, "utf8");
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      await rm(configPath);
+      await store.record(S1, userItem("不见了的时候写的"));
+      mirror.onRecordAppended(S1);
+      await waitFor(async () => causeOf(views.find((view) => view.localWorkspaceId === WS_SHARED)) === "config-damaged", 8000, "the line says the settings can't be read");
+      const since = calls.length;
+      await sleep(400);
+      assert.deepEqual(helperCalls(since), [], "不见了的期间什么都不传");
+      assert.ok(!(await exists(configPath)), "不拿空配置建 remote.json");
+      await writeFile(configPath, good);
+      await waitFor(async () => views.length === 2 && views.every((view) => view.state === "synced" && view.failure === null), 8000, "both links sync again");
+      assert.ok(helperCalls(since).includes("mirror-push"), "接着传了");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+
   test("对照：全新启动、同样的状态（停止共享的记录读不出来）：一次助手都不调，那一行说暂停", async () => {
     let views: CloudLinkView[] = [];
     const first = service((next) => (views = next));
@@ -241,6 +266,39 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
     } finally {
       warned.mock.restore();
       failed.mock.restore();
+    }
+  });
+
+  test("停止共享这一笔没写进 remote.json（一时写不进）、记在旁边：这一轮删了副本，意图跟着就去掉，不等下一次 start", async () => {
+    let views: CloudLinkView[] = [];
+    const mirror = service((next) => (views = next));
+    await mirror.start();
+    const { shared, other } = await twoLinks(mirror, () => views);
+    const warned = mock.method(console, "warn", () => undefined);
+    const started = mock.method(mirror, "start", async () => undefined);
+    const realRename = fsp.rename;
+    let refuse = 1;
+    mock.method(fsp, "rename", async (from: string, to: string) => {
+      if (refuse > 0 && to === configPath) {
+        refuse -= 1;
+        throw Object.assign(new Error("EACCES: permission denied, rename"), { code: "EACCES" });
+      }
+      return realRename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+      assert.equal(refuse, 0, "停止共享那一笔确实没写进 remote.json");
+      assert.deepEqual(await sessionsOnCloud(shared), []);
+      assert.ok(!(await exists(intentsFile())), "意图在这一轮就去掉了");
+      assert.equal(started.mock.calls.length, 0, "那之前没有 start");
+      await waitFor(async () => started.mock.calls.length > 0, 4000, "the re-read scheduled when the write failed (stubbed here)");
+      assert.ok(!(await exists(intentsFile())));
+      assert.deepEqual((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId), [other]);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+      warned.mock.restore();
     }
   });
 
@@ -324,6 +382,38 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
     }
   });
 
+  test("启动时 remote.json 不在、记着一条停止共享；回来的文件里这个工作区又共享着一次：新的照常传、不被旧的意图停掉，旧副本留着、日志只说一次；新的那次停了之后不重启，旧副本也删掉", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const failed = mock.method(console, "error", () => undefined);
+    try {
+      const { shared, other, good } = await missingWithRecordedStop();
+      const raw = JSON.parse(good) as { hosts: unknown[]; links: Record<string, unknown>[] };
+      const again = "lk-00000000000000f1";
+      const links = raw.links.map((link) => (link["localWorkspaceId"] === WS_SHARED ? { ...link, linkId: again, linkedAt: Date.now() + 1000 } : link));
+      await writeFile(configPath, JSON.stringify({ ...raw, links }));
+      let views: CloudLinkView[] = [];
+      const second = service((next) => (views = next));
+      await second.start();
+      await waitFor(async () => (await sessionsOnCloud(again)).includes(S1), 8000, "the new share uploads");
+      await waitFor(async () => views.find((view) => view.localWorkspaceId === WS_SHARED)?.state === "synced", 8000, "the new share is synced");
+      await sleep(1000);
+      const line = views.find((view) => view.localWorkspaceId === WS_SHARED);
+      assert.equal(line?.state, "synced", "新的不被旧的意图停掉");
+      assert.equal(line?.linkId, again);
+      assert.deepEqual(await sessionsOnCloud(shared), [S1], "旧副本还在");
+      const recorded = JSON.parse(await readFile(intentsFile(), "utf8")) as { links?: { link: { linkId: string } }[] };
+      assert.deepEqual(recorded.links?.map((entry) => entry.link.linkId), [shared], "旧的意图留着");
+      assert.equal(warned.mock.calls.filter((call) => String(call.arguments[0]).includes(shared) && String(call.arguments[0]).includes("先不补回")).length, 1, "日志只说一次");
+      assert.deepEqual(await second.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+      await waitFor(async () => (await sessionsOnCloud(shared)).length === 0, 8000, "the old copy is deleted too");
+      await waitFor(async () => !(await exists(intentsFile())), 8000, "intent dropped");
+      await waitFor(async () => JSON.stringify((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId)) === JSON.stringify([other]), 8000, "only the other link left");
+    } finally {
+      warned.mock.restore();
+      failed.mock.restore();
+    }
+  });
+
   test("启动时 remote.json 不在、记着一条停止共享；回来的文件里连那台电脑都没有 → 同移除电脑：副本不动、不说删了，意图留着；那台电脑加回来 → 不重启，普通重试里删掉", async () => {
     const warned = mock.method(console, "warn", () => undefined);
     const failed = mock.method(console, "error", () => undefined);
@@ -389,16 +479,6 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
       }
     });
   }
-
-  test("确实没共享（读得出的配置里没有这条）：停止共享照旧回删了，幂等，什么都不写", async () => {
-    const mirror = service();
-    await mirror.start();
-    const before = await readFile(configPath, "utf8");
-    assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
-    assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
-    assert.equal(await readFile(configPath, "utf8"), before);
-    assert.ok(!(await exists(intentsFile())));
-  });
 
   test("设置里亲手加一台电脑也不写在有坏条目的 remote.json 上：拒写，原件一个字节不动；修好后加得进去，原有的关联都在", async () => {
     let views: CloudLinkView[] = [];
@@ -483,6 +563,38 @@ describe("启动时 remote.json 就坏着（mac §4.7）", { skip: POSIX_ONLY },
     } finally {
       warned.mock.restore();
     }
+  });
+
+});
+
+describe("不用调助手的几种：remote.json 坏着、不在、本来没共享（Windows 上也跑）", () => {
+  test("不是 JSON、或有一条读不出来：共享这一步回 config-damaged，一次助手都不调，原件一个字节不动", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const entry = JSON.stringify({ hosts: [HOST_LINE], links: [{ linkId: "lk-0123456789abcdef", localWorkspaceId: WS_OTHER, computerId: HOST, cloudWorkspaceId: CLOUD_WS, cloudWorkspaceName: "game", ownerId: 7, linkedAt: 1, pendingUnlink: false }] });
+      for (const spoiled of ["{ not json", entry]) {
+        await writeFile(configPath, spoiled);
+        const mirror = service();
+        await mirror.start();
+        const result = await mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+        assert.equal(result.ok ? "ok" : result.failure, "config-damaged");
+        assert.deepEqual(helperCalls(0), []);
+        assert.equal(await readFile(configPath, "utf8"), spoiled);
+        await mirror.stop();
+      }
+    } finally {
+      warned.mock.restore();
+    }
+  });
+
+  test("确实没共享（读得出的配置里没有这条）：停止共享照旧回删了，幂等，什么都不写", async () => {
+    const mirror = service();
+    await mirror.start();
+    const before = await readFile(configPath, "utf8");
+    assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+    assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+    assert.equal(await readFile(configPath, "utf8"), before);
+    assert.ok(!(await exists(intentsFile())));
   });
 
   test("remote.json 不在、也没有记着的停止共享：没开这个功能，不重试、不记日志", async () => {
