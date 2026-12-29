@@ -1,9 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteAuthor, RemoteSessionSummary, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
-import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
+import { RemoteChatService, parseTurnFailure, remoteConfigReadable } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
@@ -676,29 +677,142 @@ describe("交给互联电脑：问一轮的结局（turnOutcome，2026-12-21）"
   });
 });
 
-describe("交给互联电脑：账本里这条会话起过哪几轮（ledgerTurns）", { skip: POSIX_ONLY }, () => {
-  test("还没起过 → 空；起了一轮 → 有它；连不上 → null（不当成没起过）", async () => {
+describe("交给互联电脑：账本里这条会话起过哪几轮（turnStarts）", { skip: POSIX_ONLY }, () => {
+  const offlineExec = () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host x port 22: Connection timed out", timedOut: false, spawnError: null });
+
+  test("还没起过 → 读全了的空列表；起了一轮 → 有它；连不上 → unreachable（不当成没起过）", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
       const ref = refOf(rig, SID);
-      assert.deepEqual(await rig.chat.ledgerTurns(ref), []);
+      assert.deepEqual(await rig.chat.turnStarts(ref), { kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true });
       const sent = await rig.chat.send({ ...ref, isNew: true, text: "交接", byAgent: true });
       assert.ok(sent.started, JSON.stringify(sent));
-      let listed: string[] | null = null;
-      await waitFor(async () => {
-        listed = await rig.chat.ledgerTurns(ref);
-        return listed !== null && listed.length > 0;
-      }, 6000, "账本里记下这一轮");
-      assert.deepEqual(listed, [sent.turnId]);
-      const offlineChat = new RemoteChatService({
-        exec: () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host x port 22: Connection timed out", timedOut: false, spawnError: null }),
-        loadConfig: () => Promise.resolve(makeConfig(null)),
-        getSnapshot: () => rig.snapshot,
-        requestSidebarSync: () => undefined,
-      });
-      assert.equal(await offlineChat.ledgerTurns(ref), null);
+      const listed = await rig.chat.turnStarts(ref);
+      assert.equal(listed.kind, "listed");
+      if (listed.kind === "listed") assert.deepEqual(listed.turns, [{ turnId: sent.turnId, notStarted: null }]);
+      const offlineChat = new RemoteChatService({ exec: offlineExec, loadConfig: () => Promise.resolve(makeConfig(null)), getSnapshot: () => rig.snapshot, requestSidebarSync: () => undefined });
+      assert.equal((await offlineChat.turnStarts(ref)).kind, "unreachable");
     } finally {
       await rig.rig.cleanup();
+    }
+  });
+
+  test("不看会话文件、不按名册筛：start 早过了 60 秒、没有会话文件、起的人不在名册里，照样列出来", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const shared = join(rig.rig.home, ".orbita-shared");
+      await mkdir(shared, { recursive: true, mode: 0o700 });
+      const old = Date.now() - 10 * 60_000;
+      await writeFile(join(shared, "ledger.jsonl"), `${JSON.stringify({ t: old, sessionId: SID, turnId: "0123456789ab", kind: "start", by: { id: testPersonId("z") }, cwd: rig.workDir, title: "" })}\n`, { mode: 0o600 });
+      const listed = await rig.chat.turnStarts(refOf(rig, SID));
+      assert.equal(listed.kind, "listed");
+      if (listed.kind === "listed") assert.deepEqual(listed.turns, [{ turnId: "0123456789ab", notStarted: null }]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("账本读不了 → unknown（不当成空）；账本只读了尾部 → windowAge 说尾部最早那一笔距今多久", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const shared = join(rig.rig.home, ".orbita-shared");
+      await mkdir(shared, { recursive: true, mode: 0o700 });
+      const ledger = join(shared, "ledger.jsonl");
+      const filler = `${JSON.stringify({ t: Date.now() - 3_600_000, sessionId: SID2, turnId: "000000000001", kind: "start", by: { id: ME_ID }, cwd: "", title: "x".repeat(900) })}\n`;
+      await writeFile(ledger, filler.repeat(Math.ceil((4 * 1024 * 1024 + 4096) / filler.length)), { mode: 0o600 });
+      const truncated = await rig.chat.turnStarts(refOf(rig, SID));
+      assert.equal(truncated.kind, "listed");
+      if (truncated.kind === "listed") {
+        assert.ok(truncated.windowAge !== null && truncated.windowAge >= 3_500_000 && truncated.windowAge < 3_700_000, String(truncated.windowAge));
+        assert.deepEqual(truncated.turns, []);
+      }
+      await rm(ledger);
+      await mkdir(ledger);
+      const unreadable = await rig.chat.turnStarts(refOf(rig, SID));
+      assert.equal(unreadable.kind, "unknown");
+      if (unreadable.kind === "unknown") assert.match(unreadable.detail, /ledger\.jsonl/);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("发出去了、账本里还没有 start 的那一次：留了 .err 是起不来（带原因）；没有包装进程、过了 60 秒是起不来；刚写下的是还在起", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const runs = join(rig.rig.home, ".orbita-shared", "runs", SID);
+      await mkdir(runs, { recursive: true, mode: 0o700 });
+      const past = new Date(Date.now() - 5 * 60_000);
+      await writeFile(join(runs, "00000000000a.json"), "{}");
+      await writeFile(join(runs, "00000000000a.err"), "claude not found (tried PATH)");
+      await writeFile(join(runs, "00000000000b.json"), "{}");
+      await writeFile(join(runs, "00000000000b.log"), "Traceback (most recent call last):\nOSError: boom\n");
+      await utimes(join(runs, "00000000000b.json"), past, past);
+      await writeFile(join(runs, "00000000000c.json"), "{}");
+      const listed = await rig.chat.turnStarts(refOf(rig, SID));
+      assert.equal(listed.kind, "listed");
+      if (listed.kind !== "listed") return;
+      const failed = listed.attempts.map((attempt) => attempt.failed);
+      assert.equal(listed.attempts.length, 3);
+      assert.ok(failed.includes("claude not found (tried PATH)"), JSON.stringify(failed));
+      assert.ok(failed.includes("the turn runner never recorded a start: OSError: boom"), JSON.stringify(failed));
+      assert.ok(failed.includes(null), "刚写下的那一次还在起");
+      const stale = listed.attempts.find((attempt) => attempt.failed?.includes("boom") === true);
+      assert.ok(stale !== undefined && stale.age >= 5 * 60_000 - 5_000);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("老助手没有 turn-starts：有会话文件时从 transcript 的账本回合认，但不算读全（exhaustive = false）；没有会话文件 → unknown", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const exec = (request: Parameters<typeof rig.rig.exec>[0]) =>
+        helperRequestOf(request)?.cmd === "turn-starts"
+          ? Promise.resolve({ code: 0, stdout: `${JSON.stringify({ ok: false, error: { code: "unknown-command", message: "unknown cmd: turn-starts" } })}\n`, stderr: "", timedOut: false, spawnError: null })
+          : rig.rig.exec(request);
+      const old = new RemoteChatService({ exec, loadConfig: () => Promise.resolve(rig.config), getSnapshot: () => rig.snapshot, requestSidebarSync: () => undefined });
+      const shared = join(rig.rig.home, ".orbita-shared");
+      await mkdir(shared, { recursive: true, mode: 0o700 });
+      await writeFile(join(shared, "ledger.jsonl"), `${JSON.stringify({ t: Date.now() - 10 * 60_000, sessionId: SID, turnId: "0123456789ab", kind: "start", by: { id: ME_ID }, cwd: rig.workDir, title: "" })}\n`, { mode: 0o600 });
+      const blind = await old.turnStarts(refOf(rig, SID));
+      assert.equal(blind.kind, "unknown");
+      await appendSessionLines(rig, SID, [{ type: "user", message: { role: "user", content: "hi" } }]);
+      const seen = await old.turnStarts(refOf(rig, SID));
+      assert.deepEqual(seen, { kind: "listed", turns: [{ turnId: "0123456789ab", notStarted: null }], attempts: [], windowAge: null, exhaustive: false });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("turnStarts / turnOutcome：设置里没有那台", () => {
+  const ref = { host: "本地扮演的服务器", dir: "/srv/x", sessionId: SID };
+  const noExec = () => Promise.reject(new Error("must not connect"));
+  test("remote.json 读得清楚、里面没有它 → gone；读不清楚或没给判断办法 → 当问不到，不收尾；互联关着 → 问不到、不连", async () => {
+    const empty = () => Promise.resolve({ hosts: [], links: [] });
+    const readable = new RemoteChatService({ exec: noExec, loadConfig: empty, configReadable: () => Promise.resolve(true), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
+    assert.equal((await readable.turnStarts(ref)).kind, "gone");
+    assert.equal((await readable.turnOutcome(ref, "0123456789ab")).state, "gone");
+    const damaged = new RemoteChatService({ exec: noExec, loadConfig: empty, configReadable: () => Promise.resolve(false), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
+    assert.equal((await damaged.turnStarts(ref)).kind, "unreachable");
+    assert.equal((await damaged.turnOutcome(ref, "0123456789ab")).state, "unreachable");
+    const throwing = new RemoteChatService({ exec: noExec, loadConfig: empty, configReadable: () => Promise.reject(new Error("EACCES")), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
+    assert.equal((await throwing.turnStarts(ref)).kind, "unreachable");
+    const off = new RemoteChatService({ exec: noExec, loadConfig: () => Promise.resolve(makeConfig(null)), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined, interconnect: createInterconnectSwitch(false) });
+    assert.equal((await off.turnStarts(ref)).kind, "unreachable");
+  });
+
+  test("remoteConfigReadable：没有文件、好的 JSON 是读得清楚；坏了的不是", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-config-readable-"));
+    try {
+      const path = join(dir, "remote.json");
+      assert.equal(await remoteConfigReadable(path), true);
+      await writeFile(path, JSON.stringify({ hosts: [], links: [] }));
+      assert.equal(await remoteConfigReadable(path), true);
+      await writeFile(path, "{ not json");
+      assert.equal(await remoteConfigReadable(path), false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

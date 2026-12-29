@@ -46,6 +46,7 @@ import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./
 import { installRunner, singleFlight, type RunnerInstallResult, type RunnerSource } from "./runner-install.ts";
 import { deliverRefs, dropRefCopies, type LinkedRefDeps } from "./linked-refs.ts";
 import { linkedReferrerKey } from "../../shared/session.ts";
+import { readStoreFile } from "../store-file.ts";
 
 /** auth = Claude 登录失效，界面给单独指引；runner = 互联电脑上的执行器死了 */
 export interface TurnFailure {
@@ -177,9 +178,64 @@ export interface RemoteChatDeps {
   subAgentsOf?: (host: RemoteHostConfig) => Promise<LinkedSubAgent[] | null>;
   /** 互联总开关：关了停下所有在看的、不轮询；关着时来的订阅先记着，开回来照常看。缺席 = 一直开着 */
   interconnect?: InterconnectSwitch;
+  /** loadConfig 里没有某台时，凭它分「真移走了」与「remote.json 读不清楚」；缺席 = 一律当读不清楚 */
+  configReadable?: () => Promise<boolean>;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
+
+/**
+ * turns：账本里这条会话的 start（旧 → 新）；notStarted = 记了 start、却没走到起 claude / 执行器（原因原文）。
+ * attempts：发出去了、账本里还没有 start 的那几次，age = 那边的钟上过了多久（毫秒，跟本机的钟不比时刻、只比时长）；
+ * failed = 那边确知它起不来了。windowAge：账本太大、只读了尾部时，尾部最早那一笔距今多久；读全了是 null。
+ * exhaustive = false：列出来的里没有，不等于没起过（老助手）
+ */
+export type TurnStarts =
+  | {
+      kind: "listed";
+      turns: readonly { turnId: string; notStarted: string | null }[];
+      attempts: readonly { age: number; failed: string | null }[];
+      windowAge: number | null;
+      exhaustive: boolean;
+    }
+  | { kind: "unknown"; detail: string }
+  | { kind: "unreachable"; detail: string }
+  | { kind: "gone"; detail: string };
+
+function parseTurnStarts(data: unknown): TurnStarts {
+  const bad = (what: string): TurnStarts => ({ kind: "unknown", detail: `turn-starts answered something unexpected (${what})` });
+  if (typeof data !== "object" || data === null) return bad("not an object");
+  const rawTurns: unknown = Reflect.get(data, "turns");
+  const rawAttempts: unknown = Reflect.get(data, "attempts");
+  const windowAge: unknown = Reflect.get(data, "windowAge");
+  if (!Array.isArray(rawTurns) || !Array.isArray(rawAttempts) || !(windowAge === null || (typeof windowAge === "number" && Number.isFinite(windowAge)))) {
+    return bad("turns / attempts / windowAge");
+  }
+  const turns: { turnId: string; notStarted: string | null }[] = [];
+  for (const raw of rawTurns) {
+    const turnId: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "turnId") : null;
+    const notStarted: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "notStarted") : undefined;
+    if (typeof turnId !== "string" || turnId === "") return bad("a turn without an id");
+    turns.push({ turnId, notStarted: typeof notStarted === "string" && notStarted !== "" ? notStarted.slice(0, 300) : null });
+  }
+  const attempts: { age: number; failed: string | null }[] = [];
+  for (const raw of rawAttempts) {
+    const age: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "age") : null;
+    const failed: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "failed") : null;
+    if (typeof age !== "number" || !Number.isFinite(age)) return bad("an attempt without an age");
+    attempts.push({ age, failed: typeof failed === "string" && failed !== "" ? failed.slice(0, 300) : null });
+  }
+  return { kind: "listed", turns, attempts, windowAge, exhaustive: true };
+}
+
+/** remote.json 读得清楚（在、是 JSON，或根本没有这个文件）；坏了、读不了是 false */
+export async function remoteConfigReadable(path: string): Promise<boolean> {
+  try {
+    return (await readStoreFile(path, { log: () => undefined })).state !== "damaged";
+  } catch {
+    return false;
+  }
+}
 
 function unresolvedFailure(resolved: Extract<Resolved, { failure: string }>): ReadFailure {
   return { ok: false, failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure, detail: resolved.detail };
@@ -1357,20 +1413,35 @@ export class RemoteChatService {
     return { ok: true };
   }
 
+  /** 设置里没有这台：remote.json 读得清楚才算真移走了；读不清楚（坏了、权限）或没给判断的办法 = 不知道 */
+  private async hostFor(ref: RemoteSessionRef): Promise<{ host: RemoteHostConfig } | { failure: "gone" | "unknown"; detail: string }> {
+    const host = findRemoteHost(await this.deps.loadConfig(), ref.host);
+    if (host !== undefined) return { host };
+    const readable = this.deps.configReadable === undefined ? false : await this.deps.configReadable().catch(() => false);
+    if (!readable) return { failure: "unknown", detail: `no host named "${ref.host}" in remote.json, and remote.json could not be read cleanly` };
+    return { failure: "gone", detail: `the linked computer "${ref.host}" is no longer set up in this app` };
+  }
+
   /**
    * 只读这一轮输出的尾部，不读整份会话记录（长跑的会话记录可能有几十 MB，每分钟问一次读不起）。
-   * 连不上 = unreachable（看守退避再问）；没有输出文件或工作区已不在名单里按失败
+   * 连不上 = unreachable（看守退避再问）；没有输出文件按失败；那台电脑从设置里移走了 = gone。
+   * 工作区不在快照里照样去问：回合不认工作区，快照缺它也可能只是那台第一次同步就没连上
    */
-  async turnOutcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome> {
+  async turnOutcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome | { state: "gone"; detail: string }> {
     const resolved = await this.resolve(ref);
+    let ssh: string;
     if ("failure" in resolved) {
-      if (resolved.failure === "offline") return { state: "unreachable", detail: resolved.detail };
-      return { state: "ended", failure: { code: "failed", detail: resolved.detail }, finalText: null };
+      const found = await this.hostFor(ref);
+      if ("failure" in found) return found.failure === "gone" ? { state: "gone", detail: found.detail } : { state: "unreachable", detail: resolved.detail };
+      if (resolved.failure !== "unknown-workspace") return { state: "unreachable", detail: resolved.detail };
+      ssh = found.host.ssh;
+    } else {
+      ssh = resolved.host.ssh;
     }
     try {
-      const probe = await tailTurn(this.deps.exec, resolved.host.ssh, { sessionId: ref.sessionId, turnId, offset: PAST_END });
+      const probe = await tailTurn(this.deps.exec, ssh, { sessionId: ref.sessionId, turnId, offset: PAST_END });
       if (!probe.done) return { state: "running" };
-      const tail = await tailTurn(this.deps.exec, resolved.host.ssh, {
+      const tail = await tailTurn(this.deps.exec, ssh, {
         sessionId: ref.sessionId,
         turnId,
         offset: Math.max(0, probe.size - TAIL_WINDOW),
@@ -1379,7 +1450,7 @@ export class RemoteChatService {
       let finalText = lastResultText(data);
       if (finalText === null && probe.size > TAIL_WINDOW) {
         // result 行比尾窗还长：往前多读一段，逐页接起来再找
-        data = await this.readTurnRange(resolved.host.ssh, ref.sessionId, turnId, Math.max(0, probe.size - RESULT_WINDOW_MAX), probe.size);
+        data = await this.readTurnRange(ssh, ref.sessionId, turnId, Math.max(0, probe.size - RESULT_WINDOW_MAX), probe.size);
         finalText = lastResultText(data);
       }
       const failure = parseTurnFailure(turnId, { data });
@@ -1399,20 +1470,40 @@ export class RemoteChatService {
   }
 
   /**
-   * 这条会话在助手账本里起过的回合 id（旧 → 新）；连不上或回的看不懂 = null。偏移给到末尾：只要账本，不读会话正文。
-   * 会话文件还没写出来时助手只在偏移 0 回账本（刚起 60 秒内），所以再问一次 0；仍然没有 = 一轮都没起过
+   * 这条会话在互联电脑账本里起过的回合，与发出去了、还没在账本里记下 start 的那几次（交接据此认一笔说不准的发送）。
+   * 三种回答不折在一起：listed = 问到了；unknown = 问到了助手、它说不准（账本读不了、回的看不懂、老助手找不到会话文件）；
+   * unreachable = 没问到；gone = 那台电脑从设置里移走了，再也问不到
    */
-  async ledgerTurns(ref: RemoteSessionRef): Promise<string[] | null> {
-    const resolved = await this.resolve(ref);
-    if ("failure" in resolved) return null;
+  async turnStarts(ref: RemoteSessionRef): Promise<TurnStarts> {
+    if (!(this.deps.interconnect ?? ALWAYS_ON).on()) return { kind: "unreachable", detail: INTERCONNECT_OFF_DETAIL };
+    const found = await this.hostFor(ref);
+    if ("failure" in found) return found.failure === "gone" ? { kind: "gone", detail: found.detail } : { kind: "unreachable", detail: found.detail };
+    const ssh = found.host.ssh;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, ssh);
+      return parseTurnStarts(await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "turn-starts", args: { sessionId: ref.sessionId } }, 60_000));
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { kind: "unreachable", detail: error.message };
+      if (error instanceof HelperCallError && error.code === "unknown-command") return this.transcriptTurns(ssh, ref.sessionId);
+      return { kind: "unknown", detail: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * 老助手没有 turn-starts：从 transcript 带的账本回合里认。它只在有会话文件时（或 start 不到 60 秒时）回账本，
+   * 还按名册筛掉认不出的起的人，所以「列出来的里没有」不能当「没起过」：exhaustive = false
+   */
+  private async transcriptTurns(ssh: string, sessionId: string): Promise<TurnStarts> {
     for (const offset of [PAST_END, 0]) {
       try {
-        return (await fetchTranscript(this.deps.exec, resolved.host.ssh, { sessionId: ref.sessionId, offset })).turns.map((turn) => turn.turnId);
+        const turns = (await fetchTranscript(this.deps.exec, ssh, { sessionId, offset })).turns.map((turn) => ({ turnId: turn.turnId, notStarted: null }));
+        return { kind: "listed", turns, attempts: [], windowAge: null, exhaustive: false };
       } catch (error) {
-        if (!(error instanceof HelperCallError && error.code === "not-found")) return null;
+        if (error instanceof HelperTransportError) return { kind: "unreachable", detail: error.message };
+        if (!(error instanceof HelperCallError && error.code === "not-found")) return { kind: "unknown", detail: error instanceof Error ? error.message : String(error) };
       }
     }
-    return [];
+    return { kind: "unknown", detail: "the helper on the linked computer is older and finds no session file for it yet" };
   }
 
   private async readTurnRange(target: string, sessionId: string, turnId: string, from: number, to: number): Promise<string> {
