@@ -245,9 +245,8 @@ export function SettingsView(props: {
           <PreferencesSettings settings={props.settings} workspaces={props.workspaces} onChange={props.onSettingsChange} />
         </div>
       ) : props.tab === "layout" ? (
-        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
-          <LayoutSettings settings={props.settings} onChange={props.onSettingsChange} />
-        </div>
+        // 图选页铺满内容面、自带滚动区：页框与互联页同一个 .wall-page，左右边落在同一处
+        <LayoutSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "features" ? (
         <FeaturesSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "plugins" ? (
