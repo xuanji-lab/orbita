@@ -282,6 +282,8 @@ interface HostResult {
   unlisted: HostUnlisted;
 }
 
+/** 每台上次说过的 workspacesSkipped：变了才记一行日志，不每 5 秒一行 */
+const skippedWarned = new Map<string, number>();
 const subsWarned = new Set<string>();
 
 async function syncHost(
@@ -315,10 +317,16 @@ async function syncHost(
     ids: Array.isArray(rawUnreadable) ? rawUnreadable.filter((id): id is string => typeof id === "string") : [],
     more: typeof data === "object" && data !== null && Reflect.get(data, "unreadableMore") === true,
   };
+  const skipped = typeof data === "object" && data !== null ? Reflect.get(data, "workspacesSkipped") : null;
   const subsUnreadable = typeof data === "object" && data !== null ? Reflect.get(data, "subsUnreadable") : null;
   if (Array.isArray(subsUnreadable) && subsUnreadable.length > 0 && !subsWarned.has(host.id)) {
     subsWarned.add(host.id);
     console.warn(`[remote] ${host.name} 上有 ${String(subsUnreadable.length)} 条会话的子会话名单（subs.json）读不出，它们的子会话列成了普通会话`);
+  }
+  const count = typeof skipped === "number" && Number.isSafeInteger(skipped) && skipped > 0 ? skipped : 0;
+  if (count !== (skippedWarned.get(host.id) ?? 0)) {
+    skippedWarned.set(host.id, count);
+    if (count > 0) console.warn(`[remote] ${host.name} 的 workspaces.json 里有 ${String(count)} 条认不出的条目，没列出来（原样留在那台上）`);
   }
   return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted };
 }

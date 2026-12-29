@@ -332,3 +332,63 @@ describe("删发起会话时 subs.json 读不出：拒（unreadable-file），�
   });
 });
 
+describe("workspaces.json 里认不出的条目：list 照样成功、跳过它们、说跳过了几条；改名单的命令原样留着它们", { skip: POSIX_ONLY }, () => {
+  test("空 id、相对路径、空名字、不是对象、目录重复：跳过并计数；add / attach / detach / remove 之后它们与顶层别的键一个不少", async () => {
+    const other = join(home, "other");
+    const extra = join(home, "extra");
+    const fresh = join(home, "fresh");
+    await mkdir(other, { recursive: true });
+    await mkdir(extra, { recursive: true });
+    await mkdir(fresh, { recursive: true });
+    const good = { id: WS, dir: ws, name: "ws", createdBy: { id: ME }, createdAt: 1 };
+    const later = { id: "ws-bbbbbbbbbbbb", dir: other, name: "other", createdAt: 2, future: { kept: [1, 2.5, "三"] } };
+    const odd: unknown[] = [
+      { id: "", dir: join(home, "a"), name: "空 id" },
+      { id: "ws-cccccccccccc", dir: "relative/dir", name: "相对" },
+      { id: "ws-dddddddddddd", dir: fresh, name: "" },
+      "一个字符串",
+      42,
+      null,
+      [1, 2],
+      { id: "ws-eeeeeeeeeeee", dir: ws, name: "重复的目录" },
+    ];
+    const path = join(shared(), "workspaces.json");
+    await writeJson(path, { v: 3, workspaces: [good, odd[0], odd[1], later, ...odd.slice(2)], note: "别的键" });
+    const listed = ok(await run("list", { identityId: ME }));
+    assert.deepEqual(
+      (listed["workspaces"] as { id: string }[]).map((entry) => entry.id),
+      [WS, "ws-bbbbbbbbbbbb"],
+    );
+    assert.equal(listed["workspacesSkipped"], odd.length);
+    const keptAll = async (why: string): Promise<{ workspaces: unknown[] }> => {
+      const now = JSON.parse(await readFile(path, "utf8")) as { v: unknown; note: unknown; workspaces: unknown[] };
+      assert.equal(now.v, 3, why);
+      assert.equal(now.note, "别的键", why);
+      for (const entry of [...odd, later]) {
+        assert.ok(
+          now.workspaces.some((each) => JSON.stringify(each) === JSON.stringify(entry)),
+          `${why}: ${JSON.stringify(entry)} is still there as it was`,
+        );
+      }
+      return now;
+    };
+    const added = ok(await run("workspace-add", { identityId: ME, dir: fresh, name: "fresh" }));
+    await keptAll("workspace-add");
+    ok(await run("workspace-attach", { identityId: ME, workspaceId: WS, dir: extra }));
+    await keptAll("workspace-attach");
+    ok(await run("workspace-detach", { identityId: ME, workspaceId: WS, dir: extra }));
+    await keptAll("workspace-detach");
+    ok(await run("workspace-remove", { identityId: ME, id: added["id"] }));
+    const after = await keptAll("workspace-remove");
+    assert.equal(after.workspaces.length, odd.length + 2);
+    failed(await run("workspace-remove", { identityId: ME, dir: join(home, "a") }), "not-found");
+    failed(await run("workspace-attach", { identityId: ME, workspaceId: "ws-dddddddddddd", dir: extra }), "not-found");
+    await keptAll("a command never removes or changes an entry it does not understand");
+    assert.equal(ok(await run("list", { identityId: ME }))["workspacesSkipped"], odd.length);
+  });
+
+  test("都认得出：不带 workspacesSkipped", async () => {
+    assert.equal("workspacesSkipped" in ok(await run("list", { identityId: ME })), false);
+  });
+});
+

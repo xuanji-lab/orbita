@@ -875,19 +875,29 @@ def sanitize_author(raw, people):
     return me_of(people, raw.get("id"))
 
 
-def read_workspaces(home):
+def workspace_entry_ok(entry):
+    return (isinstance(entry, dict) and clean_str(entry.get("id"), 40) != "" and clean_str(entry.get("dir"), 512).startswith("/")
+            and clean_str(entry.get("name"), MAX_NAME) != "")
+
+
+def read_workspaces(home, skipped=None):
+    # 认不出的条目（缺 id / 名字、目录不是绝对路径、不是对象、目录与前面的重复）跳过；skipped 给了就把跳过的条数记进去
     workspaces = []
     seen_dirs = set()
-    for entry in read_entries_raw(home, "workspaces"):
-        ws_id = clean_str(entry.get("id"), 40)
-        directory = clean_str(entry.get("dir"), 512)
-        name = clean_str(entry.get("name"), MAX_NAME)
-        if not ws_id or not directory.startswith("/") or not name:
+    passed = 0
+    for entry in read_entries_raw(home, "workspaces", keep_all=True):
+        if not workspace_entry_ok(entry):
+            passed += 1
             continue
+        directory = clean_str(entry.get("dir"), 512)
         if directory in seen_dirs:
+            passed += 1
             continue
         seen_dirs.add(directory)
-        workspaces.append({"id": ws_id, "dir": directory, "name": name, "attached": attached_of(entry)})
+        workspaces.append({"id": clean_str(entry.get("id"), 40), "dir": directory, "name": clean_str(entry.get("name"), MAX_NAME),
+                           "attached": attached_of(entry)})
+    if skipped is not None:
+        skipped.append(passed)
     return workspaces
 
 
@@ -1262,7 +1272,8 @@ def cmd_list(args):
     names = read_names(home)
     authors = session_owners(home, names)
     agent_sids = agent_sessions(home)
-    workspaces = read_workspaces(home)
+    skipped = []
+    workspaces = read_workspaces(home, skipped)
     dirs = [entry["dir"] for entry in workspaces]
     by_dir = {entry["dir"]: [] for entry in workspaces}
     unreadable = []
@@ -1324,6 +1335,9 @@ def cmd_list(args):
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
     if unreadable_subs:
         out["subsUnreadable"] = sorted(unreadable_subs)[:MAX_PROBED]
+    # 名单里认不出、跳过了的条目数：没有就不带这个键
+    if skipped[0] > 0:
+        out["workspacesSkipped"] = skipped[0]
     # 在盘上、这一次没列出来的（读不出、还认不出在哪个目录）：客户端据此不把它们当成没了。没有就不带这个键
     if unreadable:
         out["unreadable"] = sorted(set(unreadable))[:MAX_UNREADABLE_LISTED]
@@ -1370,33 +1384,43 @@ def unreadable_file(name):
     return HelperError("unreadable-file", "~/.orbita-shared/" + name + " exists but could not be read; it was left as it is")
 
 
-def read_entries_raw(home, stem):
+def read_entries_file(home, stem):
     # 不在 = 空；在却读不出、解不开、骨架不对：整条命令失败，原件不动（当成空写回去等于把它清掉）
     try:
         with open(os.path.join(shared_dir(home), stem + ".json"), "r", encoding="utf-8") as handle:
             raw = json.load(handle)
     except FileNotFoundError:
-        return []
+        return {stem: []}
     except (OSError, ValueError):
         raise unreadable_file(stem + ".json")
     entries = raw.get(stem) if isinstance(raw, dict) else None
     if not isinstance(entries, list):
         raise unreadable_file(stem + ".json")
-    return [entry for entry in entries if isinstance(entry, dict)]
+    return raw
+
+
+def read_entries_raw(home, stem, keep_all=False):
+    entries = read_entries_file(home, stem)[stem]
+    return list(entries) if keep_all else [entry for entry in entries if isinstance(entry, dict)]
 
 
 def mutate_entries(home, stem, mutate):
-    # 文件锁 + 原子写：两个客户端同时改不互相踩，写到一半被 kill 也不留半截 JSON。mutate 抛 HelperError = 不写
+    # 文件锁 + 原子写：两个客户端同时改不互相踩，写到一半被 kill 也不留半截 JSON。mutate 抛 HelperError = 不写。
+    # mutate 只看得到对象条目；别的条目（更新的助手写的、坏了的）与顶层别的键原样写回，不因这次改动丢掉
     ensure_dir0700(shared_dir(home))
     path = os.path.join(shared_dir(home), stem + ".json")
     lockpath = os.path.join(shared_dir(home), stem + ".lock")
     with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        entries = read_entries_raw(home, stem)
+        raw = read_entries_file(home, stem)
+        entries = [entry for entry in raw[stem] if isinstance(entry, dict)]
+        foreign = [entry for entry in raw[stem] if not isinstance(entry, dict)]
         new_entries, result = mutate(entries)
+        whole = dict(raw)
+        whole[stem] = list(new_entries) + foreign
         temp = path + ".tmp-" + str(os.getpid())
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-            json.dump({stem: new_entries}, handle, ensure_ascii=False, indent=2)
+            json.dump(whole, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -1426,8 +1450,10 @@ def cmd_workspace_add(args):
 def register_workspace(home, real, name, created_by):
     def mutate(entries):
         for entry in entries:
+            if not workspace_entry_ok(entry):
+                continue
             existing = clean_str(entry.get("dir"), 512)
-            if existing and os.path.realpath(existing) == real:
+            if os.path.realpath(existing) == real:
                 raise HelperError("duplicate", "directory already registered as: " + clean_str(entry.get("name"), MAX_NAME))
         entry = {
             "id": "ws-" + uuid.uuid4().hex[:12],
@@ -1514,6 +1540,8 @@ def cmd_workspace_remove(args):
     real_dir = os.path.realpath(by_dir) if by_dir else None
 
     def matches(entry):
+        if not workspace_entry_ok(entry):
+            return False
         if ws_id:
             return clean_str(entry.get("id"), 40) == ws_id
         existing = clean_str(entry.get("dir"), 512)
@@ -1547,7 +1575,7 @@ def require_attach_args(args):
 
 def raw_workspace(entries, ws_id):
     for entry in entries:
-        if isinstance(entry, dict) and clean_str(entry.get("id"), 40) == ws_id:
+        if workspace_entry_ok(entry) and clean_str(entry.get("id"), 40) == ws_id:
             return entry
     raise HelperError("not-found", "no workspace with this id")
 
