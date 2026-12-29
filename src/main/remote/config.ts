@@ -58,6 +58,11 @@ export interface RemoteLinkConfig {
    * 云端可能还有老版本改写传上去的行（读别的会话的工具结果），启动后清扫一遍、换掉受影响的副本，清完才记上
    */
   transformRev?: number;
+  /**
+   * 本机记着的「停止共享」读不出来时，用户点了「立即同步」、确认这条照常共享的时刻：那之前记下的停止共享都不算它的。
+   * 旧版不认识它、写回时丢掉：那时这条又暂停，再确认一次
+   */
+  resumedAt?: number;
 }
 
 export interface RemoteConfig {
@@ -150,6 +155,7 @@ function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>
     ...(typeof raw["transformRev"] === "number" && Number.isSafeInteger(raw["transformRev"]) && raw["transformRev"] > 0
       ? { transformRev: raw["transformRev"] }
       : {}),
+    ...(typeof raw["resumedAt"] === "number" && Number.isFinite(raw["resumedAt"]) && raw["resumedAt"] > 0 ? { resumedAt: raw["resumedAt"] } : {}),
   };
 }
 
@@ -238,6 +244,19 @@ async function readRemoteConfig(filePath: string, warn: (message: string) => voi
   return { config: parseRemoteConfig(read.value, repeat ? () => undefined : warn), damaged: null };
 }
 
+/**
+ * 要据此删、传、收摊的调用方用它：damaged（文件在、不是 JSON 对象）不是「一台都没有」，是不知道。
+ * 读不出来（权限、是个目录）照样抛
+ */
+export async function readRemoteConfigState(
+  filePath: string,
+  warn: (message: string) => void = console.warn,
+): Promise<{ state: "missing" } | { state: "ok"; config: RemoteConfig } | { state: "damaged"; keptAs: string }> {
+  const read = await readRemoteConfig(filePath, warn);
+  if (read.damaged !== null) return { state: "damaged", keptAs: read.damaged };
+  return read.config === null ? { state: "missing" } : { state: "ok", config: read.config };
+}
+
 /** 每次同步都重读：手改 remote.json 不用重启。 */
 export async function loadRemoteConfig(
   filePath: string,
@@ -267,6 +286,7 @@ export function serializeRemoteConfig(config: RemoteConfig): string {
     linkedAt: link.linkedAt,
     ...(link.pendingUnlink ? { pendingUnlink: true } : {}),
     ...(link.transformRev === undefined ? {} : { transformRev: link.transformRev }),
+    ...(link.resumedAt === undefined ? {} : { resumedAt: link.resumedAt }),
   }));
   return `${JSON.stringify(links.length === 0 ? { hosts } : { hosts, links }, null, 2)}\n`;
 }
@@ -291,6 +311,15 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
   } catch (error) {
     await rm(temp, { force: true });
     throw error;
+  }
+}
+
+/** remote.json 读不出来、又不是用户亲手改配置：不往上写 */
+export class RemoteConfigDamaged extends Error {
+  readonly keptAs: string;
+  constructor(keptAs: string) {
+    super(`remote.json does not parse; not writing over it until the configuration is changed by hand (the original is kept at ${keptAs})`);
+    this.keptAs = keptAs;
   }
 }
 
@@ -319,9 +348,7 @@ export function mutateRemoteConfig(
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {
     const current = await readRemoteConfig(filePath, console.warn);
-    if (current.damaged !== null && options.deliberate !== true) {
-      throw new Error(`remote.json does not parse; not writing over it until the configuration is changed by hand (the original is kept at ${current.damaged})`);
-    }
+    if (current.damaged !== null && options.deliberate !== true) throw new RemoteConfigDamaged(current.damaged);
     const next = change(current.config ?? { hosts: [], links: [] });
     await saveRemoteConfig(filePath, next);
     for (const listener of [...(writeListeners.get(filePath) ?? [])]) {

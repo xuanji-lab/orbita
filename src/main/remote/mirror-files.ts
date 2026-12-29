@@ -50,15 +50,25 @@ export interface LocalOutputsDeps {
   children: (id: string) => Promise<readonly SessionMeta[]>;
   /** 这条会话能读的根（文件面板的白名单） */
   roots: (meta: SessionMeta) => Promise<readonly string[]>;
+  /** true = 本机有 meta 读不出来的会话，看不出它是谁的子会话：子会话的产出不全知道。不给 = 没有 */
+  unknownChildren?: () => Promise<boolean>;
 }
 
 /** 上传产出用的那一套：摘要取三态的 outputDigests（读不出日志 = unknown），不取给状态卡的 digests */
-export function localOutputsDeps(store: StatusDigestStore, children: LocalOutputsDeps["children"], roots: LocalOutputsDeps["roots"]): LocalOutputsDeps {
-  return { digests: (ids) => store.outputDigests(ids), children, roots };
+export function localOutputsDeps(
+  store: StatusDigestStore,
+  children: LocalOutputsDeps["children"],
+  roots: LocalOutputsDeps["roots"],
+  unknownChildren?: LocalOutputsDeps["unknownChildren"],
+): LocalOutputsDeps {
+  return { digests: (ids) => store.outputDigests(ids), children, roots, ...(unknownChildren === undefined ? {} : { unknownChildren }) };
 }
 
 /** 这条会话（或它的子会话）此刻读不出日志：哪一项都不知道，index 原样留着 */
 export const DIGEST_UNKNOWN: MissingOutput = { id: "digest-unknown", missing: "unknown" };
+
+/** 可能还有读不出 meta 的子会话：互联电脑上 index 里对不上的那些一项都不少，读得到的照常传 */
+export const CHILDREN_UNKNOWN: MissingOutput = { id: "children-unknown", missing: "unknown" };
 
 export function outputIdOf(path: string): string {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
@@ -103,6 +113,7 @@ async function realOfMissing(absolute: string): Promise<string | null> {
  * 不知道 ≠ 不在：根解析不了，根下面的一律 unknown；只有根读得到、文件自己 ENOENT 才算确知不在了
  */
 export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): Promise<LocalOutput[]> {
+  const tail: LocalOutput[] = (await deps.unknownChildren?.()) === true ? [CHILDREN_UNKNOWN] : [];
   const kids = await deps.children(meta.id);
   const digests = await deps.digests([meta.id, ...kids.map((kid) => kid.id)]);
   if ([meta.id, ...kids.map((kid) => kid.id)].some((id) => digests[id] === "unknown")) return [DIGEST_UNKNOWN];
@@ -113,7 +124,7 @@ export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): P
   };
   add(digests[meta.id], null, meta.cwd);
   for (const kid of kids) add(digests[kid.id], kid.title, kid.cwd);
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0) return tail;
   const resolved: string[] = [];
   const unresolved: string[] = [];
   for (const root of await deps.roots(meta)) {
@@ -153,7 +164,7 @@ export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): P
     }
     out.push(output);
   }
-  return out;
+  return [...out, ...tail];
 }
 
 export async function sha256OfFile(path: string): Promise<string> {

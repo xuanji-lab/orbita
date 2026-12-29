@@ -1508,6 +1508,29 @@ describe("共享上传：读别的会话的工具结果不进副本（2026-12-19
     await waitFor(async () => (await rev()) === 3, 5000, "recorded after the rescan");
   });
 
+  test("升级清扫时本地日志读不出来（它的位置上是个目录，同 EACCES / EIO）：那条不扫、留到下一轮，关联不报错、照常同步", async () => {
+    await sessionReading(S1);
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    delete config.links[0]?.["transformRev"];
+    await writeFile(h.configPath, JSON.stringify(config));
+    const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    await rename(log, `${log}.moved`);
+    await mkdir(log);
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced although the log can't be read");
+    await sleep(300);
+    assert.equal(h.views[0]?.state, "synced");
+    assert.equal(await rev(), undefined, "没扫成的不算扫过");
+    await rm(log, { recursive: true });
+    await rename(`${log}.moved`, log);
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => (await rev()) === 3, 5000, "recorded after the rescan");
+  });
+
   test("升级清扫撞上故障（换代推送在路上被杀、断网）：重启后接着换，最终干净；没换完之前不记 transformRev", async () => {
     await sessionReading(S1);
     const linkId = await linkShared();
@@ -1560,6 +1583,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
         reads += 1;
         return h.store.recordPath(id);
       },
+      metaPath: (id: string) => h.store.metaPath(id),
       readMeta: (id: string) => {
         reads += 1;
         return h.store.readMeta(id);
@@ -1817,6 +1841,7 @@ describe("共享上传：删副本只认正面证据，作废的运行时不再�
       list: () => h.store.list(),
       indexedMeta: () => undefined, // 索引一条都没有
       recordPath: (id) => h.store.recordPath(id),
+      metaPath: (id) => h.store.metaPath(id),
       readMeta: (id) => h.store.readMeta(id),
     });
     await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
