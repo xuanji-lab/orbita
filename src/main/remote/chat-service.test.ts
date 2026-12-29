@@ -10,6 +10,7 @@ import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { POSIX_ONLY, helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { NO_NOTES } from "./notes.ts";
+import { judgeStart } from "../handoff/service.ts";
 
 const SID = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa";
 const SID2 = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
@@ -326,10 +327,12 @@ describe("RemoteChatService 发话 / 停", { skip: POSIX_ONLY }, () => {
 
   test("新开台的窗口期：发话后会话文件还没落盘，读回空记录 + 活回合而不是 missing", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "30" });
+    const ref = refOf(rig, SID);
+    let turnId: string | null = null;
     try {
-      const ref = refOf(rig, SID);
       const sent = await rig.chat.send({ ...ref, isNew: true, text: "你好" });
       assert.ok(sent.started);
+      turnId = sent.turnId;
       // 假 claude 不落会话文件——正好模拟「claude 起来了但文件还没写出」的窗口
       const early = await rig.chat.read(ref);
       assert.ok(early.ok, `窗口期不该 missing：${early.ok ? "" : early.detail}`);
@@ -337,6 +340,8 @@ describe("RemoteChatService 发话 / 停", { skip: POSIX_ONLY }, () => {
       assert.equal(early.turn?.turnId, sent.turnId);
       assert.deepEqual(early.turn?.by, { id: ME_ID, name: "Alex" });
     } finally {
+      // 睡 30 秒的那一轮是这个测试起的：停掉它（助手按 pid 文件收进程组）再删目录，不留到下一个测试
+      if (turnId !== null) assert.deepEqual(await rig.chat.stop({ ...ref, turnId }), { stopped: true });
       await rig.rig.cleanup();
     }
   });
@@ -664,6 +669,7 @@ describe("交给互联电脑：问一轮的结局（turnOutcome，2026-12-21）"
       const missing = await rig.chat.turnOutcome(ref, "0123456789ab");
       assert.equal(missing.state, "ended");
       assert.equal(missing.state === "ended" ? missing.failure?.code : null, "failed");
+      assert.equal(missing.state === "ended" ? missing.noOutput : null, true, "没有输出文件这件事单独标出来：交接据此给刚从账本认出的那一轮起步时间");
       const offlineChat = new RemoteChatService({
         exec: () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host x port 22: Connection timed out", timedOut: false, spawnError: null }),
         loadConfig: () => Promise.resolve(makeConfig(null)),
@@ -684,12 +690,14 @@ describe("交给互联电脑：账本里这条会话起过哪几轮（turnStarts
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
       const ref = refOf(rig, SID);
-      assert.deepEqual(await rig.chat.turnStarts(ref), { kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true });
-      const sent = await rig.chat.send({ ...ref, isNew: true, text: "交接", byAgent: true });
+      assert.deepEqual(await rig.chat.turnStarts(ref), { kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true, requestIds: true });
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "交接", byAgent: true, requestId: "5e5e5e5e-0000-4000-8000-000000000001" });
       assert.ok(sent.started, JSON.stringify(sent));
       const listed = await rig.chat.turnStarts(ref);
       assert.equal(listed.kind, "listed");
-      if (listed.kind === "listed") assert.deepEqual(listed.turns, [{ turnId: sent.turnId, notStarted: null }]);
+      if (listed.kind === "listed") assert.deepEqual(listed.turns, [{ turnId: sent.turnId, notStarted: null, requestId: "5e5e5e5e-0000-4000-8000-000000000001" }], "发送带的请求 id 记进了 start 行、原样回来");
+      const plain = await rig.chat.turnStarts(refOf(rig, SID2));
+      assert.ok(plain.kind === "listed" && plain.turns.length === 0);
       const offlineChat = new RemoteChatService({ exec: offlineExec, loadConfig: () => Promise.resolve(makeConfig(null)), getSnapshot: () => rig.snapshot, requestSidebarSync: () => undefined });
       assert.equal((await offlineChat.turnStarts(ref)).kind, "unreachable");
     } finally {
@@ -706,7 +714,7 @@ describe("交给互联电脑：账本里这条会话起过哪几轮（turnStarts
       await writeFile(join(shared, "ledger.jsonl"), `${JSON.stringify({ t: old, sessionId: SID, turnId: "0123456789ab", kind: "start", by: { id: testPersonId("z") }, cwd: rig.workDir, title: "" })}\n`, { mode: 0o600 });
       const listed = await rig.chat.turnStarts(refOf(rig, SID));
       assert.equal(listed.kind, "listed");
-      if (listed.kind === "listed") assert.deepEqual(listed.turns, [{ turnId: "0123456789ab", notStarted: null }]);
+      if (listed.kind === "listed") assert.deepEqual(listed.turns, [{ turnId: "0123456789ab", notStarted: null, requestId: null }], "老助手记下的 start 行没有请求 id");
     } finally {
       await rig.rig.cleanup();
     }
@@ -763,6 +771,42 @@ describe("交给互联电脑：账本里这条会话起过哪几轮（turnStarts
     }
   });
 
+  test("start 行坏了、包装进程却起来了（.started 在 / pid 还活着）：attempts 说起了、不说没起来；带着请求 id 的那一笔认成起了，不判 not-started", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const shared = join(rig.rig.home, ".orbita-shared");
+      const runs = join(shared, "runs", SID);
+      await mkdir(runs, { recursive: true, mode: 0o700 });
+      const request = "5e5e5e5e-0000-4000-8000-00000000000d";
+      const past = new Date(Date.now() - 5 * 60_000);
+      await writeFile(join(shared, "ledger.jsonl"), `{"t": ${String(past.getTime())}, "sessionId": "${SID}", "turnId": "00000000000d", "kind": "sta\n`, { mode: 0o600 });
+      await writeFile(join(runs, "00000000000d.json"), JSON.stringify({ sessionId: SID, turnId: "00000000000d", requestId: request }));
+      await writeFile(join(runs, "00000000000d.started"), "");
+      await writeFile(join(runs, "00000000000d.log"), "");
+      await writeFile(join(runs, "00000000000e.json"), "{}");
+      await writeFile(join(runs, "00000000000e.pid"), JSON.stringify({ pid: process.pid, pgid: process.pid, turnId: "00000000000e" }));
+      for (const name of ["00000000000d.json", "00000000000e.json"]) await utimes(join(runs, name), past, past);
+      const listed = await rig.chat.turnStarts(refOf(rig, SID));
+      assert.equal(listed.kind, "listed");
+      if (listed.kind !== "listed") return;
+      assert.deepEqual(listed.turns, [], "坏的那一行不算 start");
+      const byId = new Map(listed.attempts.map((attempt) => [attempt.turnId, attempt]));
+      assert.deepEqual(
+        { ...byId.get("00000000000d"), age: 0 },
+        { age: 0, failed: null, requestId: request, turnId: "00000000000d", started: true },
+        ".started 在：是起了，不是「never recorded a start」",
+      );
+      assert.equal(byId.get("00000000000e")?.started, true, "pid 还活着：是起了");
+      assert.equal(byId.get("00000000000e")?.failed, null);
+      const age = 6 * 60_000;
+      assert.deepEqual(judgeStart(listed, { after: null, requestId: request }, age), { kind: "started", turnId: "00000000000d" });
+      assert.notEqual(judgeStart(listed, { after: "0123456789ab" }, age).kind, "not-started", "认不出是哪一笔的：说不准，也不是没起来");
+      assert.notEqual(judgeStart({ ...listed, attempts: listed.attempts.map((attempt) => ({ ...attempt, started: false })) }, { after: "0123456789ab" }, age).kind, "not-started", "老客户端只看 failed：一样不是没起来");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
   test("老助手没有 turn-starts：有会话文件时从 transcript 的账本回合认，但不算读全（exhaustive = false）；没有会话文件 → unknown", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
@@ -778,7 +822,7 @@ describe("交给互联电脑：账本里这条会话起过哪几轮（turnStarts
       assert.equal(blind.kind, "unknown");
       await appendSessionLines(rig, SID, [{ type: "user", message: { role: "user", content: "hi" } }]);
       const seen = await old.turnStarts(refOf(rig, SID));
-      assert.deepEqual(seen, { kind: "listed", turns: [{ turnId: "0123456789ab", notStarted: null }], attempts: [], windowAge: null, exhaustive: false });
+      assert.deepEqual(seen, { kind: "listed", turns: [{ turnId: "0123456789ab", notStarted: null, requestId: null }], attempts: [], windowAge: null, exhaustive: false, requestIds: false });
     } finally {
       await rig.rig.cleanup();
     }

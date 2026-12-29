@@ -18,6 +18,8 @@ export type StoreFileRead =
 export interface StoreFileOptions {
   log?: (message: string) => void;
   now?: () => number;
+  /** 坏了的那一句日志：不给 = 留一份副本、按空的开始 */
+  damagedNote?: (name: string, keptAs: string) => string;
 }
 
 const DAMAGED_INFIX = ".damaged-";
@@ -53,7 +55,7 @@ export async function readStoreFile(path: string, options: StoreFileOptions = {}
   const key = `${path}\0${hash}`;
   if (!announced.has(key)) {
     announced.add(key);
-    (options.log ?? console.warn)(`[store] ${basename(path)} 不是一份能读的 JSON，原件留在 ${keptAs}，这份账按空的开始`);
+    (options.log ?? console.warn)(`[store] ${options.damagedNote?.(basename(path), keptAs) ?? `${basename(path)} 不是一份能读的 JSON，原件留在 ${keptAs}，这份账按空的开始`}`);
   }
   return { state: "damaged", keptAs, text };
 }

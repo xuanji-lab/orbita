@@ -488,7 +488,9 @@ describe("agent-write：新建的文件名、文件夹名带控制字符就拒�
     test(JSON.stringify(name), async () => {
       const message = failed(await run("agent-write", { path: `~/notes/${name}` }, "x"), "invalid");
       assert.match(message, /control character/);
-      assert.deepEqual((await readdir(home)).sort(), [".orbita-shared", "ws"].sort());
+      // 只看这一次会建的那几段：macOS 上 Apple 的 python3 会在临时 HOME 里自己建 Library/，整份比 HOME 的列表会误报
+      assert.equal(await exists(join(home, "notes")), false, "the folder to create is not created");
+      assert.deepEqual((await readdir(home)).filter((entry) => entry === name || entry.includes(name)), []);
     });
   }
 

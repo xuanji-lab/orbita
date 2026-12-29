@@ -1,11 +1,12 @@
-import { match, ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readSource } from "../../../shared/source-text.test-util.ts";
 import type { CloudLinkView } from "../../../shared/remote-setup.ts";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
-import { shareStateLine } from "./share-text.ts";
+import { sessionFailedLine, shareHeldLine, shareLocalLines, shareSkippedLine, shareStateLine } from "./share-text.ts";
+import { linkedShareMainItems, type LinkedShareActions } from "./linked-share-items.ts";
 
 const NOW = new Date(2026, 11, 19, 15, 0).getTime();
 const HOUR = 3_600_000;
@@ -85,8 +86,8 @@ describe("本机这边的失败：说本机的原因，不说助手、不当成�
   it("停止共享在等、卡在互联电脑那边：说那台回了错、会再试；那边的副本读不出来就说原样留着", () => {
     strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "helper", detail: "x" } }), NOW, zh), "已停止共享，Lab box 上的副本还没删：Lab box 上的助手报错。会自动重试。");
     strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "helper", detail: "x" } }), NOW, en), "Sharing stopped, but the copy on Lab box isn't deleted yet: the helper on Lab box reported an error. It retries by itself.");
-    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "damaged", detail: "x" } }), NOW, zh), "已停止共享。Lab box 上有一份 Orbita 的记录读不出来，副本原样留着；过一会儿再试。");
-    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "damaged", detail: "x" } }), NOW, en), "Sharing stopped. One of Orbita's records on Lab box can't be read, so the copy was left as it is; Orbita tries again later.");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "damaged", detail: "x" } }), NOW, zh), "已停止共享，Lab box 上的副本还没删：那里有一份 Orbita 的记录读不出来。");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: { reason: "damaged", detail: "x" } }), NOW, en), "Sharing stopped, but the copy on Lab box isn't deleted yet: one of Orbita's records there can't be read.");
     strictEqual(shareStateLine(link({ state: "failing", failure: { reason: "damaged", detail: "x" } }), NOW, zh), "传不上去（Lab box 上有一份 Orbita 的记录读不出来，副本原样留着），在自动重试；本机照常干活，不受影响。");
   });
 
@@ -117,5 +118,90 @@ describe("共享 / 停止共享这一步主进程抛了错：菜单里那一行�
       ok(/Note\(t\.share\.callFailed\)/.test(source), name);
     }
     ok(zh.share.callFailed !== en.share.callFailed && !/[A-Za-z]{4,}/.test(zh.share.callFailed));
+  });
+});
+
+describe("那边一份记录读不出来、说得出是哪份：点名那份文件（相对 ~/.orbita-shared，一行），说去那台电脑上修好或移走", () => {
+  const file = "mirrors/lk-0123456789abcdef/link.json";
+  const damaged = { reason: "damaged", detail: "x", file } as const;
+  it("传不上去", () => {
+    strictEqual(shareStateLine(link({ state: "failing", failure: damaged }), NOW, zh), "传不上去：Lab box 上的 ~/.orbita-shared/mirrors/lk-0123456789abcdef/link.json 读不出来，副本原样留着。到那台电脑上修好或移走它。");
+    strictEqual(shareStateLine(link({ state: "failing", failure: damaged }), NOW, en), "Not syncing: ~/.orbita-shared/mirrors/lk-0123456789abcdef/link.json on Lab box can't be read, so the copy was left as it is. Fix or move it on that computer.");
+  });
+  it("停止共享删不掉副本", () => {
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: damaged }), NOW, zh), "已停止共享，Lab box 上的副本还没删：那里的 ~/.orbita-shared/mirrors/lk-0123456789abcdef/link.json 读不出来。到那台电脑上修好或移走它。");
+    strictEqual(shareStateLine(link({ state: "pending-unlink", failure: damaged }), NOW, en), "Sharing stopped, but the copy on Lab box isn't deleted yet: ~/.orbita-shared/mirrors/lk-0123456789abcdef/link.json there can't be read. Fix or move it on that computer.");
+  });
+  it("删互联会话：那边的 unreadable 说得出文件时点名，说不出时照旧一句", () => {
+    const failed = { ok: false, failure: "unreadable", detail: "x", file: "sessions.json" } as const;
+    strictEqual(sessionFailedLine(failed, "Lab box", zh), "没删：Lab box 上的 ~/.orbita-shared/sessions.json 读不出来。到那台电脑上修好或移走它。");
+    strictEqual(sessionFailedLine(failed, "Lab box", en), "Not deleted: ~/.orbita-shared/sessions.json on Lab box can't be read. Fix or move it on that computer.");
+    strictEqual(sessionFailedLine({ ok: false, failure: "unreadable", detail: "x" }, "Lab box", zh), zh.linkedEdit.sessionFailed.unreadable("Lab box"));
+    strictEqual(sessionFailedLine({ ok: false, failure: "missing", detail: "x" }, "Lab box", en), en.linkedEdit.sessionFailed.missing("Lab box"));
+  });
+  it("这几句都不说「过一会儿再试」，也不说不会重试", () => {
+    for (const line of [zh.share.state.unlinkDamaged("Lab box"), zh.share.state.unlinkDamagedFile("Lab box", "f"), zh.share.state.damagedFile("Lab box", "f"), zh.linkedEdit.sessionFailed.unreadableFile("Lab box", "f")]) {
+      ok(!/再试|不会重试|不再重试/.test(line), line);
+    }
+    for (const line of [en.share.state.unlinkDamaged("Lab box"), en.share.state.unlinkDamagedFile("Lab box", "f"), en.share.state.damagedFile("Lab box", "f"), en.linkedEdit.sessionFailed.unreadableFile("Lab box", "f")]) {
+      ok(!/try(ing)? again|later|won't retry|no longer retr/i.test(line), line);
+    }
+  });
+});
+
+describe("本机一份会话记录读不出来而留在那边的东西：那一行点名第一份，几份时带个数；没有就不出这一行", () => {
+  it("一份 / 几份 / 没有", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const other = "22222222-2222-4222-8222-222222222222";
+    strictEqual(shareHeldLine(link({ heldBy: [id] }), zh), "本机 sessions/11111111….meta.json 记录读不出来，Lab box 上该清的先留着。修好或移走就接着清。");
+    strictEqual(shareHeldLine(link({ heldBy: [id, other] }), zh), "本机 sessions/11111111….meta.json 等 2 份记录读不出来，Lab box 上该清的先留着。修好或移走就接着清。");
+    strictEqual(shareHeldLine(link({ heldBy: [id] }), en), "sessions/11111111….meta.json on this computer can't be read, so cleanup on Lab box is on hold. Fix or move it and cleanup continues.");
+    strictEqual(shareHeldLine(link({ heldBy: [id, other] }), en), "sessions/11111111….meta.json and 1 more on this computer can't be read, so cleanup on Lab box is on hold. Fix or move it and cleanup continues.");
+    strictEqual(shareHeldLine(link({}), zh), null);
+    strictEqual(shareHeldLine(link({ heldBy: [] }), en), null);
+  });
+  it("工作区菜单与互联会话菜单都经 shareLocalLines 出这几行（不各自拼）；删会话的一句两处都经 sessionFailedLine", () => {
+    for (const name of ["WorkspaceShare.tsx", "linked-share-items.ts"]) {
+      const source = readSource(fileURLToPath(new URL(name, import.meta.url)));
+      ok(/shareLocalLines\(/.test(source), name);
+      ok(!/shareHeldLine\(|shareSkippedLine\(|t\.share\.(?:held|skipped)\(/.test(source), name);
+    }
+    const sidebar = readSource(fileURLToPath(new URL("Sidebar.tsx", import.meta.url)));
+    ok(!/sessionFailed\[/.test(sidebar), "Sidebar 不再直接查 sessionFailed 表");
+    ok(/sessionFailedLine\(/.test(sidebar));
+  });
+});
+
+describe("共享这一步：本机 remote.json 读不出来时回 config-damaged，不说「不在了」", () => {
+  it("两种语言", () => {
+    strictEqual(zh.share.failed["config-damaged"]("Lab box"), "本机的互联设置（remote.json）读不出来，没有共享。");
+    strictEqual(en.share.failed["config-damaged"]("Lab box"), "This computer's interconnect settings (remote.json) can't be read; nothing was shared.");
+  });
+});
+
+describe("本机日志读不出来、先不传的会话：那一行点名第一份，几份时带个数；和留着的那一行一起时留着的在前", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const other = "22222222-2222-4222-8222-222222222222";
+  it("一份 / 几份 / 没有", () => {
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id] }), zh), "本机 sessions/11111111….jsonl 读不出来，这条会话先不传。修好就接着传。");
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id, other] }), zh), "本机 sessions/11111111….jsonl 等 2 份读不出来，这几条会话先不传。修好就接着传。");
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id] }), en), "sessions/11111111….jsonl on this computer can't be read, so that session isn't uploaded yet. It uploads once the file is fixed.");
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [id, other] }), en), "sessions/11111111….jsonl and 1 more on this computer can't be read, so those sessions aren't uploaded yet. They upload once the files are fixed.");
+    strictEqual(shareSkippedLine(link({}), zh), null);
+    strictEqual(shareSkippedLine(link({ unreadableLogs: [] }), en), null);
+  });
+  it("两样都有：两行都出，留着的在前；只有一样就一行", () => {
+    deepStrictEqual(shareLocalLines(link({ heldBy: [other], unreadableLogs: [id] }), zh), [shareHeldLine(link({ heldBy: [other] }), zh), shareSkippedLine(link({ unreadableLogs: [id] }), zh)]);
+    deepStrictEqual(shareLocalLines(link({ unreadableLogs: [id] }), en), [shareSkippedLine(link({ unreadableLogs: [id] }), en)]);
+    deepStrictEqual(shareLocalLines(link({}), en), []);
+  });
+  it("互联会话菜单：两行都在「停止共享」前面，留着的在前", () => {
+    const noop = (): void => undefined;
+    const actions: LinkedShareActions = { setStep: noop, share: noop, stop: noop, resume: noop, openSettings: noop };
+    const items = linkedShareMainItems({ link: link({ heldBy: [other], unreadableLogs: [id] }), targets: [], busy: false, note: null, now: 0 }, zh, actions);
+    deepStrictEqual(
+      items.map((item) => item.label),
+      [shareHeldLine(link({ heldBy: [other] }), zh), shareSkippedLine(link({ unreadableLogs: [id] }), zh), zh.share.stop],
+    );
   });
 });

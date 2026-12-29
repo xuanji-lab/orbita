@@ -16,7 +16,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner } from "./runner-install.ts";
 import { stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, waitTurnEnded, type TestRig } from "./test-rig.ts";
 import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const ME = { identityId: testPersonId("a") };
@@ -154,7 +154,7 @@ describe("子会话记录：上限不裁在跑的；发起这一轮半路被停�
       assert.equal(state.done, false, "still running, and still found");
       await stopTurn(rig.exec, "local", { sessionId: started.sessionId, turnId: started.turnId, ...ME });
       release();
-      await waitFor(async () => !(await exists(join(shared(rig), "runs", PARENT, `${parentTurn}.pid`))), 40_000, "parent turn ended");
+      await waitTurnEnded(rig.home, PARENT, parentTurn, 40_000, "parent turn ended");
     } finally {
       release();
       await model.close();
@@ -199,7 +199,7 @@ describe("子会话记录：上限不裁在跑的；发起这一轮半路被停�
       const subs = await exists(join(shared(rig), "agent", PARENT, "subs.json")) ? await readSubs(rig) : [];
       for (const entry of subs) {
         assert.equal(entry.stopped, entry.turnId, `recorded as stopped: ${JSON.stringify(entry)}`);
-        await waitFor(async () => !(await exists(join(shared(rig), "runs", entry.sessionId, `${entry.turnId}.pid`))), 20_000, "the sub-session's turn is gone");
+        await waitTurnEnded(rig.home, entry.sessionId, entry.turnId, 20_000, "the sub-session's turn is gone");
       }
     } finally {
       await unlock();
@@ -235,7 +235,7 @@ describe("子会话记录：上限不裁在跑的；发起这一轮半路被停�
       );
       await new Promise((resolve) => setTimeout(resolve, 1500));
       release1();
-      await waitFor(async () => !(await exists(join(shared(rig), "runs", PARENT, `${firstTurn}.pid`))), 40_000, "first parent turn ended");
+      await waitTurnEnded(rig.home, PARENT, firstTurn, 40_000, "first parent turn ended");
       const secondTurn = await liveParent(rig, ctx, model.url);
       assert.notEqual(secondTurn, firstTurn);
       await waitFor(async () => model.requests() >= 2, 20_000, "second parent turn is live");
@@ -251,9 +251,9 @@ describe("子会话记录：上限不裁在跑的；发起这一轮半路被停�
       assert.ok(entry !== undefined);
       assert.equal(entry.stopped, entry.turnId, "recorded as stopped");
       // 假 claude 这一轮要睡 20 秒：10 秒内 pid 文件没了 = 是被停掉的，不是自己跑完的
-      await waitFor(async () => !(await exists(join(shared(rig), "runs", entry.sessionId, `${entry.turnId}.pid`))), 10_000, "the sub-session was actually stopped");
+      await waitTurnEnded(rig.home, entry.sessionId, entry.turnId, 10_000, "the sub-session was actually stopped");
       release2();
-      await waitFor(async () => !(await exists(join(shared(rig), "runs", PARENT, `${secondTurn}.pid`))), 40_000, "second parent turn ended");
+      await waitTurnEnded(rig.home, PARENT, secondTurn, 40_000, "second parent turn ended");
     } finally {
       await unlock();
       if (started !== null) await stopTurn(rig.exec, "local", { sessionId: started.sessionId, turnId: started.turnId, ...ME }).catch(() => undefined);

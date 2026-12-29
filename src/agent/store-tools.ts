@@ -137,7 +137,7 @@ export function createStoreTools(broker: RequestBroker, sessionId: string): Tool
       });
       if (!result.ok) throw new Error(result.error);
       return {
-        content: [{ type: "text", text: `Skill written: ${result.path ?? "(central store)"}` }],
+        content: [{ type: "text", text: `Skill written: ${result.path === undefined || result.path === null ? "(central store)" : oneLinePath(result.path)}` }],
         details: undefined,
       };
     },
@@ -176,7 +176,7 @@ export function createStoreTools(broker: RequestBroker, sessionId: string): Tool
           ? "Server added; its tools will be available in sessions opened afterwards."
           : status.kind === "ready"
             ? "Server added and connected (ready)."
-            : `Server added; connection status: ${status.kind}${status.message ? ` — ${status.message}` : ""}`;
+            : `Server added; connection status: ${status.kind}${status.message ? ` — ${oneLineName(status.message)}` : ""}`;
       return { content: [{ type: "text", text }], details: undefined };
     },
   };

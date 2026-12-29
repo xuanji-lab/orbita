@@ -5,7 +5,8 @@
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
@@ -18,7 +19,7 @@ import { RemoteChatService } from "../remote/chat-service.ts";
 import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
 import { HANDOFF_CHECK_MS, HandoffService } from "./service.ts";
@@ -76,6 +77,8 @@ interface Bench {
   configReadable: { current: boolean };
   startReply: { current: StartReply };
   oldHelper: { current: boolean };
+  /** turn-starts 回「账本读不了」（助手的 unreadable）：摆出「那一刻认不出」 */
+  ledgerUnreadable: { current: boolean };
   /** turn-starts 真的送到助手的次数 */
   asks: () => number;
   clock: { now: number };
@@ -93,27 +96,16 @@ async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
   await mkdir(workDir, { recursive: true });
   await nameOnRig(rig, ME_ID, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
-  // 不写会话文件的 claude：一直跑到测试放它走（$HOME/release），再回一句带状态行的 result
   const claudePath = claude === "hold" ? join(rig.fakeBin, "claude") : join(rig.root, "no-such-dir", "claude");
   if (claude === "hold") {
-    await writeFile(
-      claudePath,
-      [
-        "#!/bin/sh",
-        "cat > /dev/null",
-        'echo \'{"type":"system","subtype":"init"}\'',
-        'while [ ! -f "$HOME/release" ]; do sleep 0.05; done',
-        'printf \'%s\\n\' \'{"type":"result","subtype":"success","is_error":false,"result":"三组都跑完了\\nORBITA-STATUS: done"}\'',
-        "",
-      ].join("\n"),
-      "utf8",
-    );
+    await writeFile(claudePath, HOLD_CLAUDE, "utf8");
     await chmod(claudePath, 0o755);
   }
   const config = { current: { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: ME_ID, name: "Alex" } }], links: [] } as RemoteConfig };
   const configReadable = { current: true };
   const startReply = { current: "lost" as StartReply };
   const oldHelper = { current: false };
+  const ledgerUnreadable = { current: false };
   let asks = 0;
   const exec = async (request: SshExecRequest): Promise<SshExecResult> => {
     const call = helperRequestOf(request);
@@ -125,6 +117,9 @@ async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
     }
     if (call?.cmd === "turn-starts" && oldHelper.current) {
       return { code: 0, stdout: `${JSON.stringify({ ok: false, error: { code: "unknown-command", message: "unknown cmd: turn-starts" } })}\n`, stderr: "", timedOut: false, spawnError: null };
+    }
+    if (call?.cmd === "turn-starts" && ledgerUnreadable.current) {
+      return { code: 0, stdout: `${JSON.stringify({ ok: false, error: { code: "unreadable", message: "ledger.jsonl: [Errno 13] Permission denied" } })}\n`, stderr: "", timedOut: false, spawnError: null };
     }
     return rig.exec(request);
   };
@@ -190,6 +185,7 @@ async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
     configReadable,
     startReply,
     oldHelper,
+    ledgerUnreadable,
     asks: () => asks,
     clock,
     tick,
@@ -197,21 +193,84 @@ async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
     view: async () => (await service.views(PARENT))[0],
     cleanup: async () => {
       watcher?.stop();
-      // 还捏着的假 claude 放走，等包装进程收完尾再删目录：不留孤儿进程
-      await writeFile(join(rig.home, "release"), "").catch(() => undefined);
-      const ledgerPath = join(rig.home, ".orbita-shared", "ledger.jsonl");
-      const count = (text: string, kind: string): number => text.split(`"kind": "${kind}"`).length - 1;
-      await waitFor(async () => {
-        const text = await readFile(ledgerPath, "utf8").catch(() => "");
-        return count(text, "turn") >= count(text, "start");
-      }, 10_000, "回合收尾").catch(() => undefined);
-      await rig.cleanup();
-      await rm(local, { recursive: true, force: true });
+      try {
+        await settleWrappers(rig.home);
+      } finally {
+        await rig.cleanup();
+        await rm(local, { recursive: true, force: true });
+      }
     },
   };
 }
 
 const LEDGER = (bench: Bench): string => join(bench.rig.home, ".orbita-shared", "ledger.jsonl");
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** 这个测试起的包装进程：runs/ 下 .pid 文件里记着的 pid / pgid（包装进程自己写的） */
+async function wrapperPids(home: string): Promise<{ pid: number; pgid: number }[]> {
+  const runs = join(home, ".orbita-shared", "runs");
+  const out: { pid: number; pgid: number }[] = [];
+  for (const sid of await readdir(runs).catch(() => [])) {
+    for (const name of await readdir(join(runs, sid)).catch(() => [])) {
+      if (!name.endsWith(".pid")) continue;
+      try {
+        const info = JSON.parse(await readFile(join(runs, sid, name), "utf8")) as { pid?: unknown; pgid?: unknown };
+        if (typeof info.pid === "number" && typeof info.pgid === "number") out.push({ pid: info.pid, pgid: info.pgid });
+      } catch {
+        continue;
+      }
+    }
+  }
+  return out;
+}
+
+/** 账本按 JSON 解析（ageLedger 用 JSON.stringify 重写过、助手写的带空格，两种都要认）：每个 start 都有收尾的 turn */
+async function unfinishedTurns(home: string): Promise<number> {
+  const text = await readFile(join(home, ".orbita-shared", "ledger.jsonl"), "utf8").catch(() => "");
+  const starts = new Set<string>();
+  const ended = new Set<string>();
+  for (const line of text.split("\n")) {
+    try {
+      const entry = JSON.parse(line) as { kind?: unknown; turnId?: unknown };
+      if (typeof entry.turnId !== "string") continue;
+      if (entry.kind === "start") starts.add(entry.turnId);
+      if (entry.kind === "turn" || entry.kind === "stop") ended.add(entry.turnId);
+    } catch {
+      continue;
+    }
+  }
+  return [...starts].filter((turnId) => !ended.has(turnId)).length;
+}
+
+/**
+ * 放走还捏着的假 claude，等这个测试起的包装进程按 pid 一个个退出、账本里每一轮都收了尾，再删目录。
+ * 等不到：按它们自己记下的进程组收掉，并让这个测试失败（留下进程就是测试的毛病）
+ */
+async function settleWrappers(home: string): Promise<void> {
+  await writeFile(join(home, "release"), "").catch(() => undefined);
+  const settled = async (): Promise<boolean> => (await unfinishedTurns(home)) === 0 && (await wrapperPids(home)).every((entry) => !alive(entry.pid));
+  try {
+    await waitFor(settled, 15_000, "这个测试起的包装进程都退出了");
+  } catch (cause) {
+    for (const entry of await wrapperPids(home)) {
+      if (!alive(entry.pid)) continue;
+      try {
+        process.kill(-entry.pgid, "SIGKILL");
+      } catch {
+        continue;
+      }
+    }
+    throw cause;
+  }
+}
 
 /** 那边的钟上已经过了 ms：把这条会话在账本里的 t 往前改 */
 async function ageLedger(bench: Bench, sessionId: string, ms: number): Promise<void> {
@@ -244,6 +303,47 @@ async function startLost(bench: Bench): Promise<{ id: string; sessionId: string 
 
 const childReports = (events: readonly ChannelEvent[]): Extract<ChannelEvent, { type: "message" }>["message"][] =>
   events.flatMap((event) => (event.type === "message" && event.message.from === "child" ? [event.message] : []));
+
+/**
+ * 不写会话文件的 claude：一直跑到测试放它走（$HOME/release），再回一句带状态行的 result；第几轮回 answer-<几>，认得出交回的是哪一轮的。
+ * 临时 HOME 没了也退：起得晚的那一个（测试收尾时 start 还在路上）看不到 release，不能在删掉的目录上一直等
+ */
+const HOLD_CLAUDE = [
+  "#!/bin/sh",
+  "cat > /dev/null",
+  'n=$(cat "$HOME/turn-count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$HOME/turn-count"',
+  'echo \'{"type":"system","subtype":"init"}\'',
+  'while [ ! -f "$HOME/release" ] && [ -d "$HOME" ]; do sleep 0.05; done',
+  'printf \'{"type":"result","subtype":"success","is_error":false,"result":"answer-%s\\\\nORBITA-STATUS: done"}\\n\' "$n"',
+  "",
+].join("\n");
+
+describe("假 claude 不比它的临时 HOME 活得长", { skip: POSIX_ONLY }, () => {
+  test("HOME 删掉、没写 release：几秒内退出", async () => {
+    const home = await mkdtemp(join(tmpdir(), "orbita-hold-claude-"));
+    const script = join(home, "claude");
+    await writeFile(script, HOLD_CLAUDE, "utf8");
+    await chmod(script, 0o755);
+    const child = spawn("sh", [script], { env: { PATH: "/usr/bin:/bin", HOME: home }, stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+      await new Promise<void>((resolve, reject) => {
+        child.stdout.on("data", (chunk: Buffer) => {
+          if (chunk.toString("utf8").includes('"init"')) resolve();
+        });
+        child.once("exit", () => reject(new Error("the fake claude ended before it started waiting")));
+      });
+      await sleep(150);
+      assert.equal(child.exitCode, null, "still waiting while HOME is there and release is not");
+      await rm(home, { recursive: true, force: true });
+      const code = await Promise.race([exited, sleep(5_000).then(() => "still running" as const)]);
+      assert.notEqual(code, "still running", "it ends once its HOME is gone");
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("回话丢了的交接，按看守的真实节拍问真的助手", { skip: POSIX_ONLY }, () => {
   let bench: Bench | null = null;
@@ -383,5 +483,135 @@ describe("回话丢了的交接，按看守的真实节拍问真的助手", { sk
     assert.equal(view?.failure?.code, "gone");
     assert.equal(await b.service.hasRunning(), false);
     b.config.current = kept;
+  });
+});
+
+describe("一笔发送只交回它自己起的那一轮（真的助手、真的看守）", { skip: POSIX_ONLY }, () => {
+  let bench: Bench | null = null;
+  beforeEach(() => {
+    bench = null;
+  });
+  afterEach(async () => {
+    await bench?.cleanup();
+  });
+
+  const turnsEnded = async (b: Bench, sessionId: string): Promise<number> => (await ledgerKinds(b, sessionId)).filter((kind) => kind === "turn").length;
+
+  /** 第一轮照常起、做完、交回 */
+  async function firstDone(b: Bench): Promise<{ id: string; sessionId: string }> {
+    b.startReply.current = "normal";
+    await writeFile(join(b.rig.home, "release"), "");
+    const outcome = await b.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+    const view = await b.view();
+    assert.ok(view !== undefined);
+    await waitFor(async () => (await turnsEnded(b, view.sessionId)) === 1, 10_000, "第一轮收尾");
+    await b.tick();
+    assert.equal((await b.view())?.state, "done");
+    return { id: view.id, sessionId: view.sessionId };
+  }
+
+  /** 第二笔：回话丢了、那边其实起了（做完回 answer-2），这边那一刻认不出；再用 letGo 放掉它 */
+  async function secondLetGo(b: Bench, ids: { id: string; sessionId: string }, letGo: "stop" | "unconfirmed"): Promise<void> {
+    b.startReply.current = "lost";
+    b.ledgerUnreadable.current = true;
+    const replied = await b.service.reply(PARENT, ids.id, "MSG-TWO", "user");
+    assert.equal(replied.ok, false);
+    await waitFor(async () => (await turnsEnded(b, ids.sessionId)) === 2, 10_000, "第二轮在那边真的跑完了");
+    if (letGo === "stop") {
+      const stopped = await b.service.handle(PARENT, { action: "stop", handoffId: ids.id });
+      assert.equal(stopped.ok, true, stopped.ok ? "" : stopped.error);
+      assert.equal((await b.view())?.state, "stopped");
+    } else {
+      for (let i = 0; i < 40 && (await b.view())?.failure?.code !== "unconfirmed"; i += 1) await b.tick();
+      assert.equal((await b.view())?.failure?.code, "unconfirmed");
+    }
+    b.ledgerUnreadable.current = false;
+  }
+
+  /** 第三笔根本没送到；看守一直问到收尾：每一问之后都不许交回 answer-2、不许 done */
+  async function thirdNeverSent(b: Bench, ids: { id: string; sessionId: string }): Promise<HandoffView | undefined> {
+    b.startReply.current = "never-sent";
+    const replied = await b.service.reply(PARENT, ids.id, "MSG-THREE", "user");
+    assert.equal(replied.ok, false);
+    for (let i = 0; i < 40 && (await b.service.hasRunning()); i += 1) {
+      await b.tick();
+      assert.notEqual((await b.view())?.state, "done", `第 ${i + 1} 问`);
+      assert.deepEqual(childReports(b.events).filter((message) => message.text.includes("answer-2")), [], "第二笔的回答没交给第三笔");
+    }
+    assert.equal(await turnsEnded(b, ids.sessionId), 2, "第三笔确实没起");
+    return b.view();
+  }
+
+  test("账本很小、after 在窗里：第二笔起了、被 stop_handoff 放掉；第三笔没起 → 以 not-started 收尾，第二笔的回答不交给它", async () => {
+    const b = (bench = await makeBench("hold"));
+    const ids = await firstDone(b);
+    await secondLetGo(b, ids, "stop");
+    const view = await thirdNeverSent(b, ids);
+    assert.equal(view?.state, "failed");
+    assert.equal(view?.failure?.code, "not-started");
+  });
+
+  test("第二笔起了、账本读不了满 10 分钟以 unconfirmed 放掉；第三笔没起、账本恢复 → 不交回 answer-2、不改成 done", async () => {
+    const b = (bench = await makeBench("hold"));
+    const ids = await firstDone(b);
+    await secondLetGo(b, ids, "unconfirmed");
+    const view = await thirdNeverSent(b, ids);
+    assert.equal(view?.failure?.code, "not-started");
+  });
+
+  test("after 不在账本尾窗里（账本超过 4 MiB）：第三笔说不准、满 10 分钟以 unconfirmed 收尾，不认尾窗里第二笔的那一轮", async () => {
+    const b = (bench = await makeBench("hold"));
+    const ids = await firstDone(b);
+    const filler = `${JSON.stringify({ t: Date.now(), sessionId: "ffffffff-ffff-4fff-8fff-ffffffffffff", turnId: "fffffffffff0", kind: "filler", title: "x".repeat(900) })}\n`;
+    await writeFile(LEDGER(b), `${await readFile(LEDGER(b), "utf8")}${filler.repeat(Math.ceil((4 * 1024 * 1024 + 4096) / filler.length))}`);
+    await secondLetGo(b, ids, "stop");
+    const view = await thirdNeverSent(b, ids);
+    assert.equal(view?.failure?.code, "unconfirmed");
+  });
+
+  test("老助手（没有 turn-starts、账本不记请求 id）：第三笔说不准、满 10 分钟以 unconfirmed 收尾，不交回 answer-2", async () => {
+    const b = (bench = await makeBench("hold"));
+    const ids = await firstDone(b);
+    b.oldHelper.current = true;
+    await secondLetGo(b, ids, "stop");
+    const view = await thirdNeverSent(b, ids);
+    assert.equal(view?.failure?.code, "unconfirmed");
+  });
+
+  test("账本里那一轮的 start 行坏了、.started 在：认成起了、做完照常交回，不判「没起来」", async () => {
+    const b = (bench = await makeBench("hold"));
+    await writeFile(join(b.rig.home, "release"), "");
+    const { sessionId } = await startLost(b);
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("turn"), 10_000, "那一轮在那边跑完了");
+    const lines = (await readFile(LEDGER(b), "utf8")).split("\n");
+    const at = lines.findIndex((line) => line.includes('"start"') && line.includes(sessionId));
+    lines[at] = (lines[at] ?? "").slice(0, 40);
+    await writeFile(LEDGER(b), lines.join("\n"));
+    const runs = join(b.rig.home, ".orbita-shared", "runs", sessionId);
+    const past = new Date(Date.now() - 5 * 60_000);
+    for (const name of await readdir(runs)) if (name.endsWith(".json")) await utimes(join(runs, name), past, past);
+    await b.tick();
+    const view = await b.view();
+    assert.equal(view?.state, "done", JSON.stringify(view?.failure));
+    assert.deepEqual(childReports(b.events).map((message) => message.kind), ["done"]);
+    assert.match(childReports(b.events)[0]?.text ?? "", /answer-1/);
+  });
+
+  test("账本里刚有 start、输出文件还没出来：那一问不判失败；输出出来了照常跟到做完", async () => {
+    const b = (bench = await makeBench("hold"));
+    const { sessionId } = await startLost(b);
+    const runs = join(b.rig.home, ".orbita-shared", "runs", sessionId);
+    await waitFor(async () => (await readdir(runs)).some((name) => name.endsWith(".ndjson")), 10_000, "输出文件");
+    const output = (await readdir(runs)).find((name) => name.endsWith(".ndjson")) ?? "";
+    await rename(join(runs, output), join(runs, `${output}.aside`));
+    await b.tick();
+    assert.equal((await b.view())?.state, "running", "刚认出来、还没有输出：不判失败");
+    assert.deepEqual(childReports(b.events), []);
+    await rename(join(runs, `${output}.aside`), join(runs, output));
+    await writeFile(join(b.rig.home, "release"), "");
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("turn"), 10_000, "那一轮做完");
+    await b.tick();
+    assert.equal((await b.view())?.state, "done");
   });
 });

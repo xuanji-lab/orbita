@@ -5,7 +5,7 @@
  * linkedReferenceVerdict）：发在这里的东西，能读这条会话的就是那台的队友。同一台上的会话不出行（本来就在那里），
  * 另一台上的出「在另一台互联电脑上」。主进程据 refs 把每一条交到那台上（main/remote/linked-refs.ts），并再判一次开不开。
  */
-import { linkedReferenceVerdict } from "../../../../shared/cloud-mirror.ts";
+import { copyLinkOfView, linkedReferenceVerdict } from "../../../../shared/cloud-mirror.ts";
 import type { RemoteSendRef, RemoteSnapshot } from "../../../../shared/remote-sessions.ts";
 import type { CloudLinkView } from "../../../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../../../shared/session.ts";
@@ -21,12 +21,7 @@ export function linkedShareScope(input: {
   links: readonly CloudLinkView[];
   choices: ReadonlyMap<string, ShareChoice>;
 }): ShareScope {
-  const links = input.links.map((link) => ({
-    localWorkspaceId: link.localWorkspaceId,
-    linkId: link.linkId,
-    computerId: link.computerId,
-    pendingUnlink: link.state === "pending-unlink",
-  }));
+  const links = input.links.map(copyLinkOfView);
   const computerId = input.links.find((link) => link.computerName === input.host)?.computerId ?? "";
   const lines: ShareScopeLine[] = [];
   const seen = new Set<string>();

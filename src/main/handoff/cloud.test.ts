@@ -4,7 +4,7 @@ import type { RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { CloudProbe } from "../../shared/remote-setup.ts";
 import { linkedClaudeCodeOf, realHandoffCloud } from "./cloud.ts";
 
-const LISTED = { kind: "listed" as const, turns: [{ turnId: "0123456789ab", notStarted: null }], attempts: [], windowAge: null, exhaustive: true };
+const LISTED = { kind: "listed" as const, turns: [{ turnId: "0123456789ab", notStarted: null, requestId: null }], attempts: [], windowAge: null, exhaustive: true, requestIds: true };
 const REF = { host: "gpubox", dir: "/srv/shared/paper", sessionId: "11111111-2222-4333-8444-555555555555" };
 
 describe("realHandoffCloud", () => {

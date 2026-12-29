@@ -27,57 +27,36 @@ export function activeSideOf(view: { remote: string | null; local: string | null
   return null;
 }
 
-/** 主区放着的那条的身份：变了才算「换了一条」 */
-export function activeKeyOf(view: { remote: string | null; local: string | null }): string | null {
-  if (view.remote !== null) return `remote:${view.remote}`;
-  if (view.local !== null) return `local:${view.local}`;
-  return null;
-}
-
 /**
  * 分开看时显示哪一边；null = 不分边（排在一起，或者根本没有团队卡片）。
- * 记着的一边优先；没记过就看主区开着的那条在哪一边；什么都没开是本机
+ * 显示的就是记着的一边，从没点过切换是本机；记着的一边只由人点切换写（useSidebarSide 的写只接在 SideSwitch 上）。
+ * open 是主区此刻放着的那条在哪一边：从哪个页签、铃铛、链接、引用或顶部页签打开的都一样，它不挪侧栏
  */
 export function shownSide(input: {
   layout: SidebarInterconnectLayout;
   cardsOn: boolean;
   stored: SidebarSide | null;
-  active: SidebarSide | null;
+  open: SidebarSide | null;
 }): SidebarSide | null {
   if (!input.cardsOn || input.layout !== "apart") return null;
-  return input.stored ?? input.active ?? "local";
+  return input.stored ?? "local";
 }
 
 /**
- * 主区这次换条是从哪儿来的：
- * list = 单智能体页签的侧栏（本机 / 互联切换就在这里）或从别处点进来要这一条；
- * link = 聊天页签里点了指向一条任务 / 远程会话的链接（App 随后把侧栏切回单智能体，切换跟着它走）；
- * elsewhere = 聊天页签开了一条聊天、编排页签开了一条会话、设置盖着——别的页签在做自己的事，不改记着的那一边
+ * 侧栏显示的那张列表的「这一回」：显示的一边一变就换一回。列表里起的异步事（迁移）开始时记下这一回，
+ * 回来时已经不是这一回就什么都不做——它的多选、说明属于那张已经不在眼前的列表
  */
-export type SideChangeOrigin = "list" | "link" | "elsewhere";
-
-export function sideChangeOrigin(view: { overlay: boolean; appMode: "chat" | "agent" | "orchestrate"; openedKind: "chat" | "task" | null }): SideChangeOrigin {
-  if (view.overlay) return "elsewhere";
-  if (view.appMode === "agent") return "list";
-  if (view.appMode === "chat" && view.openedKind !== "chat") return "link";
-  return "elsewhere";
-}
-
-/**
- * 主区换了一条（prev → next）：它在另一边就切过去，让亮着的那一行看得见。
- * prev 为 undefined = 第一次看到（启动时记着的那一边不被盖掉）；换到「什么都没开」不动；
- * 别的页签换的条（origin = elsewhere）不动
- */
-export function followedSide(
-  prev: string | null | undefined,
-  next: string | null,
-  nextSide: SidebarSide | null,
-  shown: SidebarSide | null,
-  origin: SideChangeOrigin,
-): SidebarSide | null {
-  if (origin === "elsewhere") return null;
-  if (prev === undefined || prev === next || next === null || nextSide === null || shown === null) return null;
-  return nextSide === shown ? null : nextSide;
+export function listTurns(): { next: () => void; start: () => () => boolean } {
+  let turn = 0;
+  return {
+    next: () => {
+      turn += 1;
+    },
+    start: () => {
+      const at = turn;
+      return () => at === turn;
+    },
+  };
 }
 
 export function parseSide(raw: string | null): SidebarSide | null {

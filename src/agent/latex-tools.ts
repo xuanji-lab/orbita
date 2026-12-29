@@ -21,6 +21,7 @@
 import { readFile } from "node:fs/promises";
 import { relative } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLineName, oneLinePath } from "../shared/name-chars.ts";
 import {
   LATEX_IDLE_TIMEOUT_MS,
   LATEX_REPLY_MAX_CHARS,
@@ -109,7 +110,7 @@ export function createLatexTools(
         result.reason === undefined
           ? "LaTeX request rejected (fix the arguments or the directory and retry): "
           : "LaTeX is busy (a build is already running — wait for it to finish, do not queue): ";
-      throw new Error(`${prefix}${result.error}`);
+      throw new Error(`${prefix}${oneLineName(result.error)}`);
     }
     return { content: [{ type: "text" as const, text: describe(result.result) }], details: undefined };
   };
@@ -142,7 +143,7 @@ export function createLatexTools(
       "The full log is on disk at the path in the `Log:` line — read it with offset when the tail is not enough.",
       "Do not start a second compile while one is running — the same project is mutex-guarded and the call is refused.",
       "Layout warnings (Overfull/Underfull hbox) do not mean the build failed; leave them alone unless the user asks.",
-      `Work in ${context.cwd} unless the user points at another directory.`,
+      `Work in ${oneLinePath(context.cwd)} unless the user points at another directory.`,
     ],
     parameters: {
       type: "object",
@@ -305,16 +306,16 @@ export function createLatexTools(
       if (rawPath === undefined) throw new Error("path is required — the .bib file to edit.");
 
       const absolute = resolveToolPath(rawPath, context.cwd);
-      if (!/\.bib$/i.test(absolute)) throw new Error(`Not a .bib file: ${rawPath}`);
+      if (!/\.bib$/i.test(absolute)) throw new Error(`Not a .bib file: ${oneLinePath(rawPath)}`);
       const roots = context.writeRoots !== undefined && context.writeRoots.length > 0 ? context.writeRoots : [context.cwd];
       if (!roots.some((root) => isInside(root, absolute))) {
-        throw new Error(`That .bib file is outside the session's directories: ${rawPath}`);
+        throw new Error(`That .bib file is outside the session's directories: ${oneLinePath(rawPath)}`);
       }
       // 存在性 + symlink 越界一起判（与 doc 工具同一道 realpathInside）。读写都用
       // 解析后的真实路径：往 lexical 路径 rename 会把 symlink 换成一个普通文件。
       const real = await realpathInside(absolute, roots);
       if (real === null) {
-        throw new Error(`BibTeX file not found (or outside the session's directories): ${rawPath}`);
+        throw new Error(`BibTeX file not found (or outside the session's directories): ${oneLinePath(rawPath)}`);
       }
 
       const source = await readFile(real, "utf8");
@@ -399,7 +400,7 @@ function render(result: LatexResult, budget: ReplyBudget): string {
   if (result.command !== null) {
     const recipe = result.command.source === "config" ? "config recipe" : "default recipe";
     lines.push(
-      `Command: ${result.command.executable} ${result.command.args.join(" ")}  [${recipe}] (cwd ${result.command.cwd})`,
+      `Command: ${oneLinePath(result.command.executable)} ${result.command.args.map(oneLinePath).join(" ")}  [${recipe}] (cwd ${oneLinePath(result.command.cwd)})`,
     );
   }
   const steps = stepsLine(result.steps);
@@ -408,7 +409,7 @@ function render(result: LatexResult, budget: ReplyBudget): string {
 
   if (result.status === "no-main-file" && result.candidates.length > 0) {
     lines.push(`Candidates (${result.candidates.length}):`);
-    for (const candidate of result.candidates.slice(0, MAX_ERRORS_SHOWN)) lines.push(`- ${candidate}`);
+    for (const candidate of result.candidates.slice(0, MAX_ERRORS_SHOWN)) lines.push(`- ${oneLinePath(candidate)}`);
   }
 
   // 失败分支也要给产物：模型下一步常常要 read_pdf 那份（可能是上一版的）PDF
@@ -418,8 +419,8 @@ function render(result: LatexResult, budget: ReplyBudget): string {
   if (result.status === "compile-error" && result.pdf !== null) {
     lines.push(
       result.pdfFresh
-        ? `A PDF from this run exists at ${result.pdf}, but the build reported errors.`
-        : `A PDF from an earlier build is still on disk at ${result.pdf}; it may not reflect the current sources.`,
+        ? `A PDF from this run exists at ${oneLinePath(result.pdf)}, but the build reported errors.`
+        : `A PDF from an earlier build is still on disk at ${oneLinePath(result.pdf)}; it may not reflect the current sources.`,
     );
   }
 
@@ -480,7 +481,7 @@ function render(result: LatexResult, budget: ReplyBudget): string {
     );
     if (budget.layout) {
       for (const issue of layouts.slice(0, MAX_LAYOUT_SHOWN)) {
-        const where = issue.file === null ? "" : issue.line === null ? `${issue.file} ` : `${issue.file}:${issue.line} `;
+        const where = whereOf(issue);
         lines.push(`- ${where}${clip(issue.message.replace(/\s+/g, " "), MAX_MESSAGE_CHARS)}`);
       }
     }
@@ -582,7 +583,7 @@ function logLines(log: LatexLogRef): string[] {
   const size = formatBytes(log.bytes);
   const when = log.modifiedAt === null ? "" : ` (${new Date(log.modifiedAt).toISOString().slice(11, 19)} UTC)`;
   const freshness = log.fresh ? "written by this run" : "from an earlier build";
-  const lines = [`Log: ${log.path} — ${size}, ${log.lines} lines, ${freshness}${when}.`];
+  const lines = [`Log: ${oneLinePath(log.path)} — ${size}, ${log.lines} lines, ${freshness}${when}.`];
   lines.push("     The full log is on disk: read it with offset if the text below is not enough.");
   if (log.parseTruncated) {
     lines.push(
@@ -601,7 +602,7 @@ function formatBytes(bytes: number): string {
 
 /** 一条诊断：`1. file:line  [code, source/step]` + 缩进的消息 + 可选的 raw */
 function entryLines(issue: LatexIssue, index: number, withRaw: boolean): string[] {
-  const where = issue.file === null ? "" : issue.line === null ? `${issue.file} ` : `${issue.file}:${issue.line} `;
+  const where = whereOf(issue);
   const tags: string[] = [];
   if (issue.code !== undefined) tags.push(issue.code);
   if (issue.source !== undefined) {
@@ -627,7 +628,7 @@ function outputLines(result: LatexResult): string[] {
   for (const output of result.outputs.slice(0, MAX_OUTPUTS_SHOWN)) {
     const pages = output.pages === null ? "" : `, ${String(output.pages)} pages`;
     const fresh = output.fresh ? "" : ", from an earlier build";
-    lines.push(`- ${output.path}${output.primary ? " — primary" : ""}${pages}${fresh}`);
+    lines.push(`- ${oneLinePath(output.path)}${output.primary ? " — primary" : ""}${pages}${fresh}`);
   }
   if (result.outputs.length > MAX_OUTPUTS_SHOWN) {
     lines.push(`- …and ${String(result.outputs.length - MAX_OUTPUTS_SHOWN)} more (see the build directory).`);
@@ -641,13 +642,13 @@ function clip(text: string, limit: number): string {
 
 /** `main.tex (from config)` / `sections/ch1.tex (from "% !TEX root" in main.tex:1)` */
 function rootSummary(root: LatexRootRef): string {
-  return `${root.path} (${rootSourceWord(root)})`;
+  return `${oneLinePath(root.path)} (${rootSourceWord(root)})`;
 }
 
 function rootSourceWord(root: LatexRootRef): string {
   if (root.source === "magic") {
     const where =
-      root.declaredBy === null ? "a % !TEX root line" : `"% !TEX root" in ${root.declaredBy.file}:${String(root.declaredBy.line)}`;
+      root.declaredBy === null ? "a % !TEX root line" : `"% !TEX root" in ${oneLinePath(root.declaredBy.file)}:${String(root.declaredBy.line)}`;
     return `from ${where}`;
   }
   switch (root.source) {
@@ -671,7 +672,7 @@ function rootSourceWord(root: LatexRootRef): string {
 /** 缺包反查的正文：一行一个文件，「能不能装、怎么装、下一步是什么」都要能单独成句 */
 function describePackages(outcome: LatexPackageOutcome): string {
   if (!outcome.ok) {
-    return `Package lookup failed: ${outcome.error}`;
+    return `Package lookup failed: ${oneLineName(outcome.error)}`;
   }
   const lines = outcome.resolved.map(packageLine);
   if (outcome.resolved.some((entry) => entry.packageName === null)) {
@@ -687,10 +688,10 @@ function describePackages(outcome: LatexPackageOutcome): string {
 function packageLine(entry: LatexResolvedPackage): string {
   const distro = entry.distro ?? "unknown distribution";
   if (entry.packageName === null) {
-    return `${entry.missing} -> unknown (${distro}, ${entry.reason ?? "not-found"}) — no package name to install.`;
+    return `${oneLinePath(entry.missing)} -> unknown (${distro}, ${entry.reason ?? "not-found"}) — no package name to install.`;
   }
   const state = entry.installed ? "already installed" : "not installed";
-  const head = `${entry.missing} -> ${entry.packageName} (${distro}, ${state})`;
+  const head = `${oneLinePath(entry.missing)} -> ${entry.packageName} (${distro}, ${state})`;
   if (entry.command === null) {
     return entry.installed
       ? `${head} — nothing to install: kpsewhich already finds this file (the log may be from another TeX tree).`
@@ -700,9 +701,15 @@ function packageLine(entry: LatexResolvedPackage): string {
   return `${head} — run: ${entry.command}${sudo}`;
 }
 
-/** 给模型看的路径：在工作区里就写相对路径（正斜杠），否则写绝对路径 */
+/** 给模型看的路径：在工作区里就写相对路径（正斜杠），否则写绝对路径；都只占一行 */
 function displayPath(cwd: string, absolute: string): string {
   const rel = relative(cwd, absolute);
-  if (rel === "" || rel.startsWith("..")) return absolute.split("\\").join("/");
-  return rel.split("\\").join("/");
+  if (rel === "" || rel.startsWith("..")) return oneLinePath(absolute.split("\\").join("/"));
+  return oneLinePath(rel.split("\\").join("/"));
+}
+
+/** 一条诊断落在哪：`file:line ` / `file ` / 空 */
+function whereOf(issue: LatexIssue): string {
+  if (issue.file === null) return "";
+  return issue.line === null ? `${oneLinePath(issue.file)} ` : `${oneLinePath(issue.file)}:${issue.line} `;
 }

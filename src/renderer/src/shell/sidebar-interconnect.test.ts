@@ -1,17 +1,18 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readSource } from "../../../shared/source-text.test-util.ts";
 import type { RemoteNote } from "@shared/remote-notes";
 import type { RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import {
-  activeKeyOf,
   activeSideOf,
-  followedSide,
   linkedMarks,
+  listTurns,
   claimReveal,
   nextOpened,
   openedSince,
-  sideChangeOrigin,
   localMarks,
   looseCardKey,
   looseCards,
@@ -23,6 +24,7 @@ import {
   teamCardKey,
   teamCardsOn,
   TEAM_FOLDS_LIMIT,
+  type SidebarSide,
 } from "./sidebar-interconnect.ts";
 
 const ME = "me";
@@ -57,25 +59,24 @@ describe("teamCardsOn：互联关着或没有团队时什么都不变", () => {
 
 describe("shownSide：分开看时显示哪一边", () => {
   it("排在一起：不分边", () => {
-    strictEqual(shownSide({ layout: "together", cardsOn: true, stored: "linked", active: "linked" }), null);
+    strictEqual(shownSide({ layout: "together", cardsOn: true, stored: "linked", open: "linked" }), null);
   });
-  it("没有团队或互联关着：分开看也不分边", () => {
-    strictEqual(shownSide({ layout: "apart", cardsOn: false, stored: "linked", active: "linked" }), null);
+  it("没有团队或互联关着（没有切换，只有一张列表）：分开看也不分边", () => {
+    strictEqual(shownSide({ layout: "apart", cardsOn: false, stored: "linked", open: "linked" }), null);
+    strictEqual(shownSide({ layout: "apart", cardsOn: false, stored: null, open: "local" }), null);
   });
-  it("记着的一边优先，不看主区开着什么", () => {
-    strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: "linked", active: "local" }), "linked");
-    strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: "local", active: "linked" }), "local");
+  it("显示的就是记着的一边；主区开着哪一边都不看", () => {
+    for (const open of ["local", "linked", null] as const) {
+      strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: "linked", open }), "linked");
+      strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: "local", open }), "local");
+    }
   });
-  it("没记过：主区开着的那条在哪一边就显示哪一边", () => {
-    strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: null, active: "linked" }), "linked");
-    strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: null, active: "local" }), "local");
-  });
-  it("没记过、什么都没开：本机", () => {
-    strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: null, active: null }), "local");
+  it("从没点过切换：本机，主区开着互联电脑上的一条也是本机", () => {
+    for (const open of ["local", "linked", null] as const) strictEqual(shownSide({ layout: "apart", cardsOn: true, stored: null, open }), "local");
   });
 });
 
-describe("activeSideOf / activeKeyOf：主区放着的会话在哪一边", () => {
+describe("activeSideOf：主区放着的会话在哪一边", () => {
   it("远程会话在互联；本地会话在本机；什么都没开是 null", () => {
     strictEqual(activeSideOf({ remote: "r1", local: null }), "linked");
     strictEqual(activeSideOf({ remote: null, local: "l1" }), "local");
@@ -84,37 +85,102 @@ describe("activeSideOf / activeKeyOf：主区放着的会话在哪一边", () =>
   it("主区开着远程会话时它说了算（本地那条只是记着）", () => {
     strictEqual(activeSideOf({ remote: "r1", local: "l1" }), "linked");
   });
-  it("身份按种类分开：同一个 id 的远程与本地不算同一条", () => {
-    strictEqual(activeKeyOf({ remote: "x", local: null }), "remote:x");
-    strictEqual(activeKeyOf({ remote: null, local: "x" }), "local:x");
-    strictEqual(activeKeyOf({ remote: null, local: null }), null);
+});
+
+/**
+ * 一拍一拍喂给侧栏的事：人点切换（switch），或者主区换了一条（open：从聊天首页发第一句、回复写完、铃铛、链接、引用、
+ * 顶部页签、回到智能体页签）。记着的一边只跟着 switch 走（useSidebarSide 的写只接在 SideSwitch 上，守门测试管）；
+ * 每一拍都把主区那一条在哪一边交给 shownSide，它要是看了，下面这些就红
+ */
+type Step = { switch: SidebarSide } | { via: string; remote: string | null; local: string | null };
+
+function sidesThrough(stored: SidebarSide | null, steps: readonly Step[]): (SidebarSide | null)[] {
+  let remembered = stored;
+  return steps.map((step) => {
+    if ("switch" in step) remembered = step.switch;
+    const open = "switch" in step ? null : activeSideOf(step);
+    return shownSide({ layout: "apart", cardsOn: true, stored: remembered, open });
+  });
+}
+
+describe("侧栏显示的一边只由人点切换改（I9）", () => {
+  it("聊天页签首页发第一句：建会话那一拍 opened 与列表都还没有它、回复写完、回到智能体页签开着互联的一条——记着互联一直是互联，从没点过一直是本机", () => {
+    const steps: Step[] = [
+      { via: "chat home", remote: null, local: null },
+      { via: "first message, not in the list yet", remote: null, local: "chat-new" },
+      { via: "reply finished", remote: null, local: "chat-new" },
+      { via: "back to the agent tab", remote: "r1", local: null },
+    ];
+    deepStrictEqual(sidesThrough("linked", steps), ["linked", "linked", "linked", "linked"]);
+    deepStrictEqual(sidesThrough(null, steps), ["local", "local", "local", "local"]);
+  });
+  it("铃铛打开另一边的一条：记着本机仍是本机，记着互联仍是互联，从没点过仍是本机", () => {
+    deepStrictEqual(sidesThrough("local", [{ via: "agent tab", remote: null, local: "a" }, { via: "bell", remote: "r1", local: null }]), ["local", "local"]);
+    deepStrictEqual(sidesThrough("linked", [{ via: "agent tab", remote: "r1", local: null }, { via: "bell", remote: null, local: "a" }]), ["linked", "linked"]);
+    deepStrictEqual(sidesThrough(null, [{ via: "bell", remote: "r1", local: null }]), ["local"]);
+  });
+  it("链接、引用、顶部页签打开另一边的一条：侧栏不挪", () => {
+    deepStrictEqual(
+      sidesThrough("linked", [
+        { via: "agent tab", remote: "r1", local: null },
+        { via: "chat link", remote: null, local: "chat-a" },
+        { via: "reference", remote: null, local: "task-b" },
+        { via: "top tab", remote: null, local: "task-c" },
+      ]),
+      ["linked", "linked", "linked", "linked"],
+    );
+    deepStrictEqual(
+      sidesThrough("local", [
+        { via: "reference", remote: "r1", local: null },
+        { via: "top tab", remote: "r2", local: null },
+      ]),
+      ["local", "local"],
+    );
+  });
+  it("新装的、第一条打开的就是互联电脑上的：本机；人点了互联才是互联，之后打开本机的一条也不挪回去", () => {
+    deepStrictEqual(
+      sidesThrough(null, [
+        { via: "first open, linked", remote: "r1", local: null },
+        { switch: "linked" },
+        { via: "chat link", remote: null, local: "chat-a" },
+        { switch: "local" },
+        { via: "bell", remote: "r2", local: null },
+      ]),
+      ["local", "linked", "linked", "local", "local"],
+    );
   });
 });
 
-describe("followedSide：主区换到另一边的一条时跟过去", () => {
-  it("换到另一边的一条：切过去", () => {
-    strictEqual(followedSide("local:a", "remote:b", "linked", "local", "list"), "linked");
-    strictEqual(followedSide("remote:b", "local:a", "local", "linked", "list"), "local");
-    strictEqual(followedSide(null, "remote:b", "linked", "local", "list"), "linked");
+describe("listTurns：列表里起的异步事，回来时列表已经换了就不写", () => {
+  it("迁移在途时切到另一边：回来的结果不写多选、不写说明；没切边的照常写", async () => {
+    const list = listTurns();
+    const writes: string[] = [];
+    let release: (skipped: string[]) => void = () => undefined;
+    const held = new Promise<string[]>((resolve) => {
+      release = resolve;
+    });
+    const move = (): Promise<void> => {
+      const shown = list.start();
+      return held.then((skipped) => {
+        if (!shown()) return;
+        writes.push(`selection:${skipped.join(",")}`, "note");
+      });
+    };
+    const first = move();
+    list.next();
+    release(["running-1"]);
+    await first;
+    deepStrictEqual(writes, []);
+    await move();
+    deepStrictEqual(writes, ["selection:running-1", "note"]);
   });
-  it("同一边的、没换的、换到什么都没开：不动", () => {
-    strictEqual(followedSide("local:a", "local:c", "local", "local", "list"), null);
-    strictEqual(followedSide("remote:b", "remote:b", "linked", "local", "list"), null);
-    strictEqual(followedSide("remote:b", null, null, "linked", "list"), null);
-  });
-  it("第一次看到（启动）不盖掉记着的一边；不分边时不动", () => {
-    strictEqual(followedSide(undefined, "local:a", "local", "linked", "list"), null);
-    strictEqual(followedSide("local:a", "remote:b", "linked", null, "list"), null);
-  });
-  it("别的页签换的条（聊天页签开聊天、编排页签开会话、设置盖着）：记着的一边不动；聊天里点链接要一条任务：照样跟", () => {
-    strictEqual(followedSide("remote:b", "local:a", "local", "linked", "elsewhere"), null);
-    strictEqual(followedSide("remote:b", "local:a", "local", "linked", "link"), "local");
-    strictEqual(sideChangeOrigin({ overlay: false, appMode: "chat", openedKind: "chat" }), "elsewhere");
-    strictEqual(sideChangeOrigin({ overlay: false, appMode: "orchestrate", openedKind: "task" }), "elsewhere");
-    strictEqual(sideChangeOrigin({ overlay: false, appMode: "chat", openedKind: "task" }), "link");
-    strictEqual(sideChangeOrigin({ overlay: false, appMode: "chat", openedKind: null }), "link");
-    strictEqual(sideChangeOrigin({ overlay: false, appMode: "agent", openedKind: "task" }), "list");
-    strictEqual(sideChangeOrigin({ overlay: true, appMode: "agent", openedKind: "task" }), "elsewhere");
+  it("切走又切回来也算换了一回：在途的那一次照样不写", () => {
+    const list = listTurns();
+    const shown = list.start();
+    list.next();
+    list.next();
+    strictEqual(shown(), false);
+    strictEqual(list.start()(), true);
   });
 });
 
@@ -290,13 +356,47 @@ describe("侧栏接线（读源码）：收起的记忆、记着的一边、多�
     ok(sidebar.includes("opened={remoteOpened.opened}"));
     strictEqual([...sidebar.matchAll(/opened=\{props\.opened\}/g)].length, 3);
   });
-  it("记着的一边只有两处写：切换上的点击（onSide），与跟着主区换条（followedSide，带上换条从哪儿来）", () => {
-    strictEqual([...sidebar.matchAll(/setStoredSide\b/g)].length, 3, "多了一处写记着的一边的地方");
+  it("守门：显示哪一边只问 shownSide，它的结果只从记着的一边来", () => {
+    strictEqual([...sidebar.matchAll(/shownSide\(/g)].length, 1);
+    ok(sidebar.includes("const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, open: activeSideOf(mainView) });"));
+    const lib = readSource(new URL("./sidebar-interconnect.ts", import.meta.url));
+    const body = lib.slice(lib.indexOf("export function shownSide("), lib.indexOf("\n}\n", lib.indexOf("export function shownSide(")));
+    ok(!body.includes("input.open"), "shownSide 又看主区开着的那条");
+  });
+  it("守门：记着的一边只有一处写——切换上的点击（onSide）；没有哪个 effect 跟着主区换条去写它", () => {
+    strictEqual([...sidebar.matchAll(/setStoredSide\b/g)].length, 2, "多了一处写记着的一边的地方");
+    ok(sidebar.includes("const [storedSide, setStoredSide] = useSidebarSide();"));
     ok(sidebar.includes("onSide={setStoredSide}"));
-    ok(sidebar.includes("followedSide(seenActiveKey.current, activeKey, activeSide, side, sideOrigin)"));
-    ok(sidebar.includes("const sideOrigin = sideChangeOrigin({"));
-    ok(sidebar.includes("appMode: props.appMode,"));
-    ok(sidebar.includes("overlay: overlayOpen,"));
+    for (const gone of ["followedSide", "sideChangeOrigin", "seenActiveKey"]) ok(!sidebar.includes(gone), gone);
+    const hooks = readSource(new URL("./use-sidebar-interconnect.ts", import.meta.url));
+    strictEqual([...hooks.matchAll(/sideStore\.write\b/g)].length, 1, "useSidebarSide 之外又有人写记着的一边");
+    const lib = readSource(new URL("./sidebar-interconnect.ts", import.meta.url));
+    ok(!lib.includes("localStorage."), "规则文件不该自己写 localStorage");
+  });
+  it("守门：整个 renderer 里只有 Sidebar 用 useSidebarSide，只有 use-sidebar-interconnect 碰记着的一边那把 key", () => {
+    const root = fileURLToPath(new URL("../", import.meta.url));
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (/\.(ts|tsx)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          const text = readSource(path);
+          if (/useSidebarSide\(/.test(text) && !path.endsWith("Sidebar.tsx") && !path.endsWith("use-sidebar-interconnect.ts")) found.push(`useSidebarSide: ${path}`);
+          if (/SIDEBAR_SIDE_KEY|orbita\.sidebar\.side\./.test(text) && !path.endsWith("use-sidebar-interconnect.ts") && !path.endsWith("sidebar-interconnect.ts")) found.push(`key: ${path}`);
+        }
+      }
+    };
+    walk(root);
+    deepStrictEqual(found, []);
+  });
+  it("迁移的回调先问列表还是不是这一回：then 与 catch 都是", () => {
+    const move = between("const moveBatch = (", "\n  };\n");
+    ok(move.includes("const shown = list.start();"));
+    ok(/\.then\(\(result\) => \{\n\s*if \(!shown\(\)\) return;/.test(move), "then 里第一句不是 shown()");
+    ok(move.includes("if (shown()) setMoveNote("), "catch 不问 shown()");
+    const block = between("const [selectionSide, setSelectionSide] = useState(side);", "\n  }\n");
+    ok(block.includes("list.next();"), "切边时没换一回");
   });
   it("切到另一边：多选与勾选态结束", () => {
     const block = between("const [selectionSide, setSelectionSide] = useState(side);", "\n  }\n");

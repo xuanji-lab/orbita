@@ -11,7 +11,8 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import { MIRROR_FILE_MAX_BYTES, parseMirrorFilesIndex, sessionLinkKey } from "../../shared/cloud-mirror.ts";
+import { MIRROR_FILE_MAX_BYTES, parseMirrorFilesIndex, parseMirrorLink, parseMirrorSessionMeta, sessionLinkKey } from "../../shared/cloud-mirror.ts";
+import { parseHelperOutput } from "./outputs.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { remoteOutputKindOf } from "../../shared/remote-outputs.ts";
@@ -26,7 +27,8 @@ import { LinkedReferrerSweep } from "./linked-referrers.ts";
 import { RemoteService } from "./service.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import { createInterconnectSwitch, type InterconnectSwitch } from "./interconnect-switch.ts";
-import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
+import { localOutputs, outputIdOf, type LocalOutput } from "./mirror-files.ts";
+import { emptyStatusDigestState } from "../../shared/status-digest.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, waitFor, sleep, type TestRig } from "./test-rig.ts";
@@ -97,6 +99,8 @@ interface Harness {
   parked: unknown[];
   /** 请助手放回时带的本机状态 */
   keptStates: { thread: string; state: "open" | "done" }[];
+  /** 不为 null：本机评论状态读的时候报这个错 */
+  keptStatesError: Error | null;
   restoredCalls: number;
   /** 不为 null：comment-restore 这一次回这个助手报错码（扮老助手） */
   restoreFailure: string | null;
@@ -118,7 +122,16 @@ interface Harness {
   unstatableLog: Set<string>;
   /** 每次助手调用的命令与参数，按先后 */
   requests: { cmd: string; args: Record<string, unknown> }[];
+  /** 助手每次真回的 data（ok 的那些），按先后 */
+  replies: { cmd: string; data: unknown }[];
   exec: SshExecutor;
+  /**
+   * true = 产出走真的 localOutputs：摘要按 outputs 摆，子会话、读不出来的 meta 从真的 SessionStore 来（CHILDREN_UNKNOWN 照真的算）；
+   * false = outputs 里摆的就是它的产出
+   */
+  realOutputs: boolean;
+  /** 等同重启应用：停掉上传服务，新的 SessionStore（重新扫 meta）与新的上传服务，从对账开始 */
+  restart: () => Promise<void>;
 }
 
 let h: Harness;
@@ -146,6 +159,7 @@ async function makeHarness(): Promise<Harness> {
     onKeepLocal: async () => undefined,
     parked: [],
     keptStates: [],
+    keptStatesError: null,
     restoredCalls: 0,
     restoreFailure: null,
     helperFailure: null,
@@ -157,6 +171,8 @@ async function makeHarness(): Promise<Harness> {
     hiddenMeta: new Set<string>(),
     unstatableLog: new Set<string>(),
     requests: [],
+    replies: [],
+    realOutputs: false,
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
@@ -173,21 +189,49 @@ async function makeHarness(): Promise<Harness> {
       return { code: 1, stdout, stderr: "", timedOut: false, spawnError: null };
     }
     const result = await rig.exec(request);
-    if (cmd !== undefined) await harness.afterCall(cmd);
+    if (cmd !== undefined) {
+      const last = result.stdout.trim().split("\n").at(-1) ?? "";
+      try {
+        const parsed: unknown = JSON.parse(last);
+        if (typeof parsed === "object" && parsed !== null && Reflect.get(parsed, "ok") === true) harness.replies.push({ cmd, data: Reflect.get(parsed, "data") });
+      } catch {
+        // 不是一行 JSON（探测、上传助手本身）：不记
+      }
+      await harness.afterCall(cmd);
+    }
     return result;
   };
   harness.exec = exec;
   let current: MirrorService | null = null;
   const live = (): MirrorService | null => (harness.muted ? null : current);
-  harness.store = new SessionStore(join(rig.root, "local", "sessions"), undefined, undefined, {
-    onRecordAppended: (id) => live()?.onRecordAppended(id),
-    onLogReplaced: (id) => live()?.onLogReplaced(id),
-    onLogSeeded: (id) => live()?.onLogSeeded(id),
-    onRemoved: (id) => live()?.onRemoved(id),
-    onMetaWritten: (id) => live()?.onMetaWritten(id),
-  });
-  const store = harness.store;
-  harness.mirror = new MirrorService({
+  const newStore = (): SessionStore =>
+    new SessionStore(join(rig.root, "local", "sessions"), undefined, undefined, {
+      onRecordAppended: (id) => live()?.onRecordAppended(id),
+      onLogReplaced: (id) => live()?.onLogReplaced(id),
+      onLogSeeded: (id) => live()?.onLogSeeded(id),
+      onRemoved: (id) => live()?.onRemoved(id),
+      onMetaWritten: (id) => live()?.onMetaWritten(id),
+    });
+  const placed = (owner: SessionMeta): Promise<LocalOutput[]> =>
+    Promise.all(
+      (harness.outputs.get(owner.id) ?? []).map(async (path): Promise<LocalOutput> => {
+        const info = await stat(path);
+        return { id: outputIdOf(path), name: basename(path), kind: remoteOutputKindOf(path), size: info.size, mtime: Math.floor(info.mtimeMs), by: null, path };
+      }),
+    );
+  const real = (store: SessionStore, owner: SessionMeta): Promise<LocalOutput[]> => {
+    const base = emptyStatusDigestState();
+    return localOutputs(
+      {
+        digests: async (ids) => Object.fromEntries(ids.map((id) => [id, { ...base, outputs: { ...base.outputs, docs: [...(harness.outputs.get(id) ?? [])].reverse() } }])),
+        children: async (id) => (await store.list()).filter((entry) => entry.parentId === id),
+        roots: async () => [outputsDir],
+        unknownChildren: async () => (await store.unreadableMetas()).size > 0,
+      },
+      owner,
+    );
+  };
+  const build = (store: SessionStore): MirrorService => new MirrorService({
     configPath,
     sessions: {
       list: () => store.list(),
@@ -208,17 +252,14 @@ async function makeHarness(): Promise<Harness> {
       harness.views = views;
       if (views[0] !== undefined) harness.seen.push(views[0].state);
     },
-    outputs: async (owner) =>
-      Promise.all(
-        (harness.outputs.get(owner.id) ?? []).map(async (path): Promise<LocalOutput> => {
-          const info = await stat(path);
-          return { id: outputIdOf(path), name: basename(path), kind: remoteOutputKindOf(path), size: info.size, mtime: Math.floor(info.mtimeMs), by: null, path };
-        }),
-      ),
+    outputs: async (owner) => (harness.realOutputs ? real(store, owner) : placed(owner)),
     onKeepLocal: (id, keepLocal, phase) => harness.onKeepLocal(id, keepLocal, phase),
     comments: {
       parked: (_link, notes) => harness.parked.push(notes),
-      states: async () => harness.keptStates,
+      states: async () => {
+        if (harness.keptStatesError !== null) throw harness.keptStatesError;
+        return harness.keptStates;
+      },
       restored: () => (harness.restoredCalls += 1),
     },
     takeBack: async (link, notes) => {
@@ -228,7 +269,16 @@ async function makeHarness(): Promise<Harness> {
     },
     tuning: FAST,
   });
+  harness.store = newStore();
+  harness.mirror = build(harness.store);
   current = harness.mirror;
+  harness.restart = async () => {
+    await harness.mirror.stop();
+    harness.store = newStore();
+    harness.mirror = build(harness.store);
+    current = harness.mirror;
+    await harness.mirror.start();
+  };
   return harness;
 }
 
@@ -537,6 +587,30 @@ describe("经引用开给队友的会话：副本删了，队友写在上面的�
     assert.equal(back?.doneBy, ME);
   });
 
+  test("放回时本机评论的状态读不出来：这一轮不请（不拿空状态去请、不记作请过）；读得出来之后下一次同步带着改过的状态放回", async () => {
+    const { linkId, root } = await quotedWithComment();
+    await h.store.setKeepLocal(S1, true);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "both removed");
+    h.keptStates = [{ thread: root, state: "done" }];
+    h.keptStatesError = Object.assign(new Error("EACCES: permission denied, open 'kept-comments.json'"), { code: "EACCES", syscall: "open" });
+    const before = h.calls.filter((c) => c === "comment-restore").length;
+    await h.store.setKeepLocal(S1, false);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "copies back");
+    await settledIdle();
+    assert.equal(h.views[0]?.state, "synced");
+    assert.equal(h.calls.filter((c) => c === "comment-restore").length, before, "状态读不出来：不请");
+    assert.ok(!(await listed()).some((n) => n.id === root));
+    await h.store.record(S1, userItem("又一句"));
+    await sleep(300);
+    await settledIdle();
+    assert.equal(h.calls.filter((c) => c === "comment-restore").length, before, "第二次也不请");
+    h.keptStatesError = null;
+    await h.store.record(S1, userItem("再一句"));
+    await waitFor(async () => (await listed()).some((n) => n.id === root), 8000, "restored after the states read again");
+    const back = (await listed()).find((n) => n.id === root);
+    assert.equal(back?.state, "done", "带着主人改过的状态");
+  });
+
   test("停止共享：回执里同样带着挪开的那串", async () => {
     const { root } = await quotedWithComment();
     const before = h.parked.length;
@@ -559,6 +633,34 @@ describe("经引用开给队友的会话：副本删了，队友写在上面的�
     await sleep(300);
     await settledIdle();
     assert.equal(h.calls.filter((c) => c === "comment-restore").length, asked);
+  });
+
+  test("comment-restore 回 unreadable（那边 parked-comments.json 坏了）：关联报坏了、不记作请过；修好后再请一次就照常 synced", async () => {
+    h.restoreFailure = "unreadable";
+    await withSam();
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await waitFor(async () => h.views[0]?.state === "failing", 8000, "failing while the parked file is damaged");
+    assert.equal(h.views[0]?.failure?.reason, "damaged");
+    const asked = h.calls.filter((c) => c === "comment-restore").length;
+    h.restoreFailure = null;
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => h.views[0]?.state === "synced", 8000, "synced once the file is repaired");
+    assert.ok(h.calls.filter((c) => c === "comment-restore").length > asked, "asked again after the repair");
+  });
+
+  test("mirror-push 回 unreadable（那边 link.json 坏了）：整条关联报坏了，不把会话一条条隔离掉；修好后照常传上去", async () => {
+    h.helperFailure = { cmd: "mirror-push", code: "unreadable" };
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("写的这条"));
+    const linkId = await linkShared();
+    await waitFor(async () => h.views[0]?.state === "failing", 8000, "failing while link.json is damaged");
+    assert.equal(h.views[0]?.failure?.reason, "damaged");
+    assert.equal(h.calls.filter((c) => c === "mirror-push").length, 1, "one link-level push, no per-session retries");
+    h.helperFailure = null;
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S1), 8000, "uploaded once repaired");
   });
 });
 
@@ -594,6 +696,124 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     await waitFor(async () => (await cloudIndex(linkId, S1))?.files[0]?.size === Buffer.byteLength("# 第二版，长一点\n"), 8000, "re-uploaded");
     const after = (await readdir(filesDir(linkId, S1))).filter((name) => name !== "index.json");
     assert.deepEqual(after, [createHash("sha256").update("# 第二版，长一点\n").digest("hex")], "旧的一份删掉");
+  });
+
+  test("对账（立即同步、重启）之后什么都没变：下一次照常同步一份产出都不重传、index 不重写", async () => {
+    const small = join(h.outputsDir, "report.md");
+    await writeFile(small, "# 报告\n");
+    h.outputs.set(S1, [small]);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    const linkId = await linkShared();
+    await h.store.record(S1, userItem("做报告"));
+    await waitFor(async () => (await cloudIndex(linkId, S1)) !== null, 8000, "files index written");
+    await settledIdle();
+    for (const [how, reconcile] of [
+      ["立即同步", () => h.mirror.syncNow({ localWorkspaceId: WS_SHARED })],
+      ["重启", () => h.restart()],
+    ] as const) {
+      h.calls.length = 0;
+      await reconcile();
+      await settledIdle();
+      assert.ok(h.calls.includes("mirror-state"), `${how}：对过账`);
+      await h.store.record(S1, userItem(`${how}之后又一句`));
+      await waitFor(async () => h.calls.includes("mirror-push"), 8000, "the ordinary run happened");
+      await settledIdle();
+      assert.equal(h.calls.includes("mirror-file-put"), false, `${how}：没变的不重传（${h.calls.join(",")}）`);
+      assert.equal(h.calls.includes("mirror-files-set"), false, `${how}：index 一样不重写（${h.calls.join(",")}）`);
+    }
+  });
+
+  test("子会话的 meta 坏了、应用重启：子会话的产出仍在互联电脑上、仍在 index 里，父会话的照传；修好后照常收：子会话删掉的那份从 index 去掉", async () => {
+    h.realOutputs = true;
+    const mine = join(h.outputsDir, "mine.md");
+    const kidFile = join(h.outputsDir, "kid.md");
+    await writeFile(mine, "主的");
+    await writeFile(kidFile, "子的");
+    h.outputs.set(S1, [mine]);
+    h.outputs.set(S2, [kidFile]);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED, { parentId: S1 }));
+    const linkId = await linkShared();
+    await h.store.record(S1, userItem("做报告"));
+    await waitFor(async () => (await cloudIndex(linkId, S1))?.files.length === 2, 8000, "both outputs indexed");
+    await settledIdle();
+    const kidId = outputIdOf(await realpath(kidFile));
+    const kidBlob = (await cloudIndex(linkId, S1))?.files.find((entry) => entry.id === kidId)?.sha256;
+    assert.ok(typeof kidBlob === "string");
+    const kidMetaPath = h.store.metaPath(S2);
+    const kidMeta = await readFile(kidMetaPath, "utf8");
+    await writeFile(kidMetaPath, "{坏了");
+    await h.restart();
+    assert.deepEqual([...(await h.store.unreadableMetas())], [S2]);
+    await writeFile(mine, "主的，改过");
+    await utimes(mine, new Date(), new Date(Date.now() + 5000));
+    await h.store.record(S1, userItem("改了"));
+    await waitFor(async () => (await cloudIndex(linkId, S1))?.files.some((entry) => entry.name === "mine.md" && entry.size === Buffer.byteLength("主的，改过")) === true, 8000, "parent output updated");
+    await settledIdle();
+    const during = await cloudIndex(linkId, S1);
+    assert.ok(during?.files.some((entry) => entry.id === kidId), "子会话那一项留在 index 里");
+    await stat(join(filesDir(linkId, S1), kidBlob));
+    await writeFile(kidMetaPath, kidMeta);
+    await rm(kidFile);
+    await h.store.record(S1, userItem("修好了"));
+    await waitFor(async () => (await cloudIndex(linkId, S1))?.files.every((entry) => entry.id !== kidId) === true, 8000, "the child's deleted output cleaned once its meta reads again");
+    await assert.rejects(stat(join(filesDir(linkId, S1), kidBlob)));
+  });
+
+  test("守卫：助手真回的每一种形状，都过一遍客户端真用的解析（不靠桩出来的回执）", async () => {
+    const small = join(h.outputsDir, "a.md");
+    const big = join(h.outputsDir, "b.mp4");
+    await writeFile(small, "a");
+    await writeFile(big, "");
+    await truncate(big, MIRROR_FILE_MAX_BYTES + 1);
+    h.outputs.set(S1, [small, big]);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    const linkId = await linkShared();
+    await h.store.record(S1, userItem("x"));
+    await waitFor(async () => (await cloudIndex(linkId, S1))?.files.length === 2, 8000, "index written");
+    await settledIdle();
+    const onDisk = await cloudIndex(linkId, S1);
+    const dataOf = (cmd: string): unknown[] => h.replies.filter((reply) => reply.cmd === cmd).map((reply) => reply.data);
+    const field = (data: unknown, key: string): unknown => (typeof data === "object" && data !== null ? Reflect.get(data, key) : undefined);
+    // mirror-link → link（mirror.ts link()）
+    assert.ok(dataOf("mirror-link").length > 0 && dataOf("mirror-link").every((data) => parseMirrorLink(field(data, "link")) !== null));
+    // mirror-push → results[].meta（parsePushResult → copyOf）
+    const metas = dataOf("mirror-push").flatMap((data) => (Array.isArray(field(data, "results")) ? (field(data, "results") as unknown[]) : [])).map((result) => field(result, "meta"));
+    assert.ok(metas.length > 0 && metas.every((raw) => parseMirrorSessionMeta(raw) !== null));
+    // mirror-file-put → done / partBytes（uploadFile）
+    assert.ok(dataOf("mirror-file-put").some((data) => field(data, "done") === true));
+    // mirror-files-set → files（syncSessionFiles 收回执）：助手回的是条目数组
+    const setReply = field(dataOf("mirror-files-set").at(-1), "files");
+    assert.ok(Array.isArray(setReply));
+    assert.deepEqual(parseMirrorFilesIndex({ v: 1, files: setReply }), onDisk);
+    // mirror-state → sessions[]（reconcile 的 copyOf）与 files[sid]（reconcile 的 cloudFiles）
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settledIdle();
+    const state = dataOf("mirror-state").at(-1);
+    const sessions = field(state, "sessions");
+    assert.ok(Array.isArray(sessions) && sessions.length === 1 && sessions.every((raw) => parseMirrorSessionMeta(raw) !== null));
+    const entries = field(field(state, "files"), S1);
+    assert.ok(Array.isArray(entries), "助手回的 files[sid] 是条目数组，不是 {v, files}");
+    assert.deepEqual(parseMirrorFilesIndex(Array.isArray(entries) ? { v: 1, files: entries } : entries), onDisk);
+    // files（读者那一侧，outputs.ts）→ 条目数组，每项 parseHelperOutput 认得
+    const listed = await callHelper<{ files: unknown[] }>(h.rig.exec, "local", await ensureHelper(h.rig.exec, "local"), { cmd: "files", args: { sessionId: S1, mirror: { linkId, cloudWorkspaceId: CLOUD_WS } } });
+    assert.deepEqual(listed.files.map((raw) => parseHelperOutput(raw, 0)?.id).sort(), (onDisk?.files ?? []).map((entry) => entry.id).sort());
+    // comment-collect / mirror-remove（removeTakingBack / handParked）
+    await h.store.setKeepLocal(S1, true);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "copy taken back");
+    const collected = dataOf("comment-collect").at(-1);
+    assert.ok(Array.isArray(field(collected, "notes")) && Array.isArray(field(collected, "referred")));
+    const removed = dataOf("mirror-remove").at(-1);
+    assert.ok(removed !== undefined && (field(removed, "parked") === undefined || Array.isArray(field(removed, "parked"))));
+  });
+
+  test("守卫：mirror.ts / mirror-files.ts 里每一处把助手回的产出清单交给 parseMirrorFilesIndex 都先认条目数组", async () => {
+    for (const name of ["./mirror.ts", "./mirror-files.ts"]) {
+      const source = (await readFile(new URL(name, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+      const calls = [...source.matchAll(/parseMirrorFilesIndex\(([^\n]*)\);/g)].map((match) => match[1] ?? "");
+      assert.ok(calls.length >= 1, name);
+      for (const argument of calls) assert.ok(/Array\.isArray\(|\{ v: 1, files: /.test(argument), `${name}：${argument}`);
+    }
   });
 
   test("留在本地的会话：副本与产出都不传；副本删了（改成留在本地）产出目录跟着没", async () => {
@@ -1461,8 +1681,8 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       interconnect.set(true);
       await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
-      assert.ok(!(await exists(intentsFile())));
       await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link record dropped");
+      assert.ok(!(await exists(intentsFile())), "意图同 remote.json 里那条一起去掉");
     } finally {
       warned.mock.restore();
       await mirror.stop();
@@ -1490,9 +1710,8 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
       await writeFile(h.configPath, good);
       interconnect.set(true);
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link removed");
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await exists(intentsFile())), 8000, "link removed, and the intent with it");
       assert.deepEqual(await sessionsOnCloud(linkId), []);
-      assert.ok(!(await exists(intentsFile())));
       await h.store.ensureSession(meta(S2, WS_PRIVATE));
       await h.store.record(S2, userItem("后来共享的"));
       assert.deepEqual(await mirror.link({ localWorkspaceId: sessionLinkKey(S2), computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });

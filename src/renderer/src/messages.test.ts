@@ -287,6 +287,7 @@ const ALLOWED_LATIN = new Set([
   "log",
   // 文件名
   "mcp.json",
+  "remote.json",
   "SKILL.md",
   "AGENTS.md",
   // 表格文件的扩展名（.xlsx 预览的说明文案里点名格式，用户看到的就是后缀）

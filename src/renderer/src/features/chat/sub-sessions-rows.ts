@@ -429,7 +429,7 @@ export function handoffSecondLine(
         case "not-started":
           return line(words.notStarted(view.host), "danger");
         case "unconfirmed":
-          return line(words.unconfirmed(view.host), "danger");
+          return line(words.unconfirmed, "danger");
         case "gone":
           return line(words.gone(view.host), "danger");
         default:

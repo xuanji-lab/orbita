@@ -88,15 +88,23 @@ export const AGENT_INSTALLS: Readonly<Record<PresetAgent, { script: string; bin:
 };
 
 /**
- * 跑在团队账号下：先用官方安装脚本装，再把它打开（Codex 的安装脚本自己会问要不要打开），人就在同一个终端里登录。最后打出一行标记，卡看到它就自己再查一次。
- * 标记用 $(echo done) 拼：终端回显的命令行里没有完整的标记，只有命令跑完才有。
- * 打开没成（126 / 127：不在那里、不能执行）就不打标记：人还在终端里看着那句报错，没登录上，不算这一步做完
+ * 跑在团队账号下：先用官方安装脚本装，再把它打开（Codex 的安装脚本自己会问要不要打开），人就在同一个终端里登录。
+ * 跑完打出一行标记，卡看到它就自己再查一次。标记用 $(echo …) 拼：终端回显的命令行里没有完整的标记，只有命令跑完才有。
+ * 完成标记只在安装脚本成功、打开那一步没说起不来（126 / 127）时打；否则打「停了」那一行：没装成不能说装好了，
+ * 可卡还是要再查一次——那台电脑上可能装了一半，而卡上没有别的按钮会替人再查
  */
 export const AGENT_INSTALL_DONE = "orbita-agent-install-done";
+const AGENT_INSTALL_STOPPED = "orbita-agent-install-stopped";
 
 const MARK = "echo orbita-agent-install-$(echo done)";
+const STOPPED = "echo orbita-agent-install-$(echo stopped)";
 
-/** 打开 command；它自己退出（不论退出码）才接着打标记，起不来就不打 */
+/** 前面那一串成了就打完成标记，没成打「停了」 */
+function marked(chain: string): string {
+  return `${chain} && ${MARK} || ${STOPPED}`;
+}
+
+/** 打开 command：它自己退出（不论退出码）算成，起不来（126 / 127）算没成 */
 function openThenMark(command: string): string {
   return `${command} || case $? in 126|127) false ;; esac`;
 }
@@ -113,8 +121,8 @@ export function agentInstallRemote(agent: PresetAgent, configDir: string | null,
   const { script, bin } = AGENT_INSTALLS[agent];
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
   const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
-  if (bin === null) return `${script}; ${MARK}`;
-  return `if ${script}; then ${openThenMark(`${env}${bin}`)}; fi && ${MARK}`;
+  if (bin === null) return marked(script);
+  return marked(`if ${script}; then ${openThenMark(`${env}${bin}`)}; else false; fi`);
 }
 
 /**
@@ -125,13 +133,13 @@ export function agentSignInRemote(agent: PresetAgent, path: string, configDir: s
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
   const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
   const say = hint === null ? "" : `printf '%s\\n' ${posixWord(hint)}; `;
-  return `${say}{ ${openThenMark(`${env}${posixWord(path)}`)}; } && ${MARK}`;
+  return `${say}${marked(`{ ${openThenMark(`${env}${posixWord(path)}`)}; }`)}`;
 }
 
-/** 终端输出里有一整行标记：那条命令跑完了 */
+/** 终端输出里有一整行标记（完成或停了）：那条命令跑完了，该再查一次 */
 export function agentInstallEnded(output: string): boolean {
   return output
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
     .split(/\r?\n|\r/)
-    .some((line) => line.trim() === AGENT_INSTALL_DONE);
+    .some((line) => line.trim() === AGENT_INSTALL_DONE || line.trim() === AGENT_INSTALL_STOPPED);
 }

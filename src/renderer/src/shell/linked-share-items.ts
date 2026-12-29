@@ -3,14 +3,14 @@
  * sessionLinkKey）。上传、停止共享、连不上时等连上再删，都与工作区共享同一条路（remote-setup:link-workspace / unlink-workspace）。
  * 这里只拼菜单项（纯函数，可测）；状态与副作用在 use-session-menu.ts。
  */
-import { isMirroredSession, sessionLinkKey } from "../../../shared/cloud-mirror.ts";
+import { isStandaloneSession, sessionLinkKey } from "../../../shared/cloud-mirror.ts";
 import { workspacesByTeam, type CloudTeams } from "../../../shared/remote-team.ts";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
 import type { CloudComputer, CloudLinkView } from "@shared/remote-setup";
 import type { SessionMeta } from "@shared/session";
 import type { Messages } from "../messages-en.ts";
 import type { MenuItem } from "./Menu";
-import { shareStateLine } from "./share-text.ts";
+import { shareLocalLines, shareStateLine } from "./share-text.ts";
 
 export type LinkedShareStep = "linked-share" | "linked-stop";
 
@@ -68,7 +68,7 @@ export function linkedShareOffered(input: {
 }): boolean {
   const { meta } = input;
   if (input.link !== undefined) return true;
-  if (!isMirroredSession(meta, sessionLinkKey(meta.id), null)) return false;
+  if (!isStandaloneSession(meta)) return false;
   if (input.remote === null || input.remote === "loading") return false;
   if (input.inSharedWorkspace) return false;
   if (meta.kind === "chat" && input.chatTargets > 0) return false;
@@ -112,7 +112,8 @@ export function linkedShareMainItems(state: LinkedShareState, t: Messages, actio
   }
   if (link.state === "pending-unlink") return [{ id: "linked-pending", label: shareStateLine(link, state.now, t), fact: true }];
   const stop: MenuItem = { id: "linked-stop", label: t.share.stop, icon: "unlink", danger: true, keepOpen: true, onSelect: () => actions.setStep("linked-stop") };
-  if (link.failure?.reason !== "local" || link.failure.cause !== "intents-unreadable") return [stop];
+  const held: MenuItem[] = shareLocalLines(link, t).map((line, index) => ({ id: `linked-local-${String(index)}`, label: line, fact: true }));
+  if (link.failure?.reason !== "local" || link.failure.cause !== "intents-unreadable") return [...held, stop];
   return [
     { id: "linked-paused", label: shareStateLine(link, state.now, t), fact: true },
     { id: "linked-resume", label: t.share.syncNow, icon: "refresh-cw", disabled: state.busy, onSelect: actions.resume },

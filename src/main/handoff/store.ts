@@ -42,9 +42,16 @@ export interface HandoffRecord {
   /**
    * 发出去之前先落的这一笔：after = 发之前最近一轮的回合 id（新交接是 null，turnId 先占 UNSENT_TURN）。
    * 发完、记下新回合 id 时清掉；还在 = 上次断在中间或没记下来，看守去互联电脑的账本里找那一轮（service.ts resolveSending）。
+   * requestId = 这一笔随发送交给助手、助手写进账本 start 行的 id：看守只认带着它的那一轮（after 之后最新的那一轮可能是更早一笔放掉的发送起的）。
+   * 缺席 = 老版本记下的那一笔，账本里认不出哪一轮是它的。
    * 老版本读到不认识的键整条照用、写回时丢掉它：退回到不知道发过的样子
    */
-  sending?: { at: number; after: string | null };
+  sending?: { at: number; after: string | null; requestId?: string };
+  /**
+   * 这一轮是从账本认出来的（不是 start 回话里拿到的）：账本先有 start、包装进程后写输出文件，到这一刻（本机的钟）之前问到「没有输出」不算没起来。
+   * 老版本读到不认识的键丢掉它，照旧一见没有输出就判失败
+   */
+  startingUntil?: number;
   fixture?: true;
 }
 
@@ -116,7 +123,12 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
   const sendingRaw = raw["sending"];
   const sendingAt: unknown = typeof sendingRaw === "object" && sendingRaw !== null ? Reflect.get(sendingRaw, "at") : null;
   const sendingAfter: unknown = typeof sendingRaw === "object" && sendingRaw !== null ? Reflect.get(sendingRaw, "after") : undefined;
-  const sending = typeof sendingAt === "number" && Number.isFinite(sendingAt) && (sendingAfter === null || typeof sendingAfter === "string") ? { at: sendingAt, after: sendingAfter } : undefined;
+  const sendingRequest: unknown = typeof sendingRaw === "object" && sendingRaw !== null ? Reflect.get(sendingRaw, "requestId") : undefined;
+  const sending =
+    typeof sendingAt === "number" && Number.isFinite(sendingAt) && (sendingAfter === null || typeof sendingAfter === "string")
+      ? { at: sendingAt, after: sendingAfter, ...(typeof sendingRequest === "string" && sendingRequest !== "" ? { requestId: sendingRequest } : {}) }
+      : undefined;
+  const startingUntil = numOrNull(raw["startingUntil"]);
   return {
     id,
     parentId,
@@ -139,6 +151,7 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
       : { report: { message: reportMessage, consumed: typeof reportRaw === "object" && reportRaw !== null && Reflect.get(reportRaw, "consumed") === true } }),
     ...(agent === undefined ? {} : { agent }),
     ...(sending === undefined ? {} : { sending }),
+    ...(startingUntil === null ? {} : { startingUntil }),
     ...(raw["fixture"] === true ? { fixture: true as const } : {}),
   };
 }

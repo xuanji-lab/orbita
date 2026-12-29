@@ -25,6 +25,7 @@ import {
   type SidebarSelection,
 } from "./sidebar-selection.ts";
 import { api } from "../api";
+import { recheckRemoteConfig } from "../features/remote/config-recheck.ts";
 import { useExperimentalFeature } from "../experimental.ts";
 import { useFeature } from "../feature-switches.ts";
 import type { ChatSession } from "../features/chat/useChatSession";
@@ -45,7 +46,8 @@ import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sect
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds, type LinkedShareScope } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
-import { shareStateLine } from "./share-text.ts";
+import { sessionFailedLine, shareStateLine } from "./share-text.ts";
+import { remoteEmptyLine } from "../features/remote/config-unreadable.ts";
 import { linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
 import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
@@ -64,7 +66,7 @@ import {
   type SidebarInterconnectLayout,
   type UsagePetPref,
 } from "@shared/settings";
-import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, claimReveal, myRunStates, nextOpened, shownSide, sideChangeOrigin, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
+import { activeSideOf, linkedMarks, listTurns, localMarks, looseCardKey, looseCards, claimReveal, myRunStates, nextOpened, shownSide, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
 import { useSidebarSide, useTeamFolded } from "./use-sidebar-interconnect.ts";
 import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "../features/settings/settings-tabs.ts";
 import { describeList } from "../features/chat/load-state.ts";
@@ -341,24 +343,12 @@ export function Sidebar(props: {
   const cardsOn = teamCardsOn({ interconnectOn: interconnectOn && remote !== null, teamCount: teams?.teams.length ?? 0 });
   const [storedSide, setStoredSide] = useSidebarSide();
   const mainView = { remote: props.remoteChat.activeId, local: session.sessionId ?? session.opened?.id ?? null };
-  const activeSide = activeSideOf(mainView);
-  const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, active: activeSide });
-  const activeKey = activeKeyOf(mainView);
-  const openedMeta = session.sessions.find((m) => m.id === mainView.local) ?? session.opened;
-  const sideOrigin = sideChangeOrigin({
-    overlay: overlayOpen,
-    appMode: props.appMode,
-    openedKind: mainView.remote !== null || openedMeta == null ? null : openedMeta.kind === "chat" ? "chat" : "task",
-  });
-  const seenActiveKey = useRef<string | null | undefined>(undefined);
-  useEffect(() => {
-    const next = followedSide(seenActiveKey.current, activeKey, activeSide, side, sideOrigin);
-    seenActiveKey.current = activeKey;
-    if (next !== null) setStoredSide(next);
-  }, [activeKey]);
-  // 多选属于做出它的那张列表：切到另一边就结束（多选条收起，切回来也不剩勾选）
+  const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, open: activeSideOf(mainView) });
+  // 多选属于做出它的那张列表：切到另一边就结束（多选条收起，切回来也不剩勾选），在途的迁移回来也不再写它
+  const [list] = useState(listTurns);
   const [selectionSide, setSelectionSide] = useState(side);
   if (selectionSide !== side) {
+    list.next();
     setSelectionSide(side);
     setSelection(EMPTY_SELECTION);
     setMoveNote(null);
@@ -605,9 +595,11 @@ export function Sidebar(props: {
    * 在跑的会话被跳过不能是悄悄的。迁过去的那一组展开，让用户看到它们落在哪。
    */
   const moveBatch = (ids: readonly string[], target: string | null): void => {
+    const shown = list.start();
     void session
       .moveSessions(ids, target)
       .then((result) => {
+        if (!shown()) return;
         // 目标工作区在列表里找不到（菜单条目刚过期）：原因码经 IPC 回来，句子按语言拼
         if (result.failure !== undefined) {
           setMoveNote(t.sidebar.moveWorkspaceMissing(result.failure.workspaceId));
@@ -622,7 +614,9 @@ export function Sidebar(props: {
           );
         }
       })
-      .catch((cause: unknown) => setMoveNote(cause instanceof Error ? cause.message : String(cause)));
+      .catch((cause: unknown) => {
+        if (shown()) setMoveNote(cause instanceof Error ? cause.message : String(cause));
+      });
   };
   /** 一条任务（或其子会话）在跑：迁移会跳过它，弹窗里先灰掉 */
   const familyRunning = (id: string): boolean =>
@@ -1936,7 +1930,10 @@ function SharedSection(props: {
                 onAddMenuOpenChange: flow.onOpenChange,
               })}
           folded={folded}
-          onToggleFold={() => props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY))}
+          onToggleFold={() => {
+            if (folded) recheckRemoteConfig();
+            props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY));
+          }}
         />
         )}
       <SharedNaming flow={flow} />
@@ -1983,8 +1980,8 @@ function SharedSection(props: {
           </>
         ) : snapshot.workspaces.length === 0 ? (
           // 配了互联电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
-          <Empty icon="server" hint={t.remote.noneHint}>
-            {t.remote.noneYet}
+          <Empty icon="server" hint={snapshot.configUnreadable === true ? undefined : t.remote.noneHint}>
+            {remoteEmptyLine(snapshot.configUnreadable === true, t.remote.noneYet, t)}
           </Empty>
         ) : (
           snapshot.workspaces.map(sharedGroup)
@@ -2220,7 +2217,7 @@ function SharedWorkspaceGroup(props: {
       .then((result) => {
         if (result.ok) return;
         forget();
-        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+        props.onNote(sessionFailedLine(result, workspace.host, t), result.failure === "offline" ? workspace.host : undefined);
       })
       .catch((cause: unknown) => {
         forget();
@@ -2235,7 +2232,7 @@ function SharedWorkspaceGroup(props: {
           setDeletedIds((current) => new Set([...current, session.id]));
           return;
         }
-        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+        props.onNote(sessionFailedLine(result, workspace.host, t), result.failure === "offline" ? workspace.host : undefined);
       })
       .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause)));
   };
@@ -2784,7 +2781,15 @@ function SideSwitch(props: {
 }) {
   const t = useT();
   const segment = (value: SidebarSide, word: string, runs: RunMarks, notes: number): React.ReactNode => (
-    <button type="button" aria-pressed={props.side === value} onClick={() => props.onSide(value)} data-side={value}>
+    <button
+      type="button"
+      aria-pressed={props.side === value}
+      onClick={() => {
+        if (value === "linked") recheckRemoteConfig();
+        props.onSide(value);
+      }}
+      data-side={value}
+    >
       <span className="side-switch-word">{word}</span>
       <NotesAndRuns notes={notes} runs={runs} />
     </button>

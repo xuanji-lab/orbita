@@ -11,6 +11,7 @@ import type { ProviderDto } from "../../shared/provider.ts";
 import { pickerProviderOf, runnableProviderIds, type RemoteAgentChoice } from "../../shared/remote-agent.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { clampThinkingLevel, type ThinkingLevel } from "../../shared/thinking.ts";
+import { quoted } from "../remote/model-quote.ts";
 
 /**
  * 这个账号在那台互联电脑上的 Claude Code：usable（登录看不出来也算，同选模型菜单）；missing = 没装或登录过期；
@@ -78,7 +79,6 @@ export type RunnerPick =
   | { ok: true; runner: "own"; agent: OwnModelPick; reason: "named" | "model" | "session" }
   | { ok: false; error: string };
 
-const quoted = (text: string): string => JSON.stringify(text);
 
 function versionOf(id: string): number[] {
   return (id.match(/\d+/g) ?? []).map(Number);

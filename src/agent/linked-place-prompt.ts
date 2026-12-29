@@ -29,7 +29,7 @@ const EARLIER_STATE: Readonly<Record<LinkedSubEarlier["state"], string>> = {
 
 function earlierLine(entry: LinkedSubEarlier): string {
   const who = `${AGENT_NAME[entry.agent]}${entry.model === undefined ? "" : `, ${entry.model}`}`;
-  const title = entry.title === "" ? "" : ` "${entry.title}"`;
+  const title = entry.title === "" ? "" : ` "${oneLineName(entry.title)}"`;
   const text = entry.text === undefined ? "" : ` Its last answer: ${entry.text}`;
   return `- ${entry.sessionId} (${who})${title}: ${EARLIER_STATE[entry.state]}.${text}`;
 }

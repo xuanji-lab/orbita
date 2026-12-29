@@ -28,11 +28,32 @@ export class HelperTransportError extends Error {
 
 export class HelperCallError extends Error {
   readonly code: string;
+  /** 助手的原话（message 前面多了码） */
+  readonly detail: string;
   constructor(code: string, message: string) {
     super(`助手报错（${code}）：${message}`);
     this.name = "HelperCallError";
     this.code = code;
+    this.detail = message;
   }
+}
+
+/**
+ * 同一个意思的两个码：互联电脑上 Orbita 的一份记录在却读不出来，助手原样留着它、什么都没删。unreadable 是要据此删、收的命令回的，
+ * unreadable-file 是别的命令回的（helper.ts 的 unreadable_file / read_link_strict）。认它们只经这里
+ */
+const UNREADABLE_RECORD_CODES: ReadonlySet<string> = new Set(["unreadable", "unreadable-file"]);
+
+const SHARED_RECORD_PATH = /^~\/\.orbita-shared\/([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/?) (?:exists but )?could not be read/;
+
+/**
+ * 是这种错就回那份文件相对 ~/.orbita-shared 的路径（助手的原话里认不出就是 null，老助手如此）；不是回 null。
+ * 路径只收字母数字与 ._-/、不收 ..：它要原样显示给人看
+ */
+export function unreadableRecordOf(error: unknown): { file: string | null } | null {
+  if (!(error instanceof HelperCallError) || !UNREADABLE_RECORD_CODES.has(error.code)) return null;
+  const file = SHARED_RECORD_PATH.exec(error.detail)?.[1] ?? null;
+  return { file: file !== null && file.length <= 200 && !file.split("/").includes("..") ? file : null };
 }
 
 export function helperSha(source: string = HELPER_SOURCE): string {

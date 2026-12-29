@@ -179,8 +179,9 @@ describe("助手：开回合与收尾", { skip: POSIX_ONLY }, () => {
     return workDir;
   }
 
-  const start = (rig: TestRig, runner: string, dir: string) =>
+  const start = (rig: TestRig, runner: string, dir: string, requestId?: string) =>
     startAgentTurn(rig.exec, "local", {
+      ...(requestId === undefined ? {} : { requestId }),
       dir,
       sessionId: SID,
       prompt: "x",
@@ -202,6 +203,29 @@ describe("助手：开回合与收尾", { skip: POSIX_ONLY }, () => {
       assert.ok(installed.ok);
       await assert.rejects(start(rig, installed.name, outside), codeIs("unknown-workspace"));
       assert.equal(await exists(join(rig.home, ".orbita-shared", "agent", SID)), false);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("agent-start 带来的请求 id 记进账本的 start 行，turn-starts 原样回给认这一笔的交接", async () => {
+    const rig = await makeTestRig();
+    try {
+      const workDir = await prepare(rig);
+      const installed = await installRunner({ exec: rig.exec, target: "local", source: async () => runnerPackage("#!/bin/sh\ncat > /dev/null\n"), onState: () => undefined });
+      assert.ok(installed.ok);
+      const request = "5e5e5e5e-0000-4000-8000-0000000000a1";
+      const started = await start(rig, installed.name, workDir, request);
+      assert.ok(started.started);
+      const ledger = join(rig.home, ".orbita-shared", "ledger.jsonl");
+      const entries = async (): Promise<{ kind?: string; turnId?: string; requestId?: string }[]> =>
+        (await readFile(ledger, "utf8").catch(() => "")).split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as { kind?: string });
+      await waitFor(async () => (await entries()).some((entry) => entry.kind === "turn"), 20_000, "turn ended");
+      assert.equal((await entries()).find((entry) => entry.kind === "start")?.requestId, request);
+      const helper = await ensureHelper(rig.exec, "local");
+      const answer = (await callHelper(rig.exec, "local", helper, { cmd: "turn-starts", args: { sessionId: SID } })) as { turns: { turnId: string; requestId?: string }[]; requestIds?: boolean };
+      assert.equal(answer.requestIds, true);
+      assert.deepEqual(answer.turns.map((turn) => [turn.turnId, turn.requestId]), [[started.turnId, request]]);
     } finally {
       await rig.cleanup();
     }

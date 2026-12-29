@@ -544,3 +544,76 @@ describe("edit_bib —— 排序 / 对齐走写文件链路", () => {
     });
   });
 });
+
+describe("给模型的路径只占一行", () => {
+  /** 一条带换行、行分隔符、改写方向控制符的路径：换掉的地方成 U+FFFD，别的一字不动 */
+  const odd = (name: string): string => `/repo/p\n${name}\u2028x\u202ey`;
+  const shown = (name: string): string => `/repo/p\ufffd${name}\ufffdx\ufffdy`;
+  const assertOneLine = (text: string, names: readonly string[]): void => {
+    assert.doesNotMatch(text, /[\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+    for (const name of names) {
+      assert.ok(text.includes(shown(name)), `${name} 不在一行里：${text}`);
+      assert.ok(!text.split("\n").some((line) => line.startsWith(name)), `${name} 被拆到了新的一行`);
+    }
+  };
+
+  test("会话目录带换行：三件工具的 promptGuidelines 每条都只占一行", () => {
+    const { broker } = fakeBroker({ ok: true, result: baseResult({}) });
+    for (const tool of createLatexTools(broker, "session-1", { cwd: odd("CWD") })) {
+      for (const line of tool.promptGuidelines ?? []) assert.ok(!/[\n\r\u2028\u2029]/.test(line), `${tool.name}: ${line}`);
+    }
+    const [compile] = createLatexTools(broker, "session-1", { cwd: odd("CWD") });
+    assertOneLine((compile?.promptGuidelines ?? []).join("\n"), ["CWD"]);
+  });
+
+  test("编译回执：命令、cwd、根与声明它的文件、日志、产物、PDF、诊断的文件都只占一行；正常路径不变", async () => {
+    const text = await runTool({
+      ok: true,
+      result: baseResult({
+        status: "compile-error",
+        command: { executable: odd("EXE"), args: ["-pdf", odd("ARG")], source: "default", cwd: odd("CMDCWD") },
+        root: { path: odd("ROOT"), source: "magic", declaredBy: { file: odd("DECL"), line: 1 }, engine: "pdf", engineSource: "auto", outDir: "/repo/paper/build", outDirRelative: "build", jobname: null },
+        log: { path: odd("LOG"), bytes: 10, lines: 1, fresh: true, modifiedAt: null, parseTruncated: false },
+        outputs: [{ path: odd("OUT"), kind: "pdf", primary: true, fresh: true, pages: 1, bytes: 10, modifiedAt: null, fromLog: null }],
+        pdf: odd("PDF"),
+        pdfFresh: true,
+        diagnostics: [
+          { file: odd("ERRFILE"), line: 3, kind: "error", message: "Undefined control sequence.", raw: null },
+          { file: odd("LAYOUTFILE"), line: null, kind: "layout", message: "Overfull \\hbox", raw: null },
+        ],
+        omitted: { errors: 0, warnings: 0, layout: 0 },
+      }),
+    });
+    assertOneLine(text, ["EXE", "ARG", "CMDCWD", "ROOT", "DECL", "LOG", "OUT", "PDF", "ERRFILE"]);
+    const normal = await runTool({ ok: true, result: baseResult({ log: { path: "/repo/paper/build/main.log", bytes: 10, lines: 1, fresh: true, modifiedAt: null, parseTruncated: false } }) });
+    assert.match(normal, /Log: \/repo\/paper\/build\/main\.log — /);
+  });
+
+  test("没选出根：候选文件各占一行；请求被拒的原因也只占一行", async () => {
+    const text = await runTool({ ok: true, result: baseResult({ status: "no-main-file", candidates: [odd("CAND")] }) });
+    assertOneLine(text, ["CAND"]);
+    await assert.rejects(runTool({ ok: false, error: `dir not found: ${odd("REJECT")}` }), (error: unknown) => error instanceof Error && !/[\n\u2028]/.test(error.message));
+  });
+
+  test("缺包反查：缺的文件名与查询失败的原因都只占一行", async () => {
+    const outcomes = [
+      { ok: true, resolved: [{ missing: odd("STY"), packageName: null, distro: "texlive", installed: false, command: null, sudo: false, reason: "not-found" }] },
+      { ok: false, error: `kpsewhich failed:\n${odd("WHY")}` },
+    ];
+    for (const outcome of outcomes) {
+      const broker: LatexToolBroker = { request: async <T,>(): Promise<T> => outcome as T };
+      const tool = createLatexTools(broker, "session-1", { cwd: "/repo/paper" }).find((entry) => entry.name === "latex_packages");
+      const out = await execute(tool!, { missing: ["x.sty"] });
+      const first = (Array.isArray(out.content) ? out.content[0] : undefined) as { text?: string } | undefined;
+      const text = first?.text ?? "";
+      if (outcome.ok) assertOneLine(text, ["STY"]);
+      else assert.ok(!/[\n\u2028]/.test(text), text);
+    }
+  });
+
+  test("edit_bib：模型给的路径回显在错误里也只占一行", async () => {
+    const { broker } = fakeBroker({ ok: true, result: baseResult({}) });
+    const tool = createLatexTools(broker, "session-1", { cwd: "/repo/paper" }).find((entry) => entry.name === "edit_bib");
+    await assert.rejects(execute(tool!, { action: "sort", path: `${odd("BIB")}.txt` }), (error: unknown) => error instanceof Error && !/[\n\u2028]/.test(error.message) && error.message.includes(shown("BIB")));
+  });
+});

@@ -161,6 +161,23 @@ export async function installFakeClaude(rig: TestRig, recordPath: string): Promi
 
 export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 等一回合结束：先有它起过的凭据（.started，助手不删），再等 pid 文件不在。
+ * 只等「pid 不在」会在回合还没写出 pid 时当场放行——那时它还没开始，不是已经结束
+ */
+export async function waitTurnEnded(home: string, sessionId: string, turnId: string, timeoutMs: number, what: string): Promise<void> {
+  const runs = join(home, ".orbita-shared", "runs", sessionId);
+  const there = (path: string): Promise<boolean> =>
+    open(path, "r").then(
+      async (handle) => {
+        await handle.close();
+        return true;
+      },
+      () => false,
+    );
+  await waitFor(async () => (await there(join(runs, `${turnId}.started`))) && !(await there(join(runs, `${turnId}.pid`))), timeoutMs, what);
+}
+
 export async function waitFor(condition: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

@@ -67,7 +67,10 @@ export function localOutputsDeps(
 /** 这条会话（或它的子会话）此刻读不出日志：哪一项都不知道，index 原样留着 */
 export const DIGEST_UNKNOWN: MissingOutput = { id: "digest-unknown", missing: "unknown" };
 
-/** 可能还有读不出 meta 的子会话：互联电脑上 index 里对不上的那些一项都不少，读得到的照常传 */
+/**
+ * 可能还有读不出 meta 的子会话：index 里记在子会话名下（by 不是 null）、又对不上的那些一项都不少；这条会话自己的（by 为 null）照常对账，
+ * 读得到的照常传
+ */
 export const CHILDREN_UNKNOWN: MissingOutput = { id: "children-unknown", missing: "unknown" };
 
 export function outputIdOf(path: string): string {
@@ -187,13 +190,19 @@ export interface FilesSyncResult {
   index: MirrorFilesIndex | null;
   /** 这一轮上传了多少字节的内容（调用方据此控制一轮的总量） */
   uploaded: number;
+  /** 新的产出里因为 index 满了（留着的占满 MIRROR_FILES_MAX）这一轮没进 index、没传的个数 */
+  leftOut: number;
+  /** 只因 CHILDREN_UNKNOWN 才留着的项数：没有它，这几项这一轮就从 index 里去掉了 */
+  heldBack?: number;
 }
 
 /**
  * 一条副本的产出对一次账。call 抛出的错原样往外抛（连不上、助手拒了由调用方按关联级处理）。
  * 助手按新 index 删掉它没提到的内容，所以 index 里少一项只能是因为确知它不该在了（missing = known、或不再是产出）：
  * 读不出来、算不出 sha256、传到一半变了的，沿用互联电脑上记着的那一项（没记过的这一轮不写，下一轮再试）；
- * 有读不出来、又对不上 index 里哪一项的，index 里没被确知去掉的一项都不少。那样凑出来超过 MIRROR_FILES_MAX 就这一轮不换 index。
+ * 有读不出来、又对不上 index 里哪一项的，index 里没被确知去掉的一项都不少。
+ * 一共至多 MIRROR_FILES_MAX 项：index 里已有、这一轮留着的（含读不出来留着的）先占位，新的产出按顺序填剩下的位置，
+ * 填不下的这一轮不传、不进 index（leftOut），等位置空出来；已有项的更新与确知不在了的照常换。
  * budget = 这一轮还能传多少字节；超了的文件这一轮不传、index 不提交——返回 index 为 null，调用方下一轮再来
  */
 export async function syncSessionFiles(input: {
@@ -206,8 +215,14 @@ export async function syncSessionFiles(input: {
   const { local, cloud, call } = input;
   const entries: MirrorFileEntry[] = [];
   const placed = new Set<string>();
-  const known = new Set<string>();
-  let unsure = false;
+  const cloudIds = new Set((cloud?.files ?? []).map((entry) => entry.id));
+  const known = new Set(local.flatMap((file) => (file.missing === "known" ? [file.id] : [])));
+  const childrenUnsure = local.some((file) => file.id === CHILDREN_UNKNOWN.id);
+  const unsure = local.some((file) => file.missing === "unknown" && file.id !== CHILDREN_UNKNOWN.id && !cloudIds.has(file.id));
+  const listed = new Set(local.flatMap((file) => (file.missing === "known" || file.id === CHILDREN_UNKNOWN.id ? [] : [file.id])));
+  const staying = (cloud?.files ?? []).filter((entry) => !known.has(entry.id) && (listed.has(entry.id) || unsure || (childrenUnsure && entry.by !== null))).length;
+  let room = MIRROR_FILES_MAX - staying;
+  let leftOut = 0;
   const keepPrevious = (id: string): boolean => {
     const previous = cloud?.files.find((entry) => entry.id === id);
     if (previous === undefined || placed.has(id)) return false;
@@ -219,9 +234,15 @@ export async function syncSessionFiles(input: {
   let uploaded = 0;
   for (const file of local) {
     if (file.missing !== undefined) {
-      if (file.missing === "known") known.add(file.id);
-      else if (!keepPrevious(file.id)) unsure = true;
+      if (file.missing === "unknown" && file.id !== CHILDREN_UNKNOWN.id) keepPrevious(file.id);
       continue;
+    }
+    if (!cloudIds.has(file.id)) {
+      if (room <= 0) {
+        leftOut += 1;
+        continue;
+      }
+      room -= 1;
     }
     if (file.size > MIRROR_FILE_MAX_BYTES) {
       entries.push({ id: file.id, name: file.name, kind: file.kind, size: file.size, mtime: file.mtime, sha256: null, by: file.by });
@@ -237,7 +258,7 @@ export async function syncSessionFiles(input: {
       }
     }
     if (!present.has(digest)) {
-      if (uploaded + file.size > input.budget && uploaded > 0) return { index: null, uploaded };
+      if (uploaded + file.size > input.budget && uploaded > 0) return { index: null, uploaded, leftOut };
       const sent = await uploadFile(input.sessionId, file, digest, call);
       if (!sent) {
         keepPrevious(file.id);
@@ -249,13 +270,21 @@ export async function syncSessionFiles(input: {
     entries.push({ id: file.id, name: file.name, kind: file.kind, size: file.size, mtime: file.mtime, sha256: digest, by: file.by });
     placed.add(file.id);
   }
-  if (unsure) for (const entry of cloud?.files ?? []) if (!placed.has(entry.id) && !known.has(entry.id)) entries.push(entry);
-  if (entries.length > MIRROR_FILES_MAX) return { index: cloud ?? null, uploaded };
-  if (cloud !== undefined && sameEntries(cloud.files, entries)) return { index: cloud, uploaded };
-  if (cloud === undefined && entries.length === 0) return { index: { v: 1, files: [] }, uploaded };
+  let heldBack = 0;
+  for (const entry of cloud?.files ?? []) {
+    if (placed.has(entry.id) || known.has(entry.id)) continue;
+    if (unsure) entries.push(entry);
+    else if (childrenUnsure && entry.by !== null) {
+      entries.push(entry);
+      heldBack += 1;
+    }
+  }
+  const held = heldBack > 0 ? { heldBack } : {};
+  if (cloud !== undefined && sameEntries(cloud.files, entries)) return { index: cloud, uploaded, leftOut, ...held };
+  if (cloud === undefined && entries.length === 0) return { index: { v: 1, files: [] }, uploaded, leftOut };
   const data = await call("mirror-files-set", { sessionId: input.sessionId, files: entries });
   const index = parseMirrorFilesIndex({ v: 1, files: typeof data === "object" && data !== null ? Reflect.get(data, "files") : [] });
-  return { index: index ?? { v: 1, files: entries }, uploaded };
+  return { index: index ?? { v: 1, files: entries }, uploaded, leftOut, ...held };
 }
 
 function sameEntries(a: readonly MirrorFileEntry[], b: readonly MirrorFileEntry[]): boolean {
