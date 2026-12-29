@@ -453,8 +453,8 @@ export interface CloudUnlinkArgs {
 }
 
 /**
- * deleted = 互联电脑上的副本已经删了；false = 连不上，记下了，连上之后再删（这期间状态是 pending-unlink）。
- * 本来就没共享时也回 ok（deleted: true），幂等。
+ * deleted = 互联电脑上的副本已经删了；false = 记下了、还没删（连不上、那台回了错、本机的 remote.json 读不出来……），
+ * 之后再删（有运行时的这期间状态是 pending-unlink）。读得出的 remote.json 里本来就没有这条共享时也回 ok（deleted: true），幂等。
  */
 export type CloudUnlinkResult = { ok: true; deleted: boolean };
 
@@ -470,10 +470,16 @@ export type CloudLinkFailure =
   | { reason: "offline"; unreachable: CloudUnreachable; detail: string }
   | { reason: "no-name"; detail: string }
   | { reason: "helper"; detail: string }
+  /** 互联电脑上 Orbita 的一份记录（这份共享的、挪开的评论的……）读不出来（助手回 unreadable）：那边原样留着 */
+  | { reason: "damaged"; detail: string }
   /** 本机这边：盘满了、没有权限、别的（读写本机的文件、改写内容时出的错） */
   | { reason: "local"; cause: CloudLocalCause; detail: string };
 
-export type CloudLocalCause = "no-space" | "no-permission" | "other";
+/**
+ * session-unreadable：有一条会话的记录读不出来；comments-unsaved：收回的评论没能确认存进本机；config-damaged：remote.json 读不出来；
+ * intents-unreadable：本机记着的「停止共享」读不出来，这条先暂停，等用户确认（立即同步）或停止共享
+ */
+export type CloudLocalCause = "no-space" | "no-permission" | "session-unreadable" | "comments-unsaved" | "config-damaged" | "intents-unreadable" | "other";
 
 export interface CloudLinkView {
   localWorkspaceId: string;
@@ -493,7 +499,7 @@ export interface CloudLinkView {
    * 与 state 独立：synced 也可能带着它
    */
   rejectedSessions: number;
-  /** state 为 failing 时才不是 null；pending-unlink 时只带本机这边的失败（local），连不上照旧不带 */
+  /** state 为 failing 时才不是 null；pending-unlink 时连不上不带（那一行说等连上），别的失败照带 */
   failure: CloudLinkFailure | null;
 }
 
