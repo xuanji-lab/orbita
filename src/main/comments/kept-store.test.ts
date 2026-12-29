@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { NoteAnchor, RemoteNote } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import { sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import { KeptCommentStore, type KeptLink } from "./kept-store.ts";
 
 const ME = "a".repeat(32);
@@ -231,6 +232,30 @@ describe("经引用会话的评论：主人本机留一份", () => {
       assert.deepEqual((await r.reopen().list(REFERRED)).map((e) => e.note.id), [ROOT.id]);
     } finally {
       await r.cleanup();
+    }
+  });
+});
+
+describe("经引用会话的评论：引用者单独共享 + 所在工作区共享、通往同一处", () => {
+  const SINGLE = "lk-2222222222222222";
+  const single = keptLink({ localWorkspaceId: sessionLinkKey(REFERRER), linkId: SINGLE });
+  const onSingle = (over: Partial<RemoteNote> = {}) => note({ link: SINGLE, ...over });
+
+  test("副本只在单独共享的那条：那里的串记下、挂着，再看一次也不变；队友撤回了才删（两条关联先后不论）", async () => {
+    for (const links of [[keptLink(), single], [single, keptLink()]]) {
+      const r = await rig();
+      try {
+        const root = onSingle();
+        const reply = onSingle({ id: "00000000000000a2", from: { id: JORDAN, name: "jordan" }, thread: root.id, re: root.id, at: 20 });
+        await r.store.observe({ snapshot: snapshotWith([root, reply]), links, metas: quoting });
+        await r.store.observe({ snapshot: snapshotWith([root, reply]), links, metas: quoting });
+        const list = await r.store.list(REFERRED);
+        assert.deepEqual(list.map((entry) => [entry.note.id, entry.linkId, entry.attached]), [[root.id, SINGLE, true], [reply.id, SINGLE, true]]);
+        await r.store.observe({ snapshot: snapshotWith([root]), links, metas: quoting });
+        assert.deepEqual((await r.store.list(REFERRED)).map((entry) => entry.note.id), [root.id]);
+      } finally {
+        await r.cleanup();
+      }
     }
   });
 });

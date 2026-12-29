@@ -1,7 +1,7 @@
 /**
  * 一条会话的菜单（侧栏那一行的「⋮」）。这里只拼菜单项（纯函数，可测）；状态与副作用在 use-session-menu.ts。
  */
-import { referredByLink } from "../../../shared/cloud-mirror.ts";
+import { copyLinkOfView, referredByLink } from "../../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "@shared/remote-setup";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
 import type { CloudTeams } from "@shared/remote-team";
@@ -68,10 +68,7 @@ export interface SessionMenuInput {
 
 /** 被共享着的会话引用、开给了同伴的会话 id（停止共享中的关联不算） */
 export function referredSessionIds(sessions: readonly SessionMeta[], links: readonly CloudLinkView[]): ReadonlySet<string> {
-  const byLink = referredByLink(
-    sessions,
-    links.map((link) => ({ localWorkspaceId: link.localWorkspaceId, linkId: link.linkId, pendingUnlink: link.state === "pending-unlink" })),
-  );
+  const byLink = referredByLink(sessions, links.map(copyLinkOfView));
   return new Set([...byLink.values()].flatMap((ids) => [...ids]));
 }
 

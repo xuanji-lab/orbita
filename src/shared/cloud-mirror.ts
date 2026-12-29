@@ -87,13 +87,12 @@ export function mirrorWorkspaceOf(meta: SessionMeta): string | null {
 }
 
 /**
- * 归档与否不论。上传侧（main/remote/mirror.ts）与共享前的「将上传多少条」（renderer）
- * 用同一条，两边的数对得上。linkId 是这次共享关联的 id（还没共享时是 null）：
- * 聊天只认放进来时记下的那一次关联；单独共享的那条（sessionLinkKey）只看它能不能单独成一份副本
+ * 一条关联按自己的规矩收不收这条会话，归档与否不论：聊天只认放进来时记下的那一次关联（linkId）。
+ * 不回答「副本在哪」（同处两条、停止共享中、单独共享后又留在本地），那是 copyLinksOf；只有它调这里（copy-links-callers.test.ts 守着）
  */
 export function isMirroredSession(meta: SessionMeta, localWorkspaceId: string, linkId: string | null): boolean {
   if (meta.parentId !== undefined || meta.backstage !== undefined) return false;
-  if (localWorkspaceId === sessionLinkKey(meta.id)) return standalone(meta);
+  if (localWorkspaceId === sessionLinkKey(meta.id)) return isStandaloneSession(meta);
   if (meta.kind === "chat") return linkId !== null && meta.sharedTo?.workspaceId === localWorkspaceId && meta.sharedTo.linkId === linkId;
   return meta.workspaceId === localWorkspaceId && meta.keepLocal !== true && rootSessions([meta]).length === 1;
 }
@@ -125,13 +124,18 @@ export interface CopyLink extends ReferenceLinkAt {
  */
 export function copyLinksOf<L extends CopyLink>(meta: SessionMeta, links: readonly L[]): L[] {
   const out: L[] = [];
-  const single = links.find((candidate) => candidate.localWorkspaceId === sessionLinkKey(meta.id));
+  const single = linkFor(links, sessionLinkKey(meta.id));
   if (single !== undefined && !single.pendingUnlink && meta.keepLocal !== true && isMirroredSession(meta, single.localWorkspaceId, single.linkId)) out.push(single);
   const workspaceId = mirrorWorkspaceOf(meta);
-  const link = workspaceId === null ? undefined : links.find((candidate) => candidate.localWorkspaceId === workspaceId);
+  const link = workspaceId === null ? undefined : linkFor(links, workspaceId);
   const samePlace = single !== undefined && link !== undefined && single.computerId === link.computerId && single.cloudWorkspaceId === link.cloudWorkspaceId;
   if (link !== undefined && !link.pendingUnlink && !samePlace && isMirroredSession(meta, link.localWorkspaceId, link.linkId)) out.push(link);
   return out;
+}
+
+/** 同一个本机键下旧关联还在停止共享、新关联已经共享上时，算新的那条 */
+function linkFor<L extends ReferenceLink>(links: readonly L[], localWorkspaceId: string): L | undefined {
+  return links.find((candidate) => candidate.localWorkspaceId === localWorkspaceId && !candidate.pendingUnlink) ?? links.find((candidate) => candidate.localWorkspaceId === localWorkspaceId);
 }
 
 /** 关联视图（remote-setup.ts 的 CloudLinkView）在 copyLinksOf 里的样子，视图的别的字段原样带着 */
@@ -139,8 +143,8 @@ export function copyLinkOfView<V extends Omit<CopyLink, "pendingUnlink"> & { sta
   return { ...view, pendingUnlink: view.state === "pending-unlink" };
 }
 
-/** 能单独成一份副本的会话：根会话，或用户自己开的聊天（子会话、幕后会话都不算） */
-function standalone(meta: SessionMeta): boolean {
+/** 能单独成一份副本的会话：根会话，或用户自己开的聊天（子会话、幕后会话都不算）。单独共享之前问的就是它 */
+export function isStandaloneSession(meta: SessionMeta): boolean {
   if (meta.kind === "chat") return meta.parentId === undefined && meta.backstage === undefined;
   return rootSessions([meta]).length === 1;
 }
@@ -168,13 +172,13 @@ function ownOn<L extends ReferenceLinkAt>(meta: SessionMeta, links: readonly L[]
 }
 
 /**
- * 被引用而开给同伴的会话（自己不归任何共享关联、也没留在本地）：上传侧与输入框、侧栏用同一条，两边说的对得上。
- * - 引用它的会话本身在上传（isMirroredSession，关联不在停止共享中），且那条会话的 meta.openedRefs 里有它；
+ * 被引用而开给同伴的会话（自己不归任何共享关联、也没留在本地）：上传侧与输入框、侧栏、评论用同一条，几边说的对得上。
+ * - 引用它的会话的副本在哪（copyLinksOf），它就随那几条关联上传，且那条会话的 meta.openedRefs 里有它；
  * - 它能单独成一份副本、没留在本地（聊天被用户收回过也记作留在本地）；
  * - 它自己不归共享关联（归的话：同一台互联电脑上它本来就在，另一台的从不经引用打开）。
  * 回 linkLocalWorkspaceId → 要随这条关联上传的被引用会话 id
  */
-export function referredByLink(metas: readonly SessionMeta[], links: readonly ReferenceLink[]): Map<string, Set<string>> {
+export function referredByLink(metas: readonly SessionMeta[], links: readonly CopyLink[]): Map<string, Set<string>> {
   const byId = new Map(metas.map((meta) => [meta.id, meta]));
   const out = new Map<string, Set<string>>();
   for (const meta of metas) {
@@ -186,10 +190,9 @@ export function referredByLink(metas: readonly SessionMeta[], links: readonly Re
       out.set(link.localWorkspaceId, set);
     }
   }
-  for (const link of links) {
-    if (link.pendingUnlink) continue;
-    for (const referrer of metas) {
-      if (referrer.openedRefs === undefined || referrer.keepLocal === true || !isMirroredSession(referrer, link.localWorkspaceId, link.linkId)) continue;
+  for (const referrer of metas) {
+    if (referrer.openedRefs === undefined) continue;
+    for (const link of copyLinksOf(referrer, links)) {
       for (const id of referrer.openedRefs) {
         const target = byId.get(id);
         if (target === undefined || !isReferableSession(target, links)) continue;
@@ -204,7 +207,7 @@ export function referredByLink(metas: readonly SessionMeta[], links: readonly Re
 
 /** 被引用时能不能经引用上传（links = 全部共享关联，含停止共享中的） */
 export function isReferableSession(meta: SessionMeta, links: readonly ReferenceLink[]): boolean {
-  return meta.keepLocal !== true && standalone(meta) && ownLinks(meta, links).length === 0;
+  return meta.keepLocal !== true && isStandaloneSession(meta) && ownLinks(meta, links).length === 0;
 }
 
 /**
@@ -221,11 +224,11 @@ export function referenceVerdict(input: {
   target: SessionMeta;
   /** 这条消息所在会话的那条关联要去的互联电脑 */
   computerId: string;
-  links: readonly ReferenceLinkAt[];
+  links: readonly CopyLink[];
   metas: readonly SessionMeta[];
 }): ReferenceVerdict {
   const { target, computerId, links } = input;
-  if (!standalone(target)) return "unavailable";
+  if (!isStandaloneSession(target)) return "unavailable";
   const own = ownOn(target, links, computerId);
   if (own === "elsewhere") return "elsewhere";
   if (target.keepLocal === true) return "kept-local";
@@ -237,21 +240,19 @@ export function referenceVerdict(input: {
 
 /**
  * 发送时用户在输入框上方留着「开给队友」的那些会话，主进程据实再判一次（不信界面）：
- * 写的会话此刻在上传（关联不在停止共享中）、目标在、不是写的会话本身，判定为 opens / already 的记下；
+ * 写的会话的副本此刻有地方放（copyLinksOf 的第一处，同输入框的 writingLink）、目标在、不是写的会话本身，判定为 opens / already 的记下；
  * kept-local 的是用户特意打开的，记下并改回不留在本地。别的（另一台、子会话、停止共享中、不认识的 id）丢掉。
  */
 export function openableOnSend(input: {
   writing: SessionMeta | null;
   ids: readonly string[];
-  links: readonly ReferenceLinkAt[];
+  links: readonly CopyLink[];
   metas: readonly SessionMeta[];
 }): { open: string[]; unkeep: string[] } {
   const none = { open: [], unkeep: [] };
   const writing = input.writing;
-  // 单独共享过、之后又设成留在本地的：那条关联还在，副本已经不传（copyLinksOf）
-  if (writing === null || writing.keepLocal === true) return none;
-  const link = input.links.find((candidate) => !candidate.pendingUnlink && isMirroredSession(writing, candidate.localWorkspaceId, candidate.linkId));
-  if (link === undefined) return none;
+  const link = writing === null ? undefined : copyLinksOf(writing, input.links)[0];
+  if (writing === null || link === undefined) return none;
   const byId = new Map(input.metas.map((meta) => [meta.id, meta]));
   const open: string[] = [];
   const unkeep: string[] = [];
@@ -280,11 +281,11 @@ export function openableOnSend(input: {
 export function linkedReferenceVerdict(input: {
   target: SessionMeta;
   computerId: string;
-  links: readonly ReferenceLinkAt[];
+  links: readonly CopyLink[];
   metas: readonly SessionMeta[];
 }): ReferenceVerdict {
   const { target, computerId, links } = input;
-  if (!standalone(target)) return "unavailable";
+  if (!isStandaloneSession(target)) return "unavailable";
   const own = ownOn(target, links, computerId);
   if (own === "elsewhere") return "elsewhere";
   const there = links.filter((link) => link.computerId === computerId && !link.pendingUnlink);
@@ -302,7 +303,7 @@ export function linkedReferenceVerdict(input: {
 export function linkedOpenOnSend(input: {
   target: SessionMeta;
   computerId: string;
-  links: readonly ReferenceLinkAt[];
+  links: readonly CopyLink[];
   metas: readonly SessionMeta[];
   open: boolean;
 }): { linkId: string | null; unkeep: boolean } {

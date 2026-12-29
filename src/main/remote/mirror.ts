@@ -25,11 +25,10 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   copyLinksOf,
-  isMirroredSession,
   isReferableSession,
+  isStandaloneSession,
   linkedOpenOnSend,
   MIRROR_FILES_MAX,
-  mirrorWorkspaceOf,
   MIRROR_OWNER_ONLINE_MS,
   openableOnSend,
   parseMirrorFilesIndex,
@@ -38,8 +37,8 @@ import {
   sessionLinkKey,
   sessionOfLinkKey,
   type MirrorFilesIndex,
+  type CopyLink,
   type MirrorSource,
-  type ReferenceLinkAt,
 } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
@@ -717,11 +716,12 @@ export class MirrorService {
     return out;
   }
 
-  private referenceLinks(): ReferenceLinkAt[] {
+  private referenceLinks(): CopyLink[] {
     return [...this.runtimes.values()].map((rt) => ({
       localWorkspaceId: rt.link.localWorkspaceId,
       linkId: rt.link.linkId,
       computerId: rt.link.computerId,
+      cloudWorkspaceId: rt.link.cloudWorkspaceId,
       pendingUnlink: rt.link.pendingUnlink,
     }));
   }
@@ -815,6 +815,7 @@ export class MirrorService {
       const name = typeof data === "object" && data !== null ? Reflect.get(data, "workspaceName") : null;
       workspaceName = typeof name === "string" ? name : "";
       if (parseMirrorLink(typeof data === "object" && data !== null ? Reflect.get(data, "link") : null) === null) {
+        await this.withdrawNewLink(host, { linkId, ownerId: host.me.id });
         return { ok: false, failure: "invalid", detail: "mirror-link returned an unexpected shape" };
       }
     } catch (error) {
@@ -870,7 +871,7 @@ export class MirrorService {
   }
 
   /** 刚建、还没传过任何东西的关联在互联电脑上删掉；删不成只记日志：那里只有一个没有副本的空关联 */
-  private async withdrawNewLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
+  private async withdrawNewLink(host: RemoteHostConfig, link: Pick<RemoteLinkConfig, "linkId" | "ownerId">): Promise<void> {
     try {
       await this.call(null, host, "mirror-unlink", { linkId: link.linkId, identityId: link.ownerId, known: [] });
     } catch (error) {
@@ -878,7 +879,7 @@ export class MirrorService {
     }
   }
 
-  /** 已记进 remote.json 的新关联不要了：记成停止共享，运行时删掉互联电脑上那个、再从 remote.json 里去掉；记不成就当场删 */
+  /** remote.json 记不成停止共享时，它里面留着的是一条照常共享的关联：只有 remote-unlinks.json 里的意图能拦住下次 start 把它接上 */
   private async abandonLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
     let next: RemoteConfig;
     try {
@@ -887,8 +888,12 @@ export class MirrorService {
         links: current.links.map((existing) => (existing.linkId === link.linkId ? { ...existing, pendingUnlink: true } : existing)),
       }));
     } catch (error) {
-      console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}）`);
+      console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}`);
+      await this.recordUnlinkIntent(link.localWorkspaceId).catch((intentError: unknown) =>
+        console.error(`[mirror] 没共享成的关联 ${link.linkId} 在 ${this.intentsPath()} 也记不下，下次启动会把它当照常共享接上`, intentError),
+      );
       await this.withdrawNewLink(host, link);
+      this.retryStartLater();
       return;
     }
     if (this.stopped || !this.deps.interconnect.on() || this.runtimes.has(link.localWorkspaceId)) return;
@@ -912,16 +917,12 @@ export class MirrorService {
     }
   }
 
-  /** 单独共享一条会话之前：它在、能单独成一份副本、没有随所在的工作区（或放进的工作区）共享着 */
+  /** 单独共享一条会话之前：它在、能单独成一份副本、此刻没有副本在别的关联里（随所在的工作区、或放进的工作区共享着） */
   private async singleProblem(sessionId: string): Promise<string | null> {
     const meta = (await this.deps.sessions.list()).find((candidate) => candidate.id === sessionId);
     if (meta === undefined) return `no local session ${sessionId}`;
-    if (!isMirroredSession(meta, sessionLinkKey(sessionId), null)) return "only a root session can be shared on its own";
-    const workspaceId = mirrorWorkspaceOf(meta);
-    const own = workspaceId === null ? undefined : this.runtimes.get(workspaceId);
-    if (own !== undefined && !own.link.pendingUnlink && isMirroredSession(meta, own.link.localWorkspaceId, own.link.linkId)) {
-      return "this session is already shared with its workspace";
-    }
+    if (!isStandaloneSession(meta)) return "only a root session can be shared on its own";
+    if (this.ownLinks(meta).size > 0) return "this session is already shared with its workspace";
     return null;
   }
 
