@@ -257,7 +257,16 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       const sub = await callHelper<{ sessionId: string; turnId: string }>(rig.exec, "local", ctx.helper, { cmd: "sub-start", args: { parentId: PARENT, agent: "claude-code", task: "慢活", model: "haiku" } });
       release();
       await waitEnd(rig, PARENT, first.turnId);
-      const still = (await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId);
+      // 子会话的会话文件可能还没写出来：等它进了名单再看它的状态
+      let still: ListedSession | undefined;
+      await waitFor(
+        async () => {
+          still = (await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId);
+          return still !== undefined;
+        },
+        20_000,
+        "the sub-session shows up in the list",
+      );
       assert.equal(still?.sub?.state, "running", "the sub-session outlives the parent's turn");
       const second = await start(rig, ctx, PARENT, "怎样了", model.url, [CLAUDE]);
       assert.ok(second.started);
