@@ -144,13 +144,44 @@ describe("只有我看得到的评论：存在这台电脑上", () => {
     });
   });
 
-  test("确认只认重新读盘读得到的：内存里有、盘上那份已经不是它了（被换掉、坏了）就不算收下", async () => {
+  test("内存里有、盘上没有（文件被换掉、删掉、坏了）：再收一次就写回去，写成了才确认，不用重启", async () => {
     await withStore(async (store, path) => {
       await store.keep([copy({})]);
       await writeFile(path, JSON.stringify({ version: 1, items: [] }));
-      assert.deepEqual([...(await store.keep([copy({})]))], [], "内存里已经有它所以不写；盘上没有就不确认");
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"], "盘上那份被换掉了：照内存写回");
+      assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id), ["00000000000000aa"]);
+      await rm(path);
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"], "文件没了：写回");
       await writeFile(path, "{坏了");
-      assert.deepEqual([...(await store.keep([copy({})]))], []);
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"], "坏了：原件留在旁边，照内存写回");
+      assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id), ["00000000000000aa"]);
+    });
+  });
+
+  test("盘上缺、这次又写不进去：不确认；写得进去的那一次才确认", async () => {
+    await withStore(async (store, path) => {
+      await store.keep([copy({})]);
+      await rm(path);
+      await mkdir(path);
+      await assert.rejects(store.keep([copy({})]), "读不出盘上那份：不写、不确认");
+      await rm(path, { recursive: true });
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"]);
+    });
+  });
+
+  test("写下去、读回来没有的（这份读不回来）不确认", async () => {
+    await withStore(async (store) => {
+      assert.deepEqual([...(await store.keep([copy({ id: "00000000000000bb", text: "\u0000" }), copy({})]))], ["00000000000000aa"]);
+      assert.deepEqual([...(await store.keep([copy({ id: "00000000000000bb", text: "\u0000" })]))], []);
+    });
+  });
+
+  test("盘上都在：不重写", async () => {
+    await withStore(async (store, _path, changed) => {
+      await store.keep([copy({})]);
+      changed.length = 0;
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"]);
+      assert.deepEqual(changed, [], "没写就不通知");
     });
   });
 

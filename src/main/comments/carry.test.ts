@@ -312,7 +312,7 @@ describe("keepTakenBack：删副本前助手回的评论存进本机", () => {
     }
   });
 
-  test("真的 LocalCommentStore：回的是读盘确认的 id——写不进去就抛；内存里有、盘上那份已经没有它就不确认", async () => {
+  test("真的 LocalCommentStore：回的是读盘确认的 id——写不进去就抛；内存里有、盘上那份已经没有它：这次写回去再确认（停止共享重试不用重启）", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-carry-disk-"));
     const path = join(dir, "c.json");
     try {
@@ -323,7 +323,11 @@ describe("keepTakenBack：删副本前助手回的评论存进本机", () => {
       await rm(path, { recursive: true });
       assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], ["00000000000000b1"]);
       await writeFile(path, JSON.stringify({ version: 1, items: [] }));
-      assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], [], "内存里有，盘上没有：不交给助手删");
+      for (let round = 1; round <= 3; round += 1) {
+        await writeFile(path, JSON.stringify({ version: 1, items: [] }));
+        assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], ["00000000000000b1"], `第 ${String(round)} 次：内存里有、盘上没有，写回去了才交给助手删`);
+        assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id), ["00000000000000b1"]);
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
