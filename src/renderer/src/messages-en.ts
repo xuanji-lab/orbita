@@ -6799,6 +6799,8 @@ export const en = {
     newShared: "New workspace",
     actionNewShared: "create a workspace",
     noneYet: "No workspaces on the linked computers yet.",
+    /** remote.json 在却读不出来：侧栏、共享菜单、设置页那几句「还没有」都换成这一句（config-unreadable.ts） */
+    configUnreadable: "This computer's interconnect settings (remote.json) can't be read. Fix or move the file to continue.",
     me: "Me",
     unsigned: "Unsigned",
     unsignedTip: "Opened through Orca or the command line; no name on record",

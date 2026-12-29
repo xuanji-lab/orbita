@@ -46,6 +46,7 @@ import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds, type LinkedShareScope } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
 import { sessionFailedLine, shareStateLine } from "./share-text.ts";
+import { remoteEmptyLine } from "../features/remote/config-unreadable.ts";
 import { linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
 import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
@@ -1975,8 +1976,8 @@ function SharedSection(props: {
           </>
         ) : snapshot.workspaces.length === 0 ? (
           // 配了互联电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
-          <Empty icon="server" hint={t.remote.noneHint}>
-            {t.remote.noneYet}
+          <Empty icon="server" hint={snapshot.configUnreadable === true ? undefined : t.remote.noneHint}>
+            {remoteEmptyLine(snapshot.configUnreadable === true, t.remote.noneYet, t)}
           </Empty>
         ) : (
           snapshot.workspaces.map(sharedGroup)

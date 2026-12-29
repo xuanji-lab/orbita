@@ -135,7 +135,7 @@ export function WorkspaceShare(props: {
     <Menu
       items={
         link === undefined
-          ? workspaceShareItems({ targets: props.remote.workspaces, computers, busy, note }, t, { share, openSettings: props.onOpenCloudSettings })
+          ? workspaceShareItems({ targets: props.remote.workspaces, computers, busy, note, configUnreadable: props.remote.configUnreadable === true }, t, { share, openSettings: props.onOpenCloudSettings })
           : linkedItems(link)
       }
       align="end"

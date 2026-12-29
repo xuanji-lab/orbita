@@ -11,7 +11,6 @@ import { HandoffStore } from "./handoff/store.ts";
 import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten } from "./remote/config.ts";
 import { PendingAdditionsStore } from "./remote/pending-additions.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
-import { makeTestRig, POSIX_ONLY } from "./remote/test-rig.ts";
 import { TeamStore } from "./remote/team-store.ts";
 import { readStoreFile } from "./store-file.ts";
 
@@ -228,7 +227,7 @@ describe("每份本机账：读不出来不写，坏了留原件再当空", () =
   });
 });
 
-describe("remote.json 读不出来：自动的写回一律不写，用户亲手改才写", () => {
+describe("remote.json 读不出来：谁都不写，用户亲手加电脑也一样", () => {
   test("坏了：读出空配置、原件留着；mutate 拒写，原文件不变", async () => {
     await withDir(async (dir) => {
       const path = join(dir, "remote.json");
@@ -242,7 +241,7 @@ describe("remote.json 读不出来：自动的写回一律不写，用户亲手�
     });
   });
 
-  test("拒写的那一次不通知写后的听众；亲手加的那一次通知", async () => {
+  test("拒写的那一次不通知写后的听众；移走之后写的那一次通知", async () => {
     await withDir(async (dir) => {
       const path = join(dir, "remote.json");
       await writeFile(path, "{ 坏的", "utf8");
@@ -253,7 +252,8 @@ describe("remote.json 读不出来：自动的写回一律不写，用户亲手�
       try {
         await assert.rejects(mutateRemoteConfig(path, (config) => config), /does not parse/);
         assert.equal(written, 0);
-        await mutateRemoteConfig(path, (config) => config, { deliberate: true });
+        await rm(path);
+        await mutateRemoteConfig(path, (config) => config);
         assert.equal(written, 1);
       } finally {
         off();
@@ -270,7 +270,7 @@ describe("remote.json 读不出来：自动的写回一律不写，用户亲手�
     });
   });
 
-  test("用户在设置里加一台：写得进去，坏的原件还在旁边", async () => {
+  test("用户在设置里加一台：拒写，原件一个字节不动；移走它之后照新装加得进去", async () => {
     await withDir(async (dir) => {
       const path = join(dir, "remote.json");
       await writeFile(path, "{ 坏的", "utf8");
@@ -279,31 +279,34 @@ describe("remote.json 读不出来：自动的写回一律不写，用户亲手�
         exec: () => Promise.reject(new Error("no ssh in this test")),
         requestSidebarSync: () => undefined,
       });
+      await assert.rejects(setup.add({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null }), /does not parse/);
+      assert.equal(await readFile(path, "utf8"), "{ 坏的");
+      await rm(path);
       const settings = await setup.add({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null });
       assert.deepEqual(
         settings.computers.map((computer) => computer.name),
         ["gpubox"],
       );
-      assert.equal((await loadRemoteConfig(path))?.hosts[0]?.name, "gpubox");
-      const copies = await damagedCopies(dir, "remote.json");
-      assert.equal(copies.length, 1);
-      assert.equal(await readFile(join(dir, copies[0] ?? ""), "utf8"), "{ 坏的");
     });
   });
 
-  test("起好名字再加的那一台（名字已经在互联电脑上起了）也写得进去，身份不丢", { skip: POSIX_ONLY }, async () => {
-    const rig = await makeTestRig();
-    try {
-      const path = join(rig.root, "remote.json");
+  test("起名再加的那一台：发给互联电脑之前就拒了（一次 ssh 都没有），原件不动", async () => {
+    await withDir(async (dir) => {
+      const path = join(dir, "remote.json");
       await writeFile(path, "{ 坏的", "utf8");
-      const setup = new CloudSetupService({ configPath: path, exec: rig.exec, requestSidebarSync: () => undefined });
-      const added = await setup.addNamed({ draft: { name: "本地", ssh: "local", claudeConfigDir: null }, identity: { name: "Alex" } });
-      assert.equal(added.ok, true, JSON.stringify(added));
-      assert.equal((await loadRemoteConfig(path))?.hosts[0]?.me?.name, "Alex");
-      assert.equal((await damagedCopies(rig.root, "remote.json")).length, 1);
-    } finally {
-      await rig.cleanup();
-    }
+      let sent = 0;
+      const setup = new CloudSetupService({
+        configPath: path,
+        exec: () => {
+          sent += 1;
+          return Promise.reject(new Error("no ssh in this test"));
+        },
+        requestSidebarSync: () => undefined,
+      });
+      await assert.rejects(setup.addNamed({ draft: { name: "本地", ssh: "local", claudeConfigDir: null }, identity: { name: "Alex" } }), /does not parse/);
+      assert.equal(sent, 0);
+      assert.equal(await readFile(path, "utf8"), "{ 坏的");
+    });
   });
 
   test("界面还留着的「删掉一台」不算亲手改坏的那份：拒写", async () => {
@@ -320,7 +323,7 @@ describe("remote.json 读不出来：自动的写回一律不写，用户亲手�
     await withDir(async (dir) => {
       const denied = await deniedFile(dir, "remote.json", `${JSON.stringify(REMOTE_GOOD)}\n`);
       await assert.rejects(loadRemoteConfig(denied.path));
-      await assert.rejects(mutateRemoteConfig(denied.path, () => ({ hosts: [], links: [] }), { deliberate: true }));
+      await assert.rejects(mutateRemoteConfig(denied.path, () => ({ hosts: [], links: [] })));
       await denied.unchanged();
     });
   });

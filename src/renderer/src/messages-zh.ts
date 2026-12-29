@@ -6428,6 +6428,7 @@ export const zh: Messages = {
     newShared: "新建工作区",
     actionNewShared: "新建工作区",
     noneYet: "互联电脑上还没有工作区。",
+    configUnreadable: "本机的互联设置（remote.json）读不出来。修好或移走它之后才能继续。",
     me: "我",
     unsigned: "未署名",
     unsignedTip: "经 Orca 或命令行开的，账本里没有署名",

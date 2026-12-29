@@ -1,10 +1,10 @@
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import type { RemoteConfig } from "./config.ts";
+import { saveRemoteConfig, type RemoteConfig } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { LastSyncStore } from "./last-sync.ts";
@@ -343,6 +343,32 @@ describe("RemoteService 启动后第一轮读上次同步的那份", () => {
       service.stop();
       await lastSync.flush();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("remote.json 在却读不出来：快照带 configUnreadable，修好之后照常的下一轮就换回真的内容，不用重启", () => {
+  test("启动时就坏着 → 推出去的快照带标记 → 修好 → 下一轮推一份不带标记、有真内容的", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-unreadable-"));
+    const configPath = join(dir, "remote.json");
+    await writeFile(configPath, '{"hosts": [{"id": "gpubox", 写坏');
+    const warned = mock.method(console, "warn", () => undefined);
+    const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000 });
+    const sub = makeSubscriber();
+    try {
+      service.subscribe(sub.key, sub.sink);
+      await sleep(60);
+      const first = sub.pushed.at(-1);
+      assert.equal(first?.configUnreadable, true);
+      assert.deepEqual(first?.workspaces, []);
+      await saveRemoteConfig(configPath, CONFIG);
+      await sleep(120);
+      const repaired = sub.pushed.at(-1);
+      assert.equal(repaired?.configUnreadable, undefined);
+      assert.equal(repaired?.workspaces.length, 1);
+    } finally {
+      service.stop();
+      warned.mock.restore();
     }
   });
 });

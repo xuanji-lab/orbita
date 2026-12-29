@@ -4,10 +4,9 @@
  * 每台主机的 `me` 以互联电脑上的名册为准；本机记一份是为了连不上时也不丢、在别的互联电脑起名时当默认值。
  * 每条会话传到哪不记在本机：续传游标与数据一起提交在互联电脑上（shared/cloud-mirror.ts）。
  *
- * 文件不存在 = 功能没开（list 回 null）；文件在但不是 JSON 对象 = 空配置（功能开着、一台主机都没有）——
- * 手滑写坏一半时侧栏空着比「功能消失」好排查。坏的那份原样留在旁边（readStoreFile），而且在用户亲手改配置
- * （mutateRemoteConfig 的 deliberate）之前不往它上面写：自动的那些写回会拿空配置把它盖掉。
- * 是 JSON 但有读不出来的 host / link 条目也算坏：自动写回同样不碰它，用户亲手改时先在旁边留一份原样的再写。
+ * 文件不存在 = 功能没开（list 回 null）；文件在但不是 JSON 对象，或有读不出来的 host / link 条目 = 坏了：
+ * 读的一侧按读得出的那部分列（快照带 configUnreadable，界面不把空着说成「还没有」），坏的那份原样留在旁边（readStoreFile）；
+ * 写的一侧谁都不写（mutateRemoteConfig 抛 RemoteConfigDamaged），用户亲手加电脑也一样：修好或移走它再来。
  * 远端路径一律由助手用服务器上自己的 $HOME 展开：各台的登录用户、家目录可以不同。
  */
 import { randomBytes } from "node:crypto";
@@ -16,7 +15,7 @@ import { dirname } from "node:path";
 import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { currentHostName, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
-import { keepStoreFileCopy, readStoreFile } from "../store-file.ts";
+import { readStoreFile } from "../store-file.ts";
 import type { MeRename } from "./me-names.ts";
 
 export interface RemoteHostConfig {
@@ -266,17 +265,16 @@ interface ConfigRead {
   damaged: string | null;
   /** 是 JSON 对象，有几条读不出来（parseRemoteConfigReport） */
   unparsed: number;
-  text: string | null;
 }
 
 async function readRemoteConfig(filePath: string, warn: (message: string) => void): Promise<ConfigRead> {
   const read = await readStoreFile(filePath, { log: warn });
-  if (read.state === "missing") return { config: null, damaged: null, unparsed: 0, text: null };
-  if (read.state === "damaged") return { config: { hosts: [], links: [] }, damaged: read.keptAs, unparsed: 0, text: read.text };
+  if (read.state === "missing") return { config: null, damaged: null, unparsed: 0 };
+  if (read.state === "damaged") return { config: { hosts: [], links: [] }, damaged: read.keptAs, unparsed: 0 };
   const repeat = warnedText.get(filePath) === read.text;
   warnedText.set(filePath, read.text);
   const parsed = parseRemoteConfigReport(read.value, repeat ? () => undefined : warn);
-  return { config: parsed.config, damaged: null, unparsed: parsed.unparsed, text: read.text };
+  return { config: parsed.config, damaged: null, unparsed: parsed.unparsed };
 }
 
 export type RemoteConfigState =
@@ -387,6 +385,12 @@ export function onRemoteConfigWritten(filePath: string, listener: () => void): (
  * 改一条已有的关联（change 回 null = 去掉它）。这条不在配置里（文件不在、这条读不出来、已经删了）就抛 LinkNotInConfig、什么都不写：
  * 不拿一份空配置去建文件，也不把读不出来的那条当成没有。remote.json 坏着照 mutateRemoteConfig 抛 RemoteConfigDamaged
  */
+/** 要先发给互联电脑、再写 remote.json 的那几步（加入团队、往团队里加电脑、起名添加）在发之前问一次：读不出来就抛，什么都不发 */
+export async function assertRemoteConfigWritable(filePath: string): Promise<void> {
+  const current = await readRemoteConfig(filePath, console.warn);
+  if (current.damaged !== null || current.unparsed > 0) throw new RemoteConfigDamaged(current.damaged);
+}
+
 export function updateRemoteLink(filePath: string, linkId: string, change: (link: RemoteLinkConfig) => RemoteLinkConfig | null): Promise<RemoteConfig> {
   return mutateRemoteConfig(filePath, (current) => {
     const link = current.links.find((candidate) => candidate.linkId === linkId);
@@ -398,19 +402,13 @@ export function updateRemoteLink(filePath: string, linkId: string, change: (link
 
 /**
  * 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置）；抛错 = 不写。
- * deliberate = 用户亲手加一台电脑（设置里添加、起名添加、加入团队）：只有它可以写在一份读不出来的 remote.json 上面
+ * 文件在却读不出来（不是 JSON，或有读不出来的条目）谁都不写，抛 RemoteConfigDamaged：读不出来不等于空，修好或移走它才能再写
  */
-export function mutateRemoteConfig(
-  filePath: string,
-  change: (config: RemoteConfig) => RemoteConfig,
-  options: { deliberate?: boolean } = {},
-): Promise<RemoteConfig> {
+export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig) => RemoteConfig): Promise<RemoteConfig> {
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {
     const current = await readRemoteConfig(filePath, console.warn);
-    if ((current.damaged !== null || current.unparsed > 0) && options.deliberate !== true) throw new RemoteConfigDamaged(current.damaged);
-    // 亲手改配置盖掉读不出的那几条之前，原件留一份（不是 JSON 的那种 readStoreFile 已经留了）
-    if (current.unparsed > 0 && current.text !== null) await keepStoreFileCopy(filePath, current.text);
+    if (current.damaged !== null || current.unparsed > 0) throw new RemoteConfigDamaged(current.damaged);
     const next = change(current.config ?? { hosts: [], links: [] });
     await saveRemoteConfig(filePath, next);
     for (const listener of [...(writeListeners.get(filePath) ?? [])]) {

@@ -8,6 +8,7 @@
 import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { fileURLToPath } from "node:url";
@@ -216,7 +217,7 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
       await writeFile(configPath, good);
       await waitFor(async () => (await sessionsOnCloud(shared)).length === 0, 8000, "deleted once remote.json is back");
       await waitFor(async () => !(await exists(intentsFile())), 8000, "intent dropped");
-      assert.deepEqual((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId), [other]);
+      await waitFor(async () => JSON.stringify((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId)) === JSON.stringify([other]), 8000, "the link record dropped");
       await waitFor(async () => views.length === 1 && views[0]?.state === "synced", 8000, "the other link syncs again");
     } finally {
       warned.mock.restore();
@@ -378,13 +379,14 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
     assert.ok(!(await exists(intentsFile())));
   });
 
-  test("设置里亲手加一台电脑可以写在有坏条目的 remote.json 上：原件先留一份，读得出的那几条照留", async () => {
+  test("设置里亲手加一台电脑也不写在有坏条目的 remote.json 上：拒写，原件一个字节不动；修好后加得进去，原有的关联都在", async () => {
     let views: CloudLinkView[] = [];
     const mirror = service((next) => (views = next));
     await mirror.start();
-    const { other } = await twoLinks(mirror, () => views);
+    const { shared, other } = await twoLinks(mirror, () => views);
     await mirror.stop();
-    const raw = JSON.parse(await readFile(configPath, "utf8")) as { links: Record<string, unknown>[] };
+    const good = await readFile(configPath, "utf8");
+    const raw = JSON.parse(good) as { links: Record<string, unknown>[] };
     const broken = raw.links.find((link) => link["localWorkspaceId"] === WS_SHARED);
     if (broken !== undefined) broken["ownerId"] = 7;
     const spoiled = JSON.stringify(raw);
@@ -392,12 +394,12 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
     const warned = mock.method(console, "warn", () => undefined);
     try {
       const setup = new CloudSetupService({ configPath, exec: rig.exec, requestSidebarSync: () => undefined });
+      await assert.rejects(setup.add({ name: "Second box", ssh: "dev@example.org", claudeConfigDir: null }), /parse/);
+      assert.equal(await readFile(configPath, "utf8"), spoiled);
+      await writeFile(configPath, good);
       await setup.add({ name: "Second box", ssh: "dev@example.org", claudeConfigDir: null });
-      const kept = (await readdir(dirname(configPath))).filter((name) => name.startsWith("remote.json.damaged-"));
-      assert.equal(kept.length, 1);
-      assert.equal(await readFile(join(dirname(configPath), kept[0] ?? ""), "utf8"), spoiled);
       const now = await loadRemoteConfig(configPath);
-      assert.deepEqual(now?.links.map((link) => link.linkId), [other]);
+      assert.deepEqual(now?.links.map((link) => link.linkId).sort(), [shared, other].sort());
       assert.equal(now?.hosts.length, 2);
     } finally {
       warned.mock.restore();
@@ -508,5 +510,34 @@ describe("守卫：配置与意图的规矩只有一处", () => {
     assert.ok((call.match(/refusePaused\(rt\)/g) ?? []).length >= 2, "ensureHelper 前后都查");
     const start = source.slice(source.indexOf("  async start("), source.indexOf("  private configProblem"));
     assert.ok((start.match(/deriveLink\(/g) ?? []).length >= 2, "新建与已有的运行时都经 deriveLink");
+  });
+});
+
+describe("守卫：remote.json 读不出来时谁都写不进去", () => {
+  const mainDir = fileURLToPath(new URL("../", import.meta.url));
+  const sources = (readdirSync(mainDir, { recursive: true }) as string[])
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.endsWith(".test-util.ts"))
+    .map((name) => ({ name, text: readSource(join(mainDir, name)) }));
+
+  test("写 remote.json 的只有 mutateRemoteConfig 一处，它先查坏没坏、坏了就抛，不收任何放行的选项", () => {
+    const writers = sources.flatMap(({ name, text }) => (text.match(/saveRemoteConfig\(/g) ?? []).map(() => name));
+    assert.deepEqual(writers.sort(), [join("remote", "config.ts"), join("remote", "config.ts")]);
+    const config = sources.find(({ name }) => name === join("remote", "config.ts"))?.text ?? "";
+    const body = config.slice(config.indexOf("export function mutateRemoteConfig("), config.indexOf("\n}\n", config.indexOf("export function mutateRemoteConfig(")));
+    assert.match(body, /^export function mutateRemoteConfig\(filePath: string, change: \(config: RemoteConfig\) => RemoteConfig\): Promise<RemoteConfig> \{/);
+    const refuse = body.indexOf("if (current.damaged !== null || current.unparsed > 0) throw new RemoteConfigDamaged(");
+    assert.ok(refuse > 0 && refuse < body.indexOf("change(current"), "先拒，再改");
+    for (const { name, text } of sources) assert.ok(!text.includes("keepStoreFileCopy") && !/deliberate/.test(text), `${name} 不留「留一份再盖」的路`);
+  });
+
+  test("加入团队、加电脑：发给互联电脑之前先查 remote.json 写得进去", () => {
+    const team = sources.find(({ name }) => name === join("remote", "team-service.ts"))?.text ?? "";
+    const join_ = team.slice(team.indexOf("  join(draft"), team.indexOf("  private async joinInner("));
+    assert.ok(join_.indexOf("this.unwritable()") >= 0 && join_.indexOf("this.unwritable()") < join_.indexOf("try {"), "join 在 try 之前拒（邀请的钥匙留着）");
+    const add = team.slice(team.indexOf("  addComputer(teamId"), team.indexOf("\n  }\n", team.indexOf("  addComputer(teamId")));
+    assert.ok(add.indexOf("this.unwritable()") >= 0 && add.indexOf("this.unwritable()") < add.indexOf("this.call("), "addComputer 先拒再连");
+    const setup = sources.find(({ name }) => name === join("remote", "setup-service.ts"))?.text ?? "";
+    const named = setup.slice(setup.indexOf("  async addNamed("), setup.indexOf("\n  }\n", setup.indexOf("  async addNamed(")));
+    assert.ok(named.indexOf("await assertRemoteConfigWritable(this.deps.configPath);") >= 0 && named.indexOf("await assertRemoteConfigWritable(this.deps.configPath);") < named.indexOf("ensureHelper("), "addNamed 先拒再连");
   });
 });

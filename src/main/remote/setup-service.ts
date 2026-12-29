@@ -61,7 +61,7 @@ import { AGENT_FIND, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
 import { claudeSignedInOf } from "../../shared/remote-cli-agents.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
-import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { assertRemoteConfigWritable, findRemoteHost, loadRemoteConfig, mutateRemoteConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -275,8 +275,8 @@ export class CloudSetupService {
   }
 
   /** 串行（共享上传写 links 也排在同一条写入链上）：两次快速点击、设置与共享之间不互相覆盖 */
-  private async mutate(change: (config: RemoteConfig) => RemoteConfig, deliberate = false): Promise<CloudSettings> {
-    const next = await mutateRemoteConfig(this.deps.configPath, change, { deliberate });
+  private async mutate(change: (config: RemoteConfig) => RemoteConfig): Promise<CloudSettings> {
+    const next = await mutateRemoteConfig(this.deps.configPath, change);
     this.deps.requestSidebarSync();
     return this.toSettings(next);
   }
@@ -287,7 +287,7 @@ export class CloudSetupService {
       if (config.hosts.some((host) => host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: null };
       return withRename({ ...config, hosts: [...config.hosts, host] }, host.id, name);
-    }, true);
+    });
   }
 
   async update(update: CloudComputerUpdate): Promise<CloudSettings> {
@@ -390,6 +390,7 @@ export class CloudSetupService {
    */
   async addNamed(args: CloudAddNamedArgs): Promise<CloudNameResult> {
     const ssh = args.draft.ssh;
+    await assertRemoteConfigWritable(this.deps.configPath);
     if ((await this.config()).hosts.some((host) => sameSshAddress(host.ssh, ssh))) {
       return { ok: false, failure: "invalid", detail: `${ssh} is already added` };
     }
@@ -426,7 +427,7 @@ export class CloudSetupService {
         me: person,
       };
       return { ...config, hosts: [...config.hosts, host] };
-    }, true);
+    });
     await this.roster.seen(id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.get() };
   }

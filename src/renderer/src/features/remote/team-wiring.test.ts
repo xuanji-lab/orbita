@@ -113,7 +113,7 @@ describe("团队块（读源码）", () => {
     const bar = between(page.slice(page.indexOf("export function CloudSettingsView")), "<WallToolbar label={t.cloud.title}>", "</WallToolbar>");
     ok(bar.includes("label={t.team.create}") && bar.includes("label={t.team.paste}"));
     ok(!bar.includes("teamsPageOf"), "按钮不看有没有团队");
-    ok(page.includes('{teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{t.team.none}</p>}'));
+    ok(page.includes('{teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}'));
     ok(!page.includes("function TeamStart("));
     const after = page.slice(page.indexOf("{blocks}"), page.indexOf("</OwnModelContext.Provider>"));
     ok(!after.includes("WallButton") && !after.includes("CreateTeam") && !after.includes("START_GROUP"), "新建、粘贴那一组在团队前面");
@@ -141,5 +141,25 @@ describe("侧栏：互联 › 团队 › 工作区（读源码）", () => {
   it("团队行默认展开，折起来只折那一个", () => {
     const once = setTeamFolded([], teamCardKey("tm-a"), true);
     deepStrictEqual([once.includes(teamCardKey("tm-a")), once.includes(teamCardKey("tm-b"))], [true, false]);
+  });
+});
+
+describe("remote.json 读不出来的那一句只有一处出（读源码）", () => {
+  const share = read("../../shell/workspace-share-items.ts");
+  const join = read("./JoinCloudComputer.tsx");
+  const unreadable = read("./config-unreadable.ts");
+  it("三处原来的空状态句都经 remoteEmptyLine，看同一个标记", () => {
+    ok(page.includes("{remoteEmptyLine(configUnreadable, t.team.none, t)}"));
+    ok(sidebar.includes("{remoteEmptyLine(snapshot.configUnreadable === true, t.remote.noneYet, t)}"));
+    ok(share.includes("remoteEmptyLine(input.configUnreadable === true, t.share.noTargets, t)"));
+    ok(unreadable.includes("return unreadable ? configUnreadableLine(t) : empty;"));
+    for (const source of [page, sidebar, share, join, block]) ok(!source.includes("t.remote.configUnreadable"), "句子只从 configUnreadableLine 出");
+  });
+  it("加入、加电脑报错的地方用同一句；加入在发任何东西之前就拒", () => {
+    const connect = join.slice(join.indexOf("const connectWith"), join.indexOf("const go = (target: JoinTarget)"));
+    ok(connect.includes("if (configUnreadable) {\n      setRefused(configUnreadableLine(t));\n      return;\n    }"), "先拒，再连");
+    ok(connect.indexOf("if (configUnreadable) {") < connect.indexOf("setPastedCode("), "拒在一切动作之前");
+    ok(join.includes("configUnreadableLine(t)"));
+    ok(block.includes('result.failure === "config-damaged" ? configUnreadableLine(t)'));
   });
 });
