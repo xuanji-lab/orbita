@@ -94,6 +94,36 @@ export interface FileListResponse {
   entries: FileEntry[];
 }
 
+/**
+ * `fs:search`：在一个白名单根内按相对路径找文件。只读目录与 stat，不读正文、不跟随 symlink。
+ * requestId 只用于 renderer 取消本次扫描；limit 由主进程夹到 1–200，避免一次回传无界增长。
+ */
+export interface FileSearchRequest extends FileRootsRequest {
+  requestId: string;
+  root: string;
+  query: string;
+  limit?: number;
+}
+
+export interface FileSearchHit {
+  /** 与请求根同一前缀的绝对路径（保留 symlink 写法）；打开预览仍由 fs:read realpath 后过白名单 */
+  path: string;
+  name: string;
+  /** 相对搜索根、统一为 `/` 分隔，界面直接显示 */
+  relativePath: string;
+  size: number;
+}
+
+export interface FileSearchResponse {
+  hits: FileSearchHit[];
+  /** 命中或扫描量到上限：结果只是前一部分，界面如实说明 */
+  truncated: boolean;
+  /** 目录 / 文件扫描预算耗尽：继续缩小关键词也不会让未扫的目录凭空出现 */
+  scanStopped?: true;
+  /** renderer 主动取消：不是错误，也不是「搜不到」 */
+  cancelled?: true;
+}
+
 /** 目录排前、同类按名字。**排序在主进程做**：面板每次展开都得到同一顺序，与 skill 列表按 slug 排序同一理由 */
 export function sortFileEntries(entries: readonly FileEntry[]): FileEntry[] {
   const rank = (entry: FileEntry): number => (entry.kind === "directory" ? 0 : 1);

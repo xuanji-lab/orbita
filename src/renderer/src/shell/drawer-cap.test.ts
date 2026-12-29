@@ -57,6 +57,7 @@ test("工作区选择条与胶囊标签区共用一份滚动 hook", () => {
 
 test("新任务：激活即回首页；拿到真 id 以「正激活新任务页」为判据（占位从不落盘，按占位判永远不触发）", () => {
   assert.match(drawer, /if \(tab === NEW_TASK_TAB\) \{[\s\S]*?props\.view\.newTask\(\)/, "激活新任务页没让抽屉槽回首页");
-  assert.match(drawer, /activeTab !== NEW_TASK_TAB\) return;\s*props\.onDockedChange\(adoptNewTab\(props\.docked, id\)\)/);
+  assert.match(drawer, /activeTab !== NEW_TASK_TAB \|\| id === staleAtNewRef\.current\) return;\s*props\.onDockedChange\(adoptNewTab\(props\.docked, id\)\)/, "收编时要跳过进入新任务页前的旧 id");
+  assert.match(drawer, /staleAtNewRef\.current = props\.focus\.staleId !== undefined \? props\.focus\.staleId : props\.view\.sessionId/);
   assert.ok(!/docked\.includes\(NEW_TASK_TAB\)\) return;/.test(drawer), "又按「docked 里有 new 占位」判了——占位被 onDockedChange 滤掉，这一步永远不触发");
 });

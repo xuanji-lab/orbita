@@ -16,6 +16,8 @@ import type {
   FilePreview,
   FileRoot,
   FileRootsRequest,
+  FileSearchRequest,
+  FileSearchResponse,
   FileWriteRequest,
   FileWriteResult,
   FsEntryFact,
@@ -30,6 +32,10 @@ export const filesApi = {
   roots: (req: FileRootsRequest): Promise<FileRoot[]> => ipcRenderer.invoke(ipcChannels.fsRoots, req),
   /** 列一层目录；目录在前、同类按名字。root/dir 越出白名单由主进程拒绝 */
   list: (req: FileListRequest): Promise<FileListResponse> => ipcRenderer.invoke(ipcChannels.fsList, req),
+  /** 在一个白名单根内按相对路径找文件（不读正文、不跟随 symlink） */
+  search: (req: FileSearchRequest): Promise<FileSearchResponse> => ipcRenderer.invoke(ipcChannels.fsSearch, req),
+  /** 取消一次还在扫的 search（换查询 / 关弹层时调；已完成的请求什么都不会发生） */
+  cancelSearch: (requestId: string): void => ipcRenderer.send(ipcChannels.fsSearchCancel, requestId),
   /** 在系统文件管理器里显示 dir（同 root/dir 白名单） */
   reveal: (req: FileListRequest): Promise<void> => ipcRenderer.invoke(ipcChannels.fsReveal, req),
   /** 读一个文件给面板预览（同 root/dir 白名单，`dir` 就是文件路径） */

@@ -415,7 +415,7 @@ export interface ChatSession {
    * 开一条新任务并把这一句直接发出去（设置页「让 agent 修」用）。
    * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
    */
-  startTaskAndSend: (workspace: Workspace | null, text: string) => Promise<boolean>;
+  startTaskAndSend: (workspace: Workspace | null, text: string, instructions?: string) => Promise<boolean>;
   /* ---------- 意图系统（实验功能 intent-system） ---------- */
   /** 终态召回卡（实时事件 + 盘上种子；同一 turn 只留最后一张） */
   intentRecalls: readonly IntentRecallRecord[];
@@ -2173,7 +2173,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       workspace: string | null,
       resume: { piSessionFile: string } | null,
       images?: readonly PromptImage[],
-      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel },
+      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; instructions?: string },
     ): Promise<void> => {
       if (model === null) {
         engine.setError(engine.modelMissingText());
@@ -2196,6 +2196,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         await api.agent.submit({
           sessionId: id,
           text,
+          ...(extras?.instructions !== undefined ? { instructions: extras.instructions } : {}),
           ...imagesField(images),
           ...filesField(extras?.files),
           cwd: target,
@@ -2713,7 +2714,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
    * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
    */
   const startTaskAndSend = useCallback(
-    async (workspace: Workspace | null, text: string): Promise<boolean> => {
+    async (workspace: Workspace | null, text: string, instructions?: string): Promise<boolean> => {
       const outcome = await flushAllDocxForLeave();
       if (!outcome.ok) return false;
       if (model === null) {
@@ -2742,6 +2743,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       });
       await submitTurn(crypto.randomUUID(), text, target, workspace === null ? null : workspace.id, null, [], {
         thinking: level,
+        ...(instructions !== undefined ? { instructions } : {}),
       });
       return true;
     },

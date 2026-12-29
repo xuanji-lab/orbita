@@ -598,6 +598,7 @@ export function registerAgentIpc(
     const piSessionFile = await host.submit({
       type: "submit",
       text,
+      ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
       sessionMemory: true,
       ...(automationTools ? { automationTools: true } : {}),
       ...(await readSubAgentEnv(input)),

@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { PanelEmpty } from "./PanelEmpty";
+import { SearchPalette } from "./SearchPalette";
+import type { SearchCommand, SearchScope } from "./search-palette.ts";
+import type { FileSearchResponse } from "@shared/files";
 import { FEATURE_ICON } from "./feature-icons.ts";
 import { Chip } from "./Chip";
 import { InlineName } from "./InlineName";
@@ -117,6 +120,13 @@ export function Sidebar(props: {
   settingsTab: SettingsTab;
   onSettingsTab: (tab: SettingsTab) => void;
   onOverlay: (next: Overlay) => void;
+  /** 左侧栏内嵌搜索的开关与共用数据；与 App 的居中弹层互斥 */
+  searchInline: boolean;
+  onSearchInlineChange: (next: boolean) => void;
+  searchCommands: readonly SearchCommand[];
+  onSearchFiles: (query: string, signal: AbortSignal) => Promise<FileSearchResponse>;
+  onAskAgent: (query: string, scope: SearchScope) => void;
+  fileWorkspaceName: string;
   /**
    * Archived 子视图的开关由 App 持有（2026-09-22：入口迁到右栏
    * 底部，状态跟着入口走，侧栏只剩受控渲染）。**子视图本体仍在侧栏**：换掉
@@ -573,6 +583,10 @@ export function Sidebar(props: {
         filesBody
       ) : (
       <>
+      <button type="button" className="quiet-control sidebar-search" title={t.search.title} aria-expanded={props.searchInline} onClick={() => props.onSearchInlineChange(!props.searchInline)}>
+        <Icon name="search" size={14} strokeWidth={1.8} />
+        <span>{t.search.action}</span>
+      </button>
       <div role="tablist" style={{ display: "flex", gap: 4 }}>
         <ModeChip icon="bot" active={props.appMode === "agent"} title={t.sidebar.agentModeTip} onClick={() => switchMode("agent")}>
           {t.sidebar.agentMode}
@@ -678,7 +692,27 @@ export function Sidebar(props: {
           listEdges.onScroll();
         }}
       >
-        {props.showArchived && !overlayOpen ? (
+        {props.searchInline ? (
+          <SearchPalette
+            variant="inline"
+            open={props.searchInline}
+            onClose={() => props.onSearchInlineChange(false)}
+            commands={props.searchCommands}
+            sessions={session.sessions}
+            workspaces={session.workspaces}
+            fileWorkspaceName={props.fileWorkspaceName}
+            onSearchFiles={props.onSearchFiles}
+            onAskAgent={props.onAskAgent}
+            onOpenSession={open}
+            onOpenWorkspace={(id) => {
+              const workspace = session.workspaces.find((item) => item.id === id);
+              if (workspace === undefined) return;
+              props.onOverlay(null);
+              session.newTaskIn(workspace);
+            }}
+            onOpenFile={props.onOpenFile}
+          />
+        ) : props.showArchived && !overlayOpen ? (
           <>
             {/*
               空了也停在这里、显示空态（2026-09-27 wafo：空的时候自动弹回主列表，点入口像按钮坏了）。

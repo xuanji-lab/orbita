@@ -877,6 +877,39 @@ export const en = {
     noMatchInProvider: (query: string) => `No model matching “${query}” in this provider.`,
   },
 
+  search: {
+    action: "Search",
+    title: "Search actions, tasks, workspaces, or files",
+    placeholder: "Search actions, tasks, workspaces, or files",
+    all: "All",
+    groups: { commands: "Actions", sessions: "Tasks", workspaces: "Workspaces", files: "Files" },
+    suggested: "Suggested",
+    recent: "Recent tasks",
+    noWorkspace: "No workspace",
+    untitled: "Untitled task",
+    noResults: "No matching results",
+    more: "Show more results",
+    fewer: "Show fewer results",
+    loading: "Searching files…",
+    loadFailed: (message: string) => `Couldn't search files: ${message}`,
+    truncated: "Showing only some matches. Narrow the search to see more.",
+    scanStopped: "Large workspace: only some directories were searched.",
+    clear: "Clear search",
+    select: "Select",
+    open: "Open",
+    close: "Close",
+    currentFiles: (name: string) => `Files · ${name}`,
+    emptyFiles: "Type to search files in this workspace.",
+    agentAction: "Ask the agent to find / answer",
+    agentDescription: "Runs in the background; the answer and sources open in the side chat",
+    agentDescriptionCompact: "Background · side chat",
+    agentCandidates: (lines: string) =>
+      `These are only global candidates matched from titles and recent questions, not evidence already read:\n${lines}\nUse read_task with the most relevant exact ids when useful.`,
+    agentNoCandidates: "No close global title candidates. Start with the current workspace and do not claim coverage of other workspaces.",
+    agentPrompt: (query: string, scope: string) =>
+      `Help the user with this Orbita search or question. Do not modify any files.\n\nUser input: "${query}"\nSelected scope: ${scope}.\n\n- For past tasks or discussions, call read_task with no arguments first to inspect the current workspace index, then read only the most relevant tasks and rounds. If the user gives an exact title or id, read it directly. Never claim to have searched every task or read content you did not read.\n- For software help, answer with concrete steps and the relevant UI entry points.\n- For files, use read-only tools in the current workspace.\n\nRespond with the conclusion first, then evidence (task title + round numbers), then useful next actions. Say plainly when evidence is missing. These instructions apply only to this request; later turns follow the user's literal request.`,
+  },
+
   board: {
     /** Right-rail entry and page title */
     title: "Board",

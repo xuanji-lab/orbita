@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { DrawerCap } from "./DrawerCap";
 import { PanelEmpty } from "./PanelEmpty";
@@ -54,16 +54,25 @@ export function Drawer(props: {
    * 打开都会重新挂载，请求不作废的话下次打开又会被拽回这一页。token 让同一 tab 连发
    * 两次也能触发。
    */
-  focus: { tab: string; token: number } | null;
+  focus: { tab: string; token: number; staleId?: string | null } | null;
   onFocusConsumed: () => void;
 }) {
   const t = useT();
   const [activeTab, setActiveTab] = useState<DockedTab | null>(props.focus?.tab ?? props.docked[0] ?? null);
   const [picking, setPicking] = useState(false);
   const [lastLeft, setLastLeft] = useState<DockedTab | null>(null);
+  /** 进入新任务页时槽里原有的 id：它是旧会话，不能在 reset 前的空档被当成新会话收编。 */
+  const staleAtNewRef = useRef<string | null>(
+    props.focus?.tab === NEW_TASK_TAB
+      ? (props.focus.staleId !== undefined ? props.focus.staleId : props.view.sessionId)
+      : null,
+  );
 
   useEffect(() => {
     if (props.focus === null) return;
+    if (props.focus.tab === NEW_TASK_TAB) {
+      staleAtNewRef.current = props.focus.staleId !== undefined ? props.focus.staleId : props.view.sessionId;
+    }
     setActiveTab(props.focus.tab);
     setPicking(false);
     props.onFocusConsumed();
@@ -77,12 +86,12 @@ export function Drawer(props: {
   // 新任务发完首句会一直挂着「新任务」没有 id、改名（顶部胶囊拿不到会话信息）。
   useEffect(() => {
     const id = props.view.sessionId;
-    if (id === null || activeTab !== NEW_TASK_TAB) return;
+    if (id === null || activeTab !== NEW_TASK_TAB || id === staleAtNewRef.current) return;
     props.onDockedChange(adoptNewTab(props.docked, id));
     setActiveTab(id);
-    // 只在「从无到有拿到 id」这一刻需要跑
+    // id 先到、NEW_TASK_TAB 后到的顺序也要收编：搜索面的 agent 动作会并发开面板与发首轮。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.view.sessionId]);
+  }, [props.view.sessionId, activeTab]);
 
   // 标签晚于面板到位（设置异步载入）时，activeTab 初值是 null、docked 随后才有内容：
   // 过去标签条一直在，用户点一下就进去了；现在标签住胶囊、选择器态胶囊里没有它们，
@@ -100,6 +109,7 @@ export function Drawer(props: {
   };
 
   const activate = (tab: DockedTab): void => {
+    if (tab === NEW_TASK_TAB) staleAtNewRef.current = props.view.sessionId;
     // 记下刚被换下去的那条：它掉进胶囊右段，要把它滚进视野（DrawerCap.revealTab）
     if (activeTab !== null && activeTab !== tab) setLastLeft(activeTab);
     setActiveTab(tab);

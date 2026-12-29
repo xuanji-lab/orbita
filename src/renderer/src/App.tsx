@@ -4,6 +4,7 @@ import { LocaleContext, messagesOf } from "./locale.ts";
 import { ExperimentalFeaturesContext } from "./experimental.ts";
 import { api } from "./api";
 import type { ProviderDto } from "@shared/provider";
+import type { FileSearchResponse } from "@shared/files";
 import { DEFAULT_SETTINGS, effectiveLanguage, type AppSettings, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
 import { childSessions, rootSessions } from "@shared/session";
 import type { ChimeReason } from "@shared/notify";
@@ -40,6 +41,8 @@ import { Sidebar, type Overlay } from "./shell/Sidebar";
 import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
+import { SearchPalette } from "./shell/SearchPalette";
+import { buildStaticResults, type SearchCommand, type SearchScope } from "./shell/search-palette.ts";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
@@ -167,6 +170,23 @@ export function App() {
   const [providersError, setProvidersError] = useState<string | null>(null);
   /** 中卡盖着哪个面（聊天 / 设置）——与右侧面板是**两个独立状态**，不是一个枚举 */
   const [overlay, setOverlay] = useState<Overlay>(null);
+  /** 全局搜索：Cmd/Ctrl+K 开居中弹层；侧栏入口开内嵌版，两种形态互斥 */
+  const [searchMode, setSearchMode] = useState<"modal" | "inline" | null>(null);
+  const searchOpen = searchMode === "modal";
+  const searchInline = searchMode === "inline";
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.repeat) return;
+      if (event.key.toLocaleLowerCase() !== "k") return;
+      // Ctrl+K 在终端里是 readline kill-line，与 Ctrl+\\ 一样不抢 xterm 的键。
+      const target = event.target;
+      if (target instanceof Element && target.closest(".xterm") !== null) return;
+      event.preventDefault();
+      setSearchMode((current) => (current === "modal" ? null : "modal"));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [chatStatusOn] = useChatStatusFlag();
   /** 右侧分屏面板开哪个；两个面板互斥，同一时刻至多一个 */
   const [rightPanel, setRightPanelRaw] = useState<RightPanelKind | null>(null);
@@ -740,6 +760,25 @@ export function App() {
    */
   const mainOpenId = session.sessionId ?? session.opened?.id ?? "";
   const mainOpenMeta = session.sessions.find((m) => m.id === mainOpenId) ?? session.opened;
+  const searchWorkspaceId = mainOpenMeta !== undefined && mainOpenMeta !== null ? mainOpenMeta.workspaceId : session.workspaceId;
+  const searchWorkspace = session.workspaces.find((workspace) => workspace.id === searchWorkspaceId);
+  /** 文件搜索只扫当前会话所在的工作区；会话与工作区列表仍是全局的 */
+  const searchFiles = useCallback(async (query: string, signal: AbortSignal): Promise<FileSearchResponse> => {
+    const base = { sessionId: mainOpenId === "" ? null : mainOpenId, workspaceId: searchWorkspaceId };
+    const requestId = crypto.randomUUID();
+    const cancel = (): void => api.files.cancelSearch(requestId);
+    // roots 也要等 IPC；监听必须在 await 之前挂，且 await 后补查，否则这段时间的 Esc / 新输入会漏取消。
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const roots = await api.files.roots(base);
+      if (signal.aborted) return { hits: [], truncated: false, cancelled: true };
+      const root = roots.find((item) => item.kind === "workspace" && item.exists);
+      if (root === undefined) return { hits: [], truncated: false };
+      return await api.files.search({ ...base, requestId, root: root.path, query, limit: 200 });
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }, [mainOpenId, searchWorkspaceId]);
 
   // 切会话那一拍：把离开会话此刻的布局记下，再恢复目标会话的（没记过 = 对话为主）。
   // paperLayout 进依赖是为了让「离开时」读到当前值；同会话内布局变化时下面早退
@@ -1065,7 +1104,7 @@ export function App() {
    * 状态。只认根会话——子会话跑完由母会话的通道回报，不单独打扰人。
    */
   const [noticeId, setNoticeId] = useState<string | null>(null);
-  const [drawerFocus, setDrawerFocus] = useState<{ tab: string; token: number } | null>(null);
+  const [drawerFocus, setDrawerFocus] = useState<{ tab: string; token: number; staleId?: string | null } | null>(null);
   const drawerFocusTokenRef = useRef(0);
   /** 此刻「在看」的会话：主槽（没被设置页盖住时）与开着的辅助对话 */
   const drawerOpenId = drawerView.sessionId ?? drawerView.opened?.id ?? null;
@@ -1168,6 +1207,45 @@ export function App() {
     drawerFocusTokenRef.current += 1;
     setDrawerFocus({ tab: id, token: drawerFocusTokenRef.current });
     setRightPanel("drawer");
+  };
+  /** 慢速语义检索 / 软件问答：只重置辅助槽，主 ChatView 继续停在原会话。 */
+  const startAgentSearch = (query: string, scope: SearchScope): void => {
+    const scopeLabel = scope === "all" ? t.search.all : t.search.groups[scope];
+    let prompt = t.search.agentPrompt(query, scopeLabel);
+    if (scope === "all" || scope === "sessions") {
+      // renderer 已有全局元数据：只带最相关的 12 个候选（不是假装已读原文），模型可按 id 精确 read_task。
+      const lines = buildStaticResults({ query, scope: "sessions", commands: [], sessions: session.sessions, workspaces: session.workspaces, now: Date.now(), t })
+        .slice(0, 12)
+        .flatMap((result) => {
+          if (result.kind !== "sessions") return [];
+          const workspace = result.session.workspaceId === null ? undefined : session.workspaces.find((item) => item.id === result.session.workspaceId);
+          const title = result.title.replace(/\s+/g, " ").trim();
+          const workspaceName = (workspace?.name ?? t.search.noWorkspace).replace(/\s+/g, " ").trim();
+          return [`- ${title} · id: ${result.session.id} · workspace: ${workspaceName}`];
+        });
+      prompt = `${prompt}\n\n${lines.length === 0 ? t.search.agentNoCandidates : t.search.agentCandidates(lines.join("\n"))}`;
+    }
+    setOverlay(null);
+    const staleId = drawerView.sessionId;
+    drawerFocusTokenRef.current += 1;
+    // 发 focus 时采样旧 id：即使它与新会话 id 同帧到达，收编也能分清旧会话与新任务。
+    setDrawerFocus({ tab: NEW_TASK_TAB, token: drawerFocusTokenRef.current, staleId });
+    setRightPanel("drawer");
+    const restoreFailure = (): void => {
+      if (staleId !== null) {
+        // 没开成且槽里还是旧会话：切回旧标签，别让「新任务」页签配旧内容，也别误把查询续写进旧会话。
+        drawerFocusTokenRef.current += 1;
+        setDrawerFocus({ tab: staleId, token: drawerFocusTokenRef.current });
+        return;
+      }
+      // 空槽失败：查询留在新任务的辅助输入卡里。
+      drawerView.setDraft(query);
+    };
+    void drawerView.startTaskAndSend(searchWorkspace ?? null, query, prompt)
+      .then((ok) => {
+        if (!ok) restoreFailure();
+      })
+      .catch(restoreFailure);
   };
   /**
    * 意图条目的「打开会话」（2026-10-14 用户裁决）：在**辅助对话**（右栏 drawer）里
@@ -1904,6 +1982,23 @@ export function App() {
     },
   ];
 
+  const searchCommands: SearchCommand[] = [
+    { id: "new-task", label: t.common.newTask, keywords: "new session create task 新建 会话 任务", icon: "plus", run: startNewTaskFromTools },
+    { id: "add-folder", label: t.sidebar.addFolder, keywords: "open workspace folder add 打开 添加 工作区 文件夹", icon: "folder-plus", run: session.addWorkspace },
+    { id: "settings", label: t.common.settings, keywords: "preferences config 设置 配置", icon: "settings", run: () => setOverlay("settings") },
+    { id: "toggle-sidebar", label: sidebarCollapsed ? t.sidebar.expand : t.sidebar.collapse, keywords: "sidebar panel left toggle 侧栏 收起 展开", icon: "panel-left", run: () => setSidebarCollapsed((current) => !current) },
+    { id: "files", label: t.rail.files, keywords: "files workspace 文件 工作区", icon: "folder-open", run: () => setRightPanel("files") },
+    { id: "terminal", label: t.rail.terminal, keywords: "terminal shell 终端 命令", icon: "terminal", run: () => setRightPanel("terminal") },
+    { id: "browser", label: t.rail.browser, keywords: "browser web 浏览器 网页", icon: "globe", run: () => void api.browser.open() },
+    { id: "automation", label: t.automation.title, keywords: "automation schedule 自动化 定时", icon: FEATURE_ICON.automation, run: () => setRightPanel("automation") },
+    { id: "plugins", label: t.rail.plugins, keywords: "plugins abilities skills mcp 插件 能力 技能", icon: FEATURE_ICON.plugins, run: () => setRightPanel("plugins") },
+    { id: "board", label: t.rail.board, keywords: "board week 看板 周", icon: FEATURE_ICON.board, run: () => setOverlay("board") },
+    { id: "archived", label: t.sidebar.archived, keywords: "archived tasks 归档 任务", icon: "archive", run: () => {
+      setOverlay(null);
+      setShowArchived(true);
+    } },
+  ];
+
   return (
     <LocaleContext.Provider value={locale}>
     <DocPaperContext.Provider value={docPaper}>
@@ -1940,6 +2035,12 @@ export function App() {
         <Sidebar
           session={session}
           overlay={overlay}
+          searchInline={searchInline}
+          onSearchInlineChange={(next) => setSearchMode(next ? "inline" : null)}
+          searchCommands={searchCommands}
+          onSearchFiles={searchFiles}
+          onAskAgent={startAgentSearch}
+          fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
           settingsTab={settingsTab}
           onSettingsTab={setSettingsTab}
           onOverlay={setOverlay}
@@ -2374,6 +2475,32 @@ export function App() {
           }}
         />
       </div>
+      {searchOpen && (
+        <SearchPalette
+          open={searchOpen}
+          onClose={() => setSearchMode(null)}
+          commands={searchCommands}
+          sessions={session.sessions}
+          workspaces={session.workspaces}
+          fileWorkspaceName={searchWorkspace?.name ?? t.automation.homeName}
+          onSearchFiles={searchFiles}
+          onAskAgent={startAgentSearch}
+          onOpenSession={(id) => {
+            setOverlay(null);
+            void session.openSession(id);
+          }}
+          onOpenWorkspace={(id) => {
+            const workspace = session.workspaces.find((item) => item.id === id);
+            if (workspace === undefined) return;
+            setOverlay(null);
+            session.newTaskIn(workspace);
+          }}
+          onOpenFile={(path) => {
+            setOverlay(null);
+            focus.openFile(path);
+          }}
+        />
+      )}
       {/* 第一次离电进省电档且在首页：不打扰的轻提示，只出一次（点「设置」去外观页改） */}
       {powerNotice && (
         <div className="power-notice" role="status">

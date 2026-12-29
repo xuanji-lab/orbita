@@ -797,6 +797,39 @@ export const zh: Messages = {
     noMatchInProvider: (query: string) => `这家服务商里没有匹配「${query}」的模型。`,
   },
 
+  search: {
+    action: "搜索",
+    title: "搜索操作、任务、工作区或文件",
+    placeholder: "搜索操作、任务、工作区或文件",
+    all: "全部",
+    groups: { commands: "操作", sessions: "任务", workspaces: "工作区", files: "文件" },
+    suggested: "建议",
+    recent: "最近任务",
+    noWorkspace: "无工作区",
+    untitled: "未命名任务",
+    noResults: "没有匹配结果",
+    more: "显示更多结果",
+    fewer: "收起结果",
+    loading: "正在搜索文件…",
+    loadFailed: (message) => `没能搜索文件：${message}`,
+    truncated: "只显示部分结果，再输入一些字缩小范围。",
+    scanStopped: "工作区较大，只扫描了部分目录。",
+    clear: "清空搜索",
+    select: "选择",
+    open: "打开",
+    close: "关闭",
+    currentFiles: (name) => `文件 · ${name}`,
+    emptyFiles: "输入内容，搜索这个工作区里的文件。",
+    agentAction: "让智能体找 / 问",
+    agentDescription: "后台检索，回答与出处发到辅助对话",
+    agentDescriptionCompact: "后台 · 辅助对话",
+    agentCandidates: (lines) =>
+      `以下只是按标题与最近提问找到的全局候选，不代表已经读过原文：\n${lines}\n需要时按最相关的准确 id 调用 read_task。`,
+    agentNoCandidates: "没有标题相近的全局候选；先查当前工作区，不要声称覆盖了其他工作区。",
+    agentPrompt: (query, scope) =>
+      `请帮用户完成这次 Orbita 检索或问答，不要修改任何文件。\n\n用户输入：「${query}」\n所选范围：${scope}。\n\n- 如果是在找过去的会话或讨论，先用不带参数的 read_task 看当前工作区的会话索引，再只读最相关的会话与轮次；用户给了准确标题或 id 时可以直接读。不要声称搜过所有会话，也不要把没读到的内容当事实。\n- 如果是在问软件怎么用，给出具体步骤和对应的界面入口。\n- 如果是在找文件，在当前工作区使用只读工具查找。\n\n先给结论，再列证据（会话标题 + 轮号），最后给有用的下一步。没有证据就明确说没找到，不要编。以上只针对这一条请求，之后的对话按用户原话正常处理。`,
+  },
+
   board: {
     /** 右栏入口与整页标题 */
     title: "看板",

@@ -567,6 +567,20 @@
   min-width: 0;
 }
 
+/* 侧栏顶部的全局搜索入口：与列表行同一条安静控件，不新增一块搜索卡 */
+.sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height-md);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-base);
+  text-align: left;
+}
+
 /*
  * ModeChip（Sidebar 的模式 tab，role="tab"）：静止态就是主字色，不必等 hover 才升级——
  * 不走安静控件默认的「secondary 起步」。选中同样优先于禁用（同 Chip）。
