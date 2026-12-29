@@ -110,6 +110,35 @@ export interface ReferenceLinkAt extends ReferenceLink {
   computerId: string;
 }
 
+/** 同上，再加它通往那台上的哪个共享工作区 */
+export interface CopyLink extends ReferenceLinkAt {
+  cloudWorkspaceId: string;
+}
+
+/**
+ * 这条会话自己的只读副本此刻放在哪几条关联里（经引用开给队友的不算，见 referredByLink）。上传侧、评论写到哪、
+ * 界面说它共享着没有，都问这一条：
+ * - 单独共享它的那条：它没留在本地（单独共享时改回过不留在本地，之后再设成留在本地就是不传）；
+ * - 它所在的工作区（聊天：放进的那一次）的那条；
+ * - 两条通往同一台互联电脑上的同一个共享工作区：那里只放一份，归单独共享的那条，它正在停止共享时也是（删完了工作区的才接着放）；
+ * - 正在停止共享的关联不放
+ */
+export function copyLinksOf<L extends CopyLink>(meta: SessionMeta, links: readonly L[]): L[] {
+  const out: L[] = [];
+  const single = links.find((candidate) => candidate.localWorkspaceId === sessionLinkKey(meta.id));
+  if (single !== undefined && !single.pendingUnlink && meta.keepLocal !== true && isMirroredSession(meta, single.localWorkspaceId, single.linkId)) out.push(single);
+  const workspaceId = mirrorWorkspaceOf(meta);
+  const link = workspaceId === null ? undefined : links.find((candidate) => candidate.localWorkspaceId === workspaceId);
+  const samePlace = single !== undefined && link !== undefined && single.computerId === link.computerId && single.cloudWorkspaceId === link.cloudWorkspaceId;
+  if (link !== undefined && !link.pendingUnlink && !samePlace && isMirroredSession(meta, link.localWorkspaceId, link.linkId)) out.push(link);
+  return out;
+}
+
+/** 关联视图（remote-setup.ts 的 CloudLinkView）在 copyLinksOf 里的样子，视图的别的字段原样带着 */
+export function copyLinkOfView<V extends Omit<CopyLink, "pendingUnlink"> & { state: string }>(view: V): V & CopyLink {
+  return { ...view, pendingUnlink: view.state === "pending-unlink" };
+}
+
 /** 能单独成一份副本的会话：根会话，或用户自己开的聊天（子会话、幕后会话都不算） */
 function standalone(meta: SessionMeta): boolean {
   if (meta.kind === "chat") return meta.parentId === undefined && meta.backstage === undefined;
@@ -219,7 +248,8 @@ export function openableOnSend(input: {
 }): { open: string[]; unkeep: string[] } {
   const none = { open: [], unkeep: [] };
   const writing = input.writing;
-  if (writing === null) return none;
+  // 单独共享过、之后又设成留在本地的：那条关联还在，副本已经不传（copyLinksOf）
+  if (writing === null || writing.keepLocal === true) return none;
   const link = input.links.find((candidate) => !candidate.pendingUnlink && isMirroredSession(writing, candidate.localWorkspaceId, candidate.linkId));
   if (link === undefined) return none;
   const byId = new Map(input.metas.map((meta) => [meta.id, meta]));
