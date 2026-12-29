@@ -3,6 +3,7 @@ import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
@@ -184,7 +185,30 @@ describe("日志此刻读不出来（同步盘改名、备份工具挪走、盘�
 });
 
 describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在列表里，但不是没有", () => {
-  test("父会话的产出照传；互联电脑上对不上的（子会话的）一项不删；修好之后不重启就认得它", async () => {
+  const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const realReadFile = fsp.readFile;
+  const failing = new Map<string, string>();
+  const injectReadError = (path: string, code: string): void => {
+    failing.set(path, code);
+    fsp.readFile = (async (...args: Parameters<typeof realReadFile>) => {
+      const code = failing.get(String(args[0]));
+      if (code !== undefined) throw Object.assign(new Error(`${code}: cannot read '${String(args[0])}'`), { code, syscall: "open", path: String(args[0]) });
+      return realReadFile(...args);
+    }) as typeof realReadFile;
+    syncBuiltinESMExports();
+  };
+  const clearReadErrors = (): void => {
+    failing.clear();
+    fsp.readFile = realReadFile;
+    syncBuiltinESMExports();
+  };
+  afterEach(clearReadErrors);
+  const spoils: readonly (readonly [string, (path: string) => Promise<void>, (path: string, good: string) => Promise<void>])[] = [
+    ["坏 JSON", (path) => writeFile(path, "{坏了"), (path, good) => writeFile(path, good)],
+    ["它的位置上是个目录（读的时候 EISDIR）", async (path) => (await rm(path), await mkdir(path)), async (path, good) => (await rm(path, { recursive: true }), await writeFile(path, good))],
+    ["被别的进程占着（EBUSY）", async (path) => injectReadError(path, "EBUSY"), async () => clearReadErrors()],
+  ];
+  for (const [how, spoil, repair] of spoils) test(`${how}：父会话的产出照传；互联电脑上对不上的（子会话的）一项不删；修好之后不重启就认得它`, async () => {
     const dir = join(root, "sessions");
     await mkdir(dir);
     const sessions = new SessionStore(dir);
@@ -197,7 +221,7 @@ describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在�
     await writeFile(join(dir, `${KID}.jsonl`), "");
     await writeFile(join(dir, `${S}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, "mine.md")] }) }));
     await writeFile(join(dir, `${KID}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, "kid.md")] }) }));
-    await writeFile(join(dir, `${KID}.meta.json`), "{坏了");
+    await spoil(join(dir, `${KID}.meta.json`));
     const store = new SessionStore(dir);
     const digests = new StatusDigestStore(dir);
     const deps = localOutputsDeps(
@@ -207,6 +231,7 @@ describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在�
       async () => (await store.unreadableMetas()).size > 0,
     );
     assert.deepEqual((await store.list()).map((entry) => entry.id), [S]);
+    assert.deepEqual([...(await store.unreadableMetas())], [KID]);
     const out = await localOutputs(deps, (await store.readMeta(S)) ?? meta(S, "主"));
     assert.ok(out.includes(CHILDREN_UNKNOWN));
     const kidEntry = { id: outputIdOf(join(work, "kid.md")), name: "kid.md", kind: "doc" as const, size: 6, mtime: 1, sha256: "b".repeat(64), by: "子" };
@@ -220,7 +245,7 @@ describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在�
     assert.ok(result.index?.files.some((entry) => entry.id === kidEntry.id), "子会话那一项留着");
     assert.ok(result.index?.files.some((entry) => entry.name === "mine.md"), "父会话自己的照传");
     assert.ok(sets.every((files) => Array.isArray(files) && files.some((entry: { id?: string }) => entry.id === kidEntry.id)));
-    await writeFile(join(dir, `${KID}.meta.json`), kidMeta);
+    await repair(join(dir, `${KID}.meta.json`), kidMeta);
     const again = await localOutputs(deps, (await store.readMeta(S)) ?? meta(S, "主"));
     assert.ok(!again.includes(CHILDREN_UNKNOWN));
     assert.deepEqual((await store.list()).map((entry) => entry.id).sort(), [S, KID].sort(), "修好的子会话回到列表里");

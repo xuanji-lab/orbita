@@ -1742,6 +1742,11 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       await sleep(300);
       assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort(), "引用它的那条可能就是读不出来的那条：副本留着");
       await writeFile(referrer, good);
+      await store.record(S2, userItem("修好之后被引用的那条又说了一句"));
+      first.onRecordAppended(S2);
+      await sleep(300);
+      await waitFor(async () => views[0]?.state === "synced", 8000, "the round after S2's write (no reconcile, no list pass)");
+      assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort(), "只因 S2 自己写了一句而起的一轮（不对账）：修好的引用者认回来，副本留着");
       await first.syncNow({ localWorkspaceId: WS_SHARED });
       await sleep(300);
       assert.deepEqual(await store.unreadableMetas(), new Set());
