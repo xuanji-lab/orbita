@@ -261,14 +261,17 @@ const warnedText = new Map<string, string>();
 
 interface ConfigRead {
   config: RemoteConfig | null;
-  /** 不是 JSON 对象：原件留在旁边的那一份 */
+  /** 不是 JSON 对象：旁边留的那份副本（原件原样不动） */
   damaged: string | null;
   /** 是 JSON 对象，有几条读不出来（parseRemoteConfigReport） */
   unparsed: number;
 }
 
 async function readRemoteConfig(filePath: string, warn: (message: string) => void): Promise<ConfigRead> {
-  const read = await readStoreFile(filePath, { log: warn });
+  const read = await readStoreFile(filePath, {
+    log: warn,
+    damagedNote: (name, keptAs) => `${name} 不是一份能读的 JSON：原样留着，修好或移走它之前谁都不往上写（副本在 ${keptAs}）`,
+  });
   if (read.state === "missing") return { config: null, damaged: null, unparsed: 0 };
   if (read.state === "damaged") return { config: { hosts: [], links: [] }, damaged: read.keptAs, unparsed: 0 };
   const repeat = warnedText.get(filePath) === read.text;
@@ -280,7 +283,7 @@ async function readRemoteConfig(filePath: string, warn: (message: string) => voi
 export type RemoteConfigState =
   | { state: "missing" }
   | { state: "ok"; config: RemoteConfig }
-  /** keptAs：不是 JSON 时原件留在旁边的那一份（有读不出的条目时原件就在原处，null）；partial：读得出来的那几条 */
+  /** keptAs：不是 JSON 时旁边留的那份副本（有读不出的条目时没有副本，null），原件都原样不动；partial：读得出来的那几条 */
   | { state: "damaged"; keptAs: string | null; partial: RemoteConfig };
 
 /**
@@ -352,14 +355,14 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
   }
 }
 
-/** remote.json 读不出来（或有读不出来的条目）、又不是用户亲手改配置：不往上写 */
+/** remote.json 读不出来（或有读不出来的条目）：谁都不往上写，修好或移走它之后才写 */
 export class RemoteConfigDamaged extends Error {
   readonly keptAs: string | null;
   constructor(keptAs: string | null) {
     super(
       keptAs === null
-        ? "remote.json has entries that do not parse; not writing over it until the configuration is changed by hand"
-        : `remote.json does not parse; not writing over it until the configuration is changed by hand (the original is kept at ${keptAs})`,
+        ? "remote.json has entries that do not parse; not writing over it until it is fixed or moved away"
+        : `remote.json does not parse; not writing over it until it is fixed or moved away (a copy is kept at ${keptAs})`,
     );
     this.keptAs = keptAs;
   }
