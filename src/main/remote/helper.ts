@@ -1379,7 +1379,8 @@ def cmd_list(args):
 
 def probe_sessions(home, sids, dirs):
     # 每条只看它自己的文件（agent/<id>/ 与每个 projects/<目录>/<id>.jsonl），不扫全部会话。口径同 list：
-    # present = 在、读得出、落在登记的工作区里（list 不到上限就会列出它）；unreadable = 在盘上却读不出或还没有 cwd；其余 gone
+    # present = 在、读得出、落在登记的工作区里（list 不到上限就会列出它）；unreadable = 在盘上却读不出或还没有 cwd；其余 gone。
+    # 盘上的量：每个 projects/<目录> 至多列一次（不论问了几条），每条在的会话只读头部窗口里到第一条带 cwd 的那一行
     projects = os.path.join(home, ".claude", "projects")
     try:
         project_names = sorted(os.listdir(projects)) if dirs else []
@@ -1391,10 +1392,13 @@ def probe_sessions(home, sids, dirs):
         project_names = []
         projects_problem = True
     out = {}
+    places = None
     for sid in sids:
         state = agent_presence(home, sid, dirs)
         if state is None:
-            state = claude_presence(projects, project_names, sid, dirs)
+            if places is None:
+                places = claude_places(projects, project_names, set(sids))
+            state = claude_presence(projects, places, sid, dirs)
             if state == "gone" and projects_problem:
                 state = "unreadable"
         out[sid] = state
@@ -1423,28 +1427,76 @@ def agent_presence(home, sid, dirs):
     return "present"
 
 
-def claude_presence(projects, project_names, sid, dirs):
-    unreadable = False
+def claude_places(projects, project_names, wanted):
+    # 回 ({会话 id: [有它的 projects/<目录>]}, [列不出的目录])：列不出的目录逐条按路径去问
+    found = {}
+    unlisted = []
     for project in project_names:
-        path = os.path.join(projects, project, sid + ".jsonl")
         try:
-            size = os.stat(path).st_size
+            names = os.listdir(os.path.join(projects, project))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unlisted.append(project)
+            continue
+        for name in names:
+            if name.endswith(".jsonl") and name[:-len(".jsonl")] in wanted:
+                found.setdefault(name[:-len(".jsonl")], []).append(project)
+    return found, unlisted
+
+
+def claude_presence(projects, places, sid, dirs):
+    found, unlisted = places
+    unreadable = False
+    for project in found.get(sid, []) + unlisted:
+        try:
+            cwd = head_cwd(os.path.join(projects, project, sid + ".jsonl"))
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
             unreadable = True
             continue
-        try:
-            head_objs, _tail = read_windows(path, size)
-        except OSError:
-            unreadable = True
-            continue
-        cwd = pick_cwd(head_objs)
         if cwd is None:
             unreadable = True
         elif workspace_of(cwd, dirs) is not None:
             return "present"
     return "unreadable" if unreadable else "gone"
+
+
+PROBE_CHUNK = 8192
+
+
+def line_cwd(raw):
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    cwd = obj.get("cwd") if isinstance(obj, dict) else None
+    return cwd if isinstance(cwd, str) and cwd.startswith("/") else None
+
+
+def head_cwd(path):
+    # 同 pick_cwd(read_windows 的头部)：头部窗口（HEAD_BYTES）里第一条带绝对 cwd 的整行；窗口之外的那半行不算。
+    # 一块一块读（不经缓冲，读多少就是向盘要多少），读到那一行就停：至多 HEAD_BYTES，通常是第一块
+    with open(path, "rb", buffering=0) as handle:
+        size = os.fstat(handle.fileno()).st_size
+        pending = b""
+        got = 0
+        while got < HEAD_BYTES:
+            chunk = handle.read(min(PROBE_CHUNK, HEAD_BYTES - got))
+            if not chunk:
+                break
+            got += len(chunk)
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            for raw in lines:
+                cwd = line_cwd(raw)
+                if cwd is not None:
+                    return cwd
+    return line_cwd(pending) if size <= HEAD_BYTES else None
 
 
 def agent_unreadable(home, dirs):
