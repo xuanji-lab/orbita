@@ -282,6 +282,8 @@ interface HostResult {
   unlisted: HostUnlisted;
 }
 
+const subsWarned = new Set<string>();
+
 async function syncHost(
   exec: SshExecutor,
   host: RemoteHostConfig,
@@ -313,6 +315,11 @@ async function syncHost(
     ids: Array.isArray(rawUnreadable) ? rawUnreadable.filter((id): id is string => typeof id === "string") : [],
     more: typeof data === "object" && data !== null && Reflect.get(data, "unreadableMore") === true,
   };
+  const subsUnreadable = typeof data === "object" && data !== null ? Reflect.get(data, "subsUnreadable") : null;
+  if (Array.isArray(subsUnreadable) && subsUnreadable.length > 0 && !subsWarned.has(host.id)) {
+    subsWarned.add(host.id);
+    console.warn(`[remote] ${host.name} 上有 ${String(subsUnreadable.length)} 条会话的子会话名单（subs.json）读不出，它们的子会话列成了普通会话`);
+  }
   return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted };
 }
 

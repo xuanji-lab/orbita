@@ -45,6 +45,7 @@ LEDGER_TAIL_BYTES = 4194304
 RUNNING_WINDOW_SEC = 120
 MAX_SESSIONS_PER_WORKSPACE = 500
 MAX_UNREADABLE_LISTED = 2000
+MAX_PROBED = 200
 MAX_TITLE = 300
 MAX_NAME = 80
 MAX_PERSON_NAME = 40
@@ -1289,7 +1290,8 @@ def cmd_list(args):
     if dirs:
         unreadable.extend(agent_unreadable(home, dirs))
     titles = session_titles(home)
-    mark_subs(home, by_dir)
+    unreadable_subs = []
+    mark_subs(home, by_dir, unreadable_subs)
     result = []
     for entry in workspaces:
         sessions = by_dir[entry["dir"]]
@@ -1320,6 +1322,8 @@ def cmd_list(args):
     out = {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
             "people": with_picture_removals(with_picture_times(home, with_picture_marks(people_list(people), marks)), picture_removals(roster)),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
+    if unreadable_subs:
+        out["subsUnreadable"] = sorted(unreadable_subs)[:MAX_PROBED]
     # 在盘上、这一次没列出来的（读不出、还认不出在哪个目录）：客户端据此不把它们当成没了。没有就不带这个键
     if unreadable:
         out["unreadable"] = sorted(set(unreadable))[:MAX_UNREADABLE_LISTED]
@@ -1879,7 +1883,7 @@ def cmd_stop(args):
         os.close(open_private(os.path.join(shared_dir(home), "runs", sid, turn_id + ".stopping"), False))
     except OSError:
         pass
-    stop_subs_of(home, sid, args.get("identityId"))
+    subs_problem = stop_subs_of(home, sid, args.get("identityId"))
     # pid 复用保险：确认那个进程真是我们的回合包装进程再动手
     try:
         out = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, timeout=5)
@@ -1909,6 +1913,9 @@ def cmd_stop(args):
         "t": int(time.time() * 1000), "sessionId": sid, "turnId": turn_id, "kind": "stop",
         "by": sanitize_author({"id": args.get("identityId")}, read_people(home)), "cwd": "", "title": "",
     })
+    # 这一轮照样停（那是人要的）；子会话名单读不出、一条都没停，在回执里说出来，不当成没有子会话
+    if subs_problem is not None:
+        return {"stopped": True, "reason": "subs-unreadable", "detail": subs_problem}
     return {"stopped": True}
 
 
@@ -8772,7 +8779,8 @@ def cmd_session_delete(args):
     home = os.path.expanduser("~")
     by = require_identity(home, args)
     kind, paths, transcript = own_session(home, sid, by["id"])
-    if sub_parent_of(home, sid) is not None:
+    # 子会话都是智能体开的（via=agent）：那几条要按读得出的 subs.json 认，有一份读不出就不知道它是不是谁的子会话，拒
+    if sub_parent_of(home, sid, strict=sid in agent_sessions(home)) is not None:
         raise HelperError("invalid", "this is a sub-session of another session; it is deleted together with that session")
     locks = os.path.join(shared_dir(home), "locks")
     ensure_dir0700(locks)
@@ -9072,13 +9080,6 @@ def load_subs(home, parent):
             and entry.get("agent") in SUB_AGENTS and isinstance(entry.get("turnId"), str)]
 
 
-def read_subs(home, parent):
-    try:
-        return load_subs(home, parent)
-    except HelperError:
-        return []
-
-
 def subs_lock(home, parent):
     ensure_dir0700(agent_dir(home, parent))
     fd = os.open(os.path.join(agent_dir(home, parent), "subs.lock"), os.O_RDWR | os.O_CREAT, 0o600)
@@ -9112,17 +9113,30 @@ def change_sub(home, parent, sid, change):
         os.close(fd)
 
 
-def sub_index(home):
+def sub_index(home, strict=False, unreadable=None):
+    # strict：有一份 subs.json 在却读不出（或 agent/ 列不出）就整条失败（unreadable-file），不当成没有子会话
     root = os.path.join(shared_dir(home), "agent")
     found = {}
     try:
         parents = os.listdir(root)
+    except FileNotFoundError:
+        return found
     except OSError:
+        if strict:
+            raise unreadable_file("agent/")
         return found
     for parent in parents:
         if not is_uuid(parent):
             continue
-        for entry in read_subs(home, parent):
+        try:
+            entries = load_subs(home, parent)
+        except HelperError:
+            if strict:
+                raise
+            if unreadable is not None:
+                unreadable.append(parent)
+            entries = []
+        for entry in entries:
             found[entry["sessionId"]] = (parent, entry)
     return found
 
@@ -9204,9 +9218,10 @@ def sub_view(parent, entry, state, text):
     return view
 
 
-def mark_subs(home, by_dir):
-    # 列表里子会话那一笔：发起会话右栏那一栏从它画；侧栏按它不列成行（老客户端不认这个键，照 byAgent 列）
-    index = sub_index(home)
+def mark_subs(home, by_dir, unreadable=None):
+    # 列表里子会话那一笔：发起会话右栏那一栏从它画；侧栏按它不列成行（老客户端不认这个键，照 byAgent 列）。
+    # unreadable 给了就记下名单在却读不出的发起会话：列表照样出，只是说出来，不当成它们没有子会话
+    index = sub_index(home, unreadable=unreadable)
     if not index:
         return
     for sessions in by_dir.values():
@@ -9218,8 +9233,8 @@ def mark_subs(home, by_dir):
             item["sub"] = sub_view(found[0], found[1], state, text)
 
 
-def sub_parent_of(home, sid):
-    found = sub_index(home).get(sid)
+def sub_parent_of(home, sid, strict=False):
+    found = sub_index(home, strict).get(sid)
     return None if found is None else found[0]
 
 
@@ -9242,7 +9257,7 @@ def lock_subs_for_delete(home, parent, locks):
     # 删发起会话：拿住它每一条子会话的回合锁；有一条拿不到 = 还在跑，拒（先停）。拿住了删到一半也没人能接着聊它
     fds = []
     try:
-        for entry in read_subs(home, parent):
+        for entry in load_subs(home, parent):
             fd = os.open(os.path.join(locks, entry["sessionId"] + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
             fds.append(fd)
             try:
@@ -9259,7 +9274,7 @@ def lock_subs_for_delete(home, parent, locks):
 def subs_paths_for_delete(home, parent):
     # 子会话跟发起会话一起进 deleted/：会话文件（连同旁边的文件夹）、回合文件、引用副本；记录 subs.json 在发起会话的文件夹里一起走
     out = []
-    for entry in read_subs(home, parent):
+    for entry in load_subs(home, parent):
         ssid = entry["sessionId"]
         for path in claude_session_paths(home, ssid):
             out.append(path)
@@ -9293,11 +9308,14 @@ def follow_sub_turn(home, sid, turn_id, args):
 def stop_subs_of(home, parent, identity_id):
     # 停发起会话的这一轮 = 停它名下还在跑的子会话（执行器收到中止也会停，这里不靠它来得及）。
     # 在 subs.lock 下读：在飞的 sub-start 要么已经记下（这里看得见、停它），要么还没记（它记完在锁里看见 .stopping、自己停回去）
+    # 回 None；subs.json 在却读不出时回那一句（调用方照样停这一轮，只是说子会话没停）
     if agent_session_info(home, parent) is None:
-        return
+        return None
     fd = subs_lock(home, parent)
     try:
-        entries = read_subs(home, parent)
+        entries = load_subs(home, parent)
+    except HelperError as error:
+        return error.message
     finally:
         os.close(fd)
     for entry in entries:
@@ -9308,13 +9326,19 @@ def stop_subs_of(home, parent, identity_id):
             cmd_stop({"sessionId": entry["sessionId"], "turnId": clean_str(live.get("turnId"), 40), "identityId": identity_id})
         except HelperError:
             pass
+    return None
 
 
 def sub_earlier(home, parent):
     # 开发起会话的下一轮时说一声：还在跑的每一轮都说；上一轮之后才结束、结果没交回它的说一次（带最后的回答）
+    # 读不出名单回 None：调用方告诉执行器「读不出」，不说成一条都没有
     out = []
     reported = []
-    for entry in read_subs(home, parent):
+    try:
+        entries = load_subs(home, parent)
+    except HelperError:
+        return None
+    for entry in entries:
         state, text = sub_outcome(home, entry)
         if state != "running" and entry.get("reported") == entry["turnId"]:
             continue
@@ -9348,7 +9372,11 @@ def sub_offer(home, parent, raw_agents):
     python = sys.executable if sys.executable and os.path.isabs(sys.executable) else (shutil.which("python3") or "")
     if not python:
         return None
-    return {"python": python, "helper": os.path.abspath(__file__), "agents": raw_agents, "earlier": sub_earlier(home, parent)}
+    earlier = sub_earlier(home, parent)
+    offer = {"python": python, "helper": os.path.abspath(__file__), "agents": raw_agents, "earlier": earlier or []}
+    if earlier is None:
+        offer["earlierUnreadable"] = True
+    return offer
 
 
 def require_parent(home, args):

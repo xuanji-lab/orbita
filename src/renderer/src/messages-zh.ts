@@ -6689,6 +6689,7 @@ export const zh: Messages = {
       "read-only": () => "只有开这条会话的人能给它改名、删掉它。",
       running: () => "这条正在跑一轮，先停下再删。",
       missing: (computer) => `${lead(computer)}上已经没有这条会话了。`,
+      unreadable: (computer) => `${lead(computer)}上 Orbita 记的一份记录读不出来，什么都没删；这条会话和它的子会话都还在。`,
       "old-helper": (computer) => `${lead(computer)}上的 Orbita 助手比这个应用旧，还做不了这件事；用这个应用重新连一次就会换成新的。`,
       invalid: (computer) => `${lead(computer)}没有接受，什么都没改。`,
     },
