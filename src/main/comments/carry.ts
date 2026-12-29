@@ -5,7 +5,7 @@
  */
 import type { LocalComment } from "../../shared/local-comments.ts";
 import type { RemoteNote } from "../../shared/remote-notes.ts";
-import { isMirroredSession } from "../../shared/cloud-mirror.ts";
+import { copyLinksOf, type CopyLink } from "../../shared/cloud-mirror.ts";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import type { RemoteLinkConfig } from "../remote/config.ts";
@@ -19,8 +19,8 @@ export interface CarryRemote {
   upload: (localWorkspaceId: string, entries: readonly LocalComment[]) => Promise<boolean>;
   /** 真实一支什么都不做：助手删副本时一起删 */
   dropped: (localWorkspaceId: string, sessionIds: ReadonlySet<string> | null) => void;
-  /** 这个本地工作区此刻的共享关联；没共享或正在停止共享：null */
-  linkId: (localWorkspaceId: string) => Promise<string | null>;
+  /** 此刻的全部共享关联（含正在停止共享的） */
+  links: () => Promise<CopyLink[]>;
 }
 
 export interface CommentCarryDeps {
@@ -82,11 +82,12 @@ export class CommentCarry {
     const wanted = sessionIds === null ? null : new Set(sessionIds);
     const found = await this.deps.remote.commentsOf(localWorkspaceId, wanted);
     if (found === null) return 0;
-    // 经引用开给队友的会话不在这个工作区里：它的评论由 kept-store.ts 留着，抄进来会在原会话旁边出两份
+    // 经引用开给队友的副本不是它自己的：它的评论由 kept-store.ts 留着，抄进来会在原会话旁边出两份
     const metas = new Map((await this.deps.sessions()).map((meta) => [meta.id, meta]));
+    const links = await this.deps.remote.links();
     const own = found.notes.filter((note) => {
       const meta = note.about === null ? undefined : metas.get(note.about);
-      return meta !== undefined && note.link !== undefined && isMirroredSession(meta, localWorkspaceId, note.link);
+      return meta !== undefined && note.link !== undefined && copyLinksOf(meta, links).some((link) => link.linkId === note.link);
     });
     const copies = own.flatMap((note) => {
       const copy = localCopyOf(note, found.me);
@@ -99,13 +100,17 @@ export class CommentCarry {
 
   /** sessionIds 为 null = 这个工作区里此刻共享着的会话 */
   async share(localWorkspaceId: string, sessionIds: readonly string[] | null): Promise<number> {
-    const linkId = await this.deps.remote.linkId(localWorkspaceId);
-    if (linkId === null) return 0;
+    const links = await this.deps.remote.links();
+    const linkId = links.find((link) => link.localWorkspaceId === localWorkspaceId && !link.pendingUnlink)?.linkId;
+    if (linkId === undefined) return 0;
     const metas = await this.deps.sessions();
     const pending = await this.deps.store.sessionsWithComments();
     const shared = new Set(
       metas
-        .filter((meta) => (sessionIds === null || sessionIds.includes(meta.id)) && pending.has(meta.id) && isMirroredSession(meta, localWorkspaceId, linkId))
+        .filter(
+          (meta) =>
+            (sessionIds === null || sessionIds.includes(meta.id)) && pending.has(meta.id) && copyLinksOf(meta, links).some((link) => link.linkId === linkId),
+        )
         .map((meta) => meta.id),
     );
     if (shared.size === 0) return 0;
@@ -116,12 +121,20 @@ export class CommentCarry {
     return entries.length;
   }
 
-  /** 改「留在本地」之前 / 之后各调一次：之前抄回本机，之后把本机的传上去 */
+  /** 副本此刻在哪（copyLinksOf）：只有一处时本机的传上去，几处或没有都留在本机（同界面新开的串） */
+  private async shareWherever(meta: SessionMeta): Promise<void> {
+    const places = copyLinksOf(meta, await this.deps.remote.links());
+    if (places.length === 1 && places[0] !== undefined) await this.share(places[0].localWorkspaceId, [meta.id]);
+  }
+
+  /** 改「留在本地」之前 / 之后各调一次：之前把副本所在的每一处抄回本机，之后把本机的传上去 */
   async keepLocalChanging(sessionId: string, keepLocal: boolean, phase: "before" | "after"): Promise<void> {
     const meta = await this.deps.meta(sessionId);
-    if (meta === null || meta.workspaceId === null) return;
-    if (keepLocal && phase === "before") await this.takeBack(meta.workspaceId, [sessionId]);
-    if (!keepLocal && phase === "after") await this.share(meta.workspaceId, [sessionId]);
+    if (meta === null) return;
+    if (keepLocal && phase === "before") {
+      for (const link of copyLinksOf(meta, await this.deps.remote.links())) await this.takeBack(link.localWorkspaceId, [sessionId]);
+    }
+    if (!keepLocal && phase === "after") await this.shareWherever(meta);
   }
 
   /** 聊天放进 / 拿出共享工作区之前 / 之后各调一次：拿出（或换到别处）之前抄回本机，放进之后传上去 */
@@ -130,6 +143,6 @@ export class CommentCarry {
     if (meta === null || meta.kind !== "chat") return;
     const from = meta.sharedTo?.workspaceId ?? null;
     if (phase === "before" && from !== null && from !== workspaceId) await this.takeBack(from, [sessionId]);
-    if (phase === "after" && workspaceId !== null) await this.share(workspaceId, [sessionId]);
+    if (phase === "after" && workspaceId !== null) await this.shareWherever(meta);
   }
 }
