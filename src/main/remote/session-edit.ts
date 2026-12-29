@@ -2,7 +2,7 @@
  * 给我开的互联会话改名、删除。谁能做由互联电脑上的助手按它记着的主人再查一遍，
  * 这里只把入参收紧、把助手的错误码翻成契约里的失败。
  */
-import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
+import { callHelper, ensureHelper, HelperCallError, HelperTransportError, unreadableRecordOf } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { isUuid, type RemoteSessionEditResult } from "../../shared/remote-sessions.ts";
 
@@ -25,6 +25,8 @@ export function sessionEditFailure(error: unknown): Extract<RemoteSessionEditRes
   const detail = error instanceof Error ? error.message : String(error);
   if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
   if (!(error instanceof HelperCallError)) return { ok: false, failure: "invalid", detail };
+  const record = unreadableRecordOf(error);
+  if (record !== null) return { ok: false, failure: "unreadable", detail, ...(record.file === null ? {} : { file: record.file }) };
   switch (error.code) {
     case "not-owner":
     case "no-identity":
@@ -33,8 +35,6 @@ export function sessionEditFailure(error: unknown): Extract<RemoteSessionEditRes
       return { ok: false, failure: "running", detail };
     case "not-found":
       return { ok: false, failure: "missing", detail };
-    case "unreadable-file":
-      return { ok: false, failure: "unreadable", detail };
     case "unknown-command":
       return { ok: false, failure: "old-helper", detail };
     default:

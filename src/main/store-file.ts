@@ -58,6 +58,12 @@ export async function readStoreFile(path: string, options: StoreFileOptions = {}
   return { state: "damaged", keptAs, text };
 }
 
+/** 一份读得出、却要被盖掉的原件（里面有读不出的条目）：同样的名字留在旁边，同样的内容只留一份 */
+export async function keepStoreFileCopy(path: string, text: string, now: number = Date.now()): Promise<string> {
+  const bytes = Buffer.from(text, "utf8");
+  return keepDamaged(path, bytes, createHash("sha256").update(bytes).digest("hex").slice(0, 12), now);
+}
+
 async function keepDamaged(path: string, bytes: Buffer, hash: string, now: number): Promise<string> {
   const dir = dirname(path);
   const prefix = `${basename(path)}${DAMAGED_INFIX}`;
