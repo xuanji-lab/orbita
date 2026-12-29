@@ -21,6 +21,7 @@ export const HELPER_SOURCE: string = String.raw`#!/usr/bin/env python3
 
 import base64
 import binascii
+import errno
 import fcntl  # POSIX only：助手只跑在服务器（Linux / macOS）上，Windows 客户端不跑它
 import hashlib
 import ipaddress
@@ -4250,8 +4251,9 @@ def cmd_tree_read(args):
     # length 为 0 = 只问大小与时刻（预览缓存判断那份还新不新）。via = agent：本机智能体经 linked_read_file 来读，
     # 与 agent-read 拒同样的地方（工作区就是家目录、或把 ~/.ssh 附加进来时也一样）；人的文件面板不带它，照旧
     real, _reals = tree_target(args)
-    if args.get("via") == "agent" and agent_protected(real, os.path.expanduser("~"), os.path.normpath(args["path"])):
-        raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
+    why = agent_protected(real, os.path.expanduser("~"), os.path.normpath(args["path"])) if args.get("via") == "agent" else None
+    if why:
+        raise HelperError("protected", why if isinstance(why, str) else "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
     offset = args.get("offset")
     length = args.get("length")
     if not is_count(offset) or not is_count(length) or length > MIRROR_FILE_CHUNK:
@@ -4294,7 +4296,7 @@ AGENT_SNIFF = 8192
 
 
 AGENT_PROTECTED_NAMES = (".orbita-shared", ".ssh")
-AGENT_PROTECTED_SCAN = 2000
+AGENT_PROTECTED_BUDGET = 20000
 
 
 def agent_protected_text(path):
@@ -4308,18 +4310,40 @@ def agent_protected_text(path):
     return False
 
 
+def agent_ancestors(path):
+    # path 与它的每一级上级（设备号 + inode）
+    out = set()
+    current = os.path.realpath(path)
+    while True:
+        try:
+            st = os.stat(current)
+            out.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+        parent = os.path.dirname(current)
+        if parent == current:
+            return out
+        current = parent
+
+
 def agent_protected_places(home):
     # 这几个目录真正是哪一个（设备号 + inode）：软链到别处、或在不分大小写的盘上换了大小写写，也认得出。
-    # 还有：目录里指到外面的软链，它指向的那个文件或那整个目录（经那条外面的路径读写，等于读写目录里的这一个）；
-    # 悬空的软链（目录本身或里面的文件），它将要指向的那条路径（经它新建，建出来的就是这里的这一个）
-    names = list(AGENT_PROTECTED_NAMES)
+    # 还有：目录里（任意深处）指到外面的软链，它指向的那个文件或那整个目录（经那条外面的路径读写，等于读写目录里的这一个），
+    # 指到的目录照样往里看（visited 按 inode，绕圈的软链只看一次）；悬空的软链，它将要指向的那条路径。
+    # 指到这几个目录自己的上级（.ssh/up -> ..）的不算：那样整个家目录都成了禁区，而经它走到的受保护的东西本来就认得出。
+    # 看不完（列不出却进得去的文件夹、软链指向 stat 不了、条目超过 AGENT_PROTECTED_BUDGET）：unsure 里记下是哪一个，
+    # 由 agent_protected 决定怎么办。回 (dirs, files, pending, unsure)
+    names = [".ssh", ".orbita-shared"]
     try:
-        names += [os.path.join(name, "projects") for name in os.listdir(home) if name.lower().startswith(".claude")]
+        names += [os.path.join(name, "projects") for name in sorted(os.listdir(home)) if name.lower().startswith(".claude")]
     except OSError:
         pass
     dirs = set()
     files = set()
     pending = []
+    unsure = []
+    roots = []
+    ancestors = agent_ancestors(home)
     for name in names:
         path = os.path.join(home, name)
         try:
@@ -4329,34 +4353,69 @@ def agent_protected_places(home):
                 pending.append(os.path.realpath(path))
             continue
         except OSError:
+            unsure.append("~/" + name)
             continue
         if not stat.S_ISDIR(st.st_mode):
             continue
         dirs.add((st.st_dev, st.st_ino))
-        try:
-            entries = os.listdir(path)
-        except OSError:
-            continue
-        for entry in entries[:AGENT_PROTECTED_SCAN]:
-            inner = os.path.join(path, entry)
-            if not os.path.islink(inner):
-                continue
+        ancestors |= agent_ancestors(os.path.dirname(os.path.realpath(path)))
+        roots.append((name, path))
+    visited = set(dirs)
+    budget = [AGENT_PROTECTED_BUDGET]
+    for name, path in roots:
+        todo = [path]
+        while todo:
+            directory = todo.pop()
             try:
-                target = os.stat(inner)
-            except FileNotFoundError:
-                pending.append(os.path.realpath(inner))
+                listing = os.scandir(directory)
+            except (FileNotFoundError, NotADirectoryError):
                 continue
             except OSError:
+                # 列不出也进不去：里面的软链谁都走不通，不算看漏
+                if os.access(directory, os.X_OK):
+                    unsure.append("~/" + name)
                 continue
-            (dirs if stat.S_ISDIR(target.st_mode) else files).add((target.st_dev, target.st_ino))
-    return dirs, files, pending
+            with listing:
+                for entry in listing:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        unsure.append("~/" + name)
+                        return dirs, files, pending, unsure
+                    try:
+                        if entry.is_symlink():
+                            try:
+                                target = os.stat(entry.path)
+                            except FileNotFoundError:
+                                pending.append(os.path.realpath(entry.path))
+                                continue
+                            except OSError as error:
+                                if error.errno != errno.ELOOP:
+                                    unsure.append("~/" + name)
+                                continue
+                            place = (target.st_dev, target.st_ino)
+                            if stat.S_ISDIR(target.st_mode):
+                                if place in ancestors:
+                                    continue
+                                dirs.add(place)
+                                if place not in visited:
+                                    visited.add(place)
+                                    todo.append(entry.path)
+                            else:
+                                files.add(place)
+                        elif entry.is_dir(follow_symlinks=False):
+                            todo.append(entry.path)
+                    except OSError:
+                        unsure.append("~/" + name)
+    return dirs, files, pending, unsure
 
 
-def agent_protected(real, home, written=None):
-    # 防失误的护栏，不是沙箱：命令（agent-run）照样能碰这些地方。real = 这一次真正会打开或新建的那个文件
+def agent_protected(real, home, written=None, cwd=False):
+    # 防失误的护栏，不是沙箱：命令（agent-run）照样能碰这些地方。real = 这一次真正会打开或新建的那个文件。
+    # 回 None = 可以；True = 受保护；一句话 = 受保护目录没看完、这个文件又不在共享工作区里：看不完就不知道它是不是经软链连着
+    # 那里面的东西，拒。只拒工作区外的文件：工作区里的照常（只按看到了的那些判），命令的 cwd 也只按看到了的判，人不会被整个关在外面
     if any(agent_protected_text(each) for each in (written, real) if isinstance(each, str)):
         return True
-    dirs, files, pending = agent_protected_places(home)
+    dirs, files, pending, unsure = agent_protected_places(home)
     if any(real == place or inside(real, place) for place in pending):
         return True
     current = real
@@ -4371,8 +4430,17 @@ def agent_protected(real, home, written=None):
         first = False
         parent = os.path.dirname(current)
         if parent == current:
-            return False
+            break
         current = parent
+    if unsure and not cwd:
+        try:
+            roots = agent_workspace_dirs(home)
+        except HelperError:
+            roots = []
+        if not any(inside(real, root) for root in roots):
+            return ("could not finish checking " + ", ".join(sorted(set(unsure))) + " for links (a folder there cannot be listed, or it holds over "
+                    + str(AGENT_PROTECTED_BUDGET) + " entries); until that is fixed, files outside the shared workspaces are not read or written through this tool")
+    return None
 
 
 def agent_path(raw, home):
@@ -4434,7 +4502,7 @@ def agent_cwd(home, raw):
     else:
         target = agent_path(raw, home)
     real = os.path.realpath(target)
-    if agent_protected(real, home, os.path.normpath(target)):
+    if agent_protected(real, home, os.path.normpath(target), cwd=True):
         raise HelperError("protected", "that folder holds Orbita's own records or the account's keys; commands do not run there")
     if not os.path.isdir(real):
         raise HelperError("not-found", "no such folder: " + raw)
@@ -4570,8 +4638,9 @@ def cmd_agent_read(args):
     home = os.path.expanduser("~")
     path = agent_path(args.get("path"), home)
     real = os.path.realpath(path)
-    if agent_protected(real, home, path):
-        raise HelperError("protected", "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
+    why = agent_protected(real, home, path)
+    if why:
+        raise HelperError("protected", why if isinstance(why, str) else "that file is one of Orbita's own records or the account's keys; it is not read through this tool")
     try:
         fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -4610,8 +4679,9 @@ def cmd_agent_write(args, body):
     if len(body) > AGENT_WRITE_MAX:
         raise HelperError("too-large", "content over " + str(AGENT_WRITE_MAX) + " bytes")
     target = agent_existing_real(path)
-    if agent_protected(target, home, path):
-        raise HelperError("protected", "that place holds Orbita's own records or the account's keys; it is never written through this tool")
+    why = agent_protected(target, home, path)
+    if why:
+        raise HelperError("protected", why if isinstance(why, str) else "that place holds Orbita's own records or the account's keys; it is never written through this tool")
     if any(name_refused(name) for name in agent_new_names(path)):
         raise HelperError("invalid", "the file or folder name to create carries a line break, tab or other control character; pick a name without one")
     roots = [os.path.realpath(home)] + agent_workspace_dirs(home)
