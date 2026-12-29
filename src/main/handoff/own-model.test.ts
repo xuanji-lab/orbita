@@ -4,7 +4,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
@@ -100,6 +100,43 @@ async function keyIn(paths: readonly string[]): Promise<string[]> {
   return hits;
 }
 
+/** 这个测试经助手起的包装进程（runs/<会话>/<回合>.pid 里记着）：等它们退出；等不到就按它们自己的进程组收掉，并让测试失败 */
+async function settleWrappers(home: string): Promise<void> {
+  const runs = join(home, ".orbita-shared", "runs");
+  const wrappers = async (): Promise<{ pid: number; pgid: number }[]> => {
+    const out: { pid: number; pgid: number }[] = [];
+    for (const sid of await readdir(runs).catch((): string[] => [])) {
+      for (const name of await readdir(join(runs, sid)).catch((): string[] => [])) {
+        if (!name.endsWith(".pid")) continue;
+        const info = JSON.parse(await readFile(join(runs, sid, name), "utf8").catch(() => "{}")) as { pid?: unknown; pgid?: unknown };
+        if (typeof info.pid === "number" && typeof info.pgid === "number") out.push({ pid: info.pid, pgid: info.pgid });
+      }
+    }
+    return out;
+  };
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    await waitFor(async () => (await wrappers()).every((entry) => !alive(entry.pid)), 10_000, "这个测试起的包装进程都退出了");
+  } catch (cause) {
+    for (const entry of await wrappers()) {
+      if (!alive(entry.pid)) continue;
+      try {
+        process.kill(-entry.pgid, "SIGKILL");
+      } catch {
+        continue;
+      }
+    }
+    throw cause;
+  }
+}
+
 async function makeHandoffRig(replies: Step[][], source: RunnerSource = async () => runnerPackage(runnerScript())) {
   const model = await cannedModel(replies);
   const rig = await makeTestRig();
@@ -109,9 +146,16 @@ async function makeHandoffRig(replies: Step[][], source: RunnerSource = async ()
   await nameOnRig(rig, ME_ID, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
   const commands: string[] = [];
-  const exec = (request: SshExecRequest) => {
+  /** 下一次 agent-start 照常跑完，回话却像 ssh 断了一样丢掉 */
+  const lose = { nextAgentStart: false };
+  const exec = async (request: SshExecRequest) => {
     commands.push(request.command);
-    return rig.exec(request);
+    const result = await rig.exec(request);
+    if (lose.nextAgentStart && request.stdin?.startsWith('{"cmd":"agent-start"') === true) {
+      lose.nextAgentStart = false;
+      return { code: 255, stdout: "", stderr: "ssh: connect to host gpubox port 22: Connection timed out", timedOut: false, spawnError: null };
+    }
+    return result;
   };
   const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath: null, me: { id: ME_ID, name: "Alex" } }], links: [] };
   const snapshot: RemoteSnapshot = {
@@ -138,11 +182,12 @@ async function makeHandoffRig(replies: Step[][], source: RunnerSource = async ()
     providers: () => Promise.resolve([CANNED_DTO]),
   });
   const cleanup = async (): Promise<void> => {
+    await settleWrappers(rig.home);
     await model.close();
     await rig.cleanup();
     await rm(local, { recursive: true, force: true });
   };
-  return { model, rig, local, workDir, commands, service, channelEvents, cleanup };
+  return { model, rig, local, workDir, commands, service, channelEvents, lose, cleanup };
 }
 
 /** 把 console 的输出接下来（测完放回去）：密钥不许出现在日志里 */
@@ -232,6 +277,111 @@ describe("交给互联电脑：这个账号没有 Claude Code，用我自己的�
       assert.match(stored, /"providerId": ?"canned"/);
     } finally {
       logs.restore();
+      await h.cleanup();
+    }
+  });
+
+  test("我的服务上起的每一轮都带着这一笔的请求 id 进账本；续的那一笔回话丢了，凭 id 认出它起了、做完照常交回", async () => {
+    const h = await makeHandoffRig([[{ text: "第一轮跑完了。\nORBITA-STATUS: done" }], [{ text: "第二轮也跑完了。\nORBITA-STATUS: done" }]]);
+    try {
+      const outcome = await h.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      if (!outcome.ok || outcome.card === null) return;
+      const id = outcome.card.handoffId;
+      const sessionId = outcome.card.sessionId;
+      await settledOnce(h.service, "done", h.channelEvents);
+      const starts = async (): Promise<{ turnId?: string; requestId?: string }[]> =>
+        (await readFile(join(h.rig.home, ".orbita-shared", "ledger.jsonl"), "utf8"))
+          .split("\n")
+          .filter((line) => line.trim() !== "")
+          .map((line) => JSON.parse(line) as { kind?: string; sessionId?: string; turnId?: string; requestId?: string })
+          .filter((entry) => entry.kind === "start" && entry.sessionId === sessionId);
+      const first = await starts();
+      assert.equal(first.length, 1);
+      assert.match(first[0]?.requestId ?? "", /^[0-9A-Za-z-]{8,64}$/, "账本的 start 行带着请求 id");
+      const helperPath = await ensureHelper(h.rig.exec, "local");
+      const answer = await callHelper<{ turns: { turnId: string; requestId?: string }[]; requestIds?: boolean }>(h.rig.exec, "local", helperPath, { cmd: "turn-starts", args: { sessionId } });
+      assert.equal(answer.requestIds, true);
+      assert.deepEqual(answer.turns.map((turn) => [turn.turnId, turn.requestId]), [[first[0]?.turnId, first[0]?.requestId]]);
+
+      h.lose.nextAgentStart = true;
+      const replied = await h.service.reply(PARENT, id, "再跑一组", "model");
+      assert.equal(replied.ok, false, "回话丢了：这一笔说不准");
+      const sending = (JSON.parse(await readFile(join(h.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: { requestId?: string } }[] }).handoffs[0]?.sending;
+      assert.ok(sending?.requestId !== undefined);
+      const done = (): string[] => h.channelEvents.flatMap((event) => (event.type === "message" && event.message.from === "child" && event.message.kind === "done" ? [event.message.text] : []));
+      await waitFor(
+        async () => {
+          await h.service.checkAll(true);
+          return done().length === 2;
+        },
+        30_000,
+        "the lost reply was recognised and handed back",
+      );
+      const second = (await starts()).at(-1);
+      assert.equal(second?.requestId, sending.requestId, "账本里第二轮带的就是这一笔的 id");
+      assert.match(done().at(-1) ?? "", /第二轮也跑完了/);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("续一轮时那边的 agent/<会话>/session.json 读不出：起进程之前就拒，当场说没起来、点名那个文件，不进说不准；修好后同一句照常发、凭 id 交回", async () => {
+    const h = await makeHandoffRig([[{ text: "第一轮跑完了。\nORBITA-STATUS: done" }], [{ text: "修好后这一轮跑完了。\nORBITA-STATUS: done" }]]);
+    try {
+      const outcome = await h.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      if (!outcome.ok || outcome.card === null) return;
+      const id = outcome.card.handoffId;
+      const sessionId = outcome.card.sessionId;
+      await settledOnce(h.service, "done", h.channelEvents);
+      const shared = join(h.rig.home, ".orbita-shared");
+      const starts = async (): Promise<{ turnId?: string; requestId?: string }[]> =>
+        (await readFile(join(shared, "ledger.jsonl"), "utf8"))
+          .split("\n")
+          .filter((line) => line.trim() !== "")
+          .map((line) => JSON.parse(line) as { kind?: string; sessionId?: string; turnId?: string; requestId?: string })
+          .filter((entry) => entry.kind === "start" && entry.sessionId === sessionId);
+      const payloads = async (): Promise<string[]> => (await readdir(join(shared, "runs", sessionId)).catch((): string[] => [])).filter((name) => name.endsWith(".json")).sort();
+      const sessionFile = join(shared, "agent", sessionId, "session.json");
+      const good = await readFile(sessionFile, "utf8");
+      const startsBefore = await starts();
+      const payloadsBefore = await payloads();
+      const modelAsked = h.model.requests();
+      await writeFile(sessionFile, "{ not json");
+
+      const refused = await h.service.reply(PARENT, id, "再跑一组", "model");
+      assert.equal(refused.ok, false);
+      if (!refused.ok) {
+        assert.ok(refused.error.includes(`agent/${sessionId}/session.json`), refused.error);
+        assert.ok(!/[\n\u2028\u2029]/.test(refused.error), "原话收成一行");
+        assert.doesNotMatch(refused.error, /Not confirmed|could not confirm/i);
+      }
+      const stored = JSON.parse(await readFile(join(h.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; state: string; failure?: { code: string } }[] };
+      assert.equal(stored.handoffs[0]?.sending, undefined, "不留说不准的那一笔，不等十分钟");
+      assert.notEqual(stored.handoffs[0]?.failure?.code, "unconfirmed");
+      assert.deepEqual(await starts(), startsBefore, "账本里没有新的 start 行");
+      assert.deepEqual(await payloads(), payloadsBefore, "没有新的 run payload");
+      assert.equal(h.model.requests(), modelAsked, "什么都没起");
+
+      await writeFile(sessionFile, good);
+      h.lose.nextAgentStart = true;
+      const again = await h.service.reply(PARENT, id, "再跑一组", "model");
+      assert.equal(again.ok, false, "回话丢了：说不准，等账本认");
+      const sending = (JSON.parse(await readFile(join(h.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: { requestId?: string } }[] }).handoffs[0]?.sending;
+      assert.ok(sending?.requestId !== undefined);
+      const done = (): string[] => h.channelEvents.flatMap((event) => (event.type === "message" && event.message.from === "child" && event.message.kind === "done" ? [event.message.text] : []));
+      await waitFor(
+        async () => {
+          await h.service.checkAll(true);
+          return done().length === 2;
+        },
+        30_000,
+        "the repaired reply was recognised by its request id and handed back",
+      );
+      assert.equal((await starts()).at(-1)?.requestId, sending.requestId);
+      assert.match(done().at(-1) ?? "", /修好后这一轮跑完了/);
+    } finally {
       await h.cleanup();
     }
   });

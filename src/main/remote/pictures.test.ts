@@ -626,3 +626,167 @@ describe("picture-remove 只在按了「去掉」之后发", { skip: POSIX_ONLY 
     assert.equal(await theirs(ALEX), png(52).toString("base64"));
   });
 });
+
+describe("同步的半路关了互联：图的这一步一样都不落盘，开回来下一轮照常", () => {
+  /** list 的回话一到就把开关拨下去：之后图这一步拿到的都是关之前问到的 */
+  function offAfterList(exec: SshExecutor, on: { value: boolean }): SshExecutor {
+    return async (request) => {
+      const result = await exec(request);
+      if (helperRequestOf(request)?.cmd === "list") on.value = false;
+      return result;
+    };
+  }
+
+  async function syncLive(store: PersonPictureStore, config: RemoteHostConfig, exec: SshExecutor, on: { value: boolean }): Promise<void> {
+    await syncRemote(exec, { config: { hosts: [config], links: [] }, now: Date.now(), previous: null, pictures: store, live: () => on.value });
+  }
+
+  const exists = (path: string): Promise<boolean> => readFile(path).then(() => true, () => false);
+
+  test("同事的图：list 回来就关了 → 缓存文件与记录都不写、也不去取；开回来下一轮取到、写下", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await nameOnRig(rig, SAM, "Sam Lee");
+    await helper("picture-set", { identityId: SAM, data: png(10).toString("base64") });
+    const store = new PersonPictureStore({ dir });
+    const on = { value: true };
+    const log: string[] = [];
+    await syncLive(store, host(ALEX), offAfterList(counting(rig.exec, log), on), on);
+    assert.deepEqual(log, ["list"], "关了以后不再为图去问");
+    assert.equal(await exists(join(dir, "remote-pictures.json")), false);
+    assert.equal(await exists(join(dir, "remote-picture-state.json")), false);
+    assert.equal(bytesOf(await store.view(), SAM), null);
+    on.value = true;
+    await syncLive(store, host(ALEX), rig.exec, on);
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(10));
+    assert.equal(await exists(join(dir, "remote-pictures.json")), true);
+  });
+
+  test("取同事的图的那一下关了（picture-get 回来时已经关了）：取回来的不落盘、不进内存；开回来再取", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await nameOnRig(rig, SAM, "Sam Lee");
+    await helper("picture-set", { identityId: SAM, data: png(12).toString("base64") });
+    const store = new PersonPictureStore({ dir });
+    const on = { value: true };
+    const offOnGet: SshExecutor = async (request) => {
+      const result = await rig.exec(request);
+      if (helperRequestOf(request)?.cmd === "picture-get") on.value = false;
+      return result;
+    };
+    await syncLive(store, host(ALEX), offOnGet, on);
+    assert.equal(await exists(join(dir, "remote-pictures.json")), false);
+    assert.equal(bytesOf(await store.view(), SAM), null);
+    on.value = true;
+    await syncLive(store, host(ALEX), rig.exec, on);
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(12));
+  });
+
+  test("已经有同事的图、取新图的那一下关了：内存里的那份也不动（换了的不换、去掉的不去掉）；开回来再换", { skip: POSIX_ONLY }, async () => {
+    const JO = "c".repeat(32);
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await nameOnRig(rig, SAM, "Sam Lee");
+    await nameOnRig(rig, JO, "Jo Park");
+    await helper("picture-set", { identityId: SAM, data: png(12).toString("base64") });
+    await helper("picture-set", { identityId: JO, data: png(14).toString("base64") });
+    const store = new PersonPictureStore({ dir });
+    await sync(store, host(ALEX));
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(12));
+    const cacheBefore = await readFile(join(dir, "remote-pictures.json"), "utf8");
+    await helper("picture-set", { identityId: SAM, data: png(13).toString("base64") });
+    await helper("picture-remove", { identityId: JO });
+    const on = { value: true };
+    const offOnGet: SshExecutor = async (request) => {
+      const result = await rig.exec(request);
+      if (helperRequestOf(request)?.cmd === "picture-get") on.value = false;
+      return result;
+    };
+    await syncLive(store, host(ALEX), offOnGet, on);
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(12), "换了的那张不换");
+    assert.deepEqual(bytesOf(await store.view(), JO), png(14), "去掉的那张不去掉");
+    assert.equal(await readFile(join(dir, "remote-pictures.json"), "utf8"), cacheBefore);
+    on.value = true;
+    await syncLive(store, host(ALEX), rig.exec, on);
+    assert.deepEqual(bytesOf(await store.view(), SAM), png(13));
+    assert.equal(bytesOf(await store.view(), JO), null);
+  });
+
+  test("另一台按了「去掉」、这一台 list 回来就关了：本机的图不删、不留 previous、记录不改；开回来下一轮才跟着去掉", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const dirB = join(dir, "install-b");
+    const a = new PersonPictureStore({ dir });
+    await a.setMine(png(40));
+    await sync(a, host(ALEX));
+    const b = new PersonPictureStore({ dir: dirB });
+    await sync(b, host(ALEX));
+    assert.deepEqual(await readFile(join(dirB, "remote-picture.bin")), png(40));
+    const stateBefore = await readFile(join(dirB, "remote-picture-state.json"), "utf8");
+    await a.clearMine();
+    await sync(a, host(ALEX));
+    const on = { value: true };
+    await syncLive(b, host(ALEX), offAfterList(rig.exec, on), on);
+    assert.deepEqual(await readFile(join(dirB, "remote-picture.bin")), png(40), "关了：本机的图没被删");
+    assert.equal(await exists(join(dirB, "remote-picture.previous.bin")), false);
+    assert.equal(await readFile(join(dirB, "remote-picture-state.json"), "utf8"), stateBefore);
+    assert.deepEqual(Buffer.from((await b.view()).mine ?? []), png(40));
+    on.value = true;
+    await syncLive(b, host(ALEX), rig.exec, on);
+    assert.equal((await b.view()).mine, null, "开回来：照常跟着去掉");
+  });
+
+  /** 这条命令的回话一到就把开关拨下去 */
+  function offAfter(cmd: string, on: { value: boolean }): SshExecutor {
+    return async (request) => {
+      const result = await rig.exec(request);
+      if (helperRequestOf(request)?.cmd === cmd) on.value = false;
+      return result;
+    };
+  }
+
+  test("拿另一台后设的那张当自己的、picture-get 回来时已经关了：本机的图不换、不留 previous、记录不改", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const dirB = join(dir, "install-b");
+    const a = new PersonPictureStore({ dir });
+    await a.setMine(png(40));
+    await sync(a, host(ALEX));
+    const b = new PersonPictureStore({ dir: dirB });
+    await sync(b, host(ALEX));
+    const stateBefore = await readFile(join(dirB, "remote-picture-state.json"), "utf8");
+    await a.setMine(png(41));
+    await sync(a, host(ALEX));
+    const on = { value: true };
+    await syncLive(b, host(ALEX), offAfter("picture-get", on), on);
+    assert.deepEqual(await readFile(join(dirB, "remote-picture.bin")), png(40));
+    assert.equal(await exists(join(dirB, "remote-picture.previous.bin")), false);
+    assert.equal(await readFile(join(dirB, "remote-picture-state.json"), "utf8"), stateBefore);
+    on.value = true;
+    await syncLive(b, host(ALEX), rig.exec, on);
+    assert.deepEqual(Buffer.from((await b.view()).mine ?? []), png(41));
+  });
+
+  test("把我的图传上去、picture-set 回来时已经关了：「和那台对上了」不记，开回来再对一次", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const store = new PersonPictureStore({ dir });
+    await store.setMine(png(50));
+    const stateBefore = await readFile(join(dir, "remote-picture-state.json"), "utf8");
+    const on = { value: true };
+    await syncLive(store, host(ALEX), offAfter("picture-set", on), on);
+    assert.equal(await readFile(join(dir, "remote-picture-state.json"), "utf8"), stateBefore, "记录一笔都没写");
+    on.value = true;
+    const log: string[] = [];
+    await syncLive(store, host(ALEX), counting(rig.exec, log), on);
+    assert.ok(log.includes("picture-set") || (await readFile(join(dir, "remote-picture-state.json"), "utf8")) !== stateBefore, "开回来照常对上");
+  });
+
+  test("一开始就关着：图这一步不读、不问、不写", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    await writeFile(join(dir, "remote-pictures.json"), "{}");
+    const store = new PersonPictureStore({ dir });
+    let asked = 0;
+    await store.syncHost(rig.exec, host(ALEX), "/nowhere", [{ id: SAM, picture: "x" }], () => {
+      asked += 1;
+      return false;
+    });
+    assert.equal(asked, 1);
+    assert.equal(await readFile(join(dir, "remote-pictures.json"), "utf8"), "{}");
+    assert.equal(await exists(join(dir, "remote-picture-state.json")), false);
+  });
+});

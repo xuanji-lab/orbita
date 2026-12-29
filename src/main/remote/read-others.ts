@@ -25,6 +25,7 @@ import { briefingText, numberRounds, roundsText, type MyCloudSessionsReader } fr
 import type { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { remoteFixture, type RemoteChatFixture, type RemoteFixtureScene } from "./fixture.ts";
+import { quoted } from "./model-quote.ts";
 import type { RemoteHostFailure, RemoteService } from "./service.ts";
 
 /** 字符；超了按最近活动留前面的 */
@@ -132,8 +133,6 @@ export function ago(ms: number): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-/** 别人写的字符串（标题、名字）一律按 JSON 字符串引起来：换行、引号、行分隔符与改写方向的控制符都转义，不会断开我们的格式 */
-const quoted = (text: string): string => JSON.stringify(text).replace(/[\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 /** 连不上、读不出时 ssh 或读的原话：收成一行、截短 */
 const detailOf = (text: string): string => oneLineName(text).slice(0, 200);
 const named = (text: string): string => quoted(oneLineName(text));

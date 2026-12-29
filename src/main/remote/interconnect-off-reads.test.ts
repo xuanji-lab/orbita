@@ -12,7 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serializeRemoteConfig } from "./config.ts";
 import { createInterconnectSwitch, onceOn } from "./interconnect-switch.ts";
+import { LinePins } from "./line-pins.ts";
+import { LineCheckService } from "./line-service.ts";
 import { LineStore } from "./line-store.ts";
+import { LinesService } from "./lines.ts";
 import { MirrorService } from "./mirror.ts";
 import { SessionStore } from "../session/store.ts";
 import { TeamService } from "./team-service.ts";
@@ -138,6 +141,34 @@ describe("关着启动：不读互联的记录，开回来才读", () => {
     assert.deepEqual(readsUnder(dir), []);
     assert.equal(store.get("cloud-a"), null);
     store.all();
+    assert.deepEqual(readsUnder(dir), [path]);
+  });
+
+  test("线路：LinesService 建出来也不读 remote-lines.json；第一条 ssh 要路由时才读、只读一次，排的是记下的那条线路", async () => {
+    const dir = join(root, "lines-service");
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, "remote-lines.json");
+    const home = "dev@gpubox";
+    const inUse = "dev@100.64.0.9";
+    await writeFile(path, JSON.stringify({ v: 1, computers: { "cloud-a": { home, inUse, by: "person", previous: null, lastSwitch: null, hostKeys: [], refused: [] } } }));
+    const fail = (): Promise<never> => Promise.reject(new Error("not in this test"));
+    const lines = new LinesService({
+      computers: () => Promise.resolve([]),
+      checks: new LineCheckService({ computer: () => Promise.resolve(null), measure: fail }),
+      test: fail,
+      hostKeys: () => Promise.resolve([]),
+      homeMatches: () => Promise.resolve(false),
+      offered: fail,
+      add: fail,
+      remove: fail,
+      refresh: fail,
+      store: new LineStore({ path }),
+      pins: new LinePins({ dir: join(dir, "remote-lines") }),
+      onSwitched: () => undefined,
+    });
+    assert.deepEqual(readsUnder(dir), []);
+    assert.equal(lines.route(home).target, inUse);
+    assert.equal(lines.route(home).target, inUse);
     assert.deepEqual(readsUnder(dir), [path]);
   });
 

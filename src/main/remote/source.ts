@@ -230,6 +230,8 @@ export interface RemoteSyncInput {
   onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[], unlisted: HostUnlisted, probed: HostProbed | null) => void;
   /** 不给 = 不管图 */
   pictures?: Pick<PersonPictureStore, "syncHost">;
+  /** 互联此刻还开着（总开关）：图的那一步每次落盘前问它；不给 = 一直开着 */
+  live?: () => boolean;
   /** 键 = host.id：这一轮顺带逐条问的会话 id（引用者对账在等的那几条），与名单上限无关 */
   probe?: ReadonlyMap<string, readonly string[]>;
 }
@@ -315,6 +317,7 @@ async function syncHost(
   cachedNotes: HostNotes | undefined,
   pictures: Pick<PersonPictureStore, "syncHost"> | undefined,
   probe: readonly string[],
+  live: () => boolean,
 ): Promise<HostResult> {
   const helperPath = await ensureHelper(exec, host.ssh);
   const asked = probe.slice(0, PROBE_MAX);
@@ -336,7 +339,7 @@ async function syncHost(
   const people = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
   const former = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "former") : null);
   const notes = parseHelperNotes(typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null, cachedNotes);
-  await pictures?.syncHost(exec, host, helperPath, typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
+  await pictures?.syncHost(exec, host, helperPath, typeof data === "object" && data !== null ? Reflect.get(data, "people") : null, live);
   const sessionEdits = typeof data === "object" && data !== null && Reflect.get(data, "sessionEdits") === true;
   const rawUnreadable = typeof data === "object" && data !== null ? Reflect.get(data, "unreadable") : null;
   const unlisted: HostUnlisted = {
@@ -408,7 +411,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
   await Promise.all(
     config.hosts.map(async (host) => {
       try {
-        const result = await syncHost(exec, host, notesCache?.get(host.id), input.pictures, input.probe?.get(host.id) ?? []);
+        const result = await syncHost(exec, host, notesCache?.get(host.id), input.pictures, input.probe?.get(host.id) ?? [], input.live ?? (() => true));
         notesCache?.set(host.id, result.notes);
         byHost.set(host.id, { result, failure: null });
       } catch (failure) {

@@ -1966,6 +1966,9 @@ def cmd_start(args):
     }
     if via is not None:
         payload["via"] = via
+    request_id = turn_request_id(args.get("requestId"))
+    if request_id is not None:
+        payload["requestId"] = request_id
     # 提示词走文件（0600）不进命令行：ps 对同机的其他用户可见
     payload_path = os.path.join(runs, turn_id + ".json")
     payload_fd = os.open(payload_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -2022,6 +2025,8 @@ def cmd_run(payload_path, lock_fd_text):
     }
     if payload.get("via") == "agent":
         start_record["via"] = "agent"
+    if turn_request_id(payload.get("requestId")) is not None:
+        start_record["requestId"] = payload["requestId"]
     append_ledger(home, start_record)
     claude = clean_str(payload.get("claudePath"), 512) or claude_for_run(home)
     exit_code = None
@@ -2309,6 +2314,25 @@ def cmd_transcript(args):
 
 TURN_ATTEMPT_STALE_MS = 60000
 TURN_ATTEMPTS_RETURNED = 20
+TURN_PAYLOAD_MAX = 1048576
+REQUEST_ID_RE = re.compile(r"[0-9A-Za-z-]{8,64}")
+
+
+def turn_request_id(value):
+    # 发送带来的请求 id（交接按它认出这一笔起的是哪一轮）：形状不对当没带，这一轮照样起
+    return value if isinstance(value, str) and REQUEST_ID_RE.fullmatch(value) is not None else None
+
+
+def turn_payload_request_id(runs, turn_id):
+    try:
+        with open(os.path.join(runs, turn_id + ".json"), "rb") as handle:
+            data = handle.read(TURN_PAYLOAD_MAX + 1)
+        if len(data) > TURN_PAYLOAD_MAX:
+            return None
+        payload = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return turn_request_id(payload.get("requestId")) if isinstance(payload, dict) else None
 
 
 def turn_start_error(runs, turn_id, fallback):
@@ -2379,13 +2403,15 @@ def cmd_turn_starts(args):
         if obj.get("sessionId") != sid or not isinstance(turn_id, str) or TURN_ID_RE.match(turn_id) is None:
             continue
         if obj.get("kind") == "start":
-            starts.append(turn_id)
+            starts.append((turn_id, turn_request_id(obj.get("requestId"))))
         elif obj.get("kind") == "turn":
             ended[turn_id] = obj.get("error")
     runs = os.path.join(shared_dir(home), "runs", sid)
     turns = []
-    for turn_id in starts[-MAX_TURNS_RETURNED:]:
+    for turn_id, request_id in starts[-MAX_TURNS_RETURNED:]:
         entry = {"turnId": turn_id}
+        if request_id is not None:
+            entry["requestId"] = request_id
         error = ended.get(turn_id)
         # 包装进程记了 start、却没走到起 claude / 执行器那一步（.started 是起来之后才建的）
         if isinstance(error, str) and error and not os.path.exists(os.path.join(runs, turn_id + ".started")):
@@ -2397,7 +2423,7 @@ def cmd_turn_starts(args):
         names = []
     except OSError as error:
         raise HelperError("unreadable", "runs/" + sid[:8] + "...: " + str(error)[:160])
-    started_ids = set(starts)
+    started_ids = set(turn_id for turn_id, _request in starts)
     attempts = []
     for name in names:
         turn_id = name[:-5] if name.endswith(".json") else ""
@@ -2408,18 +2434,28 @@ def cmd_turn_starts(args):
         except OSError:
             continue
         failed = None
-        if os.path.exists(os.path.join(runs, turn_id + ".err")):
+        # 账本里没有它的 start 行（没写到、或那一行坏了），包装进程却已经起来了：是起了，不是没起来
+        started = os.path.exists(os.path.join(runs, turn_id + ".started")) or turn_wrapper_alive(runs, turn_id)
+        if started:
+            pass
+        elif os.path.exists(os.path.join(runs, turn_id + ".err")):
             failed = turn_start_error(runs, turn_id, "the turn failed to start")
-        elif age > TURN_ATTEMPT_STALE_MS and not turn_wrapper_alive(runs, turn_id):
+        elif age > TURN_ATTEMPT_STALE_MS:
             last = turn_log_last_line(runs, turn_id)
             failed = "the turn runner never recorded a start" + (": " + last if last else "")
-        attempts.append({"turnId": turn_id, "age": age, "failed": failed})
+        attempts.append({"turnId": turn_id, "age": age, "failed": failed, "started": started})
     attempts.sort(key=lambda entry: entry["age"])
+    attempts = attempts[:TURN_ATTEMPTS_RETURNED]
+    for entry in attempts:
+        request_id = turn_payload_request_id(runs, entry["turnId"])
+        if request_id is not None:
+            entry["requestId"] = request_id
     return {
         "now": now,
         "turns": turns,
         "windowAge": (now - first_t if first_t is not None else 0) if truncated else None,
-        "attempts": attempts[:TURN_ATTEMPTS_RETURNED],
+        "attempts": attempts,
+        "requestIds": True,
     }
 
 
@@ -9281,6 +9317,8 @@ def cmd_agent_start(args):
         run_info = {"sessionId": sid, "turnId": turn_id, "dir": real, "title": ref_tags_as_titles(prompt)[:80], "by": by, "startedAt": started, "runner": runner}
         if via is not None:
             run_info["via"] = via
+        if turn_request_id(args.get("requestId")) is not None:
+            run_info["requestId"] = args["requestId"]
         write_private_json(os.path.join(runs, turn_id + ".json"), run_info)
     finally:
         os.close(runner_hold)
@@ -9361,6 +9399,8 @@ def cmd_run_agent(lock_fd_text, read_fd_text, sid, turn_id):
                     "cwd": info["dir"], "title": info["title"]}
     if info.get("via") == "agent":
         start_record["via"] = "agent"
+    if turn_request_id(info.get("requestId")) is not None:
+        start_record["requestId"] = info["requestId"]
     append_ledger(home, start_record)
     stopping = {"flag": False}
     error_message = None

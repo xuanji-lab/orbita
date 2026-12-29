@@ -1,9 +1,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
+import { LastSyncStore } from "./last-sync.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 
 const SAM_ID = "b".repeat(32);
@@ -303,6 +307,42 @@ describe("RemoteService 报给引用者对账的那一份", () => {
       assert.equal(reports.length, 1, "关了互联的那一轮不报");
     } finally {
       service.stop();
+    }
+  });
+});
+
+describe("RemoteService 启动后第一轮读上次同步的那份", () => {
+  test("读 remote.json 的那一会儿关了互联：不清掉已经不在配置里的那几份；开回来那一轮才清", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-last-sync-off-"));
+    const stale = join(dir, "cloud-gone.json");
+    await writeFile(stale, "{}");
+    const interconnect = createInterconnectSwitch(true);
+    let offOnLoad = true;
+    const lastSync = new LastSyncStore({ dir });
+    const service = new RemoteService({
+      configPath: "/nonexistent/remote.json",
+      exec: makeExec({ title: "会话" }).exec,
+      intervalMs: 60_000,
+      interconnect,
+      lastSync,
+      loadConfig: () => {
+        if (offOnLoad) {
+          offOnLoad = false;
+          interconnect.set(false);
+        }
+        return Promise.resolve(CONFIG);
+      },
+    });
+    try {
+      await service.sync();
+      assert.deepEqual(await readdir(dir), ["cloud-gone.json"], "关着不清");
+      interconnect.set(true);
+      await service.sync();
+      assert.equal((await readdir(dir)).includes("cloud-gone.json"), false, "开回来清掉");
+    } finally {
+      service.stop();
+      await lastSync.flush();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

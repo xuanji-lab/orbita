@@ -436,9 +436,13 @@ export class TeamService {
     if (again && fresh) await this.syncTeam(teamId, false);
   }
 
-  /** 被移出团队：本机不再显示它，它的电脑本机也不再用（互联电脑上的东西不动） */
+  /** 被移出团队：本机不再显示它，它的电脑本机也不再用（互联电脑上的东西不动）。每一步之前看开关：半路关了，剩下的不删、团队账不清，开回来再来 */
   private async forgetTeam(stored: StoredTeam): Promise<void> {
-    for (const hostId of Object.values(stored.hosts)) await this.deps.removeHost?.(hostId);
+    for (const hostId of Object.values(stored.hosts)) {
+      this.stopIfOff();
+      await this.deps.removeHost?.(hostId);
+    }
+    this.stopIfOff();
     await this.dropTeam(stored.record.id);
   }
 
@@ -478,6 +482,8 @@ export class TeamService {
     if (!wrote) return stored;
     this.deps.requestSidebarSync?.();
     const next = { ...stored, hosts };
+    // remote.json 已经加上、团队账还没记：这一下关了就不记，开回来的同步先迁移，按那台自己报的团队把它归回来
+    if (!this.interconnect().on()) return stored;
     await this.putTeam(next);
     return next;
   }
@@ -744,6 +750,7 @@ export class TeamService {
     let sawUsed = false;
     for (const { computerId, host } of this.mappedHosts(withHosts, after)) {
       if (computerId === reply.self) continue;
+      if (!this.interconnect().on()) break;
       await this.deps.trustHost?.(host.ssh, recordFingerprints(team, computerId));
       const redeemed = (await this.deps.redeemTeamInvite?.(host.ssh)) ?? null;
       if (redeemed?.ok === false && redeemed.failure === "used") sawUsed = true;
