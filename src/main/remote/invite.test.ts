@@ -9,6 +9,7 @@ import { CloudSetupService } from "./setup-service.ts";
 import { HELPER_SOURCE } from "./helper.ts";
 import { sshFingerprint } from "./host-key.ts";
 import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 function field(bytes: Buffer): Buffer {
   const length = Buffer.alloc(4);
@@ -166,10 +167,10 @@ describe("互联电脑自己的主机密钥指纹（邀请消息用，真助手�
       const lines: Record<string, string> = {};
       for (const kind of ["rsa", "ecdsa", "ed25519"] as const) {
         const file = join(dir, `ssh_host_${kind}_key`);
-        execFileSync("ssh-keygen", ["-q", "-t", kind, "-N", "", "-C", "root@labbox", "-f", file]);
+        execFileSync("ssh-keygen", ["-q", "-t", kind, "-N", "", "-C", "root@labbox", "-f", file], { env: childEnv() });
         const [type = "", body = ""] = (await readFile(`${file}.pub`, "utf8")).trim().split(" ");
         lines[type] = `${type} ${body}`;
-        expected[type] = execFileSync("ssh-keygen", ["-l", "-E", "sha256", "-f", `${file}.pub`], { encoding: "utf8" }).split(" ")[1] ?? "";
+        expected[type] = execFileSync("ssh-keygen", ["-l", "-E", "sha256", "-f", `${file}.pub`], { encoding: "utf8", env: childEnv() }).split(" ")[1] ?? "";
         assert.equal(sshFingerprint(body), expected[type]);
       }
       await writeFile(join(dir, "ssh_host_bogus_key.pub"), "ssh-ed25519 AAAA not-a-key\n");

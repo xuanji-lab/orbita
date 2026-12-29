@@ -30,7 +30,7 @@ import {
 } from "./setup-guide.ts";
 import { readInvitation } from "../../../../shared/invitation.ts";
 import { readSource } from "../../../../shared/source-text.test-util.ts";
-import { NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
+import { childEnv, NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 
@@ -140,7 +140,7 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
   });
 
   // 假 HOME，不碰真实 ~/.claude
-  const pythonOk = process.platform !== "win32" && spawnSync("python3", ["-c", "pass"]).status === 0;
+  const pythonOk = process.platform !== "win32" && spawnSync("python3", ["-c", "pass"], { env: childEnv() }).status === 0;
   it("在假 HOME 里跑：建目录与文件、保留别的键与权限、坏文件一字不动、软链不跟、跑两遍一样、跟随别的登录目录", { skip: !pythonOk || NO_SYMLINKS }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-retention-test-"));
     try {

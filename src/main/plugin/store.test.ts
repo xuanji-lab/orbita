@@ -9,7 +9,7 @@ import { mergeMcpConfigs, resolveServersForWorkspace } from "../../shared/mcp.ts
 import type { PluginInstallResult, PluginPreview, PluginScope } from "../../shared/plugin.ts";
 import { runGit, type GitRunner } from "./install.ts";
 import { PluginStore } from "./store.ts";
-import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
+import { childEnv, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 class FakeSecrets implements SecretsPort {
   readonly map = new Map<string, string>();
@@ -701,7 +701,7 @@ describe("git 来源", () => {
 
   let hasGit = true;
   try {
-    execFileSync("git", ["--version"], { stdio: "ignore" });
+    execFileSync("git", ["--version"], { stdio: "ignore", env: childEnv() });
   } catch {
     hasGit = false;
   }
@@ -709,7 +709,7 @@ describe("git 来源", () => {
     const repo = join(base, "repo");
     await put(repo, "skills/r/SKILL.md", SKILL("r-skill"));
     await put(repo, ".claude-plugin/plugin.json", JSON.stringify({ name: "real-git" }));
-    const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+    const env = { ...childEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
     execFileSync("git", ["add", "-A"], { cwd: repo, env });
     execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo, env });
@@ -734,7 +734,7 @@ describe("git 来源", () => {
       const rewritten = args.map((arg) => (arg === url ? `file://${repo}` : arg));
       return execFileSync("git", rewritten, {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file:https:ssh" },
+        env: { ...childEnv(), GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file:https:ssh" },
       }).toString();
     };
     const gitStore = new PluginStore({ configDir, secrets, userSkills: async () => [], git: relaxed });

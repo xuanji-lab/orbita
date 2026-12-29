@@ -17,6 +17,7 @@ import { installRunner } from "./runner-install.ts";
 import { stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const ME = { identityId: testPersonId("a") };
 const PARENT = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
@@ -99,6 +100,7 @@ async function holdSubsLock(rig: TestRig): Promise<() => Promise<void>> {
   const path = join(shared(rig), "agent", PARENT, "subs.lock");
   const child = spawn("python3", ["-c", "import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n", path], {
     stdio: ["pipe", "pipe", "ignore"],
+    env: childEnv(),
   });
   await new Promise<void>((resolve, reject) => {
     child.stdout.on("data", () => resolve());

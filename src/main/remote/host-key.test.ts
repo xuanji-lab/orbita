@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { HostKeyService, hostKeyFetchArgs, notFoundAfterWrite, sshConfigPath, sshConfigPaths, sshFingerprint } from "./host-key.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 let root = "";
 before(async () => {
@@ -21,16 +22,16 @@ after(async () => {
 
 function hostKey(kind: "ed25519" | "ecdsa" | "rsa", dir: string): { line: string; fingerprint: string } {
   const file = join(dir, `host_${kind}_${Math.random().toString(16).slice(2)}`);
-  execFileSync("ssh-keygen", ["-q", "-t", kind, "-N", "", "-C", "", "-f", file]);
+  execFileSync("ssh-keygen", ["-q", "-t", kind, "-N", "", "-C", "", "-f", file], { env: childEnv() });
   const [type = "", body = ""] = execFileSync("cat", [`${file}.pub`], { encoding: "utf8" }).trim().split(" ");
-  const fingerprint = execFileSync("ssh-keygen", ["-l", "-E", "sha256", "-f", `${file}.pub`], { encoding: "utf8" }).split(" ")[1] ?? "";
+  const fingerprint = execFileSync("ssh-keygen", ["-l", "-E", "sha256", "-f", `${file}.pub`], { encoding: "utf8", env: childEnv() }).split(" ")[1] ?? "";
   return { line: `${type} ${body}`, fingerprint };
 }
 
 /** 没找到时 ssh-keygen -F 退 1 */
 function keygenFinds(name: string, file: string): boolean {
   try {
-    return execFileSync("ssh-keygen", ["-F", name, "-f", file], { encoding: "utf8", stdio: "pipe" }).trim() !== "";
+    return execFileSync("ssh-keygen", ["-F", name, "-f", file], { encoding: "utf8", stdio: "pipe", env: childEnv() }).trim() !== "";
   } catch {
     return false;
   }
@@ -119,7 +120,7 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     strictEqual(sshFingerprint(key.line.split(" ")[1] ?? ""), key.fingerprint);
     deepStrictEqual(await service.trust(scan.key.token), { ok: true });
     strictEqual(await readFile(userFile, "utf8"), `gpubox ${key.line}\n`);
-    ok(execFileSync("ssh-keygen", ["-F", "gpubox", "-f", userFile], { encoding: "utf8" }).includes(key.line));
+    ok(execFileSync("ssh-keygen", ["-F", "gpubox", "-f", userFile], { encoding: "utf8", env: childEnv() }).includes(key.line));
     deepStrictEqual(execFileSync("ls", ["-A", temp], { encoding: "utf8" }).trim(), "");
   });
 
@@ -200,7 +201,7 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     ok(scan.ok);
     deepStrictEqual(await service.trust(scan.key.token), { ok: true });
     strictEqual(await readFile(userFile, "utf8"), `[gpubox.lab]:2222 ${key.line}\n`);
-    ok(execFileSync("ssh-keygen", ["-F", "[gpubox.lab]:2222", "-f", userFile], { encoding: "utf8" }).includes(key.line));
+    ok(execFileSync("ssh-keygen", ["-F", "[gpubox.lab]:2222", "-f", userFile], { encoding: "utf8", env: childEnv() }).includes(key.line));
   });
 
   it("不带端口的地址：-G 与读钥都没有 -p，目标原样；记下的一行同以前（主机 类型 本体）", async () => {
@@ -231,7 +232,7 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     deepStrictEqual(await service.trust(scan.key.token), { ok: true });
     strictEqual(await readFile(userFile, "utf8"), `[gpubox]:2201 ${key.line}\n`);
     deepStrictEqual(watched.lookups.at(-1), ["-F", "[gpubox]:2201", "-f", userFile]);
-    ok(execFileSync("ssh-keygen", ["-F", "[gpubox]:2201", "-f", userFile], { encoding: "utf8" }).includes(key.line));
+    ok(execFileSync("ssh-keygen", ["-F", "[gpubox]:2201", "-f", userFile], { encoding: "utf8", env: childEnv() }).includes(key.line));
     // 只记了 2201 这一条：同名主机的默认端口没有被一并信任
     strictEqual(keygenFinds("gpubox", userFile), false);
     strictEqual(keygenFinds("[gpubox]:2202", userFile), false);
@@ -283,7 +284,7 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     ok(lines[1]?.startsWith("|1|"), text);
     ok(lines[1]?.endsWith(key.line));
     ok(!text.includes("gpubox "));
-    ok(execFileSync("ssh-keygen", ["-F", "gpubox", "-f", userFile], { encoding: "utf8" }).includes(key.line));
+    ok(execFileSync("ssh-keygen", ["-F", "gpubox", "-f", userFile], { encoding: "utf8", env: childEnv() }).includes(key.line));
   });
 
   it("token：不认识的、用过的、放超过 10 分钟的都是 expired，什么都不写", async () => {
@@ -515,7 +516,7 @@ describe("邀请里的指纹也比本机早就记着的那几把（2026-12-24）
     const key = hostKey("ed25519", root);
     const stranger = hostKey("ed25519", root);
     const { userFile, service } = await recordedSetup("rec-hashed", { user: `gpubox ${key.line}\n` });
-    execFileSync("ssh-keygen", ["-H", "-f", userFile], { stdio: "pipe" });
+    execFileSync("ssh-keygen", ["-H", "-f", userFile], { stdio: "pipe", env: childEnv() });
     ok((await readFile(userFile, "utf8")).startsWith("|1|"));
     deepStrictEqual(await service.recorded("dev@gpubox", [key.fingerprint]), { kind: "match" });
     deepStrictEqual((await service.recorded("dev@gpubox", [stranger.fingerprint])).kind, "mismatch");
