@@ -818,10 +818,6 @@ export class MirrorService {
       if (error instanceof HelperCallError && error.code === "unknown-workspace") return { ok: false, failure: "unknown-workspace", detail: error.message };
       return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
     }
-    if (sessionId !== null) {
-      const problem = await this.unkeepForShare(sessionId);
-      if (problem !== null) return { ok: false, failure: "invalid", detail: problem };
-    }
     const link: RemoteLinkConfig = {
       linkId,
       localWorkspaceId: args.localWorkspaceId,
@@ -834,10 +830,25 @@ export class MirrorService {
       // 新关联：云端还什么都没有，没有老版本改写的副本要扫
       transformRev: MIRROR_TRANSFORM_REV,
     };
-    const next = await mutateRemoteConfig(this.deps.configPath, (current) => ({
-      ...current,
-      links: [...current.links.filter((existing) => existing.localWorkspaceId !== link.localWorkspaceId), link],
-    }));
+    // 共享没成就什么都不留：本机记不下关联，互联电脑上刚建的那个空关联当场删掉
+    let next: RemoteConfig;
+    try {
+      next = await mutateRemoteConfig(this.deps.configPath, (current) => ({
+        ...current,
+        links: [...current.links.filter((existing) => existing.localWorkspaceId !== link.localWorkspaceId), link],
+      }));
+    } catch (error) {
+      await this.withdrawNewLink(host, link);
+      return { ok: false, failure: "invalid", detail: `could not record the share on this computer: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    // 留在本地放在最后改：改不成，关联记成停止共享（由运行时去删，连不上就等着），会话仍留在本地
+    if (sessionId !== null) {
+      const problem = await this.unkeepForShare(sessionId);
+      if (problem !== null) {
+        await this.abandonLink(host, link);
+        return { ok: false, failure: "invalid", detail: problem };
+      }
+    }
     // 正在退出 / 互联刚关：关联记下了，下次启动（或开回来）从对账开始
     if (this.stopped || !this.deps.interconnect.on()) return { ok: true };
     const rt = this.addRuntime(link, next);
@@ -851,6 +862,34 @@ export class MirrorService {
     this.emit();
     this.schedule(rt, 0);
     return { ok: true };
+  }
+
+  /** 刚建、还没传过任何东西的关联在互联电脑上删掉；删不成只记日志：那里只有一个没有副本的空关联 */
+  private async withdrawNewLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
+    try {
+      await this.call(null, host, "mirror-unlink", { linkId: link.linkId, identityId: link.ownerId, known: [] });
+    } catch (error) {
+      console.warn(`[mirror] 没共享成，互联电脑上刚建的空关联 ${link.linkId} 没删掉（${error instanceof Error ? error.message : String(error)}）`);
+    }
+  }
+
+  /** 已记进 remote.json 的新关联不要了：记成停止共享，运行时删掉互联电脑上那个、再从 remote.json 里去掉；记不成就当场删 */
+  private async abandonLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
+    let next: RemoteConfig;
+    try {
+      next = await mutateRemoteConfig(this.deps.configPath, (current) => ({
+        ...current,
+        links: current.links.map((existing) => (existing.linkId === link.linkId ? { ...existing, pendingUnlink: true } : existing)),
+      }));
+    } catch (error) {
+      console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}）`);
+      await this.withdrawNewLink(host, link);
+      return;
+    }
+    if (this.stopped || !this.deps.interconnect.on() || this.runtimes.has(link.localWorkspaceId)) return;
+    const rt = this.addRuntime({ ...link, pendingUnlink: true }, next);
+    this.emit();
+    this.schedule(rt, 0);
   }
 
   /** 单独共享一条留在本地的会话是特意打开它（同 openOnSend）：改回不留在本地。回 null = 好了；改不了回原因，不共享 */
