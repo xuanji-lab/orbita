@@ -236,7 +236,10 @@ export class TeamService {
     if (schedule === null) return;
     const configured = config === null || store === null || config.hosts.length > 0 || store.teams.length > 0;
     if (!interconnectActive(this.interconnect().on(), configured)) return this.unschedule();
-    if (schedule.timer !== null) return;
+    if (schedule.timer !== null) {
+      if (!soon) return;
+      clearTimeout(schedule.timer);
+    }
     schedule.timer = setTimeout(
       () => {
         schedule.timer = null;

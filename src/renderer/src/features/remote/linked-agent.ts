@@ -72,23 +72,34 @@ export function linkedPickerPlan(input: {
 /** 卡上「装哪种智能体」里经终端装的那几家；Orbita 不开终端，「其他」只连上去 */
 export type PresetAgent = "claude-code" | "codex" | "kimi" | "antigravity";
 
-/** 各家官方的一行安装（Linux、macOS，不用 sudo）与它装到的位置 */
+/**
+ * 各家官方的一行安装（Linux、macOS，不用 sudo）与它装到的位置。
+ * 位置写成 ~/ 开头：家目录里有空格也还是一个词（~ 展开的结果不再拆词），又不用双引号——cmd 那一层包不住双引号
+ */
 export const AGENT_INSTALLS: Readonly<Record<PresetAgent, { script: string; bin: string | null }>> = {
   // https://code.claude.com/docs/en/setup
-  "claude-code": { script: "curl -fsSL https://claude.ai/install.sh | bash", bin: "$HOME/.local/bin/claude" },
+  "claude-code": { script: "curl -fsSL https://claude.ai/install.sh | bash", bin: "~/.local/bin/claude" },
   // https://chatgpt.com/codex/install.sh：装到 ${CODEX_INSTALL_DIR:-$HOME/.local/bin}/codex，装完自己问「Start Codex now?」，这里不再打开一次
   codex: { script: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", bin: null },
   // https://code.kimi.ai/kimi-code/install.sh：装到 ${KIMI_INSTALL_DIR:-$HOME/.kimi-code}/bin/kimi
-  kimi: { script: "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash", bin: "$HOME/.kimi-code/bin/kimi" },
+  kimi: { script: "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash", bin: "~/.kimi-code/bin/kimi" },
   // https://antigravity.google/cli/install.sh：装到 $HOME/.local/bin/agy
-  antigravity: { script: "curl -fsSL https://antigravity.google/cli/install.sh | bash", bin: "$HOME/.local/bin/agy" },
+  antigravity: { script: "curl -fsSL https://antigravity.google/cli/install.sh | bash", bin: "~/.local/bin/agy" },
 };
 
 /**
  * 跑在团队账号下：先用官方安装脚本装，再把它打开（Codex 的安装脚本自己会问要不要打开），人就在同一个终端里登录。最后打出一行标记，卡看到它就自己再查一次。
- * 标记用 $(echo done) 拼：终端回显的命令行里没有完整的标记，只有命令跑完才有
+ * 标记用 $(echo done) 拼：终端回显的命令行里没有完整的标记，只有命令跑完才有。
+ * 打开没成（126 / 127：不在那里、不能执行）就不打标记：人还在终端里看着那句报错，没登录上，不算这一步做完
  */
 export const AGENT_INSTALL_DONE = "orbita-agent-install-done";
+
+const MARK = "echo orbita-agent-install-$(echo done)";
+
+/** 打开 command；它自己退出（不论退出码）才接着打标记，起不来就不打 */
+function openThenMark(command: string): string {
+  return `${command} || case $? in 126|127) false ;; esac`;
+}
 
 function posixWord(value: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
@@ -102,8 +113,8 @@ export function agentInstallRemote(agent: PresetAgent, configDir: string | null,
   const { script, bin } = AGENT_INSTALLS[agent];
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
   const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
-  const open = bin === null ? "" : ` && ${env}${bin}`;
-  return `${script}${open}; echo orbita-agent-install-$(echo done)`;
+  if (bin === null) return `${script}; ${MARK}`;
+  return `if ${script}; then ${openThenMark(`${env}${bin}`)}; fi && ${MARK}`;
 }
 
 /**
@@ -114,7 +125,7 @@ export function agentSignInRemote(agent: PresetAgent, path: string, configDir: s
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
   const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
   const say = hint === null ? "" : `printf '%s\\n' ${posixWord(hint)}; `;
-  return `${say}${env}${posixWord(path)}; echo orbita-agent-install-$(echo done)`;
+  return `${say}{ ${openThenMark(`${env}${posixWord(path)}`)}; } && ${MARK}`;
 }
 
 /** 终端输出里有一整行标记：那条命令跑完了 */

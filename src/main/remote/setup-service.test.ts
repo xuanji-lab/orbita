@@ -10,6 +10,7 @@ import { syncRemote } from "./source.ts";
 import { cloudUnreachableOf, offlineReasonOf, type SshExecRequest, type SshExecResult } from "./ssh-exec.ts";
 import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { NO_NOTES } from "./notes.ts";
+import { NO_PERMISSION_BITS } from "../../shared/test-env.test-util.ts";
 
 const SECRET = "sk-ant-oat01-THIS-MUST-NEVER-LEAVE-THE-CLOUD";
 
@@ -63,7 +64,7 @@ describe("互联电脑配置的增删改（原子写 remote.json）", () => {
       const id = added.computers[0]?.id ?? "";
       assert.match(id, /^[A-Za-z0-9_-]{1,64}$/);
       assert.equal(syncs(), 1);
-      assert.equal((await stat(configPath)).mode & 0o777, 0o600);
+      if (NO_PERMISSION_BITS === false) assert.equal((await stat(configPath)).mode & 0o777, 0o600);
       // 手写一个 claudePath（契约里没有），编辑后要还在
       const raw = JSON.parse(await readFile(configPath, "utf8")) as { hosts: Record<string, unknown>[] };
       if (raw.hosts[0] !== undefined) raw.hosts[0]["claudePath"] = "/opt/claude";

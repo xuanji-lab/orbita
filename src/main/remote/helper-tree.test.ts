@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { REMOTE_FILE_CHUNK_BYTES, REMOTE_TREE_LIST_MAX, REMOTE_TREE_SCAN_MAX } from "../../shared/remote-files.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
+import { childEnv, NO_NON_UTF8_NAMES } from "../../shared/test-env.test-util.ts";
 
 let root = "";
 let home = "";
@@ -166,7 +167,7 @@ describe("tree-list", () => {
   test("一个文件夹超过 5 万个名字：数到 5 万停，truncated、total 5 万", { skip: POSIX_ONLY }, async () => {
     const big = join(main(), "big");
     await mkdir(big);
-    execFileSync("python3", ["-c", "import os,sys\nfor i in range(int(sys.argv[2])): open(os.path.join(sys.argv[1], 'f%06d' % i), 'w').close()", big, String(REMOTE_TREE_SCAN_MAX + 1)]);
+    execFileSync("python3", ["-c", "import os,sys\nfor i in range(int(sys.argv[2])): open(os.path.join(sys.argv[1], 'f%06d' % i), 'w').close()", big, String(REMOTE_TREE_SCAN_MAX + 1)], { env: childEnv() });
     const reply = await list(big, { limit: 10 });
     assert.equal(reply.data["truncated"], true);
     assert.equal(reply.data["total"], REMOTE_TREE_SCAN_MAX);
@@ -192,17 +193,20 @@ describe("tree-list", () => {
     assert.equal(Buffer.from(String(through.data["data"]), "base64").toString(), "a,b\n1,2\n");
   });
 
-  test("管道列成 other；名字不是 UTF-8 的换成替换符、标 nameOk=false；名字里有换行照列", { skip: POSIX_ONLY }, async () => {
+  test("管道列成 other；名字里有换行照列", { skip: POSIX_ONLY }, async () => {
     execFileSync("mkfifo", [join(main(), "pipe")]);
-    await writeFile(Buffer.concat([Buffer.from(main() + "/bad-"), Buffer.from([0xff, 0xfe]), Buffer.from(".txt")]), "x");
     await writeFile(join(main(), "two\nlines.txt"), "x");
     const entries = entriesOf(await list(main()));
     assert.equal(entries.find((entry) => entry.name === "pipe")?.kind, "other");
-    const bad = entries.find((entry) => entry.name.startsWith("bad-"));
-    assert.equal(bad?.nameOk, false);
-    assert.equal(bad?.name, "bad-��.txt");
     assert.equal(entries.find((entry) => entry.name === "two\nlines.txt")?.nameOk, true);
     assert.equal((await read(join(main(), "pipe"), 0, 10)).error, "not-file");
+  });
+
+  test("名字不是 UTF-8 的换成替换符、标 nameOk=false", { skip: POSIX_ONLY || NO_NON_UTF8_NAMES }, async () => {
+    await writeFile(Buffer.concat([Buffer.from(main() + "/bad-"), Buffer.from([0xff, 0xfe]), Buffer.from(".txt")]), "x");
+    const bad = entriesOf(await list(main())).find((entry) => entry.name.startsWith("bad-"));
+    assert.equal(bad?.nameOk, false);
+    assert.equal(bad?.name, "bad-��.txt");
   });
 
   test("读不了的文件夹回 permission；不在了回 not-found；是文件回 not-directory", { skip: POSIX_ONLY || process.getuid?.() === 0 }, async () => {

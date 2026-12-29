@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const ME = "aa".repeat(16);
 const SAM = "bb".repeat(16);
@@ -229,7 +230,7 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
   test("有一轮在跑时拒（回合锁拿不到、有活着的回合、终端里刚动过停在用户行上），什么都不挪", async () => {
     await mkdir(join(shared(), "locks"), { recursive: true });
     const lockPath = join(shared(), "locks", `${MINE}.lock`);
-    const holder = spawn("python3", ["-c", `import fcntl,os,time,sys\nfd=os.open(${JSON.stringify(lockPath)},os.O_RDWR|os.O_CREAT)\nfcntl.flock(fd,fcntl.LOCK_EX)\nprint("held",flush=True)\ntime.sleep(30)`]);
+    const holder = spawn("python3", ["-c", `import fcntl,os,time,sys\nfd=os.open(${JSON.stringify(lockPath)},os.O_RDWR|os.O_CREAT)\nfcntl.flock(fd,fcntl.LOCK_EX)\nprint("held",flush=True)\ntime.sleep(30)`], { env: childEnv() });
     sleepers.push(holder);
     await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
     failed(await run("session-delete", { identityId: ME, sessionId: MINE }), "running");

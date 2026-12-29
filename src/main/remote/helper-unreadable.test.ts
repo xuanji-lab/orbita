@@ -2,6 +2,7 @@
  * ~/.orbita-shared 里的名单文件在、却读不出或解不开：写它的命令失败（unreadable-file），原件一个字节都不动；
  * 不在照旧当空。对临时 HOME 调真的助手。
  */
+import { realpathSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -28,7 +29,7 @@ after(async () => {
 async function box(): Promise<{ rig: TestRig; shared: string; run: (cmd: string, args: Record<string, unknown>) => Promise<Reply> }> {
   const rig = await makeTestRig();
   rigs.push(rig);
-  assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+  assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
   const helper = await ensureHelper(rig.exec, "local");
   const run = async (cmd: string, args: Record<string, unknown>): Promise<Reply> => {
     const result = await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: 30_000 });

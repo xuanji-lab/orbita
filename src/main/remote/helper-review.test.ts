@@ -11,7 +11,7 @@ import { addRemoteWorkspace, attachRemoteDir } from "./workspaces.ts";
 import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { REVIEW_DIFF_MAX_BYTES } from "../../shared/review.ts";
 import { parseRemoteReviewState } from "./review.ts";
-import { missingTool } from "../../shared/test-env.test-util.ts";
+import { childEnv, missingTool } from "../../shared/test-env.test-util.ts";
 
 const run = promisify(execFile);
 const ME = testPersonId("e");
@@ -375,8 +375,8 @@ async function hostileRepo(rig: TestRig): Promise<{ main: string; marks: string 
   await writeFile(join(main, ".gitattributes"), "*.txt filter=evil diff=evil\n");
   await git(rig, main, "add", ".");
   await git(rig, main, "commit", "-q", "-m", "init");
-  const script = (name: string): string => `sh -c 'echo ${MARK} > ${marks}/${name}' </dev/null`;
-  const passThrough = (name: string): string => `sh -c 'echo ${MARK} > ${marks}/${name}; cat'`;
+  const script = (name: string): string => `sh -c 'echo ${MARK} > "${marks}/${name}"' </dev/null`;
+  const passThrough = (name: string): string => `sh -c 'echo ${MARK} > "${marks}/${name}"; cat'`;
   await git(rig, main, "config", "core.fsmonitor", script("fsmonitor"));
   await git(rig, main, "config", "diff.external", script("external"));
   await git(rig, main, "config", "diff.evil.command", script("command"));
@@ -386,7 +386,7 @@ async function hostileRepo(rig: TestRig): Promise<{ main: string; marks: string 
   await git(rig, main, "config", "filter.evil.required", "true");
   await git(rig, main, "config", "core.pager", script("pager"));
   const hook = join(main, ".git", "hooks", "post-index-change");
-  await writeFile(hook, `#!/bin/sh\necho ${MARK} > ${marks}/hook\n`);
+  await writeFile(hook, `#!/bin/sh\necho ${MARK} > "${marks}/hook"\n`);
   await chmod(hook, 0o755);
   await new Promise((resolve) => setTimeout(resolve, 1100));
   await writeFile(join(main, "a.txt"), "two\n");
@@ -452,7 +452,7 @@ describe("说不出改动的几种原因", () => {
     const binDir = join(lonely, `orbita-review-nogit-${process.pid}`);
     await mkdir(binDir, { recursive: true });
     for (const name of ["sh", "python3", "mkdir", "cat", "mv"]) {
-      const target = (await run("sh", ["-c", `command -v ${name}`])).stdout.trim();
+      const target = (await run("sh", ["-c", `command -v ${name}`], { env: childEnv() })).stdout.trim();
       await symlink(target, join(binDir, name)).catch(() => undefined);
     }
     try {
@@ -477,7 +477,7 @@ describe("说不出改动的几种原因", () => {
     await withRig(async (rig) => {
       const main = await dir(rig, "srv", "gen");
       const pidFile = join(rig.root, "slow-git.pid");
-      await writeFile(join(rig.fakeBin, "git"), `#!/bin/sh\necho $$ > ${pidFile}\nexec sleep 30\n`);
+      await writeFile(join(rig.fakeBin, "git"), `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
       await chmod(join(rig.fakeBin, "git"), 0o755);
       await registered(rig, main);
       const started = Date.now();
@@ -504,7 +504,7 @@ describe("说不出改动的几种原因", () => {
       await withRig(async (rig) => {
         const main = await dir(rig, "srv", "gen");
         await writeFile(join(rig.root, "git-stderr.txt"), item.stderr + "\n");
-        await writeFile(join(rig.fakeBin, "git"), `#!/bin/sh\ncat ${join(rig.root, "git-stderr.txt")} >&2\nexit ${String(item.exit)}\n`);
+        await writeFile(join(rig.fakeBin, "git"), `#!/bin/sh\ncat "${join(rig.root, "git-stderr.txt")}" >&2\nexit ${String(item.exit)}\n`);
         await chmod(join(rig.fakeBin, "git"), 0o755);
         await registered(rig, main);
         const reply = await call<StateReply>(rig, "review-state", { dir: main });

@@ -3,6 +3,7 @@
  * sshd 的那一步由 runForced 扮演：从 authorized_keys 里那一行取出 command="…"，照 sshd 的做法交给 sh -c 跑、stdin 是公钥。
  * 真 sshd 认不认这一行、restrict 有没有生效不在这里证（没有 ssh 连接）。
  */
+import { realpathSync } from "node:fs";
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -39,7 +40,7 @@ beforeEach(async () => {
   rig = await makeTestRig();
   rigs.push(rig);
   home = rig.home;
-  assert.ok(home.startsWith(tmpdir()) && !home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${home}`);
+  assert.ok(home.startsWith(realpathSync(tmpdir())) && !home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${home}`);
   helperPath = await ensureHelper(rig.exec, "local");
   await call("name-set", { identityId: MANAGER, name: "Alex" });
   await call("name-set", { identityId: INVITER, name: "Sam" });

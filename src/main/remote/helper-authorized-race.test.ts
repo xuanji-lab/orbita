@@ -3,6 +3,7 @@
  * 放开之后谁先谁后都不许丢掉别人刚加的钥，也不许把别人刚删的行写回来。
  * HOME 是 test-rig 在 TMPDIR 下新建的目录，这台机器真正的 ~/.ssh 碰不到。
  */
+import { realpathSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -108,7 +109,7 @@ print(json.dumps(report))
 test(`authorized_keys：三个进程同时等同一把锁（两次删行 + 一次加钥）${String(ROUNDS)} 轮，不丢新钥、不复活删掉的行`, { timeout: 240_000, skip: POSIX_ONLY }, async () => {
   const rig = await makeTestRig();
   try {
-    assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+    assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
     const helperFile = join(rig.root, "helper.py");
     await writeFile(helperFile, HELPER_SOURCE, "utf8");
     const out = await new Promise<string>((resolve, reject) => {

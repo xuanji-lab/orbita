@@ -21,7 +21,7 @@ import { busyOn, parseClaudeModels, parseStoredModels, parseVersions, updateOutc
 import { AgentUpdateStore, CliAgentsService, MODELS_REFRESH_MS, VERSIONS_REFRESH_MS, type CliAgentsDeps } from "./cli-agents.ts";
 import type { RemoteHostConfig } from "./config.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
-import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
+import { quotePosix, type SshExecRequest, type SshExecResult } from "./ssh-exec.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, testPersonId, waitFor } from "./test-rig.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
@@ -207,14 +207,17 @@ describe("B2：版本", () => {
       await writeFile(claude, `#!/bin/sh\nn=$(ls -A "$CLAUDE_CONFIG_DIR" 2>/dev/null | wc -l)\nprintf '%s\\t%s\\n' "$CLAUDE_CONFIG_DIR" "$n" >> "${seen}"\necho "2.1.5 (Claude Code)"\n`);
       await chmod(claude, 0o755);
       const login = join(rig.home, ".claude");
-      const result = await rig.exec({ target: "local", command: `export CLAUDE_CONFIG_DIR=${login}; ${versionScript([{ path: claude, isolate: true }])}`, timeoutMs: 30_000 });
+      const result = await rig.exec({ target: "local", command: `export CLAUDE_CONFIG_DIR=${quotePosix(login)}; ${versionScript([{ path: claude, isolate: true }])}`, timeoutMs: 30_000 });
       assert.deepEqual([...parseVersions(result.stdout, [claude])], [[claude, "2.1.5"]]);
       const [dir = "", count = ""] = (await readFile(seen, "utf8")).trim().split("\t");
       assert.ok(dir.startsWith("/") && dir !== login, dir);
       assert.equal(count.trim(), "0", "空目录");
       await assert.rejects(stat(dir), "跑完就删了");
       await rm(seen);
-      const noTmp = await rig.exec({ target: "local", command: `TMPDIR=${join(rig.root, "missing")}; export TMPDIR; ${versionScript([{ path: claude, isolate: true }])}`, timeoutMs: 30_000 });
+      // 建不出临时目录：mktemp 自己失败（GNU 与 BSD 的 mktemp 遇到不在的 TMPDIR 一个失败一个退回 /tmp，所以不靠 TMPDIR 造）
+      await writeFile(join(rig.fakeBin, "mktemp"), "#!/bin/sh\nexit 1\n");
+      await chmod(join(rig.fakeBin, "mktemp"), 0o755);
+      const noTmp = await rig.exec({ target: "local", command: versionScript([{ path: claude, isolate: true }]), timeoutMs: 30_000 });
       assert.deepEqual([...parseVersions(noTmp.stdout, [claude])], [[claude, null]]);
       await assert.rejects(stat(seen), "建不出空目录就没跑");
     } finally {

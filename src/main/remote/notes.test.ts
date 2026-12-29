@@ -12,6 +12,7 @@ import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
+import { NO_PERMISSION_BITS } from "../../shared/test-env.test-util.ts";
 
 const ME = testPersonId("a");
 const SAM = testPersonId("b");
@@ -1157,7 +1158,7 @@ describe("主进程：看过记在本机", () => {
       assert.equal(store.has(seenKey("h1", ME), "0123456789abcdef"), true);
       assert.equal(store.has(seenKey("h2", ME), "0123456789abcdef"), false);
       assert.equal(store.has(seenKey("h1", SAM), "0123456789abcdef"), false);
-      assert.equal((await stat(path)).mode & 0o777, 0o600);
+      if (NO_PERMISSION_BITS === false) assert.equal((await stat(path)).mode & 0o777, 0o600);
       const reopened = new NotesSeenStore(path);
       await reopened.load();
       assert.equal(reopened.has(seenKey("h1", ME), "0123456789abcdef"), true);

@@ -3,7 +3,7 @@
  * 上传助手、$HOME 展开、quoting、脱离进程存活走的全是生产同一条路（只是没有网络）。
  */
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnLineStream, type SshDuplexer, type SshExecRequest, type SshExecResult, type SshExecutor } from "./ssh-exec.ts";
@@ -68,7 +68,8 @@ export function relocateSystemDirs(text: string, sysroot: string): string {
 }
 
 export async function makeTestRig(extraEnv: Record<string, string> = {}): Promise<TestRig> {
-  const root = await mkdtemp(join(tmpdir(), "orbita-turns-test-"));
+  // 助手按真实路径记目录：临时目录本身经软链（macOS 的 /tmp → /private/tmp）时，比路径的测试要拿真实路径比
+  const root = await realpath(await mkdtemp(join(tmpdir(), "orbita-turns-test-")));
   const home = join(root, "home");
   const fakeBin = join(root, "bin");
   const sysroot = join(root, "sysroot");
@@ -140,6 +141,10 @@ export async function installFakeClaude(rig: TestRig, recordPath: string): Promi
       '  printf "argv:"',
       '  printf " %s" "$@"',
       '  printf "\\nCLAUDE_CONFIG_DIR=%s\\nPWD=%s\\n" "$CLAUDE_CONFIG_DIR" "$(pwd)"',
+      // 同一份 argv 一个参数一个 tab，参数里带空格（临时目录带空格时）也分得开
+      '  printf "argtab:"',
+      '  printf "%s\\t" "$@"',
+      '  printf "\\n"',
       `} > "${recordPath}"`,
       `cat > "${recordPath}.stdin"`,
       'echo \'{"type":"system","subtype":"init"}\'',
