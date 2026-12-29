@@ -280,8 +280,7 @@ export function teamAddStageOf(input: {
 
 type TeamWords = Messages["cloud"]["teamAccount"]["team"];
 
-/** 团队那边没成：每一种一句话；other-team 用「换一个账号」那一句 */
-/** unreadable = configUnreadableLine：本机 remote.json 读不出来时那一句，与侧栏、设置页同一句 */
+/** 团队那边没成：每一种一句话；other-team 用「换一个账号」那一句，config-damaged 用 unreadable（configUnreadableLine，与侧栏、设置页同一句） */
 export function teamFailureSentenceOf(failure: TeamFailure, computer: string, words: TeamWords, taken: string, unreadable: string): string {
   if (failure === "config-damaged") return unreadable;
   return failure === "other-team" ? taken : words.failure[failure](computer);
