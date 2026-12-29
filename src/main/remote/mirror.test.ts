@@ -1,5 +1,5 @@
 /** 断言都落在互联电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。 */
-import { describe, test, beforeEach, afterEach } from "node:test";
+import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -2762,6 +2762,39 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     }
   });
 
+  test("改不回不留在本地、remote.json 坏了、又连不上（刚建的空关联没删掉）：意图连同整条关联与电脑名记在旁边、不出一行；修回一份不含它的 remote.json、连上 → 不重启，补回去删掉", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const original = h.store.setKeepLocal.bind(h.store);
+    const before = await readFile(h.configPath, "utf8");
+    h.store.setKeepLocal = async () => {
+      await writeFile(h.configPath, "{坏了");
+      h.offline = true;
+      throw new Error("EACCES: permission denied");
+    };
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      assert.equal((await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS })).ok, false);
+      h.store.setKeepLocal = original;
+      const left = await linksOnCloud();
+      assert.equal(left.length, 1, "连不上：互联电脑上刚建的那个还在");
+      const intents = JSON.parse(await readFile(join(dirname(h.configPath), "remote-unlinks.json"), "utf8")) as { links?: { computerName?: string; abandoned?: boolean; link: { linkId: string; localWorkspaceId: string } }[] };
+      assert.deepEqual(intents.links?.map((lost) => [lost.link.linkId, lost.link.localWorkspaceId, lost.computerName, lost.abandoned]), [[left[0], sessionLinkKey(S1), "Lab box", true]], "整条关联连同电脑名记下了");
+      await sleep(400);
+      assert.deepEqual(h.views, [], "界面已经说了没共享：坏着的期间不出一行");
+      await writeFile(h.configPath, before);
+      h.offline = false;
+      await waitFor(async () => (await linksOnCloud()).length === 0, 8000, "the recorded link is put back and deleted");
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && h.views.length === 0, 8000, "nothing left locally");
+      await waitFor(async () => readFile(join(dirname(h.configPath), "remote-unlinks.json"), "utf8").then(() => false, () => true), 8000, "intent dropped");
+      assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
+    } finally {
+      h.store.setKeepLocal = original;
+      h.offline = false;
+      warned.mock.restore();
+    }
+  });
+
   test("改不回不留在本地、remote.json 也记不下停止共享：重试到时 remote.json 还坏着 → 什么都不接、不传，同一处再排一次；修好之后那一次把它记成停止共享并删掉", async () => {
     const RETRY_MS = 7_777;
     const held: { run: () => void; cleared: boolean; fired: boolean }[] = [];
@@ -2930,7 +2963,8 @@ describe("停止共享写不进 remote.json 时只有一条退路", () => {
   test("mirror.ts 里每一处把关联记成停止共享的，记不下都记进 remote-unlinks.json（补记意图的那一处除外）", async () => {
     const text = (await readFile(new URL("./mirror.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
     const methods = text.split(/\n  (?=(?:private )?(?:async )?\w+\([^)]*\)[^{\n]*\{\n)/);
-    const marking = methods.filter((body) => /mutateRemoteConfig\([\s\S]*?pendingUnlink: true/.test(body));
+    // 写 remote.json 的两条路：整份改（mutateRemoteConfig）与只改一条关联（updateRemoteLink）
+    const marking = methods.filter((body) => /(?:mutateRemoteConfig|updateRemoteLink)\([\s\S]*?pendingUnlink: true/.test(body));
     const names = marking.map((body) => /^(?:private )?(?:async )?(\w+)\(/.exec(body)?.[1]);
     assert.deepEqual(names.sort(), ["abandonLink", "applyUnlinkIntents", "markUnlink", "unlinkWithoutRuntime"].sort(), "新的一处把关联记成停止共享：记不下时要记进 remote-unlinks.json，并写进这张清单");
     for (const body of marking) {

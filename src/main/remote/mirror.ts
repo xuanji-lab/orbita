@@ -345,6 +345,8 @@ interface LostLink {
   link: RemoteLinkConfig;
   /** 记下时那台电脑的名字：remote.json 不在时那一行照样叫得出它；老记录没有，退到电脑 id */
   computerName?: string;
+  /** 没共享成就撤回的那条：界面已经说了没共享，补回去删之前不出一行 */
+  abandoned?: true;
 }
 
 /**
@@ -366,7 +368,8 @@ function parseLostLinks(value: Record<string, unknown> | null): LostLink[] {
     const link = parseLink(Reflect.get(entry, "link"), null, new Set());
     const name: unknown = Reflect.get(entry, "computerName");
     const named = typeof name === "string" && name.trim() !== "" && name.length <= 200 ? { computerName: name } : {};
-    return typeof at === "number" && Number.isFinite(at) && link !== null ? [{ at, link: { ...link, pendingUnlink: true }, ...named }] : [];
+    const abandoned = Reflect.get(entry, "abandoned") === true ? { abandoned: true as const } : {};
+    return typeof at === "number" && Number.isFinite(at) && link !== null ? [{ at, link: { ...link, pendingUnlink: true }, ...named, ...abandoned }] : [];
   });
 }
 
@@ -376,6 +379,7 @@ function lostLinkBody(lost: LostLink): Record<string, unknown> {
   return {
     at: lost.at,
     ...(lost.computerName === undefined ? {} : { computerName: lost.computerName }),
+    ...(lost.abandoned === true ? { abandoned: true } : {}),
     link: {
       linkId: link.linkId,
       localWorkspaceId: link.localWorkspaceId,
@@ -522,12 +526,12 @@ function lastBytes(previous: Buffer, more: Buffer, max: number): Buffer {
 }
 
 /**
- * 关联级的助手报错：推送遇到它不做逐条隔离，整个关联进 failing。
+ * 关联级的助手报错：推送遇到它不做逐条隔离，整个关联进 failing。那边一份记录读不出来（unreadableRecordOf，link.json 就是）也算：
+ * 整条关联停下、说坏了，不逐条隔离也不丢产出。
  * 其中 not-found（关联目录被删，下次对账按同一个 linkId 重建）与 upload-failed（多半是网络）走传输退避
  */
 const LINK_LEVEL_CODES = new Set([
   "not-found",
-  "unreadable", // link.json 在却读不出：整条关联停下、说坏了，不逐条隔离也不丢产出
   "target-missing",
   "no-identity",
   "refused",
@@ -540,7 +544,7 @@ const LINK_LEVEL_CODES = new Set([
 const TRANSIENT_CODES = new Set(["not-found", "conflict", "upload-failed", "comments-changed"]);
 
 function isRejection(error: unknown): error is HelperCallError {
-  return error instanceof HelperCallError && !LINK_LEVEL_CODES.has(error.code);
+  return error instanceof HelperCallError && !LINK_LEVEL_CODES.has(error.code) && unreadableRecordOf(error) === null;
 }
 
 /** 只有助手明确回的确定性报错走慢重试；本机这边的读盘出错按暂时的处理 */
@@ -635,7 +639,7 @@ export class MirrorService {
         this.schedule(rt, 0);
       }
       for (const lost of intents.links) {
-        if (this.runtimes.has(lost.link.localWorkspaceId)) continue;
+        if (lost.abandoned === true || this.runtimes.has(lost.link.localWorkspaceId)) continue;
         const rt = this.addRuntime({ ...lost.link, pendingUnlink: true }, partial);
         if (lost.computerName !== undefined && !partial.hosts.some((host) => host.id === lost.link.computerId)) rt.computerName = lost.computerName;
         this.schedule(rt, 0);
@@ -1018,7 +1022,7 @@ export class MirrorService {
       }));
     } catch (error) {
       console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}`);
-      await this.recordUnlinkIntent(link.localWorkspaceId).catch((intentError: unknown) =>
+      await this.recordUnlinkIntent(link.localWorkspaceId, { link, computerName: host.name, abandoned: true }).catch((intentError: unknown) =>
         console.error(`[mirror] 没共享成的关联 ${link.linkId} 在 ${this.intentsPath()} 也记不下，下次启动会把它当照常共享接上`, intentError),
       );
       await this.withdrawNewLink(host, link);
@@ -1150,14 +1154,14 @@ export class MirrorService {
     await writeTextAtomic(this.intentsPath(), `${JSON.stringify(body)}\n`, { mode: 0o600 });
   }
 
-  private recordUnlinkIntent(localWorkspaceId: string, lost?: { link: RemoteLinkConfig; computerName: string }): Promise<void> {
+  private recordUnlinkIntent(localWorkspaceId: string, lost?: { link: RemoteLinkConfig; computerName: string; abandoned?: true }): Promise<void> {
     return this.withIntents(async () => {
       const current = await this.readIntents();
       const at = this.deps.now();
       const items = current.items.filter((item) => item.localWorkspaceId !== localWorkspaceId);
       items.push({ localWorkspaceId, at });
       const links = current.links.filter((each) => each.link.linkId !== lost?.link.linkId);
-      if (lost !== undefined) links.push({ at, link: { ...lost.link, pendingUnlink: true }, computerName: lost.computerName });
+      if (lost !== undefined) links.push({ at, link: { ...lost.link, pendingUnlink: true }, computerName: lost.computerName, ...(lost.abandoned === true ? { abandoned: true as const } : {}) });
       await this.writeIntents({ items, unsureUntil: current.unsureUntil, links });
     });
   }
@@ -1752,7 +1756,7 @@ export class MirrorService {
         const count = typeof data === "object" && data !== null ? Reflect.get(data, "restored") : 0;
         if (typeof count === "number" && count > 0) restored += count;
       } catch (error) {
-        if (!(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code) || error.code === "unreadable") throw error;
+        if (!(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code) || unreadableRecordOf(error) !== null) throw error;
       }
       for (const id of chunk) rt.restored.add(id);
     }
