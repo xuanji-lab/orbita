@@ -24,6 +24,7 @@ const AGENT_OK = "66666666-6666-4666-8666-666666666666";
 const AGENT_BAD = "55555555-5555-4555-8555-555555555555";
 const AGENT_NO_LOG = "44444444-4444-4444-8444-444444444444";
 const NEVER = "33333333-3333-4333-8333-333333333333";
+const AGENT_OUTSIDE = "22222222-2222-4222-8222-222222222222";
 const CAP = 500;
 
 const rigs: TestRig[] = [];
@@ -81,8 +82,9 @@ describe("助手 list 的 probe：逐条答在不在，与名单上限无关", {
     await agentSession(rig, AGENT_OK, JSON.stringify({ sessionId: AGENT_OK, dir: workDir, title: "t" }), true);
     await agentSession(rig, AGENT_BAD, '{"sessionId": "', true);
     await agentSession(rig, AGENT_NO_LOG, JSON.stringify({ sessionId: AGENT_NO_LOG, dir: workDir, title: "t" }), false);
+    await agentSession(rig, AGENT_OUTSIDE, JSON.stringify({ sessionId: AGENT_OUTSIDE, dir: join(rig.home, "elsewhere"), title: "t" }), true);
     const helper = await ensureHelper(rig.exec, "local");
-    const asked = [REFERRER, NO_CWD, OUTSIDE, AGENT_OK, AGENT_BAD, AGENT_NO_LOG, NEVER, "not-a-uuid"];
+    const asked = [REFERRER, NO_CWD, OUTSIDE, AGENT_OK, AGENT_BAD, AGENT_NO_LOG, AGENT_OUTSIDE, NEVER, "not-a-uuid"];
     const reply = await callHelper<ListReply>(rig.exec, "local", helper, { cmd: "list", args: { identityId: ME.id, probe: asked } });
     const listed = reply.workspaces.flatMap((workspace) => workspace.sessions.map((session) => session.id));
     assert.ok(!listed.includes(REFERRER), "the referrer is pushed out of the capped list");
@@ -93,8 +95,12 @@ describe("助手 list 的 probe：逐条答在不在，与名单上限无关", {
       [AGENT_OK]: "present",
       [AGENT_BAD]: "unreadable",
       [AGENT_NO_LOG]: "gone",
+      [AGENT_OUTSIDE]: "gone",
       [NEVER]: "gone",
     });
+    await agentSession(rig, AGENT_OUTSIDE, JSON.stringify({ sessionId: AGENT_OUTSIDE, dir: workDir, title: "t" }), true);
+    const moved = await callHelper<ListReply>(rig.exec, "local", helper, { cmd: "list", args: { identityId: ME.id, probe: [AGENT_OUTSIDE] } });
+    assert.deepEqual(moved.probed, { [AGENT_OUTSIDE]: "present" }, "the same Orbita session inside a registered workspace is present");
     const plain = await callHelper<ListReply>(rig.exec, "local", helper, { cmd: "list", args: { identityId: ME.id } });
     assert.equal("probed" in plain, false, "no probe asked: no key (what an older client sees)");
     const many = Array.from({ length: 205 }, (_, index) => filler(10_000 + index));

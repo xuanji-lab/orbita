@@ -178,6 +178,30 @@ describe("link.json 在却读不出：停止共享、收回评论、删副本都
     }
   });
 
+  test("在锁里再核对主人：停止共享等着 notes.lock 的时候 link.json 换成了 Sam 的，拒（refused）、副本与评论不动", async () => {
+    const directory = await linkWithComment();
+    const ids = ((ok(await run("comment-collect", { identityId: ME, linkId: LINK }))["notes"] as { id: string }[]) ?? []).map((note) => note.id);
+    const linkJson = join(directory, "link.json");
+    const link = JSON.parse(await readFile(linkJson, "utf8")) as Record<string, unknown>;
+    assert.equal(link["ownerId"], ME);
+    const notes = await notesBytes();
+    const holder = holdNotesLock();
+    try {
+      await holder.held;
+      const pending = run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await writeJson(linkJson, { ...link, ownerId: SAM });
+      holder.release();
+      failed(await pending, "refused");
+      assert.ok(await exists(join(directory, "sessions", `${COPY}.meta.json`)), "the copy stays");
+      assert.equal(await notesBytes(), notes, "comments stay where they are");
+      assert.ok(!(await exists(join(shared(), "parked-comments.json"))), "nothing parked");
+      assert.deepEqual(await readdir(join(shared(), "mirrors", ".trash")).catch(() => []), []);
+    } finally {
+      holder.kill();
+    }
+  });
+
   test("对照：读得出就照常收、照常删；关联目录根本不在算删过", async () => {
     const directory = await linkWithComment();
     const collected = ok(await run("comment-collect", { identityId: ME, linkId: LINK }));
