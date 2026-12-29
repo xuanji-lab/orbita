@@ -232,11 +232,15 @@ describe("聊天的脱敏与路径闸同一套读法", () => {
   writeFileSync(join(attached, "secret.pdf"), "x");
   writeFileSync(join(folder, "notes.md"), "x");
   if (NO_SYMLINKS === false) symlinkSync(join(attached, "secret.pdf"), join(folder, "link.pdf"));
-  const savedHome = process.env["HOME"];
+  // 读法里的 ~ 是 os.homedir()：POSIX 上读 HOME，Windows 上读 USERPROFILE，两个都换
+  const saved = { HOME: process.env["HOME"], USERPROFILE: process.env["USERPROFILE"] };
   process.env["HOME"] = home;
+  process.env["USERPROFILE"] = home;
   after(() => {
-    if (savedHome === undefined) delete process.env["HOME"];
-    else process.env["HOME"] = savedHome;
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     rmSync(base, { recursive: true, force: true });
   });
 
