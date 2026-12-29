@@ -22,6 +22,7 @@ import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
 import { RemoteConfigUnreadableContext, remoteEmptyLine } from "./config-unreadable.ts";
+import { recheckRemoteConfig } from "./config-recheck.ts";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
 import {
@@ -192,6 +193,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
     if (reprobe.length > 0) probeAll(next.computers.filter((c) => reprobe.includes(c.id)));
   };
   useEffect(() => {
+    recheckRemoteConfig();
     api.remoteSetup
       .get()
       .then((next) => {
@@ -469,7 +471,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
             {t.cloud.ownKey}
           </p>
         )}
-        {teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}
+        {(configUnreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}
         {creating && (
           <section className="pv-wall-group cl-start" data-team="start">
             <WallGroupHead title={t.team.create} />

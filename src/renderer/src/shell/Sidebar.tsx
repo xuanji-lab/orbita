@@ -25,6 +25,7 @@ import {
   type SidebarSelection,
 } from "./sidebar-selection.ts";
 import { api } from "../api";
+import { recheckRemoteConfig } from "../features/remote/config-recheck.ts";
 import { useExperimentalFeature } from "../experimental.ts";
 import { useFeature } from "../feature-switches.ts";
 import type { ChatSession } from "../features/chat/useChatSession";
@@ -535,7 +536,10 @@ export function Sidebar(props: {
       <SideSwitch
         side={side}
         onActsSlot={setLinkedActsSlot}
-        onSide={setStoredSide}
+        onSide={(next) => {
+          if (next === "linked") recheckRemoteConfig();
+          setStoredSide(next);
+        }}
         localRuns={localMarks(live.map((meta) => runStateOf(session, meta)))}
         linked={
           remote === null || remote === "loading"
@@ -1929,7 +1933,10 @@ function SharedSection(props: {
                 onAddMenuOpenChange: flow.onOpenChange,
               })}
           folded={folded}
-          onToggleFold={() => props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY))}
+          onToggleFold={() => {
+            if (folded) recheckRemoteConfig();
+            props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY));
+          }}
         />
         )}
       <SharedNaming flow={flow} />

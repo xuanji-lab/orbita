@@ -396,3 +396,39 @@ describe("remote.json 在却读不出来：快照带 configUnreadable，修好�
     }
   });
 });
+
+describe("运行中 remote.json 才坏：没有计时器在看，人点开那几处（list）时本机重读一次", () => {
+  for (const [label, before] of [
+    ["启动时读得出、一台电脑都没有", "fine"],
+    ["启动时不在", "missing"],
+  ] as const) {
+    test(`${label} → 运行中写坏：没人点就不推；点开（list）→ 推一份带标记的；修好 → 照常的下一轮去掉，不用重启`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "orbita-remote-unreadable-"));
+      const configPath = join(dir, "remote.json");
+      if (before === "fine") await saveRemoteConfig(configPath, { hosts: [], links: [] });
+      const warned = mock.method(console, "warn", () => undefined);
+      const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000 });
+      const sub = makeSubscriber();
+      try {
+        service.subscribe(sub.key, sub.sink);
+        await sleep(80);
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined);
+        await writeFile(configPath, "{ 写坏了");
+        await sleep(150);
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined, "没有计时器在看：没人点就不知道");
+        assert.equal((await service.list())?.configUnreadable, true, "点开：本机重读一次");
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, true, "推给了页面");
+        const pushes = sub.pushed.length;
+        assert.equal((await service.list())?.configUnreadable, true);
+        assert.equal(sub.pushed.length >= pushes, true);
+        await saveRemoteConfig(configPath, CONFIG);
+        await sleep(150);
+        assert.equal(sub.pushed.at(-1)?.configUnreadable, undefined, "修好：读不出来期间照常轮询，下一轮就去掉");
+        assert.equal(sub.pushed.at(-1)?.workspaces.length, 1);
+      } finally {
+        service.stop();
+        warned.mock.restore();
+      }
+    });
+  }
+});

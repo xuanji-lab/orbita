@@ -113,7 +113,7 @@ describe("团队块（读源码）", () => {
     const bar = between(page.slice(page.indexOf("export function CloudSettingsView")), "<WallToolbar label={t.cloud.title}>", "</WallToolbar>");
     ok(bar.includes("label={t.team.create}") && bar.includes("label={t.team.paste}"));
     ok(!bar.includes("teamsPageOf"), "按钮不看有没有团队");
-    ok(page.includes('{teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}'));
+    ok(page.includes('{(configUnreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}'), "读不出来时有团队也说那一句，不和侧栏、共享那几行打架");
     ok(!page.includes("function TeamStart("));
     const after = page.slice(page.indexOf("{blocks}"), page.indexOf("</OwnModelContext.Provider>"));
     ok(!after.includes("WallButton") && !after.includes("CreateTeam") && !after.includes("START_GROUP"), "新建、粘贴那一组在团队前面");
@@ -161,5 +161,24 @@ describe("remote.json 读不出来的那一句只有一处出（读源码）", (
     ok(connect.indexOf("if (configUnreadable) {") < connect.indexOf("setPastedCode("), "拒在一切动作之前");
     ok(join.includes("configUnreadableLine(t)"));
     ok(block.includes('result.failure === "config-damaged" ? configUnreadableLine(t)'));
+  });
+});
+
+describe("运行中才坏的 remote.json：人点开那三处时重读一次（读源码）", () => {
+  const share = read("../../shell/WorkspaceShare.tsx");
+  const recheck = read("./config-recheck.ts");
+  it("重读只有一处：经 remote:list，不加计时器", () => {
+    ok(recheck.includes("void api.remote.list().catch(() => undefined);"));
+    for (const source of [page, sidebar, share]) ok(!/setInterval\([^)]*recheckRemoteConfig/.test(source));
+  });
+  it("设置 › 互联：打开页面、取设置的那一次一起重读", () => {
+    ok(page.includes("useEffect(() => {\n    recheckRemoteConfig();\n    api.remoteSetup\n      .get()"));
+  });
+  it("侧栏：切到互联一边、展开互联那一节时重读", () => {
+    ok(sidebar.includes('if (next === "linked") recheckRemoteConfig();'));
+    ok(sidebar.includes("if (folded) recheckRemoteConfig();"));
+  });
+  it("工作区的共享菜单：打开时重读", () => {
+    ok(share.includes("if (open) recheckRemoteConfig();"));
   });
 });

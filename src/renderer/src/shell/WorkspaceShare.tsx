@@ -9,6 +9,7 @@ import { Menu, type MenuItem } from "./Menu";
 import { shareLocalLines, shareStateLine } from "./share-text.ts";
 import { workspaceShareItems } from "./workspace-share-items.ts";
 import { api } from "../api";
+import { recheckRemoteConfig } from "../features/remote/config-recheck.ts";
 import { useT } from "../locale.ts";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
 import type { CloudComputer, CloudLinkView } from "@shared/remote-setup";
@@ -142,6 +143,7 @@ export function WorkspaceShare(props: {
       panelMinWidth={260}
       panelMaxWidth={320}
       onOpenChange={(open) => {
+        if (open) recheckRemoteConfig();
         if (open && link === undefined) {
           // 快照里只有显示名，共享要互联电脑的 id：打开时现取一份设置
           void api.remoteSetup.get().then((settings) => setComputers(settings.computers)).catch(fail);

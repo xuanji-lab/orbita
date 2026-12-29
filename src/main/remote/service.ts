@@ -147,7 +147,8 @@ export class RemoteService {
       this.synced = true;
       return null;
     }
-    if (this.synced) return this.snapshot;
+    // 人点开设置 › 互联、侧栏的互联、共享菜单时走这里：本机重读一次 remote.json 读不读得出来，跟快照对不上才同步（不加计时器）
+    if (this.synced && this.snapshot !== null && (await this.deps.configUnreadable()) === (this.snapshot.configUnreadable === true)) return this.snapshot;
     return this.sync();
   }
 
