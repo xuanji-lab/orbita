@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { Menu, type MenuItem } from "./Menu";
-import { shareStateLine } from "./share-text.ts";
+import { shareHeldLine, shareStateLine } from "./share-text.ts";
 import { workspaceShareItems } from "./workspace-share-items.ts";
 import { api } from "../api";
 import { useT } from "../locale.ts";
@@ -91,6 +91,8 @@ export function WorkspaceShare(props: {
     if (rejected) {
       items.push({ id: "rejected", label: t.share.rejected(current.rejectedSessions, current.computerName), fact: true });
     }
+    const held = shareHeldLine(current, t);
+    if (held !== null) items.push({ id: "held", label: held, fact: true });
     if (current.state === "failing" && current.failure?.reason === "no-name") {
       items.push({ id: "name", label: t.share.chooseName, icon: "user", onSelect: props.onOpenCloudSettings });
     }

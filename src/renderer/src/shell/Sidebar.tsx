@@ -45,7 +45,7 @@ import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sect
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds, type LinkedShareScope } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
-import { shareStateLine } from "./share-text.ts";
+import { sessionFailedLine, shareStateLine } from "./share-text.ts";
 import { linkedSessionMenuItems, type LinkedSessionMenuStep } from "./linked-menus.ts";
 import { COPIED_FEEDBACK_MS } from "./session-id-copy.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
@@ -2212,7 +2212,7 @@ function SharedWorkspaceGroup(props: {
       .then((result) => {
         if (result.ok) return;
         forget();
-        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+        props.onNote(sessionFailedLine(result, workspace.host, t), result.failure === "offline" ? workspace.host : undefined);
       })
       .catch((cause: unknown) => {
         forget();
@@ -2227,7 +2227,7 @@ function SharedWorkspaceGroup(props: {
           setDeletedIds((current) => new Set([...current, session.id]));
           return;
         }
-        props.onNote(t.linkedEdit.sessionFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined);
+        props.onNote(sessionFailedLine(result, workspace.host, t), result.failure === "offline" ? workspace.host : undefined);
       })
       .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause)));
   };

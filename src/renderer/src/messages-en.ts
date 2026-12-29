@@ -7027,6 +7027,7 @@ export const en = {
       "unknown-workspace": (computer: string) => `That workspace is no longer on ${computer}.`,
       "already-linked": (_computer: string) => "This workspace is already shared.",
       "not-found": (computer: string) => `${computer} or that workspace no longer exists.`,
+      "config-damaged": (_computer: string) => "This computer's interconnect settings can't be read; nothing was shared.",
       invalid: (computer: string) => `The helper on ${computer} couldn't do it.`,
     },
     sharedTo: (computer: string, workspace: string) => `Shared to ${workspace} on ${computer}`,
@@ -7040,11 +7041,16 @@ export const en = {
       "pending-unlink": (computer: string) => `Sharing stopped. The copy on ${computer} will be deleted as soon as ${computer} is reachable.`,
       /** 停止共享在等，卡住的是本机这边（reason 是 localReason 里的一句） */
       unlinkFailing: (computer: string, reason: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: ${reason}. It retries by itself.`,
-      /** 那台回 unreadable：它那边这份共享的记录坏了 */
-      unlinkDamaged: (computer: string) => `Sharing stopped. One of Orbita's records on ${computer} can't be read, so the copy was left as it is; Orbita tries again later.`,
+      /** 那台回 unreadable / unreadable-file：它那边一份记录坏了，不会自己好；说得出是哪份时用带 file 的两句（file 已是 ~/.orbita-shared/… 的样子） */
+      unlinkDamaged: (computer: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: one of Orbita's records there can't be read.`,
+      unlinkDamagedFile: (computer: string, file: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: ${file} there can't be read. Fix or move it on that computer.`,
+      damagedFile: (computer: string, file: string) => `Not syncing: ${file} on ${computer} can't be read, so the copy was left as it is. Fix or move it on that computer.`,
       /** 本机记着的停止共享读不出来：这条先不传，等用户确认 */
       paused: "Upload paused: Orbita can't read its record of the shares you stopped on this computer, so it doesn't know whether you stopped this one. Use Sync now to keep sharing.",
     },
+    /** 本机 meta 读不出来的会话可能还用着的副本与产出留在那边（CloudLinkView.heldBy）；file 是第一份的文件名，more 是另外几份 */
+    held: (computer: string, file: string, more: number) =>
+      `A task record on this computer can't be read (${file}${more > 0 ? ` and ${more} more` : ""}), so copies and outputs it may still use stay on ${computer}; fix or move it and the cleanup continues.`,
     rejected: (count: number, computer: string) =>
       `${computer} rejected ${count} task${count === 1 ? "" : "s"}; ${count === 1 ? "it is" : "they are"} skipped for now while the rest keep syncing. Retried in an hour, or use Sync now.`,
     reason: {
@@ -7087,6 +7093,7 @@ export const en = {
       running: (_computer: string) => "A turn is running in this session. Stop it first, then delete.",
       missing: (computer: string) => `This session is no longer on ${computer}.`,
       unreadable: (computer: string) => `A record Orbita keeps on ${computer} can't be read, so nothing was deleted. The session and its sub-sessions are still there.`,
+      unreadableFile: (computer: string, file: string) => `${file} on ${computer} can't be read, so nothing was deleted. The session and its sub-sessions are still there. Fix or move it on that computer.`,
       "old-helper": (computer: string) => `The Orbita helper on ${computer} is older than this app and can't do this. Connecting again with this app replaces it.`,
       invalid: (computer: string) => `${computer} didn't accept that. Nothing changed.`,
     },
