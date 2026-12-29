@@ -2,6 +2,7 @@
  * 团队记录：两个临时家目录扮演一个团队的两台电脑（各自的 authorized_keys、people.json），第三个扮演另一个团队的账号。
  * HOME 恒在 TMPDIR 下（test-rig 的 mkdtemp），这台机器真正的 ~/.ssh 与 ~/.orbita-shared 碰不到。
  */
+import { realpathSync } from "node:fs";
 import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -35,7 +36,7 @@ after(async () => {
 async function box(): Promise<Box> {
   const rig = await makeTestRig();
   rigs.push(rig);
-  assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+  assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
   return { rig, helper: await ensureHelper(rig.exec, "local") };
 }
 

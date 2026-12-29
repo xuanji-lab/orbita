@@ -12,6 +12,7 @@ import { zh } from "../../messages-zh.ts";
 import { askCardOf } from "./ask-orbita.ts";
 import { lineRowsOf } from "./lines-panel.ts";
 import { relayDraftWithSuggestions, relaySetupPlan, type RelaySetupPlan } from "./relay-setup.ts";
+import { childEnv } from "../../../../shared/test-env.test-util.ts";
 import {
   EMPTY_RELAY_DRAFT,
   chooseRelaySide,
@@ -289,7 +290,7 @@ describe("手动那几步（旧助手、装不了）", () => {
     const dir = mkdtempSync(join(tmpdir(), "relay-unit-"));
     try {
       const out = join(dir, "unit");
-      const ran = spawnSync("sh", ["-c", printf.replace("~/.config/systemd/user/orbita-relay.service", out)], { encoding: "utf8" });
+      const ran = spawnSync("sh", ["-c", printf.replace("~/.config/systemd/user/orbita-relay.service", `'${out.replace(/'/g, "'\\''")}'`)], { encoding: "utf8", env: childEnv() });
       strictEqual(ran.status, 0, ran.stderr);
       strictEqual(readFileSync(out, "utf8"), `${relayTunnelUnit(TARGET) ?? ""}\n`);
     } finally {
