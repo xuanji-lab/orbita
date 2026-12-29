@@ -8,6 +8,7 @@ import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { LastSyncStore } from "./last-sync.ts";
 import { RemoteNotesService } from "./notes.ts";
+import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 import { ViewCache, type ViewCacheKey } from "./view-cache.ts";
@@ -310,6 +311,47 @@ describe("旧名单上要连互联电脑的动作：一律回连不上，不悄�
     const marked = await notes.update({ host: "gpubox", workspaceId: WS_DDPM, noteId: NOTE, action: "done" });
     assert.equal(marked.ok ? "ok" : marked.failure, "offline");
     chat.stopAll();
+    service.stop();
+  });
+});
+
+describe("同步到一半关了互联", () => {
+  test("名单回来之前关了：这一轮问到的不落盘（上次同步的那份不写、不算连上过）", async () => {
+    const interconnect = createInterconnectSwitch(true);
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let arrive = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    const online = fakeCloud({ online: true, list: firstList });
+    let reached = 0;
+    const store = new LastSyncStore({ dir: join(root, "last-sync") });
+    const service = new RemoteService({
+      configPath: join(root, "remote.json"),
+      notesSeenPath: join(root, "seen.json"),
+      loadConfig: () => Promise.resolve(CONFIG),
+      exec: async (request) => {
+        const result = await online(request);
+        if (helperRequestOf(request)?.cmd === "list") {
+          arrive();
+          await gate;
+        }
+        return result;
+      },
+      now: () => clock,
+      lastSync: store,
+      interconnect,
+      onHostReached: () => {
+        reached += 1;
+      },
+    });
+    const syncing = service.sync();
+    await arrived;
+    interconnect.set(false);
+    release();
+    await syncing;
+    await store.flush();
+    assert.deepEqual(await readdir(join(root, "last-sync")).catch(() => []), []);
+    assert.equal(reached, 0);
     service.stop();
   });
 });

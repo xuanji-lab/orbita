@@ -368,6 +368,8 @@ export class RemoteService {
         notesCache: this.notesCache,
         ...(this.deps.pictures === null ? {} : { pictures: this.deps.pictures }),
       });
+      // 同步到一半关了互联：这一轮问到的一样都不落（缓存、看到过的、连上过的）
+      if (!this.deps.interconnect.on()) return this.snapshot;
       this.remember(next, now, listed);
       for (const { host } of listed) this.deps.onHostReached(host);
       await this.seen.load();

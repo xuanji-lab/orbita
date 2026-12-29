@@ -12,6 +12,7 @@ import { decodeInviteCode } from "../../shared/invite-code.ts";
 import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type CloudTeams } from "../../shared/remote-team.ts";
 import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
+import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { TeamService } from "./team-service.ts";
 import { makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
 
@@ -469,5 +470,59 @@ describe("团队：同步与改动的细节", { skip: POSIX_ONLY }, () => {
     lab.offline = true;
     const withdrawn = ok(await alex.service.inviteWithdraw(teamId, created.invite.id));
     assert.deepEqual(withdrawn.invites.map((each) => [each.id, each.computers]), [[created.invite.id, [labId]]]);
+  });
+});
+
+describe("同步 / 加入到一半关了互联：之后什么都不写", { skip: POSIX_ONLY }, () => {
+  /** 这条命令的回话先扣着：放行之前测试把互联关掉 */
+  function holding(exec: SshExecutor, cmd: string): { exec: SshExecutor; arrived: Promise<void>; release: () => void } {
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let arrive = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    let held = false;
+    return {
+      exec: async (request) => {
+        const result = await exec(request);
+        if (!held && request.stdin?.startsWith(`{"cmd":"${cmd}"`) === true) {
+          held = true;
+          arrive();
+          await gate;
+        }
+        return result;
+      },
+      arrived,
+      release,
+    };
+  }
+
+  test("加入：team-get 回来之前关了，团队里别的电脑不再加进 remote.json（亲手加的那一台照记）", async () => {
+    const { alex, teamId, gpu, computers } = await alexTeam();
+    ok(await alex.service.inviteCreate(teamId));
+    await writeFile(join(gpu.rig.home, ".ssh", "authorized_keys"), `${await authorized(gpu)}${SAM_KEY}\n`);
+    const interconnect = createInterconnectSwitch(true);
+    const held = holding(executor(computers, SAM_KEY), "team-get");
+    const sam = await device(computers, SAM_KEY, [], { exec: held.exec, interconnect });
+    const joining = sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam");
+    await held.arrived;
+    interconnect.set(false);
+    held.release();
+    await joining;
+    assert.deepEqual(((await loadRemoteConfig(sam.configPath))?.hosts ?? []).map((host) => host.ssh), [gpu.ssh]);
+  });
+
+  test("迁移：team-get 回来之前关了，不把那份团队记进本机", async () => {
+    const { alex, computers } = await alexTeam();
+    const hosts = (await loadRemoteConfig(alex.configPath))?.hosts ?? [];
+    const interconnect = createInterconnectSwitch(true);
+    const held = holding(executor(computers, ALEX_KEY), "team-get");
+    const fresh = await device(computers, ALEX_KEY, hosts, { exec: held.exec, interconnect });
+    const syncing = fresh.service.sync();
+    await held.arrived;
+    interconnect.set(false);
+    held.release();
+    await syncing;
+    await assert.rejects(readFile(join(fresh.configPath, "..", "remote-teams.json")), "团队账一笔都没写");
+    assert.deepEqual(((await loadRemoteConfig(fresh.configPath))?.hosts ?? []).map((host) => host.id), hosts.map((host) => host.id));
   });
 });
