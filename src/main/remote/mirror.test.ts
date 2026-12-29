@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports, createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import { linkedReferenceVerdict, referenceVerdict, sessionLinkKey } from "../../shared/cloud-mirror.ts";
+import { linkedReferenceVerdict, referenceVerdict, referredByLink, sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { SessionStore } from "../session/store.ts";
@@ -2434,6 +2434,24 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     await waitFor(async () => (await allSynced()) && (await inSync(single, S3)) && (await inSync(workspace, S3)), 5000, "referred copy on both links");
     assert.equal((await cloudMetaOf(single, S3))["referred"], true);
     assert.equal((await cloudMetaOf(workspace, S3))["referred"], true);
+  });
+
+  test("两边都共享着的引用者、两条通往同一处：它开给同伴的会话只随单独那条传一份，界面的 referredByLink 说的也是那一处", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("引用者"));
+    await h.store.ensureSession(meta(S3, WS_PRIVATE));
+    await h.store.record(S3, userItem("被引用的-7d"));
+    const single = await linkOne(S1);
+    await settled(single, S1);
+    const workspace = await linkWorkspace(CLOUD_WS);
+    assert.deepEqual(await h.mirror.openOnSend(S1, [S3]), [S3]);
+    await waitFor(async () => (await allSynced()) && (await inSync(single, S3)), 5000, "referred copy on the single link");
+    await sleep(200);
+    assert.deepEqual(await cloudIds(workspace), [], "工作区那条一份都没有");
+    assert.ok(!h.requests.some((request) => request.includes('"cmd":"mirror-push"') && request.includes(workspace) && request.includes(`"sessionId":"${S3}"`)));
+    const links = ((await loadRemoteConfig(h.configPath))?.links ?? []).map((link) => ({ ...link }));
+    const where = [...referredByLink(await h.store.list(), links)].filter(([, ids]) => ids.has(S3)).map(([key]) => key);
+    assert.deepEqual(where, [sessionLinkKey(S1)]);
   });
 
   test("两份各自停：停单独共享只删那一份，工作区里的照旧", async () => {
