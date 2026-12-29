@@ -16,9 +16,10 @@ import { fileURLToPath } from "node:url";
 import { readSource } from "../shared/source-text.test-util.ts";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const MODEL_FACING_REMOTE = ["linked-computers.ts", "linked-rules.ts", "read-others.ts", "linked-refs.ts"].map((name) => join("src", "main", "remote", name));
+const MODEL_FACING_REMOTE = ["linked-computers.ts", "linked-rules.ts", "read-others.ts", "linked-refs.ts", "chat-service.ts"].map((name) => join("src", "main", "remote", name));
+const MODEL_FACING_FOLDERS = [join("src", "agent"), join("src", "main", "docx-export"), join("src", "main", "handoff")];
 const PATHY = /(?:^|\.)(?:cwd|path|Path|dir|Dir|folder|root|file|home|dataDir|workbench|detail|target|absolute|raw|rawPath|pathRaw|label|shown)$/;
-const WRAPPED = /^(?:oneLinePath|oneLineName|named|quotedPath|quoted|detailOf|displayPath|stripCode|JSON\.stringify|String)\(/;
+const WRAPPED = /^(?:oneLinePath|oneLineName|named|quotedPath|quoted|detailOf|said|displayPath|stripCode|JSON\.stringify|String)\(/;
 
 /**
  * 每个文件里「名字像路径、没包」的个数与理由。新加一处没包的，这里的数就对不上；
@@ -37,15 +38,21 @@ const UNWRAPPED_ALLOWED: Readonly<Record<string, { count: number; why: string }>
   "src/agent/prompt-images.ts": { count: 2, why: "label 是「第几张图片」" },
   "src/agent/slides-tools.ts": { count: 10, why: "raw = 模型自己给的图片参数原样回给它；label 是 ops[i] 这样的序号" },
   "src/agent/tokenrhythm-catalog.ts": { count: 1, why: "拼的是缓存戳，不进模型" },
+  "src/main/docx-export/ipc.ts": { count: 2, why: "设置页里试 pandoc 路径的提示，给人看，不进模型" },
+  "src/main/handoff/cloud.ts": { count: 2, why: "演示用的假云端（fixture）拼的 detail，到模型之前经 service.ts 的 said()" },
+  "src/main/handoff/service.ts": { count: 12, why: "detail 是 sendRefusal 第一行 said() 过的、或调用处 said() 过再传进 failureReport 的" },
+  "src/main/remote/chat-service.ts": { count: 3, why: "两处拼的是比较用的键；那句 detail 到模型之前经 handoff/service.ts 的 said()" },
   "src/main/remote/linked-refs.ts": { count: 1, why: "detail 进 RefDelivery，给界面，不给模型" },
   "src/main/remote/linked-rules.ts": { count: 5, why: "dir / path 是同一函数里已经 oneLinePath 过的；root 拼的是前缀比较" },
 };
 
 function sourceFiles(): string[] {
-  const agent = readdirSync(join(REPO, "src", "agent"))
-    .filter((name) => name.endsWith(".ts") && !name.includes(".test"))
-    .map((name) => join("src", "agent", name));
-  return [...agent, ...MODEL_FACING_REMOTE];
+  const folders = MODEL_FACING_FOLDERS.flatMap((folder) =>
+    readdirSync(join(REPO, folder))
+      .filter((name) => name.endsWith(".ts") && !name.includes(".test"))
+      .map((name) => join(folder, name)),
+  );
+  return [...folders, ...MODEL_FACING_REMOTE];
 }
 
 function interpolations(source: string): { line: number; expr: string }[] {

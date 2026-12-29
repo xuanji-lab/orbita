@@ -8,9 +8,11 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { applyDocxExportRequest, type DocxExportSettings } from "./agent-requests.ts";
 import type { DocxExportOptions, DocxExporter } from "./export.ts";
 import type { DocxExportOutcome } from "../../shared/docx-export.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 function fakeExporter(): { exporter: Pick<DocxExporter, "export">; calls: DocxExportOptions[] } {
   const calls: DocxExportOptions[] = [];
@@ -264,6 +266,81 @@ describe("拒绝时回显的路径只占一行", () => {
       assert.equal(calls.length, 0);
     } finally {
       await cleanup();
+    }
+  });
+});
+
+describe("每一种带路径的拒绝都只占一行", () => {
+  const BREAKS = /[\n\r\u2028\u2029\u202A-\u202E\u2066-\u2069]/;
+  const refusal = (outcome: DocxExportOutcome): string => {
+    assert.equal(outcome.ok, false);
+    return outcome.ok ? "" : outcome.error;
+  };
+  const oneLine = (error: string, start: string): void => {
+    assert.ok(error.startsWith(start), error);
+    assert.ok(!BREAKS.test(error), error);
+    assert.ok(error.includes("\uFFFD"), error);
+  };
+
+  test("目录里认不出导哪个文件：目录名后面跟着换行也只占一行", async () => {
+    const { root, cleanup } = await roots();
+    try {
+      await mkdir(join(root, "paper"));
+      await writeFile(join(root, "paper", "a.tex"), "x");
+      await writeFile(join(root, "paper", "b.tex"), "x");
+      const { exporter } = fakeExporter();
+      const error = refusal(await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), { sessionId: "s", request: { source: "paper\n", out: "x.docx" } }));
+      oneLine(error, "Cannot tell which file in paper\uFFFD to export: found 2 .tex and 0 .md files.");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("源在授权目录外：外面那个文件名里的 U+2028 与 U+202E 换掉", async () => {
+    const { root, other, cleanup } = await roots();
+    try {
+      const outside = join(other, "p\u2028q\u202Er.md");
+      await writeFile(outside, "# hi");
+      const { exporter } = fakeExporter();
+      const error = refusal(await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), { sessionId: "s", request: { source: outside, out: "x.docx" } }));
+      oneLine(error, "Path is outside this session's authorized directories: ");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("显式模板找不到：模板路径里的换行换掉", async () => {
+    const { root, cleanup } = await roots();
+    try {
+      await writeFile(join(root, "paper.md"), "# hi");
+      const { exporter } = fakeExporter();
+      const error = refusal(await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), { sessionId: "s", request: { source: "paper.md", out: "x.docx", template: "t\nINJECTED.docx" } }));
+      oneLine(error, "File not found: ");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("源既不是文件也不是目录（POSIX 的 /dev/null）：后面跟着的 U+2028 换掉", { skip: process.platform === "win32" ? "Windows 没有 /dev/null" : false }, async () => {
+    const { root, cleanup } = await roots();
+    try {
+      const { exporter } = fakeExporter();
+      const withDev = { attachedDirsOf: async () => ["/dev"] };
+      const error = refusal(await applyDocxExportRequest(exporter, sessions(root), withDev, settings(), { sessionId: "s", request: { source: "/dev/null\u2028", out: "x.docx" } }));
+      oneLine(error, "Source is neither a file nor a directory: /dev/null\uFFFD");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("守门：这个文件里带路径的拒绝都经 refusedAt，别处不再自己拼 ${…}", () => {
+    const source = readSource(fileURLToPath(new URL("./agent-requests.ts", import.meta.url)));
+    const errorTemplates = [...source.matchAll(/error:\s*`([^`]*)`/g)].map((match) => match[1] ?? "");
+    assert.deepEqual(errorTemplates, ["${before}${oneLinePath(path)}${after}"]);
+    assert.equal(source.split("oneLinePath(").length - 1, 1);
+    assert.equal(source.split("refusedAt(").length - 1, 8);
+    for (const sentence of ["Source not found: ", "Cannot resolve the output location: ", "Output path is outside"]) {
+      assert.ok(source.includes(`refusedAt("${sentence}`), sentence);
     }
   });
 });

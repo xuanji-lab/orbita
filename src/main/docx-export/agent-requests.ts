@@ -93,6 +93,11 @@ export async function applyDocxExportRequest(
 
 type Resolved = { path: string } | { error: string };
 
+/** 拒绝里回给模型的路径只占一行：这个文件里带路径的拒绝都从这里出 */
+function refusedAt(before: string, path: string, after = ""): Resolved {
+  return { error: `${before}${oneLinePath(path)}${after}` };
+}
+
 /** 源：.md / .tex 文件，或一个目录（main.tex / 唯一的 .tex / 唯一的 .md） */
 async function resolveSource(raw: unknown, roots: readonly string[], base: string): Promise<Resolved> {
   if (typeof raw !== "string" || raw.trim() === "") {
@@ -104,14 +109,14 @@ async function resolveSource(raw: unknown, roots: readonly string[], base: strin
   const target = authorized.path;
 
   const info = await stat(target).catch(() => null);
-  if (info === null) return { error: `Source not found: ${oneLinePath(raw)}` };
+  if (info === null) return refusedAt("Source not found: ", raw);
   if (info.isFile()) {
     if (!/\.(?:md|markdown|tex)$/i.test(target)) {
       return { error: "The source must be a .md / .markdown / .tex file." };
     }
     return { path: target };
   }
-  if (!info.isDirectory()) return { error: `Source is neither a file nor a directory: ${oneLinePath(raw)}` };
+  if (!info.isDirectory()) return refusedAt("Source is neither a file nor a directory: ", raw);
 
   const entries = await readdir(target).catch(() => [] as string[]);
   const lower = entries.map((name) => name.toLowerCase());
@@ -121,11 +126,11 @@ async function resolveSource(raw: unknown, roots: readonly string[], base: strin
   if (tex.length === 1) return { path: join(target, tex[0] as string) };
   const md = entries.filter((name) => /\.(?:md|markdown)$/i.test(name));
   if (tex.length === 0 && md.length === 1) return { path: join(target, md[0] as string) };
-  return {
-    error:
-      `Cannot tell which file in ${oneLinePath(raw)} to export: found ${tex.length} .tex and ${md.length} .md files. ` +
-      "Pass the source file explicitly (or add main.tex).",
-  };
+  return refusedAt(
+    "Cannot tell which file in ",
+    raw,
+    ` to export: found ${tex.length} .tex and ${md.length} .md files. Pass the source file explicitly (or add main.tex).`,
+  );
 }
 
 async function authorizeExisting(raw: string, roots: readonly string[], base: string): Promise<Resolved> {
@@ -134,12 +139,12 @@ async function authorizeExisting(raw: string, roots: readonly string[], base: st
   try {
     real = await fsRealpath(absolute);
   } catch {
-    return { error: `File not found: ${oneLinePath(raw)}` };
+    return refusedAt("File not found: ", raw);
   }
   const realRoots = await realRootsOf(roots);
   return realRoots.some((root) => isInside(root, real))
     ? { path: real }
-    : { error: `Path is outside this session's authorized directories: ${oneLinePath(raw)}` };
+    : refusedAt("Path is outside this session's authorized directories: ", raw);
 }
 
 /**
@@ -162,10 +167,10 @@ async function authorizeOutput(raw: unknown, roots: readonly string[], base: str
       const realRoots = await realRootsOf(roots);
       return realRoots.some((root) => isInside(root, finalPath))
         ? { path: finalPath }
-        : { error: `Output path is outside this session's authorized directories: ${oneLinePath(raw)}` };
+        : refusedAt("Output path is outside this session's authorized directories: ", raw);
     } catch {
       const parent = dirname(existing);
-      if (parent === existing) return { error: `Cannot resolve the output location: ${oneLinePath(raw)}` };
+      if (parent === existing) return refusedAt("Cannot resolve the output location: ", raw);
       tail.push(basename(existing));
       existing = parent;
     }
