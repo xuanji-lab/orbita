@@ -308,7 +308,7 @@ describe("交给互联电脑的那些（交接）", () => {
       lines.map(([z, e]) => [z.text, e.text]),
       [
         ["gpubox 上没能开始", "Didn't start on gpubox"],
-        ["没能确认开始；结果不回这里，点开看那条会话", "Unconfirmed; result won't come back here. Open it"],
+        ["没能确认开始，结果不回这里", "Unconfirmed; the result won't come back here"],
         ["这台设备上已经没有 gpubox", "gpubox is no longer set up here"],
       ],
     );
