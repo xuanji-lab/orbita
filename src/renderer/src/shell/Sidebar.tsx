@@ -536,10 +536,7 @@ export function Sidebar(props: {
       <SideSwitch
         side={side}
         onActsSlot={setLinkedActsSlot}
-        onSide={(next) => {
-          if (next === "linked") recheckRemoteConfig();
-          setStoredSide(next);
-        }}
+        onSide={setStoredSide}
         localRuns={localMarks(live.map((meta) => runStateOf(session, meta)))}
         linked={
           remote === null || remote === "loading"
@@ -2784,7 +2781,15 @@ function SideSwitch(props: {
 }) {
   const t = useT();
   const segment = (value: SidebarSide, word: string, runs: RunMarks, notes: number): React.ReactNode => (
-    <button type="button" aria-pressed={props.side === value} onClick={() => props.onSide(value)} data-side={value}>
+    <button
+      type="button"
+      aria-pressed={props.side === value}
+      onClick={() => {
+        if (value === "linked") recheckRemoteConfig();
+        props.onSide(value);
+      }}
+      data-side={value}
+    >
       <span className="side-switch-word">{word}</span>
       <NotesAndRuns notes={notes} runs={runs} />
     </button>

@@ -175,7 +175,7 @@ describe("运行中才坏的 remote.json：人点开那三处时重读一次（�
     ok(page.includes("useEffect(() => {\n    recheckRemoteConfig();\n    api.remoteSetup\n      .get()"));
   });
   it("侧栏：切到互联一边、展开互联那一节时重读", () => {
-    ok(sidebar.includes('if (next === "linked") recheckRemoteConfig();'));
+    ok(sidebar.includes('if (value === "linked") recheckRemoteConfig();\n        props.onSide(value);'));
     ok(sidebar.includes("if (folded) recheckRemoteConfig();"));
   });
   it("工作区的共享菜单：打开时重读", () => {
