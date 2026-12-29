@@ -2,6 +2,7 @@
  * team-put 带来的 closedInvites：只在请求人与团队过了和别的团队命令同样的检查之后才动，只认这台发过的邀请，
  * 失败的一次什么都不改；团队的最后一位管理员不经这条路移走。对临时 HOME 调真的助手。
  */
+import { realpathSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -50,7 +51,7 @@ type Run = (cmd: string, args: Record<string, unknown>) => Promise<Reply>;
 async function computer(): Promise<{ rig: TestRig; run: Run }> {
   const rig = await makeTestRig();
   rigs.push(rig);
-  assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+  assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
   await mkdir(join(rig.home, ".ssh"), { recursive: true, mode: 0o700 });
   await writeFile(join(rig.home, ".ssh", "authorized_keys"), `${ALEX_KEY} alex\n${SAM_KEY} sam\n`, { mode: 0o600 });
   const helper = await ensureHelper(rig.exec, "local");

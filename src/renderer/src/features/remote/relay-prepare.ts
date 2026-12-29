@@ -93,8 +93,9 @@ export function relayPrepareScript(input: RelayPrepareInput, words: PrepareWords
     `[ -z "$CHANGED" ] || "$SSHD" -t || ${undoFail(words.failed.test)}`,
     `AFTER=$(dump "$OTHER") && MINE=$(dump "$ACCOUNT") || ${undoFail(words.failed.scope)}`,
     '[ "$AFTER" = "$BEFORE" ] &&',
-    "  printf '%s\\n' \"$MINE\" | grep -qx 'gatewayports yes' &&",
-    `  printf '%s\\n' "$MINE" | grep -qx 'allowtcpforwarding remote' || ${undoFail(words.failed.scope)}`,
+    // OpenSSH 10.4 起 sshd -T 打出来的键是 GatewayPorts 这样的大小写，之前全小写
+    "  printf '%s\\n' \"$MINE\" | grep -qix 'gatewayports yes' &&",
+    `  printf '%s\\n' "$MINE" | grep -qix 'allowtcpforwarding remote' || ${undoFail(words.failed.scope)}`,
     "",
     `[ -z "$NEW" ] || useradd -m -s "$(command -v nologin || echo /bin/false)" -c ${sh(RELAY_ACCOUNT_MARK)} -p '*' "$ACCOUNT" || ${undoFail(words.failed.account)}`,
     "HOME_DIR=$(getent passwd \"$ACCOUNT\" | cut -d: -f6)",
@@ -143,8 +144,9 @@ export function passwordOffScript(words: PasswordOffWords): string {
     `"$SSHD" -t || ${undoFail(words.failed.test)}`,
     `AFTER=$(dump ${OUTSIDE_ADDR}) && LOOP=$(dump 127.0.0.1) || ${undoFail(words.failed.scope)}`,
     '[ "$AFTER" = "$BEFORE" ] &&',
-    "  printf '%s\\n' \"$LOOP\" | grep -qx 'passwordauthentication no' &&",
-    `  printf '%s\\n' "$LOOP" | grep -qx 'kbdinteractiveauthentication no' || ${undoFail(words.failed.scope)}`,
+    // 同上：新旧两种大小写都认
+    "  printf '%s\\n' \"$LOOP\" | grep -qix 'passwordauthentication no' &&",
+    `  printf '%s\\n' "$LOOP" | grep -qix 'kbdinteractiveauthentication no' || ${undoFail(words.failed.scope)}`,
     `${RELOAD} || ${fail(words.failed.reload)}`,
     `printf '%s\\n' ${sh(words.done)}`,
   ].join("\n");

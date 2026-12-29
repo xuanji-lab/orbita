@@ -2,6 +2,7 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports, createRequire } from "node:module";
 import { join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { linkedReferenceVerdict, referenceVerdict, sessionLinkKey } from "../../shared/cloud-mirror.ts";
@@ -1508,6 +1509,63 @@ describe("共享上传：读别的会话的工具结果不进副本（2026-12-19
     await waitFor(async () => (await rev()) === 3, 5000, "recorded after the rescan");
   });
 
+  test("升级清扫时本地日志读不出来（它的位置上是个目录，同 EACCES / EIO）：那条不扫、留到下一轮，关联不报错、照常同步", async () => {
+    await sessionReading(S1);
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    delete config.links[0]?.["transformRev"];
+    await writeFile(h.configPath, JSON.stringify(config));
+    const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    await rename(log, `${log}.moved`);
+    await mkdir(log);
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced although the log can't be read");
+    await sleep(300);
+    assert.equal(h.views[0]?.state, "synced");
+    assert.equal(await rev(), undefined, "没扫成的不算扫过");
+    await rm(log, { recursive: true });
+    await rename(`${log}.moved`, log);
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => (await rev()) === 3, 5000, "recorded after the rescan");
+  });
+
+  for (const code of ["EBUSY", "ELOOP"]) {
+    test(`上传时一条会话的本地日志打不开（${code}）：只跳过这一条，同一关联里别的会话这一轮照传，关联不报错；打得开之后再同步就补上`, async () => {
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      await h.store.ensureSession(meta(S2, WS_SHARED));
+      await h.store.record(S1, userItem("一"));
+      await h.store.record(S2, userItem("二"));
+      const linkId = await linkShared();
+      await settled(linkId, S1);
+      await waitFor(async () => inSync(linkId, S2), 5000, "S2 in sync");
+      await h.mirror.stop();
+      await h.store.record(S1, userItem("一之后"));
+      await h.store.record(S2, userItem("二之后"));
+      const locked = join(h.sessionsDir, `${S1}.jsonl`);
+      const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+      const realOpen = fsp.open;
+      fsp.open = (async (...args: Parameters<typeof realOpen>) => {
+        if (String(args[0]) === locked) throw Object.assign(new Error(`${code}: cannot open '${locked}'`), { code, syscall: "open", path: locked });
+        return realOpen(...args);
+      }) as typeof realOpen;
+      syncBuiltinESMExports();
+      try {
+        await h.restart();
+        await waitFor(async () => inSync(linkId, S2), 5000, "the healthy session uploaded in the same round");
+        await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+        assert.equal(await inSync(linkId, S1), false, "打不开的那条这一轮没传");
+      } finally {
+        fsp.open = realOpen;
+        syncBuiltinESMExports();
+      }
+      await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await waitFor(async () => inSync(linkId, S1), 5000, "caught up once the log opens again");
+    });
+  }
+
   test("升级清扫撞上故障（换代推送在路上被杀、断网）：重启后接着换，最终干净；没换完之前不记 transformRev", async () => {
     await sessionReading(S1);
     const linkId = await linkShared();
@@ -1560,6 +1618,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
         reads += 1;
         return h.store.recordPath(id);
       },
+      metaPath: (id: string) => h.store.metaPath(id),
       readMeta: (id: string) => {
         reads += 1;
         return h.store.readMeta(id);
@@ -1817,6 +1876,7 @@ describe("共享上传：删副本只认正面证据，作废的运行时不再�
       list: () => h.store.list(),
       indexedMeta: () => undefined, // 索引一条都没有
       recordPath: (id) => h.store.recordPath(id),
+      metaPath: (id) => h.store.metaPath(id),
       readMeta: (id) => h.store.readMeta(id),
     });
     await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
@@ -2157,7 +2217,12 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, undefined);
   });
 
-  test("单独共享一条留在本地的、改不回不留在本地（写 meta 失败）：拒，不记关联、什么都不传、仍留在本地", async () => {
+  async function linksOnCloud(): Promise<string[]> {
+    const names = await readdir(join(h.rig.home, ".orbita-shared", "mirrors")).catch(() => []);
+    return names.filter((name) => !name.startsWith("."));
+  }
+
+  test("单独共享一条留在本地的、改不回不留在本地（写 meta 失败）：拒，不记关联、互联电脑上也不留关联、什么都不传、仍留在本地", async () => {
     await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
     await h.store.record(S1, userItem(ONE_SECRET));
     const original = h.store.setKeepLocal.bind(h.store);
@@ -2165,13 +2230,62 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     try {
       const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
       assert.equal(result.ok, false);
-      await sleep(300);
-      assert.deepEqual((await loadRemoteConfig(h.configPath))?.links ?? [], []);
+      await waitFor(async () => ((await loadRemoteConfig(h.configPath))?.links ?? []).length === 0 && h.views.length === 0, 5000, "abandoned link removed");
+      assert.deepEqual(await linksOnCloud(), [], "互联电脑上 mirror-link 建的那个关联删掉了");
       assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
       assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
       assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
     } finally {
       h.store.setKeepLocal = original;
+    }
+  });
+
+  test("改不回不留在本地、这时又连不上：关联记成停止共享（不传、不算共享着），连上了删掉互联电脑上那个", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const original = h.store.setKeepLocal.bind(h.store);
+    h.store.setKeepLocal = () => {
+      h.offline = true;
+      return Promise.reject(new Error("EACCES: permission denied"));
+    };
+    try {
+      const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+      assert.equal(result.ok, false);
+      const recorded = (await loadRemoteConfig(h.configPath))?.links ?? [];
+      assert.deepEqual(recorded.map((link) => [link.localWorkspaceId, link.pendingUnlink]), [[sessionLinkKey(S1), true]], "删的意图记在 remote.json 里");
+      assert.deepEqual(await linksOnCloud(), [recorded[0]?.linkId]);
+      assert.deepEqual(h.views.map((view) => view.state), ["pending-unlink"]);
+      await sleep(200);
+      assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
+      h.offline = false;
+      await waitFor(async () => (await linksOnCloud()).length === 0 && ((await loadRemoteConfig(h.configPath))?.links ?? []).length === 0, 5000, "removed once back online");
+      assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
+      assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
+    } finally {
+      h.store.setKeepLocal = original;
+      h.offline = false;
+    }
+  });
+
+  test("单独共享时本机记不下关联（remote.json 坏了）：拒，互联电脑上刚建的空关联删掉，仍留在本地", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const good = await readFile(h.configPath, "utf8");
+    const reply = held("mirror-link");
+    const pending = h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    await waitFor(async () => h.sent.includes("mirror-link"), 5000, "mirror-link sent");
+    delete h.holdReply["mirror-link"];
+    await writeFile(h.configPath, "{坏了");
+    reply();
+    try {
+      const result = await pending;
+      assert.equal(result.ok, false);
+      assert.deepEqual(await linksOnCloud(), [], "互联电脑上不留关联");
+      assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true, "留在本地没动");
+      assert.deepEqual(h.views, []);
+      assert.ok(!h.sent.includes("mirror-push"));
+    } finally {
+      await writeFile(h.configPath, good);
     }
   });
 

@@ -81,6 +81,11 @@ export async function stopTurn(
   const data = await callHelper<unknown>(exec, target, helperPath, payload);
   const stopped = typeof data === "object" && data !== null && Reflect.get(data, "stopped") === true;
   const reason = typeof data === "object" && data !== null ? Reflect.get(data, "reason") : null;
+  if (stopped && reason === "subs-unreadable") {
+    // 这一轮停了，它开的子会话一条没停：那边的名单读不出。界面暂不说，记一行
+    const detail = Reflect.get(data, "detail");
+    console.warn(`[remote] ${target} 上停了会话 ${args.sessionId} 的这一轮，但它的子会话名单读不出，子会话没停：${typeof detail === "string" ? detail : ""}`);
+  }
   return { stopped, reason: typeof reason === "string" ? reason : null };
 }
 

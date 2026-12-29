@@ -4,6 +4,7 @@
  * 改不了 authorized_keys 的留在 pending 里。
  * 对临时 HOME 调真的助手。
  */
+import { realpathSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -48,7 +49,7 @@ after(async () => {
 async function box(): Promise<{ rig: TestRig; run: (cmd: string, args: Record<string, unknown>) => Promise<Reply> }> {
   const rig = await makeTestRig();
   rigs.push(rig);
-  assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+  assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
   const helper = await ensureHelper(rig.exec, "local");
   const run = async (cmd: string, args: Record<string, unknown>): Promise<Reply> => {
     const result = await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: 30_000 });

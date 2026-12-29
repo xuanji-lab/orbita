@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { LineCheckDone, LineProgressBody, LineSwitchedEvent } from "../../shared/remote-line.ts";
 import type { CloudLineReport, CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
 import { fixtureHostKeyLine, fixtureStrangerKeyLine } from "./fixture.ts";
-import type { OfferedHostKey } from "./host-key.ts";
+import { sshConfigPath, type OfferedHostKey } from "./host-key.ts";
 import type { LineTestResult, MeasureTarget } from "./line-check.ts";
 import { hostKeyFingerprint, LinePins } from "./line-pins.ts";
 import { LineCheckService } from "./line-service.ts";
@@ -199,7 +199,7 @@ function assertPinned(options: readonly string[] | undefined, dir: string): void
   const values = options.filter((_value, index) => options[index - 1] === "-o");
   assert.ok(values.includes("StrictHostKeyChecking=yes"), values.join(" "));
   assert.ok(values.includes(`HostKeyAlias=orbita-line-${ID}`), values.join(" "));
-  assert.ok(values.includes(`UserKnownHostsFile="${join(dir, "remote-lines", `${ID}.known_hosts`)}"`), values.join(" "));
+  assert.ok(values.includes(`UserKnownHostsFile=${sshConfigPath(join(dir, "remote-lines", `${ID}.known_hosts`)) ?? ""}`), values.join(" "));
   assert.ok(values.includes("UpdateHostKeys=no"), values.join(" "));
   for (const value of values) assert.doesNotMatch(value, /StrictHostKeyChecking=(no|accept-new|off|ask)/i);
 }

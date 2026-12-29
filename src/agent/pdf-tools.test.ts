@@ -23,6 +23,7 @@ import {
   PDF_MAX_PAGES_PER_CALL,
 } from "./pdf-tools.ts";
 import { citationsOfDetails } from "../shared/pdf-quote.ts";
+import { childEnv } from "../shared/test-env.test-util.ts";
 
 /** 夹具里的每页正文要够长（阈值 PDF_NO_TEXT_LAYER_MIN_CHARS 以上），除非在测扫描件 */
 /**
@@ -187,7 +188,7 @@ describe("read_pdf 在 Electron utility 进程里渲染页图", () => {
         console.log(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
       }
     `;
-    const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], { timeout: 60_000 });
+    const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], { timeout: 60_000, env: childEnv() });
     const line = stdout.trim().split("\n").filter((entry) => entry.startsWith("{")).pop() ?? "";
     return JSON.parse(line) as { types?: string[]; error?: string };
   };

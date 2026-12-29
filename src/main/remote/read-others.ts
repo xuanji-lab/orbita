@@ -20,7 +20,7 @@ import {
   type RemoteWorkspace,
 } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { oneLineName } from "../../shared/name-chars.ts";
+import { oneLineName, oneLinePath } from "../../shared/name-chars.ts";
 import { briefingText, numberRounds, roundsText, type MyCloudSessionsReader } from "../session/read-task.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
@@ -135,6 +135,7 @@ export function ago(ms: number): string {
 /** 别人写的字符串（标题、名字）一律按 JSON 字符串引起来：换行、引号都转义，不会断开我们的格式 */
 const quoted = (text: string): string => JSON.stringify(text);
 const named = (text: string): string => quoted(oneLineName(text));
+const quotedPath = (text: string): string => quoted(oneLinePath(text));
 
 const isMine = isMyRemoteSession;
 
@@ -230,7 +231,7 @@ function groupedLines(
       const shown = here.filter((entry) => kept.has(entry.ref)).sort(listingOrder);
       const missing = workspace.missing === true ? " · its folder no longer exists on the linked computer" : "";
       const unnamed = workspace.me === null || workspace.me === "" ? " · you have not chosen a name on this linked computer, so none of its sessions are marked as yours" : "";
-      lines.push(`  Shared workspace ${named(workspace.name)} (${quoted(workspace.dir)}) · ${countLabel(here.length)}${missing}${unnamed}`);
+      lines.push(`  Shared workspace ${named(workspace.name)} (${quotedPath(workspace.dir)}) · ${countLabel(here.length)}${missing}${unnamed}`);
       for (const entry of shown) lines.push(sessionLine(entry, now));
       if (shown.length < here.length) lines.push(`    (+${here.length - shown.length} older not listed)`);
     }
@@ -317,7 +318,7 @@ function sessionHeader(entry: Entry, roundCount: number, now: number, fixture: b
     `Session on a linked computer · read-only, not imported${fixture ? " · development fixture data" : ""}.`,
     `Title: ${quoted(session.title)}`,
     `Author: ${session.author === null ? "unsigned (started through Orca or the command line)" : isMine(workspace, session) ? `you (${named(session.author.name)})` : named(session.author.name)}`,
-    `Linked computer: ${named(workspace.host)} · Shared workspace: ${named(workspace.name)} (${quoted(workspace.dir)})`,
+    `Linked computer: ${named(workspace.host)} · Shared workspace: ${named(workspace.name)} (${quotedPath(workspace.dir)})`,
     runs,
     `Last activity ${iso(session.lastActiveAt)} (${ago(now - session.lastActiveAt)}) · ${roundCount} rounds · ref: ${entry.ref}`,
     `Read from the linked computer as of ${iso(now)}; the session may have progressed since.`,

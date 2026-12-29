@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import type { CloudComputer, CloudMember, CloudProbe } from "../../shared/remote-setup.ts";
 import { remoteFixture, RemoteSetupFixture } from "./fixture.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 function computer(fixture: RemoteSetupFixture, id: string): CloudComputer {
   const found = fixture.get().computers.find((c) => c.id === id);
@@ -66,7 +67,7 @@ test("名单的先后同助手（按名字的码位、再按 id）：换成中�
 const fixture = new RemoteSetupFixture("full", "full");
 const names = (id) => fixture.probe({ id }).people.map((p) => p.name);
 process.stdout.write(JSON.stringify({ locale: Intl.Collator().resolvedOptions().locale, mac: names("mac-mini"), studio: names("studio") }));`;
-  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8" } });
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...childEnv(), LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8" } });
   assert.equal(run.status, 0, run.stderr);
   const seen = JSON.parse(run.stdout) as { locale: string; mac: string[]; studio: string[] };
   assert.deepEqual(seen.mac, ["Alex Lin", "周航"], seen.locale);

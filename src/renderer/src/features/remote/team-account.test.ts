@@ -28,7 +28,7 @@ import {
   teamLoginCheckOf,
 } from "./team-account.ts";
 import { relayPrepareRemote } from "./relay-prepare.ts";
-import { NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
+import { childEnv, NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-device";
 const BLOB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
@@ -246,7 +246,7 @@ describe("账号给了别的团队", () => {
 
 describe("建账号的那一段：拼出来的样子", () => {
   it("bash 读得通；中英两份；不合格的团队 id、公钥一律不出；公钥只用校验后重拼的那一行", { skip: process.platform === "win32" }, () => {
-    for (const words of [en.cloud.teamAccount.script, zh.cloud.teamAccount.script]) strictEqual(spawnSync("bash", ["-n", "-c", script(TEAM, words)]).status, 0);
+    for (const words of [en.cloud.teamAccount.script, zh.cloud.teamAccount.script]) strictEqual(spawnSync("bash", ["-n", "-c", script(TEAM, words)], { env: childEnv() }).status, 0);
     const text = script();
     ok(text.includes(`ACCOUNT=${ACCOUNT}`));
     ok(text.includes(`MARK='Orbita team ${TEAM}'`));
@@ -261,7 +261,7 @@ describe("建账号的那一段：拼出来的样子", () => {
   it("第一件事是清屏（连同回滚）并说一句在给哪个账号做什么，再轮到 sudo 问密码", { skip: process.platform === "win32" }, () => {
     const first = script().split("\n")[0] ?? "";
     strictEqual(first, `[ "\${1:-}" = again ] || printf '\\033[H\\033[2J\\033[3J%s\\n' '${W.start(ACCOUNT)}'`);
-    const out = spawnSync("bash", ["-c", `${first}`], { encoding: "utf8" }).stdout;
+    const out = spawnSync("bash", ["-c", `${first}`], { encoding: "utf8", env: childEnv() }).stdout;
     strictEqual(out, `\u001b[H\u001b[2J\u001b[3J${W.start(ACCOUNT)}\n`);
     ok(zh.cloud.teamAccount.script.start(ACCOUNT).includes(ACCOUNT));
   });
@@ -281,6 +281,7 @@ describe("建账号的那一段：拼出来的样子", () => {
 /**
  * 替身：uname / id / getent / useradd / install / chown / stat / sudo 记账，不碰这台机器的账号。
  * 归属记在 state/owner 里（chown、install、useradd 写；sudo -u 之后它新建的东西归那个账号），stat 从那里读 %U、真读 %a
+ * （GNU 的 stat -c %a；跑测试的是 macOS 时用 BSD 的 stat -f %Lp，脚本看到的都是 GNU 那样）
  */
 interface Bench {
   root: string;
@@ -358,7 +359,7 @@ ${OWNER_OF}
 fmt="$2"; shift 2; rc=0
 for p in "$@"; do
   if [ ! -e "$p" ] && [ ! -L "$p" ]; then echo "stat: cannot statx '$p'" >&2; rc=1; continue; fi
-  mode=$(/usr/bin/stat -c %a "$p")
+  if /usr/bin/stat -c %a / >/dev/null 2>&1; then mode=$(/usr/bin/stat -c %a "$p"); else mode=$(/usr/bin/stat -f %Lp "$p"); fi
   who=$(cat "$(owner_file "$p")" 2>/dev/null || echo root)
   printf '%s\\n' "$fmt" | sed "s/%a/$mode/; s/%U/$who/"
 done
@@ -386,12 +387,12 @@ function bench(): Bench {
   roots.push(root);
   const bin = join(root, "bin");
   const state = join(root, "state");
-  for (const dir of [bin, join(state, "users"), join(state, "owner"), join(root, "home")]) mkdirSync(dir, { recursive: true });
+  for (const dir of [bin, join(state, "users"), join(state, "owner"), join(root, "home"), join(root, "me")]) mkdirSync(dir, { recursive: true });
   for (const [name, text] of Object.entries(STUBS)) {
     writeFileSync(join(bin, name), text);
     chmodSync(join(bin, name), 0o755);
   }
-  const env = (extra: Record<string, string>): Record<string, string> => ({ PATH: `${bin}:/usr/bin:/bin`, STATE: state, ROOT: root, TMPDIR: root, SUDO_USER: "alex", ...extra });
+  const env = (extra: Record<string, string>): Record<string, string> => ({ PATH: `${bin}:/usr/bin:/bin`, HOME: join(root, "me"), STATE: state, ROOT: root, TMPDIR: root, SUDO_USER: "alex", ...extra });
   const ownerFile = (path: string): string => join(state, "owner", path.replaceAll("/", "%"));
   const lastOf = (stdout: string): string[] => stdout.split(/\r?\n/).filter((line) => line !== "");
   return {

@@ -423,7 +423,14 @@ export type RemoteSendResult =
   | { started: true; turnId: string }
   /** 已有一轮在跑（只有我能发，多半是我在另一台电脑上发的；busy = 锁里记的那个人，查不到是 null），这一句没发出去 */
   | { started: false; busy: RemoteAuthor | null }
-  | { started: false; failure: RemoteSendFailure; detail: string; install?: RunnerInstallFailure };
+  | {
+      started: false;
+      failure: RemoteSendFailure;
+      detail: string;
+      install?: RunnerInstallFailure;
+      /** 互联电脑上的助手答了话、说这一轮没起（拒在起进程之前）。缺席 = 说不准（没答上话，或起进程之后出的错） */
+      notStarted?: true;
+    };
 
 /** turnId 对不上就不停，防止停掉别人刚起的新一轮 */
 export interface RemoteStopArgs extends RemoteSessionRef {
@@ -465,9 +472,9 @@ export interface RemoteRenameSessionArgs extends RemoteSessionRef {
 
 /**
  * read-only = 不是我开的（别人的、未署名的、镜像）；running = 这条正有一轮在跑（只删除会这样）；
- * missing = 互联电脑上已经没有这条；old-helper = 那边的助手不认识这个命令；invalid = 入参不对
+ * missing = 互联电脑上已经没有这条；unreadable = 那边一份要据它判断的记录（如 subs.json）在却读不出，什么都没动；old-helper = 那边的助手不认识这个命令；invalid = 入参不对
  */
-export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "old-helper" | "invalid";
+export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "unreadable" | "old-helper" | "invalid";
 
 export type RemoteSessionEditResult = { ok: true } | { ok: false; failure: RemoteSessionEditFailure; detail: string };
 

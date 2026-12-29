@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PreferenceWriteOutcome } from "../shared/agent-ipc.ts";
-import { oneLineName } from "../shared/name-chars.ts";
+import { oneLineName, oneLinePath } from "../shared/name-chars.ts";
 import { RequestBroker } from "./request-broker.ts";
 
 /**
@@ -60,7 +60,7 @@ export function storeToolsGuideline(
   workspace, so there is no project rules file to write it to: ask the user where to keep such a rule
   instead of picking a place yourself.`
       : `- A standing rule ("run tests before committing", "reply in Chinese in this project") → this workspace's
-  rules file at ${cwd}/AGENTS.md, read into context as project instructions every turn. The file may not
+  rules file at ${oneLinePath(cwd)}/AGENTS.md, read into context as project instructions every turn. The file may not
   exist yet — create it; a few lines are enough.`;
   const preferenceScope =
     workspace === null

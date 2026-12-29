@@ -4,6 +4,7 @@
  * 两个临时家目录扮演团队的两台电脑：gpubox（A）建团队、labbox（B）加入；Sam 的钥只在 labbox 上登记过，
  * gpubox 移除他时记录里的 keys 是空的。对临时 HOME 调真的助手。
  */
+import { realpathSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -59,7 +60,7 @@ type Run = (cmd: string, args: Record<string, unknown>) => Promise<Reply>;
 async function computer(keys: string[]): Promise<{ rig: TestRig; run: Run }> {
   const rig = await makeTestRig();
   rigs.push(rig);
-  assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+  assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
   await mkdir(join(rig.home, ".ssh"), { recursive: true, mode: 0o700 });
   await writeFile(join(rig.home, ".ssh", "authorized_keys"), keys.map((key) => `${key}\n`).join(""), { mode: 0o600 });
   const helper = await ensureHelper(rig.exec, "local");

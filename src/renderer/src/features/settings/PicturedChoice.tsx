@@ -2,11 +2,11 @@ import { Icon } from "../../shell/Icon";
 import "./pictured-choice.css";
 
 /**
- * 设置页的第三种版式「图选」（另两种是行 SettingRow、卡片墙 WallToolbar）：一页若干问题，
- * 每个问题是独占一行的名字，下面一格排开几张互斥的图，铺满内容列宽；点一张当场生效。
- * 页框照旧——外层仍是 `.set-page` 与 SettingGroup，名字与行名同一种字（`.set-row-name`）。
- * 页上唯一的框是图本身：问题不套框，图不套第二层。
- * 列数 = 选项数：按 2、3 列设计；4 个也排在一行，但每张窄到图里的字多半被截断。
+ * 设置页的第三种版式「图选」（另两种是行 SettingRow、卡片墙 WallToolbar）：页框与卡片墙同一个 `.wall-page`，
+ * 内容从页的左内边距铺到右内边距（封顶 .pick-page 的 max-width）；每块是组头（WallGroupHead）加几个问题，
+ * 每个问题是独占一行的名字，下面一格互斥的图，点一张当场生效。块与问题之间只靠留白，图是页上唯一的框。
+ * 一行最多放「选项数」张；放不下最小可读宽就折行，折下去的卡与上面同宽。
+ * 图里的画按 --pick-ref 的宽排好、整体缩放到卡宽，所以窄卡与宽卡里截断的字一样多（pictured-choice.css）。
  */
 export interface PicturedOption<V extends string> {
   value: V;
@@ -29,6 +29,7 @@ export function PicturedQuestion<V extends string>(props: {
         className="pick-grid"
         role="group"
         aria-label={props.label}
+        data-columns={props.options.length}
         style={{ "--pick-columns": props.options.length } as React.CSSProperties}
       >
         {props.options.map((option) => (

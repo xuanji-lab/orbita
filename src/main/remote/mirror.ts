@@ -24,6 +24,7 @@ import { open, rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  copyLinksOf,
   isMirroredSession,
   isReferableSession,
   linkedOpenOnSend,
@@ -42,9 +43,9 @@ import {
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { isNotFound } from "../fs-errors.ts";
+import { errorCode, isNotFound, isReadableDir } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
-import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, readRemoteConfigState, RemoteConfigDamaged, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { syncSessionFiles, type FilesSyncCall, type LocalOutput } from "./mirror-files.ts";
 import { mirrorLine, readsOtherSession } from "./mirror-transform.ts";
@@ -56,12 +57,18 @@ interface MirrorSessionSource {
   /** 钩子里 O(1) 判断归属，不读盘 */
   indexedMeta(id: string): SessionMeta | undefined;
   recordPath(id: string): string;
+  /** readMeta 回 null 时据它分「删了」（stat 是 ENOENT）与「在、读不出来」 */
+  metaPath(id: string): string;
   /** null = 不在或读不出来；内存索引里没有时用它确认，不拿「索引里没有」当证据 */
   readMeta(id: string): Promise<SessionMeta | null>;
   /** 聊天自己的文件夹（工作台）：读它里面的结果照传，读附上的文件的结果不传。缺席 = 聊天里读文件的结果一律不传 */
   workbenchPath?(id: string): string;
-  /** meta 旁的 guard 读不出来的会话（meta-guard.ts）：它们读出来的「留在本地」、缺了的 openedRefs 都不算删副本的证据 */
+  /** meta 旁的 guard 读不出来的会话（meta-guard.ts）：它们缺了的 openedRefs 不算删经引用传的副本的证据 */
   unknownGuards?(): ReadonlySet<string>;
+  /** 其中「留在本地」只是猜的（用户还没亲手定）：不算删它自己副本的证据。不给 = 同 unknownGuards */
+  assumedLocal?(): ReadonlySet<string>;
+  /** meta 在却读不出来的会话：它们不在 list() 里，引用了谁看不出来。不给 = 没有 */
+  unreadableMetas?(): Promise<ReadonlySet<string>>;
 }
 
 /** openOnSend / openOnLinked 写 meta 用 */
@@ -202,8 +209,14 @@ interface LinkRuntime {
   /** 产出要再对一次账的会话 */
   filesDirty: Set<string>;
   restored: Set<string>;
+  /** 互联电脑上整个关联真的删掉了（mirror-unlink 成功）；只有它让停止共享回 deleted */
+  unlinked: boolean;
+  /** 不知道用户停没停过它（停止共享的记录读不出来）：不传，等用户确认或停止共享 */
+  paused: boolean;
   state: CloudLinkState;
   failure: CloudLinkFailure | null;
+  /** 上一次失败只是还没轮到：连不上，或队友正在写评论（很快再收一次）。停止共享在等时这一行照旧说等连上 */
+  waiting: boolean;
   syncedAt: number | null;
   failures: number;
   slow: boolean;
@@ -223,7 +236,7 @@ interface LinkRuntime {
 /** mirrorLine 改了「哪些内容不上传」就加一。 */
 const MIRROR_TRANSFORM_REV = 3;
 
-/** null = 本地日志此刻不在，扫不了 */
+/** null = 本地日志此刻不在或读不出来（是个目录、没权限、读盘出错），扫不了：这一条留到下一轮再扫 */
 async function logReadsOtherSession(path: string, bytes: number): Promise<boolean | null> {
   if (bytes <= 0) return false;
   let stream: ReturnType<typeof createReadStream>;
@@ -238,9 +251,8 @@ async function logReadsOtherSession(path: string, bytes: number): Promise<boolea
       }
     }
     return false;
-  } catch (error) {
-    if (isNotFound(error)) return null;
-    throw error;
+  } catch {
+    return null;
   }
 }
 
@@ -277,6 +289,8 @@ interface PushResult {
 }
 
 const ANCHOR_WINDOW = 4096;
+/** EBUSY：Windows 上别的进程独占着这份日志；ELOOP：路径上有符号链接环 */
+const UNREADABLE_LOG: ReadonlySet<string> = new Set(["EISDIR", "EACCES", "EPERM", "EIO", "EBUSY", "ELOOP"]);
 const MAX_CONFLICTS = 3;
 /** 助手的上限是 500 */
 const REMOVE_BATCH = 100;
@@ -284,8 +298,14 @@ const STOP_WAIT_MS = 3000;
 
 class RunAborted extends Error {}
 
-/** 本机这边不让删的理由（评论没落到本机盘上、会话的记录读不出来） */
-class LocalStateError extends Error {}
+/** 本机这边不让删、不让传的理由（评论没落到本机盘上、会话的记录读不出来、remote.json 读不出来） */
+class LocalStateError extends Error {
+  readonly localCause: CloudLocalCause;
+  constructor(localCause: CloudLocalCause, message: string) {
+    super(message);
+    this.localCause = localCause;
+  }
+}
 
 class NotLinked extends Error {}
 
@@ -295,6 +315,34 @@ const UNLINK_INTENTS_FILE = "remote-unlinks.json";
 interface UnlinkIntent {
   localWorkspaceId: string;
   at: number;
+}
+
+/**
+ * unsureUntil 不为 null = 这份记录坏过 / 读不出来过：这一刻之前共享上的关联里可能有用户停过、却已认不出来的，
+ * 一律暂停，直到用户确认（立即同步，记进 resumedAt）或停止共享
+ */
+interface UnlinkIntents {
+  items: UnlinkIntent[];
+  unsureUntil: number | null;
+}
+
+/** 意图按这条关联最后一次（重新）开始共享的时刻比：那之前记下的停止共享才算它的 */
+function sharedSince(link: RemoteLinkConfig): number {
+  return Math.max(link.linkedAt, link.resumedAt ?? 0);
+}
+
+function stopsLink(intent: UnlinkIntent, link: RemoteLinkConfig): boolean {
+  return intent.localWorkspaceId === link.localWorkspaceId && sharedSince(link) <= intent.at;
+}
+
+/** 坏掉的那份里还认得出的几条（写的时候就是这个键序） */
+function salvageUnlinkIntents(text: string): UnlinkIntent[] {
+  const found: UnlinkIntent[] = [];
+  for (const match of text.matchAll(/\{\s*"localWorkspaceId"\s*:\s*"([^"\\]{1,200})"\s*,\s*"at"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*\}/g)) {
+    const at = Number(match[2]);
+    if (match[1] !== undefined && Number.isFinite(at)) found.push({ localWorkspaceId: match[1], at });
+  }
+  return found;
 }
 
 function parseUnlinkIntents(value: Record<string, unknown> | null): UnlinkIntent[] {
@@ -428,6 +476,8 @@ function isTransient(error: unknown): boolean {
 
 function localCauseOf(error: unknown): CloudLocalCause {
   for (let at: unknown = error, depth = 0; at instanceof Error && depth < 4; at = at.cause, depth += 1) {
+    if (at instanceof LocalStateError) return at.localCause;
+    if (at instanceof RemoteConfigDamaged) return "config-damaged";
     const code: unknown = Reflect.get(at, "code");
     if (code === "ENOSPC" || code === "EDQUOT") return "no-space";
     if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "no-permission";
@@ -440,6 +490,7 @@ function failureOf(error: unknown): CloudLinkFailure {
   const detail = error instanceof Error ? error.message.slice(0, 300) : String(error);
   if (error instanceof HelperTransportError) return { reason: "offline", unreachable: error.unreachable, detail: error.detail };
   if (error instanceof HelperCallError && error.code === "no-identity") return { reason: "no-name", detail: error.message };
+  if (error instanceof HelperCallError && error.code === "unreadable") return { reason: "damaged", detail };
   if (error instanceof HelperCallError) return { reason: "helper", detail };
   return { reason: "local", cause: localCauseOf(error), detail };
 }
@@ -453,6 +504,10 @@ export class MirrorService {
   /** 在途的 link() 回来也不建 */
   private stopped = false;
   private releasing: Promise<void> = Promise.resolve();
+  /** remote.json（或停止共享的意图）此刻读不出来：过一会儿再 start 一次，读得出来时补上意图、接上关联 */
+  private startRetry: unknown = null;
+  /** remote-unlinks.json 的读改写一个接一个 */
+  private intentsChain: Promise<unknown> = Promise.resolve();
 
   constructor(deps: MirrorServiceDeps) {
     this.deps = {
@@ -480,15 +535,39 @@ export class MirrorService {
     // 刚关又开：等关的那次放完（在飞的那次落地），新的运行时才接手，不与旧的同时传
     await this.releasing;
     if (this.stopped || !this.deps.interconnect.on()) return;
-    await this.applyUnlinkIntents();
-    const config = await loadRemoteConfig(this.deps.configPath).catch(() => null);
-    if (config === null || this.stopped || !this.deps.interconnect.on()) return;
+    const intents = await this.applyUnlinkIntents();
+    let read: Awaited<ReturnType<typeof readRemoteConfigState>>;
+    try {
+      read = await readRemoteConfigState(this.deps.configPath);
+    } catch (error) {
+      console.warn("[mirror] remote.json 读不出来，共享这次不接上，过一会儿再试", error);
+      this.retryStartLater();
+      return;
+    }
+    if (this.stopped || !this.deps.interconnect.on()) return;
+    // 不知道有哪些共享：一条都不接上，也就什么都不传、不删
+    if (read.state === "damaged") {
+      this.retryStartLater();
+      return;
+    }
+    if (read.state === "missing") return;
+    const config = read.config;
     for (const link of config.links) {
       if (this.runtimes.has(link.localWorkspaceId)) continue;
-      const rt = this.addRuntime(link, config);
+      const stopping = !link.pendingUnlink && intents.items.some((intent) => stopsLink(intent, link));
+      const rt = this.addRuntime(stopping ? { ...link, pendingUnlink: true } : link, config);
+      rt.paused = intents.unsureUntil !== null && sharedSince(link) <= intents.unsureUntil;
       this.schedule(rt, 0);
     }
     this.emit();
+  }
+
+  private retryStartLater(): void {
+    if (this.startRetry !== null || this.stopped || !this.deps.interconnect.on()) return;
+    this.startRetry = this.deps.timers.set(() => {
+      this.startRetry = null;
+      void this.start().catch((error: unknown) => console.error("[mirror] 重读 remote.json 后接着上传失败", error));
+    }, this.deps.tuning.backoffMs.at(-1) ?? 60_000);
   }
 
   /** 卡住的 ssh 不拖住退出：最多等 3 秒，它自己的超时会收掉 */
@@ -505,6 +584,8 @@ export class MirrorService {
    */
   private release(): Promise<void> {
     const before = this.releasing;
+    if (this.startRetry !== null) this.deps.timers.clear(this.startRetry);
+    this.startRetry = null;
     const released = (async (): Promise<void> => {
       const inFlight: Promise<void>[] = [];
       for (const rt of [...this.runtimes.values()]) {
@@ -536,13 +617,13 @@ export class MirrorService {
   onRemoved(id: string): void {
     const key = sessionLinkKey(id);
     const single = this.runtimes.get(key);
-    if (single === undefined ? !this.deps.interconnect.on() : !single.link.pendingUnlink) void this.unlinkRemoved(id, key);
+    if (single === undefined || !single.link.pendingUnlink) void this.unlinkRemoved(id, key);
     this.touch(id, false);
   }
 
   /** 单独共享的会话删掉了：关联整个删掉（同停止共享，连不上就等连上再删）。只认盘上确实没有了 */
   private async unlinkRemoved(id: string, key: string): Promise<void> {
-    if ((await this.deps.sessions.readMeta(id).catch(() => undefined)) !== null) return;
+    if ((await this.sessionPresence(id).catch(() => "unreadable" as const)) !== "gone") return;
     await this.unlink({ localWorkspaceId: key }).catch((error: unknown) => console.error(`[mirror] 删掉的会话 ${id} 没能停止共享`, error));
   }
 
@@ -583,6 +664,7 @@ export class MirrorService {
   /** 引用者 → 它记着的 openedRefs 与它当时所在的关联（ownLinks 的 linkId，排好序拼起来）；被引用者 → 引用它的会话 */
   private readonly refsOf = new Map<string, { refs: readonly string[]; links: string }>();
   private readonly referrers = new Map<string, Set<string>>();
+  private lastUnreadable: ReadonlySet<string> = new Set();
 
   /** 记下这条会话现在的 openedRefs；回要重算去向的被引用会话（引用变了的，或引用者换了关联的全部） */
   private noteRefs(id: string): Set<string> {
@@ -639,22 +721,11 @@ export class MirrorService {
     }));
   }
 
-  /**
-   * 这条会话自己归的关联：单独共享它的那条，与它所在（聊天：放进）的工作区的那条，两条可以同时都在、各管各的副本；
-   * 两条通往同一个共享工作区时只有单独共享的那条。
-   * 留在本地的哪条都不归：单独共享时是特意打开过的（link 里改回了不留在本地），之后再设成留在本地就是两边都不传
-   */
+  /** 这条会话自己归的关联：shared/cloud-mirror.ts 的 copyLinksOf，界面与评论同一条 */
   private ownLinks(meta: SessionMeta | undefined): Set<LinkRuntime> {
-    const out = new Set<LinkRuntime>();
-    if (meta === undefined) return out;
-    const single = this.runtimes.get(sessionLinkKey(meta.id));
-    if (single !== undefined && !single.link.pendingUnlink && meta.keepLocal !== true && isMirroredSession(meta, single.link.localWorkspaceId, single.link.linkId)) out.add(single);
-    const workspaceId = mirrorWorkspaceOf(meta);
-    const rt = workspaceId === null ? undefined : this.runtimes.get(workspaceId);
-    // 两条通往同一个共享工作区：那里只放一份，单独共享的那份（含停止中、还没删掉的）在，工作区的就不传
-    const samePlace = single !== undefined && rt !== undefined && single.link.computerId === rt.link.computerId && single.link.cloudWorkspaceId === rt.link.cloudWorkspaceId;
-    if (rt !== undefined && !rt.link.pendingUnlink && !samePlace && isMirroredSession(meta, rt.link.localWorkspaceId, rt.link.linkId)) out.add(rt);
-    return out;
+    if (meta === undefined) return new Set();
+    const links = [...this.runtimes.values()].map((rt) => ({ ...rt.link, rt }));
+    return new Set(copyLinksOf(meta, links).map((entry) => entry.rt));
   }
 
   /**
@@ -747,10 +818,6 @@ export class MirrorService {
       if (error instanceof HelperCallError && error.code === "unknown-workspace") return { ok: false, failure: "unknown-workspace", detail: error.message };
       return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
     }
-    if (sessionId !== null) {
-      const problem = await this.unkeepForShare(sessionId);
-      if (problem !== null) return { ok: false, failure: "invalid", detail: problem };
-    }
     const link: RemoteLinkConfig = {
       linkId,
       localWorkspaceId: args.localWorkspaceId,
@@ -763,10 +830,25 @@ export class MirrorService {
       // 新关联：云端还什么都没有，没有老版本改写的副本要扫
       transformRev: MIRROR_TRANSFORM_REV,
     };
-    const next = await mutateRemoteConfig(this.deps.configPath, (current) => ({
-      ...current,
-      links: [...current.links.filter((existing) => existing.localWorkspaceId !== link.localWorkspaceId), link],
-    }));
+    // 共享没成就什么都不留：本机记不下关联，互联电脑上刚建的那个空关联当场删掉
+    let next: RemoteConfig;
+    try {
+      next = await mutateRemoteConfig(this.deps.configPath, (current) => ({
+        ...current,
+        links: [...current.links.filter((existing) => existing.localWorkspaceId !== link.localWorkspaceId), link],
+      }));
+    } catch (error) {
+      await this.withdrawNewLink(host, link);
+      return { ok: false, failure: "invalid", detail: `could not record the share on this computer: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    // 留在本地放在最后改：改不成，关联记成停止共享（由运行时去删，连不上就等着），会话仍留在本地
+    if (sessionId !== null) {
+      const problem = await this.unkeepForShare(sessionId);
+      if (problem !== null) {
+        await this.abandonLink(host, link);
+        return { ok: false, failure: "invalid", detail: problem };
+      }
+    }
     // 正在退出 / 互联刚关：关联记下了，下次启动（或开回来）从对账开始
     if (this.stopped || !this.deps.interconnect.on()) return { ok: true };
     const rt = this.addRuntime(link, next);
@@ -780,6 +862,34 @@ export class MirrorService {
     this.emit();
     this.schedule(rt, 0);
     return { ok: true };
+  }
+
+  /** 刚建、还没传过任何东西的关联在互联电脑上删掉；删不成只记日志：那里只有一个没有副本的空关联 */
+  private async withdrawNewLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
+    try {
+      await this.call(null, host, "mirror-unlink", { linkId: link.linkId, identityId: link.ownerId, known: [] });
+    } catch (error) {
+      console.warn(`[mirror] 没共享成，互联电脑上刚建的空关联 ${link.linkId} 没删掉（${error instanceof Error ? error.message : String(error)}）`);
+    }
+  }
+
+  /** 已记进 remote.json 的新关联不要了：记成停止共享，运行时删掉互联电脑上那个、再从 remote.json 里去掉；记不成就当场删 */
+  private async abandonLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
+    let next: RemoteConfig;
+    try {
+      next = await mutateRemoteConfig(this.deps.configPath, (current) => ({
+        ...current,
+        links: current.links.map((existing) => (existing.linkId === link.linkId ? { ...existing, pendingUnlink: true } : existing)),
+      }));
+    } catch (error) {
+      console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}）`);
+      await this.withdrawNewLink(host, link);
+      return;
+    }
+    if (this.stopped || !this.deps.interconnect.on() || this.runtimes.has(link.localWorkspaceId)) return;
+    const rt = this.addRuntime({ ...link, pendingUnlink: true }, next);
+    this.emit();
+    this.schedule(rt, 0);
   }
 
   /** 单独共享一条留在本地的会话是特意打开它（同 openOnSend）：改回不留在本地。回 null = 好了；改不了回原因，不共享 */
@@ -810,16 +920,13 @@ export class MirrorService {
     return null;
   }
 
-  /** deleted = false：连不上，记着，退避重试 */
+  /** deleted 只在互联电脑上真的删掉了时为 true；别的（连不上、那台回错、本机记不下而记在旁边）都是 false，之后再删 */
   async unlink(args: CloudUnlinkArgs): Promise<CloudUnlinkResult> {
     const rt = this.runtimes.get(args.localWorkspaceId);
-    if (rt === undefined) return this.deps.interconnect.on() ? { ok: true, deleted: true } : this.markUnlinkWhileOff(args.localWorkspaceId);
+    if (rt === undefined) return this.unlinkWithoutRuntime(args.localWorkspaceId);
     if (!rt.link.pendingUnlink) {
-      // 先记进 remote.json 再改内存：记不下（文件读不出来、不许自动写）就整个停止共享失败，什么都没动
-      await mutateRemoteConfig(this.deps.configPath, (current) => ({
-        ...current,
-        links: current.links.map((link) => (link.linkId === rt.link.linkId ? { ...link, pendingUnlink: true } : link)),
-      }));
+      // 先记下再改内存：remote.json 记不下就记进旁边的意图；两处都记不下才抛，什么都没动
+      await this.markUnlink(args.localWorkspaceId, rt.link.linkId);
       rt.link = { ...rt.link, pendingUnlink: true };
       rt.dirty.clear();
       rt.regenerate.clear();
@@ -827,75 +934,144 @@ export class MirrorService {
     }
     // 在飞的推送先让它落完（它落下的东西随整个关联一起删），再删
     await this.runNow(rt);
-    return { ok: true, deleted: !this.runtimes.has(args.localWorkspaceId) };
+    return { ok: true, deleted: rt.unlinked };
+  }
+
+  private async markUnlink(localWorkspaceId: string, linkId: string): Promise<void> {
+    try {
+      await mutateRemoteConfig(this.deps.configPath, (current) => ({
+        ...current,
+        links: current.links.map((link) => (link.linkId === linkId ? { ...link, pendingUnlink: true } : link)),
+      }));
+    } catch (error) {
+      await this.recordUnlinkIntent(localWorkspaceId);
+      console.warn(`[mirror] remote.json 记不下停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}，读得出来时补上`);
+      this.retryStartLater();
+    }
   }
 
   /**
-   * 互联关着时没有运行时：只在 remote.json 里记下要删，开回来由运行时去删。remote.json 读不出、写不进（坏了、没权限、盘满）时
-   * 记进旁边的 remote-unlinks.json，开回来（start）先把它补记进 remote.json；那份也记不下才抛
+   * 没有运行时（互联关着、remote.json 读不出来、还没接上）：在 remote.json 里记下要删，由运行时去删。remote.json 读不出、
+   * 写不进（坏了、没权限、盘满）时记进旁边的 remote-unlinks.json，start 读得出 remote.json 时先把它补记进去；那份也记不下才抛。
+   * 读得出的 remote.json 里没有这条共享 = 本来就没共享
    */
-  private async markUnlinkWhileOff(localWorkspaceId: string): Promise<CloudUnlinkResult> {
+  private async unlinkWithoutRuntime(localWorkspaceId: string): Promise<CloudUnlinkResult> {
     try {
       await mutateRemoteConfig(this.deps.configPath, (current) => {
         if (!current.links.some((link) => link.localWorkspaceId === localWorkspaceId)) throw new NotLinked();
         return { ...current, links: current.links.map((link) => (link.localWorkspaceId === localWorkspaceId ? { ...link, pendingUnlink: true } : link)) };
       });
-      return { ok: true, deleted: false };
     } catch (error) {
       if (error instanceof NotLinked) return { ok: true, deleted: true };
       await this.recordUnlinkIntent(localWorkspaceId);
-      console.warn(`[mirror] remote.json 记不下停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}，打开互联时补上`);
+      console.warn(`[mirror] remote.json 记不下停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}，读得出来时补上`);
+      this.retryStartLater();
       return { ok: true, deleted: false };
     }
+    if (this.stopped || !this.deps.interconnect.on()) return { ok: true, deleted: false };
+    await this.start();
+    const rt = this.runtimes.get(localWorkspaceId);
+    if (rt === undefined) return { ok: true, deleted: false };
+    await this.runNow(rt);
+    return { ok: true, deleted: rt.unlinked };
   }
 
   private intentsPath(): string {
     return join(dirname(this.deps.configPath), UNLINK_INTENTS_FILE);
   }
 
-  private async recordUnlinkIntent(localWorkspaceId: string): Promise<void> {
-    const read = await readStoreFile(this.intentsPath());
-    const items = parseUnlinkIntents(read.state === "ok" ? read.value : null).filter((item) => item.localWorkspaceId !== localWorkspaceId);
-    items.push({ localWorkspaceId, at: this.deps.now() });
-    await writeTextAtomic(this.intentsPath(), `${JSON.stringify({ version: 1, items })}\n`, { mode: 0o600 });
+  private withIntents<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.intentsChain.then(run, run);
+    this.intentsChain = next.catch(() => undefined);
+    return next;
   }
 
-  /** 关着时记在 remote-unlinks.json 里的停止共享补记进 remote.json；那之后才共享的不算。remote.json 还是记不下就留着下次再补 */
-  private async applyUnlinkIntents(): Promise<void> {
-    let intents: UnlinkIntent[];
-    try {
-      const read = await readStoreFile(this.intentsPath());
-      if (read.state === "missing") return;
-      intents = parseUnlinkIntents(read.state === "ok" ? read.value : null);
-    } catch (error) {
-      console.warn(`[mirror] ${this.intentsPath()} 读不出来，里面记着的停止共享这次补不上`, error);
+  /** 读不出来（权限、是个目录）照抛；坏了的原样留一份在旁边（readStoreFile），里面认得出的几条照样算，坏的那一刻记成 unsureUntil */
+  private async readIntents(): Promise<UnlinkIntents> {
+    const read = await readStoreFile(this.intentsPath());
+    if (read.state === "missing") return { items: [], unsureUntil: null };
+    if (read.state === "ok") {
+      const until: unknown = read.value["unsureUntil"];
+      return { items: parseUnlinkIntents(read.value), unsureUntil: typeof until === "number" && Number.isFinite(until) ? until : null };
+    }
+    const modified = await stat(this.intentsPath()).then((info) => info.mtimeMs, () => this.deps.now());
+    const salvaged = Number(/"unsureUntil"\s*:\s*(\d+(?:\.\d+)?)/.exec(read.text)?.[1] ?? 0);
+    return { items: salvageUnlinkIntents(read.text), unsureUntil: Math.max(modified, salvaged) };
+  }
+
+  private async writeIntents(intents: UnlinkIntents): Promise<void> {
+    if (intents.items.length === 0 && intents.unsureUntil === null) {
+      await rm(this.intentsPath(), { force: true });
       return;
     }
-    const due = (link: RemoteLinkConfig): boolean => intents.some((intent) => intent.localWorkspaceId === link.localWorkspaceId && link.linkedAt <= intent.at);
-    try {
-      if ((await loadRemoteConfig(this.deps.configPath)) !== null) {
+    const body = { version: 1, items: intents.items, ...(intents.unsureUntil === null ? {} : { unsureUntil: intents.unsureUntil }) };
+    await writeTextAtomic(this.intentsPath(), `${JSON.stringify(body)}\n`, { mode: 0o600 });
+  }
+
+  private recordUnlinkIntent(localWorkspaceId: string): Promise<void> {
+    return this.withIntents(async () => {
+      const current = await this.readIntents();
+      const items = current.items.filter((item) => item.localWorkspaceId !== localWorkspaceId);
+      items.push({ localWorkspaceId, at: this.deps.now() });
+      await this.writeIntents({ items, unsureUntil: current.unsureUntil });
+    });
+  }
+
+  /**
+   * 记在 remote-unlinks.json 里的停止共享补记进 remote.json；那之后才共享的不算。补进去了才从那份里删；remote.json 不在、
+   * 读不出、记不下就留着，回的 items 是还没补进去的。那份读不出来时 unsureUntil 是它最后一次变动的时刻（拿不到就是此刻）：那之前共享上的一律暂停
+   */
+  private applyUnlinkIntents(): Promise<UnlinkIntents> {
+    return this.withIntents(async () => {
+      let intents: UnlinkIntents;
+      try {
+        intents = await this.readIntents();
+      } catch (error) {
+        console.warn(`[mirror] ${this.intentsPath()} 读不出来，不知道哪些共享已被停止：它们先暂停上传`, error);
+        const changed = await stat(this.intentsPath()).then((info) => Math.max(info.mtimeMs, info.ctimeMs), () => this.deps.now());
+        return { items: [], unsureUntil: changed };
+      }
+      if (intents.items.length === 0) {
+        await this.writeIntents(intents).catch(() => undefined);
+        return intents;
+      }
+      try {
+        const read = await readRemoteConfigState(this.deps.configPath);
+        if (read.state !== "ok") return intents;
         await mutateRemoteConfig(this.deps.configPath, (current) => {
+          const due = (link: RemoteLinkConfig): boolean => intents.items.some((intent) => stopsLink(intent, link));
           if (!current.links.some(due)) throw new NotLinked();
           return { ...current, links: current.links.map((link) => (due(link) ? { ...link, pendingUnlink: true } : link)) };
         });
+      } catch (error) {
+        if (!(error instanceof NotLinked)) {
+          console.warn(`[mirror] remote.json 还记不下 ${this.intentsPath()} 里的停止共享，下次再补`, error);
+          return intents;
+        }
       }
-    } catch (error) {
-      if (!(error instanceof NotLinked)) {
-        console.warn(`[mirror] remote.json 还记不下 ${this.intentsPath()} 里的停止共享，下次再补`, error);
-        return;
-      }
-    }
-    await rm(this.intentsPath(), { force: true });
+      const applied = { items: [], unsureUntil: intents.unsureUntil };
+      await this.writeIntents(applied);
+      return applied;
+    });
   }
 
   async onWorkspaceRemoved(localWorkspaceId: string): Promise<void> {
-    if (!this.runtimes.has(localWorkspaceId) && this.deps.interconnect.on()) return;
     await this.unlink({ localWorkspaceId });
   }
 
+  /** 暂停着的（停止共享的记录读不出来）：这就是用户确认它照常共享，记进 remote.json，重启之后也不再暂停 */
   async syncNow(args: CloudUnlinkArgs): Promise<void> {
     const rt = this.runtimes.get(args.localWorkspaceId);
     if (rt === undefined) return;
+    if (rt.paused && !rt.link.pendingUnlink) {
+      const at = this.deps.now();
+      await mutateRemoteConfig(this.deps.configPath, (current) => ({
+        ...current,
+        links: current.links.map((link) => (link.linkId === rt.link.linkId ? { ...link, resumedAt: at } : link)),
+      }));
+      rt.link = { ...rt.link, resumedAt: at };
+      rt.paused = false;
+    }
     rt.cloud = null;
     rt.failures = 0;
     rt.slow = false;
@@ -917,7 +1093,7 @@ export class MirrorService {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([Promise.allSettled(pending.map((rt) => this.runNow(rt))), new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))]);
     clearTimeout(timer);
-    return pending.filter((rt) => this.runtimes.get(rt.link.localWorkspaceId) === rt).length;
+    return pending.filter((rt) => !rt.unlinked).length;
   }
 
   /** 互联电脑上不动 */
@@ -945,8 +1121,11 @@ export class MirrorService {
       cloudFiles: new Map(),
       filesDirty: new Set(),
       restored: new Set(),
+      unlinked: false,
+      paused: false,
       state: link.pendingUnlink ? "pending-unlink" : "syncing",
       failure: null,
+      waiting: false,
       syncedAt: null,
       failures: 0,
       slow: false,
@@ -1053,9 +1232,11 @@ export class MirrorService {
     const rejectedBefore = new Set(rt.rejected.keys());
     let ssh: string | null = null;
     try {
-      // 读不出配置是暂时的失败，不是「互联电脑没了」：走 catch 的退避，什么都不删、不收摊
-      const config = await loadRemoteConfig(this.deps.configPath);
+      // 读不出配置（坏了、没权限）是不知道，不是「互联电脑没了」：走 catch 的退避，什么都不传、不删、不收摊
+      const read = await readRemoteConfigState(this.deps.configPath);
       this.ensureLive(rt);
+      if (read.state === "damaged") throw new LocalStateError("config-damaged", `remote.json can't be read (the original is kept at ${read.keptAs}); nothing is uploaded or deleted until it reads again`);
+      const config = read.state === "ok" ? read.config : null;
       const host = config?.hosts.find((candidate) => candidate.id === rt.link.computerId);
       if (config === null || host === undefined || !config.links.some((link) => link.linkId === rt.link.linkId)) {
         // 移除时 setup-service 会通知；这里兜底：本机收摊，互联电脑上不动
@@ -1065,8 +1246,12 @@ export class MirrorService {
       }
       rt.computerName = host.name;
       ssh = host.ssh;
+      if (rt.paused && !rt.link.pendingUnlink) {
+        throw new LocalStateError("intents-unreadable", `${this.intentsPath()} can't be read, so it is unknown whether sharing was stopped here; nothing is uploaded until it is confirmed`);
+      }
       if (rt.link.pendingUnlink) {
         const gone = await this.removeTakingBack(rt, host, "mirror-unlink", null);
+        rt.unlinked = true;
         this.handParked(rt, gone);
         await mutateRemoteConfig(this.deps.configPath, (current) => ({
           ...current,
@@ -1101,6 +1286,7 @@ export class MirrorService {
       }
     } catch (error) {
       if (error instanceof RunAborted || rt.disposed) return;
+      if (localCauseOf(error) === "config-damaged") this.retryStartLater();
       for (const id of pending) rt.dirty.add(id);
       for (const id of [...rt.rejected.keys()]) {
         if (rejectedBefore.has(id)) continue;
@@ -1117,6 +1303,7 @@ export class MirrorService {
       } else {
         rt.state = "failing";
         rt.failure = failureOf(error);
+        rt.waiting = error instanceof HelperTransportError || (error instanceof HelperCallError && error.code === "comments-changed");
         this.logLocalFailure(rt, rt.failure, error);
         if (error instanceof HelperCallError && (error.code === "bad-output" || error.code === "bad-exit") && ssh !== null) this.helperPaths.delete(ssh);
       }
@@ -1164,6 +1351,7 @@ export class MirrorService {
       return false;
     }
     for (const id of cloud.keys()) rt.dirty.add(id);
+    await this.refreshUnreadable();
     const all = await this.deps.sessions.list();
     for (const meta of all) this.noteRefs(meta.id);
     for (const meta of all) {
@@ -1295,7 +1483,7 @@ export class MirrorService {
         }
         const presence = typeof about === "string" ? await this.sessionPresence(about) : "present";
         if (presence === "gone") known.push(id);
-        else if (presence === "unreadable") throw new LocalStateError(`the record of session ${String(about)} can't be read on this computer, so its copy and comments are kept`);
+        else if (presence === "unreadable") throw new LocalStateError("session-unreadable", `the record of session ${String(about)} can't be read on this computer, so its copy and comments are kept`);
         else {
           own.push(note);
           ownIds.push(id);
@@ -1304,7 +1492,7 @@ export class MirrorService {
       this.ensureLive(rt);
       const kept = await takeBack(rt.link, own);
       const unconfirmed = ownIds.filter((id) => !kept.has(id));
-      if (unconfirmed.length > 0) throw new LocalStateError(`${String(unconfirmed.length)} comment(s) are not on this computer's disk after taking them back, so nothing is deleted`);
+      if (unconfirmed.length > 0) throw new LocalStateError("comments-unsaved", `${String(unconfirmed.length)} comment(s) are not on this computer's disk after taking them back, so nothing is deleted`);
       known.push(...ownIds);
       try {
         return await this.call(rt, host, cmd, { ...base, known });
@@ -1314,15 +1502,24 @@ export class MirrorService {
     }
   }
 
-  /** present = 本机有它；gone = meta 与日志都不在盘上了（删了）；unreadable = 日志在（或看不出在不在）、meta 读不出来 */
+  /** present = 本机有它；gone = meta 与日志的 stat 都是 ENOENT（删了）；unreadable = 别的（在却读不出来、看不出在不在） */
   private async sessionPresence(id: string): Promise<"present" | "gone" | "unreadable"> {
     if ((this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id))) !== null) return "present";
-    try {
-      await stat(this.deps.sessions.recordPath(id));
-      return "unreadable";
-    } catch (error) {
-      return isNotFound(error) ? "gone" : "unreadable";
+    return (await this.filesGone(id)) ? "gone" : "unreadable";
+  }
+
+  /** 会话目录本身在、读得了，而 meta 与日志的 stat 都是 ENOENT：整个目录不见了（盘没挂上）时谁都不算删了 */
+  private async filesGone(id: string): Promise<boolean> {
+    if (!(await isReadableDir(dirname(this.deps.sessions.metaPath(id))))) return false;
+    for (const path of [this.deps.sessions.metaPath(id), this.deps.sessions.recordPath(id)]) {
+      try {
+        await stat(path);
+        return false;
+      } catch (error) {
+        if (!isNotFound(error)) return false;
+      }
     }
+    return true;
   }
 
   private logLocalFailure(rt: LinkRuntime, failure: CloudLinkFailure, error: unknown): void {
@@ -1379,7 +1576,14 @@ export class MirrorService {
             next.push(id);
             continue;
           }
-          const step = await this.plan(rt, id, cloud.get(id));
+          let step: Step | null;
+          try {
+            step = await this.plan(rt, id, cloud.get(id));
+          } catch (error) {
+            if (!UNREADABLE_LOG.has(errorCode(error) ?? "")) throw error;
+            console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传`, error);
+            continue;
+          }
           if (step === null) continue;
           steps.push(step);
           bytes += step.data.length;
@@ -1687,22 +1891,32 @@ export class MirrorService {
     if (meta !== undefined) {
       if (rt.link.pendingUnlink) return "keep"; // 停止共享中：整个关联一起删，不逐条动
       if (this.targetsOf(meta).has(rt)) return "share";
-      return this.guardUnsure(rt, id) ? "keep" : "leave";
+      return (await this.guardUnsure(rt, meta)) ? "keep" : "leave";
     }
-    // meta 不在：只有日志也不在了才算删了（store.remove 删的就是这两样）
-    try {
-      await stat(this.deps.sessions.recordPath(id));
-      return "keep";
-    } catch (error) {
-      if (isNotFound(error)) return "gone";
-      throw error;
-    }
+    // 读不出 meta：只有会话目录读得了、meta 文件与日志都不在了才算删了（store.remove 删的就是这两样）
+    return (await this.filesGone(id)) ? "gone" : "keep";
   }
 
-  /** 它自己的 guard 读不出来；或它是经引用传的副本、而有哪条会话的 guard 读不出来（引用它的那条可能就是，openedRefs 看不全） */
-  private guardUnsure(rt: LinkRuntime, id: string): boolean {
+  /**
+   * 它的「留在本地」只是 guard 读不出来时猜的；或它是经引用传的、此刻仍可被引用的副本，而有哪条会话的 guard 或 meta 读不出来
+   * （引用它的那条可能就是，openedRefs 看不全）。先重读读不出来的那几份：刚修好的回到索引里，若它又要这份副本就留着
+   */
+  /** 重读读不出来的 meta；刚修好回到索引里的，按它盘上的 openedRefs 重记引用 */
+  private async refreshUnreadable(): Promise<ReadonlySet<string>> {
+    const unreadable = (await this.deps.sessions.unreadableMetas?.()) ?? new Set<string>();
+    for (const id of this.lastUnreadable) if (!unreadable.has(id)) this.noteRefs(id);
+    this.lastUnreadable = new Set(unreadable);
+    return unreadable;
+  }
+
+  private async guardUnsure(rt: LinkRuntime, meta: SessionMeta): Promise<boolean> {
+    const unreadable = await this.refreshUnreadable();
+    if (this.targetsOf(meta).has(rt)) return true;
     const unknown = this.deps.sessions.unknownGuards?.() ?? new Set<string>();
-    return unknown.has(id) || (unknown.size > 0 && rt.cloud?.get(id)?.referred === true);
+    const assumed = this.deps.sessions.assumedLocal?.() ?? unknown;
+    if (assumed.has(meta.id)) return true;
+    if (rt.cloud?.get(meta.id)?.referred !== true || !isReferableSession(meta, this.referenceLinks())) return false;
+    return unknown.size > 0 || unreadable.size > 0;
   }
 
   private async call(rt: LinkRuntime | null, host: RemoteHostConfig, cmd: string, args: Record<string, unknown>, body?: string): Promise<unknown> {
@@ -1731,7 +1945,7 @@ export class MirrorService {
         ? 0
         : [...new Set([...rt.dirty, ...rt.staging.keys()])].filter((id) => !this.hiddenFrom(rt, this.deps.sessions.indexedMeta(id))).length,
       rejectedSessions: rt.link.pendingUnlink ? 0 : [...rt.rejected.keys()].filter((id) => this.targetsOf(this.deps.sessions.indexedMeta(id)).has(rt)).length,
-      failure: rt.state !== "failing" || (rt.link.pendingUnlink && rt.failure?.reason !== "local") ? null : rt.failure,
+      failure: rt.state !== "failing" || (rt.link.pendingUnlink && rt.waiting) ? null : rt.failure,
     }));
   }
 

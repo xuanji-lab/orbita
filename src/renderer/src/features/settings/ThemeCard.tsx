@@ -1,5 +1,5 @@
 import { THEME_PREFERENCES, type SettingsPatch, type ThemePreference } from "@shared/settings";
-import { PictureCard } from "./PictureCard";
+import { Icon } from "../../shell/Icon";
 import { useSettingTip } from "./InfoTip";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -47,7 +47,10 @@ export function ThemePicker(props: {
   );
 }
 
-/** 一张卡。单独成组件是因为 System 卡要挂悬停说明（hook 不能在 map 里调） */
+/**
+ * 一张卡：100×64 的缩略窗、下面的名字、选中时的 accent 细环与角上的勾（样式 `.theme-card*`）。
+ * 单独成组件是因为 System 卡要挂悬停说明（hook 不能在 map 里调）
+ */
 function ThemeCard(props: { value: ThemePreference; selected: boolean; onSelect: () => void }) {
   const t = useT();
   const tipText = themeTip(props.value, t);
@@ -55,16 +58,22 @@ function ThemeCard(props: { value: ThemePreference; selected: boolean; onSelect:
   const anchor = tipText === undefined ? {} : tip.anchor;
   return (
     <>
-      <PictureCard name={t.themes[props.value]} selected={props.selected} onSelect={props.onSelect} anchor={anchor}>
-        {props.value === "system" ? (
-          <>
-            <ThemeThumb theme="light" half />
-            <ThemeThumb theme="black" half />
-          </>
-        ) : (
-          <ThemeThumb theme={props.value} />
-        )}
-      </PictureCard>
+      <button type="button" className="theme-card" aria-pressed={props.selected} onClick={props.onSelect} {...anchor}>
+        <span className="theme-card-check" aria-hidden="true">
+          <Icon name="check" size={11} strokeWidth={2.5} />
+        </span>
+        <span className="theme-card-thumb">
+          {props.value === "system" ? (
+            <>
+              <ThemeThumb theme="light" half />
+              <ThemeThumb theme="black" half />
+            </>
+          ) : (
+            <ThemeThumb theme={props.value} />
+          )}
+        </span>
+        <span className="theme-card-name">{t.themes[props.value]}</span>
+      </button>
       {tipText !== undefined && tip.layer}
     </>
   );

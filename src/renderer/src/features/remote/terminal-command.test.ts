@@ -7,6 +7,7 @@ import { authorizeKeyCommand } from "./setup-guide.ts";
 import { relayPrepareCommand } from "./relay-prepare.ts";
 import { teamAccountCommand } from "./team-account.ts";
 import { claudeLoginRemote, passwordKeyCommand, quoteArg, setTerminalOwnKey, shellKindOf, sshSessionCommand } from "./terminal-command.ts";
+import { childEnv } from "../../../../shared/test-env.test-util.ts";
 
 function field(bytes: Buffer): Buffer {
   const length = Buffer.alloc(4);
@@ -23,7 +24,7 @@ function edLine(comment = ""): string {
 /** 真让 sh 读这一行，看 ssh 会收到哪几个参数（把开头的 ssh 换成打印参数） */
 function posixArgs(command: string): string[] {
   ok(command.startsWith("ssh "), command);
-  const run = spawnSync("sh", ["-c", `set -- ${command.slice(4)}; printf '%s\\0' "$@"`], { encoding: "utf8" });
+  const run = spawnSync("sh", ["-c", `set -- ${command.slice(4)}; printf '%s\\0' "$@"`], { encoding: "utf8", env: childEnv() });
   strictEqual(run.status, 0, run.stderr);
   return run.stdout.split("\0").slice(0, -1);
 }
@@ -94,7 +95,7 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(claudeLoginRemote("/usr/local/bin/claude", "/home/dev/.claude", "/home/dev"), "/usr/local/bin/claude");
     strictEqual(claudeLoginRemote("/usr/local/bin/claude", null, "/home/dev"), "/usr/local/bin/claude");
     strictEqual(claudeLoginRemote("/opt/my tools/claude", "/srv/it's/.claude", "/home/dev"), `CLAUDE_CONFIG_DIR='/srv/it'\\''s/.claude' '/opt/my tools/claude'`);
-    const run = spawnSync("sh", ["-c", `set -- ${claudeLoginRemote("/opt/my tools/claude", "/srv/it's/.claude", null)}; printf '%s\\0' "$@"`], { encoding: "utf8" });
+    const run = spawnSync("sh", ["-c", `set -- ${claudeLoginRemote("/opt/my tools/claude", "/srv/it's/.claude", null)}; printf '%s\\0' "$@"`], { encoding: "utf8", env: childEnv() });
     deepStrictEqual(run.stdout.split("\0").slice(0, -1), ["CLAUDE_CONFIG_DIR=/srv/it's/.claude", "/opt/my tools/claude"]);
   });
 

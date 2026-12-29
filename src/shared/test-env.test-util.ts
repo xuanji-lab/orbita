@@ -3,9 +3,13 @@
  * 只给测试用（文件名里的 `.test-util`），不进任何打包入口。
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+function codeOf(error: unknown): string {
+  return error instanceof Error && "code" in error ? String(error.code) : "unknown";
+}
 
 function probeSymlinks(): string | false {
   const dir = mkdtempSync(join(tmpdir(), "orbita-link-probe-"));
@@ -14,8 +18,7 @@ function probeSymlinks(): string | false {
     symlinkSync(join(dir, "target"), join(dir, "link"), "file");
     return false;
   } catch (error) {
-    const code = error instanceof Error && "code" in error ? String(error.code) : "unknown";
-    return `这台机器建不了软链（${code}；Windows 没开开发者模式时就是 EPERM）`;
+    return `这台机器建不了软链（${codeOf(error)}；Windows 没开开发者模式时就是 EPERM）`;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -24,8 +27,77 @@ function probeSymlinks(): string | false {
 /** 建不了文件 / 目录软链时的跳过原因；目录链接改用 junction 的测试不需要它 */
 export const NO_SYMLINKS: string | false = probeSymlinks();
 
+function probeNonUtf8Names(): string | false {
+  const dir = mkdtempSync(join(tmpdir(), "orbita-name-probe-"));
+  try {
+    writeFileSync(Buffer.concat([Buffer.from(join(dir, "bad-")), Buffer.from([0xff, 0xfe])]), "");
+    return false;
+  } catch (error) {
+    return `临时目录所在的卷不收不是 UTF-8 的文件名（${codeOf(error)}；APFS 就是 EILSEQ）`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** 临时目录所在的卷建不出名字不是 UTF-8 的文件时的跳过原因 */
+export const NO_NON_UTF8_NAMES: string | false = probeNonUtf8Names();
+
+function probePermissionBits(): string | false {
+  const dir = mkdtempSync(join(tmpdir(), "orbita-mode-probe-"));
+  try {
+    const file = join(dir, "f");
+    writeFileSync(file, "", { mode: 0o600 });
+    return (statSync(file).mode & 0o777) === 0o600 ? false : "这台机器上文件没有 POSIX 权限位（Windows 上 stat 一律报 0666）";
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** 文件的权限位不起作用（读回来不是写下的 0600）时的原因：这种机器上不比权限位 */
+export const NO_PERMISSION_BITS: string | false = probePermissionBits();
+
 /** 这台机器上找不到 name 这个命令时的跳过原因 */
 export function missingTool(name: string): string | false {
   const probe = spawnSync(name, ["--version"], { stdio: "ignore", timeout: 10_000 });
   return probe.error === undefined ? false : `这台机器上没有 ${name}`;
+}
+
+let pythonSays: string | false | undefined;
+
+/**
+ * 这台的 python3 不认为自己在 Linux 上时的跳过原因：助手只在 Linux 上做的事（常驻转发这类）在别处它会照实回 not-linux，
+ * 那几条测的是 Linux 上的样子
+ */
+export function pythonNotLinux(): string | false {
+  if (pythonSays !== undefined) return pythonSays;
+  const probe = spawnSync("python3", ["-I", "-c", "import platform, sys; print(platform.system().lower(), sys.platform)"], { encoding: "utf8", timeout: 20_000, env: childEnv() });
+  const said = probe.status === 0 ? probe.stdout.trim() : "";
+  pythonSays = said.startsWith("linux ") ? false : said === "" ? "这台机器上没有能跑的 python3" : `这台的 python3 说自己在 ${said} 上，助手只在 Linux 上做这件事`;
+  return pythonSays;
+}
+
+let home: string | null = null;
+
+/** 测试起的子进程用的家目录：这个测试进程里一份临时空目录，进程退出时删掉 */
+export function testHome(): string {
+  if (home !== null) return home;
+  const made = mkdtempSync(join(tmpdir(), "orbita-test-home-"));
+  process.on("exit", () => rmSync(made, { recursive: true, force: true }));
+  home = made;
+  return made;
+}
+
+/** 让 shell、git、python 去读家目录之外某个真文件的那几个变量：子进程一概不带 */
+const POINTS_AT_REAL_FILES = ["BASH_ENV", "ENV", "ZDOTDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "PYTHONSTARTUP", "PYTHONUSERBASE"];
+
+/**
+ * 测试起子进程时给的环境：照这个进程的，HOME 换成 testHome()（不是跑测试的人自己的家），
+ * 再去掉会指到真文件的那几个变量；extra 最后盖上去
+ */
+export function childEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !POINTS_AT_REAL_FILES.includes(key)) env[key] = value;
+  }
+  return { ...env, HOME: testHome(), ...extra };
 }

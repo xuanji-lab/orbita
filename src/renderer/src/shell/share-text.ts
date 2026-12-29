@@ -20,9 +20,14 @@ export function shareStateLine(link: CloudLinkView, now: number, t: Messages): s
     case "syncing":
       return t.share.state.syncing(link.pendingSessions);
     case "failing":
+      if (link.failure?.reason === "local" && link.failure.cause === "intents-unreadable") return t.share.state.paused;
       return t.share.state.failing(failureText(link, t));
-    case "pending-unlink":
-      return link.failure?.reason === "local" ? t.share.state.unlinkFailing(link.computerName, failureText(link, t)) : t.share.state["pending-unlink"](link.computerName);
+    case "pending-unlink": {
+      const reason = link.failure?.reason;
+      if (reason === undefined || reason === "offline") return t.share.state["pending-unlink"](link.computerName);
+      if (reason === "damaged") return t.share.state.unlinkDamaged(link.computerName);
+      return t.share.state.unlinkFailing(link.computerName, failureText(link, t));
+    }
     default:
       return t.share.state[link.state](link.computerName);
   }

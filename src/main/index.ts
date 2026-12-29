@@ -185,7 +185,7 @@ import { ownKeyPathFor, ownSshKeyPath, personPublicKeys, setOwnSshKey } from "./
 import { MirrorService } from "./remote/mirror.ts";
 import { localOutputs, localOutputsDeps } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
-import { RemoteChatService } from "./remote/chat-service.ts";
+import { RemoteChatService, remoteConfigReadable } from "./remote/chat-service.ts";
 import { readLocalRefSource } from "./remote/linked-refs.ts";
 import { RemoteOutputsService } from "./remote/outputs.ts";
 import { RemoteReviewService } from "./remote/review.ts";
@@ -741,6 +741,7 @@ void app.whenReady().then(async () => {
       if (host.meRename?.state === "waiting") void meNames?.reached(host.id);
     },
     onHostsListed: (listed, at, failed) => void linkedReferrers.observe(listed, at, failed),
+    probeIds: () => linkedReferrers.waitingOn(),
     interconnect,
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
@@ -790,6 +791,7 @@ void app.whenReady().then(async () => {
   let subAgentModels: ((computerId: string) => Promise<AgentModels>) | null = null;
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
+    configReadable: () => remoteConfigReadable(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
     exec: routedExec,
     streamer: routedStreamer,
@@ -854,6 +856,7 @@ void app.whenReady().then(async () => {
             statusDigests,
             async (id) => childSessions(await sessions.list(), id),
             async (owner) => mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),
+            async () => (await sessions.unreadableMetas()).size > 0,
           ),
           meta,
         ),

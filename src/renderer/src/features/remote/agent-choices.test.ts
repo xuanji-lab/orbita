@@ -238,13 +238,13 @@ describe("按「装」时交给终端的", () => {
     equal(agentTerminalRemote("orbita", null, null), undefined);
     equal(agentTerminalRemote("other", null, null), null);
     const expected: Record<Exclude<AgentChoiceId, "orbita" | "other">, RegExp> = {
-      "claude-code": /^curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash && \$HOME\/\.local\/bin\/claude;/,
+      "claude-code": /^if curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash; then ~\/\.local\/bin\/claude \|\| /,
       codex: /^curl -fsSL https:\/\/chatgpt\.com\/codex\/install\.sh \| sh; echo /,
-      kimi: /^curl -fsSL https:\/\/code\.kimi\.ai\/kimi-code\/install\.sh \| bash && \$HOME\/\.kimi-code\/bin\/kimi;/,
-      antigravity: /^curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash && \$HOME\/\.local\/bin\/agy;/,
+      kimi: /^if curl -fsSL https:\/\/code\.kimi\.ai\/kimi-code\/install\.sh \| bash; then ~\/\.kimi-code\/bin\/kimi \|\| /,
+      antigravity: /^if curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash; then ~\/\.local\/bin\/agy \|\| /,
     };
     for (const [id, pattern] of Object.entries(expected)) match(agentTerminalRemote(id as AgentChoiceId, null, null) ?? "", pattern, id);
-    match(agentTerminalRemote("claude-code", "/srv/team/.claude", "/home/x") ?? "", /CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude \$HOME\/\.local\/bin\/claude/);
+    match(agentTerminalRemote("claude-code", "/srv/team/.claude", "/home/x") ?? "", /CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude ~\/\.local\/bin\/claude /);
   });
 });
 

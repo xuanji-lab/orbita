@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { runLocal, type LocalRunner } from "./local-run.ts";
-import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
+import { childEnv, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 /** 本进程现生成；不碰真实 ~/.ssh */
 function publicLine(comment: string): string {
@@ -123,7 +123,7 @@ describe("没有密钥时生成一把（真 ssh-keygen，假 HOME）", () => {
     ok(result.key.line.startsWith("ssh-ed25519 "));
     deepStrictEqual(await readdir(ssh), ["id_ed25519", "id_ed25519.pub"]);
     // 无口令：ssh-keygen -y 用空口令能从私钥推出同一把公钥
-    const derived = execFileSync("ssh-keygen", ["-y", "-P", "", "-f", join(ssh, "id_ed25519")], { encoding: "utf8" }).trim();
+    const derived = execFileSync("ssh-keygen", ["-y", "-P", "", "-f", join(ssh, "id_ed25519")], { encoding: "utf8", env: childEnv() }).trim();
     strictEqual(derived.split(" ").slice(0, 2).join(" "), result.key.line.split(" ").slice(0, 2).join(" "));
   });
 

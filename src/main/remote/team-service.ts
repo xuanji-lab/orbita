@@ -236,7 +236,10 @@ export class TeamService {
     if (schedule === null) return;
     const configured = config === null || store === null || config.hosts.length > 0 || store.teams.length > 0;
     if (!interconnectActive(this.interconnect().on(), configured)) return this.unschedule();
-    if (schedule.timer !== null) return;
+    if (schedule.timer !== null) {
+      if (!soon) return;
+      clearTimeout(schedule.timer);
+    }
     schedule.timer = setTimeout(
       () => {
         schedule.timer = null;
@@ -343,7 +346,7 @@ export class TeamService {
         continue;
       }
       const reply = parseReply(data);
-      if (reply === null) continue;
+      if (reply === null || !this.interconnect().on()) continue;
       await this.adopt(reply, host, host.me);
     }
   }
@@ -374,6 +377,7 @@ export class TeamService {
   private async syncTeam(teamId: string, again = true): Promise<void> {
     let stored = await this.teamOf(teamId);
     if (stored === null) return;
+    this.stopIfOff();
     stored = await this.addMissingHosts(stored);
     const config = await this.config();
     let current = stored.record;
@@ -415,7 +419,13 @@ export class TeamService {
     const view = recordView(current);
     const inTeam = new Set(view.computers.map((computer) => computer.id));
     const hosts = Object.fromEntries(Object.entries(stored.hosts).filter(([computerId]) => inTeam.has(computerId) && !gone.includes(computerId)));
-    for (const [computerId, hostId] of Object.entries(stored.hosts)) if (hosts[computerId] === undefined) await this.deps.removeHost?.(hostId);
+    for (const [computerId, hostId] of Object.entries(stored.hosts)) {
+      if (hosts[computerId] === undefined) {
+        this.stopIfOff();
+        await this.deps.removeHost?.(hostId);
+      }
+    }
+    this.stopIfOff();
     const me = stored.me !== null && view.members.some((member) => member.id === stored?.me) ? stored.me : null;
     if (stored.me !== null && me === null) {
       await this.forgetTeam(stored);
@@ -433,8 +443,9 @@ export class TeamService {
   }
 
   /** 团队记录里有、本机还没有的电脑：照团队记录里的地址加进 remote.json（我用团队里的同一个 id） */
+  /** 关着不加：被打断的同步、加入都不写；读 remote.json 的那一会儿关了，在改动里抛出来，这一笔不落 */
   private async addMissingHosts(stored: StoredTeam): Promise<StoredTeam> {
-    if (stored.me === null) return stored;
+    if (stored.me === null || !this.interconnect().on()) return stored;
     const view = recordView(stored.record);
     const me = view.members.find((member) => member.id === stored.me);
     if (me === undefined) return stored;
@@ -442,7 +453,8 @@ export class TeamService {
     const missing = view.computers.filter((computer) => !config.hosts.some((host) => host.id === stored.hosts[computer.id]) && computer.addresses[0] !== undefined);
     if (missing.length === 0) return stored;
     const hosts = { ...stored.hosts };
-    await mutateRemoteConfig(this.deps.configPath, (now) => {
+    const wrote = await mutateRemoteConfig(this.deps.configPath, (now) => {
+      this.stopIfOff();
       const taken = new Set(now.hosts.map((host) => host.name));
       const added: RemoteHostConfig[] = [];
       for (const computer of missing) {
@@ -456,7 +468,14 @@ export class TeamService {
         added.push(host);
       }
       return { ...now, hosts: [...now.hosts, ...added] };
-    });
+    }).then(
+      () => true,
+      (error: unknown) => {
+        if (error instanceof SwitchedOff) return false;
+        throw error;
+      },
+    );
+    if (!wrote) return stored;
     this.deps.requestSidebarSync?.();
     const next = { ...stored, hosts };
     await this.putTeam(next);

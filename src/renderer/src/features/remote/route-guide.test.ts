@@ -24,6 +24,7 @@ import {
   tailscalePingCommand,
   tailscaleStepsText,
 } from "./route-guide.ts";
+import { childEnv } from "../../../../shared/test-env.test-util.ts";
 
 const TAILSCALE: CloudRoute = { kind: "tailscale", address: "dev@studio.example.ts.net" };
 const DIRECT: CloudRoute = { kind: "direct", address: "dev@gpu-lab" };
@@ -32,7 +33,7 @@ const relay: CloudRelay = { host: "relay.example.net", port: 2222, account: "tun
 
 /** 不执行，只让 bash 读一遍语法：复制出去的整段要能原样贴进终端 */
 function bashParses(script: string): boolean {
-  return spawnSync("bash", ["-n", "-c", script]).status === 0;
+  return spawnSync("bash", ["-n", "-c", script], { env: childEnv() }).status === 0;
 }
 
 describe("地址看起来是什么", () => {

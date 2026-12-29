@@ -16,7 +16,7 @@ import { notePersonName } from "./remote-notes.ts";
 import {
   LOCAL_ME,
   localNoteOf,
-  mirrorTargetOf,
+  mirrorTargetsOf,
   sourcedThreads,
   anchorOf,
   appendDraft,
@@ -436,7 +436,7 @@ describe("评论的来源：本机与副本", () => {
     deepStrictEqual(sourcedThreads(others, "local", LOCAL_ME).map((thread) => thread.canMark), [true]);
   });
 
-  describe("mirrorTargetOf：本机会话此刻有没有副本", () => {
+  describe("mirrorTargetsOf：本机会话此刻有没有副本", () => {
     const LOCAL_WS = "local-ws-1";
     const meta = (over: Partial<SessionMeta> = {}): SessionMeta =>
       ({ id: SID, title: "t", workspaceId: LOCAL_WS, createdAt: 1, updatedAt: 1, archived: false, ...over }) as SessionMeta;
@@ -458,22 +458,22 @@ describe("评论的来源：本机与副本", () => {
     const snapshot: RemoteSnapshot = { workspaces: [workspace] };
 
     it("共享着的工作区里的会话：有副本", () => {
-      strictEqual(mirrorTargetOf(meta(), [link()], snapshot)?.workspace, workspace);
+      strictEqual(mirrorTargetsOf(meta(), [link()], snapshot)[0]?.workspace, workspace);
     });
 
     it("留在本地的会话：当私人的，评论留在这台电脑上", () => {
-      strictEqual(mirrorTargetOf(meta({ keepLocal: true }), [link()], snapshot), null);
+      strictEqual(mirrorTargetsOf(meta({ keepLocal: true }), [link()], snapshot).length, 0);
     });
 
     it("聊天：只有放进这次共享（记着这条关联）的才有副本，评论跟着它走", () => {
       const chat = (over: Partial<SessionMeta>) => meta({ kind: "chat", workspaceId: null, ...over });
-      strictEqual(mirrorTargetOf(chat({ sharedTo: { workspaceId: LOCAL_WS, linkId: "lk-0123456789abcdef" } }), [link()], snapshot)?.workspace, workspace);
-      strictEqual(mirrorTargetOf(chat({}), [link()], snapshot), null);
-      strictEqual(mirrorTargetOf(chat({ sharedTo: { workspaceId: LOCAL_WS, linkId: "lk-ffffffffffffffff" } }), [link()], snapshot), null);
+      strictEqual(mirrorTargetsOf(chat({ sharedTo: { workspaceId: LOCAL_WS, linkId: "lk-0123456789abcdef" } }), [link()], snapshot)[0]?.workspace, workspace);
+      strictEqual(mirrorTargetsOf(chat({}), [link()], snapshot).length, 0);
+      strictEqual(mirrorTargetsOf(chat({ sharedTo: { workspaceId: LOCAL_WS, linkId: "lk-ffffffffffffffff" } }), [link()], snapshot).length, 0);
     });
 
     it("正在停止共享：当私人的", () => {
-      strictEqual(mirrorTargetOf(meta(), [link({ state: "pending-unlink" })], snapshot), null);
+      strictEqual(mirrorTargetsOf(meta(), [link({ state: "pending-unlink" })], snapshot).length, 0);
     });
   });
 });

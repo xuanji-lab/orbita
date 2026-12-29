@@ -2,8 +2,9 @@ import { featureOn, type AppSettings, type SettingsPatch } from "@shared/setting
 import { useT } from "../../locale.ts";
 import { Icon } from "../../shell/Icon";
 import { useChatStatusFlag } from "../context/chat-status-flag.ts";
+import { useTeams } from "../remote/team-source.ts";
 import { PicturedQuestion } from "./PicturedChoice";
-import { SettingGroup } from "./SettingRow";
+import { WallGroupHead } from "./WallToolbar";
 import {
   CHAT_STATUS_CHOICES,
   chatStatusChoiceOf,
@@ -24,15 +25,20 @@ import {
 /** 设置 › 布局：改界面排法的几项，每个取值画成那种排法下的真实界面缩小版，点了当场生效 */
 export function LayoutSettings(props: { settings: AppSettings; onChange: (patch: SettingsPatch) => void }) {
   const t = useT();
+  const teams = useTeams();
+  const groups = layoutGroups({ interconnectOn: featureOn(props.settings, "interconnect"), teamCount: teams === null ? null : teams.teams.length });
   return (
-    <div className="set-page">
-      {layoutGroups(featureOn(props.settings, "interconnect")).map((group) => (
-        <SettingGroup key={group.id} label={group.id === "chat" ? t.settings.layoutChatGroup : t.settings.layoutSidebarGroup}>
-          {group.rows.map((row) => (
-            <LayoutQuestion key={row} row={row} settings={props.settings} onChange={props.onChange} />
-          ))}
-        </SettingGroup>
-      ))}
+    <div className="wall-page">
+      <div className="pick-page">
+        {groups.map((group) => (
+          <section key={group.id} className="pick-block">
+            <WallGroupHead title={group.id === "chat" ? t.settings.layoutChatGroup : t.settings.layoutSidebarGroup} />
+            {group.rows.map((row) => (
+              <LayoutQuestion key={row} row={row} settings={props.settings} onChange={props.onChange} />
+            ))}
+          </section>
+        ))}
+      </div>
     </div>
   );
 }

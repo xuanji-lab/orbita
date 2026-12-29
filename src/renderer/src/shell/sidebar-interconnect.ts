@@ -49,10 +49,33 @@ export function shownSide(input: {
 }
 
 /**
- * 主区换了一条（prev → next）：它在另一边就切过去，让亮着的那一行看得见。
- * prev 为 undefined = 第一次看到（启动时记着的那一边不被盖掉）；换到「什么都没开」不动
+ * 主区这次换条是从哪儿来的：
+ * list = 单智能体页签的侧栏（本机 / 互联切换就在这里）或从别处点进来要这一条；
+ * link = 聊天页签里点了指向一条任务 / 远程会话的链接（App 随后把侧栏切回单智能体，切换跟着它走）；
+ * elsewhere = 聊天页签开了一条聊天、编排页签开了一条会话、设置盖着——别的页签在做自己的事，不改记着的那一边
  */
-export function followedSide(prev: string | null | undefined, next: string | null, nextSide: SidebarSide | null, shown: SidebarSide | null): SidebarSide | null {
+export type SideChangeOrigin = "list" | "link" | "elsewhere";
+
+export function sideChangeOrigin(view: { overlay: boolean; appMode: "chat" | "agent" | "orchestrate"; openedKind: "chat" | "task" | null }): SideChangeOrigin {
+  if (view.overlay) return "elsewhere";
+  if (view.appMode === "agent") return "list";
+  if (view.appMode === "chat" && view.openedKind !== "chat") return "link";
+  return "elsewhere";
+}
+
+/**
+ * 主区换了一条（prev → next）：它在另一边就切过去，让亮着的那一行看得见。
+ * prev 为 undefined = 第一次看到（启动时记着的那一边不被盖掉）；换到「什么都没开」不动；
+ * 别的页签换的条（origin = elsewhere）不动
+ */
+export function followedSide(
+  prev: string | null | undefined,
+  next: string | null,
+  nextSide: SidebarSide | null,
+  shown: SidebarSide | null,
+  origin: SideChangeOrigin,
+): SidebarSide | null {
+  if (origin === "elsewhere") return null;
   if (prev === undefined || prev === next || next === null || nextSide === null || shown === null) return null;
   return nextSide === shown ? null : nextSide;
 }
@@ -129,4 +152,35 @@ export function parseTeamFolds(raw: string | null): string[] {
 export function setTeamFolded(folds: readonly string[], key: string, folded: boolean): string[] {
   const rest = folds.filter((each) => each !== key);
   return (folded ? [...rest, key] : rest).slice(-TEAM_FOLDS_LIMIT);
+}
+
+/**
+ * 主区每打开一条远程会话记一个号（opened，从 0 起，换到「什么都没开」不记）；侧栏里一处（一张卡片、共享节）
+ * 认领过的号是 handled。号比认领过的新才算「刚打开了一条」，这时才替用户展开收着的那处。
+ * 重挂（进设置再回、切本机 / 互联）号没变，用户收起的照旧收着。
+ * 从没认领过：开合不落盘的（共享节）第一次挂上就照办；落盘的（团队卡片）只认本次启动后真打开过的。
+ */
+export function openedSince(handled: number | undefined, opened: number, firstMount: "reveal" | "keep"): boolean {
+  if (handled === undefined) return firstMount === "reveal" || opened > 0;
+  return opened > handled;
+}
+
+/**
+ * 一处（卡片 / 共享节）此刻要不要替人展开：认领这一次的打开号（book 里记下），刚打开了一条（openedSince）
+ * 且这里真有要展开的（needed：卡片 = 装着那条且收着；共享节 = 快照里找得到那条）才展开
+ */
+export function claimReveal(
+  book: Map<string, number>,
+  place: string,
+  input: { opened: number; firstMount: "reveal" | "keep"; needed: boolean },
+): boolean {
+  const due = openedSince(book.get(place), input.opened, input.firstMount);
+  book.set(place, input.opened);
+  return due && input.needed;
+}
+
+/** 主区放着的远程会话换了（换成另一条才算，换成「没开」不算）：号加一 */
+export function nextOpened(prev: { id: string | null; opened: number }, id: string | null): { id: string | null; opened: number } {
+  if (prev.id === id) return prev;
+  return { id, opened: id === null ? prev.opened : prev.opened + 1 };
 }
