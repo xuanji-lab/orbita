@@ -343,6 +343,8 @@ interface UnlinkIntent {
 interface LostLink {
   at: number;
   link: RemoteLinkConfig;
+  /** 记下时那台电脑的名字：remote.json 不在时那一行照样叫得出它；老记录没有，退到电脑 id */
+  computerName?: string;
 }
 
 /**
@@ -362,7 +364,9 @@ function parseLostLinks(value: Record<string, unknown> | null): LostLink[] {
     if (typeof entry !== "object" || entry === null) return [];
     const at: unknown = Reflect.get(entry, "at");
     const link = parseLink(Reflect.get(entry, "link"), null, new Set());
-    return typeof at === "number" && Number.isFinite(at) && link !== null ? [{ at, link: { ...link, pendingUnlink: true } }] : [];
+    const name: unknown = Reflect.get(entry, "computerName");
+    const named = typeof name === "string" && name.trim() !== "" && name.length <= 200 ? { computerName: name } : {};
+    return typeof at === "number" && Number.isFinite(at) && link !== null ? [{ at, link: { ...link, pendingUnlink: true }, ...named }] : [];
   });
 }
 
@@ -371,6 +375,7 @@ function lostLinkBody(lost: LostLink): Record<string, unknown> {
   const { link } = lost;
   return {
     at: lost.at,
+    ...(lost.computerName === undefined ? {} : { computerName: lost.computerName }),
     link: {
       linkId: link.linkId,
       localWorkspaceId: link.localWorkspaceId,
@@ -631,7 +636,9 @@ export class MirrorService {
       }
       for (const lost of intents.links) {
         if (this.runtimes.has(lost.link.localWorkspaceId)) continue;
-        this.schedule(this.addRuntime({ ...lost.link, pendingUnlink: true }, partial), 0);
+        const rt = this.addRuntime({ ...lost.link, pendingUnlink: true }, partial);
+        if (lost.computerName !== undefined && !partial.hosts.some((host) => host.id === lost.link.computerId)) rt.computerName = lost.computerName;
+        this.schedule(rt, 0);
       }
       this.emit();
       return;
@@ -1051,7 +1058,7 @@ export class MirrorService {
     if (rt === undefined) return this.unlinkWithoutRuntime(args.localWorkspaceId);
     if (!rt.link.pendingUnlink) {
       // 先记下再改内存：remote.json 记不下就记进旁边的意图；两处都记不下才抛，什么都没动
-      await this.markUnlink(rt.link);
+      await this.markUnlink(rt.link, rt.computerName);
       rt.link = { ...rt.link, pendingUnlink: true };
       rt.dirty.clear();
       rt.regenerate.clear();
@@ -1063,11 +1070,11 @@ export class MirrorService {
   }
 
   /** remote.json 里没有这条（不见了、这条读不出来）或写不进：整条关联记进意图，读得出来时补回去再删 */
-  private async markUnlink(link: RemoteLinkConfig): Promise<void> {
+  private async markUnlink(link: RemoteLinkConfig, computerName: string): Promise<void> {
     try {
       await updateRemoteLink(this.deps.configPath, link.linkId, (current) => ({ ...current, pendingUnlink: true }));
     } catch (error) {
-      await this.recordUnlinkIntent(link.localWorkspaceId, link);
+      await this.recordUnlinkIntent(link.localWorkspaceId, { link, computerName });
       console.warn(`[mirror] remote.json 记不下停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}，读得出来时补上`);
       this.retryStartLater();
     }
@@ -1140,14 +1147,14 @@ export class MirrorService {
     await writeTextAtomic(this.intentsPath(), `${JSON.stringify(body)}\n`, { mode: 0o600 });
   }
 
-  private recordUnlinkIntent(localWorkspaceId: string, link?: RemoteLinkConfig): Promise<void> {
+  private recordUnlinkIntent(localWorkspaceId: string, lost?: { link: RemoteLinkConfig; computerName: string }): Promise<void> {
     return this.withIntents(async () => {
       const current = await this.readIntents();
       const at = this.deps.now();
       const items = current.items.filter((item) => item.localWorkspaceId !== localWorkspaceId);
       items.push({ localWorkspaceId, at });
-      const links = current.links.filter((lost) => lost.link.linkId !== link?.linkId);
-      if (link !== undefined) links.push({ at, link: { ...link, pendingUnlink: true } });
+      const links = current.links.filter((each) => each.link.linkId !== lost?.link.linkId);
+      if (lost !== undefined) links.push({ at, link: { ...lost.link, pendingUnlink: true }, computerName: lost.computerName });
       await this.writeIntents({ items, unsureUntil: current.unsureUntil, links });
     });
   }

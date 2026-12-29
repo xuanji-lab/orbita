@@ -268,6 +268,7 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
       await second.start();
       await waitFor(async () => causeOf(views.find((view) => view.localWorkspaceId === WS_SHARED)) === "config-damaged", 8000, "the line says the settings can't be read");
       assert.equal(views.find((view) => view.localWorkspaceId === WS_SHARED)?.state, "pending-unlink");
+      assert.equal(views.find((view) => view.localWorkspaceId === WS_SHARED)?.computerName, "Lab box", "那一行用记着的电脑名，不是 id");
       assert.deepEqual(await second.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false }, "不说删了");
       await sleep(500);
       assert.deepEqual(helperCalls(since), [], "不在的期间什么都不传、不删");
@@ -278,6 +279,26 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
       await waitFor(async () => !(await exists(intentsFile())), 8000, "intent dropped");
       await waitFor(async () => JSON.stringify((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId)) === JSON.stringify([other]), 8000, "the link record dropped");
       await waitFor(async () => views.length === 1 && views[0]?.localWorkspaceId === WS_OTHER && views[0].state === "synced", 8000, "the other link syncs again");
+    } finally {
+      warned.mock.restore();
+      failed.mock.restore();
+    }
+  });
+
+  test("启动时 remote.json 不在、记着的停止共享是旧版写的（没记电脑名）：那一行退回显示电脑 id", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const failed = mock.method(console, "error", () => undefined);
+    try {
+      await missingWithRecordedStop();
+      const raw = JSON.parse(await readFile(intentsFile(), "utf8")) as { links: Record<string, unknown>[] };
+      assert.equal(raw.links[0]?.["computerName"], "Lab box", "新记的带电脑名");
+      for (const entry of raw.links) delete entry["computerName"];
+      await writeFile(intentsFile(), JSON.stringify(raw));
+      let views: CloudLinkView[] = [];
+      const second = service((next) => (views = next));
+      await second.start();
+      await waitFor(async () => views.find((view) => view.localWorkspaceId === WS_SHARED)?.state === "pending-unlink", 8000, "the held row");
+      assert.equal(views.find((view) => view.localWorkspaceId === WS_SHARED)?.computerName, HOST);
     } finally {
       warned.mock.restore();
       failed.mock.restore();
