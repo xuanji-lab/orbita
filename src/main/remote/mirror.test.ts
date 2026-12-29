@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports, createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { linkedReferenceVerdict, referenceVerdict, sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
@@ -2606,6 +2606,69 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     }
   });
 
+  test("改不回不留在本地、这时 remote.json 也记不下停止共享（坏了）：意图记在旁边；修好之后重启不接上、照删，再重启也一样", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const original = h.store.setKeepLocal.bind(h.store);
+    let recorded = "";
+    h.store.setKeepLocal = async () => {
+      recorded = await readFile(h.configPath, "utf8");
+      await writeFile(h.configPath, "{坏了");
+      throw new Error("EACCES: permission denied");
+    };
+    try {
+      const result = await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+      assert.equal(result.ok, false);
+      assert.ok(recorded.includes(sessionLinkKey(S1)), "关联记进过 remote.json（照常共享的那一条）");
+      assert.deepEqual(await linksOnCloud(), [], "互联电脑上刚建的那个当场删了");
+      const intents = JSON.parse(await readFile(join(dirname(h.configPath), "remote-unlinks.json"), "utf8")) as { items: { localWorkspaceId: string }[] };
+      assert.deepEqual(intents.items.map((item) => item.localWorkspaceId), [sessionLinkKey(S1)], "停止共享的意图记在 remote-unlinks.json");
+      h.store.setKeepLocal = original;
+      await writeFile(h.configPath, recorded);
+      for (const round of ["修好之后第一次启动", "再启动一次"]) {
+        const statesBefore = h.states.length;
+        await h.restart();
+        await waitFor(async () => ((await loadRemoteConfig(h.configPath))?.links ?? []).length === 0 && h.views.length === 0, 5000, `${round}：关联删掉`);
+        assert.ok(!h.states.slice(statesBefore).includes("synced"), `${round}：一刻也没显示照常共享`);
+        assert.deepEqual(await linksOnCloud(), [], `${round}：互联电脑上没有被重建`);
+      }
+      assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
+      assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
+      assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
+    } finally {
+      h.store.setKeepLocal = original;
+    }
+  });
+
+  test("三处都记不下（meta、remote.json、remote-unlinks.json 都写不进）：重启之后那条关联暂停、说本机的记录读不出来，不显示照常共享、什么都不传", async () => {
+    await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S1, userItem(ONE_SECRET));
+    const original = h.store.setKeepLocal.bind(h.store);
+    const intentsPath = join(dirname(h.configPath), "remote-unlinks.json");
+    let recorded = "";
+    h.store.setKeepLocal = async () => {
+      recorded = await readFile(h.configPath, "utf8");
+      await writeFile(h.configPath, "{坏了");
+      await mkdir(intentsPath, { recursive: true });
+      throw new Error("EACCES: permission denied");
+    };
+    try {
+      assert.equal((await h.mirror.link({ localWorkspaceId: sessionLinkKey(S1), computerId: HOST, cloudWorkspaceId: CLOUD_WS })).ok, false);
+      h.store.setKeepLocal = original;
+      await writeFile(h.configPath, recorded);
+      const statesBefore = h.states.length;
+      await h.restart();
+      await waitFor(async () => h.views.some((view) => view.failure?.reason === "local" && view.failure.cause === "intents-unreadable"), 5000, "paused, says why");
+      await sleep(200);
+      assert.ok(!h.states.slice(statesBefore).includes("synced"));
+      assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
+      assert.equal((await h.store.list()).find((entry) => entry.id === S1)?.keepLocal, true);
+    } finally {
+      h.store.setKeepLocal = original;
+      await rm(intentsPath, { recursive: true, force: true });
+    }
+  });
+
   test("单独共享时本机记不下关联（remote.json 坏了）：拒，互联电脑上刚建的空关联删掉，仍留在本地", async () => {
     await h.store.ensureSession(meta(S1, WS_PRIVATE, { keepLocal: true }));
     await h.store.record(S1, userItem(ONE_SECRET));
@@ -2660,5 +2723,19 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     h.offline = false;
     await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "removed once reachable");
     assert.ok(!(await everythingOnCloud()).includes(ONE_SECRET));
+  });
+});
+
+describe("停止共享写不进 remote.json 时只有一条退路", () => {
+  test("mirror.ts 里每一处把关联记成停止共享的，记不下都记进 remote-unlinks.json（补记意图的那一处除外）", async () => {
+    const text = (await readFile(new URL("./mirror.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+    const methods = text.split(/\n  (?=(?:private )?(?:async )?\w+\([^)]*\)[^{\n]*\{\n)/);
+    const marking = methods.filter((body) => /mutateRemoteConfig\([\s\S]*?pendingUnlink: true/.test(body));
+    const names = marking.map((body) => /^(?:private )?(?:async )?(\w+)\(/.exec(body)?.[1]);
+    assert.deepEqual(names.sort(), ["abandonLink", "applyUnlinkIntents", "markUnlink", "unlinkWithoutRuntime"].sort(), "新的一处把关联记成停止共享：记不下时要记进 remote-unlinks.json，并写进这张清单");
+    for (const body of marking) {
+      const name = /^(?:private )?(?:async )?(\w+)\(/.exec(body)?.[1];
+      if (name !== "applyUnlinkIntents") assert.match(body, /catch \([\s\S]*recordUnlinkIntent\(/, `${name} 记不下 remote.json 时没记进 remote-unlinks.json`);
+    }
   });
 });

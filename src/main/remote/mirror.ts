@@ -878,7 +878,11 @@ export class MirrorService {
     }
   }
 
-  /** 已记进 remote.json 的新关联不要了：记成停止共享，运行时删掉互联电脑上那个、再从 remote.json 里去掉；记不成就当场删 */
+  /**
+   * 已记进 remote.json 的新关联不要了：记成停止共享，运行时删掉互联电脑上那个、再从 remote.json 里去掉。
+   * remote.json 记不成时它里面还是一条照常共享的关联：同停止共享，记进 remote-unlinks.json，start 读得出 remote.json 时
+   * 补记、照删，不会自己接上；再当场删一次互联电脑上那个
+   */
   private async abandonLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
     let next: RemoteConfig;
     try {
@@ -887,8 +891,12 @@ export class MirrorService {
         links: current.links.map((existing) => (existing.linkId === link.linkId ? { ...existing, pendingUnlink: true } : existing)),
       }));
     } catch (error) {
-      console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}）`);
+      console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}`);
+      await this.recordUnlinkIntent(link.localWorkspaceId).catch((intentError: unknown) =>
+        console.error(`[mirror] 没共享成的关联 ${link.linkId} 在 ${this.intentsPath()} 也记不下，下次启动会把它当照常共享接上`, intentError),
+      );
       await this.withdrawNewLink(host, link);
+      this.retryStartLater();
       return;
     }
     if (this.stopped || !this.deps.interconnect.on() || this.runtimes.has(link.localWorkspaceId)) return;
