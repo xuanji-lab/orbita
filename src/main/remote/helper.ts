@@ -908,25 +908,30 @@ def workspace_entry_ok(entry):
             and clean_str(entry.get("name"), MAX_NAME) != "")
 
 
-def read_workspaces(home, skipped=None):
-    # 认不出的条目（缺 id / 名字、目录不是绝对路径、不是对象、目录与前面的重复）跳过；skipped 给了就把跳过的条数记进去
-    workspaces = []
+def shown_workspaces(entries):
+    # list 列出来的那几条（原样条目）：认不出的（缺 id / 名字、目录不是绝对路径、不是对象）与目录同前面重复的不算。
+    # 按 id 找工作区的命令（attach / detach / 按 id remove）也只认这几条：列表里看不见的，按 id 同样找不到
+    shown = []
     seen_dirs = set()
-    passed = 0
-    for entry in read_entries_raw(home, "workspaces", keep_all=True):
+    for entry in entries:
         if not workspace_entry_ok(entry):
-            passed += 1
             continue
         directory = clean_str(entry.get("dir"), 512)
         if directory in seen_dirs:
-            passed += 1
             continue
         seen_dirs.add(directory)
-        workspaces.append({"id": clean_str(entry.get("id"), 40), "dir": directory, "name": clean_str(entry.get("name"), MAX_NAME),
-                           "attached": attached_of(entry)})
+        shown.append(entry)
+    return shown
+
+
+def read_workspaces(home, skipped=None):
+    # skipped 给了就把跳过的条数记进去
+    entries = read_entries_raw(home, "workspaces", keep_all=True)
+    shown = shown_workspaces(entries)
     if skipped is not None:
-        skipped.append(passed)
-    return workspaces
+        skipped.append(len(entries) - len(shown))
+    return [{"id": clean_str(entry.get("id"), 40), "dir": clean_str(entry.get("dir"), 512), "name": clean_str(entry.get("name"), MAX_NAME),
+             "attached": attached_of(entry)} for entry in shown]
 
 
 # 老助手的 workspace-add / workspace-remove 读写原样条目（read_entries_raw），不认识的 "attached" 原样留着，
@@ -1738,16 +1743,17 @@ def cmd_workspace_remove(args):
         raise HelperError("invalid", "id or absolute dir required")
     real_dir = os.path.realpath(by_dir) if by_dir else None
 
-    def matches(entry):
+    def matches(entry, shown):
         if not workspace_entry_ok(entry):
             return False
         if ws_id:
-            return clean_str(entry.get("id"), 40) == ws_id
+            return clean_str(entry.get("id"), 40) == ws_id and any(entry is each for each in shown)
         existing = clean_str(entry.get("dir"), 512)
         return existing == by_dir or (existing != "" and os.path.realpath(existing) == real_dir)
 
     def mutate(entries):
-        kept = [entry for entry in entries if not matches(entry)]
+        shown = shown_workspaces(entries)
+        kept = [entry for entry in entries if not matches(entry, shown)]
         if len(kept) == len(entries):
             raise HelperError("not-found", "no such id in the registry")
         return kept, {"removed": ws_id or by_dir}
@@ -1773,8 +1779,8 @@ def require_attach_args(args):
 
 
 def raw_workspace(entries, ws_id):
-    for entry in entries:
-        if workspace_entry_ok(entry) and clean_str(entry.get("id"), 40) == ws_id:
+    for entry in shown_workspaces(entries):
+        if clean_str(entry.get("id"), 40) == ws_id:
             return entry
     raise HelperError("not-found", "no workspace with this id")
 
@@ -2897,15 +2903,11 @@ def link_dir(home, link_id):
 
 
 def read_link_strict(directory, link_id, code="unreadable-file"):
-    # 不在 = None；在却读不出、不是一个对象：失败。mirror-state 回 not-found 客户端就会 mirror-link 重建，盖掉原件。
+    # 不在 = None（lstat 说没有；悬空软链算在却读不出）；在却读不出、不是一个对象：失败。mirror-state 回 not-found 客户端就会 mirror-link 重建，盖掉原件。
     # 要据此删副本、收评论的命令用 code="unreadable"：主人那一行据它说「那边的副本坏了、原样留着」
-    try:
-        with open(os.path.join(directory, "link.json"), "r", encoding="utf-8") as handle:
-            value = json.load(handle)
-    except FileNotFoundError:
+    value = read_json_strict(os.path.join(directory, "link.json"), "mirrors/" + link_id + "/link.json", code)
+    if value is None:
         return None
-    except (OSError, ValueError):
-        raise HelperError(code, unreadable_file("mirrors/" + link_id + "/link.json").message)
     if not isinstance(value, dict):
         raise HelperError(code, unreadable_file("mirrors/" + link_id + "/link.json").message)
     return value
@@ -5086,7 +5088,10 @@ def clean_sign_in_entry(raw, pending):
 
 
 def read_sign_ins(home):
-    raw = read_capped_json(sign_ins_path(home), SIGN_IN_FILE_MAX) or {}
+    return sign_ins_of(read_capped_json(sign_ins_path(home), SIGN_IN_FILE_MAX) or {})
+
+
+def sign_ins_of(raw):
     state = {"records": {}, "pending": {}}
     for part, pending in (("records", False), ("pending", True)):
         entries = raw.get(part)
@@ -5133,18 +5138,59 @@ def settle_pending(home, state, now):
     return changed
 
 
+def rewrite_sign_ins(home, change):
+    # 调用方持着 sign-ins.lock。change(认得的那几条) 回改没改；写回时认不出的智能体、认不出的条目与顶层别的键原样留着。
+    # 在却读不出、太大：失败（unreadable-file），不当空写回去
+    path = sign_ins_path(home)
+    raw = read_json_strict(path, "sign-ins.json")
+    if raw is not None and (not isinstance(raw, dict) or os.path.getsize(path) > SIGN_IN_FILE_MAX):
+        raise unreadable_file("sign-ins.json")
+
+    def keep_unknown(whole):
+        state = sign_ins_of(whole)
+        if not change(state):
+            return None, state
+        out = dict(whole)
+        for part, pending in (("records", False), ("pending", True)):
+            section = dict(whole.get(part)) if isinstance(whole.get(part), dict) else {}
+            for agent in SIGN_IN_AGENTS:
+                if agent in state[part]:
+                    section[agent] = state[part][agent]
+                elif clean_sign_in_entry(section.get(agent), pending) is not None:
+                    del section[agent]
+            out[part] = section
+        return out, state
+
+    return rewrite_object(path, raw or {}, keep_unknown)
+
+
+def rewrite_object(path, raw, change):
+    # 改写一个 {键: 值} 记录的唯一一处（调用方持着它的锁、已经严格读过 raw）：change 拿到原样的整份，只改它认得的键，
+    # 回 (新的整份或 None = 不写, 结果)
+    whole, result = change(dict(raw))
+    if whole is not None:
+        write_shared_json(path, whole)
+    return result
+
+
+def read_object_strict(path, shown):
+    raw = read_json_strict(path, shown)
+    if raw is not None and not isinstance(raw, dict):
+        raise unreadable_file(shown)
+    return raw or {}
+
+
 def current_sign_ins(home):
     state = read_sign_ins(home)
     if not state["pending"]:
         return state
     lock = sign_in_lock(home)
     try:
-        state = read_sign_ins(home)
-        if settle_pending(home, state, now_ms()):
-            write_shared_json(sign_ins_path(home), state)
+        return rewrite_sign_ins(home, lambda state: settle_pending(home, state, now_ms()))
+    except HelperError:
+        return read_sign_ins(home)
     finally:
         lock.close()
-    return state
 
 
 def public_record(record):
@@ -5204,9 +5250,11 @@ def cmd_sign_in_start(args):
         entry["dir"] = directory
     lock = sign_in_lock(home)
     try:
-        state = read_sign_ins(home)
-        state["pending"][agent] = entry
-        write_shared_json(sign_ins_path(home), state)
+        def start(state):
+            state["pending"][agent] = entry
+            return True
+
+        rewrite_sign_ins(home, start)
     finally:
         lock.close()
     return {"agent": agent, "startedAt": entry["startedAt"]}
@@ -5604,7 +5652,12 @@ def cmd_route_set(args):
     assign_manager_if_none(entries)
     require_manager(entries, me["id"])
     with route_lock(home) as lock:
-        write_shared_json(route_path(home), {"route": stored_route(route, me["id"])})
+        # 管理员亲手设第一条线路：读不出的 route.json 由这一下换掉（这是修它的出路）；读得出就留着别的顶层键
+        try:
+            whole = read_object_strict(route_path(home), "route.json")
+        except HelperError:
+            whole = {}
+        rewrite_object(route_path(home), whole, lambda raw: (dict(raw, route=stored_route(route, me["id"])), None))
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return {"route": route}
 
@@ -5636,6 +5689,14 @@ def address_key(address):
 
 def lines_path(home):
     return os.path.join(shared_dir(home), "lines.json")
+
+
+def line_entry_ok(entry):
+    return clean_route(entry) is not None
+
+
+def line_key(entry):
+    return address_key(clean_route(entry)["address"])
 
 
 def read_extra_entries(home):
@@ -5686,14 +5747,20 @@ def cmd_line_add(args):
             raise HelperError("duplicate", "this linked computer already has a line at " + line["address"])
         if len(current) >= MAX_LINES:
             raise HelperError("too-many", "a linked computer keeps at most " + str(MAX_LINES) + " lines")
-        if read_route(home) is None:
-            write_shared_json(route_path(home), {"route": stored_route(line, me["id"])})
-        else:
-            extras = [entry for entry in read_extra_entries(home) if address_key(entry["address"]) != key]
-            added = dict(line)
-            added["addedBy"] = me["id"]
-            added["addedAt"] = int(time.time() * 1000)
-            write_shared_json(lines_path(home), {"lines": extras + [added]})
+        def first(raw):
+            if clean_route(raw.get("route")) is not None:
+                return None, False
+            raw["route"] = stored_route(line, me["id"])
+            return raw, True
+
+        if not rewrite_object(route_path(home), read_object_strict(route_path(home), "route.json"), first):
+            def add(entries):
+                added = dict(line)
+                added["addedBy"] = me["id"]
+                added["addedAt"] = int(time.time() * 1000)
+                return [entry for entry in entries if line_key(entry) != key] + [added], None
+
+            rewrite_entries(lines_path(home), "lines", "lines.json", add, understood=line_entry_ok)
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return {"lines": read_lines(home)}
 
@@ -5712,12 +5779,19 @@ def cmd_line_remove(args):
         if len(current) == 1:
             raise HelperError("last-line", "a linked computer always keeps its first line")
         first_key = address_key(current[0]["address"])
-        extras = [entry for entry in read_extra_entries(home) if address_key(entry["address"]) not in (key, first_key)]
+        gone = {key, first_key}
         if key == first_key:
-            promoted = clean_route(extras.pop(0))
+            raw = read_entries_at(lines_path(home), "lines", "lines.json")
+            extras = [entry for entry in (raw or {"lines": []})["lines"] if line_entry_ok(entry) and line_key(entry) not in gone]
+            if not extras:
+                raise HelperError("last-line", "a linked computer always keeps its first line")
+            promoted = clean_route(extras[0])
+            gone.add(line_key(extras[0]))
             # 先写第一条：中途断了，两个文件里各有一份同一个地址，读的时候去重
-            write_shared_json(route_path(home), {"route": stored_route(promoted, me["id"])})
-        write_shared_json(lines_path(home), {"lines": extras})
+            rewrite_object(route_path(home), read_object_strict(route_path(home), "route.json"),
+                           lambda whole: (dict(whole, route=stored_route(promoted, me["id"])), None))
+        rewrite_entries(lines_path(home), "lines", "lines.json", lambda entries: ([entry for entry in entries if line_key(entry) not in gone], None),
+                        understood=line_entry_ok)
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return {"lines": read_lines(home)}
 
@@ -6271,6 +6345,9 @@ def fold_notes(home, limit=NOTES_MAX_RETURNED, whole=False):
             handle.seek(max(0, start - 1))
             data = handle.read(size - max(0, start - 1))
     except FileNotFoundError:
+        # 指到不存在处的软链：在、读不出（据此要删评论的读法不当成一条都没有）
+        if whole and os.path.lexists(notes_path(home)):
+            raise unreadable_file("notes.jsonl")
         return [], False
     except OSError:
         if whole:
@@ -6665,35 +6742,48 @@ def parked_path(home):
     return os.path.join(shared_dir(home), "parked-comments.json")
 
 
+def parked_note(obj):
+    # 挪开的一条这个助手认得的样子；认不出的（更新的助手写的、坏了的）回 None，改写时原样留着
+    if not isinstance(obj, dict):
+        return None
+    note = parse_note_record(obj)
+    owner = obj.get("owner")
+    if note is None or "anchor" not in note or "link" not in note or not is_person_id(owner):
+        return None
+    if obj.get("state") == "done" and is_person_id(obj.get("doneBy")) and is_count(obj.get("doneAt")):
+        note["state"] = "done"
+        note["doneBy"] = obj["doneBy"]
+        note["doneAt"] = obj["doneAt"]
+    note["owner"] = owner
+    note["parkedAt"] = obj.get("parkedAt") if is_count(obj.get("parkedAt")) else 0
+    return note
+
+
+def parked_ok(obj):
+    return parked_note(obj) is not None
+
+
 def read_parked(home, strict=False):
-    # strict：要据此改写这份文件时，在却读不出、版本不认得就整条命令失败，不当成空写回去
-    data = read_json_object(parked_path(home))
-    if strict and (data is None or data.get("v") != 1) and os.path.lexists(parked_path(home)):
-        # unreadable：主人那一行据它说「那边的一份记录坏了、原样留着」；挪开过的评论只记在这一份里，读不出就不知道这条副本有没有，什么都不删
-        raise HelperError("unreadable", unreadable_file("parked-comments.json").message)
-    raw = data.get("notes") if data is not None and data.get("v") == 1 else None
-    out = []
-    for obj in raw if isinstance(raw, list) else []:
-        if not isinstance(obj, dict):
-            continue
-        note = parse_note_record(obj)
-        owner = obj.get("owner")
-        if note is None or "anchor" not in note or "link" not in note or not is_person_id(owner):
-            continue
-        if obj.get("state") == "done" and is_person_id(obj.get("doneBy")) and is_count(obj.get("doneAt")):
-            note["state"] = "done"
-            note["doneBy"] = obj["doneBy"]
-            note["doneAt"] = obj["doneAt"]
-        note["owner"] = owner
-        note["parkedAt"] = obj.get("parkedAt") if is_count(obj.get("parkedAt")) else 0
-        out.append(note)
-    return out
+    # strict：要据此改写这份文件、删副本时，在却读不出（指到不存在处的软链也算）、版本不认得就整条命令失败，不当成空。
+    # unreadable：主人那一行据它说「那边的一份记录坏了、原样留着」；挪开过的评论只记在这一份里，读不出就不知道这条副本有没有，什么都不删
+    if strict:
+        raw = read_entries_at(parked_path(home), "notes", "parked-comments.json", "unreadable", 1)
+        objs = [] if raw is None else raw["notes"]
+    else:
+        data = read_json_object(parked_path(home))
+        objs = data.get("notes") if data is not None and data.get("v") == 1 and isinstance(data.get("notes"), list) else []
+    return [note for note in (parked_note(obj) for obj in objs) if note is not None]
 
 
-def write_parked(home, notes):
-    cutoff = now_ms() - PARKED_KEEP_MS
-    kept = sorted((n for n in notes if n["parkedAt"] >= cutoff), key=lambda n: n["parkedAt"], reverse=True)[:PARKED_MAX]
-    write_private_json(parked_path(home), {"v": 1, "notes": kept})
+def rewrite_parked(home, drop_ids, add):
+    # 调用方持着 notes.lock。拿掉 drop_ids、加上 add，过了 PARKED_KEEP_MS 的与超过 PARKED_MAX 的（最早挪开的先走）裁掉；回改过之后的
+    def mutate(objs):
+        cutoff = now_ms() - PARKED_KEEP_MS
+        kept = [obj for obj in objs if parked_note(obj)["id"] not in drop_ids] + list(add)
+        kept = sorted((obj for obj in kept if parked_note(obj)["parkedAt"] >= cutoff), key=lambda obj: parked_note(obj)["parkedAt"], reverse=True)[:PARKED_MAX]
+        return kept, [parked_note(obj) for obj in kept]
+
+    return rewrite_entries(parked_path(home), "notes", "parked-comments.json", mutate, understood=parked_ok, code="unreadable", version=1, indent=None)
 
 
 def note_out(note):
@@ -6751,10 +6841,8 @@ def drop_link_comments(home, link_id, sids, park=frozenset(), owner=None):
     if park and owner is not None:
         fresh = [n for n in link_notes(home, link_id, None) if n["about"] in park and "anchor" in n]
         if fresh:
-            ids = set(n["id"] for n in fresh)
             now = now_ms()
-            parked = [n for n in parked if n["id"] not in ids] + [dict(n, owner=owner, parkedAt=now) for n in fresh]
-            write_parked(home, parked)
+            parked = rewrite_parked(home, set(n["id"] for n in fresh), [dict(n, owner=owner, parkedAt=now) for n in fresh])
     mine = [note_out(n) for n in parked if n["owner"] == owner and n["link"] == link_id and (sids is None or n["about"] in sids)]
     if not os.path.exists(path):
         return mine
@@ -6868,7 +6956,7 @@ def cmd_comment_restore(args):
         if records:
             append_locked(home, records)
         taken = set(n["id"] for n in take)
-        write_parked(home, [n for n in parked if n["id"] not in taken])
+        rewrite_parked(home, taken, [])
     return {"restored": len([r for r in records if r["kind"] == "note"])}
 
 
@@ -9762,20 +9850,18 @@ def subs_path(home, parent):
     return os.path.join(agent_dir(home, parent), "subs.json")
 
 
+def sub_entry_ok(entry):
+    return isinstance(entry, dict) and is_uuid(entry.get("sessionId")) and entry.get("agent") in SUB_AGENTS and isinstance(entry.get("turnId"), str)
+
+
+def subs_shown(parent):
+    return "agent/" + parent + "/subs.json"
+
+
 def load_subs(home, parent):
-    # 改它的都走这里：在却读不出、解不开就整条失败，不当空写回去（写回去这条发起会话的子会话就全丢了）
-    try:
-        with open(subs_path(home, parent), "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        raise unreadable_file("agent/" + parent + "/subs.json")
-    entries = data.get("subs") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        raise unreadable_file("agent/" + parent + "/subs.json")
-    return [entry for entry in entries if isinstance(entry, dict) and is_uuid(entry.get("sessionId"))
-            and entry.get("agent") in SUB_AGENTS and isinstance(entry.get("turnId"), str)]
+    # 读它的都走这里：在却读不出、解不开就整条失败，不当空（当成空写回去这条发起会话的子会话就全丢了）
+    raw = read_entries_at(subs_path(home, parent), "subs", subs_shown(parent))
+    return [] if raw is None else [entry for entry in raw["subs"] if sub_entry_ok(entry)]
 
 
 def subs_lock(home, parent):
@@ -9785,7 +9871,16 @@ def subs_lock(home, parent):
     return fd
 
 
-def write_subs(home, parent, entries):
+def rewrite_subs(home, parent, change):
+    # 调用方持着 subs.lock。change(认得的条目) 回 (新条目或 None, 结果)；认不出的条目与顶层别的键原样留着
+    def mutate(entries):
+        new_entries, result = change(entries)
+        return (None if new_entries is None else subs_trim(home, new_entries)), result
+
+    return rewrite_entries(subs_path(home, parent), "subs", subs_shown(parent), mutate, understood=sub_entry_ok, indent=None)
+
+
+def subs_trim(home, entries):
     # 上限只裁已经结束的（最早的先走）：裁掉还在跑的，等它的工具与右栏就再也找不到它。在跑的超过上限就都留着，
     # 在跑的条数本来就由 SUB_MAX_RUNNING 挡着。刚起的那条也算在跑：包装进程从 start 返回之前就持着回合锁
     kept = entries
@@ -9796,17 +9891,19 @@ def write_subs(home, parent, entries):
         finished = [entry["sessionId"] for entry in entries if entry["sessionId"] not in running]
         keep_finished = set(finished[len(finished) - spare:]) if spare > 0 else set()
         kept = [entry for entry in entries if entry["sessionId"] in running or entry["sessionId"] in keep_finished]
-    write_private_json(subs_path(home, parent), {"subs": kept})
+    return kept
 
 
 def change_sub(home, parent, sid, change):
-    fd = subs_lock(home, parent)
-    try:
-        entries = load_subs(home, parent)
+    def mutate(entries):
         for entry in entries:
             if entry["sessionId"] == sid:
                 change(entry)
-        write_subs(home, parent, entries)
+        return entries, None
+
+    fd = subs_lock(home, parent)
+    try:
+        rewrite_subs(home, parent, mutate)
     finally:
         os.close(fd)
 
@@ -9822,6 +9919,9 @@ def sub_index(home, strict=False, unreadable=None):
     except OSError:
         if strict:
             raise unreadable_file("agent/")
+        # 列不出就不知道谁有子会话：照样回，但说出来（名单里记成 "agent/" 这一项，老客户端只数条数）
+        if unreadable is not None:
+            unreadable.append("agent/")
         return found
     for parent in parents:
         if not is_uuid(parent):
@@ -10049,13 +10149,15 @@ def sub_earlier(home, parent):
         if state != "running":
             reported.append(entry["sessionId"])
     if reported:
-        fd = subs_lock(home, parent)
-        try:
-            entries = load_subs(home, parent)
+        def mark(entries):
             for entry in entries:
                 if entry["sessionId"] in reported:
                     entry["reported"] = entry["turnId"]
-            write_subs(home, parent, entries)
+            return entries, None
+
+        fd = subs_lock(home, parent)
+        try:
+            rewrite_subs(home, parent, mark)
         except HelperError:
             pass
         finally:
@@ -10125,10 +10227,7 @@ def cmd_sub_start(args):
     cont = args.get("continue")
     if cont is not None and not is_uuid(cont):
         raise HelperError("invalid", "continue must be the id of a sub-session")
-    fd = subs_lock(home, parent)
-    parent_gone = False
-    try:
-        entries = load_subs(home, parent)
+    def mutate(entries):
         running = [entry for entry in entries if sub_outcome(home, entry)[0] == "running"]
         previous = None
         if cont is not None:
@@ -10162,10 +10261,14 @@ def cmd_sub_start(args):
                 entry.pop(key, None)
         if previous is None:
             entries.append(entry)
-        parent_gone = not parent_turn_goes_on(home, parent, parent_turn)
-        if parent_gone:
+        gone = not parent_turn_goes_on(home, parent, parent_turn)
+        if gone:
             entry["stopped"] = started["turnId"]
-        write_subs(home, parent, entries)
+        return entries, (sid, started, gone)
+
+    fd = subs_lock(home, parent)
+    try:
+        sid, started, parent_gone = rewrite_subs(home, parent, mutate)
     finally:
         os.close(fd)
     if parent_gone:
