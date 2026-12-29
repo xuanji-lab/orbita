@@ -15,7 +15,7 @@ import { readSource } from "../../shared/source-text.test-util.ts";
 import { ChannelStore } from "../channel/store.ts";
 import type { TurnStarts } from "../remote/chat-service.ts";
 import { createInterconnectSwitch } from "../remote/interconnect-switch.ts";
-import { quoted } from "./model-quote.ts";
+import { quoted } from "../remote/model-quote.ts";
 import { HandoffWatcher } from "./watcher.ts";
 import {
   HANDOFF_SENDING_GRACE_MS,

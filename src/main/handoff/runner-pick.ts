@@ -11,7 +11,7 @@ import type { ProviderDto } from "../../shared/provider.ts";
 import { pickerProviderOf, runnableProviderIds, type RemoteAgentChoice } from "../../shared/remote-agent.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { clampThinkingLevel, type ThinkingLevel } from "../../shared/thinking.ts";
-import { quoted } from "./model-quote.ts";
+import { quoted } from "../remote/model-quote.ts";
 
 /**
  * 这个账号在那台互联电脑上的 Claude Code：usable（登录看不出来也算，同选模型菜单）；missing = 没装或登录过期；

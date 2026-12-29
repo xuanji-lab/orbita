@@ -49,7 +49,7 @@ import { headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import type { TurnStarts } from "../remote/chat-service.ts";
 import { ALWAYS_ON, INTERCONNECT_OFF_DETAIL, type InterconnectSwitch } from "../remote/interconnect-switch.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
-import { quoted } from "./model-quote.ts";
+import { quoted } from "../remote/model-quote.ts";
 import { pickHandoffRunner, type LinkedClaudeCode, type OwnModelPick, type RunnerPick } from "./runner-pick.ts";
 import { UNSENT_TURN, type HandoffRecord, type HandoffStore } from "./store.ts";
 
