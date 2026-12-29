@@ -392,3 +392,26 @@ describe("workspaces.json 里认不出的条目：list 照样成功、跳过它�
   });
 });
 
+describe("agent-write：新建的文件名、文件夹名带控制字符就拒，说清楚，什么都不建", { skip: POSIX_ONLY }, () => {
+  for (const name of ["a\nb.txt", "tab\there.md", "cr\r.md", "nul-ish\u0007.md", "sep\u2028.md"]) {
+    test(JSON.stringify(name), async () => {
+      const message = failed(await run("agent-write", { path: `~/notes/${name}` }, "x"), "invalid");
+      assert.match(message, /control character/);
+      assert.deepEqual((await readdir(home)).sort(), [".orbita-shared", "ws"].sort());
+    });
+  }
+
+  test("要新建的上级文件夹带换行：同样拒，文件夹也不建", async () => {
+    failed(await run("agent-write", { path: "~/new\nfolder/plan.md" }, "x"), "invalid");
+    assert.ok(!(await exists(join(home, "new\nfolder"))));
+  });
+
+  test("对照：普通名字（含空格、中文）照常写；已经在的带换行的文件夹里写普通名字照常", async () => {
+    ok(await run("agent-write", { path: "~/notes/计划 v2.md" }, "x"));
+    await mkdir(join(home, "old\nfolder"));
+    const written = ok(await run("agent-write", { path: "~/old\nfolder/plan.md" }, "y"));
+    assert.equal(await readFile(join(home, "old\nfolder", "plan.md"), "utf8"), "y");
+    assert.equal(written["created"], true);
+  });
+});
+

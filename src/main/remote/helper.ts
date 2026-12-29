@@ -4130,6 +4130,19 @@ def agent_existing_real(path):
     return os.path.join(real, *tail) if tail else real
 
 
+def agent_new_names(path):
+    # 这次写会新建的那几段（还不存在的上级文件夹与文件本身）
+    names = []
+    current = path
+    while not os.path.lexists(current):
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        names.append(os.path.basename(current))
+        current = parent
+    return names
+
+
 def agent_workspace_dirs(home):
     dirs = []
     for entry in read_workspaces(home):
@@ -4330,6 +4343,8 @@ def cmd_agent_write(args, body):
     target = agent_existing_real(path)
     if agent_protected(target, home, path):
         raise HelperError("protected", "that place holds Orbita's own records or the account's keys; it is never written through this tool")
+    if any(name_refused(name) for name in agent_new_names(path)):
+        raise HelperError("invalid", "the file or folder name to create carries a line break, tab or other control character; pick a name without one")
     roots = [os.path.realpath(home)] + agent_workspace_dirs(home)
     if not any(inside(target, root) for root in roots):
         raise HelperError("outside", "writes go only inside this account's home folder or a shared workspace")

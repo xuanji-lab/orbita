@@ -207,9 +207,9 @@ export function resolvePath(path: string, workspace: LinkedWorkspace | null): { 
   const trimmed = path.trim();
   if (trimmed.includes("\u0000")) return { ok: false, error: "The path contains a NUL character." };
   const joined = trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("/") ? trimmed : workspace === null ? null : `${workspace.dir.replace(/\/+$/, "")}/${trimmed}`;
-  if (joined === null) return { ok: false, error: `"${trimmed}" is relative. Give an absolute path, a path starting with ~/, or name the shared workspace it is in.` };
+  if (joined === null) return { ok: false, error: `"${oneLinePath(trimmed)}" is relative. Give an absolute path, a path starting with ~/, or name the shared workspace it is in.` };
   const normalized = normalize(joined);
-  if (normalized === null) return { ok: false, error: `"${trimmed}" climbs above the home folder with ..; give the absolute path instead.` };
+  if (normalized === null) return { ok: false, error: `"${oneLinePath(trimmed)}" climbs above the home folder with ..; give the absolute path instead.` };
   return { ok: true, path: normalized };
 }
 
