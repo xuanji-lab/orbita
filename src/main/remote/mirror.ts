@@ -1344,7 +1344,8 @@ export class MirrorService {
     const rawFiles = typeof data === "object" && data !== null ? Reflect.get(data, "files") : null;
     if (typeof rawFiles === "object" && rawFiles !== null) {
       for (const id of cloud.keys()) {
-        const index = parseMirrorFilesIndex(Reflect.get(rawFiles, id));
+        const entries: unknown = Reflect.get(rawFiles, id);
+        const index = parseMirrorFilesIndex(Array.isArray(entries) ? { v: 1, files: entries } : entries);
         if (index !== null) rt.cloudFiles.set(id, index);
       }
     }
