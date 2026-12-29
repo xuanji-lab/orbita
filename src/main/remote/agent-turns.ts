@@ -9,7 +9,7 @@ import type { ThinkingLevel } from "../../shared/thinking.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
-import type { StartTurnResult } from "./turns.ts";
+import { requestIdArg, type StartTurnResult } from "./turns.ts";
 import { requirePosixDir, requirePrompt, requireUuid } from "./validate.ts";
 
 export interface StartAgentTurnArgs {
@@ -30,6 +30,8 @@ export interface StartAgentTurnArgs {
   place?: LinkedPlace;
   /** 这台电脑上哪些命令行智能体能接子会话（shared/linked-sub.ts）；助手原样转交执行器。老助手不认这个键，那一轮没有子会话这件工具 */
   subAgents?: LinkedSubAgent[];
+  /** 同 StartTurnArgs.requestId */
+  requestId?: string;
 }
 
 export function runnerProviderOf(secrets: ProviderSecrets): RunnerProvider {
@@ -61,6 +63,7 @@ export async function startAgentTurn(exec: SshExecutor, target: string, args: St
       ...(args.via === "agent" ? { via: "agent" } : {}),
       ...(args.place === undefined ? {} : { place: args.place }),
       ...(args.subAgents === undefined ? {} : { subAgents: args.subAgents }),
+      ...requestIdArg(args.requestId),
     },
   };
   const helperPath = await ensureHelper(exec, target);

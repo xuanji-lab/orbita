@@ -72,6 +72,6 @@ export function fixtureHandoffCloud(scene: RemoteFixtureScene, chat: RemoteChatF
       }
       return Promise.resolve(chat.turnOutcome(ref, turnId));
     },
-    startedTurns: () => Promise.resolve({ kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true }),
+    startedTurns: () => Promise.resolve({ kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true, requestIds: false }),
   };
 }

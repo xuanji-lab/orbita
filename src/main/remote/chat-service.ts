@@ -187,16 +187,19 @@ type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "of
 /**
  * turns：账本里这条会话的 start（旧 → 新）；notStarted = 记了 start、却没走到起 claude / 执行器（原因原文）。
  * attempts：发出去了、账本里还没有 start 的那几次，age = 那边的钟上过了多久（毫秒，跟本机的钟不比时刻、只比时长）；
- * failed = 那边确知它起不来了。windowAge：账本太大、只读了尾部时，尾部最早那一笔距今多久；读全了是 null。
- * exhaustive = false：列出来的里没有，不等于没起过（老助手）
+ * failed = 那边确知它起不来了；started = 账本里没有它的 start 行（坏了），可包装进程已经起来了（.started 在、或 pid 还活着），turnId 就是那一轮。
+ * windowAge：账本太大、只读了尾部时，尾部最早那一笔距今多久；读全了是 null。
+ * exhaustive = false：列出来的里没有，不等于没起过（老助手）。
+ * requestIds = 这个助手把发送带来的请求 id 记进 start 行（turns / attempts 的 requestId）；false = 老助手，哪一轮属于哪一笔认不出
  */
 export type TurnStarts =
   | {
       kind: "listed";
-      turns: readonly { turnId: string; notStarted: string | null }[];
-      attempts: readonly { age: number; failed: string | null }[];
+      turns: readonly { turnId: string; notStarted: string | null; requestId: string | null }[];
+      attempts: readonly { age: number; failed: string | null; requestId: string | null; turnId: string | null; started: boolean }[];
       windowAge: number | null;
       exhaustive: boolean;
+      requestIds: boolean;
     }
   | { kind: "unknown"; detail: string }
   | { kind: "unreachable"; detail: string }
@@ -211,21 +214,27 @@ function parseTurnStarts(data: unknown): TurnStarts {
   if (!Array.isArray(rawTurns) || !Array.isArray(rawAttempts) || !(windowAge === null || (typeof windowAge === "number" && Number.isFinite(windowAge)))) {
     return bad("turns / attempts / windowAge");
   }
-  const turns: { turnId: string; notStarted: string | null }[] = [];
+  const field = (raw: unknown, key: string): unknown => (typeof raw === "object" && raw !== null ? Reflect.get(raw, key) : undefined);
+  const text = (value: unknown, max: number): string | null => (typeof value === "string" && value !== "" ? value.slice(0, max) : null);
+  const turns: { turnId: string; notStarted: string | null; requestId: string | null }[] = [];
   for (const raw of rawTurns) {
-    const turnId: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "turnId") : null;
-    const notStarted: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "notStarted") : undefined;
+    const turnId = field(raw, "turnId");
     if (typeof turnId !== "string" || turnId === "") return bad("a turn without an id");
-    turns.push({ turnId, notStarted: typeof notStarted === "string" && notStarted !== "" ? notStarted.slice(0, 300) : null });
+    turns.push({ turnId, notStarted: text(field(raw, "notStarted"), 300), requestId: text(field(raw, "requestId"), 64) });
   }
-  const attempts: { age: number; failed: string | null }[] = [];
+  const attempts: { age: number; failed: string | null; requestId: string | null; turnId: string | null; started: boolean }[] = [];
   for (const raw of rawAttempts) {
-    const age: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "age") : null;
-    const failed: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "failed") : null;
+    const age = field(raw, "age");
     if (typeof age !== "number" || !Number.isFinite(age)) return bad("an attempt without an age");
-    attempts.push({ age, failed: typeof failed === "string" && failed !== "" ? failed.slice(0, 300) : null });
+    attempts.push({
+      age,
+      failed: text(field(raw, "failed"), 300),
+      requestId: text(field(raw, "requestId"), 64),
+      turnId: text(field(raw, "turnId"), 40),
+      started: field(raw, "started") === true,
+    });
   }
-  return { kind: "listed", turns, attempts, windowAge, exhaustive: true };
+  return { kind: "listed", turns, attempts, windowAge, exhaustive: true, requestIds: Reflect.get(data, "requestIds") === true };
 }
 
 /** remote.json 读得清楚（在、是 JSON，或根本没有这个文件）；坏了、读不了是 false */
@@ -1194,6 +1203,7 @@ export class RemoteChatService {
       byAgent?: boolean;
       agent?: RemoteAgentChoice;
       refs?: readonly RemoteSendRef[];
+      requestId?: string;
     },
   ): Promise<RemoteSendResult> {
     const { refs, ...plain } = args;
@@ -1213,7 +1223,7 @@ export class RemoteChatService {
 
   /** byAgent：这一轮是本机 Orbita 智能体交来的（交接）；助手登记主人时另记一笔，列表据此标出来 */
   private async sendPlain(
-    args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean; agent?: RemoteAgentChoice },
+    args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean; agent?: RemoteAgentChoice; requestId?: string },
   ): Promise<RemoteSendResult> {
     const readOnly = this.readOnlyReason(args);
     if (readOnly === "mirror") {
@@ -1255,6 +1265,7 @@ export class RemoteChatService {
         claudeConfigDir,
         identityId: me.id,
         ...(args.byAgent === true ? { via: "agent" as const } : {}),
+        ...(args.requestId === undefined ? {} : { requestId: args.requestId }),
       });
       if (!result.started) return { started: false, busy: result.busy };
       this.deps.onTurn?.({ host: resolved.host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);
@@ -1304,7 +1315,7 @@ export class RemoteChatService {
   }
 
   private async sendAgent(
-    args: RemoteSessionRef & { isNew: boolean; text: string },
+    args: RemoteSessionRef & { isNew: boolean; text: string; requestId?: string },
     choice: RemoteAgentChoice,
     host: RemoteHostConfig,
     identityId: string,
@@ -1337,6 +1348,7 @@ export class RemoteChatService {
           ...(byAgent ? { via: "agent" as const } : {}),
           ...(place === null ? {} : { place }),
           ...(subAgents === null ? {} : { subAgents }),
+          ...(args.requestId === undefined ? {} : { requestId: args.requestId }),
         });
         if (!result.started) return { started: false, busy: result.busy };
         this.deps.onTurn?.({ host: host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);
@@ -1462,7 +1474,7 @@ export class RemoteChatService {
     } catch (error) {
       if (error instanceof HelperTransportError) return { state: "unreachable", detail: error.message };
       if (error instanceof HelperCallError && error.code === "not-found") {
-        return { state: "ended", failure: { code: "failed", detail: "the turn left no output (it did not start)" }, finalText: null };
+        return { state: "ended", failure: { code: "failed", detail: "the turn left no output (it did not start)" }, finalText: null, noOutput: true };
       }
       // 助手回了看不懂的东西等：不当结束（会话可能还在跑），当这一次没问到
       return { state: "unreachable", detail: error instanceof Error ? error.message : String(error) };
@@ -1496,8 +1508,8 @@ export class RemoteChatService {
   private async transcriptTurns(ssh: string, sessionId: string): Promise<TurnStarts> {
     for (const offset of [PAST_END, 0]) {
       try {
-        const turns = (await fetchTranscript(this.deps.exec, ssh, { sessionId, offset })).turns.map((turn) => ({ turnId: turn.turnId, notStarted: null }));
-        return { kind: "listed", turns, attempts: [], windowAge: null, exhaustive: false };
+        const turns = (await fetchTranscript(this.deps.exec, ssh, { sessionId, offset })).turns.map((turn) => ({ turnId: turn.turnId, notStarted: null, requestId: null }));
+        return { kind: "listed", turns, attempts: [], windowAge: null, exhaustive: false, requestIds: false };
       } catch (error) {
         if (error instanceof HelperTransportError) return { kind: "unreachable", detail: error.message };
         if (!(error instanceof HelperCallError && error.code === "not-found")) return { kind: "unknown", detail: error instanceof Error ? error.message : String(error) };
