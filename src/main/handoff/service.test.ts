@@ -1134,6 +1134,8 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
       if (!outcome.ok) {
         assert.match(outcome.error, /could not confirm whether a turn started/);
         assert.match(outcome.error, /Do not hand it off again/);
+        assert.match(outcome.error, /if it confirms the start within 10 minutes, the result arrives later/);
+        assert.match(outcome.error, /the result never comes back here, even if the turn ran: it can only be read in cloud session/);
       }
       const views = await svc.views(PARENT);
       assert.equal(views.length, 1, "记录没删");
@@ -1465,7 +1467,10 @@ describe("发出去了、说不准起没起来：三种回答不折在一起", (
     const view = (await svc.views(PARENT))[0];
     assert.equal(view?.state, "failed");
     assert.deepEqual(view?.failure, { code: "unconfirmed", detail: "ledger.jsonl: [Errno 13] Permission denied" });
-    assert.match(reports()[0]?.message.text ?? "", /may still have run there/);
+    assert.match(reports()[0]?.message.text ?? "", /may still have run there, but its result will not come back here: it can only be read in cloud session [0-9a-f-]+ on "gpubox"/);
+    const status = await svc.handle(PARENT, { action: "status", handoffId: (await svc.views(PARENT))[0]?.id ?? "" });
+    assert.ok(status.ok);
+    if (status.ok) assert.match(status.text, /its result will not come back here/);
     const open = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "再来", brief: "b" });
     assert.equal(open.ok, true, "名额放出来了");
   });

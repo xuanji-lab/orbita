@@ -217,11 +217,11 @@ function mayHaveStarted(result: Extract<RemoteSendResult, { started: false }>): 
 
 const SWITCHED_OFF_REFUSAL = `${INTERCONNECT_OFF_DETAIL}, so nothing can be sent to a linked computer. Nothing was started; tell the user if this needs to run there.`;
 
-function unconfirmedStart(result: Extract<RemoteSendResult, { failure: string }>, host: string, handoffId: string): string {
+function unconfirmedStart(result: Extract<RemoteSendResult, { failure: string }>, host: string, handoffId: string, sessionId: string): string {
   return (
     `The brief was handed to the linked computer ${quoted(host)}, but this app could not confirm whether a turn started there (${said(result.detail, 200)}). ` +
-    `Do not hand it off again. Hand-off id: ${handoffId}. If it started, its result arrives later as a <channel from="child"> block from this id; ` +
-    "check_handoff with this id says whether it started. This app keeps checking on its own."
+    `Do not hand it off again. Hand-off id: ${handoffId}. This app keeps checking on its own; if it confirms the start within ${HANDOFF_UNCONFIRMED_MS / 60_000} minutes, the result arrives later as a <channel from="child"> block from this id. ` +
+    `If it cannot confirm by then, it stops waiting and the result never comes back here, even if the turn ran: it can only be read in cloud session ${sessionId} on ${quoted(host)}. check_handoff with this id says whether it started.`
   );
 }
 
@@ -433,7 +433,7 @@ export class HandoffService {
     if (!sent.started && mayHaveStarted(sent)) {
       this.deps.onRunning?.();
       await this.announce(parentId);
-      return { ok: false, error: unconfirmedStart(sent, workspace.host, intent.id) };
+      return { ok: false, error: unconfirmedStart(sent, workspace.host, intent.id, ref.sessionId) };
     }
     if (!sent.started) {
       await this.deps.store.update((list) => list.filter((other) => other.id !== intent.id)).catch(logWriteFailure);
@@ -1002,8 +1002,8 @@ async function markedIn(recordPath: string, messageId: string): Promise<boolean>
 }
 
 const UNCONFIRMED_SENTENCE =
-  "the last message was handed to the linked computer, but this app could not confirm whether a turn started there; it keeps checking on its own and the result arrives as usual " +
-  `(if it still cannot tell ${HANDOFF_UNCONFIRMED_MS / 60_000} minutes after sending, it stops waiting and reports the hand-off as failed).`;
+  "the last message was handed to the linked computer, but this app could not confirm whether a turn started there; it keeps checking on its own, and if it confirms the start the result arrives as usual. " +
+  `If it still cannot tell ${HANDOFF_UNCONFIRMED_MS / 60_000} minutes after sending, it stops waiting and reports the hand-off as failed; a result of that turn then never comes back here and can only be read in the cloud session on the linked computer.`;
 
 type StartVerdict =
   | { kind: "started"; turnId: string }
@@ -1089,7 +1089,7 @@ function failureReport(record: HandoffRecord, code: "not-started" | "unconfirmed
     case "unconfirmed":
       return [
         `${where}: this app could not confirm within ${HANDOFF_UNCONFIRMED_MS / 60_000} minutes whether it started (${detail}), and has stopped waiting.`,
-        "It may still have run there: tell the user, and have the cloud session looked at before the same work is handed over again.",
+        `It may still have run there, but its result will not come back here: it can only be read in cloud session ${record.sessionId} on ${quoted(record.host)}. Tell the user, and have that session looked at before the same work is handed over again.`,
       ].join("\n");
     case "gone":
       return [
@@ -1171,7 +1171,7 @@ function failureReason(record: HandoffRecord): string {
     case "not-started":
       return "it did not start on the linked computer";
     case "unconfirmed":
-      return "this app could not confirm that it started and stopped waiting; it may still have run there";
+      return "this app could not confirm that it started and stopped waiting; it may still have run there, but its result will not come back here — read the cloud session on the linked computer";
     case "gone":
       return "the linked computer is no longer set up in this app, so it can no longer be checked";
     default:

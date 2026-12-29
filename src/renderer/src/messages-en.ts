@@ -3229,7 +3229,7 @@ export const en = {
       failedAuth: (host: string) => `Claude Code on ${host} is signed out`,
       failed: (host: string) => `The turn on ${host} failed`,
       notStarted: (host: string) => `Didn't start on ${host}`,
-      unconfirmed: (host: string) => `Couldn't confirm it started on ${host}; it may have run`,
+      unconfirmed: (host: string) => `Couldn't confirm it started on ${host}; if it ran, the result won't come back here. Open that session to check`,
       gone: (host: string) => `${host} is no longer set up here`,
       stoppedByAgent: "The agent stopped it",
       stop: "Stop",
