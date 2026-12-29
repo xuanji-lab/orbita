@@ -465,9 +465,9 @@ export interface RemoteRenameSessionArgs extends RemoteSessionRef {
 
 /**
  * read-only = 不是我开的（别人的、未署名的、镜像）；running = 这条正有一轮在跑（只删除会这样）；
- * missing = 互联电脑上已经没有这条；old-helper = 那边的助手不认识这个命令；invalid = 入参不对
+ * missing = 互联电脑上已经没有这条；unreadable = 那边一份要据它判断的记录（如 subs.json）在却读不出，什么都没动；old-helper = 那边的助手不认识这个命令；invalid = 入参不对
  */
-export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "old-helper" | "invalid";
+export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "unreadable" | "old-helper" | "invalid";
 
 export type RemoteSessionEditResult = { ok: true } | { ok: false; failure: RemoteSessionEditFailure; detail: string };
 

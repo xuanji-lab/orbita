@@ -227,9 +227,11 @@ export interface RemoteSyncInput {
    * 一台主机这次同步上了时调：它各个共享工作区的会话是不是列全了（助手每个工作区最多回 500 条 Claude Code 会话、
    * 500 条副本，到了上限就可能有还在的没列出来）。本机缓存按它清掉「已经不在」的会话（只清列全了的工作区）
    */
-  onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[], unlisted: HostUnlisted) => void;
+  onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[], unlisted: HostUnlisted, probed: HostProbed | null) => void;
   /** 不给 = 不管图 */
   pictures?: Pick<PersonPictureStore, "syncHost">;
+  /** 键 = host.id：这一轮顺带逐条问的会话 id（引用者对账在等的那几条），与名单上限无关 */
+  probe?: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface HostListing {
@@ -245,6 +247,26 @@ export interface HostUnlisted {
   ids: readonly string[];
   /** 助手只回了一部分 */
   more: boolean;
+}
+
+/**
+ * 助手逐条回的会话在不在：present = 在、落在登记的工作区里；gone = 不在（或不在任何登记的工作区里）；unreadable = 在盘上却读不出。
+ * 只含问了、助手也答了的；老助手不认 probe：null
+ */
+export type SessionPresence = "present" | "gone" | "unreadable";
+export type HostProbed = ReadonlyMap<string, SessionPresence>;
+
+/** 一轮最多逐条问这么多条（helper.ts 的 MAX_PROBED），多出来的不问 */
+export const PROBE_MAX = 200;
+
+function parseProbed(raw: unknown, asked: readonly string[]): HostProbed | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const out = new Map<string, SessionPresence>();
+  for (const id of asked) {
+    const value: unknown = Reflect.get(raw, id);
+    if (value === "present" || value === "gone" || value === "unreadable") out.set(id, value);
+  }
+  return out;
 }
 
 /** 助手 list 每个共享工作区最多回这么多条 Claude Code 会话、这么多条副本（helper.ts 的 MAX_SESSIONS_PER_WORKSPACE） */
@@ -280,18 +302,26 @@ interface HostResult {
   /** 助手能给会话改名、删除（老助手不回） */
   sessionEdits: boolean;
   unlisted: HostUnlisted;
+  probed: HostProbed | null;
 }
+
+/** 每台上次说过的 workspacesSkipped：变了才记一行日志，不每 5 秒一行 */
+const skippedWarned = new Map<string, number>();
+const subsWarned = new Set<string>();
 
 async function syncHost(
   exec: SshExecutor,
   host: RemoteHostConfig,
   cachedNotes: HostNotes | undefined,
   pictures: Pick<PersonPictureStore, "syncHost"> | undefined,
+  probe: readonly string[],
 ): Promise<HostResult> {
   const helperPath = await ensureHelper(exec, host.ssh);
+  const asked = probe.slice(0, PROBE_MAX);
   const args = {
     ...(host.me === null ? {} : { identityId: host.me.id }),
     ...(cachedNotes === undefined || cachedNotes.sig === "" ? {} : { notesSig: cachedNotes.sig }),
+    ...(asked.length === 0 ? {} : { probe: asked }),
   };
   const data = await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "list", args });
   const rawWorkspaces = typeof data === "object" && data !== null ? Reflect.get(data, "workspaces") : null;
@@ -313,7 +343,19 @@ async function syncHost(
     ids: Array.isArray(rawUnreadable) ? rawUnreadable.filter((id): id is string => typeof id === "string") : [],
     more: typeof data === "object" && data !== null && Reflect.get(data, "unreadableMore") === true,
   };
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted };
+  const probed = asked.length === 0 ? null : parseProbed(typeof data === "object" && data !== null ? Reflect.get(data, "probed") : null, asked);
+  const skipped = typeof data === "object" && data !== null ? Reflect.get(data, "workspacesSkipped") : null;
+  const subsUnreadable = typeof data === "object" && data !== null ? Reflect.get(data, "subsUnreadable") : null;
+  if (Array.isArray(subsUnreadable) && subsUnreadable.length > 0 && !subsWarned.has(host.id)) {
+    subsWarned.add(host.id);
+    console.warn(`[remote] ${host.name} 上有 ${String(subsUnreadable.length)} 条会话的子会话名单（subs.json）读不出，它们的子会话列成了普通会话`);
+  }
+  const count = typeof skipped === "number" && Number.isSafeInteger(skipped) && skipped > 0 ? skipped : 0;
+  if (count !== (skippedWarned.get(host.id) ?? 0)) {
+    skippedWarned.set(host.id, count);
+    if (count > 0) console.warn(`[remote] ${host.name} 的 workspaces.json 里有 ${String(count)} 条认不出的条目，没列出来（原样留在那台上）`);
+  }
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted, probed };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -366,7 +408,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
   await Promise.all(
     config.hosts.map(async (host) => {
       try {
-        const result = await syncHost(exec, host, notesCache?.get(host.id), input.pictures);
+        const result = await syncHost(exec, host, notesCache?.get(host.id), input.pictures, input.probe?.get(host.id) ?? []);
         notesCache?.set(host.id, result.notes);
         byHost.set(host.id, { result, failure: null });
       } catch (failure) {
@@ -392,6 +434,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           sessions: workspace.sessions.map((session) => session.id),
         })),
         synced.result.unlisted,
+        synced.result.probed,
       );
       for (const workspace of synced.result.workspaces) {
         const mirrors = workspace.mirrors

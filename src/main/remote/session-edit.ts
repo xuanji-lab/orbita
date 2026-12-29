@@ -33,6 +33,8 @@ export function sessionEditFailure(error: unknown): Extract<RemoteSessionEditRes
       return { ok: false, failure: "running", detail };
     case "not-found":
       return { ok: false, failure: "missing", detail };
+    case "unreadable-file":
+      return { ok: false, failure: "unreadable", detail };
     case "unknown-command":
       return { ok: false, failure: "old-helper", detail };
     default:

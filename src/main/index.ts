@@ -741,6 +741,7 @@ void app.whenReady().then(async () => {
       if (host.meRename?.state === "waiting") void meNames?.reached(host.id);
     },
     onHostsListed: (listed, at, failed) => void linkedReferrers.observe(listed, at, failed),
+    probeIds: () => linkedReferrers.waitingOn(),
     interconnect,
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，

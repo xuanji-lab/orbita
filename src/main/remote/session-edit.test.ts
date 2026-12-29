@@ -111,6 +111,7 @@ describe("改名、删除我开的互联会话", () => {
     assert.equal(code("not-owner"), "read-only");
     assert.equal(code("running"), "running");
     assert.equal(code("not-found"), "missing");
+    assert.equal(code("unreadable-file"), "unreadable");
     assert.equal(code("unknown-command"), "old-helper");
     assert.equal(sessionEditFailure(new HelperTransportError("timeout", "t")).failure, "offline");
   });

@@ -68,6 +68,9 @@ export function linkedPlaceBlock(input: { place: LinkedPlace | null; cwd: string
     `When the user wants work done by ${names}, or by a model only it offers, give it to ${LINKED_SUB_TOOL} as a sub-session; never run its command yourself. ` +
       "If it is not installed or not signed in, say so and point to Settings › Interconnect (设置 › 互联), this computer's card; never install it or sign in yourself.",
     ...(sub.earlier.length === 0 ? [] : ["Sub-sessions you started earlier:", ...sub.earlier.map(earlierLine)]),
+    ...(sub.earlierUnreadable === true
+      ? ["The record of the sub-sessions this session started earlier can't be read on this computer, so they are not listed here; some may still be running. Don't assume there are none."]
+      : []),
     `From here you cannot start hand-offs; your tools are ${[...LINKED_AGENT_TOOLS, LINKED_SUB_TOOL].join(", ")}.`,
     "</linked-computer>",
   ].join("\n");

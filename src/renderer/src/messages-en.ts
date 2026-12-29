@@ -7072,6 +7072,7 @@ export const en = {
       "read-only": (_computer: string) => "Only the person who started this session can rename or delete it.",
       running: (_computer: string) => "A turn is running in this session. Stop it first, then delete.",
       missing: (computer: string) => `This session is no longer on ${computer}.`,
+      unreadable: (computer: string) => `A record Orbita keeps on ${computer} can't be read, so nothing was deleted. The session and its sub-sessions are still there.`,
       "old-helper": (computer: string) => `The Orbita helper on ${computer} is older than this app and can't do this. Connecting again with this app replaces it.`,
       invalid: (computer: string) => `${computer} didn't accept that. Nothing changed.`,
     },

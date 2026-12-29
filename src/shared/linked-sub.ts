@@ -66,6 +66,8 @@ export interface RunnerSub {
   helper: string;
   agents: LinkedSubAgent[];
   earlier: LinkedSubEarlier[];
+  /** 助手读不出这条会话的子会话名单（subs.json 在却打不开）：earlier 是空的，但不等于一条都没有。老助手不回 */
+  earlierUnreadable?: true;
 }
 
 /** 列表摘要里子会话的那一笔（RemoteSessionSummary.sub）：发起会话右栏那一栏的一行就从它画 */
@@ -166,7 +168,7 @@ export function parseRunnerSub(raw: unknown): RunnerSub | null {
     if (agent !== null && !parsedAgents.some((each) => each.id === agent.id)) parsedAgents.push(agent);
   }
   const parsedEarlier = Array.isArray(earlier) ? earlier.slice(0, 20).map(parseEarlier).filter((each): each is LinkedSubEarlier => each !== null) : [];
-  return { python, helper, agents: parsedAgents, earlier: parsedEarlier };
+  return { python, helper, agents: parsedAgents, earlier: parsedEarlier, ...(Reflect.get(raw, "earlierUnreadable") === true ? { earlierUnreadable: true as const } : {}) };
 }
 
 /**
