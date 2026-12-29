@@ -309,6 +309,54 @@ describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在�
     assert.ok(again.some((file) => file.missing === undefined && file.name === "kid.md"));
   });
 
+  test("运行中子会话的 meta 坏了：没人读它时内存里那份照用、什么都不扣不删；下一次读或写它（打开、记一条、改名）就记作读不出来，写不上、对不上的留着；文件修好后再读就认回来、删了的照常去掉，不用重启", async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    const sessions = new SessionStore(dir);
+    await sessions.ensureSession(meta(S, "主"));
+    await sessions.ensureSession(meta(KID, "子", { parentId: S }));
+    await writeFile(join(work, "mine.md"), "主的");
+    await writeFile(join(work, "kid.md"), "子的");
+    for (const [id, name] of [[S, "mine.md"], [KID, "kid.md"]] as const) {
+      await writeFile(join(dir, `${id}.jsonl`), "");
+      await writeFile(join(dir, `${id}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, name)] }) }));
+    }
+    const deps = localOutputsDeps(
+      new StatusDigestStore(dir),
+      async (id) => (await sessions.list()).filter((entry) => entry.parentId === id),
+      async () => [work],
+      async () => (await sessions.unreadableMetas()).size > 0,
+    );
+    const names = (out: readonly LocalOutput[]): string[] => out.flatMap((file) => (file.missing === undefined ? [file.name] : [file.id])).sort();
+    const calls: string[] = [];
+    const call = (async (cmd: string, args: Record<string, unknown>) => (calls.push(cmd), cmd === "mirror-file-put" ? { done: true } : { files: args["files"] })) as FilesSyncCall;
+    const first = await syncSessionFiles({ sessionId: S, local: await localOutputs(deps, meta(S, "主")), cloud: undefined, call, budget: 1e9 });
+    assert.deepEqual(first.index?.files.map((entry) => entry.name).sort(), ["kid.md", "mine.md"]);
+    const kidMeta = await readFile(sessions.metaPath(KID), "utf8");
+    await writeFile(sessions.metaPath(KID), "{坏了");
+    const quiet = await localOutputs(deps, meta(S, "主"));
+    assert.deepEqual(names(quiet), ["kid.md", "mine.md"], "没人读它：内存里那份照用");
+    calls.length = 0;
+    const kept = await syncSessionFiles({ sessionId: S, local: quiet, cloud: first.index ?? undefined, call, budget: 1e9 });
+    assert.deepEqual(calls, [], "什么都不扣、不重写");
+    await sessions.rename(KID, "子（改名）");
+    assert.equal(await readFile(sessions.metaPath(KID), "utf8"), "{坏了", "写之前先读它：读不出来就不写，不拿内存里那份盖掉");
+    assert.deepEqual([...(await sessions.unreadableMetas())], [KID], "这一读就记作读不出来，不等重启");
+    for (const round of ["第一次", "第二次"]) {
+      const unsure = await localOutputs(deps, meta(S, "主"));
+      assert.ok(unsure.includes(CHILDREN_UNKNOWN), round);
+      const held = await syncSessionFiles({ sessionId: S, local: unsure, cloud: kept.index ?? undefined, call, budget: 1e9 });
+      assert.ok(held.index?.files.some((entry) => entry.name === "kid.md"), `${round}：子会话那一项不删`);
+    }
+    await writeFile(sessions.metaPath(KID), kidMeta);
+    assert.deepEqual([...(await sessions.unreadableMetas())], [], "修好后再读一遍就认回来");
+    await rm(join(work, "kid.md"));
+    const after = await localOutputs(deps, meta(S, "主"));
+    assert.ok(!after.includes(CHILDREN_UNKNOWN));
+    const cleaned = await syncSessionFiles({ sessionId: S, local: after, cloud: kept.index ?? undefined, call, budget: 1e9 });
+    assert.deepEqual(cleaned.index?.files.map((entry) => entry.name), ["mine.md"], "删了的照常去掉");
+  });
+
   test("整个会话目录不见了（盘没挂上）：谁都不算删了，摘要是 unknown 不是 null", async () => {
     const dir = join(root, "sessions-not-mounted");
     assert.equal((await new StatusDigestStore(dir).outputDigests([S]))[S], "unknown");
