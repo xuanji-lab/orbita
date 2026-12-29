@@ -1720,6 +1720,46 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     }
   });
 
+  test("引用者的 meta 读不出来（保护文件都读得出）：经引用传的副本留着，修好之后不重启照样留着；引用者真删了才删", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledIdle();
+    await h.mirror.stop();
+    const referrer = h.store.metaPath(S1);
+    const good = await readFile(referrer, "utf8");
+    await writeFile(referrer, "{坏了");
+    const warned = mock.method(console, "warn", () => undefined);
+    const store = new SessionStore(dirname(referrer));
+    let views: CloudLinkView[] = [];
+    const first = another(store, { views: (next) => (views = next) });
+    let second: MirrorService | null = null;
+    try {
+      await first.start();
+      assert.equal(store.unknownGuards().size, 0, "保护文件都读得出");
+      assert.deepEqual([...(await store.unreadableMetas())], [S1]);
+      await waitFor(async () => views[0]?.state === "synced", 8000, "synced with the referrer unreadable");
+      await sleep(300);
+      assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort(), "引用它的那条可能就是读不出来的那条：副本留着");
+      await writeFile(referrer, good);
+      await first.syncNow({ localWorkspaceId: WS_SHARED });
+      await sleep(300);
+      assert.deepEqual(await store.unreadableMetas(), new Set());
+      assert.deepEqual((await store.list()).find((entry) => entry.id === S1)?.openedRefs, [S2]);
+      assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort(), "修好了、仍记着它：照样留着");
+      await first.stop();
+      await rm(referrer);
+      await rm(h.store.recordPath(S1));
+      second = another(new SessionStore(dirname(referrer)));
+      await second.start();
+      await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "referrer really gone: both removed");
+    } finally {
+      warned.mock.restore();
+      await first.stop();
+      await second?.stop();
+    }
+  });
+
   test("移除互联电脑时连不上：等不过几秒就移除，副本留在那台上", async () => {
     const linkId = await twoShared();
     const setup = new CloudSetupService({

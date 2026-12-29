@@ -663,6 +663,7 @@ export class MirrorService {
   /** 引用者 → 它记着的 openedRefs 与它当时所在的关联（ownLinks 的 linkId，排好序拼起来）；被引用者 → 引用它的会话 */
   private readonly refsOf = new Map<string, { refs: readonly string[]; links: string }>();
   private readonly referrers = new Map<string, Set<string>>();
+  private lastUnreadable: ReadonlySet<string> = new Set();
 
   /** 记下这条会话现在的 openedRefs；回要重算去向的被引用会话（引用变了的，或引用者换了关联的全部） */
   private noteRefs(id: string): Set<string> {
@@ -1321,6 +1322,7 @@ export class MirrorService {
       return false;
     }
     for (const id of cloud.keys()) rt.dirty.add(id);
+    await this.refreshUnreadable();
     const all = await this.deps.sessions.list();
     for (const meta of all) this.noteRefs(meta.id);
     for (const meta of all) {
@@ -1868,14 +1870,24 @@ export class MirrorService {
 
   /**
    * 它的「留在本地」只是 guard 读不出来时猜的；或它是经引用传的、此刻仍可被引用的副本，而有哪条会话的 guard 或 meta 读不出来
-   * （引用它的那条可能就是，openedRefs 看不全）
+   * （引用它的那条可能就是，openedRefs 看不全）。先重读读不出来的那几份：刚修好的回到索引里，若它又要这份副本就留着
    */
+  /** 重读读不出来的 meta；刚修好回到索引里的，按它盘上的 openedRefs 重记引用 */
+  private async refreshUnreadable(): Promise<ReadonlySet<string>> {
+    const unreadable = (await this.deps.sessions.unreadableMetas?.()) ?? new Set<string>();
+    for (const id of this.lastUnreadable) if (!unreadable.has(id)) this.noteRefs(id);
+    this.lastUnreadable = new Set(unreadable);
+    return unreadable;
+  }
+
   private async guardUnsure(rt: LinkRuntime, meta: SessionMeta): Promise<boolean> {
+    const unreadable = await this.refreshUnreadable();
+    if (this.targetsOf(meta).has(rt)) return true;
     const unknown = this.deps.sessions.unknownGuards?.() ?? new Set<string>();
     const assumed = this.deps.sessions.assumedLocal?.() ?? unknown;
     if (assumed.has(meta.id)) return true;
     if (rt.cloud?.get(meta.id)?.referred !== true || !isReferableSession(meta, this.referenceLinks())) return false;
-    return unknown.size > 0 || ((await this.deps.sessions.unreadableMetas?.())?.size ?? 0) > 0;
+    return unknown.size > 0 || unreadable.size > 0;
   }
 
   private async call(rt: LinkRuntime | null, host: RemoteHostConfig, cmd: string, args: Record<string, unknown>, body?: string): Promise<unknown> {
