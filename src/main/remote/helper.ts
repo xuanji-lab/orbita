@@ -73,6 +73,9 @@ class HelperError(Exception):
         self.extra = extra
 
 
+UNDO = None
+
+
 def emit_ok(data):
     print(json.dumps({"ok": True, "data": data}))
 
@@ -235,6 +238,12 @@ def require_identity(home, args):
 
 
 MAX_PERSON_KEYS = 8
+
+
+def person_entry_ok(entry):
+    # 名册里这个助手认得的一条：团队那边按它投影；别的条目（更新的助手写的、坏了的）改写时原样留着
+    return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and PERSON_ID_RE.match(entry["id"]) is not None
+            and clean_person_name(entry.get("name")) is not None)
 
 
 def roster_valid(entries):
@@ -530,8 +539,9 @@ def remove_authorized(home, doomed, spared=frozenset()):
     return (0, 0) if counts is None else (counts[0], counts[1])
 
 
-def rewrite_authorized(home, drop, spared=frozenset(), add_line=None):
+def rewrite_authorized(home, drop, spared=frozenset(), add_line=None, edit=None):
     # 删掉 drop(行) 为真的行，add_line（校验过的一行 ASCII，不带换行）不在就补在末尾；一次原子替换，别的行逐字节原样、顺序不变。
+    # edit（只给撤回用）：拿到删过、补过的那几行，回要写下的那几行。
     # 回 (删了几行, 留下的行里钥匙在 spared 里的有几行, 补没补上)；文件不在回 None。
     # 是符号链接就改它指向的那个文件（链接本身不动，备份与临时文件都在它旁边）；指向的不是普通文件就不碰
     while True:
@@ -560,8 +570,14 @@ def rewrite_authorized(home, drop, spared=frozenset(), add_line=None):
             raise OSError("~/.ssh/authorized_keys is too large")
         content = os.pread(fd, info.st_size, 0) if info.st_size > 0 else b""
         lines = content.splitlines(True)
-        kept = [line for line in lines if not drop(line)]
-        removed = len(lines) - len(kept)
+        kept = []
+        gone = []
+        for index, line in enumerate(lines):
+            if drop(line):
+                gone.append((line, lines[index - 1] if index > 0 else None, kept[-1] if kept else None))
+            else:
+                kept.append(line)
+        removed = len(gone)
         left = sum(1 for line in kept if authorized_line_key(line) in spared)
         added = False
         if add_line is not None:
@@ -571,12 +587,19 @@ def rewrite_authorized(home, drop, spared=frozenset(), add_line=None):
                     kept[-1] = kept[-1] + b"\n"
                 kept.append(add_line.encode("ascii") + b"\n")
                 added = True
-        if removed == 0 and not added:
+        if edit is not None:
+            edited = edit(list(kept))
+            if edited == lines:
+                return 0, left, False
+            kept = edited
+        elif removed == 0 and not added:
             return 0, left, False
         mode = stat.S_IMODE(info.st_mode)
         backup = path + ".orbita-backup"
         write_bytes_atomic(backup, content, 0o600)
         write_bytes_atomic(path, b"".join(kept), mode)
+        if UNDO is not None:
+            UNDO.steps.append({"kind": "keys", "removed": gone, "added": [add_line.encode("ascii")] if added else []})
         return removed, left, added
     finally:
         os.close(fd)
@@ -677,6 +700,10 @@ def pictures_dir(home):
 
 
 def drop_picture_file(home, person_id):
+    # 在 team_locked 里：等这条命令别的都写成了再删，失败撤回时头像文件还在
+    if UNDO is not None:
+        UNDO.later.append(lambda: drop_picture_file(home, person_id))
+        return
     try:
         os.unlink(os.path.join(pictures_dir(home), person_id))
     except OSError:
@@ -1458,19 +1485,33 @@ def unreadable_file(name):
     return HelperError("unreadable-file", "~/.orbita-shared/" + name + " exists but could not be read; it was left as it is")
 
 
-def read_entries_file(home, stem):
-    # 不在 = 空；在却读不出、解不开、骨架不对：整条命令失败，原件不动（当成空写回去等于把它清掉）
+def read_json_strict(path, shown, code="unreadable-file"):
+    # 不在 = None，只认 lstat 说这一项没有：指到不存在处的软链是在、读不出。在却读不出、解不开：失败，原件不动
     try:
-        with open(os.path.join(shared_dir(home), stem + ".json"), "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
     except FileNotFoundError:
-        return {stem: []}
+        if not os.path.lexists(path):
+            return None
+        raise HelperError(code, unreadable_file(shown).message)
     except (OSError, ValueError):
-        raise unreadable_file(stem + ".json")
-    entries = raw.get(stem) if isinstance(raw, dict) else None
-    if not isinstance(entries, list):
-        raise unreadable_file(stem + ".json")
+        raise HelperError(code, unreadable_file(shown).message)
+
+
+def read_entries_at(path, key, shown, code="unreadable-file", version=None):
+    # 不在 = None；在却读不出、骨架不对（不是对象、key 不是列表、version 对不上）：整条命令失败（当成空写回去等于把它清掉）
+    raw = read_json_strict(path, shown, code)
+    if raw is None:
+        return None
+    entries = raw.get(key) if isinstance(raw, dict) else None
+    if not isinstance(entries, list) or (version is not None and raw.get("v") != version):
+        raise HelperError(code, unreadable_file(shown).message)
     return raw
+
+
+def read_entries_file(home, stem):
+    raw = read_entries_at(os.path.join(shared_dir(home), stem + ".json"), stem, stem + ".json")
+    return {stem: []} if raw is None else raw
 
 
 def read_entries_raw(home, stem, keep_all=False):
@@ -1478,29 +1519,60 @@ def read_entries_raw(home, stem, keep_all=False):
     return list(entries) if keep_all else [entry for entry in entries if isinstance(entry, dict)]
 
 
-def mutate_entries(home, stem, mutate):
-    # 文件锁 + 原子写：两个客户端同时改不互相踩，写到一半被 kill 也不留半截 JSON。mutate 抛 HelperError = 不写。
-    # mutate 只看得到对象条目；别的条目（更新的助手写的、坏了的）与顶层别的键原样写回，不因这次改动丢掉
-    ensure_dir0700(shared_dir(home))
-    path = os.path.join(shared_dir(home), stem + ".json")
-    lockpath = os.path.join(shared_dir(home), stem + ".lock")
-    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        raw = read_entries_file(home, stem)
-        entries = [entry for entry in raw[stem] if isinstance(entry, dict)]
-        foreign = [entry for entry in raw[stem] if not isinstance(entry, dict)]
-        new_entries, result = mutate(entries)
-        whole = dict(raw)
-        whole[stem] = list(new_entries) + foreign
-        temp = path + ".tmp-" + str(os.getpid())
-        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-            json.dump(whole, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
-        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+def is_dict(value):
+    return isinstance(value, dict)
+
+
+def json_copy(value):
+    return json.loads(json.dumps(value))
+
+
+def write_json_file(path, value, indent=2):
+    temp = path + ".tmp-" + str(os.getpid())
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        json.dump(value, handle, ensure_ascii=False, indent=indent)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+
+
+def rewrite_entries(path, key, shown, mutate, understood=is_dict, code="unreadable-file", version=None, lock=None, indent=2):
+    # 改写 {key: [条目], ...} 这一类文件的唯一一处，调用方持着它的锁（lock = 那把锁的路径，撤回时再拿同一把）。
+    # mutate 只看得到 understood 的条目，回 (新条目, 结果)，新条目为 None = 不写；别的条目（更新的助手写的、坏了的）
+    # 与顶层别的键原样写回。在 team_locked 里时，改了哪些条目记进 UNDO
+    raw = read_entries_at(path, key, shown, code, version)
+    existed = raw is not None
+    if raw is None:
+        raw = {key: []} if version is None else {"v": version, key: []}
+    entries = [entry for entry in raw[key] if understood(entry)]
+    foreign = [entry for entry in raw[key] if not understood(entry)]
+    before = json_copy(entries) if UNDO is not None else None
+    new_entries, result = mutate(entries)
+    if new_entries is None:
+        return result
+    whole = dict(raw)
+    whole[key] = list(new_entries) + foreign
+    write_json_file(path, whole, indent)
+    if before is not None:
+        UNDO.steps.append({"kind": "entries", "path": path, "key": key, "shown": shown, "lock": lock, "existed": existed,
+                           "understood": understood, "version": version, "code": code, "indent": indent,
+                           "before": before, "after": json_copy(list(new_entries))})
     return result
+
+
+def locked_file(lockpath):
+    handle = os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
+
+
+def mutate_entries(home, stem, mutate):
+    # 文件锁 + 原子写：两个客户端同时改不互相踩，写到一半被 kill 也不留半截 JSON。mutate 抛 HelperError = 不写
+    ensure_dir0700(shared_dir(home))
+    lockpath = os.path.join(shared_dir(home), stem + ".lock")
+    with locked_file(lockpath):
+        return rewrite_entries(os.path.join(shared_dir(home), stem + ".json"), stem, stem + ".json", mutate, lock=lockpath)
 
 
 def cmd_workspace_add(args):
@@ -5231,6 +5303,8 @@ def append_authorized(home, key_type, body, line):
             return False
         prefix = b"\n" if content and not content.endswith(b"\n") else b""
         write_all(fd, prefix + (line + "\n").encode("ascii"))
+        if UNDO is not None:
+            UNDO.steps.append({"kind": "keys", "removed": [], "added": [line.encode("ascii")]})
         return True
     finally:
         os.close(fd)
@@ -5364,13 +5438,18 @@ def requested_route(raw, what):
 
 
 def write_shared_json(path, value):
-    temp = path + ".tmp-" + str(os.getpid())
-    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-        json.dump(value, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, path)
+    # 整份写一个只有这个助手认得全的记录（团队记录、线路）。在 team_locked 里时，写之前的字节记进 UNDO
+    before = None
+    if UNDO is not None:
+        try:
+            with open(path, "rb") as handle:
+                before = (handle.read(), stat.S_IMODE(os.fstat(handle.fileno()).st_mode))
+        except FileNotFoundError:
+            before = (None, 0o600)
+    write_json_file(path, value)
+    if before is not None:
+        with open(path, "rb") as handle:
+            UNDO.steps.append({"kind": "bytes", "path": path, "before": before[0], "mode": before[1], "after": handle.read()})
 
 
 def manager_identity(home, args):
@@ -7769,13 +7848,9 @@ def team_clean_record(raw):
 
 def read_team(home):
     # 不在 = 还没有团队；在却读不出、或不是这一版认得的团队记录（可能是更新的 Orbita 写的）：失败，不另起一个团队盖掉它
-    try:
-        with open(team_path(home), "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except FileNotFoundError:
+    raw = read_json_strict(team_path(home), "team.json")
+    if raw is None:
         return None
-    except (OSError, ValueError):
-        raise unreadable_file("team.json")
     record = team_clean_record(raw)
     if record is None:
         raise unreadable_file("team.json")
@@ -8124,67 +8199,227 @@ def team_finish(home, record, entries, spared=frozenset()):
     return new_entries
 
 
-def team_locked(home, change, whole=False):
+def team_locked(home, change):
     # 名册那把锁（people.lock）：people.json 与 team.json 一起改。change(record, entries) 回 (新 record 或 None, 新 entries 或 None, 结果)。
-    # whole：change 自己还改 invites.json 与 authorized_keys（team-put 的邀请交换）；中途哪一步失败，这几个文件都换回动手之前的样子
+    # change 还会改 invites.json、removed.json 与 authorized_keys。中途哪一步失败：只撤这一次真改过的（Undo），
+    # 别的进程在这期间做成的登记、邀请、加钥一概不动；一样都没改过的什么都不撤；撤不完整的在回执里点名
+    global UNDO
     ensure_dir0700(shared_dir(home))
-    lockpath = os.path.join(shared_dir(home), "people.lock")
-    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        before = team_files_snapshot(home) if whole else None
-        try:
-            entries = read_entries_raw(home, "people")
+    with locked_file(os.path.join(shared_dir(home), "people.lock")) as lock:
+        undo = UNDO = Undo(home)
+        box = []
+
+        def mutate(entries):
             record, new_entries, result = change(read_team(home), entries)
-            if new_entries is not None:
-                write_shared_json(os.path.join(shared_dir(home), "people.json"), {"people": new_entries})
+            box.append((record, result))
+            return new_entries, None
+
+        try:
+            rewrite_entries(os.path.join(shared_dir(home), "people.json"), "people", "people.json", mutate, understood=person_entry_ok)
+            record, result = box[0]
             if record is not None:
                 write_shared_json(team_path(home), record)
-        except BaseException:
-            if before is not None:
-                team_files_restore(home, before)
+        except BaseException as error:
+            UNDO = None
+            left = undo.revert()
+            if left:
+                code = error.code if isinstance(error, HelperError) else "internal"
+                said = error.message if isinstance(error, HelperError) else type(error).__name__ + ": " + str(error)
+                raise HelperError(code, "left half-changed: " + ", ".join(left) + " (" + said + ")")
             raise
+        UNDO = None
+        undo.commit()
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return result
 
 
-def team_files_snapshot(home):
-    # 路径 → (字节, 权限) 或 None（不在）；authorized_keys 按它真正指向的那个文件记
-    out = {}
-    for path in (os.path.join(shared_dir(home), "people.json"), team_path(home), os.path.join(shared_dir(home), "invites.json"),
-                 os.path.realpath(authorized_keys_path(home))):
-        try:
-            with open(path, "rb") as handle:
-                out[path] = (handle.read(), stat.S_IMODE(os.fstat(handle.fileno()).st_mode))
-        except FileNotFoundError:
-            out[path] = None
-    return out
+def shown_path(home, path):
+    top = home.rstrip("/") + "/"
+    return "~/" + path[len(top):] if path.startswith(top) else path
 
 
-def team_files_restore(home, before):
-    # 调用方持着 people.lock；invites.json 另在 invites.lock 下换回（同 mutate_entries 的锁序：people.lock → invites.lock）
-    invites_lock = os.path.join(shared_dir(home), "invites.lock")
-    with os.fdopen(os.open(invites_lock, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        for path, saved in before.items():
+def line_text(line):
+    return line.rstrip(b"\r\n")
+
+
+class Undo:
+    # 一次 team_locked 里真改过的：条目文件按条（id）、整份写的文件按字节、authorized_keys 按行。
+    # 撤回时每一处都核对「现在还是这一次写下的样子」才换回，别人后来改过的留着
+    def __init__(self, home):
+        self.home = home
+        self.steps = []
+        self.later = []
+
+    def commit(self):
+        for action in self.later:
+            action()
+
+    def revert(self):
+        left = []
+        invites = os.path.join(shared_dir(self.home), "invites.json")
+        for step in reversed(self.steps):
             try:
-                with open(path, "rb") as handle:
-                    now = handle.read()
-            except FileNotFoundError:
-                now = None
+                if step["kind"] == "bytes":
+                    self.revert_bytes(step)
+                elif step["kind"] == "entries" and step["path"] != invites:
+                    if step["lock"] is None:
+                        self.revert_entries(step)
+                    else:
+                        with locked_file(step["lock"]):
+                            self.revert_entries(step)
+            except (OSError, HelperError):
+                left.append(shown_path(self.home, step["path"]))
+        own = [step for step in self.steps if step["kind"] == "entries" and step["path"] == invites]
+        keys = [step for step in self.steps if step["kind"] == "keys"]
+        if own or keys:
+            try:
+                with locked_file(os.path.join(shared_dir(self.home), "invites.lock")):
+                    for step in reversed(own):
+                        try:
+                            self.revert_entries(step)
+                        except (OSError, HelperError):
+                            left.append(shown_path(self.home, invites))
+                    if keys:
+                        try:
+                            self.revert_keys(keys)
+                        except (OSError, HelperError):
+                            left.append("~/.ssh/authorized_keys")
             except OSError:
+                left.append(shown_path(self.home, invites))
+        return sorted(set(left))
+
+    def revert_bytes(self, step):
+        try:
+            with open(step["path"], "rb") as handle:
+                now = handle.read()
+        except FileNotFoundError:
+            return
+        if now != step["after"]:
+            return
+        if step["before"] is None:
+            os.unlink(step["path"])
+        else:
+            write_bytes_atomic(step["path"], step["before"], step["mode"])
+
+    def revert_entries(self, step):
+        path = step["path"]
+        raw = read_entries_at(path, step["key"], step["shown"], step["code"], step["version"])
+        if raw is None:
+            return
+        current = [entry for entry in raw[step["key"]] if step["understood"](entry)]
+        foreign = [entry for entry in raw[step["key"]] if not step["understood"](entry)]
+        out = undo_entries(current, step["before"], step["after"])
+        if out == current:
+            return
+        whole = dict(raw)
+        whole[step["key"]] = out + foreign
+        if not step["existed"] and not out and not foreign and set(whole.keys()) <= {step["key"], "v"}:
+            os.unlink(path)
+            return
+        write_json_file(path, whole, step["indent"])
+
+    def revert_keys(self, steps):
+        added = []
+        removed = []
+        for step in steps:
+            for line, prev, kept_prev in step["removed"]:
+                text = line_text(line)
+                if text in added:
+                    added.remove(text)
+                else:
+                    removed.append((line, prev, kept_prev))
+            for line in step["added"]:
+                text = line_text(line)
+                match = next((item for item in removed if line_text(item[0]) == text), None)
+                if match is not None:
+                    removed.remove(match)
+                else:
+                    added.append(text)
+        if not added and not removed:
+            return
+        # 这期间登记命令可能登记了同一把钥（钥已经在，它不再加一行）：记成它用掉的邀请里的那把，那一行不撤
+        try:
+            entries = read_entries_raw(self.home, "invites")
+            known = True
+        except HelperError:
+            entries = []
+            known = False
+        now = now_ms()
+        live = set(entry["id"] for entry in entries if invite_is_live(entry, now))
+        enrolled = set(invite_clean_key(entry.get("by")) for entry in entries if invite_valid(entry) and isinstance(entry.get("by"), str))
+        doomed = {}
+        for text in added:
+            key = authorized_line_key(text)
+            if known and (key is None or key[0] + " " + key[1] not in enrolled):
+                doomed[text] = doomed.get(text, 0) + 1
+
+        def drop(line):
+            text = line_text(line)
+            if doomed.get(text, 0) > 0:
+                doomed[text] -= 1
+                return True
+            return False
+
+        def put_back(kept):
+            for line, prev, kept_prev in removed:
+                invite_id = invite_line_id(line)
+                if invite_id is not None and invite_id not in live:
+                    continue
+                key = authorized_line_key(line)
+                if key is not None and any(authorized_line_key(each) == key for each in kept):
+                    continue
+                at = None
+                for anchor in (prev, kept_prev):
+                    if anchor is None:
+                        at = 0
+                        break
+                    found = next((index for index, each in enumerate(kept) if line_text(each) == line_text(anchor)), None)
+                    if found is not None:
+                        at = found + 1
+                        break
+                if at is None:
+                    at = len(kept)
+                if at > 0 and not kept[at - 1].endswith(b"\n"):
+                    kept[at - 1] = kept[at - 1] + b"\n"
+                kept.insert(at, line if line.endswith(b"\n") or at == len(kept) else line + b"\n")
+            return kept
+
+        rewrite_authorized(self.home, drop, edit=put_back)
+
+
+def entry_identity(entry):
+    if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+        return ("id", entry["id"])
+    return ("json", json.dumps(entry, sort_keys=True))
+
+
+def undo_entries(current, before, after):
+    # 这一次加的（现在还是加时的样子）拿掉、改的（现在还是改后的样子）换回、删的（没人再加回来）放回原处；别的原样
+    was = dict((entry_identity(entry), entry) for entry in before)
+    now = dict((entry_identity(entry), entry) for entry in after)
+    out = []
+    for entry in current:
+        key = entry_identity(entry)
+        if key in now and entry == now[key]:
+            if key not in was:
                 continue
-            if saved is None:
-                if now is not None:
-                    try:
-                        os.unlink(path)
-                    except OSError:
-                        pass
-            elif now != saved[0]:
-                try:
-                    write_bytes_atomic(path, saved[0], saved[1])
-                except OSError:
-                    pass
-        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            if was[key] != now[key]:
+                out.append(json_copy(was[key]))
+                continue
+        out.append(entry)
+    order = [entry_identity(entry) for entry in before]
+    for index, entry in enumerate(before):
+        key = order[index]
+        if key in now or any(entry_identity(each) == key for each in out):
+            continue
+        at = 0
+        for back in range(index - 1, -1, -1):
+            found = next((spot for spot, each in enumerate(out) if entry_identity(each) == order[back]), None)
+            if found is not None:
+                at = found + 1
+                break
+        out.insert(at, json_copy(entry))
+    return out
 
 
 def team_holding(record, entries):
@@ -8309,7 +8544,7 @@ def cmd_team_put(args):
         team_drop_stray_keys(home, record, stray)
         return record, new_entries, team_out(record, identity_id)
 
-    out = team_locked(home, change, whole=True)
+    out = team_locked(home, change)
     if out is None:
         raise HelperError("removed", "someone else used this invitation first")
     out["closedInvites"] = exchanged[-1]
