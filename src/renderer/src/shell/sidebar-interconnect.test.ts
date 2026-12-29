@@ -1,5 +1,6 @@
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 import type { RemoteNote } from "@shared/remote-notes";
 import type { RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import {
@@ -7,6 +8,8 @@ import {
   activeSideOf,
   followedSide,
   linkedMarks,
+  nextOpened,
+  openedSince,
   localMarks,
   looseCardKey,
   looseCards,
@@ -103,6 +106,29 @@ describe("followedSide：主区换到另一边的一条时跟过去", () => {
   });
 });
 
+describe("openedSince / nextOpened：重挂不算打开，收起的卡片与节照旧收着", () => {
+  it("换到另一条才记一个号；换成「没开」、原样不变都不记", () => {
+    const start = { id: null, opened: 0 };
+    const a = nextOpened(start, "a");
+    deepStrictEqual(a, { id: "a", opened: 1 });
+    strictEqual(nextOpened(a, "a"), a);
+    deepStrictEqual(nextOpened(a, null), { id: null, opened: 1 });
+    deepStrictEqual(nextOpened(nextOpened(a, null), "a"), { id: "a", opened: 2 });
+  });
+  it("认领过的号没变（进设置再回、切边重挂）：不展开", () => {
+    strictEqual(openedSince(3, 3, "keep"), false);
+    strictEqual(openedSince(3, 3, "reveal"), false);
+  });
+  it("号比认领过的新：展开", () => {
+    strictEqual(openedSince(3, 4, "keep"), true);
+  });
+  it("没认领过：落盘的卡片只认本次启动后真打开过的；不落盘的节第一次挂上就照办", () => {
+    strictEqual(openedSince(undefined, 0, "keep"), false);
+    strictEqual(openedSince(undefined, 2, "keep"), true);
+    strictEqual(openedSince(undefined, 0, "reveal"), true);
+  });
+});
+
 describe("parseSide", () => {
   it("只认两个值", () => {
     strictEqual(parseSide("local"), "local");
@@ -185,5 +211,34 @@ describe("团队卡片的开合记忆", () => {
     for (let i = 0; i < TEAM_FOLDS_LIMIT + 5; i += 1) folds = setTeamFolded(folds, `team:${i}`, true);
     strictEqual(folds.length, TEAM_FOLDS_LIMIT);
     strictEqual(folds[0], "team:5");
+  });
+});
+
+describe("侧栏接线（读源码）：收起的记忆、记着的一边、多选", () => {
+  const sidebar = readSource(new URL("./Sidebar.tsx", import.meta.url));
+  const between = (from: string, to: string): string => sidebar.slice(sidebar.indexOf(from), sidebar.indexOf(to, sidebar.indexOf(from)));
+  it("团队卡片：展开只认打开号（openedSince，keep），认领号记在组件外，重挂不算打开", () => {
+    const card = between("function LinkedCard(", "\n}\n");
+    ok(card.includes('openedSince(revealedOpen.get(props.cardKey), props.opened, "keep")'));
+    ok(card.includes("revealedOpen.set(props.cardKey, props.opened);"));
+    ok(card.includes("}, [props.opened]);"));
+    ok(!card.includes("}, [props.activeRemote]);"), "又按「打开的是哪条」在挂上时展开");
+    ok(sidebar.includes("const revealedOpen = new Map<string, number>();"));
+    ok(!/function LinkedCard[\s\S]*?useRef<.*revealed/.test(card));
+  });
+  it("共享节：同一套打开号（reveal），重挂不再把用户折上的节与组打开", () => {
+    const section = between("function SharedSection(", "\nfunction ");
+    ok(section.includes('openedSince(revealedOpen.get(SHARED_SECTION_FOLD_KEY), props.opened, "reveal")'));
+    ok(section.includes("if (!due || snapshot"));
+  });
+  it("本机工作区组：认主区真正放着的那条，不认被设置盖住时清空的高亮", () => {
+    ok(sidebar.includes("const openedLocal = session.sessionId ?? session.opened?.id ?? null;"));
+    ok(sidebar.includes("}, [openedLocal, openedLocalWorkspace]);"));
+    ok(!sidebar.includes("}, [openId, openWorkspaceId]);"));
+  });
+  it("打开号由一直挂着的 Sidebar 记（nextOpened），传给共享节与每张卡片", () => {
+    ok(sidebar.includes("if (remoteOpened.id !== props.remoteChat.activeId) setRemoteOpened(nextOpened(remoteOpened, props.remoteChat.activeId));"));
+    ok(sidebar.includes("opened={remoteOpened.opened}"));
+    strictEqual([...sidebar.matchAll(/opened=\{props\.opened\}/g)].length, 3);
   });
 });

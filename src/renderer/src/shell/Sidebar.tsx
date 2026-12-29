@@ -64,7 +64,7 @@ import {
   type SidebarInterconnectLayout,
   type UsagePetPref,
 } from "@shared/settings";
-import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, myRunStates, shownSide, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
+import { activeKeyOf, activeSideOf, followedSide, linkedMarks, localMarks, looseCardKey, looseCards, myRunStates, nextOpened, openedSince, shownSide, teamCardKey, teamCardsOn, type SidebarSide } from "./sidebar-interconnect.ts";
 import { useSidebarSide, useTeamFolded } from "./use-sidebar-interconnect.ts";
 import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "../features/settings/settings-tabs.ts";
 import { describeList } from "../features/chat/load-state.ts";
@@ -326,10 +326,15 @@ export function Sidebar(props: {
    * 只在打开的会话（或它的归属）变的时候展开一次：之后用户再把它折上，尊重用户。
    */
   const openWorkspaceId = session.sessions.find((m) => m.id === openId)?.workspaceId ?? null;
+  // 认主区真正放着的那条，不认高亮：盖上设置时高亮清空、关掉又回来，那不是「打开」
+  const openedLocal = session.sessionId ?? session.opened?.id ?? null;
+  const openedLocalWorkspace = session.sessions.find((m) => m.id === openedLocal)?.workspaceId ?? null;
   useEffect(() => {
-    if (openWorkspaceId === null) return;
-    setGroups((current) => unfoldGroup(current, foldKeyForWorkspace(openWorkspaceId)));
-  }, [openId, openWorkspaceId]);
+    if (openedLocalWorkspace === null) return;
+    setGroups((current) => unfoldGroup(current, foldKeyForWorkspace(openedLocalWorkspace)));
+  }, [openedLocal, openedLocalWorkspace]);
+  const [remoteOpened, setRemoteOpened] = useState({ id: props.remoteChat.activeId, opened: 0 });
+  if (remoteOpened.id !== props.remoteChat.activeId) setRemoteOpened(nextOpened(remoteOpened, props.remoteChat.activeId));
 
   // 互联的团队卡片与「分开看」的两段切换：互联开着、至少一个团队才有；否则侧栏和没有团队时一模一样
   const interconnectOn = useFeature("interconnect");
@@ -990,6 +995,7 @@ export function Sidebar(props: {
                 snapshot={remote}
                 groups={groups}
                 onGroups={setGroups}
+                opened={remoteOpened.opened}
                 onRetry={(ref) => api.remote.retry(ref).then((next) => setRemote(next))}
               />
             )}
@@ -1775,6 +1781,8 @@ function SharedSection(props: {
   snapshot: RemoteSnapshot | "loading";
   groups: SidebarGroupState;
   onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
+  /** 主区打开远程会话的次数（openedSince）：重挂时没变，就不再展开用户收起的 */
+  opened: number;
   onRetry: (ref: { host: string; dir: string }) => Promise<void>;
   /** 主对话区正开着哪条远程会话（标题、滚进视野）与打开 / 新开它 */
   chat: RemoteChatNav;
@@ -1834,7 +1842,9 @@ function SharedSection(props: {
   const activeId = props.chat.activeId;
   const { onGroups } = props;
   useEffect(() => {
-    if (snapshot === "loading" || activeId === null) return undefined;
+    const due = openedSince(revealedOpen.get(SHARED_SECTION_FOLD_KEY), props.opened, "reveal");
+    revealedOpen.set(SHARED_SECTION_FOLD_KEY, props.opened);
+    if (!due || snapshot === "loading" || activeId === null) return undefined;
     const workspace = snapshot.workspaces.find((w) => w.sessions.some((s) => s.id === activeId));
     if (workspace === undefined) return undefined;
     const wsKey = foldKeyForShared(workspace.host, workspace.dir);
@@ -1842,7 +1852,7 @@ function SharedSection(props: {
     const frame = requestAnimationFrame(() => document.querySelector(`[data-remote-id="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" }));
     return () => cancelAnimationFrame(frame);
     // 只认「打开的是哪条」：快照每 5 秒推一次，不能每次都把用户折上的组再打开
-  }, [activeId]);
+  }, [activeId, props.opened]);
   // 打开着的那条在快照里的标题：变了就告诉主对话区（新开的会话第一句发出去后，快照里才有它和它的标题）
   const { onTitle } = props.chat;
   const activeTitle =
@@ -1934,7 +1944,7 @@ function SharedSection(props: {
                 props.cards ? (
                   // 认不出团队的互联电脑（不该出现，出现了也不丢）：每台一张卡片，标题是它的名字（组头上原来写的那一个）
                   looseCards(group.workspaces.map((item) => item.workspace)).map((card) => (
-                    <LinkedCard key={card.host} cardKey={looseCardKey(card.host)} title={card.host} icon="server" members={card.workspaces} activeRemote={props.active.remote}>
+                    <LinkedCard key={card.host} cardKey={looseCardKey(card.host)} title={card.host} icon="server" members={card.workspaces} activeRemote={props.active.remote} opened={props.opened}>
                       {card.workspaces.map(sharedGroup)}
                     </LinkedCard>
                   ))
@@ -1947,6 +1957,7 @@ function SharedSection(props: {
                   team={group.team}
                   members={group.workspaces.map((item) => item.workspace)}
                   activeRemote={props.active.remote}
+                  opened={props.opened}
                   onNote={(message) => (message === null ? setNoteState(null) : setNote(message))}
                   onChanged={props.onChanged}
                   onAdded={setJustAdded}
@@ -2012,11 +2023,14 @@ function SharedNaming(props: { flow: ReturnType<typeof useNewSharedFlow> }) {
   );
 }
 
+/** 每张卡片 / 共享节认领过的打开号（openedSince）。放在组件外：卡片重挂时还记得 */
+const revealedOpen = new Map<string, number>();
+
 /**
  * 互联里一张卡片：一个团队的全部（团队一行、它的电脑上的工作区与会话、「我的全部」、「队友」、没起名的工作区）都在这一张里，
  * 本机的工作区不进任何卡片。卡片的底吃进侧栏两侧的留白，里面的字和本机的行在同一条线上（.team-card）；卡片里不再套框。
  * 团队一行与工作区组头同一套几何（开合格、名字、悬停才出的动作），收起后只剩这一行：名字，右端是整个团队合起来的运行态与新留言数。
- * 开合按卡片记在这台电脑上，重启后还在；主区打开了卡片里的一条会话时展开一次
+ * 开合按卡片记在这台电脑上，重启后还在；主区打开了卡片里的一条会话时展开一次（openedSince），重挂不算打开
  */
 function LinkedCard(props: {
   cardKey: string;
@@ -2025,6 +2039,7 @@ function LinkedCard(props: {
   /** 这张卡片里的共享工作区：收起时合计它们的运行态与留言 */
   members: readonly RemoteWorkspace[];
   activeRemote: string | null;
+  opened: number;
   acts?: React.ReactNode;
   /** 团队一行下面、工作区上面的一行（团队里就地起名新建的工作区） */
   below?: React.ReactNode;
@@ -2035,9 +2050,10 @@ function LinkedCard(props: {
   const seen = useRemoteSeenBook();
   const holdsActive = props.activeRemote !== null && props.members.some((workspace) => workspace.sessions.some((item) => item.id === props.activeRemote));
   useEffect(() => {
-    if (holdsActive && folded) setFolded(false);
-    // 只认「打开的是哪条」：之后用户再收起，尊重用户
-  }, [props.activeRemote]);
+    const due = openedSince(revealedOpen.get(props.cardKey), props.opened, "keep");
+    revealedOpen.set(props.cardKey, props.opened);
+    if (due && holdsActive && folded) setFolded(false);
+  }, [props.opened]);
   const marks = folded ? linkedMarks(props.members, (workspace, item) => remoteUnread(item, seen.get(seenKeyOf(workspace, item)), item.id === props.activeRemote)) : null;
   const toggle = (): void => setFolded(!folded);
   return (
@@ -2074,6 +2090,7 @@ function TeamGroup(props: {
   team: CloudTeam;
   members: readonly RemoteWorkspace[];
   activeRemote: string | null;
+  opened: number;
   onNote: (message: string | null) => void;
   onChanged: () => void;
   onAdded: (key: string) => void;
@@ -2091,6 +2108,7 @@ function TeamGroup(props: {
       icon="layers"
       members={props.members}
       activeRemote={props.activeRemote}
+      opened={props.opened}
       below={<SharedNaming flow={flow} />}
       acts={
         <Menu

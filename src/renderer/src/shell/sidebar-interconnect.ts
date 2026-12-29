@@ -130,3 +130,20 @@ export function setTeamFolded(folds: readonly string[], key: string, folded: boo
   const rest = folds.filter((each) => each !== key);
   return (folded ? [...rest, key] : rest).slice(-TEAM_FOLDS_LIMIT);
 }
+
+/**
+ * 主区每打开一条远程会话记一个号（opened，从 0 起，换到「什么都没开」不记）；侧栏里一处（一张卡片、共享节）
+ * 认领过的号是 handled。号比认领过的新才算「刚打开了一条」，这时才替用户展开收着的那处。
+ * 重挂（进设置再回、切本机 / 互联）号没变，用户收起的照旧收着。
+ * 从没认领过：开合不落盘的（共享节）第一次挂上就照办；落盘的（团队卡片）只认本次启动后真打开过的。
+ */
+export function openedSince(handled: number | undefined, opened: number, firstMount: "reveal" | "keep"): boolean {
+  if (handled === undefined) return firstMount === "reveal" || opened > 0;
+  return opened > handled;
+}
+
+/** 主区放着的远程会话换了（换成另一条才算，换成「没开」不算）：号加一 */
+export function nextOpened(prev: { id: string | null; opened: number }, id: string | null): { id: string | null; opened: number } {
+  if (prev.id === id) return prev;
+  return { id, opened: id === null ? prev.opened : prev.opened + 1 };
+}
