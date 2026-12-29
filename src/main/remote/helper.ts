@@ -2553,18 +2553,30 @@ def link_dir(home, link_id):
     return os.path.join(mirrors_root(home), link_id)
 
 
-def read_link_strict(directory, link_id):
-    # 不在 = None；在却读不出、不是一个对象：失败。mirror-state 回 not-found 客户端就会 mirror-link 重建，盖掉原件
+def read_link_strict(directory, link_id, code="unreadable-file"):
+    # 不在 = None；在却读不出、不是一个对象：失败。mirror-state 回 not-found 客户端就会 mirror-link 重建，盖掉原件。
+    # 要据此删副本、收评论的命令用 code="unreadable"：主人那一行据它说「那边的副本坏了、原样留着」
     try:
         with open(os.path.join(directory, "link.json"), "r", encoding="utf-8") as handle:
             value = json.load(handle)
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
-        raise unreadable_file("mirrors/" + link_id + "/link.json")
+        raise HelperError(code, unreadable_file("mirrors/" + link_id + "/link.json").message)
     if not isinstance(value, dict):
-        raise unreadable_file("mirrors/" + link_id + "/link.json")
+        raise HelperError(code, unreadable_file("mirrors/" + link_id + "/link.json").message)
     return value
+
+
+def link_dir_present(directory, link_id):
+    # 不在（或不是文件夹）= False；stat 出的别的错不当成不在：据此要连评论一起删
+    try:
+        st = os.stat(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        raise HelperError("unreadable", "~/.orbita-shared/mirrors/" + link_id + " could not be read; it was left as it is")
+    return stat.S_ISDIR(st.st_mode)
 
 
 def owned_link(home, link_id, owner_id):
@@ -2878,14 +2890,16 @@ def cmd_mirror_remove(args):
     sids = require_session_ids(args)
     known = require_known(args)
     sweep_mirror_trash(home)
-    try:
-        directory, _link = owned_link(home, link_id, owner)
-    except HelperError as error:
-        if error.code == "not-found":
-            return {"removed": [], "linkMissing": True}
-        raise
+    directory = link_dir(home, link_id)
+    link = read_link_strict(directory, link_id, "unreadable")
+    if link is None:
+        return {"removed": [], "linkMissing": True}
+    if link.get("ownerId") != owner:
+        raise HelperError("refused", "this link belongs to someone else")
     with NotesLock(home):
         with LinkLock(directory):
+            if read_link_strict(directory, link_id, "unreadable") is None:
+                return {"removed": [], "linkMissing": True}
             park = referred_sids(directory, sids)
             check_known(home, link_id, set(sids), park, known)
             parked = drop_link_comments(home, link_id, set(sids), park, owner)
@@ -2912,12 +2926,12 @@ def cmd_mirror_unlink(args):
     known = require_known(args)
     sweep_mirror_trash(home)
     directory = link_dir(home, link_id)
-    if not os.path.isdir(directory):
+    if not link_dir_present(directory, link_id):
         with NotesLock(home):
             check_known(home, link_id, None, frozenset(), known)
             parked = drop_link_comments(home, link_id, None, frozenset(), owner)
         return {"deleted": True, "existed": False, "parked": parked}
-    link = read_json_object(os.path.join(directory, "link.json"))
+    link = read_link_strict(directory, link_id, "unreadable")
     if link is not None and link.get("ownerId") != owner:
         raise HelperError("refused", "this link belongs to someone else")
     trash = os.path.join(mirrors_root(home), ".trash")
@@ -2926,6 +2940,9 @@ def cmd_mirror_unlink(args):
     parked = []
     with NotesLock(home):
         with LinkLock(directory):
+            link = read_link_strict(directory, link_id, "unreadable")
+            if link is not None and link.get("ownerId") != owner:
+                raise HelperError("refused", "this link belongs to someone else")
             if link is not None:
                 park = referred_sids(directory, all_session_ids(directory))
                 check_known(home, link_id, None, park, known)
@@ -6155,8 +6172,22 @@ def cmd_comment_import(args):
             done.append(ids[key])
         records.append(record)
     records.extend({"v": 1, "kind": "state", "note": nid, "thread": True, "state": "done", "by": me, "at": now} for nid in done)
+    people = read_people(home)
+    abouts = sorted(set(record["about"] for record in records if record["kind"] == "note"))
+
+    def addressable():
+        # 同 comment-post：删过的副本（.gone）上不落评论，锁外看一次、notes.lock 里再看一次（删副本也持着这把锁）
+        if any(comment_owner(home, people, ws, about, link_id, me) != me for about in abouts):
+            raise HelperError("unaddressable", "one of these copies was removed from this linked computer")
+
+    addressable()
+
+    def build(_notes):
+        addressable()
+        return records
+
     if records:
-        append_note_record(home, lambda _notes: records)
+        append_note_record(home, build)
     return {"ids": ids}
 
 
@@ -6175,7 +6206,8 @@ def read_parked(home, strict=False):
     # strict：要据此改写这份文件时，在却读不出、版本不认得就整条命令失败，不当成空写回去
     data = read_json_object(parked_path(home))
     if strict and (data is None or data.get("v") != 1) and os.path.lexists(parked_path(home)):
-        raise unreadable_file("parked-comments.json")
+        # unreadable：主人那一行据它说「那边的一份记录坏了、原样留着」；挪开过的评论只记在这一份里，读不出就不知道这条副本有没有，什么都不删
+        raise HelperError("unreadable", unreadable_file("parked-comments.json").message)
     raw = data.get("notes") if data is not None and data.get("v") == 1 else None
     out = []
     for obj in raw if isinstance(raw, list) else []:
@@ -6240,7 +6272,7 @@ def cmd_comment_collect(args):
     owner = require_person_id(args)
     sids = None if args.get("sessionIds") is None else require_session_ids(args)
     directory = link_dir(home, link_id)
-    link = read_json_object(os.path.join(directory, "link.json"))
+    link = read_link_strict(directory, link_id, "unreadable")
     if link is not None and link.get("ownerId") != owner:
         raise HelperError("refused", "this link belongs to someone else")
     referred = sorted(referred_sids(directory, all_session_ids(directory) if sids is None else sids)) if link is not None else []

@@ -134,6 +134,98 @@ async function linkWithComment(): Promise<string> {
   return join(shared(), "mirrors", LINK);
 }
 
+describe("link.json 在却读不出：停止共享、收回评论、删副本都失败（unreadable），什么都不动", { skip: POSIX_ONLY }, () => {
+  for (const [what, damage] of [
+    ["写到一半的 JSON", async (path: string) => writeFile(path, '{"linkId": "lk-')],
+    ["不是一个对象", async (path: string) => writeFile(path, "[]")],
+    ["一个文件夹占着这个名字", async (path: string) => rm(path).then(() => mkdir(path))],
+  ] as const) {
+    test(what, async () => {
+      const directory = await linkWithComment();
+      const linkJson = join(directory, "link.json");
+      await damage(linkJson);
+      const notes = await notesBytes();
+      assert.match(notes, /这里看看/);
+      assert.match(failed(await run("comment-collect", { identityId: ME, linkId: LINK }), "unreadable"), /link\.json/);
+      failed(await run("comment-collect", { identityId: ME, linkId: LINK, sessionIds: [COPY] }), "unreadable");
+      failed(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: [] }), "unreadable");
+      failed(await run("mirror-unlink", { identityId: ME, linkId: LINK }), "unreadable");
+      failed(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: [] }), "unreadable");
+      assert.ok(await exists(join(directory, "sessions", `${COPY}.meta.json`)), "the copy stays");
+      assert.ok(!(await exists(join(directory, "sessions", `${COPY}.gone`))), "nothing marked gone");
+      assert.equal(await notesBytes(), notes, "comments stay where they are");
+      assert.ok(!(await exists(join(shared(), "parked-comments.json"))), "nothing parked");
+      const trash = await readdir(join(shared(), "mirrors", ".trash")).catch(() => []);
+      assert.deepEqual(trash, []);
+    });
+  }
+
+  test("在锁里再读一次：停止共享等着 notes.lock 的时候 link.json 坏了，同样拒、目录不动", async () => {
+    const directory = await linkWithComment();
+    const ids = ((ok(await run("comment-collect", { identityId: ME, linkId: LINK }))["notes"] as { id: string }[]) ?? []).map((note) => note.id);
+    const holder = holdNotesLock();
+    try {
+      await holder.held;
+      const pending = run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await writeFile(join(directory, "link.json"), '{"linkId": "lk-');
+      holder.release();
+      failed(await pending, "unreadable");
+      assert.ok(await exists(join(directory, "sessions", `${COPY}.meta.json`)));
+      assert.match(await notesBytes(), /这里看看/);
+    } finally {
+      holder.kill();
+    }
+  });
+
+  test("对照：读得出就照常收、照常删；关联目录根本不在算删过", async () => {
+    const directory = await linkWithComment();
+    const collected = ok(await run("comment-collect", { identityId: ME, linkId: LINK }));
+    assert.deepEqual(collected["referred"], [COPY]);
+    const ids = (collected["notes"] as { id: string }[]).map((note) => note.id);
+    assert.equal(ids.length, 1);
+    ok(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids }));
+    assert.ok(!(await exists(directory)));
+    assert.deepEqual(ok(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: [] }))["existed"], false);
+  });
+});
+
+describe("comment-import 与 comment-post 同一道：删过的副本（.gone）不收", { skip: POSIX_ONLY }, () => {
+  const entry = (key: string) => ({ key, about: COPY, text: "本机写的", anchor: ANCHOR, at: 1 });
+
+  test("副本删过：import 拒（unaddressable），一条都不写；副本还没传上来、没删过：照收", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    const imported = ok(await run("comment-import", { identityId: ME, linkId: LINK, entries: [entry("0123456789abcdef")] }));
+    assert.equal(Object.keys(imported["ids"] as object).length, 1, "before the copy is uploaded the owner may already bring comments");
+    ok(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: [...(await noteIds())] }));
+    assert.ok(await exists(join(shared(), "mirrors", LINK, "sessions", `${COPY}.gone`)));
+    const before = await notesBytes();
+    failed(
+      await run("comment-post", { identityId: ME, workspaceId: WS, about: COPY, link: LINK, text: "x", anchor: ANCHOR }),
+      "unaddressable",
+    );
+    failed(await run("comment-import", { identityId: ME, linkId: LINK, entries: [entry("1123456789abcdef")] }), "unaddressable");
+    assert.equal(await notesBytes(), before);
+  });
+
+  test("在锁里再看一次：import 等着 notes.lock 的时候副本被删了，同样拒", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    const holder = holdNotesLock();
+    try {
+      await holder.held;
+      const pending = run("comment-import", { identityId: ME, linkId: LINK, entries: [entry("2123456789abcdef")] });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await mkdir(join(shared(), "mirrors", LINK, "sessions"), { recursive: true });
+      await writeFile(join(shared(), "mirrors", LINK, "sessions", `${COPY}.gone`), "");
+      holder.release();
+      failed(await pending, "unaddressable");
+      assert.doesNotMatch(await notesBytes(), /本机写的/);
+    } finally {
+      holder.kill();
+    }
+  });
+});
+
 /** 在一个 python 进程里直接调助手的 stop_subs_of 与 sub_offer（起真的回合要 ps 认得出包装进程，这里只看它们怎么读名单） */
 const IN_PROCESS = String.raw`import json, os, sys
 ns = {"__name__": "orbita_helper", "__file__": sys.argv[1]}
