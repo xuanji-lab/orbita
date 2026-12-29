@@ -3026,7 +3026,7 @@ export const zh: Messages = {
       failedAuth: (host) => `${lead(host)}上的 Claude Code 登录失效了`,
       failed: (host) => `${lead(host)}上这一轮失败了`,
       notStarted: (host) => `${lead(host)}上没能开始`,
-      unconfirmed: (host) => `没能确认${spaced(host)}上开始了；跑了结果也不回到这里，点开看那条会话`,
+      unconfirmed: "没能确认开始；结果不回这里，点开看那条会话",
       gone: (host) => `这台设备上已经没有${trail(host)}`,
       stoppedByAgent: "智能体停了它",
       stop: "停下",
