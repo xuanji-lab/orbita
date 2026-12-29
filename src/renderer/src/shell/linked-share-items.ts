@@ -3,7 +3,7 @@
  * sessionLinkKey）。上传、停止共享、连不上时等连上再删，都与工作区共享同一条路（remote-setup:link-workspace / unlink-workspace）。
  * 这里只拼菜单项（纯函数，可测）；状态与副作用在 use-session-menu.ts。
  */
-import { isMirroredSession, sessionLinkKey } from "../../../shared/cloud-mirror.ts";
+import { isStandaloneSession, sessionLinkKey } from "../../../shared/cloud-mirror.ts";
 import { workspacesByTeam, type CloudTeams } from "../../../shared/remote-team.ts";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
 import type { CloudComputer, CloudLinkView } from "@shared/remote-setup";
@@ -68,7 +68,7 @@ export function linkedShareOffered(input: {
 }): boolean {
   const { meta } = input;
   if (input.link !== undefined) return true;
-  if (!isMirroredSession(meta, sessionLinkKey(meta.id), null)) return false;
+  if (!isStandaloneSession(meta)) return false;
   if (input.remote === null || input.remote === "loading") return false;
   if (input.inSharedWorkspace) return false;
   if (meta.kind === "chat" && input.chatTargets > 0) return false;

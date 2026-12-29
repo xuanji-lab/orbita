@@ -81,12 +81,7 @@ export function shareScope(input: {
 }): ShareScope | null {
   const link = writingLink(input);
   if (link === null) return null;
-  const links = input.links.map((entry) => ({
-    localWorkspaceId: entry.localWorkspaceId,
-    linkId: entry.linkId,
-    computerId: entry.computerId,
-    pendingUnlink: entry.state === "pending-unlink",
-  }));
+  const links = input.links.map(copyLinkOfView);
   const lines: ShareScopeLine[] = [];
   const seen = new Set<string>();
   const localIds = [

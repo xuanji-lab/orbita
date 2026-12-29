@@ -1,4 +1,4 @@
-import { referredByLink } from "../../shared/cloud-mirror.ts";
+import { copyLinkOfView, referredByLink } from "../../shared/cloud-mirror.ts";
 import type { RemoteNoteState } from "../../shared/remote-notes.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
@@ -84,17 +84,7 @@ export function fixtureKeptTick(deps: FixtureKeptDeps): () => Promise<void> {
         const owner = fixtureMeOn(view.computerName);
         return owner === null
           ? []
-          : [
-              {
-                localWorkspaceId: view.localWorkspaceId,
-                linkId: view.linkId,
-                computerId: view.computerId,
-                host: view.computerName,
-                cloudWorkspaceId: view.cloudWorkspaceId,
-                owner,
-                pendingUnlink: view.state === "pending-unlink",
-              },
-            ];
+          : [{ ...copyLinkOfView(view), host: view.computerName, owner }];
       });
       const metas = await deps.metas();
       const live = new Map<string, string>();

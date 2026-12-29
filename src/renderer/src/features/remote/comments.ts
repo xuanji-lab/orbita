@@ -419,10 +419,7 @@ export function referredTargetsOf(
   snapshot: RemoteSnapshot | null | "loading",
 ): { link: CloudLinkView; workspace: RemoteWorkspace }[] {
   if (meta === undefined || snapshot === null || snapshot === "loading") return [];
-  const byLink = referredByLink(
-    metas,
-    links.map((link) => ({ localWorkspaceId: link.localWorkspaceId, linkId: link.linkId, pendingUnlink: link.state === "pending-unlink" })),
-  );
+  const byLink = referredByLink(metas, links.map(copyLinkOfView));
   return links.flatMap((link) => {
     if (link.state === "pending-unlink" || byLink.get(link.localWorkspaceId)?.has(meta.id) !== true) return [];
     const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);

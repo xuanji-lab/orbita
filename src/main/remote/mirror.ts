@@ -25,11 +25,10 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   copyLinksOf,
-  isMirroredSession,
   isReferableSession,
+  isStandaloneSession,
   linkedOpenOnSend,
   MIRROR_FILES_MAX,
-  mirrorWorkspaceOf,
   MIRROR_OWNER_ONLINE_MS,
   openableOnSend,
   parseMirrorFilesIndex,
@@ -38,8 +37,8 @@ import {
   sessionLinkKey,
   sessionOfLinkKey,
   type MirrorFilesIndex,
+  type CopyLink,
   type MirrorSource,
-  type ReferenceLinkAt,
 } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
@@ -717,11 +716,12 @@ export class MirrorService {
     return out;
   }
 
-  private referenceLinks(): ReferenceLinkAt[] {
+  private referenceLinks(): CopyLink[] {
     return [...this.runtimes.values()].map((rt) => ({
       localWorkspaceId: rt.link.localWorkspaceId,
       linkId: rt.link.linkId,
       computerId: rt.link.computerId,
+      cloudWorkspaceId: rt.link.cloudWorkspaceId,
       pendingUnlink: rt.link.pendingUnlink,
     }));
   }
@@ -912,16 +912,12 @@ export class MirrorService {
     }
   }
 
-  /** 单独共享一条会话之前：它在、能单独成一份副本、没有随所在的工作区（或放进的工作区）共享着 */
+  /** 单独共享一条会话之前：它在、能单独成一份副本、此刻没有副本在别的关联里（随所在的工作区、或放进的工作区共享着） */
   private async singleProblem(sessionId: string): Promise<string | null> {
     const meta = (await this.deps.sessions.list()).find((candidate) => candidate.id === sessionId);
     if (meta === undefined) return `no local session ${sessionId}`;
-    if (!isMirroredSession(meta, sessionLinkKey(sessionId), null)) return "only a root session can be shared on its own";
-    const workspaceId = mirrorWorkspaceOf(meta);
-    const own = workspaceId === null ? undefined : this.runtimes.get(workspaceId);
-    if (own !== undefined && !own.link.pendingUnlink && isMirroredSession(meta, own.link.localWorkspaceId, own.link.linkId)) {
-      return "this session is already shared with its workspace";
-    }
+    if (!isStandaloneSession(meta)) return "only a root session can be shared on its own";
+    if (this.ownLinks(meta).size > 0) return "this session is already shared with its workspace";
     return null;
   }
 

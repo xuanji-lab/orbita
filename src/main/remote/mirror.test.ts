@@ -2483,7 +2483,7 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
     assert.deepEqual(await cloudIds(workspace), [S2]);
     assert.deepEqual(await cloudIds(single), [S1]);
     assert.ok(!h.requests.some((request) => request.includes('"cmd":"mirror-push"') && request.includes(workspace) && request.includes(`"sessionId":"${S1}"`)), "S1 从没随工作区的关联推过");
-    const links = ((await loadRemoteConfig(h.configPath))?.links ?? []).map((link) => ({ localWorkspaceId: link.localWorkspaceId, linkId: link.linkId, computerId: link.computerId, pendingUnlink: link.pendingUnlink }));
+    const links = ((await loadRemoteConfig(h.configPath))?.links ?? []).map((link) => ({ localWorkspaceId: link.localWorkspaceId, linkId: link.linkId, computerId: link.computerId, cloudWorkspaceId: link.cloudWorkspaceId, pendingUnlink: link.pendingUnlink }));
     const target = (await h.store.list()).find((entry) => entry.id === S1);
     assert.ok(target !== undefined && links.length === 2);
     const metas = await h.store.list();
