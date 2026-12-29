@@ -11,10 +11,19 @@ import type { RemoteAgentChoice } from "../../shared/remote-agent.ts";
 import type { RemoteSendResult, RemoteSessionRef, RemoteStopResult, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { ChannelStore } from "../channel/store.ts";
-import type { TurnOutcome } from "../remote/turns.ts";
+import type { TurnStarts } from "../remote/chat-service.ts";
 import { createInterconnectSwitch } from "../remote/interconnect-switch.ts";
 import { HandoffWatcher } from "./watcher.ts";
-import { HANDOFF_SENDING_GRACE_MS, HandoffService, pickOwnModel, validEnginePicks, type HandoffCloud, type LinkedClaudeCode } from "./service.ts";
+import {
+  HANDOFF_SENDING_GRACE_MS,
+  HANDOFF_UNCONFIRMED_MS,
+  HandoffService,
+  pickOwnModel,
+  validEnginePicks,
+  type HandoffCloud,
+  type HandoffTurnOutcome,
+  type LinkedClaudeCode,
+} from "./service.ts";
 
 const NOTICE_MS = 24 * 60 * 60_000;
 import { HandoffStore } from "./store.ts";
@@ -67,7 +76,7 @@ class FakeCloud implements HandoffCloud {
   claudeOn = new Map<string, LinkedClaudeCode | null>();
   claudeAsked: string[] = [];
   stopped: { ref: RemoteSessionRef; turnId: string }[] = [];
-  outcomes = new Map<string, TurnOutcome>();
+  outcomes = new Map<string, HandoffTurnOutcome>();
   asked: string[] = [];
   nextSend: RemoteSendResult | null = null;
   /** nextSend 回失败时，助手那边其实已经起了这一轮（cmd_start 先起进程、回话超时） */
@@ -78,6 +87,8 @@ class FakeCloud implements HandoffCloud {
   /** 互联电脑账本：每条会话起过的回合 */
   ledger = new Map<string, string[]>();
   ledgerDown = false;
+  /** 给了就照它回（那边说不准、那台已移走、起不来留了原因……），不看 ledger / ledgerDown */
+  ledgerAnswer: TurnStarts | null = null;
   ledgerAsked = 0;
   /** 发出去、回合起来之后（回之前）跑一下：拿来在这一刻弄坏本机的写 */
   afterStart: (() => Promise<void>) | null = null;
@@ -110,15 +121,18 @@ class FakeCloud implements HandoffCloud {
     const hook = this.afterStart;
     return (hook === null ? Promise.resolve() : hook()).then(() => ({ started: true as const, turnId }));
   }
-  startedTurns(ref: RemoteSessionRef): Promise<readonly string[] | null> {
+  startedTurns(ref: RemoteSessionRef): Promise<TurnStarts> {
     this.ledgerAsked += 1;
-    return Promise.resolve(this.ledgerDown ? null : (this.ledger.get(ref.sessionId) ?? []));
+    if (this.ledgerAnswer !== null) return Promise.resolve(this.ledgerAnswer);
+    if (this.ledgerDown) return Promise.resolve({ kind: "unreachable", detail: "ssh: connect timed out" });
+    const turns = (this.ledger.get(ref.sessionId) ?? []).map((turnId) => ({ turnId, notStarted: null }));
+    return Promise.resolve({ kind: "listed", turns, attempts: [], windowAge: null, exhaustive: true });
   }
   stop(ref: RemoteSessionRef, turnId: string): Promise<RemoteStopResult> {
     this.stopped.push({ ref, turnId });
     return Promise.resolve(this.nextStop);
   }
-  outcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome> {
+  outcome(ref: RemoteSessionRef, turnId: string): Promise<HandoffTurnOutcome> {
     this.asked.push(turnId);
     if (this.hostDown.has(ref.host)) return Promise.resolve({ state: "unreachable", detail: "ssh: connect timed out" });
     return Promise.resolve(this.outcomes.get(turnId) ?? { state: "running" });
@@ -1124,16 +1138,23 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     });
   }
 
-  it("新交接回 offline、账本里确实没有那一轮：过了宽限才删，删之前不重发", async () => {
+  it("新交接回 offline、读全了的账本里确实没有那一轮：宽限里留着，过了宽限以「没起来」失败收尾、原因交回给模型，不删、不重发", async () => {
     const svc = service();
     cloud.nextSend = { started: false, failure: "offline", detail: "ssh: connect timed out" };
     const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
     assert.equal(outcome.ok, false);
     await svc.checkAll(true);
-    assert.equal((await svc.views(PARENT)).length, 1, "宽限里还留着");
+    assert.deepEqual((await svc.views(PARENT)).map((view) => view.state), ["running"], "宽限里还留着");
     clock += HANDOFF_SENDING_GRACE_MS + 1;
-    await svc.checkAll(true);
-    assert.deepEqual(await svc.views(PARENT), []);
+    assert.equal(await svc.checkAll(true), false, "收了尾就不再占着看守");
+    const [view] = await svc.views(PARENT);
+    assert.equal(view?.state, "failed");
+    assert.equal(view?.failure?.code, "not-started");
+    assert.match(view?.failure?.detail ?? "", /no record of this turn starting/);
+    assert.equal(reports().length, 1);
+    assert.equal(reports()[0]?.message.kind, "failed");
+    assert.match(reports()[0]?.message.text ?? "", /did not start: the linked computer has no record/);
+    assert.match(reports()[0]?.message.text ?? "", /start a new hand-off/);
     assert.equal(cloud.sent.length, 1);
   });
 
@@ -1206,8 +1227,11 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     clock += HANDOFF_SENDING_GRACE_MS;
     await restarted.checkAll(true);
     assert.deepEqual(
-      (await restarted.views(PARENT)).map((view) => view.title),
-      ["起了"],
+      (await restarted.views(PARENT)).map((view) => [view.title, view.state, view.failure?.code]),
+      [
+        ["起了", "running", undefined],
+        ["没起来", "failed", "not-started"],
+      ],
     );
   });
 
@@ -1232,7 +1256,7 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     assert.deepEqual((await restarted.views(PARENT)).map((view) => [view.title, view.state]), [["起了", "running"]]);
   });
 
-  it("续的那一轮没起来：过了宽限回到发之前，可以再续；问不到账本就一直等着，不猜", async () => {
+  it("续的那一轮没起来：问不到账本就一直等着，不猜；问到了、读全了也没有，以「没起来」失败收尾，可以再续", async () => {
     const svc = service();
     const id = await doneOne(svc);
     const sessionId = cloud.sent[0]?.ref.sessionId ?? "";
@@ -1246,10 +1270,14 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     assert.equal(await restarted.checkAll(true), true);
     assert.equal((await restarted.reply(PARENT, id, "再跑一组", "user")).ok, false);
     assert.equal(cloud.sent.length, 2);
+    assert.equal((await restarted.views(PARENT))[0]?.state, "done", "问不到：停在发之前的样子，不当没起来");
+    assert.equal((await onDisk(id))?.["sending"] !== undefined, true);
     cloud.ledgerDown = false;
     assert.equal(await restarted.checkAll(true), false);
     assert.deepEqual(cloud.asked, ["turn-1"], "账本里只有发之前那一轮：不当成新起的");
-    assert.equal((await restarted.views(PARENT))[0]?.state, "done");
+    assert.equal((await restarted.views(PARENT))[0]?.state, "failed");
+    assert.equal((await restarted.views(PARENT))[0]?.failure?.code, "not-started");
+    assert.match(reports().at(-1)?.message.text ?? "", /reply_subsession with this id would try again/);
     assert.equal((await onDisk(id))?.["sending"], undefined);
     assert.equal((await restarted.reply(PARENT, id, "再跑一组", "user")).ok, true);
     assert.equal(cloud.sent.length, 3);
@@ -1257,7 +1285,7 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
 });
 
 describe("起没起来还说不准的交接", () => {
-  it("停不了、查得到：说清楚还在确认，不拿占位的回合 id 去停", async () => {
+  it("查得到：说清楚还在确认、什么时候不再等；停：不拿占位的回合 id 去停那边，停下这边的看守、放出名额，说清楚那边可能还在跑", async () => {
     const svc = service();
     cloud.afterStart = () => Promise.reject(new Error("进程在这里没了"));
     await assert.rejects(svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" }));
@@ -1265,12 +1293,229 @@ describe("起没起来还说不准的交接", () => {
     cloud.ledgerDown = true;
     const restarted = service();
     const id = (await restarted.views(PARENT))[0]?.id ?? "";
-    const stopped = await restarted.handle(PARENT, { action: "stop", handoffId: id });
-    assert.equal(stopped.ok, false);
-    assert.deepEqual(cloud.stopped, []);
     const status = await restarted.handle(PARENT, { action: "status", handoffId: id });
     assert.equal(status.ok, true);
-    if (status.ok) assert.match(status.text, /could not confirm whether a turn started/);
+    if (status.ok) {
+      assert.match(status.text, /could not confirm whether a turn started/);
+      assert.match(status.text, /10 minutes after sending, it stops waiting/);
+    }
+    const stopped = await restarted.handle(PARENT, { action: "stop", handoffId: id });
+    assert.equal(stopped.ok, true, stopped.ok ? "" : stopped.error);
+    if (stopped.ok) assert.match(stopped.text, /nothing was stopped there; if one did start, it may still be running/);
+    assert.deepEqual(cloud.stopped, []);
     assert.deepEqual(cloud.asked, []);
+    assert.equal((await restarted.views(PARENT))[0]?.state, "stopped");
+    assert.equal(await restarted.hasRunning(), false);
+  });
+});
+
+describe("发出去了、说不准起没起来：三种回答不折在一起", () => {
+  async function lostStart(svc: HandoffService): Promise<string> {
+    cloud.nextSend = { started: false, failure: "spawn", detail: "turn failed to start" };
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+    const id = (await svc.views(PARENT))[0]?.id;
+    assert.ok(id !== undefined);
+    return id;
+  }
+  const listed = (patch: Partial<Extract<TurnStarts, { kind: "listed" }>> = {}): TurnStarts => ({ kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true, ...patch });
+
+  it("那边记了 start 却没起来：当场以 not-started 失败收尾，原因是那边的原话，check_handoff 也这么说", async () => {
+    const svc = service();
+    const id = await lostStart(svc);
+    cloud.ledgerAnswer = listed({ turns: [{ turnId: "0123456789ab", notStarted: "claude not found (tried PATH)" }] });
+    assert.equal(await svc.checkAll(true), false);
+    const view = (await svc.views(PARENT))[0];
+    assert.equal(view?.state, "failed");
+    assert.deepEqual(view?.failure, { code: "not-started", detail: "claude not found (tried PATH)" });
+    assert.match(reports()[0]?.message.text ?? "", /did not start: claude not found/);
+    const status = await svc.handle(PARENT, { action: "status", handoffId: id });
+    assert.ok(status.ok);
+    if (status.ok) assert.match(status.text, /failed \(it did not start on the linked computer: claude not found/);
+    assert.deepEqual(cloud.asked, [], "没有回合可问");
+  });
+
+  it("那边起不来留了原因的那一次：算这一笔；比这一笔还早的那次（那边量到的时长更长）不算", async () => {
+    const svc = service();
+    await lostStart(svc);
+    clock += 30_000;
+    cloud.ledgerAnswer = listed({ attempts: [{ age: 45_000, failed: "an earlier send failed" }] });
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running", "更早那次留下的原因不安到这一笔头上");
+    cloud.ledgerAnswer = listed({ attempts: [{ age: 45_000, failed: "an earlier send failed" }, { age: 20_000, failed: "runner pipe closed" }] });
+    await svc.checkAll(true);
+    assert.deepEqual((await svc.views(PARENT))[0]?.failure, { code: "not-started", detail: "runner pipe closed" });
+  });
+
+  it("那边还在起（attempt 没有原因）：宽限过了也等，不当没起来；读全的账本在宽限里没有它也等", async () => {
+    const svc = service();
+    await lostStart(svc);
+    cloud.ledgerAnswer = listed();
+    clock += HANDOFF_SENDING_GRACE_MS - 1;
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+    cloud.ledgerAnswer = listed({ attempts: [{ age: 1_000, failed: null }] });
+    clock += 60_000;
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+  });
+
+  it("老助手从 transcript 列出来的（不算读全）里没有它：过了宽限也说不准，不当没起来", async () => {
+    const svc = service();
+    await lostStart(svc);
+    clock += HANDOFF_SENDING_GRACE_MS * 2;
+    cloud.ledgerAnswer = listed({ exhaustive: false });
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+  });
+
+  it("账本只读了尾部、尾部没盖到这一笔发出的时候：说不准，不当没起来", async () => {
+    const svc = service();
+    await lostStart(svc);
+    clock += HANDOFF_SENDING_GRACE_MS * 2;
+    cloud.ledgerAnswer = listed({ windowAge: 30_000 });
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+    cloud.ledgerAnswer = listed({ windowAge: HANDOFF_SENDING_GRACE_MS * 3 });
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.failure?.code, "not-started");
+  });
+
+  it("那边说不准（unknown / 老助手）：一直留着、不删，每笔单独退避；发出去满 10 分钟（假钟）以 unconfirmed 收尾，说那边可能跑了", async () => {
+    const svc = service();
+    await lostStart(svc);
+    const sentAt = clock;
+    cloud.ledgerAnswer = { kind: "unknown", detail: "ledger.jsonl: [Errno 13] Permission denied" };
+    let asks = cloud.ledgerAsked;
+    for (let minute = 1; minute < 10; minute += 1) {
+      clock = sentAt + minute * 60_000;
+      await svc.checkAll(false);
+      assert.equal((await svc.views(PARENT))[0]?.state, "running", `第 ${minute} 分钟`);
+    }
+    assert.ok(cloud.ledgerAsked - asks < 9, `退避了：9 分钟里问了 ${cloud.ledgerAsked - asks} 次`);
+    asks = cloud.ledgerAsked;
+    clock = sentAt + HANDOFF_UNCONFIRMED_MS - 1;
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running", "差 1 毫秒还在等");
+    clock = sentAt + HANDOFF_UNCONFIRMED_MS;
+    assert.equal(await svc.checkAll(false), false, "到点那一问不被退避挡掉");
+    const view = (await svc.views(PARENT))[0];
+    assert.equal(view?.state, "failed");
+    assert.deepEqual(view?.failure, { code: "unconfirmed", detail: "ledger.jsonl: [Errno 13] Permission denied" });
+    assert.match(reports()[0]?.message.text ?? "", /may still have run there/);
+    const open = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "再来", brief: "b" });
+    assert.equal(open.ok, true, "名额放出来了");
+  });
+
+  it("问不到（连不上）：不算说不准，10 分钟后也不收尾；记连不上、按电脑退避；连上了清掉", async () => {
+    const svc = service();
+    await lostStart(svc);
+    cloud.ledgerDown = true;
+    const sentAt = clock;
+    for (let minute = 1; minute <= 15; minute += 1) {
+      clock = sentAt + minute * 60_000;
+      await svc.checkAll(false);
+    }
+    const view = (await svc.views(PARENT))[0];
+    assert.equal(view?.state, "running");
+    assert.equal(view?.unreachableSince, sentAt + 60_000);
+    assert.ok(cloud.ledgerAsked < 15, `退避了：15 分钟里问了 ${cloud.ledgerAsked} 次`);
+    cloud.ledgerDown = false;
+    cloud.ledger.set(cloud.sent[0]?.ref.sessionId ?? "", ["turn-9"]);
+    await svc.checkAll(true);
+    const back = (await svc.views(PARENT))[0];
+    assert.equal(back?.unreachableSince, null);
+    assert.equal(back?.state, "running");
+    assert.deepEqual(cloud.asked, ["turn-9"]);
+  });
+
+  it("那台电脑从设置里移走了：sending 的那一笔与在跑的那一条都以 gone 收尾、放出名额，不再问", async () => {
+    const svc = service();
+    await startOne(svc, "在跑的");
+    await lostStart(svc);
+    cloud.ledgerAnswer = { kind: "gone", detail: 'the linked computer "gpubox" is no longer set up in this app' };
+    cloud.outcomes.set("turn-1", { state: "gone", detail: 'the linked computer "gpubox" is no longer set up in this app' });
+    assert.equal(await svc.checkAll(true), false);
+    assert.deepEqual(
+      (await svc.views(PARENT)).map((view) => [view.title, view.state, view.failure?.code]),
+      [
+        ["在跑的", "failed", "gone"],
+        ["t", "failed", "gone"],
+      ],
+    );
+    assert.equal(reports().length, 2);
+    assert.ok(reports().every((event) => /can no longer be checked/.test(event.message.text)));
+  });
+
+  it("没起来的新交接：不能用 reply 续（那边没有会话），叫模型另起一条", async () => {
+    const svc = service();
+    const id = await lostStart(svc);
+    cloud.ledgerAnswer = listed({ turns: [{ turnId: "0123456789ab", notStarted: "boom" }] });
+    await svc.checkAll(true);
+    const replied = await svc.reply(PARENT, id, "再试", "model");
+    assert.equal(replied.ok, false);
+    if (!replied.ok) assert.match(replied.error, /never started .* Start a new hand-off/);
+    assert.equal(cloud.sent.length, 1);
+  });
+});
+
+describe("互联关着时发起 / 续交接", () => {
+  it("关着：起交接当场拒，同其他过闸的调用一样说互联关了；不记账、不占名额、不发", async () => {
+    const interconnect = createInterconnectSwitch(false);
+    const svc = new HandoffService({
+      store: new HandoffStore(join(dir, "handoffs.json")),
+      cloud,
+      channels,
+      sessions: { readMeta: (id) => Promise.resolve(metas.get(id) ?? null), recordPath: (id) => join(dir, "sessions", `${id}.jsonl`) },
+      broadcastChannel: (event) => channelEvents.push(event),
+      broadcast: (event) => events.push(event),
+      interconnect,
+      now: () => clock,
+    });
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+    if (!outcome.ok) {
+      assert.match(outcome.error, /Interconnect is turned off \(Settings › Features\)/);
+      assert.match(outcome.error, /Nothing was started/);
+      assert.doesNotMatch(outcome.error, /Do not hand it off again/);
+    }
+    assert.deepEqual(await svc.views(PARENT), []);
+    assert.equal(await svc.hasRunning(), false);
+    assert.equal(cloud.sent.length, 0);
+    interconnect.set(true);
+    const id = await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    await svc.checkAll(true);
+    interconnect.set(false);
+    const replied = await svc.reply(PARENT, id, "再跑一组", "user");
+    assert.equal(replied.ok, false);
+    if (!replied.ok) assert.match(replied.error, /Interconnect is turned off/);
+    const stored = JSON.parse(await readFile(join(dir, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown }[] };
+    assert.equal(stored.handoffs[0]?.sending, undefined, "续也不记那一笔");
+    assert.equal(cloud.sent.length, 1);
+  });
+
+  it("助手答了话、说没起（notStarted）：当场撤掉那一笔、照原因说没起来；没带 notStarted 的 spawn 仍按说不准留着", async () => {
+    const svc = service();
+    cloud.nextSend = { started: false, failure: "spawn", detail: "助手报错（unreadable-file）：workspaces.json exists but could not be read", notStarted: true };
+    const refused = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) {
+      assert.match(refused.error, /workspaces\.json exists but could not be read/);
+      assert.doesNotMatch(refused.error, /could not confirm/);
+    }
+    assert.deepEqual(await svc.views(PARENT), []);
+    cloud.nextSend = { started: false, failure: "spawn", detail: "turn failed to start" };
+    await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal((await svc.views(PARENT)).length, 1);
+  });
+
+  it("发的半路被总开关挡下（gateExecutor 根本没起 ssh）：确定没起来，当场撤掉那一笔，不说「没法确认」", async () => {
+    const svc = service();
+    cloud.nextSend = { started: false, failure: "offline", detail: "ssh transport failed (unknown): Interconnect is turned off (Settings › Features)" };
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+    if (!outcome.ok) assert.doesNotMatch(outcome.error, /could not confirm/);
+    assert.deepEqual(await svc.views(PARENT), []);
   });
 });

@@ -1,0 +1,387 @@
+/**
+ * 发出去了、回话丢了的交接：生产的看守（按它自己的节拍排定时器）+ 生产的交接服务 + 真的对话区服务 + 真的助手。
+ * 互联电脑由测试进程在临时 home 下扮演，ssh 换成本机 sh；本机的钟与看守的定时器是假的，助手那边的钟是真的，
+ * 「那边已经过了多久」靠把账本里的 t 往前改来摆。
+ */
+import { afterEach, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ChannelEvent } from "../../shared/agent-ipc.ts";
+import type { HandoffView } from "../../shared/handoff.ts";
+import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import type { CloudProbe } from "../../shared/remote-setup.ts";
+import type { SessionMeta } from "../../shared/session.ts";
+import { ChannelStore } from "../channel/store.ts";
+import { RemoteChatService } from "../remote/chat-service.ts";
+import type { RemoteConfig } from "../remote/config.ts";
+import { NO_NOTES } from "../remote/notes.ts";
+import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
+import { addRemoteWorkspace } from "../remote/workspaces.ts";
+import { realHandoffCloud } from "./cloud.ts";
+import { HANDOFF_CHECK_MS, HandoffService } from "./service.ts";
+import { HandoffStore } from "./store.ts";
+import { HandoffWatcher } from "./watcher.ts";
+
+const ME_ID = testPersonId("a");
+const HOST = "团队电脑";
+const PARENT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+const USABLE: CloudProbe = {
+  reachable: true,
+  me: null,
+  people: [],
+  home: "/home/team",
+  claudePath: "/home/team/.local/bin/claude",
+  python3: true,
+  os: "linux",
+  loginDirs: [{ dir: "/home/team/.claude", state: "usable", expiresAt: null }],
+  loginDir: { dir: "/home/team/.claude", state: "usable", expiresAt: null },
+};
+
+function parentMeta(): SessionMeta {
+  return {
+    id: PARENT,
+    title: "论文复现",
+    titleSource: "derived",
+    stats: null,
+    cwd: "/repo",
+    workspaceId: null,
+    providerId: "p",
+    modelId: "m",
+    thinkingLevel: "off",
+    piSessionFile: null,
+    pinned: false,
+    archived: false,
+    recentQueries: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+/** start 这一次怎么回：照常 / 那边起了、回话在路上丢了 / 根本没送到 */
+type StartReply = "normal" | "lost" | "never-sent";
+
+const TRANSPORT_LOST: SshExecResult = { code: 255, stdout: "", stderr: "Connection reset by peer", timedOut: false, spawnError: null };
+
+interface Bench {
+  rig: TestRig;
+  local: string;
+  service: HandoffService;
+  watcher: HandoffWatcher;
+  events: ChannelEvent[];
+  config: { current: RemoteConfig };
+  configReadable: { current: boolean };
+  startReply: { current: StartReply };
+  oldHelper: { current: boolean };
+  /** turn-starts 真的送到助手的次数 */
+  asks: () => number;
+  clock: { now: number };
+  /** 排着的下一次（看守自己排的毫秒数）：本机的钟拨过去、跑它，等这一轮问完 */
+  tick: () => Promise<number>;
+  pendingMs: () => number | null;
+  view: () => Promise<HandoffView | undefined>;
+  cleanup: () => Promise<void>;
+}
+
+async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
+  const rig = await makeTestRig();
+  const local = await mkdtemp(join(tmpdir(), "orbita-handoff-watch-"));
+  const workDir = join(rig.home, "proj");
+  await mkdir(workDir, { recursive: true });
+  await nameOnRig(rig, ME_ID, "Alex");
+  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
+  // 不写会话文件的 claude：一直跑到测试放它走（$HOME/release），再回一句带状态行的 result
+  const claudePath = claude === "hold" ? join(rig.fakeBin, "claude") : join(rig.root, "no-such-dir", "claude");
+  if (claude === "hold") {
+    await writeFile(
+      claudePath,
+      [
+        "#!/bin/sh",
+        "cat > /dev/null",
+        'echo \'{"type":"system","subtype":"init"}\'',
+        'while [ ! -f "$HOME/release" ]; do sleep 0.05; done',
+        'printf \'%s\\n\' \'{"type":"result","subtype":"success","is_error":false,"result":"三组都跑完了\\nORBITA-STATUS: done"}\'',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await chmod(claudePath, 0o755);
+  }
+  const config = { current: { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: ME_ID, name: "Alex" } }], links: [] } as RemoteConfig };
+  const configReadable = { current: true };
+  const startReply = { current: "lost" as StartReply };
+  const oldHelper = { current: false };
+  let asks = 0;
+  const exec = async (request: SshExecRequest): Promise<SshExecResult> => {
+    const call = helperRequestOf(request);
+    if (call?.cmd === "turn-starts") asks += 1;
+    if (call?.cmd === "start" && startReply.current === "never-sent") return TRANSPORT_LOST;
+    if (call?.cmd === "start" && startReply.current === "lost") {
+      await rig.exec(request);
+      return TRANSPORT_LOST;
+    }
+    if (call?.cmd === "turn-starts" && oldHelper.current) {
+      return { code: 0, stdout: `${JSON.stringify({ ok: false, error: { code: "unknown-command", message: "unknown cmd: turn-starts" } })}\n`, stderr: "", timedOut: false, spawnError: null };
+    }
+    return rig.exec(request);
+  };
+  const snapshot: RemoteSnapshot = {
+    workspaces: [{ id: "ws-000000000001", host: HOST, dir: workDir, name: "ddpm", me: ME_ID, connection: { status: "online", syncedAt: 1 }, sessions: [], notes: NO_NOTES }],
+  };
+  const chat = new RemoteChatService({
+    exec,
+    loadConfig: () => Promise.resolve(config.current),
+    configReadable: () => Promise.resolve(configReadable.current),
+    getSnapshot: () => snapshot,
+    requestSidebarSync: () => undefined,
+    intervalMs: 30,
+  });
+  const clock = { now: 1_800_000_000_000 };
+  const events: ChannelEvent[] = [];
+  let watcher: HandoffWatcher | null = null;
+  const service = new HandoffService({
+    store: new HandoffStore(join(local, "handoffs.json")),
+    cloud: realHandoffCloud({ listing: () => Promise.resolve({ workspaces: snapshot.workspaces }), chat, probe: () => Promise.resolve(USABLE) }),
+    channels: new ChannelStore(join(local, "channels")),
+    sessions: { readMeta: (id) => Promise.resolve(id === PARENT ? parentMeta() : null), recordPath: (id) => join(local, `${id}.jsonl`) },
+    broadcastChannel: (event) => events.push(event),
+    broadcast: () => undefined,
+    onRunning: () => watcher?.ensure(),
+    now: () => clock.now,
+  });
+  let inFlight: Promise<boolean> = Promise.resolve(false);
+  const watched = {
+    checkAll: (force: boolean): Promise<boolean> => {
+      inFlight = service.checkAll(force);
+      return inFlight;
+    },
+  };
+  const timers: { run: () => void; ms: number }[] = [];
+  watcher = new HandoffWatcher(watched, {
+    set: (run, ms) => {
+      const handle = { run, ms };
+      timers.push(handle);
+      return handle;
+    },
+    clear: (handle) => {
+      const at = timers.indexOf(handle as { run: () => void; ms: number });
+      if (at >= 0) timers.splice(at, 1);
+    },
+  });
+  const tick = async (): Promise<number> => {
+    const next = timers.shift();
+    if (next === undefined) throw new Error("the watcher has nothing scheduled");
+    clock.now += next.ms;
+    next.run();
+    await inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+    return next.ms;
+  };
+  return {
+    rig,
+    local,
+    service,
+    watcher,
+    events,
+    config,
+    configReadable,
+    startReply,
+    oldHelper,
+    asks: () => asks,
+    clock,
+    tick,
+    pendingMs: () => timers[0]?.ms ?? null,
+    view: async () => (await service.views(PARENT))[0],
+    cleanup: async () => {
+      watcher?.stop();
+      // 还捏着的假 claude 放走，等包装进程收完尾再删目录：不留孤儿进程
+      await writeFile(join(rig.home, "release"), "").catch(() => undefined);
+      const ledgerPath = join(rig.home, ".orbita-shared", "ledger.jsonl");
+      const count = (text: string, kind: string): number => text.split(`"kind": "${kind}"`).length - 1;
+      await waitFor(async () => {
+        const text = await readFile(ledgerPath, "utf8").catch(() => "");
+        return count(text, "turn") >= count(text, "start");
+      }, 10_000, "回合收尾").catch(() => undefined);
+      await rig.cleanup();
+      await rm(local, { recursive: true, force: true });
+    },
+  };
+}
+
+const LEDGER = (bench: Bench): string => join(bench.rig.home, ".orbita-shared", "ledger.jsonl");
+
+/** 那边的钟上已经过了 ms：把这条会话在账本里的 t 往前改 */
+async function ageLedger(bench: Bench, sessionId: string, ms: number): Promise<void> {
+  const lines = (await readFile(LEDGER(bench), "utf8")).split("\n").filter((line) => line.trim() !== "");
+  const aged = lines.map((line) => {
+    const entry = JSON.parse(line) as { sessionId?: string; t?: number };
+    return entry.sessionId === sessionId && typeof entry.t === "number" ? JSON.stringify({ ...entry, t: entry.t - ms }) : line;
+  });
+  await writeFile(LEDGER(bench), `${aged.join("\n")}\n`, "utf8");
+}
+
+async function ledgerKinds(bench: Bench, sessionId: string): Promise<string[]> {
+  const text = await readFile(LEDGER(bench), "utf8").catch(() => "");
+  return text
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as { sessionId?: string; kind?: string })
+    .filter((entry) => entry.sessionId === sessionId)
+    .map((entry) => entry.kind ?? "");
+}
+
+async function startLost(bench: Bench): Promise<{ id: string; sessionId: string }> {
+  const outcome = await bench.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+  assert.equal(outcome.ok, false, "回话丢了：不说起来了");
+  if (!outcome.ok) assert.match(outcome.error, /could not confirm whether a turn started/);
+  const view = await bench.view();
+  assert.ok(view !== undefined, "记录留着");
+  return { id: view.id, sessionId: view.sessionId };
+}
+
+const childReports = (events: readonly ChannelEvent[]): Extract<ChannelEvent, { type: "message" }>["message"][] =>
+  events.flatMap((event) => (event.type === "message" && event.message.from === "child" ? [event.message] : []));
+
+describe("回话丢了的交接，按看守的真实节拍问真的助手", { skip: POSIX_ONLY }, () => {
+  let bench: Bench | null = null;
+  beforeEach(() => {
+    bench = null;
+  });
+  afterEach(async () => {
+    await bench?.cleanup();
+  });
+
+  test("那边起了、迟迟没有会话文件（start 早过了 60 秒）：+60 秒、+120 秒都还在跟，不删、不重发；做完照常交回", async () => {
+    const b = (bench = await makeBench("hold"));
+    const { sessionId } = await startLost(b);
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("start"), 10_000, "账本里有 start");
+    await ageLedger(b, sessionId, 90_000);
+    assert.equal(b.pendingMs(), HANDOFF_CHECK_MS, "看守第一问排在 +60 秒");
+    await b.tick();
+    assert.equal((await b.view())?.state, "running", "+60 秒还在跟");
+    await b.tick();
+    assert.equal((await b.view())?.state, "running", "+120 秒还在跟（不被当成没起来删掉）");
+    await b.tick();
+    const view = await b.view();
+    assert.equal(view?.state, "running", "过了宽限仍在跟");
+    const stored = JSON.parse(await readFile(join(b.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; turnId: string }[] };
+    assert.equal(stored.handoffs[0]?.sending, undefined, "认出了那一轮");
+    assert.match(stored.handoffs[0]?.turnId ?? "", /^[0-9a-f]{12}$/);
+    await assert.rejects(access(join(b.rig.home, ".claude", "projects")), "确实没有会话文件");
+    assert.deepEqual((await ledgerKinds(b, sessionId)).filter((kind) => kind === "start"), ["start"], "只起过一轮");
+    await writeFile(join(b.rig.home, "release"), "");
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("turn"), 10_000, "那一轮结束");
+    await b.tick();
+    assert.equal((await b.view())?.state, "done");
+    assert.deepEqual(childReports(b.events).map((message) => message.kind), ["done"]);
+  });
+
+  test("那边记了 start、claude 起不来：第一问就以「没起来」失败收尾，原因是那边的原话，交回给模型", async () => {
+    const b = (bench = await makeBench("missing"));
+    const { sessionId } = await startLost(b);
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("turn"), 10_000, "账本里有这一轮的收尾");
+    await b.tick();
+    const view = await b.view();
+    assert.equal(view?.state, "failed");
+    assert.equal(view?.failure?.code, "not-started");
+    assert.match(view?.failure?.detail ?? "", /No such file or directory/);
+    const [report] = childReports(b.events);
+    assert.equal(report?.kind, "failed");
+    assert.match(report?.text ?? "", /did not start: .*No such file or directory/);
+    assert.equal(await b.service.hasRunning(), false, "名额放出、看守停下");
+    assert.equal(b.pendingMs(), null);
+  });
+
+  test("根本没送到：宽限里一直在等（+60 秒），过了宽限（+120 秒）以「没起来」失败收尾，说那边没有记录", async () => {
+    const b = (bench = await makeBench("hold"));
+    b.startReply.current = "never-sent";
+    const { sessionId } = await startLost(b);
+    await b.tick();
+    assert.equal((await b.view())?.state, "running");
+    await b.tick();
+    const view = await b.view();
+    assert.equal(view?.state, "failed");
+    assert.equal(view?.failure?.code, "not-started");
+    assert.match(view?.failure?.detail ?? "", /no record of this turn starting/);
+    assert.deepEqual(await ledgerKinds(b, sessionId), []);
+  });
+
+  test("老助手（没有 turn-starts）、没有会话文件：说不准，不删、不当没起来；10 分钟到了以「说不准」失败收尾，说那边可能跑了", async () => {
+    const b = (bench = await makeBench("hold"));
+    b.oldHelper.current = true;
+    const { sessionId } = await startLost(b);
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("start"), 10_000, "账本里有 start");
+    await ageLedger(b, sessionId, 90_000);
+    const started = b.clock.now;
+    while (b.clock.now - started < 9 * 60_000) {
+      await b.tick();
+      assert.equal((await b.view())?.state, "running", `+${Math.round((b.clock.now - started) / 1000)} 秒还在等`);
+    }
+    for (let i = 0; i < 20 && (await b.view())?.state === "running"; i += 1) await b.tick();
+    const view = await b.view();
+    assert.equal(view?.state, "failed");
+    assert.equal(view?.failure?.code, "unconfirmed");
+    assert.ok(b.clock.now - started >= 10 * 60_000);
+    assert.match(childReports(b.events)[0]?.text ?? "", /may still have run there/);
+  });
+
+  test("账本读不了（那里是个目录）：说不准、每问一次退避一次；10 分钟到了以「说不准」失败收尾", async () => {
+    const b = (bench = await makeBench("hold"));
+    const { sessionId } = await startLost(b);
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("start"), 10_000, "账本里有 start");
+    const aside = `${LEDGER(b)}.aside`;
+    await rename(LEDGER(b), aside);
+    await mkdir(LEDGER(b));
+    try {
+      const started = b.clock.now;
+      let ticks = 0;
+      for (; ticks < 40 && (await b.view())?.state === "running"; ticks += 1) await b.tick();
+      const view = await b.view();
+      assert.equal(view?.state, "failed");
+      assert.equal(view?.failure?.code, "unconfirmed");
+      assert.match(view?.failure?.detail ?? "", /ledger\.jsonl/);
+      const waited = b.clock.now - started;
+      assert.ok(waited >= 10 * 60_000 && waited <= 11 * 60_000, `收尾在 ${waited} 毫秒`);
+      assert.ok(b.asks() < ticks, `退避：${ticks} 轮里只问了 ${b.asks()} 次`);
+    } finally {
+      await rm(LEDGER(b), { recursive: true, force: true });
+      await rename(aside, LEDGER(b));
+    }
+  });
+
+  test("助手答了话、拒在起进程之前（workspaces.json 坏了）：当场说没起来、带那边的原话，不记账、不叫模型别再交", async () => {
+    const b = (bench = await makeBench("hold"));
+    b.startReply.current = "normal";
+    await writeFile(join(b.rig.home, ".orbita-shared", "workspaces.json"), "{ damaged");
+    const outcome = await b.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+    assert.equal(outcome.ok, false);
+    if (!outcome.ok) {
+      assert.match(outcome.error, /could not start Claude Code \(.*workspaces\.json.*\)\. Nothing is running\./);
+      assert.doesNotMatch(outcome.error, /could not confirm|Do not hand it off again/);
+    }
+    assert.equal(await b.view(), undefined);
+    assert.equal(await b.service.hasRunning(), false);
+    assert.equal(b.pendingMs(), null, "看守没被叫起来");
+  });
+
+  test("那台互联电脑从设置里移走了（remote.json 读得清楚）：以「已移走」失败收尾、放出名额；remote.json 坏了时不算移走", async () => {
+    const b = (bench = await makeBench("hold"));
+    b.startReply.current = "never-sent";
+    await startLost(b);
+    const kept = b.config.current;
+    b.config.current = { hosts: [], links: [] };
+    b.configReadable.current = false;
+    for (let i = 0; i < 3; i += 1) await b.tick();
+    assert.equal((await b.view())?.state, "running", "读不清楚：不知道，不收尾");
+    b.configReadable.current = true;
+    for (let i = 0; i < 10 && (await b.view())?.state === "running"; i += 1) await b.tick();
+    const view = await b.view();
+    assert.equal(view?.state, "failed");
+    assert.equal(view?.failure?.code, "gone");
+    assert.equal(await b.service.hasRunning(), false);
+    b.config.current = kept;
+  });
+});

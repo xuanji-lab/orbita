@@ -93,10 +93,16 @@ export class LineStore {
   private readonly path: string | null;
   private readonly states = new Map<string, LineState>();
   private writing: Promise<void> = Promise.resolve();
+  private loaded = false;
 
-  /** null = 只在内存里 */
+  /** null = 只在内存里。文件第一次用到时才读：互联关着启动不碰它 */
   constructor(options: { path: string | null }) {
     this.path = options.path;
+  }
+
+  private load(): void {
+    if (this.loaded) return;
+    this.loaded = true;
     if (this.path === null) return;
     let raw: unknown;
     try {
@@ -114,15 +120,18 @@ export class LineStore {
   }
 
   get(computerId: string): LineState | null {
+    this.load();
     const state = this.states.get(computerId);
     return state === undefined ? null : { ...state, hostKeys: [...state.hostKeys], refused: [...state.refused] };
   }
 
   all(): ReadonlyMap<string, LineState> {
+    this.load();
     return this.states;
   }
 
   update(computerId: string, home: string, change: (state: LineState) => LineState): Promise<LineState> {
+    this.load();
     const before = this.states.get(computerId);
     const base = before !== undefined && before.home === home ? before : emptyLineState(home);
     const next = change({ ...base, hostKeys: [...base.hostKeys], refused: [...base.refused] });
@@ -131,6 +140,7 @@ export class LineStore {
   }
 
   remove(computerId: string): Promise<void> {
+    this.load();
     if (!this.states.delete(computerId)) return Promise.resolve();
     return this.save();
   }

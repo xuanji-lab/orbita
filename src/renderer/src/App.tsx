@@ -187,6 +187,8 @@ import type { PanelUsageKey } from "@shared/panel-usage";
 
 /** settings.features 缺席时的同一个空表：Context 值不因重渲染换引用 */
 const NO_FEATURES_SET: Readonly<Partial<Record<FeatureId, boolean>>> = {};
+/** 设置读回之前：互联当关着，不去问关联、团队，读回开着再问 */
+const FEATURES_UNKNOWN: Readonly<Partial<Record<FeatureId, boolean>>> = { interconnect: false };
 
 /**
  * App shell —— 设计系统的构图，不只是它的 token。
@@ -306,6 +308,8 @@ export function App() {
 
   /** 设置真的从主进程读回来了没有（读回之前手里是默认值，「看没看过引导」不能按它判） */
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  /** 功能开关的值已经知道了（读回了设置、读失败按默认、或主进程推来了新设置） */
+  const [featuresKnown, setFeaturesKnown] = useState(false);
   useEffect(() => {
     void refresh();
     // 读不到设置就用默认——主题是可以随时再选的，不值得为此让外壳起不来
@@ -315,13 +319,16 @@ export function App() {
         setSettings(loaded);
         setSettingsLoaded(true);
       })
-      .catch(() => setSettings(DEFAULT_SETTINGS));
+      .catch(() => setSettings(DEFAULT_SETTINGS))
+      .finally(() => setFeaturesKnown(true));
   }, [refresh]);
 
   useEffect(
     () =>
       api.agent.onEvent((event) => {
-        if (event.type === "settingsChanged") setSettings(event.settings);
+        if (event.type !== "settingsChanged") return;
+        setSettings(event.settings);
+        setFeaturesKnown(true);
       }),
     [],
   );
@@ -556,7 +563,7 @@ export function App() {
    */
   const [syncedSnapshot, setRemoteSnapshot] = useState<RemoteSnapshot | null | "loading">("loading");
   // 互联关着：各处入口照「没配互联」那样不出现，开着的远程会话收起；主进程那份快照留着，开回来就有
-  const interconnectOn = featureOn(settings, "interconnect");
+  const interconnectOn = featuresKnown && featureOn(settings, "interconnect");
   const remoteSnapshot = interconnectOn ? syncedSnapshot : null;
   useEffect(() => {
     if (interconnectOn) return;
@@ -1964,7 +1971,7 @@ export function App() {
   // 子会话不参与归档（子会话 PR4c 2.3：session.ts 的契约），角标按根会话数；聊天形态里数的是归档的聊天（侧栏那页列的就是它们）
   const archivedCount = (chatMode ? chatSessions(session.sessions) : rootSessions(session.sessions)).filter((m) => m.archived).length;
   const experimentalFeatures = settings.experimentalFeatures ?? {};
-  const features = settings.features ?? NO_FEATURES_SET;
+  const features = featuresKnown ? (settings.features ?? NO_FEATURES_SET) : FEATURES_UNKNOWN;
   // 「正在做」的插件草稿：agent 的 preview_plugin 扫过一个还没安装的文件夹时，按会话记下它的路径；
   // 正看着该会话就同时把右栏切到插件页（右栏版见 PluginDraftView）。这份只记在 renderer 内存里、只管「agent 预览时自动切右栏」；
   // 草稿本身是磁盘上的文件夹，用户中途离开 / 重开应用后回来的入口是插件页列表最上面的「正在做」组（主进程 plugin:drafts 扫出来）

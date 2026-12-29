@@ -2176,6 +2176,122 @@ def cmd_transcript(args):
     }
 
 
+TURN_ATTEMPT_STALE_MS = 60000
+TURN_ATTEMPTS_RETURNED = 20
+
+
+def turn_start_error(runs, turn_id, fallback):
+    try:
+        with open(os.path.join(runs, turn_id + ".err"), "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(400).strip()
+    except OSError:
+        text = ""
+    return clean_str(" ".join((text or fallback).split()), 300)
+
+
+def turn_log_last_line(runs, turn_id):
+    try:
+        path = os.path.join(runs, turn_id + ".log")
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - 2048))
+            lines = [line.strip() for line in handle.read().decode("utf-8", "replace").splitlines() if line.strip()]
+    except OSError:
+        return ""
+    return clean_str(lines[-1], 200) if lines else ""
+
+
+def turn_wrapper_alive(runs, turn_id):
+    try:
+        with open(os.path.join(runs, turn_id + ".pid"), "r", encoding="utf-8") as handle:
+            pid = int(json.load(handle).get("pid"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    return pid > 0 and pid_alive(pid)
+
+
+def cmd_turn_starts(args):
+    # 起了没起是事实：只看账本与 runs/，不要会话文件，也不按名册筛掉起的人。读不了 = unreadable，不当成「没有」
+    sid = args.get("sessionId")
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    home = os.path.expanduser("~")
+    now = int(time.time() * 1000)
+    path = os.path.join(shared_dir(home), "ledger.jsonl")
+    data = ""
+    truncated = False
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            if size > LEDGER_TAIL_BYTES:
+                handle.seek(size - LEDGER_TAIL_BYTES)
+                truncated = True
+            data = handle.read().decode("utf-8", "replace")
+    except FileNotFoundError:
+        data = ""
+    except OSError as error:
+        raise HelperError("unreadable", "ledger.jsonl: " + str(error)[:160])
+    starts = []
+    ended = {}
+    first_t = None
+    for line in data.splitlines():
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        t = obj.get("t")
+        if first_t is None and isinstance(t, (int, float)) and not isinstance(t, bool):
+            first_t = int(t)
+        turn_id = obj.get("turnId")
+        if obj.get("sessionId") != sid or not isinstance(turn_id, str) or TURN_ID_RE.match(turn_id) is None:
+            continue
+        if obj.get("kind") == "start":
+            starts.append(turn_id)
+        elif obj.get("kind") == "turn":
+            ended[turn_id] = obj.get("error")
+    runs = os.path.join(shared_dir(home), "runs", sid)
+    turns = []
+    for turn_id in starts[-MAX_TURNS_RETURNED:]:
+        entry = {"turnId": turn_id}
+        error = ended.get(turn_id)
+        # 包装进程记了 start、却没走到起 claude / 执行器那一步（.started 是起来之后才建的）
+        if isinstance(error, str) and error and not os.path.exists(os.path.join(runs, turn_id + ".started")):
+            entry["notStarted"] = turn_start_error(runs, turn_id, error)
+        turns.append(entry)
+    try:
+        names = os.listdir(runs)
+    except FileNotFoundError:
+        names = []
+    except OSError as error:
+        raise HelperError("unreadable", "runs/" + sid[:8] + "...: " + str(error)[:160])
+    started_ids = set(starts)
+    attempts = []
+    for name in names:
+        turn_id = name[:-5] if name.endswith(".json") else ""
+        if TURN_ID_RE.match(turn_id) is None or turn_id in started_ids:
+            continue
+        try:
+            age = max(0, now - int(os.path.getmtime(os.path.join(runs, name)) * 1000))
+        except OSError:
+            continue
+        failed = None
+        if os.path.exists(os.path.join(runs, turn_id + ".err")):
+            failed = turn_start_error(runs, turn_id, "the turn failed to start")
+        elif age > TURN_ATTEMPT_STALE_MS and not turn_wrapper_alive(runs, turn_id):
+            last = turn_log_last_line(runs, turn_id)
+            failed = "the turn runner never recorded a start" + (": " + last if last else "")
+        attempts.append({"turnId": turn_id, "age": age, "failed": failed})
+    attempts.sort(key=lambda entry: entry["age"])
+    return {
+        "now": now,
+        "turns": turns,
+        "windowAge": (now - first_t if first_t is not None else 0) if truncated else None,
+        "attempts": attempts[:TURN_ATTEMPTS_RETURNED],
+    }
+
+
 def cmd_tail(args):
     sid = args.get("sessionId")
     turn_id = clean_str(args.get("turnId"), 40)
@@ -9819,6 +9935,7 @@ def main():
         "stop": cmd_stop,
         "tail": cmd_tail,
         "transcript": cmd_transcript,
+        "turn-starts": cmd_turn_starts,
         "mirror-link": cmd_mirror_link,
         "mirror-state": cmd_mirror_state,
         "mirror-remove": cmd_mirror_remove,

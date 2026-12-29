@@ -5,7 +5,7 @@
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { readStoreFile } from "../store-file.ts";
 import { parseChannelMessage, type ChannelMessage } from "../../shared/channel.ts";
-import type { HandoffFailureCode, HandoffState } from "../../shared/handoff.ts";
+import { HANDOFF_FAILURE_CODES, type HandoffFailureCode, type HandoffState } from "../../shared/handoff.ts";
 import { isRemoteAgentChoice, type RemoteAgentChoice } from "../../shared/remote-agent.ts";
 
 export interface HandoffRecord {
@@ -102,7 +102,7 @@ function parseHandoffRecord(value: unknown): HandoffRecord | null {
       ? (() => {
           const code: unknown = Reflect.get(failureRaw, "code");
           const detail: unknown = Reflect.get(failureRaw, "detail");
-          return (code === "auth" || code === "failed") && typeof detail === "string" ? { code: code as HandoffFailureCode, detail } : undefined;
+          return (HANDOFF_FAILURE_CODES as readonly unknown[]).includes(code) && typeof detail === "string" ? { code: code as HandoffFailureCode, detail } : undefined;
         })()
       : undefined;
   const reportRaw = raw["report"];

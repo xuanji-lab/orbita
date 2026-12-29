@@ -185,7 +185,7 @@ import { ownKeyPathFor, ownSshKeyPath, personPublicKeys, setOwnSshKey } from "./
 import { MirrorService } from "./remote/mirror.ts";
 import { localOutputs, localOutputsDeps } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
-import { RemoteChatService } from "./remote/chat-service.ts";
+import { RemoteChatService, remoteConfigReadable } from "./remote/chat-service.ts";
 import { readLocalRefSource } from "./remote/linked-refs.ts";
 import { RemoteOutputsService } from "./remote/outputs.ts";
 import { RemoteReviewService } from "./remote/review.ts";
@@ -791,6 +791,7 @@ void app.whenReady().then(async () => {
   let subAgentModels: ((computerId: string) => Promise<AgentModels>) | null = null;
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
+    configReadable: () => remoteConfigReadable(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
     exec: routedExec,
     streamer: routedStreamer,

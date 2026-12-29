@@ -149,7 +149,7 @@ describe("互联关了：入口照「没配互联」那样不出现，设置 ›
   const pluginsView = read("./features/plugins/PluginsView.tsx");
   const pluginDetail = read("./features/plugins/PluginDetail.tsx");
   it("侧栏、输入框、会话菜单读的快照关着时是 null；开着的远程会话与抽屉收起", () => {
-    assert.match(app, /const interconnectOn = featureOn\(settings, "interconnect"\);\s*const remoteSnapshot = interconnectOn \? syncedSnapshot : null;/);
+    assert.match(app, /const interconnectOn = featuresKnown && featureOn\(settings, "interconnect"\);\s*const remoteSnapshot = interconnectOn \? syncedSnapshot : null;/);
     gated(app, /if \(interconnectOn\) return;/, "setRemoteChat(null);\n    setDrawerReading(null);", 120);
   });
   it("共享着的工作区标记：关着时一个都不算", () => {
