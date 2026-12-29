@@ -377,6 +377,8 @@ export function Menu(props: {
   // 内容，不先量就只能猜。这一步必须在浏览器绘制前做完，否则会看到菜单跳一下。
   // 搜索过滤改变行数时同样要重量——deps 里的 visible.length 就是为此
   const visible = filterMenuItems(props.items, query.trim().toLowerCase());
+  // 行数没变、某一行的字变长了（「共享中…」换成两行的失败原因）也得重量：面板被上一次量的高度封着，ResizeObserver 看不见
+  const labels = visible.map((item) => item.label).join("\n");
   useLayoutEffect(() => {
     if (!open) return;
     positionMenu();
@@ -389,6 +391,9 @@ export function Menu(props: {
       else menuRef.current?.focus();
     }
   }, [open, visible.length, positionMenu, props.searchable, isCard]);
+  useLayoutEffect(() => {
+    if (open) positionMenu();
+  }, [open, labels, positionMenu]);
 
   useEffect(() => {
     if (!open) return;
