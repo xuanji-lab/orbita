@@ -1333,6 +1333,10 @@ def cmd_list(args):
     out = {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "sessionEdits": True,
             "people": with_picture_removals(with_picture_times(home, with_picture_marks(people_list(people), marks)), picture_removals(roster)),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
+    # probe = 客户端在等的那几条会话（引用了它本机会话的）：逐条回在不在，不受名单上限影响。老客户端不带这个参数，就不回这个键
+    probe = args.get("probe")
+    if isinstance(probe, list):
+        out["probed"] = probe_sessions(home, [sid for sid in probe if is_uuid(sid)][:MAX_PROBED], dirs)
     if unreadable_subs:
         out["subsUnreadable"] = sorted(unreadable_subs)[:MAX_PROBED]
     # 名单里认不出、跳过了的条目数：没有就不带这个键
@@ -1344,6 +1348,76 @@ def cmd_list(args):
         if len(set(unreadable)) > MAX_UNREADABLE_LISTED:
             out["unreadableMore"] = True
     return out
+
+
+def probe_sessions(home, sids, dirs):
+    # 每条只看它自己的文件（agent/<id>/ 与每个 projects/<目录>/<id>.jsonl），不扫全部会话。口径同 list：
+    # present = 在、读得出、落在登记的工作区里（list 不到上限就会列出它）；unreadable = 在盘上却读不出或还没有 cwd；其余 gone
+    projects = os.path.join(home, ".claude", "projects")
+    try:
+        project_names = sorted(os.listdir(projects)) if dirs else []
+        projects_problem = False
+    except FileNotFoundError:
+        project_names = []
+        projects_problem = False
+    except OSError:
+        project_names = []
+        projects_problem = True
+    out = {}
+    for sid in sids:
+        state = agent_presence(home, sid, dirs)
+        if state is None:
+            state = claude_presence(projects, project_names, sid, dirs)
+            if state == "gone" and projects_problem:
+                state = "unreadable"
+        out[sid] = state
+    return out
+
+
+def agent_presence(home, sid, dirs):
+    # 不是 Orbita 自己的会话：None
+    try:
+        os.stat(agent_dir(home, sid))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unreadable"
+    info = agent_session_info(home, sid)
+    if info is None:
+        return "unreadable"
+    if workspace_of(info["dir"], dirs) is None:
+        return "gone"
+    try:
+        os.stat(os.path.join(agent_dir(home, sid), "log.jsonl"))
+    except FileNotFoundError:
+        return "gone"
+    except OSError:
+        return "unreadable"
+    return "present"
+
+
+def claude_presence(projects, project_names, sid, dirs):
+    unreadable = False
+    for project in project_names:
+        path = os.path.join(projects, project, sid + ".jsonl")
+        try:
+            size = os.stat(path).st_size
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unreadable = True
+            continue
+        try:
+            head_objs, _tail = read_windows(path, size)
+        except OSError:
+            unreadable = True
+            continue
+        cwd = pick_cwd(head_objs)
+        if cwd is None:
+            unreadable = True
+        elif workspace_of(cwd, dirs) is not None:
+            return "present"
+    return "unreadable" if unreadable else "gone"
 
 
 def agent_unreadable(home, dirs):

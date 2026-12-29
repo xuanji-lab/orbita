@@ -13,7 +13,7 @@ import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
 import { LocalTurns, type LocalTurnRef, type LocalTurnState } from "./local-turns.ts";
 import type { PersonPictureStore } from "./pictures.ts";
-import { syncRemote, type HostListing, type HostUnlisted } from "./source.ts";
+import { syncRemote, type HostListing, type HostProbed, type HostUnlisted } from "./source.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 import { ALWAYS_ON, interconnectActive, type InterconnectSwitch } from "./interconnect-switch.ts";
@@ -29,6 +29,8 @@ export interface HostListed {
   hostId: string;
   listing: readonly HostListing[];
   unlisted: HostUnlisted;
+  /** 这一轮逐条问的会话在不在（问了才有；老助手不答：null） */
+  probed: HostProbed | null;
 }
 
 /** IPC 层的实现里自己挡已销毁的 sender */
@@ -55,13 +57,16 @@ export interface RemoteServiceDeps {
   onHostReached?: (host: RemoteHostConfig) => void;
   /** 这一轮同步上了的那几台各自列出了什么、没同步上的是哪几台（at = 这一轮开始的时刻）；同步到一半关了互联的那一轮不报 */
   onHostsListed?: (listed: readonly HostListed[], at: number, failed: readonly string[]) => void;
+  /** 每一轮同步顺带逐条问的会话（键 = host.id）；不给 = 不问 */
+  probeIds?: () => Promise<ReadonlyMap<string, readonly string[]>>;
   /** 不给 = 一直开着 */
   interconnect?: InterconnectSwitch;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "interconnect">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "probeIds" | "interconnect">> & {
     exec: SshExecutor;
+    probeIds: () => Promise<ReadonlyMap<string, readonly string[]>>;
     onHostsListed: (listed: readonly HostListed[], at: number, failed: readonly string[]) => void;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     onHostReached: (host: RemoteHostConfig) => void;
@@ -116,6 +121,7 @@ export class RemoteService {
       onHostUnreachable: deps.onHostUnreachable ?? (() => undefined),
       onHostReached: deps.onHostReached ?? (() => undefined),
       onHostsListed: deps.onHostsListed ?? (() => undefined),
+      probeIds: deps.probeIds ?? (async () => new Map()),
       interconnect: deps.interconnect ?? ALWAYS_ON,
     };
     this.unwatchConfig = onRemoteConfigWritten(deps.configPath, () => {
@@ -335,15 +341,20 @@ export class RemoteService {
     }
     let next: RemoteSnapshot;
     const failures = new Map<string, RemoteHostFailure>();
-    const listed: { host: RemoteHostConfig; listing: readonly HostListing[]; unlisted: HostUnlisted }[] = [];
+    const listed: { host: RemoteHostConfig; listing: readonly HostListing[]; unlisted: HostUnlisted; probed: HostProbed | null }[] = [];
     const failedHosts: string[] = [];
     const now = this.deps.now();
     try {
+      const probe = await this.deps.probeIds().catch((error: unknown) => {
+        console.warn(`[remote] 取要逐条问的会话失败：${error instanceof Error ? error.message : String(error)}`);
+        return new Map<string, readonly string[]>();
+      });
       next = await syncRemote(this.deps.exec, {
         config,
         now,
         previous: this.snapshot ?? (await this.storedSnapshot(config)),
-        onHostSynced: (host, listing, unlisted) => listed.push({ host, listing, unlisted }),
+        probe,
+        onHostSynced: (host, listing, unlisted, probed) => listed.push({ host, listing, unlisted, probed }),
         onHostFailure: (host, failure) => {
           failedHosts.push(host.id);
           if (failure instanceof HelperTransportError && this.deps.interconnect.on()) this.deps.onHostUnreachable(host.id, { reason: failure.unreachable, detail: failure.detail });
@@ -372,7 +383,7 @@ export class RemoteService {
     // 同步到一半关了互联：这一轮的结果（多半是被挡下的「连不上」）不算数
     if (!this.deps.interconnect.on()) return this.snapshot;
     if (listed.length > 0 || failedHosts.length > 0) {
-      this.deps.onHostsListed(listed.map(({ host, listing, unlisted }) => ({ hostId: host.id, listing, unlisted })), now, failedHosts);
+      this.deps.onHostsListed(listed.map(({ host, listing, unlisted, probed }) => ({ hostId: host.id, listing, unlisted, probed })), now, failedHosts);
     }
     this.failures = failures;
     this.syncedAt = now;
