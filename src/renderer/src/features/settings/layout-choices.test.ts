@@ -65,19 +65,23 @@ function textsOf(spec: ThumbSpec): string[] {
 }
 
 describe("布局页签：三行、分组与显隐", () => {
-  test("互联开着：对话组（过程显示、状态卡）在前，侧栏组（互联在侧栏里）在后", () => {
-    assert.deepEqual(layoutGroups(true), [
+  test("互联开着、在团队里：对话组（过程显示、状态卡）在前，侧栏组（互联在侧栏里）在后", () => {
+    assert.deepEqual(layoutGroups({ interconnectOn: true, teamCount: 1 }), [
       { id: "chat", rows: ["processView", "chatStatus"] },
       { id: "sidebar", rows: ["sidebarInterconnect"] },
     ]);
   });
 
-  test("互联关着：侧栏那组整个不出现，另两行照旧", () => {
-    assert.deepEqual(layoutGroups(false), [{ id: "chat", rows: ["processView", "chatStatus"] }]);
+  test("互联关着（有团队也一样）、开着但不在任何团队里、团队名单还没读到：侧栏那组整个不出现，另两行照旧", () => {
+    const chatOnly = [{ id: "chat", rows: ["processView", "chatStatus"] }];
+    assert.deepEqual(layoutGroups({ interconnectOn: false, teamCount: 2 }), chatOnly);
+    assert.deepEqual(layoutGroups({ interconnectOn: true, teamCount: 0 }), chatOnly);
+    assert.deepEqual(layoutGroups({ interconnectOn: true, teamCount: null }), chatOnly);
   });
 
   test("页面按 layoutGroups 铺、按互联开关取值；不写页头说明句", () => {
-    assert.match(layoutView, /layoutGroups\(featureOn\(props\.settings, "interconnect"\)\)/);
+    assert.match(layoutView, /const teams = useTeams\(\);/);
+    assert.match(layoutView, /layoutGroups\(\{ interconnectOn: featureOn\(props\.settings, "interconnect"\), teamCount: teams === null \? null : teams\.teams\.length \}\)/);
     assert.doesNotMatch(layoutView, /Lead|lead|Info\b|info=/);
     assert.equal(Object.keys(zh.settings).includes("processViewInfo"), false);
     assert.equal(Object.keys(en.settings).includes("processViewInfo"), false);
@@ -253,7 +257,7 @@ describe("布局页签：用图选版式", () => {
     assert.match(layoutView, /<PicturedQuestion\b/);
     assert.match(layoutView, /name: choice\.name\(t\),\s*picture: <LayoutThumb spec=\{choice\.thumb\(t\)\} \/>/);
     assert.doesNotMatch(layoutView, /<SettingRow\b|<PictureCard\b|theme-card/);
-    assert.match(layoutView, /<SettingGroup /);
+    assert.doesNotMatch(layoutView, /<SettingGroup /);
   });
 
   test("过程显示三列、状态卡与互联在侧栏里各两列：列数就是选项数", () => {

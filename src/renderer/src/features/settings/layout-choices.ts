@@ -276,10 +276,14 @@ export interface LayoutGroup {
   rows: readonly LayoutRow[];
 }
 
-/** 页上的分组与行：先改对话的两行，再改侧栏的一行；互联关着时侧栏那组不出现 */
-export function layoutGroups(interconnectOn: boolean): readonly LayoutGroup[] {
+/**
+ * 页上的分组与行：先改对话的两行，再改侧栏的一行。侧栏那组只在互联开着、且至少在一个团队里时出现——
+ * 没有团队侧栏里就没有团队卡片，这一问无从谈起。teamCount 为 null = 团队名单还没读到：先不出，读到再出，不闪进闪出
+ */
+export function layoutGroups(input: { interconnectOn: boolean; teamCount: number | null }): readonly LayoutGroup[] {
   const chat: LayoutGroup = { id: "chat", rows: ["processView", "chatStatus"] };
-  return interconnectOn ? [chat, { id: "sidebar", rows: ["sidebarInterconnect"] }] : [chat];
+  const sidebar = input.interconnectOn && input.teamCount !== null && input.teamCount > 0;
+  return sidebar ? [chat, { id: "sidebar", rows: ["sidebarInterconnect"] }] : [chat];
 }
 
 /** 设置文件里两项的当前选中值；缺席按各自的出厂默认 */
