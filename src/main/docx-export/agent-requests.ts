@@ -21,6 +21,7 @@ import {
   type WorkspaceRootsSource,
 } from "../agent/session-roots.ts";
 import { isInside } from "../path-boundary.ts";
+import { oneLinePath } from "../../shared/name-chars.ts";
 import type { ChatFolders } from "../agent/chat-folders.ts";
 import type { DocxExporter } from "./export.ts";
 
@@ -103,14 +104,14 @@ async function resolveSource(raw: unknown, roots: readonly string[], base: strin
   const target = authorized.path;
 
   const info = await stat(target).catch(() => null);
-  if (info === null) return { error: `Source not found: ${raw}` };
+  if (info === null) return { error: `Source not found: ${oneLinePath(raw)}` };
   if (info.isFile()) {
     if (!/\.(?:md|markdown|tex)$/i.test(target)) {
       return { error: "The source must be a .md / .markdown / .tex file." };
     }
     return { path: target };
   }
-  if (!info.isDirectory()) return { error: `Source is neither a file nor a directory: ${raw}` };
+  if (!info.isDirectory()) return { error: `Source is neither a file nor a directory: ${oneLinePath(raw)}` };
 
   const entries = await readdir(target).catch(() => [] as string[]);
   const lower = entries.map((name) => name.toLowerCase());
@@ -122,7 +123,7 @@ async function resolveSource(raw: unknown, roots: readonly string[], base: strin
   if (tex.length === 0 && md.length === 1) return { path: join(target, md[0] as string) };
   return {
     error:
-      `Cannot tell which file in ${raw} to export: found ${tex.length} .tex and ${md.length} .md files. ` +
+      `Cannot tell which file in ${oneLinePath(raw)} to export: found ${tex.length} .tex and ${md.length} .md files. ` +
       "Pass the source file explicitly (or add main.tex).",
   };
 }
@@ -133,12 +134,12 @@ async function authorizeExisting(raw: string, roots: readonly string[], base: st
   try {
     real = await fsRealpath(absolute);
   } catch {
-    return { error: `File not found: ${raw}` };
+    return { error: `File not found: ${oneLinePath(raw)}` };
   }
   const realRoots = await realRootsOf(roots);
   return realRoots.some((root) => isInside(root, real))
     ? { path: real }
-    : { error: `Path is outside this session's authorized directories: ${raw}` };
+    : { error: `Path is outside this session's authorized directories: ${oneLinePath(raw)}` };
 }
 
 /**
@@ -161,10 +162,10 @@ async function authorizeOutput(raw: unknown, roots: readonly string[], base: str
       const realRoots = await realRootsOf(roots);
       return realRoots.some((root) => isInside(root, finalPath))
         ? { path: finalPath }
-        : { error: `Output path is outside this session's authorized directories: ${raw}` };
+        : { error: `Output path is outside this session's authorized directories: ${oneLinePath(raw)}` };
     } catch {
       const parent = dirname(existing);
-      if (parent === existing) return { error: `Cannot resolve the output location: ${raw}` };
+      if (parent === existing) return { error: `Cannot resolve the output location: ${oneLinePath(raw)}` };
       tail.push(basename(existing));
       existing = parent;
     }

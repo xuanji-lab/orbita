@@ -10,8 +10,10 @@ import { linkedPlaceBlock } from "../../agent/linked-place-prompt.ts";
 import { oneLinePath } from "../../shared/name-chars.ts";
 import type { LinkedPlace } from "../../shared/remote-agent.ts";
 import type { ComputerLinks } from "../../shared/remote-links.ts";
-import { HelperCallError } from "./helper-client.ts";
-import { listText, readText, runText, type LinkedComputerFacts } from "./linked-rules.ts";
+import { HelperCallError, HelperTransportError } from "./helper-client.ts";
+import { listText, pickComputer, readText, runText, type LinkedComputerFacts } from "./linked-rules.ts";
+import { failureText } from "./linked-computers.ts";
+import { referenceText } from "./linked-refs.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import { addRemoteWorkspace, attachRemoteDir } from "./workspaces.ts";
 import { makeTestRig, nameOnRig, POSIX_ONLY, testPersonId } from "./test-rig.ts";
@@ -122,6 +124,47 @@ describe("登记：带换行的文件夹不收", () => {
       assert.ok(!saved.includes(INJECTED), saved);
     } finally {
       await rig.cleanup();
+    }
+  });
+});
+
+describe("拼进给模型的字：名字与 ssh 的原话也只占一行", () => {
+  const facts = (name: string, team: string | null): LinkedComputerFacts => ({
+    id: name,
+    name,
+    ssh: "orbita-1a2b3c4d@labbox",
+    team,
+    account: "orbita-1a2b3c4d",
+    os: "linux",
+    line: { kind: null, address: "orbita-1a2b3c4d@labbox" },
+    links: {} as ComputerLinks,
+    workspaces: [],
+  });
+
+  test("pickComputer：认不出的电脑名、团队名回显时收成一行", () => {
+    for (const ch of BAD) {
+      const all = [facts("labbox", "Lab"), facts("gpubox", "Lab"), facts("gpubox", "Other")];
+      for (const [name, team] of [[`nope${ch}${INJECTED}`, undefined], ["labbox", `team${ch}${INJECTED}`], [`gpubox${ch}${INJECTED}`, undefined]] as const) {
+        const pick = pickComputer(all, name, team);
+        assert.equal(pick.ok, false);
+        if (!pick.ok) noInjectedLine(pick.error);
+      }
+    }
+  });
+
+  test("failureText：ssh 的原话（refused / unknown / 别的错）收成一行", () => {
+    for (const ch of BAD) {
+      for (const reason of ["refused", "unknown"] as const) {
+        noInjectedLine(failureText("labbox", new HelperTransportError(reason, `ssh: connect to host labbox${ch}${INJECTED}`)));
+      }
+      noInjectedLine(failureText("labbox", new Error(`boom${ch}${INJECTED}`)));
+    }
+  });
+
+  test("引用的文字副本：标题、谁的、从哪来各占一行", () => {
+    for (const ch of BAD) {
+      const text = referenceText({ title: `t${ch}${INJECTED}`, whose: `Alex${ch}${INJECTED}`, from: `the linked computer "h${ch}${INJECTED}"`, at: 0 }, []);
+      noInjectedLine(text);
     }
   });
 });

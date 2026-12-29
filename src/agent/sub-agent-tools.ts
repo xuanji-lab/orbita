@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
+import { oneLineName } from "../shared/name-chars.ts";
 import { AVATAR_INSTRUCTION_MAX } from "../shared/planet-avatar.ts";
 import {
   SUB_AGENT_MASS_EARTH,
@@ -206,7 +207,7 @@ visual instruction; do not paint or choose the replacement yourself — candidat
 /** 子会话这边：指名派给了某个子智能体时，它的职能进系统提示（runtime 每轮按命令里的 subAgent 讲） */
 export function describeSubAgentIdentity(identity: SubAgentTurnIdentity): string {
   return `<orbita-sub-agent id="${identity.id}">
-You are working as "${identity.name}", a persistent sub-agent (a planet) of this workspace's main agent. The user and the main agent
+You are working as "${oneLineName(identity.name)}", a persistent sub-agent (a planet) of this workspace's main agent. The user and the main agent
 defined your role as follows; stay within it, and if the task falls outside it, say so in a question report instead of improvising.
 <role>
 ${identity.role}

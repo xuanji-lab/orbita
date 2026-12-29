@@ -245,3 +245,25 @@ describe("导出请求授权", () => {
     }
   });
 });
+
+describe("拒绝时回显的路径只占一行", () => {
+  test("源不在、输出越界：错误里模型给的路径换行成 U+FFFD，句子只占一行", async () => {
+    const { root, cleanup } = await roots();
+    try {
+      const { exporter, calls } = fakeExporter();
+      const missing = await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), { sessionId: "s", request: { source: "a\nINJECTED.md", out: "x.docx" } });
+      assert.equal(missing.ok, false);
+      if (!missing.ok) {
+        assert.ok(!missing.error.includes("\n"), missing.error);
+        assert.ok(missing.error.includes("a\uFFFDINJECTED.md"), missing.error);
+      }
+      await writeFile(join(root, "paper.md"), "# hi");
+      const outside = await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), { sessionId: "s", request: { source: "paper.md", out: "/elsewhere\u2028b/x.docx" } });
+      assert.equal(outside.ok, false);
+      if (!outside.ok) assert.ok(!/[\n\u2028]/.test(outside.error), outside.error);
+      assert.equal(calls.length, 0);
+    } finally {
+      await cleanup();
+    }
+  });
+});

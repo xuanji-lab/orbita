@@ -6,6 +6,7 @@
  */
 
 import type { FeatureId } from "../shared/settings.ts";
+import { oneLinePath } from "../shared/name-chars.ts";
 import { QUOTE_FROM_HERE, QUOTE_FROM_MY_OTHER, QUOTE_FROM_PAGE, QUOTE_FROM_TEAMMATE, QUOTE_NOTE, QUOTE_NUMBERED_REPLY } from "../shared/quote.ts";
 
 const PARTNER = [
@@ -44,7 +45,7 @@ function browsing(browserOn: boolean): string {
 function filesAndBrowser(folder: string, featuresOff: readonly FeatureId[]): string {
   return [
     readers(!featuresOff.includes("office")),
-    `This chat has its own folder: ${folder}. Everything you write goes there; you cannot write anywhere else, ` +
+    `This chat has its own folder: ${oneLinePath(folder)}. Everything you write goes there; you cannot write anywhere else, ` +
       "and you cannot read anything on the disk that the user did not attach. To change an attached file, copy it into the folder " +
       "(copy_file) or write a new version there, and work on the copy.",
     "Answer in the conversation by default. Write a file only when the user asks for one or the result is a document worth keeping " +

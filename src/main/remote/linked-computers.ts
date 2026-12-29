@@ -105,7 +105,7 @@ export function failureText(computer: string, error: unknown): string {
     }
     if (error.reason === "auth") return `This device is not let in on ${computer}: the team account there does not accept this device's key (the "It knows you" link). The person fixes it in Settings › Interconnect.`;
     if (error.reason === "timeout") return `Can't reach ${computer} right now (the connection timed out). Check its card in Settings › Interconnect; nothing ran.`;
-    return `Can't reach ${computer} right now (${error.detail}). Check its card in Settings › Interconnect; nothing ran.`;
+    return `Can't reach ${computer} right now (${oneLineName(error.detail)}). Check its card in Settings › Interconnect; nothing ran.`;
   }
   if (error instanceof HelperCallError) {
     switch (error.code) {
@@ -135,7 +135,7 @@ export function failureText(computer: string, error: unknown): string {
         return `${computer} answered with an error: ${stripCode(error.message)}`;
     }
   }
-  return `Something went wrong on the way to ${computer}: ${error instanceof Error ? error.message : String(error)}`;
+  return `Something went wrong on the way to ${computer}: ${oneLineName(error instanceof Error ? error.message : String(error))}`;
 }
 
 /** 助手的原话里可能带着路径：收成一行再给模型 */

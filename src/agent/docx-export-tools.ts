@@ -14,6 +14,7 @@
  */
 import { basename } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLinePath } from "../shared/name-chars.ts";
 import { DOCX_EXPORT_BROKER_TIMEOUT_MS, type DocxExportOutcome } from "../shared/docx-export.ts";
 import type { RequestBroker } from "./request-broker.ts";
 
@@ -45,9 +46,9 @@ function humanBytes(bytes: number): string {
 function describeSuccess(result: Extract<DocxExportOutcome, { ok: true }>): string {
   const { stats } = result;
   const parts = [
-    `Exported the Word document to ${result.path} (${humanBytes(result.bytes)}).`,
+    `Exported the Word document to ${oneLinePath(result.path)} (${humanBytes(result.bytes)}).`,
     `${stats.paragraphs} paragraphs · ${stats.headings} headings · ${stats.tables} tables · ${stats.numberedEquations} numbered equations.`,
-    `Template: ${result.template.requested}${result.template.path === null ? "" : ` (${basename(result.template.path)})`}.`,
+    `Template: ${result.template.requested}${result.template.path === null ? "" : ` (${oneLinePath(basename(result.template.path))})`}.`,
     `pandoc ${result.pandocVersion}.`,
   ];
   const lists = [result.lists.toc ? "table of contents" : null, result.lists.figures ? "list of figures" : null, result.lists.tables ? "list of tables" : null].filter(
@@ -87,7 +88,7 @@ export function createDocxExportTools(
       "Pass source and out as paths; both must stay inside the session's directories. A directory source needs main.tex or exactly one .md/.tex file.",
       "Do not pass --number-sections or try to call pandoc yourself: this tool chooses the flags, applies the school template and post-processes the OOXML.",
       "If it fails with a formula error, rewrite those formulas with the supported subset ($$ display math, aligned/cases/matrix, \\text{} for Chinese) and retry — do not export again unchanged.",
-      `Work in ${context.cwd} unless the user points at another file or directory.`,
+      `Work in ${oneLinePath(context.cwd)} unless the user points at another file or directory.`,
     ],
     parameters: {
       type: "object",

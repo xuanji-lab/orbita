@@ -7,7 +7,7 @@ import { firstLinkSentence, type LinkWords } from "../../shared/remote-link-word
 import type { CloudOs, CloudRouteKind } from "../../shared/remote-setup.ts";
 import { LINKED_OUTPUT_MAX_CHARS } from "../../shared/linked-computer.ts";
 import type { LinkedAgentFact, LinkedAgentId } from "../../shared/remote-agent.ts";
-import { oneLinePath } from "../../shared/name-chars.ts";
+import { oneLineName, oneLinePath } from "../../shared/name-chars.ts";
 
 export interface LinkedWorkspace {
   name: string;
@@ -43,11 +43,11 @@ export function pickComputer(all: readonly LinkedComputerFacts[], name: string, 
   if (all.length === 0) return { ok: false, error: "No linked computer is set up on this device. The person adds one in Settings › Interconnect." };
   const named = all.filter((computer) => sameName(computer.name, name));
   const listed = all.map((computer) => (computer.team === null ? computer.name : `${computer.name} (team ${computer.team})`)).join(", ");
-  if (named.length === 0) return { ok: false, error: `There is no linked computer called "${name}". The linked computers are: ${listed}.` };
+  if (named.length === 0) return { ok: false, error: `There is no linked computer called "${oneLineName(name)}". The linked computers are: ${listed}.` };
   const inTeam = team === undefined ? named : named.filter((computer) => computer.team !== null && sameName(computer.team, team));
   if (inTeam.length === 1 && inTeam[0] !== undefined) return { ok: true, computer: inTeam[0] };
-  if (inTeam.length === 0) return { ok: false, error: `"${name}" is not in team "${team ?? ""}". The linked computers are: ${listed}.` };
-  return { ok: false, error: `More than one linked computer is called "${name}"; say which team: ${inTeam.map((computer) => computer.team ?? "no team").join(", ")}.` };
+  if (inTeam.length === 0) return { ok: false, error: `"${oneLineName(name)}" is not in team "${oneLineName(team ?? "")}". The linked computers are: ${listed}.` };
+  return { ok: false, error: `More than one linked computer is called "${oneLineName(name)}"; say which team: ${inTeam.map((computer) => computer.team ?? "no team").join(", ")}.` };
 }
 
 /** 五个环节里前三个成立才连得上；名字（第四个）不成立不挡动手：团队账号的命令不需要我在名册里有名字 */

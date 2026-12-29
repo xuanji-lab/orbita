@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
+import { oneLineName } from "../shared/name-chars.ts";
 import {
   AUTOMATION_AGENT_DEFAULT_MAX_RUNS,
   AUTOMATION_AGENT_MAX_RUNS_CAP,
@@ -63,9 +64,9 @@ function describeCard(card: AutomationCardView): string {
     card.target === "this_session" ? "sent back into its session" : "new session each run",
     `${card.runCount} run(s)${card.maxRuns === undefined ? "" : ` of ${card.maxRuns}`}`,
     card.nextRunAt === null ? "no next run" : `next ${new Date(card.nextRunAt).toISOString()}`,
-    ...(card.plugin === undefined ? [] : [`plugin ${card.plugin}`]),
+    ...(card.plugin === undefined ? [] : [`plugin ${oneLineName(card.plugin)}`]),
   ];
-  return `- ${card.id} · "${card.title}" · ${bits.join(" · ")}`;
+  return `- ${card.id} · "${oneLineName(card.title)}" · ${bits.join(" · ")}`;
 }
 
 function toToolResult(outcome: AutomationToolOutcome): {
