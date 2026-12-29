@@ -4054,6 +4054,7 @@ AGENT_SNIFF = 8192
 
 
 AGENT_PROTECTED_NAMES = (".orbita-shared", ".ssh")
+AGENT_PROTECTED_SCAN = 2000
 
 
 def agent_protected_text(path):
@@ -4067,39 +4068,67 @@ def agent_protected_text(path):
     return False
 
 
-def agent_protected_dirs(home):
-    # 这几个目录真正是哪一个（设备号 + inode）：软链到别处、或在不分大小写的盘上换了大小写写，也认得出
+def agent_protected_places(home):
+    # 这几个目录真正是哪一个（设备号 + inode）：软链到别处、或在不分大小写的盘上换了大小写写，也认得出。
+    # 还有：目录里指到外面的软链，它指向的那个文件或那整个目录（经那条外面的路径读写，等于读写目录里的这一个）；
+    # 悬空的软链（目录本身或里面的文件），它将要指向的那条路径（经它新建，建出来的就是这里的这一个）
     names = list(AGENT_PROTECTED_NAMES)
     try:
         names += [os.path.join(name, "projects") for name in os.listdir(home) if name.lower().startswith(".claude")]
     except OSError:
         pass
-    found = set()
+    dirs = set()
+    files = set()
+    pending = []
     for name in names:
+        path = os.path.join(home, name)
         try:
-            st = os.stat(os.path.join(home, name))
+            st = os.stat(path)
+        except FileNotFoundError:
+            if os.path.islink(path):
+                pending.append(os.path.realpath(path))
+            continue
         except OSError:
             continue
-        if stat.S_ISDIR(st.st_mode):
-            found.add((st.st_dev, st.st_ino))
-    return found
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        dirs.add((st.st_dev, st.st_ino))
+        try:
+            entries = os.listdir(path)
+        except OSError:
+            continue
+        for entry in entries[:AGENT_PROTECTED_SCAN]:
+            inner = os.path.join(path, entry)
+            if not os.path.islink(inner):
+                continue
+            try:
+                target = os.stat(inner)
+            except FileNotFoundError:
+                pending.append(os.path.realpath(inner))
+                continue
+            except OSError:
+                continue
+            (dirs if stat.S_ISDIR(target.st_mode) else files).add((target.st_dev, target.st_ino))
+    return dirs, files, pending
 
 
 def agent_protected(real, home, written=None):
-    # 防失误的护栏，不是沙箱：命令（agent-run）照样能碰这些地方
+    # 防失误的护栏，不是沙箱：命令（agent-run）照样能碰这些地方。real = 这一次真正会打开或新建的那个文件
     if any(agent_protected_text(each) for each in (written, real) if isinstance(each, str)):
         return True
-    dirs = agent_protected_dirs(home)
-    if not dirs:
-        return False
+    dirs, files, pending = agent_protected_places(home)
+    if any(real == place or inside(real, place) for place in pending):
+        return True
     current = real
+    first = True
     while True:
         try:
             st = os.stat(current)
-            if (st.st_dev, st.st_ino) in dirs:
+            if (st.st_dev, st.st_ino) in dirs or (first and (st.st_dev, st.st_ino) in files):
                 return True
         except OSError:
             pass
+        first = False
         parent = os.path.dirname(current)
         if parent == current:
             return False

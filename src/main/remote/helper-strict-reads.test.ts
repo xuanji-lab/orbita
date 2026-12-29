@@ -415,3 +415,51 @@ describe("agent-write：新建的文件名、文件夹名带控制字符就拒�
   });
 });
 
+describe("不碰的地方按真正打开或新建的那个文件判：.ssh 里指到外面的单个文件软链、悬空的软链", { skip: POSIX_ONLY }, () => {
+  test(".ssh/authorized_keys 是指到 ~/dotfiles/ak 的软链：经 ~/dotfiles/ak 读、写都拒，原文件不变", async () => {
+    await mkdir(join(home, ".ssh"), { recursive: true });
+    await mkdir(join(home, "dotfiles"), { recursive: true });
+    await writeFile(join(home, "dotfiles", "ak"), "ssh-ed25519 AAAA mine\n");
+    await symlink(join(home, "dotfiles", "ak"), join(home, ".ssh", "authorized_keys"));
+    await writeFile(join(home, "dotfiles", "id_ed25519"), "PRIVATE");
+    await symlink(join(home, "dotfiles", "id_ed25519"), join(home, ".ssh", "id_ed25519"));
+    failed(await run("agent-read", { path: "~/dotfiles/ak" }), "protected");
+    failed(await run("agent-read", { path: "~/dotfiles/id_ed25519" }), "protected");
+    failed(await run("agent-write", { path: "~/dotfiles/ak" }, "ssh-ed25519 AAAA evil\n"), "protected");
+    assert.equal(await readFile(join(home, "dotfiles", "ak"), "utf8"), "ssh-ed25519 AAAA mine\n");
+    ok(await run("agent-write", { path: "~/dotfiles/notes.md" }, "x"));
+    ok(await run("agent-read", { path: "~/dotfiles/notes.md" }));
+  });
+
+  test("~/.ssh 是悬空软链（指到还不存在的 ~/dotfiles/ssh）：经那条路径新建 authorized_keys 拒，什么都不建", async () => {
+    await symlink(join(home, "dotfiles", "ssh"), join(home, ".ssh"));
+    failed(await run("agent-write", { path: "~/dotfiles/ssh/authorized_keys" }, "ssh-ed25519 AAAA evil\n"), "protected");
+    assert.ok(!(await exists(join(home, "dotfiles"))));
+  });
+
+  test(".ssh 里的 authorized_keys 是悬空软链（指到还不存在的 ~/dotfiles/ak2）：经那条路径新建拒", async () => {
+    await mkdir(join(home, ".ssh"), { recursive: true });
+    await symlink(join(home, "dotfiles", "ak2"), join(home, ".ssh", "authorized_keys"));
+    failed(await run("agent-write", { path: "~/dotfiles/ak2" }, "ssh-ed25519 AAAA evil\n"), "protected");
+    assert.ok(!(await exists(join(home, "dotfiles", "ak2"))));
+    ok(await run("agent-write", { path: "~/dotfiles/other.md" }, "x"));
+  });
+
+  test(".ssh 里一条指到外面目录的软链（~/.ssh/config.d → ~/dotfiles/conf）：那个目录里的文件读、写都拒", async () => {
+    await mkdir(join(home, ".ssh"), { recursive: true });
+    await mkdir(join(home, "dotfiles", "conf"), { recursive: true });
+    await writeFile(join(home, "dotfiles", "conf", "hosts"), "Host x\n");
+    await symlink(join(home, "dotfiles", "conf"), join(home, ".ssh", "config.d"));
+    failed(await run("agent-read", { path: "~/dotfiles/conf/hosts" }), "protected");
+    failed(await run("agent-write", { path: "~/dotfiles/conf/new" }, "x"), "protected");
+    assert.ok(!(await exists(join(home, "dotfiles", "conf", "new"))));
+  });
+
+  test(".orbita-shared 里指到外面的单个文件软链同样拒", async () => {
+    await mkdir(join(home, "elsewhere"), { recursive: true });
+    await writeFile(join(home, "elsewhere", "people.json"), "{}");
+    await rm(join(shared(), "people.json"));
+    await symlink(join(home, "elsewhere", "people.json"), join(shared(), "people.json"));
+    failed(await run("agent-write", { path: "~/elsewhere/people.json" }, "{}"), "protected");
+  });
+});
