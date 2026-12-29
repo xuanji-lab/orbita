@@ -270,6 +270,7 @@ export interface TeamJoinArgs {
  * - other-team：这个账号已经给另一个团队用了；duplicate：这台已经是这个团队的；
  * - provisional：升级后还没连上过，先 sync；taken：名字在团队里被人用了；
  * - removed：我已经被移出这个团队；invalid：其余（detail 是原话）
+ * - config-damaged：本机的 remote.json 在却读不出来，不往上面写，也就什么都没发给那台电脑；修好或移走它再来
  */
 export type TeamFailure =
   | "offline"
@@ -283,6 +284,7 @@ export type TeamFailure =
   | "provisional"
   | "taken"
   | "removed"
+  | "config-damaged"
   | "invalid";
 
 export type TeamResult = { ok: true; teams: CloudTeams } | { ok: false; failure: TeamFailure; detail: string };

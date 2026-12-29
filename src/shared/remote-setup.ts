@@ -442,11 +442,12 @@ export interface CloudLinkArgs {
  * - offline：没共享上，什么都没记
  * - already-linked：一个本地工作区（或单独共享的一条会话）至多共享到一处
  * - not-found：本机没有这个工作区；单独共享时：没有这条会话，或它不能单独成一份副本（子会话），或它所在的工作区已经共享着
+ * - config-damaged：本机的 remote.json 在却读不出来（或有读不出来的条目），不知道已经共享着哪些，什么都没记
  * - invalid：互联电脑上的助手跑不了或回了意外的东西，detail 是原话
  */
 export type CloudLinkResult =
   | { ok: true }
-  | { ok: false; failure: "offline" | "no-name" | "unknown-workspace" | "already-linked" | "not-found" | "invalid"; detail: string };
+  | { ok: false; failure: "offline" | "no-name" | "unknown-workspace" | "already-linked" | "not-found" | "config-damaged" | "invalid"; detail: string };
 
 export interface CloudUnlinkArgs {
   localWorkspaceId: string;
@@ -470,8 +471,11 @@ export type CloudLinkFailure =
   | { reason: "offline"; unreachable: CloudUnreachable; detail: string }
   | { reason: "no-name"; detail: string }
   | { reason: "helper"; detail: string }
-  /** 互联电脑上 Orbita 的一份记录（这份共享的、挪开的评论的……）读不出来（助手回 unreadable）：那边原样留着 */
-  | { reason: "damaged"; detail: string }
+  /**
+   * 互联电脑上 Orbita 的一份记录（这份共享的、挪开的评论的……）在却读不出来（助手回 unreadable / unreadable-file）：那边原样留着。
+   * file = 那份文件相对 ~/.orbita-shared 的路径（助手说得出时才有），它不会自己好，要到那台电脑上修好或移走
+   */
+  | { reason: "damaged"; detail: string; file?: string }
   /** 本机这边：盘满了、没有权限、别的（读写本机的文件、改写内容时出的错） */
   | { reason: "local"; cause: CloudLocalCause; detail: string };
 
@@ -501,6 +505,13 @@ export interface CloudLinkView {
   rejectedSessions: number;
   /** state 为 failing 时才不是 null；pending-unlink 时连不上不带（那一行说等连上），别的失败照带 */
   failure: CloudLinkFailure | null;
+  /**
+   * 本机 meta 在却读不出来的会话 id：它们可能还用着这条关联上该收回的副本或产出，那些先留在互联电脑上（修好或移走那份 meta 就接着清理）。
+   * 缺席 = 没有在因此留着的
+   */
+  heldBy?: string[];
+  /** 本机日志读不出来、这一轮先不传的会话 id（修好就在下一次重试里接着传）。缺席 = 没有 */
+  unreadableLogs?: string[];
 }
 
 export const remoteSetupChannels = {
