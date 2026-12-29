@@ -1820,6 +1820,7 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
     assert.ok(mirror.get("uploadQueue")?.includes("isUnreadable("));
     const scan = mirror.get("logReadsOtherSession") ?? "";
     assert.ok(scan.includes("ioErrorCode(") && !/catch\s*\{/.test(scan), "清扫一侧看原因，程序错照抛");
+    assert.ok(!(mirror.get("restoreComments") ?? "").includes(".catch(() => [])"), "评论状态读不出来不当成空的");
   });
 
   test("上传队列里跳过一条会话（catch 里 continue、plan 回 null）都先 dropStaging；staging 只在 startStaging 登记、只在 abortOne 撤", () => {

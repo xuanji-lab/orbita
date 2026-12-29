@@ -97,6 +97,8 @@ interface Harness {
   parked: unknown[];
   /** 请助手放回时带的本机状态 */
   keptStates: { thread: string; state: "open" | "done" }[];
+  /** 不为 null：本机评论状态读的时候报这个错 */
+  keptStatesError: Error | null;
   restoredCalls: number;
   /** 不为 null：comment-restore 这一次回这个助手报错码（扮老助手） */
   restoreFailure: string | null;
@@ -146,6 +148,7 @@ async function makeHarness(): Promise<Harness> {
     onKeepLocal: async () => undefined,
     parked: [],
     keptStates: [],
+    keptStatesError: null,
     restoredCalls: 0,
     restoreFailure: null,
     helperFailure: null,
@@ -218,7 +221,10 @@ async function makeHarness(): Promise<Harness> {
     onKeepLocal: (id, keepLocal, phase) => harness.onKeepLocal(id, keepLocal, phase),
     comments: {
       parked: (_link, notes) => harness.parked.push(notes),
-      states: async () => harness.keptStates,
+      states: async () => {
+        if (harness.keptStatesError !== null) throw harness.keptStatesError;
+        return harness.keptStates;
+      },
       restored: () => (harness.restoredCalls += 1),
     },
     takeBack: async (link, notes) => {
@@ -535,6 +541,30 @@ describe("经引用开给队友的会话：副本删了，队友写在上面的�
     const back = (await listed()).find((n) => n.id === root);
     assert.equal(back?.state, "done");
     assert.equal(back?.doneBy, ME);
+  });
+
+  test("放回时本机评论的状态读不出来：这一轮不请（不拿空状态去请、不记作请过）；读得出来之后下一次同步带着改过的状态放回", async () => {
+    const { linkId, root } = await quotedWithComment();
+    await h.store.setKeepLocal(S1, true);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "both removed");
+    h.keptStates = [{ thread: root, state: "done" }];
+    h.keptStatesError = Object.assign(new Error("EACCES: permission denied, open 'kept-comments.json'"), { code: "EACCES", syscall: "open" });
+    const before = h.calls.filter((c) => c === "comment-restore").length;
+    await h.store.setKeepLocal(S1, false);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "copies back");
+    await settledIdle();
+    assert.equal(h.views[0]?.state, "synced");
+    assert.equal(h.calls.filter((c) => c === "comment-restore").length, before, "状态读不出来：不请");
+    assert.ok(!(await listed()).some((n) => n.id === root));
+    await h.store.record(S1, userItem("又一句"));
+    await sleep(300);
+    await settledIdle();
+    assert.equal(h.calls.filter((c) => c === "comment-restore").length, before, "第二次也不请");
+    h.keptStatesError = null;
+    await h.store.record(S1, userItem("再一句"));
+    await waitFor(async () => (await listed()).some((n) => n.id === root), 8000, "restored after the states read again");
+    const back = (await listed()).find((n) => n.id === root);
+    assert.equal(back?.state, "done", "带着主人改过的状态");
   });
 
   test("停止共享：回执里同样带着挪开的那串", async () => {

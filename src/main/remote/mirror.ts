@@ -1557,8 +1557,14 @@ export class MirrorService {
     let restored = 0;
     for (let start = 0; start < ids.length; start += REMOVE_BATCH) {
       const chunk = ids.slice(start, start + REMOVE_BATCH);
-      const states = await comments.states(rt.link, chunk).catch(() => []);
+      // 本机记的状态读不出来就这一批先不请：拿空的去请，主人不在期间改过的状态会被旧状态盖掉，且之后不会再请
+      const states = await comments.states(rt.link, chunk).catch((error: unknown) => {
+        if (ioErrorCode(error) === null) throw error;
+        console.warn(`[mirror] 本机评论的状态读不出来，这一批副本上的评论先不放回，下一轮再试`, error);
+        return null;
+      });
       this.ensureLive(rt);
+      if (states === null) continue;
       try {
         const data = await this.call(rt, host, "comment-restore", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk, states });
         const count = typeof data === "object" && data !== null ? Reflect.get(data, "restored") : 0;
