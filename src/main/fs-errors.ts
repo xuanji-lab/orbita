@@ -18,6 +18,21 @@ export function errorCode(error: unknown): string | null {
 }
 
 /**
+ * 系统读写盘报的错（errno 码：ENOENT、EACCES、EISDIR、EBUSY、ESTALE……），不论是哪一个码。
+ * Node 自己的 `ERR_*`、没有 code 的（TypeError 这类）是程序错，回 null：调用方照抛，不当成「读不出来」吞掉
+ */
+export function ioErrorCode(error: unknown): string | null {
+  const code = errorCode(error);
+  return code !== null && /^E[A-Z0-9]+$/.test(code) ? code : null;
+}
+
+/** 它在、却读不出来：系统报的错里除 ENOENT 之外的每一个。只认这一条，不列白名单 */
+export function isUnreadable(error: unknown): boolean {
+  const code = ioErrorCode(error);
+  return code !== null && code !== "ENOENT";
+}
+
+/**
  * 查无此物——文件或目录不存在。**只认 ENOENT。**
  *
  * 特意不含 `ENOTDIR`（该是目录的地方成了文件）和 `EACCES`（没权限）：

@@ -28,6 +28,7 @@ import {
   isMirroredSession,
   isReferableSession,
   linkedOpenOnSend,
+  MIRROR_FILES_MAX,
   mirrorWorkspaceOf,
   MIRROR_OWNER_ONLINE_MS,
   openableOnSend,
@@ -43,7 +44,7 @@ import {
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { errorCode, isNotFound, isReadableDir } from "../fs-errors.ts";
+import { ioErrorCode, isNotFound, isReadableDir, isUnreadable } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
 import { loadRemoteConfig, mutateRemoteConfig, readRemoteConfigState, RemoteConfigDamaged, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -204,6 +205,11 @@ interface LinkRuntime {
   unscanned: Set<string>;
   /** → 到什么时候之前不再试 */
   rejected: Map<string, number>;
+  /**
+   * 本机日志在却读不出来、这一轮跳过的会话 → 到什么时候再放回 dirty（放回之后、读成之前是 Infinity：还在里面就不再记日志）。
+   * 不算待同步、不留 staging；到点后下一次运行（心跳、别的改动、对账、立即同步都算）再试，不在一份锁着的文件上空转
+   */
+  unreadableLogs: Map<string, number>;
   /** 互联电脑上每条副本的产出 index（mirror-state 带回来的）；null 同 cloud */
   cloudFiles: Map<string, MirrorFilesIndex>;
   /** 产出要再对一次账的会话 */
@@ -236,7 +242,7 @@ interface LinkRuntime {
 /** mirrorLine 改了「哪些内容不上传」就加一。 */
 const MIRROR_TRANSFORM_REV = 3;
 
-/** null = 本地日志此刻不在或读不出来（是个目录、没权限、读盘出错），扫不了：这一条留到下一轮再扫 */
+/** null = 本地日志此刻不在或读不出来（系统报的任何读错），扫不了：这一条留到下一轮再扫。程序错照抛 */
 async function logReadsOtherSession(path: string, bytes: number): Promise<boolean | null> {
   if (bytes <= 0) return false;
   let stream: ReturnType<typeof createReadStream>;
@@ -251,7 +257,8 @@ async function logReadsOtherSession(path: string, bytes: number): Promise<boolea
       }
     }
     return false;
-  } catch {
+  } catch (error) {
+    if (ioErrorCode(error) === null) throw error;
     return null;
   }
 }
@@ -289,8 +296,6 @@ interface PushResult {
 }
 
 const ANCHOR_WINDOW = 4096;
-/** EBUSY：Windows 上别的进程独占着这份日志；ELOOP：路径上有符号链接环 */
-const UNREADABLE_LOG: ReadonlySet<string> = new Set(["EISDIR", "EACCES", "EPERM", "EIO", "EBUSY", "ELOOP"]);
 const MAX_CONFLICTS = 3;
 /** 助手的上限是 500 */
 const REMOVE_BATCH = 100;
@@ -1118,6 +1123,7 @@ export class MirrorService {
       swept: (link.transformRev ?? 0) >= MIRROR_TRANSFORM_REV,
       unscanned: new Set(),
       rejected: new Map(),
+      unreadableLogs: new Map(),
       cloudFiles: new Map(),
       filesDirty: new Set(),
       restored: new Set(),
@@ -1338,7 +1344,8 @@ export class MirrorService {
     const rawFiles = typeof data === "object" && data !== null ? Reflect.get(data, "files") : null;
     if (typeof rawFiles === "object" && rawFiles !== null) {
       for (const id of cloud.keys()) {
-        const index = parseMirrorFilesIndex(Reflect.get(rawFiles, id));
+        const entries: unknown = Reflect.get(rawFiles, id);
+        const index = parseMirrorFilesIndex(Array.isArray(entries) ? { v: 1, files: entries } : entries);
         if (index !== null) rt.cloudFiles.set(id, index);
       }
     }
@@ -1399,6 +1406,11 @@ export class MirrorService {
     const leaving: string[] = [];
     const queue: string[] = [];
     const now = this.deps.now();
+    for (const [id, at] of rt.unreadableLogs) {
+      if (now < at) continue;
+      rt.unreadableLogs.set(id, Number.POSITIVE_INFINITY);
+      rt.dirty.add(id);
+    }
     const dirty = [...rt.dirty];
     rt.dirty.clear();
     for (const [index, id] of dirty.entries()) {
@@ -1410,12 +1422,14 @@ export class MirrorService {
         for (const id of [...stale, ...leaving, ...queue]) rt.dirty.add(id);
         throw error;
       }
+      if (verdict !== "share") rt.unreadableLogs.delete(id);
       if (verdict === "share") {
         const until = rt.rejected.get(id);
         if (until !== undefined && now < until) continue;
         rt.rejected.delete(id);
         queue.push(id);
       } else if ((verdict === "leave" || verdict === "gone") && (cloud.has(id) || rt.staging.has(id))) (verdict === "leave" ? leaving : stale).push(id);
+      else if (verdict === "keep") await this.dropStaging(rt, id);
     }
     this.ensureLive(rt);
     for (const id of [...stale, ...leaving]) await this.abortOne(rt, id);
@@ -1545,8 +1559,14 @@ export class MirrorService {
     let restored = 0;
     for (let start = 0; start < ids.length; start += REMOVE_BATCH) {
       const chunk = ids.slice(start, start + REMOVE_BATCH);
-      const states = await comments.states(rt.link, chunk).catch(() => []);
+      // 本机记的状态读不出来就这一批先不请：拿空的去请，主人不在期间改过的状态会被旧状态盖掉，且之后不会再请
+      const states = await comments.states(rt.link, chunk).catch((error: unknown) => {
+        if (ioErrorCode(error) === null) throw error;
+        console.warn(`[mirror] 本机评论的状态读不出来，这一批副本上的评论先不放回，下一轮再试`, error);
+        return null;
+      });
       this.ensureLive(rt);
+      if (states === null) continue;
       try {
         const data = await this.call(rt, host, "comment-restore", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk, states });
         const count = typeof data === "object" && data !== null ? Reflect.get(data, "restored") : 0;
@@ -1580,11 +1600,17 @@ export class MirrorService {
           try {
             step = await this.plan(rt, id, cloud.get(id));
           } catch (error) {
-            if (!UNREADABLE_LOG.has(errorCode(error) ?? "")) throw error;
-            console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传`, error);
+            if (!isUnreadable(error)) throw error;
+            await this.dropStaging(rt, id);
+            if (!rt.unreadableLogs.has(id)) console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传；过一会儿再试`, error);
+            rt.unreadableLogs.set(id, this.deps.now() + (this.deps.tuning.backoffMs.at(-1) ?? 60_000));
             continue;
           }
-          if (step === null) continue;
+          rt.unreadableLogs.delete(id);
+          if (step === null) {
+            await this.dropStaging(rt, id);
+            continue;
+          }
           steps.push(step);
           bytes += step.data.length;
           next.push(id);
@@ -1608,8 +1634,7 @@ export class MirrorService {
         const id = step.item.sessionId;
         if (result === null) {
           await step.discard();
-          if (rt.staging.has(id)) rt.regenerate.add(id);
-          await this.abortOne(rt, id);
+          await this.dropStaging(rt, id);
           rt.rejected.set(id, this.deps.now() + this.deps.tuning.rejectRetryMs);
           continue;
         }
@@ -1621,9 +1646,7 @@ export class MirrorService {
         // conflict：上一次提交了、回执丢了，或换代暂存对不上 → 采用回执里的现状重算
         if (result?.meta === null) cloud.delete(id);
         else if (result !== undefined && result.meta !== null) cloud.set(id, result.meta);
-        // 换代途中撞上冲突：照样要换（锚点对得上时只有这个标记记得）
-        if (rt.staging.has(id)) rt.regenerate.add(id);
-        await this.abortOne(rt, id);
+        await this.dropStaging(rt, id);
         const count = (conflicts.get(id) ?? 0) + 1;
         conflicts.set(id, count);
         if (count >= MAX_CONFLICTS) {
@@ -1660,6 +1683,7 @@ export class MirrorService {
       try {
         const result = await syncSessionFiles({ sessionId: id, local, cloud: rt.cloudFiles.get(id), call, budget });
         budget -= result.uploaded;
+        if (result.leftOut > 0) console.warn(`[mirror] ${id} 的产出 index 已满（${String(MIRROR_FILES_MAX)} 项，其中有读不出来而留着的）：${String(result.leftOut)} 份新的这一轮没传，等位置空出来`);
         if (result.index === null) return;
         rt.cloudFiles.set(id, result.index);
         rt.filesDirty.delete(id);
@@ -1712,7 +1736,7 @@ export class MirrorService {
         const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
         if (replaced) {
           keep = true;
-          return await this.startStaging(rt, id, meta, handle, copy);
+          return await this.startStaging(rt, id, meta, handle, size, copy);
         }
       }
       const from = copy?.source.bytes ?? 0;
@@ -1770,11 +1794,11 @@ export class MirrorService {
     };
   }
 
-  /** 句柄留着（同一个 inode） */
-  private async startStaging(rt: LinkRuntime, id: string, meta: SessionMeta, handle: FileHandle, copy: CloudCopy): Promise<Step> {
+  /** 句柄留着（同一个 inode），登记与拿到句柄之间没有 await：之后哪一步失败都由 dropStaging 关掉它 */
+  private async startStaging(rt: LinkRuntime, id: string, meta: SessionMeta, handle: FileHandle, size: number, copy: CloudCopy): Promise<Step> {
     const staging: Staging = {
       handle,
-      size: (await handle.stat()).size,
+      size,
       offset: 0,
       partBytes: 0,
       head: Buffer.alloc(0),
@@ -1849,12 +1873,15 @@ export class MirrorService {
     await staging.handle.close().catch(() => undefined);
   }
 
+  /** 这一轮不再接着换代（跳过、被拒、冲突、不再是它该传的）：关掉句柄、撤掉 staging；换代没完成，锚点对得上时只有 regenerate 记得它该换 */
+  private async dropStaging(rt: LinkRuntime, id: string): Promise<void> {
+    if (!rt.staging.has(id)) return;
+    rt.regenerate.add(id);
+    await this.abortOne(rt, id);
+  }
+
   private async abortStaging(rt: LinkRuntime): Promise<void> {
-    for (const id of [...rt.staging.keys()]) {
-      // 锚点对得上的情况下只有这个标记记得它该换
-      rt.regenerate.add(id);
-      await this.abortOne(rt, id);
-    }
+    for (const id of [...rt.staging.keys()]) await this.dropStaging(rt, id);
   }
 
   private async push(rt: LinkRuntime, host: RemoteHostConfig, steps: readonly Step[]): Promise<PushResult[]> {
