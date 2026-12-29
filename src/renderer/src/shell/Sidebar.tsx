@@ -1182,9 +1182,9 @@ export function Sidebar(props: {
       <UsageMeter running={anyRunning} pet={props.usagePet} onPetChange={props.onUsagePetChange} petSay={props.usageSay} petCard={props.usageCard} />
     </aside>
     {/*
-      拖宽热区：侧栏右缘上的 6px，骑在侧栏与缝的分界上（缝的右段是列表的滚动条，见 .sidebar-list）。
-      不压在对话面上（那会抢走对话面左缘那一条的点击）。定位基准是 `.layer`（唯一带
-      position 的祖先），所以 left = 左内边距 + 侧栏宽 − 4px。
+      拖宽热区：侧栏外缘以内的 4px（卡片右缘到侧栏外缘之间）。侧栏外缘右边那道缝归列表的滚动条（见 .sidebar-list），
+      热区与滚动条轨道一个像素都不共用：滚动条宽过那道缝时（量出来的 --sidebar-scrollbar），热区右缘跟着让到轨道左边。
+      不压在对话面上（那会抢走对话面左缘那一条的点击）。定位基准是 `.layer`（唯一带 position 的祖先）。
       绝对定位不占 flex 位，不会给 .layer 多出一列。
     */}
     <span
@@ -1193,10 +1193,10 @@ export function Sidebar(props: {
       title={t.common.dragResize}
       style={{
         position: "absolute",
-        left: `calc(var(--space-3) + ${width}px - var(--space-1))`,
+        left: `calc(min(var(--space-3) + ${width}px, var(--space-3) * 2 + ${width}px - ${listEdges.edges.gap}px) - var(--space-1))`,
         top: "var(--titlebar-row)",
         bottom: "var(--space-3)",
-        width: 6,
+        width: "var(--space-1)",
         cursor: "col-resize",
         zIndex: 5,
       }}

@@ -44,6 +44,18 @@ function evaluate(expression: string, vars: Record<string, number> = {}): number
     return text[at++] ?? "";
   };
   const atom = (): number => {
+    if (text.slice(at).trimStart().startsWith("min(")) {
+      while (text[at] === " ") at += 1;
+      at += 3;
+      take();
+      const values = [sum()];
+      while (peek() === ",") {
+        take();
+        values.push(sum());
+      }
+      strictEqual(take(), ")");
+      return Math.min(...values);
+    }
     if (peek() === "(") {
       take();
       const value = sum();
@@ -134,13 +146,30 @@ describe("侧栏滚动条落在侧栏右边的缝里（读样式算几何）", (
     ok(!/overflow:\s*"hidden"/.test(sidebar.slice(sidebar.indexOf("<aside"), sidebar.indexOf("<aside") + 1200)), "aside 的行内样式又写回了 overflow: hidden");
   });
 
-  it("拖宽热区在滚动条轨道左边，不和滚动条叠在一起，也不压在对话面上", () => {
-    const left = /left: `calc\(var\(--space-3\) \+ \$\{width\}px - var\(--space-1\)\)`/.exec(sidebar);
+  it("拖宽热区与滚动条轨道一个像素都不共用：任何侧栏宽、任何滚动条宽，热区右缘都不过轨道左缘", () => {
+    const left = /left: `(calc\(min\([^`]+\))`,/.exec(sidebar);
     ok(left !== null, "拖宽热区的位置换了写法，这条测试要跟着改");
-    const zoneLeft = evaluate(`calc(var(--space-3) + ${WIDTH}px - var(--space-1))`);
-    const zoneRight = zoneLeft + 6;
-    ok(zoneRight <= geometry(10).scrollRight - 10, "热区压到滚动条轨道上了");
-    ok(zoneRight <= panelLeft && zoneLeft >= geometry(0).cardRight, "热区压到对话面或卡片上了");
+    ok(left[1]?.includes("${listEdges.edges.gap}px"), "热区不再跟着量出来的滚动条宽让位");
+    const zone = sidebar.slice(sidebar.indexOf("onPointerDown={startResize}"), sidebar.indexOf("onPointerDown={startResize}") + 900);
+    const width = /\bwidth: "(var\(--space-[\w-]+\))"/.exec(zone);
+    ok(width !== null, "热区宽度换了写法");
+    const zoneWidth = evaluate(width[1] ?? "");
+    ok(zoneWidth >= 4, `热区只剩 ${zoneWidth}px`);
+    for (const sidebarWidth of [240, 288, 400]) {
+      for (const bar of [0, 8, 10, 11, 12, 13, 15, 17]) {
+        const expression = (left[1] ?? "").replaceAll("${width}", String(sidebarWidth)).replaceAll("${listEdges.edges.gap}", String(bar));
+        const zoneLeft = evaluate(expression);
+        const zoneRight = zoneLeft + zoneWidth;
+        const asideEdge = space("--space-3") + sidebarWidth;
+        const trackLeft = asideEdge + space("--space-3") - bar;
+        ok(zoneRight <= trackLeft, `侧栏 ${sidebarWidth}、滚动条 ${bar}px：热区 [${zoneLeft}, ${zoneRight}) 压到轨道 [${trackLeft}, …) 上了`);
+        ok(zoneRight <= asideEdge, `侧栏 ${sidebarWidth}、滚动条 ${bar}px：热区伸出侧栏外缘`);
+        if (bar <= space("--space-3")) {
+          strictEqual(zoneRight, asideEdge, `滚动条 ${bar}px 落在缝里时，热区贴着侧栏外缘`);
+          ok(zoneLeft >= asideEdge - space("--space-3") + space("--space-2"), "热区压到卡片上了");
+        }
+      }
+    }
   });
 
   it("每个页签都量滚动条宽、交给 .sidebar-list：不只编排页", () => {
