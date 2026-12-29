@@ -49,6 +49,7 @@ import { headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import type { TurnStarts } from "../remote/chat-service.ts";
 import { ALWAYS_ON, INTERCONNECT_OFF_DETAIL, type InterconnectSwitch } from "../remote/interconnect-switch.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
+import { quoted } from "./model-quote.ts";
 import { pickHandoffRunner, type LinkedClaudeCode, type OwnModelPick, type RunnerPick } from "./runner-pick.ts";
 import { UNSENT_TURN, type HandoffRecord, type HandoffStore } from "./store.ts";
 
@@ -146,7 +147,6 @@ function parseWorkerStatus(text: string): { status: "done" } | { status: "blocke
   return { status: "blocked", question: (match[2] ?? "").trim() };
 }
 
-const quoted = (text: string): string => JSON.stringify(text);
 /** 那边、ssh 或助手的原话交回给模型前先收成一行再截断；这个文件里交出去的原话都从这里出 */
 const said = (text: string, max: number): string => oneLineName(text).slice(0, max);
 

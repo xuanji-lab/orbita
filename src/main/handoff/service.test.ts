@@ -15,6 +15,7 @@ import { readSource } from "../../shared/source-text.test-util.ts";
 import { ChannelStore } from "../channel/store.ts";
 import type { TurnStarts } from "../remote/chat-service.ts";
 import { createInterconnectSwitch } from "../remote/interconnect-switch.ts";
+import { quoted } from "./model-quote.ts";
 import { HandoffWatcher } from "./watcher.ts";
 import {
   HANDOFF_SENDING_GRACE_MS,
@@ -1602,6 +1603,33 @@ describe("那边正在起的那一次读不出是哪一笔发的：一直说不�
     clock += HANDOFF_SENDING_GRACE_MS;
     await other.checkAll(true);
     assert.equal((await other.views(PARENT)).find((view) => view.failure !== undefined)?.failure?.code, "not-started");
+  });
+});
+
+describe("别人写的名字引给模型：行分隔符、改写文字方向的控制符都转义", () => {
+  const RAW = /[\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+  it("标题与电脑名带着 U+202E 和 U+2028：起交接回给模型的那句、交回的那条里都只有 \\u 转义，没有原字", async () => {
+    const host = "gpu\u202Ebox\u2028x";
+    cloud.list = [workspace(host, "/srv/shared/paper", "论\u202E文\u2028")];
+    const svc = service();
+    const outcome = await svc.handle(PARENT, { action: "start", workspace: "论\u202E文\u2028", title: "跑\u202E消融\u2028实验", brief: "b" });
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+    if (!outcome.ok) return;
+    assert.doesNotMatch(outcome.text, RAW);
+    assert.match(outcome.text, /"gpu\\u202ebox\\u2028x"/);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    await svc.checkAll(true);
+    const text = reports()[0]?.message.text ?? "";
+    assert.match(text, /finished/);
+    assert.doesNotMatch(text.split("--- BEGIN")[0] ?? "", RAW);
+    assert.match(text, /"gpu\\u202ebox\\u2028x"/);
+    assert.match(text, /"跑\\u202e消融 实验"/, "标题里的 U+2028 先折成了空格，U+202E 转义");
+  });
+
+  it("quoted 只多转义这几种：普通的字、引号、换行照 JSON 字符串", () => {
+    assert.equal(quoted("a\"b\nc"), JSON.stringify("a\"b\nc"));
+    assert.equal(quoted("\u2066x\u2069\u200f"), '"\\u2066x\\u2069\\u200f"');
   });
 });
 
