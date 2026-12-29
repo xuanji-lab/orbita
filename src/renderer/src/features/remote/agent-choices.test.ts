@@ -239,7 +239,7 @@ describe("按「装」时交给终端的", () => {
     equal(agentTerminalRemote("other", null, null), null);
     const expected: Record<Exclude<AgentChoiceId, "orbita" | "other">, RegExp> = {
       "claude-code": /^if curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash; then ~\/\.local\/bin\/claude \|\| /,
-      codex: /^curl -fsSL https:\/\/chatgpt\.com\/codex\/install\.sh \| sh; echo /,
+      codex: /^curl -fsSL https:\/\/chatgpt\.com\/codex\/install\.sh \| sh && echo /,
       kimi: /^if curl -fsSL https:\/\/code\.kimi\.ai\/kimi-code\/install\.sh \| bash; then ~\/\.kimi-code\/bin\/kimi \|\| /,
       antigravity: /^if curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash; then ~\/\.local\/bin\/agy \|\| /,
     };

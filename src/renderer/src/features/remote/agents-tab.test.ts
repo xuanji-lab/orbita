@@ -347,15 +347,15 @@ describe("「登录」要不要先问", () => {
   });
 
   it("登录开的终端：就是装完打开的那一个，Claude Code 带着不是默认的登录目录，退出后打出标记；起不来（126 / 127）不打", () => {
-    equal(agentSignInRemote("claude-code", "/usr/bin/claude", `${HOME}/.claude`, HOME), "{ /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done)");
-    equal(agentSignInRemote("claude-code", "/usr/bin/claude", "/srv/team claude", HOME), "{ CLAUDE_CONFIG_DIR='/srv/team claude' /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done)");
-    equal(agentSignInRemote("codex", `${HOME}/.local/bin/codex`, "/srv/x", HOME), `{ ${HOME}/.local/bin/codex || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done)`);
+    equal(agentSignInRemote("claude-code", "/usr/bin/claude", `${HOME}/.claude`, HOME), "{ /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
+    equal(agentSignInRemote("claude-code", "/usr/bin/claude", "/srv/team claude", HOME), "{ CLAUDE_CONFIG_DIR='/srv/team claude' /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
+    equal(agentSignInRemote("codex", `${HOME}/.local/bin/codex`, "/srv/x", HOME), `{ ${HOME}/.local/bin/codex || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
     deepStrictEqual((["claude-code", "codex", "kimi", "antigravity"] as const).map(agentCommandOf), ["claude", "codex", "kimi", "agy"]);
     equal(
       agentSignInRemote("claude-code", "/usr/bin/claude", null, HOME, zh.cloud.agentsTab.switchHint["claude-code"]),
-      "printf '%s\\n' '这台上已经有登录。进去以后输入 /login 换成你的。'; { /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done)",
+      "printf '%s\\n' '这台上已经有登录。进去以后输入 /login 换成你的。'; { /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)",
     );
-    equal(agentSignInRemote("claude-code", "/usr/bin/claude", null, HOME, "it's"), "printf '%s\\n' 'it'\\''s'; { /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done)");
+    equal(agentSignInRemote("claude-code", "/usr/bin/claude", null, HOME, "it's"), "printf '%s\\n' 'it'\\''s'; { /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
   });
 
   it("已经有人登录时终端里先说怎么换：只给认得命令的那一种（Claude Code 的 /login），别的不猜", () => {
