@@ -29,17 +29,17 @@ export function activeSideOf(view: { remote: string | null; local: string | null
 
 /**
  * 分开看时显示哪一边；null = 不分边（排在一起，或者根本没有团队卡片）。
- * 记着的一边说了算——它只由人点切换写（useSidebarSide 的写只接在 SideSwitch 上）；主区换了哪一条、从哪个页签、
- * 认不认得出是什么，都不改它。从没记过才看主区开着的那条在哪一边；什么都没开是本机
+ * 显示的就是记着的一边，从没点过切换是本机；记着的一边只由人点切换写（useSidebarSide 的写只接在 SideSwitch 上）。
+ * open 是主区此刻放着的那条在哪一边：从哪个页签、铃铛、链接、引用或顶部页签打开的都一样，它不挪侧栏
  */
 export function shownSide(input: {
   layout: SidebarInterconnectLayout;
   cardsOn: boolean;
   stored: SidebarSide | null;
-  active: SidebarSide | null;
+  open: SidebarSide | null;
 }): SidebarSide | null {
   if (!input.cardsOn || input.layout !== "apart") return null;
-  return input.stored ?? input.active ?? "local";
+  return input.stored ?? "local";
 }
 
 /**

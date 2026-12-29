@@ -341,8 +341,7 @@ export function Sidebar(props: {
   const cardsOn = teamCardsOn({ interconnectOn: interconnectOn && remote !== null, teamCount: teams?.teams.length ?? 0 });
   const [storedSide, setStoredSide] = useSidebarSide();
   const mainView = { remote: props.remoteChat.activeId, local: session.sessionId ?? session.opened?.id ?? null };
-  const activeSide = activeSideOf(mainView);
-  const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, active: activeSide });
+  const side = shownSide({ layout: props.interconnectLayout, cardsOn, stored: storedSide, open: activeSideOf(mainView) });
   // 多选属于做出它的那张列表：切到另一边就结束（多选条收起，切回来也不剩勾选），在途的迁移回来也不再写它
   const [list] = useState(listTurns);
   const [selectionSide, setSelectionSide] = useState(side);
