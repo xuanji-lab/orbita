@@ -3,11 +3,12 @@
  * 几台「设备」各有自己的 remote.json 与公钥。执行器按设备的公钥在不在那台的 authorized_keys 里决定让不让进——
  * 移除一个人之后他的设备真的进不去。连不上的电脑回 ssh 的超时。
  */
-import { after, describe, test } from "node:test";
+import { after, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import fsp, { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { decodeInviteCode } from "../../shared/invite-code.ts";
 import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type CloudTeams } from "../../shared/remote-team.ts";
 import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
@@ -524,5 +525,50 @@ describe("同步 / 加入到一半关了互联：之后什么都不写", { skip:
     await syncing;
     await assert.rejects(readFile(join(fresh.configPath, "..", "remote-teams.json")), "团队账一笔都没写");
     assert.deepEqual(((await loadRemoteConfig(fresh.configPath))?.hosts ?? []).map((host) => host.id), hosts.map((host) => host.id));
+  });
+
+  test("补电脑：开着进来、读 remote.json 的那一会儿关了，团队里有、本机没有的那台不加，remote.json 与团队账都不动", async () => {
+    const { alex, lab, computers } = await alexTeam();
+    const configPath = alex.configPath;
+    const storePath = join(dirname(configPath), "remote-teams.json");
+    const all = (await loadRemoteConfig(configPath))?.hosts ?? [];
+    await saveRemoteConfig(configPath, { hosts: all.filter((host) => host.ssh !== lab.ssh), links: [] });
+    const configBefore = await readFile(configPath, "utf8");
+    const storeBefore = await readFile(storePath, "utf8");
+    const interconnect = createInterconnectSwitch(true);
+    let sidebarSyncs = 0;
+    const service = new TeamService({ configPath, exec: executor(computers, ALEX_KEY), storePath, localKeys: async () => [ALEX_KEY], interconnect, requestSidebarSync: () => (sidebarSyncs += 1) });
+    // 扣住的是 addMissingHosts 里 this.config() 那一次读：读完、交回之前把互联关掉，之后才进改 remote.json 的那一步
+    const realReadFile = fsp.readFile;
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let arrive = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    let held = false;
+    mock.method(fsp, "readFile", async (...args: Parameters<typeof realReadFile>) => {
+      const hold = !held && args[0] === configPath && (new Error().stack ?? "").includes("addMissingHosts");
+      if (hold) held = true;
+      const bytes = await realReadFile(...args);
+      if (hold) {
+        arrive();
+        await gate;
+      }
+      return bytes;
+    });
+    syncBuiltinESMExports();
+    try {
+      const syncing = service.sync();
+      await arrived;
+      interconnect.set(false);
+      release();
+      await syncing;
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(held, true, "扣住了 addMissingHosts 读 remote.json 的那一次");
+    assert.equal(await readFile(configPath, "utf8"), configBefore, "remote.json 一笔都没写（labbox 没加进来）");
+    assert.equal(await readFile(storePath, "utf8"), storeBefore, "团队账一笔都没写");
+    assert.equal(sidebarSyncs, 0);
   });
 });
