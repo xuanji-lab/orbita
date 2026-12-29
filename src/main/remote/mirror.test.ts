@@ -118,7 +118,7 @@ interface Harness {
   running: string[];
   pushRunning: string[][];
   requests: string[];
-  restart: (tuning?: MirrorTuning, sessions?: MirrorDeps["sessions"]) => Promise<void>;
+  restart: (tuning?: MirrorTuning, sessions?: MirrorDeps["sessions"], extra?: Partial<MirrorDeps>) => Promise<void>;
   interconnect: InterconnectSwitchControl;
   /** 互联关着时想发、被总开关挡下的命令（与 index 一样在 ssh 前挡） */
   blocked: string[];
@@ -205,7 +205,7 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
     onRemoved: (id) => current?.onRemoved(id),
     onMetaWritten: (id) => current?.onMetaWritten(id),
   });
-  const build = (t: MirrorTuning, sessions: MirrorDeps["sessions"] = harness.store): MirrorService =>
+  const build = (t: MirrorTuning, sessions: MirrorDeps["sessions"] = harness.store, extra: Partial<MirrorDeps> = {}): MirrorService =>
     new MirrorService({
       configPath,
       sessions,
@@ -220,12 +220,13 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
       },
       tuning: t,
       interconnect: harness.interconnect,
+      ...extra,
     });
   harness.mirror = build(tuning);
   current = harness.mirror;
-  harness.restart = async (t = tuning, sessions) => {
+  harness.restart = async (t = tuning, sessions, extra) => {
     await harness.mirror.stop();
-    harness.mirror = build(t, sessions);
+    harness.mirror = build(t, sessions, extra);
     current = harness.mirror;
     await harness.mirror.start();
   };
@@ -1607,8 +1608,8 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
   const realOpen = fsp.open;
   const fault = { opens: 0, reads: 0, handles: [] as { closed: boolean }[] };
   const ioError = (code: string, syscall: string, path: string): Error => Object.assign(new Error(`${code}: cannot ${syscall} '${path}'`), { code, syscall, path });
-  /** at = open：打开就报；at = read：打开成功、读的时候才报（换代的 staging 已登记） */
-  function breakLog(path: string, at: "open" | "read", error: () => Error): void {
+  /** at = open：打开就报；at = read：打开成功、读的时候才报（换代的 staging 已登记）；none = 不报，只记句柄关没关 */
+  function breakLog(path: string, at: "open" | "read" | "none", error: () => Error): void {
     fault.opens = 0;
     fault.reads = 0;
     fault.handles = [];
@@ -1621,15 +1622,19 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
       fault.handles.push(tracked);
       const close = handle.close.bind(handle);
       Object.assign(handle, {
-        read: async () => {
-          fault.reads += 1;
-          throw error();
-        },
         close: async () => {
           tracked.closed = true;
           return close();
         },
       });
+      if (at === "read") {
+        Object.assign(handle, {
+          read: async () => {
+            fault.reads += 1;
+            throw error();
+          },
+        });
+      }
       return handle;
     }) as typeof realOpen;
     syncBuiltinESMExports();
@@ -1711,6 +1716,91 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     await h.store.record(S1, userItem("回来了"));
     await waitFor(async () => inSync(linkId, S1), 5000, "caught up");
     await waitFor(idle, 5000, "synced after the repair");
+  });
+
+  test("还没到再试的时候：那几次运行不碰它（不打开、不 plan）；到点之后的那一次试一次，每等一档只试一次（钟由测试拨）", async () => {
+    let clock = 1_000_000;
+    const wait = FAST.backoffMs?.at(-1) ?? 0;
+    assert.ok(wait > 0);
+    await h.restart(FAST, undefined, { now: () => clock });
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await waitFor(async () => inSync(linkId, S2), 5000, "S2 in sync");
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    breakLog(log, "open", () => ioError("EBUSY", "open", log));
+    h.mirror.onRecordAppended(S1);
+    await waitFor(async () => fault.opens === 1, 5000, "the first try");
+    await waitFor(idle, 5000, "idle");
+    let n = 0;
+    const otherRun = async (): Promise<void> => {
+      n += 1;
+      await h.store.record(S2, userItem(`二之${String(n)}`));
+      await waitFor(async () => inSync(linkId, S2), 5000, "S2 uploaded in this run");
+      await waitFor(idle, 5000, "idle");
+    };
+    clock += wait - 1;
+    await otherRun();
+    await otherRun();
+    assert.equal(fault.opens, 1, "等的时间没到：两次运行都没碰它");
+    clock += 1;
+    await otherRun();
+    assert.equal(fault.opens, 2, "到点了：试一次");
+    await otherRun();
+    assert.equal(fault.opens, 2, "又从头等：这一次不试");
+    clock += wait;
+    await otherRun();
+    assert.equal(fault.opens, 3);
+    mendLog();
+    clock += wait;
+    await otherRun();
+    await waitFor(async () => inSync(linkId, S1), 5000, "caught up once it opens again");
+  });
+
+  test("staging 登记着、这条的判定变成 keep（留在本地是猜的）：撤掉 staging、关上句柄、关联不停在同步中；又要共享时换一代传上去", async () => {
+    let keep = false;
+    const store = h.store;
+    const sessions: MirrorDeps["sessions"] = {
+      list: () => store.list(),
+      indexedMeta: (id) => {
+        const found = store.indexedMeta(id);
+        return keep && id === S1 && found !== undefined ? { ...found, keepLocal: true } : found;
+      },
+      recordPath: (id) => store.recordPath(id),
+      metaPath: (id) => store.metaPath(id),
+      readMeta: (id) => store.readMeta(id),
+      workbenchPath: (id) => store.workbenchPath(id),
+      unknownGuards: () => (keep ? new Set([S1]) : store.unknownGuards()),
+      assumedLocal: () => (keep ? new Set([S1]) : store.assumedLocal()),
+      unreadableMetas: () => store.unreadableMetas(),
+    };
+    await h.restart({ ...FAST, pushBytes: 64, maxPushesPerRun: 1 }, sessions);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    for (const text of ["第一句，长一点长一点", "第二句，长一点长一点", "第三句，长一点长一点"]) await h.store.record(S1, userItem(text));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const before = (await cloud(linkId, S1))?.generation ?? -1;
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    breakLog(log, "none", () => new Error("unused"));
+    const release = held("mirror-push");
+    h.mirror.onLogReplaced(S1);
+    await waitFor(async () => h.inFlight > 0 && fault.handles.length > 0, 5000, "a regeneration step in flight with its handle open");
+    keep = true;
+    h.mirror.onMetaWritten(S1);
+    delete h.holdReply["mirror-push"];
+    release();
+    await waitFor(async () => h.inFlight === 0 && h.views[0]?.state === "synced" && fault.handles.every((handle) => handle.closed), 5000, "staging dropped, handle closed, link synced");
+    await sleep(100);
+    assert.equal(h.views[0]?.state, "synced", "不停在同步中");
+    assert.equal(h.views[0]?.pendingSessions, 0);
+    assert.ok(fault.handles.every((handle) => handle.closed));
+    keep = false;
+    h.mirror.onMetaWritten(S1);
+    await waitFor(async () => ((await cloud(linkId, S1))?.generation ?? -1) > before, 5000, "regenerated once it is shared again");
+    await settled(linkId, S1);
   });
 
   test("升级清扫标了要换代、换代时读不出来：不记 transformRev（它还没换）；读得出来后照常换完再记", async () => {
@@ -1841,6 +1931,10 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
     assert.ok(mirror.get("abortOne")?.includes("rt.staging.delete("));
     assert.deepEqual(callers("abortOne"), ["dropStaging", "stageStep", "upload"], "abortOne 只由 dropStaging、换代提交成功、离开 / 删掉的会话调");
     assert.ok(mirror.get("dropStaging")?.includes("rt.regenerate.add("), "撤掉没换完的 staging 要记着它还得换");
+    const upload = mirror.get("upload") ?? "";
+    for (const verdict of ["share", "leave", "gone", "keep"]) assert.ok(upload.includes(`"${verdict}"`), `upload 认得 ${verdict}`);
+    assert.ok(/verdict === "keep"\) await this\.dropStaging\(rt, id\)/.test(upload), "判成 keep（不删、不传）的也撤掉它的 staging");
+    assert.ok(/if \(now < at\) continue;/.test(upload), "没到再试的时候不放回 dirty");
   });
 });
 
