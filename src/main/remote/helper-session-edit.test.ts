@@ -544,6 +544,22 @@ describe("一份 Claude Code 会话文件在却读不出：不当成没有这条
     assert.equal(inside.filter((name) => name.endsWith(".jsonl")).length, 2, JSON.stringify(inside));
   });
 
+  test("对照：会话文件读得出、只是还没有 cwd 的：删、改名两次都同本轮之前一样回 not-found，不点名那份文件、什么都不动", async () => {
+    const path = join(projectDir(), `${MINE}.jsonl`);
+    const content = `${JSON.stringify({ type: "summary", summary: "x" })}\n`;
+    await writeFile(path, content, "utf8");
+    for (const round of [1, 2]) {
+      for (const cmd of ["session-delete", "session-rename"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" });
+        failed(reply, "not-found");
+        assert.ok(!(reply.error?.message ?? "").includes(".jsonl"), `${cmd} call ${String(round)}: ${reply.error?.message ?? ""}`);
+      }
+    }
+    assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+    assert.equal(await readFile(join(shared(), "titles.json"), "utf8").catch(() => null), null);
+    assert.equal(await readFile(path, "utf8"), content);
+  });
+
   test("对照：会话文件读得出、只是还没有 cwd 的：list 只记进 unreadable，不当成读不出来点名", async () => {
     await writeFile(join(projectDir(), `${MINE}.jsonl`), `${JSON.stringify({ type: "summary", summary: "x" })}\n`, "utf8");
     const listed = ok(await run("list", { identityId: ME }));

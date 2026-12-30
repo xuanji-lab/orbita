@@ -9774,7 +9774,7 @@ def own_session(home, sid, identity_id):
         return "agent", [agent_dir(home, sid)], log
     paths = claude_session_paths(home, sid)
     inside_any = None
-    # 在却读不出、或读出来还没有 cwd 的那几份：看不清它在不在共享工作区里。没有一份读得出、在里面时据它拒并点名，不回 not-found
+    # 在却读不出的那几份：看不清它在不在共享工作区里。没有一份读得出、在里面时据它拒并点名，不回 not-found
     unclear = []
     for path in paths:
         try:
@@ -9784,9 +9784,7 @@ def own_session(home, sid, identity_id):
                 unclear.append(path)
             continue
         cwd = pick_cwd(head_objs)
-        if cwd is None:
-            unclear.append(path)
-        elif workspace_of(cwd, registered) is not None:
+        if cwd is not None and workspace_of(cwd, registered) is not None:
             inside_any = path
             break
     if inside_any is None and unclear:
