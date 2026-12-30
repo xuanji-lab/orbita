@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fsp, { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { saveRemoteConfig, type RemoteConfig } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
@@ -387,7 +387,7 @@ describe("启动后第一轮读上次同步的那份，读到一半关了（B-4�
 
   for (const [label, method, matches] of [
     ["列目录（retain 的 readdir）", "readdir", (dir: string) => (path: string) => path === dir],
-    ["读 gpubox 那一份（load 的 readFile）", "readFile", (dir: string) => (path: string) => path.startsWith(`${dir}/`) && path.endsWith(".json") && !path.endsWith("cloud-gone.json")],
+    ["读 gpubox 那一份（load 的 readFile）", "readFile", (dir: string) => (path: string) => dirname(path) === dir && path.endsWith(".json") && !path.endsWith("cloud-gone.json")],
   ] as const) {
     test(`${label}读完那一刻关了：之后不再删；开回来、那台连不上的那一轮，上次同步的那份照样读进来（显示离线前的内容）`, async () => {
       const { dir, stale } = await seeded();
