@@ -46,6 +46,10 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(quoteArg("a b", "powershell"), "'a b'");
     strictEqual(quoteArg("it's", "powershell"), "'it''s'");
     strictEqual(quoteArg("@splat", "powershell"), "'@splat'");
+    strictEqual(quoteArg("--", "powershell"), "'--'");
+    strictEqual(quoteArg("-t", "powershell"), "-t");
+    strictEqual(quoteArg("a,b", "powershell"), "'a,b'");
+    strictEqual(quoteArg("it’s ‘x‛ ‚y", "powershell"), "'it’’s ‘‘x‛‛ ‚‚y'");
     strictEqual(quoteArg("a b", "cmd"), '"a b"');
     strictEqual(quoteArg('say "hi"', "cmd"), null);
     strictEqual(quoteArg("%PATH%", "cmd"), null);
@@ -69,8 +73,15 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     const parsed = parsePublicKey(key);
     ok(parsed.ok);
     const remote = authorizeKeyCommand(parsed);
-    strictEqual(passwordKeyCommand("dev@host:2201", key, "powershell"), `ssh -p 2201 -- dev@host '${remote.replace(/'/g, "''")}'`);
+    strictEqual(passwordKeyCommand("dev@host:2201", key, "powershell"), `ssh -p 2201 '--' dev@host '${remote.replace(/'/g, "''")}'`);
     strictEqual(passwordKeyCommand("dev@host", key, "cmd"), `ssh -- dev@host "${remote}"`);
+  });
+
+  it("交给 ssh 的参数带双引号、控制字符、末尾的反斜杠，或是空的：哪一种 shell 都不出命令", () => {
+    for (const remote of ['echo "hi"', "a\nb", "a\tb", "ls C:\\", ""]) {
+      for (const shell of ["posix", "powershell", "cmd"] as const) strictEqual(sshSessionCommand("dev@host", shell, remote), null, `${JSON.stringify(remote)} · ${shell}`);
+    }
+    strictEqual(sshSessionCommand("dev@host", "posix", "printf '%s\\n' a"), "ssh -t -- dev@host 'printf '\\''%s\\n'\\'' a'");
   });
 
   it("地址或公钥不合格：不出命令", () => {
@@ -87,7 +98,7 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     const login = sshSessionCommand("dev@host", "posix", claudeLoginRemote("/home/dev/.local/bin/claude", "/home/dev/.claude-work", "/home/dev"));
     ok(login !== null);
     deepStrictEqual(posixArgs(login), ["-t", "--", "dev@host", "CLAUDE_CONFIG_DIR=/home/dev/.claude-work /home/dev/.local/bin/claude"]);
-    strictEqual(sshSessionCommand("dev@host", "powershell", "claude"), "ssh -t -- dev@host claude");
+    strictEqual(sshSessionCommand("dev@host", "powershell", "claude"), "ssh -t '--' dev@host claude");
     strictEqual(sshSessionCommand("bad host", "posix"), null);
   });
 
@@ -122,7 +133,7 @@ describe("开发版自己一把钥匙：交给终端的 ssh 也只用它", () =>
     const session = sshSessionCommand("dev@host", "posix", "claude");
     ok(session !== null);
     deepStrictEqual(posixArgs(session), ["-t", ...identity, "--", "dev@host", "claude"]);
-    strictEqual(sshSessionCommand("dev@host", "powershell"), `ssh -t -i '${key}' -o IdentitiesOnly=yes -o IdentityAgent=none -- dev@host`);
+    strictEqual(sshSessionCommand("dev@host", "powershell"), `ssh -t -i '${key}' -o IdentitiesOnly=yes -o IdentityAgent=none '--' dev@host`);
     strictEqual(sshSessionCommand("dev@host", "cmd"), `ssh -t -i "${key}" -o IdentitiesOnly=yes -o IdentityAgent=none -- dev@host`);
   });
 

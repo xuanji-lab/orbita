@@ -264,7 +264,7 @@ describe("经终端装的四家", () => {
   test("三种 shell 都拼得出 ssh -t 那一行，以团队账号登进去", () => {
     const remote = agentInstallRemote("kimi", null, null);
     assert.equal(sshSessionCommand("orbita-1a2b3c4d@labbox", "posix", remote), `ssh -t -- orbita-1a2b3c4d@labbox '${remote}'`);
-    assert.equal(sshSessionCommand("orbita-1a2b3c4d@labbox", "powershell", remote), `ssh -t -- orbita-1a2b3c4d@labbox '${remote}'`);
+    assert.equal(sshSessionCommand("orbita-1a2b3c4d@labbox", "powershell", remote), `ssh -t '--' orbita-1a2b3c4d@labbox '${remote}'`);
     assert.equal(sshSessionCommand("orbita-1a2b3c4d@labbox", "cmd", remote), `ssh -t -- orbita-1a2b3c4d@labbox "${remote}"`);
   });
 
