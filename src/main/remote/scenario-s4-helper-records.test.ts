@@ -4,11 +4,14 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RemoteSessionEditResult } from "../../shared/remote-sessions.ts";
+import type { RemoteSessionEditResult, RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
-import { deleteRemoteSession, sessionEditFailure } from "./session-edit.ts";
+import { RemoteService } from "./service.ts";
+import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, makeTestRig, pathThere, waitFor } from "./test-rig.ts";
 import { HELPER_WAIT_MS, ME, S1, WS_SHARED, copiesDir, inSync, linkWorkspace, makeScenarioApp, meta, renderedShare, rendererModule, settled, userItem, viewOf } from "./scenario-rig.test-util.ts";
@@ -28,6 +31,7 @@ interface Reply {
 }
 
 interface Box {
+  root: string;
   home: string;
   shared: string;
   ws: string;
@@ -58,7 +62,7 @@ async function withBox(body: (box: Box) => Promise<void>): Promise<void> {
       const result = await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: HELPER_WAIT_MS });
       return JSON.parse(result.stdout.split("\n").filter((line) => line.trim() !== "").at(-1) ?? "") as Reply;
     };
-    await body({ home: rig.home, shared, ws, exec: rig.exec, run });
+    await body({ root: rig.root, home: rig.home, shared, ws, exec: rig.exec, run });
   } finally {
     await rig.cleanup();
   }
@@ -246,6 +250,178 @@ describe("S4 · people.json 坏了", { skip: POSIX_ONLY }, () => {
       assert.ok(entries.includes("not-an-object"), "a non-object entry stays");
       const mine = entries.find((each): each is Record<string, unknown> => typeof each === "object" && each !== null && Reflect.get(each, "id") === ME);
       assert.deepEqual(mine?.["route"], { kept: true }, "an unknown key on a known entry stays");
+    });
+  });
+});
+
+/** 权限位挡不住这个进程读（root、Windows）时的跳过原因：下面那几格靠 chmod 000 让那台电脑上的一份读不出来 */
+function probeDeniedReads(): string | false {
+  const dir = mkdtempSync(join(tmpdir(), "orbita-deny-probe-"));
+  try {
+    const file = join(dir, "f");
+    writeFileSync(file, "x");
+    chmodSync(file, 0o000);
+    try {
+      readFileSync(file);
+      return "chmod 000 挡不住这个进程读（root，或没有 POSIX 权限位）";
+    } catch {
+      return false;
+    }
+  } finally {
+    chmodSync(join(dir, "f"), 0o600);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const NO_DENIED_READS = POSIX_ONLY === false ? probeDeniedReads() : POSIX_ONLY;
+
+const CLAUDE_SID = "77777777-7777-4777-8777-777777777777";
+const OTHER_SID = "88888888-8888-4888-8888-888888888888";
+const PROJECT = "-ws";
+
+interface ClaudeBox {
+  box: Box;
+  projects: string;
+  file: string;
+  service: RemoteService;
+}
+
+/** 互联电脑上 ws 里两条 Claude Code 会话（都是我开的），本机配着这台；设置页 / 侧栏那份快照经 RemoteService 同步 */
+async function withClaudeSessions(body: (claude: ClaudeBox) => Promise<void>): Promise<void> {
+  await withBox(async (box) => {
+    const projects = join(box.home, ".claude", "projects");
+    const folder = join(projects, PROJECT);
+    await mkdir(folder, { recursive: true });
+    const turn = (text: string): string =>
+      [
+        { type: "user", cwd: box.ws, message: { role: "user", content: text } },
+        { type: "assistant", cwd: box.ws, message: { role: "assistant", content: [{ type: "text", text: "做完了" }] } },
+      ]
+        .map((line) => `${JSON.stringify(line)}\n`)
+        .join("");
+    // 停在回答上、一小时前写的：不是有人正在终端里跑着的那种（那种删不了）
+    const anHourAgo = new Date(Date.now() - 3_600_000);
+    for (const [sid, text] of [
+      [CLAUDE_SID, "把实验跑一遍"],
+      [OTHER_SID, "另一条"],
+    ] as const) {
+      await writeFile(join(folder, `${sid}.jsonl`), turn(text));
+      await utimes(join(folder, `${sid}.jsonl`), anHourAgo, anHourAgo);
+    }
+    await writeFile(
+      join(box.shared, "owners.json"),
+      JSON.stringify({
+        owners: [
+          { sessionId: CLAUDE_SID, id: ME, at: 1 },
+          { sessionId: OTHER_SID, id: ME, at: 1 },
+        ],
+      }),
+    );
+    const configPath = join(box.root, "config", "remote.json");
+    await mkdir(join(box.root, "config"), { recursive: true });
+    await writeFile(configPath, JSON.stringify({ hosts: [{ id: "cloud-1", name: "Lab box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } }] }));
+    const service = new RemoteService({ configPath, exec: box.exec, intervalMs: 60_000, heartbeatMs: 60_000 });
+    try {
+      await body({ box, projects, file: join(folder, `${CLAUDE_SID}.jsonl`), service });
+    } finally {
+      service.stop();
+      await chmod(projects, 0o700).catch(() => undefined);
+      await chmod(join(folder, `${CLAUDE_SID}.jsonl`), 0o600).catch(() => undefined);
+    }
+  });
+}
+
+type GroupMessages = { readonly remote: unknown };
+
+/** 侧栏那台电脑组头下的那一句（中英）；没有读不出的记录是 null */
+async function recordsLines(workspace: RemoteWorkspace): Promise<(string | null)[]> {
+  const { recordsLine } = await rendererModule<{ recordsLine: (workspace: RemoteWorkspace, t: GroupMessages) => string | null }>("shell/remote-groups.ts");
+  const { en } = await rendererModule<{ en: GroupMessages }>("messages-en.ts");
+  const { zh } = await rendererModule<{ zh: GroupMessages }>("messages-zh.ts");
+  return [recordsLine(workspace, en), recordsLine(workspace, zh)];
+}
+
+async function listed(claude: ClaudeBox): Promise<RemoteWorkspace> {
+  const snapshot: RemoteSnapshot | null = await claude.service.sync();
+  const workspace = snapshot?.workspaces.find((each) => each.dir === claude.box.ws);
+  assert.ok(workspace !== undefined, `the workspace is listed (${JSON.stringify(snapshot)})`);
+  return workspace;
+}
+
+async function renameThroughClient(box: Box, sessionId: string, title: string): Promise<RemoteSessionEditResult> {
+  try {
+    await renameRemoteSession(box.exec, "local", { sessionId, title, identityId: ME });
+    return { ok: true };
+  } catch (error) {
+    return sessionEditFailure(error);
+  }
+}
+
+/** 删、改名都被拒：不是「没有这条」，那一句（中英）点出 shown、不说是 Orbita 的记录；什么都没动 */
+async function editsRefusedNaming(claude: ClaudeBox, call: string, shown: string): Promise<void> {
+  const { box } = claude;
+  for (const [what, result] of [
+    ["delete", await deleteThroughClient(box, CLAUDE_SID)],
+    ["rename", await renameThroughClient(box, CLAUDE_SID, "新名字")],
+  ] as const) {
+    assert.equal(result.ok, false, `${call} ${what}: refused (${JSON.stringify(result)})`);
+    if (result.ok) continue;
+    assert.notEqual(result.failure, "missing", `${call} ${what}: not answered "not found" (${JSON.stringify(result)})`);
+    assert.equal(result.failure, "unreadable", `${call} ${what}: answered "there but cannot be read" (${JSON.stringify(result)})`);
+    for (const line of await sessionFailedLines(result)) {
+      assert.ok(line.includes(shown), `${call} ${what}: the line names ${shown}: ${line}`);
+      assert.ok(!line.includes("~/.orbita-shared/~"), `${call} ${what}: a Claude Code path is not shown under ~/.orbita-shared: ${line}`);
+      assert.doesNotMatch(line, /Orbita/, `${call} ${what}: a Claude Code file is not called an Orbita record: ${line}`);
+    }
+  }
+  assert.ok(await pathThere(claude.file), `${call}: the session file stays where it was`);
+  assert.equal(await pathThere(join(box.shared, "titles.json")), false, `${call}: no title was written`);
+  assert.deepEqual(await readdir(join(box.shared, "deleted")).catch(() => [] as string[]), [], `${call}: nothing was moved to deleted/`);
+}
+
+async function editsWorkAgain(claude: ClaudeBox): Promise<void> {
+  assert.deepEqual(await renameThroughClient(claude.box, CLAUDE_SID, "新名字"), { ok: true }, "readable again: rename works");
+  assert.deepEqual(await deleteThroughClient(claude.box, CLAUDE_SID), { ok: true }, "readable again: delete works");
+  assert.equal(await pathThere(claude.file), false, "readable again: the session file was moved away");
+}
+
+describe("S4 · 互联电脑上 Claude Code 的会话记录读不出来（R6-C5 / R6-C1）", { skip: NO_DENIED_READS }, () => {
+  test("S4 · 一条会话的文件读不出 · 列表点出那份文件、另一条照列；删、改名第一次第二次都说读不出（不说没有这条）、什么都没动 · 读得出了照常", async () => {
+    await withClaudeSessions(async (claude) => {
+      const shown = `~/.claude/projects/${PROJECT}/${CLAUDE_SID}.jsonl`;
+      const before = await listed(claude);
+      assert.deepEqual(before.sessions.map((session) => session.id).sort(), [CLAUDE_SID, OTHER_SID], "normal: both are listed");
+      assert.deepEqual(await recordsLines(before), [null, null], "normal: no line about unreadable records");
+      await chmod(claude.file, 0o000);
+      for (const call of ["call 1", "call 2"]) {
+        const workspace = await listed(claude);
+        assert.ok((workspace.recordsUnreadable ?? []).includes(shown), `${call}: the listing names ${shown} (${JSON.stringify(workspace.recordsUnreadable)})`);
+        for (const line of await recordsLines(workspace)) assert.ok(line?.includes(shown) === true, `${call}: the line names the file: ${String(line)}`);
+        assert.ok(workspace.sessions.some((session) => session.id === OTHER_SID), `${call}: the other session is still listed`);
+        await editsRefusedNaming(claude, call, shown);
+      }
+      await chmod(claude.file, 0o600);
+      const after = await listed(claude);
+      assert.equal(after.recordsUnreadable, undefined, "readable again: nothing named");
+      assert.deepEqual(after.sessions.map((session) => session.id).sort(), [CLAUDE_SID, OTHER_SID], "readable again: both are listed");
+      await editsWorkAgain(claude);
+    });
+  });
+
+  test("S4 · ~/.claude/projects 本身列不出 · 列表点出它；删、改名第一次第二次都拒、那一句点出 ~/.claude/projects、不说是 Orbita 的记录 · 读得出了照常", async () => {
+    await withClaudeSessions(async (claude) => {
+      const shown = "~/.claude/projects";
+      await chmod(claude.projects, 0o000);
+      for (const call of ["call 1", "call 2"]) {
+        const workspace = await listed(claude);
+        assert.ok((workspace.recordsUnreadable ?? []).includes(shown), `${call}: the listing names ${shown} (${JSON.stringify(workspace.recordsUnreadable)})`);
+        for (const line of await recordsLines(workspace)) assert.ok(line?.includes(shown) === true, `${call}: the line names it: ${String(line)}`);
+        await editsRefusedNaming(claude, call, shown);
+      }
+      await chmod(claude.projects, 0o700);
+      const after = await listed(claude);
+      assert.equal(after.recordsUnreadable, undefined, "readable again: nothing named");
+      await editsWorkAgain(claude);
     });
   });
 });
