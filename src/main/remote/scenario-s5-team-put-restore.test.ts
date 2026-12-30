@@ -9,11 +9,12 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
 import { inviteKeyPair } from "./invite-keys.ts";
+import { HELPER_WAIT_MS } from "./scenario-rig.test-util.ts";
 import { POSIX_ONLY, makeTestRig, waitFor, type TestRig } from "./test-rig.ts";
 
 const PAUSER = String.raw`import errno, os, sys, time
@@ -112,7 +113,7 @@ async function computer(): Promise<Computer> {
   await writeFile(join(rig.home, ".ssh", "authorized_keys"), `${ALEX_KEY} alex\n${SAM_KEY} sam\n`, { mode: 0o600 });
   const helper = await ensureHelper(rig.exec, "local");
   const run = async (cmd: string, args: Record<string, unknown>): Promise<Reply> =>
-    parseReply((await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: 30_000 })).stdout);
+    parseReply((await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: HELPER_WAIT_MS })).stdout);
   return { rig, helper: helper.replace("$HOME", rig.home), run };
 }
 
@@ -180,7 +181,7 @@ async function pausedTeamPut(at: Computer, args: Record<string, unknown>, pauseA
   child.stdout.on("data", (chunk: string) => (stdout += chunk));
   const closed = once(child, "close");
   child.stdin.end(helperStdin({ cmd: "team-put", args }));
-  await waitFor(async () => (await exists(marker)) || child.exitCode !== null, 20_000, `team-put reaches ${pauseAt}`);
+  await waitFor(async () => (await exists(marker)) || child.exitCode !== null, HELPER_WAIT_MS, `team-put reaches ${pauseAt}`);
   assert.ok(await exists(marker), `team-put reached ${pauseAt} (it ended instead: ${stdout})`);
   return {
     release: async () => {
@@ -230,5 +231,121 @@ describe("S5 · team-put 失败或拒绝时，窗口里另一进程完成的登�
     assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*people\.json/, `the reply names the file left half-changed (${JSON.stringify(reply)})`);
     assert.doesNotMatch(reply.error?.message ?? "", /^left half-changed: [^(]*authorized_keys/, "a file that was put back is not named");
     assert.ok((await authorized(at)).includes(SAM_KEY), "Sam's key line, removed by this command, is back");
+  });
+});
+
+const NEWCOMER = "c".repeat(32);
+const REJOINED = "d".repeat(32);
+const OTHER_PC = "pc-0123456789ab";
+
+/** 别的电脑那份团队记录里多了一个人（钥是 key）：team-put 把它带到这台，给他加一行 authorized_keys */
+function withMemberFrom(record: Record<string, unknown>, id: string, name: string, key: string): Record<string, unknown> {
+  const t = Date.now();
+  const clock = { ...(record["clock"] as Record<string, number>) };
+  const base = clock[OTHER_PC] ?? 0;
+  clock[OTHER_PC] = base + 3;
+  const stamp = (v: unknown, n: number): Record<string, unknown> => ({ v, c: OTHER_PC, n: base + n, t });
+  const member = { id, createdAt: t, keys: [key], name: stamp(name, 1), role: stamp("member", 2), picture: stamp(null, 3) };
+  return { ...record, members: [...(record["members"] as unknown[]), member], clock };
+}
+
+/** team-put 写 team.json 时盘满（不停：放行文件事先就在） */
+async function failingTeamPut(at: Computer, args: Record<string, unknown>): Promise<Reply> {
+  const tag = String(children.length);
+  await writeFile(join(scratch, `restore-${tag}.go`), "");
+  const put = await pausedTeamPut(at, args, "write-team");
+  return put.release();
+}
+
+const sharedFile = (at: Computer, name: string): string => join(at.rig.home, ".orbita-shared", name);
+
+/** 互联电脑上 invites.json 读不出来的两种样子；回修好的办法 */
+async function spoilInvites(at: Computer, how: "bad-json" | "dangling"): Promise<() => Promise<void>> {
+  const path = sharedFile(at, "invites.json");
+  const good = await readFile(path, "utf8").catch(() => null);
+  await rm(path, { force: true });
+  if (how === "bad-json") await writeFile(path, '{"invites": [ 写坏');
+  else await symlink(join(at.rig.home, "no-such-dir", "invites.json"), path);
+  return async () => {
+    await rm(path, { force: true });
+    if (good !== null) await writeFile(path, good);
+  };
+}
+
+interface Outcome {
+  reply: Reply;
+  halfNames: string;
+  after: Record<string, string | null>;
+}
+
+/**
+ * 要的终态：要么改任何东西之前就拒（每份文件一个字节不动），要么之后 authorized_keys 里没有这次加的那一行——除非回执说
+ * left half-changed 并点名 authorized_keys；people.json / team.json 与回执一致（失败了：没有这个人）
+ */
+async function judged(at: Computer, before: Record<string, string | null>, reply: Reply, key: string, personId: string, call: string): Promise<Outcome> {
+  const after = await files(at);
+  assert.equal(reply.ok, false, `${call}: team-put does not succeed (${JSON.stringify(reply)})`);
+  const message = reply.error?.message ?? "";
+  const halfNames = /^left half-changed: ([^(]*)/.exec(message)?.[1] ?? "";
+  const refusedUntouched = JSON.stringify(after) === JSON.stringify(before);
+  if (!refusedUntouched) {
+    if (!halfNames.includes("authorized_keys")) {
+      assert.ok(!(after["authorized_keys"] ?? "").includes(key), `${call}: the login line this team-put added is gone, or the reply names authorized_keys (${JSON.stringify(reply)})`);
+    }
+    for (const name of ["people.json", "team.json"]) {
+      if (!halfNames.includes(name)) assert.ok(!(after[name] ?? "").includes(personId), `${call}: ${name} does not carry the person of a failed team-put (${JSON.stringify(reply)})`);
+    }
+  }
+  return { reply, halfNames, after };
+}
+
+describe("S5c · invites.json 读不出来时 team-put 写 team.json 失败", { skip: POSIX_ONLY }, () => {
+  for (const how of ["bad-json", "dangling"] as const) {
+    test(`S5c · invites.json ${how === "bad-json" ? "是坏 JSON" : "是悬空的软链"} · 别的电脑带来一个新人、写 team.json 失败 · 第一次、第二次同一个回答，这次加的登录行不留（或回执点名 authorized_keys）；修好之后普通一轮不留孤儿行`, async () => {
+      const at = await computer();
+      const { record } = await teamWithInvite(at);
+      const incoming = withMemberFrom(record, NEWCOMER, "Neo", NEWCOMER_KEY);
+      const repair = await spoilInvites(at, how);
+      const before = await files(at);
+      const args = { identityId: ALEX, keys: [ALEX_KEY], team: incoming };
+      const first = await judged(at, before, await failingTeamPut(at, args), NEWCOMER_KEY, NEWCOMER, "call 1");
+      const second = await judged(at, first.after, await failingTeamPut(at, args), NEWCOMER_KEY, NEWCOMER, "call 2");
+      assert.equal(second.reply.error?.code, first.reply.error?.code, `call 2 answers as call 1 (${JSON.stringify([first.reply, second.reply])})`);
+      assert.equal(second.halfNames, first.halfNames, "call 2 names the same files as call 1");
+      await repair();
+      ok(await at.run("team-get", { identityId: ALEX, keys: [ALEX_KEY] }));
+      const people = await readFile(sharedFile(at, "people.json"), "utf8");
+      const keys = await authorized(at);
+      if (!people.includes(NEWCOMER) && !first.halfNames.includes("authorized_keys")) {
+        assert.ok(!keys.includes(NEWCOMER_KEY), "repaired: an ordinary run leaves no login line for someone who is not in the team");
+      }
+      assert.ok(!(await lstat(sharedFile(at, "invites.json")).then((info) => info.isSymbolicLink(), () => false)), "the repaired invites.json is a plain file");
+    });
+  }
+
+  test("S5c · 对照：invites.json 读得出来 · 同样带来一个新人、写 team.json 失败 · 这次加的登录行撤掉，名册里没有他，第二次同一个回答", async () => {
+    const at = await computer();
+    const { record } = await teamWithInvite(at);
+    const before = await files(at);
+    const args = { identityId: ALEX, keys: [ALEX_KEY], team: withMemberFrom(record, NEWCOMER, "Neo", NEWCOMER_KEY) };
+    const first = await judged(at, before, await failingTeamPut(at, args), NEWCOMER_KEY, NEWCOMER, "call 1");
+    assert.ok(!(first.after["authorized_keys"] ?? "").includes(NEWCOMER_KEY), "the line is gone");
+    const second = await judged(at, first.after, await failingTeamPut(at, args), NEWCOMER_KEY, NEWCOMER, "call 2");
+    assert.equal(second.reply.error?.code, first.reply.error?.code);
+  });
+
+  test("S5c · 5.6：移除的人换个身份、用同一把旧钥（它登记过邀请）再进来，写 team.json 失败 · 这次加回的那一行撤掉（或回执点名 authorized_keys）", async () => {
+    const at = await computer();
+    const { record, inviteLine } = await teamWithInvite(at);
+    assert.deepEqual(await enrol(at, inviteLine, SAM_KEY), { ok: true, data: { enrolled: true, added: false } }, "Sam once used an invitation with his key");
+    ok(await at.run("team-edit", { identityId: ALEX, keys: [ALEX_KEY], team: record, edit: { kind: "remove", personId: SAM } }));
+    assert.ok(!(await authorized(at)).includes(SAM_KEY), "precondition: removing Sam took his line away");
+    const current = ok(await at.run("team-get", { identityId: ALEX, keys: [ALEX_KEY] }))["team"] as Record<string, unknown>;
+    const incoming = withMemberFrom(current, REJOINED, "Sam again", SAM_KEY);
+    const before = await files(at);
+    const args = { identityId: ALEX, keys: [ALEX_KEY], team: incoming };
+    const first = await judged(at, before, await failingTeamPut(at, args), SAM_KEY, REJOINED, "call 1");
+    const second = await judged(at, first.after, await failingTeamPut(at, args), SAM_KEY, REJOINED, "call 2");
+    assert.equal(second.reply.error?.code, first.reply.error?.code, "call 2 answers as call 1");
   });
 });

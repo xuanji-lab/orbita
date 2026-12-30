@@ -11,7 +11,7 @@ import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
 import { deleteRemoteSession, sessionEditFailure } from "./session-edit.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, makeTestRig, waitFor } from "./test-rig.ts";
-import { ME, S1, WS_SHARED, copiesDir, inSync, linkWorkspace, makeScenarioApp, meta, renderedShare, rendererModule, settled, userItem, viewOf } from "./scenario-rig.test-util.ts";
+import { HELPER_WAIT_MS, ME, S1, WS_SHARED, copiesDir, inSync, linkWorkspace, makeScenarioApp, meta, renderedShare, rendererModule, settled, userItem, viewOf } from "./scenario-rig.test-util.ts";
 
 const SAM = "bb".repeat(16);
 const WS = "ws-0123456789ab";
@@ -55,7 +55,7 @@ async function withBox(body: (box: Box) => Promise<void>): Promise<void> {
   try {
     const helper = await ensureHelper(rig.exec, "local");
     const run = async (cmd: string, args: Record<string, unknown>): Promise<Reply> => {
-      const result = await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: 30_000 });
+      const result = await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: HELPER_WAIT_MS });
       return JSON.parse(result.stdout.split("\n").filter((line) => line.trim() !== "").at(-1) ?? "") as Reply;
     };
     await body({ home: rig.home, shared, ws, exec: rig.exec, run });
@@ -179,7 +179,7 @@ describe("S4 · parked-comments.json 坏了", { skip: POSIX_ONLY }, () => {
       await app.store.ensureSession(meta(S1, WS_SHARED, app.work));
       await app.store.record(S1, userItem("共享着的一条"));
       const linkId = await linkWorkspace(app, WS_SHARED);
-      await waitFor(async () => inSync(app, linkId, S1), 10_000, "uploaded");
+      await waitFor(async () => inSync(app, linkId, S1), HELPER_WAIT_MS, "uploaded");
       await settled(app, linkId, "normal");
       const parked = join(app.rig.home, ".orbita-shared", "parked-comments.json");
       await writeFile(parked, "{坏了");
@@ -197,7 +197,7 @@ describe("S4 · parked-comments.json 坏了", { skip: POSIX_ONLY }, () => {
         lines.push({ en: rendered.en.state, zh: rendered.zh.state });
       }
       await writeFile(parked, JSON.stringify({ v: 1, notes: [] }));
-      await waitFor(async () => readFile(linkFile, "utf8").then(() => false, () => true), 10_000, "the withdrawal completes within the ordinary retry");
+      await waitFor(async () => readFile(linkFile, "utf8").then(() => false, () => true), HELPER_WAIT_MS, "the withdrawal completes within the ordinary retry");
       for (const { en, zh } of lines) {
         for (const line of [en, zh]) {
           assert.ok(line.includes("~/.orbita-shared/parked-comments.json"), `the line names the file: ${line}`);

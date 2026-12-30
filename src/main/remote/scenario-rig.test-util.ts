@@ -3,6 +3,7 @@
  * 互联电脑是 test-rig 的临时 HOME 加真的助手（本地 sh 扮 ssh）。断言只看人看得到的（关联的视图、互联电脑那侧的盘、发出去的请求）。
  * 只给测试用，不进任何打包入口。
  */
+import { after } from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { mkdir, readdir, readFile, writeFile, type FileHandle } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
@@ -40,6 +41,20 @@ export const S1 = "11111111-1111-4111-8111-111111111111";
 export const S2 = "22222222-2222-4222-8222-222222222222";
 export const S3 = "33333333-3333-4333-8333-333333333333";
 export const S4 = "44444444-4444-4444-8444-444444444444";
+
+const TRACE = process.env["ORBITA_SCENARIO_TRACE"] === "1";
+
+/**
+ * 等真的助手做完一件事（上传、收回、一轮跑完）的唯一一处预算。时间几乎全花在一次次起 python 上：机器闲时一次几十毫秒，
+ * 24 份并跑（负载一百多）时一次 0.6–3 s，头一次同步要连着五六次；这里按后者留足，测试里不另写数字
+ */
+export const HELPER_WAIT_MS = 180_000;
+
+/** 搭底座时就失败了（还没进 try）的那几个也收：停服务、删临时 HOME */
+const openApps = new Set<ScenarioApp>();
+after(async () => {
+  for (const app of [...openApps]) await app.cleanup();
+});
 
 export const FAST: Partial<MirrorTuning> = { debounceMs: 20, maxDelayMs: 60, heartbeatMs: 600_000, backoffMs: [80, 160, 320], reconcileMs: 3_600_000 };
 
@@ -132,11 +147,20 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
   const work = join(rig.root, "work");
   await mkdir(work, { recursive: true });
   const app = { rig, configPath, sessionsDir, work, views: [], requests: [], offline: false, interconnect: createInterconnectSwitch(true), interpose: {} } as unknown as ScenarioApp;
+  const t0 = Date.now();
+  const trace: string[] = [];
+  const mark = (what: string): void => {
+    if (TRACE) trace.push(`${String(Date.now() - t0).padStart(6)} ${what}`);
+  };
   const exec: SshExecutor = async (request) => {
     const sent = helperRequestOf(request);
     if (sent !== null) app.requests.push(sent);
     if (app.offline) return OFFLINE;
-    return rig.exec(request);
+    const cmd = sent?.cmd ?? request.command.slice(0, 40);
+    mark(`> ${cmd}`);
+    const result = await rig.exec(request);
+    mark(`< ${cmd} ${String(result.code)}`);
+    return result;
   };
   const gated = gateExecutor(app.interconnect, exec);
   app.exec = gated;
@@ -170,7 +194,10 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
       hasLocalWorkspace: async (id) => [WS_SHARED, WS_PRIVATE, WS_THIRD].includes(id),
       clientVersion: "0.0.0-test",
       exec: gated,
-      onChange: (views) => (app.views = views),
+      onChange: (views) => {
+        app.views = views;
+        mark(`view ${views.map((view) => `${view.linkId.slice(3, 9)}:${view.state}${view.syncedAt === null ? "" : "@"}`).join(" ")}`);
+      },
       interconnect: app.interconnect,
       outputs: (owner) =>
         localOutputs(
@@ -193,6 +220,8 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
     await mirror.start();
   };
   app.cleanup = async () => {
+    if (!openApps.delete(app)) return;
+    if (TRACE) process.stderr.write(`[scenario-trace] ${trace.join("\n[scenario-trace] ")}\n`);
     try {
       await app.mirror?.stop();
       await app.digests?.flush().catch(() => undefined);
@@ -200,6 +229,7 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
       await rig.cleanup();
     }
   };
+  openApps.add(app);
   await app.boot();
   return app;
 }
@@ -258,11 +288,14 @@ export function viewOf(app: ScenarioApp, linkId: string): CloudLinkView | undefi
 export async function nextRun(app: ScenarioApp, linkId: string, trigger: () => Promise<void>, what: string): Promise<void> {
   const before = viewOf(app, linkId)?.syncedAt ?? null;
   await trigger();
-  await waitFor(async () => (viewOf(app, linkId)?.syncedAt ?? null) !== before, 10_000, `${what}: one more run finished`);
+  await waitFor(async () => {
+    const now = viewOf(app, linkId)?.syncedAt ?? null;
+    return now !== null && now !== before;
+  }, HELPER_WAIT_MS, `${what}: one more run finished`);
 }
 
 export async function settled(app: ScenarioApp, linkId: string, what: string): Promise<void> {
-  await waitFor(async () => viewOf(app, linkId)?.state === "synced", 10_000, `${what}: synced`);
+  await waitFor(async () => viewOf(app, linkId)?.state === "synced", HELPER_WAIT_MS, `${what}: synced`);
 }
 
 /** 这几条请求里，给 sessionId 写产出清单、且清单里少了 keepId 的那几次（会把互联电脑上那一项删掉的请求） */
@@ -305,7 +338,7 @@ export async function settingsSnapshot(app: ScenarioApp): Promise<RemoteSnapshot
   const pushed: (RemoteSnapshot | null)[] = [];
   try {
     service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
-    await waitFor(async () => pushed.length > 0, 10_000, "the settings snapshot is pushed");
+    await waitFor(async () => pushed.length > 0, HELPER_WAIT_MS, "the settings snapshot is pushed");
     return pushed.at(-1) ?? null;
   } finally {
     service.stop();
