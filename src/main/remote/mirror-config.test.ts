@@ -965,6 +965,130 @@ describe("记着的停止共享与 remote.json 里它指着的那条一起变（
   });
 });
 
+describe("旧版应用在中间重写过 remote.json / remote-unlinks.json（丢掉它不认的键）：退回旧版那一侧的行为，不比它多传、多删", { skip: POSIX_ONLY }, () => {
+  /** 每一次发给助手的命令连同关联 id */
+  function recordSends(): { sent: { cmd: string; linkId: unknown }[]; restore: () => void } {
+    const sent: { cmd: string; linkId: unknown }[] = [];
+    const real = exec;
+    exec = async (request) => {
+      const parsed = helperRequestOf(request);
+      if (parsed !== null) sent.push({ cmd: parsed.cmd, linkId: parsed.args["linkId"] });
+      return real(request);
+    };
+    return { sent, restore: () => void (exec = real) };
+  }
+  const on = (sent: { cmd: string; linkId: unknown }[], linkId: string): string[] => sent.filter((call) => call.linkId === linkId).map((call) => call.cmd);
+  /** 旧版重写 remote-unlinks.json 的样子：只认 version 与 items */
+  async function rewriteIntentsAsOldApp(): Promise<void> {
+    const body = JSON.parse(await readFile(intentsFile(), "utf8")) as { items?: unknown };
+    await writeFile(intentsFile(), JSON.stringify({ version: 1, items: body.items ?? [] }));
+  }
+  /** 旧版重写 remote.json 的样子：关联里不认的 resumedAt 丢掉 */
+  async function rewriteConfigAsOldApp(): Promise<void> {
+    const body = JSON.parse(await readFile(configPath, "utf8")) as { hosts: unknown; links?: Record<string, unknown>[] };
+    await writeFile(configPath, JSON.stringify({ hosts: body.hosts, links: (body.links ?? []).map(({ resumedAt: _dropped, ...rest }) => rest) }));
+  }
+
+  /** 运行着时 remote.json 被移走、停止共享记进了意图（连同整条关联），应用退出；旧版接着打开、把那份意图重写成只剩 items */
+  async function lostLinkRewrittenByOldApp(): Promise<{ shared: string; other: string; good: string }> {
+    let views: CloudLinkView[] = [];
+    const first = service((next) => (views = next));
+    await first.start();
+    const links = await twoLinks(first, () => views);
+    const good = await readFile(configPath, "utf8");
+    await rm(configPath);
+    assert.deepEqual(await first.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
+    await first.stop();
+    assert.ok((JSON.parse(await readFile(intentsFile(), "utf8")) as { links?: unknown[] }).links?.length === 1, "the new app recorded the whole link");
+    await rewriteIntentsAsOldApp();
+    return { ...links, good };
+  }
+
+  test("意图里的整条关联被旧版丢了、remote.json 带着那条回来：只剩的那条 items 照样把它记成等删，只发删、不传", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const sends = recordSends();
+    try {
+      const { shared, good } = await lostLinkRewrittenByOldApp();
+      await writeFile(configPath, good);
+      let views: CloudLinkView[] = [];
+      const since = sends.sent.length;
+      const again = service((next) => (views = next));
+      await again.start();
+      assert.equal(views.find((view) => view.linkId === shared)?.state, "pending-unlink");
+      await waitFor(async () => (await sessionsOnCloud(shared)).length === 0, HELPER_WAIT_MS, "deleted");
+      assert.ok(!on(sends.sent.slice(since), shared).includes("mirror-push"), JSON.stringify(on(sends.sent.slice(since), shared)));
+    } finally {
+      sends.restore();
+      warned.mock.restore();
+    }
+  });
+
+  test("意图里的整条关联被旧版丢了、回来的 remote.json 里也没有那条：同旧版一样那边的副本留着，不传、不删、不补回去", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const sends = recordSends();
+    try {
+      const { shared, other, good } = await lostLinkRewrittenByOldApp();
+      const body = JSON.parse(good) as { hosts: unknown; links: { linkId: string }[] };
+      await writeFile(configPath, JSON.stringify({ hosts: body.hosts, links: body.links.filter((link) => link.linkId !== shared) }));
+      let views: CloudLinkView[] = [];
+      const since = sends.sent.length;
+      const again = service((next) => (views = next));
+      await again.start();
+      await waitFor(async () => views.length === 1 && views[0]?.linkId === other && views[0].state === "synced", HELPER_WAIT_MS, "the other link syncs");
+      await sleep(400);
+      assert.deepEqual(on(sends.sent.slice(since), shared), [], "nothing sent for the link the old app forgot");
+      assert.deepEqual(await sessionsOnCloud(shared), [S1], "its copy stays where it is, as with the old app");
+      assert.deepEqual((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId), [other], "not put back");
+    } finally {
+      sends.restore();
+      warned.mock.restore();
+    }
+  });
+
+  test("「这之前共享上的先暂停」被旧版丢了（unsureUntil）：同旧版一样照常传；那一刻之前确认过的 resumedAt 被旧版丢了、unsureUntil 还在：重新暂停，一笔都不多传", async () => {
+    const warned = mock.method(console, "warn", () => undefined);
+    const sends = recordSends();
+    try {
+      let views: CloudLinkView[] = [];
+      const first = service((next) => (views = next));
+      await first.start();
+      const { shared } = await twoLinks(first, () => views);
+      await first.stop();
+      await writeFile(intentsFile(), JSON.stringify({ version: 1, items: [], unsureUntil: Date.now() }));
+      let paused: CloudLinkView[] = [];
+      const second = service((next) => (paused = next));
+      await second.start();
+      await waitFor(async () => causeOf(paused.find((view) => view.linkId === shared)) === "intents-unreadable", HELPER_WAIT_MS, "paused by the new app");
+      await second.syncNow({ localWorkspaceId: WS_SHARED });
+      assert.ok(typeof (await loadRemoteConfig(configPath))?.links.find((link) => link.linkId === shared)?.resumedAt === "number", "confirmed: resumedAt");
+      await second.stop();
+
+      await rewriteConfigAsOldApp();
+      let again: CloudLinkView[] = [];
+      const third = service((next) => (again = next));
+      const before = sends.sent.length;
+      await third.start();
+      await waitFor(async () => causeOf(again.find((view) => view.linkId === shared)) === "intents-unreadable", HELPER_WAIT_MS, "resumedAt dropped: paused again");
+      await store.record(S1, userItem("旧版改过之后写的"));
+      third.onRecordAppended(S1);
+      await sleep(500);
+      assert.ok(!on(sends.sent.slice(before), shared).includes("mirror-push"), "nothing uploaded while paused again");
+      await third.stop();
+
+      await rewriteIntentsAsOldApp();
+      let fourth: CloudLinkView[] = [];
+      const old = service((next) => (fourth = next));
+      const later = sends.sent.length;
+      await old.start();
+      await waitFor(async () => fourth.find((view) => view.linkId === shared)?.state === "synced", HELPER_WAIT_MS, "unsureUntil dropped: shares as the old app does");
+      assert.ok(on(sends.sent.slice(later), shared).includes("mirror-push"), "the line written meanwhile goes up, as with the old app");
+    } finally {
+      sends.restore();
+      warned.mock.restore();
+    }
+  });
+});
+
 describe("守卫：配置与意图的规矩只有一处", () => {
   const source = readSource(fileURLToPath(new URL("mirror.ts", import.meta.url)));
   /** 每一处调用所在的方法名（类里两格缩进的方法头） */
