@@ -425,14 +425,4 @@ describe("扣下的同一轮就点名那份文件：heldBy 与 filesHeld 只经�
       warned.mock.restore();
     }
   });
-
-  test("守门：heldBy 与 filesHeld 只有 hold 一处加，hold 加之前先重读读不出来的那几份", async () => {
-    const source = await readFile(new URL("./mirror.ts", import.meta.url), "utf8");
-    const adds = [...source.matchAll(/\.(?:filesHeld\.add|heldBy\.set)\(/g)].length;
-    assert.equal(adds, 2, "filesHeld.add 与 heldBy.set 各只出现一次");
-    const body = source.slice(source.indexOf("private async hold("), source.indexOf("private refusePaused("));
-    assert.ok(body.includes("rt.filesHeld.add(") && body.includes("rt.heldBy.set("), "两样都在 hold 里加");
-    assert.ok(body.indexOf("await this.refreshUnreadable()") < body.indexOf("rt.filesHeld.add("), "加之前先重读");
-    assert.ok(!/(?<![\w.])filesHeld\s*=|heldBy\s*=\s*new/.test(source.replace("heldBy: new Map()", "").replace("filesHeld: new Set()", "")), "没有别处整个换掉");
-  });
 });

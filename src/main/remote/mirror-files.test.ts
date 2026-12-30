@@ -12,8 +12,9 @@ import { emptyStatusDigestState, type StatusDigestState } from "../../shared/sta
 import type { SessionMeta } from "../../shared/session.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
-import { CHILDREN_UNKNOWN, DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
+import { CHILDREN_UNKNOWN, DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, sha256OfFile, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
 import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const KID = "22222222-2222-4222-8222-222222222222";
@@ -755,5 +756,58 @@ describe("读不出来不等于不在了：index 只因确知不在了才少一�
     const third = await syncSessionFiles({ sessionId: S, local: freed, cloud: again.index ?? undefined, call, budget: 1e12 });
     assert.ok(third.index?.files.some((entry) => entry.id === second.id), "位置空出来之后下一轮补上");
     assert.equal(third.leftOut, 0);
+  });
+});
+
+describe("产出的哈希：经 openRegularFile 打开，FIFO 前不等、句柄关上", () => {
+  let dir = "";
+  afterEach(async () => {
+    if (dir !== "") await rm(dir, { recursive: true, force: true });
+    dir = "";
+  });
+
+  test("产出的位置上是 FIFO（真的 mkfifo）：两秒内抛「读不出来」，不等写的那一头", { skip: NO_FIFO }, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-hash-fifo-"));
+    const fifo = join(dir, "report.md");
+    makeFifo(fifo);
+    try {
+      const error = await within(2000, "hashing a FIFO", sha256OfFile(fifo).then(() => null, (cause: unknown) => cause));
+      assert.equal((error as { code?: unknown } | null)?.code, "EINVAL");
+    } finally {
+      await releaseFifo(fifo);
+    }
+  });
+
+  for (const [how, sizeOff] of [["传上去（一块传完）", 0], ["打开时大小与列出时不同（这一轮跳过）", 1]] as const) test(`上传一份产出 · ${how}：打开过它的句柄都关上`, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-hash-fifo-"));
+    const path = join(dir, "report.md");
+    await writeFile(path, "# 报告\n");
+    const size = Buffer.byteLength("# 报告\n") + sizeOff;
+    const file: ReadableOutput = { id: "o1", name: "report.md", kind: "file", size, mtime: 1, by: null, path };
+    const calls: string[] = [];
+    const call = (async (cmd: string, args: Record<string, unknown>) => (calls.push(cmd), cmd === "mirror-file-put" ? { done: true } : { files: args["files"] })) as FilesSyncCall;
+    const watched = watchOpens(path);
+    try {
+      await syncSessionFiles({ sessionId: "11111111-1111-4111-8111-111111111111", local: [file], cloud: undefined, call, budget: 1e9 });
+      assert.deepEqual(calls.includes("mirror-file-put"), sizeOff === 0, JSON.stringify(calls));
+      assert.ok(watched.handles.length >= 2, "hashed and uploaded");
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+    }
+  });
+
+  test("（注入的 open，各平台都跑）哈希一份普通文件：经 openRegularFile 打开、带「不等」、读完关上，哈希照旧", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-hash-fifo-"));
+    const file = join(dir, "report.md");
+    await writeFile(file, "# 报告\n");
+    const watched = watchOpens(file);
+    try {
+      assert.equal(await sha256OfFile(file), createHash("sha256").update("# 报告\n").digest("hex"));
+      assert.deepEqual(watched.flags, [READ_FLAGS]);
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+    }
   });
 });

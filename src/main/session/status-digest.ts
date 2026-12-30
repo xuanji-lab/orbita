@@ -31,12 +31,11 @@
  * **纯模块**：不 import electron，可被 `node --test` 直接测。
  */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { readFile, rm, stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { headStringField, scanJsonlLines, timeSlicer } from "../jsonl-scan.ts";
-import { assertRegularFile, ioErrorCode, isNotFound, isReadableDir } from "../fs-errors.ts";
+import { assertRegularFile, ioErrorCode, isEmptiedLog, isNotFound, isReadableDir, readRegularFile, streamRegularFile } from "../fs-errors.ts";
 import {
   emptyStatusDigestState,
   foldStatusRecord,
@@ -85,6 +84,10 @@ interface Entry {
   touchedAt: number;
   /** 上一次补扫时日志不在盘上：摘要只是上次记下的，说不准现在有什么 */
   logMissing: boolean;
+  /** 上一次补扫时日志是 0 字节、而它有过内容（isEmptiedLog）：显示空摘要，给上传产出的是 unknown */
+  logEmptied: boolean;
+  /** 这份日志见过的最大字节数（装载、补扫、播种推进到的偏移）：读失败打回没装载过时也不丢；日志整份换掉（invalidate）也不清：换上的至少有一个换行，之后见到 0 字节同样是被截空 */
+  knownBytes: number;
 }
 
 /** 盘上形状（sessions/<id>.status.json） */
@@ -126,6 +129,8 @@ export class StatusDigestStore {
         timer: null,
         touchedAt: Date.now(),
         logMissing: false,
+        logEmptied: false,
+        knownBytes: 0,
       };
       this.entries.set(id, entry);
     }
@@ -168,6 +173,7 @@ export class StatusDigestStore {
         entry.loaded = false;
         entry.dirty = false;
         entry.logMissing = false;
+        entry.logEmptied = false;
         throw cause;
       }
     });
@@ -223,6 +229,7 @@ export class StatusDigestStore {
         }
         const entry = this.entries.get(id);
         if (entry === undefined) out[id] = null;
+        else if (entry.logEmptied) out[id] = "unknown";
         else if (!entry.logMissing) out[id] = entry.state;
         else out[id] = (await this.gone(id)) ? null : "unknown";
       }),
@@ -238,6 +245,7 @@ export class StatusDigestStore {
       entry.logOffset = 0;
       entry.loaded = false;
       entry.dirty = false;
+      entry.logEmptied = false;
       await this.deleteStatusFile(id);
     });
   }
@@ -253,6 +261,7 @@ export class StatusDigestStore {
       for (const record of records) foldStatusRecord(state, record);
       entry.state = state;
       entry.logOffset = logBytes;
+      entry.knownBytes = Math.max(entry.knownBytes, logBytes);
       entry.loaded = true;
       entry.dirty = true;
       this.schedulePersist(id, entry);
@@ -302,12 +311,14 @@ export class StatusDigestStore {
     if (logSize === null) {
       // 没有日志（新会话还没说话 / 会话已删——digests 另判 gone / 日志暂时不在）：有上次记下的就先拿来显示，不算装载过
       entry.logMissing = true;
+      entry.logEmptied = false;
       const kept = await this.readStatusFile(id);
       entry.state = kept?.state ?? emptyStatusDigestState();
       entry.logOffset = kept?.logOffset ?? 0;
       return;
     }
     const parsed = await this.readStatusFile(id);
+    entry.knownBytes = Math.max(entry.knownBytes, parsed?.logOffset ?? 0);
     if (parsed === null || !(await this.belongs(id, parsed.logOffset, parsed.logPrint))) await this.recompute(id, entry);
     else {
       entry.state = parsed.state;
@@ -315,6 +326,19 @@ export class StatusDigestStore {
       if (logSize > parsed.logOffset) await this.catchUp(id, entry);
     }
     entry.loaded = true;
+  }
+
+  /**
+   * 日志被截成了 0 字节（isEmptiedLog，对着 knownBytes）：显示空摘要、不算装载过、什么都不落盘（盘上记着的偏移留着，
+   * 下一次照样认得出它有过内容）；给上传产出的是 unknown，不是「没有产出」
+   */
+  private emptied(entry: Entry, size: number): boolean {
+    entry.logEmptied = isEmptiedLog(size, entry.knownBytes);
+    if (!entry.logEmptied) return false;
+    entry.state = emptyStatusDigestState();
+    entry.loaded = false;
+    entry.dirty = false;
+    return true;
   }
 
   /** null = 日志不在（ENOENT）。它的位置上是目录或别的不是普通文件的东西：同读不出来，抛（assertRegularFile；不看它的 size） */
@@ -349,7 +373,7 @@ export class StatusDigestStore {
   private async readStatusFile(id: string): Promise<{ logOffset: number; logPrint: string | undefined; state: StatusDigestState } | null> {
     let raw: string;
     try {
-      raw = await readFile(this.statusPath(id), "utf8");
+      raw = (await readRegularFile(this.statusPath(id))).toString("utf8");
     } catch {
       return null;
     }
@@ -382,6 +406,7 @@ export class StatusDigestStore {
       entry.loaded = false;
       return;
     }
+    if (this.emptied(entry, size)) return;
     if (size < entry.logOffset) {
       await this.recompute(id, entry);
       return;
@@ -403,6 +428,7 @@ export class StatusDigestStore {
       return;
     }
     entry.logOffset = consumed;
+    entry.knownBytes = Math.max(entry.knownBytes, consumed);
     entry.dirty = true;
     this.schedulePersist(id, entry);
   }
@@ -477,6 +503,7 @@ export class StatusDigestStore {
     entry.state = state;
     // 指纹只覆盖到最后一个完整行（半截行留给增量补扫，与 readLogEntries 跳过它对齐）
     entry.logOffset = consumed;
+    entry.knownBytes = Math.max(entry.knownBytes, consumed);
     entry.dirty = true;
     this.schedulePersist(id, entry);
   }
@@ -548,6 +575,6 @@ export class StatusDigestStore {
 async function readRange(path: string, start: number, end: number): Promise<Buffer> {
   if (end <= start) return Buffer.alloc(0);
   const parts: Buffer[] = [];
-  for await (const chunk of createReadStream(path, { start, end: end - 1 }) as AsyncIterable<Buffer>) parts.push(chunk);
+  for await (const chunk of (await streamRegularFile(path, { start, end: end - 1 })) as AsyncIterable<Buffer>) parts.push(chunk);
   return Buffer.concat(parts);
 }
