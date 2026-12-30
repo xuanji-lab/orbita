@@ -1307,16 +1307,18 @@ def workspace_of(cwd, dirs):
     return best
 
 
-def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset(), unreadable=None):
-    # unreadable：给了就记下在盘上、却读不出或还没有 cwd 的（不等于没有这条会话）
+def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset(), unreadable=None, records=None, shown=None):
+    # unreadable：给了就记下在盘上、却读不出或还没有 cwd 的（不等于没有这条会话）；读不出的另把 shown 记进 records
     try:
         stat = os.stat(path)
         head_objs, tail_objs = read_windows(path, stat.st_size)
-    except FileNotFoundError:
-        return None
     except OSError:
+        if absent(path):
+            return None
         if unreadable is not None:
             unreadable.append(sid)
+        if records is not None and shown is not None:
+            records.append(shown)
         return None
     cwd = pick_cwd(head_objs)
     if cwd is None:
@@ -1381,7 +1383,8 @@ def cmd_list(args):
             sid = name[:-len(".jsonl")]
             if not is_uuid(sid):
                 continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
-            info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids, unreadable)
+            info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids, unreadable,
+                                records, "~/.claude/projects/" + project + "/" + name)
             if info is None:
                 continue
             bucket = by_dir[info["dir"]]
@@ -9708,7 +9711,7 @@ def clean_title(value):
 
 def claude_session_paths(home, sid):
     # 同一个 id 可能有几份（桌面应用分叉会复制历史）：全算这条会话的；旁边同名的文件夹是它的子智能体与工具结果
-    # 列不出、某个目录里这一份在却看不清（悬空软链、没权限）：失败并点名，不当成没有这条（据它删、改名、回 not-found）。
+    # 列不出、某个目录里这一份在却看不清（悬空软链、没权限）、或在那里的不是普通文件：失败并点名，不当成没有这条（据它删、改名、回 not-found）。
     # projects/ 下零散的普通文件不是目录，跳过；会话文件本身是软链的不认（不经它挪别处的东西）
     projects = os.path.join(home, ".claude", "projects")
     found = []
@@ -9720,10 +9723,15 @@ def claude_session_paths(home, sid):
         except OSError:
             if absent(path) or plain_file(folder):
                 continue
-            raise unreadable_file("~/.claude/projects/" + project + "/" + sid + ".jsonl")
-        if stat.S_ISREG(mode):
-            found.append(path)
+            raise unreadable_file(claude_shown(home, path))
+        if not stat.S_ISREG(mode):
+            raise unreadable_file(claude_shown(home, path))
+        found.append(path)
     return found
+
+
+def claude_shown(home, path):
+    return "~/" + os.path.relpath(path, home)
 
 
 def plain_file(path):
@@ -9754,15 +9762,23 @@ def own_session(home, sid, identity_id):
         return "agent", [agent_dir(home, sid)], log
     paths = claude_session_paths(home, sid)
     inside_any = None
+    # 在却读不出、或读出来还没有 cwd 的那几份：看不清它在不在共享工作区里。没有一份读得出、在里面时据它拒并点名，不回 not-found
+    unclear = []
     for path in paths:
         try:
             head_objs, _tail = read_windows(path, os.path.getsize(path))
         except OSError:
+            if not absent(path):
+                unclear.append(path)
             continue
         cwd = pick_cwd(head_objs)
-        if cwd is not None and workspace_of(cwd, registered) is not None:
+        if cwd is None:
+            unclear.append(path)
+        elif workspace_of(cwd, registered) is not None:
             inside_any = path
             break
+    if inside_any is None and unclear:
+        raise unreadable_file(claude_shown(home, unclear[0]))
     if inside_any is None:
         raise HelperError("not-found", "no session with this id in a shared workspace")
     require_owner(home, sid, identity_id, False)

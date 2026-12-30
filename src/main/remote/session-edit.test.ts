@@ -3,7 +3,7 @@
  */
 import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRemoteDeleteSessionArgs, isRemoteRenameSessionArgs, isRemoteSessionRef, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
@@ -147,6 +147,22 @@ describe("Claude Code 的会话记录读不出：删、改名点名那份，不�
     await rename(projects, `${projects}.saved`);
     await symlink(join(rig.home, "nowhere"), projects);
     await refusedTwice(chat, dir, "~/.claude/projects");
+  });
+
+  test("一份会话文件是悬空软链：删、改名点名它；同步出的快照在那台的工作区上带着它，会话照样在快照里没被当成没了", { skip: POSIX_ONLY || NO_SYMLINKS }, async () => {
+    const { rig, chat, dir, sync } = await setUp();
+    const file = join(rig.home, ".claude", "projects", "-proj", `${MINE}.jsonl`);
+    await rename(file, `${file}.saved`);
+    await symlink(join(rig.home, "nowhere.jsonl"), file);
+    await refusedTwice(chat, dir, `~/.claude/projects/-proj/${MINE}.jsonl`);
+    for (const round of [1, 2]) {
+      const snapshot = await sync();
+      assert.deepEqual(snapshot.workspaces[0]?.recordsUnreadable, [`~/.claude/projects/-proj/${MINE}.jsonl`], `sync ${String(round)}`);
+    }
+    await rm(file);
+    await rename(`${file}.saved`, file);
+    assert.equal((await sync()).workspaces[0]?.recordsUnreadable, undefined);
+    assert.deepEqual(await chat.renameSession({ host: "box", dir, sessionId: MINE, title: "好了" }), { ok: true });
   });
 });
 
