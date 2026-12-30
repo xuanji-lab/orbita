@@ -410,14 +410,20 @@ export class StatusDigestStore {
   /**
    * 全量重算（补算 / revert / 指纹对不上）。两遍流式扫，不整份进堆：
    * pass 1 出行首 id 序列 + revert 记录，模拟 foldReverts 得生效行集；pass 2 折生效行。
+   * 两遍都只扫开头那一刻的日志长度 end：扫的途中追加的行不在生效行集里，偏移也不越过它们，留给之后的增量补扫
    */
   private async recompute(id: string, entry: Entry): Promise<void> {
     const path = this.logPath(id);
     const slice = timeSlicer();
+    const end = await this.logSize(id);
+    if (end === null) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${path}'`), { code: "ENOENT", syscall: "open", path });
+    const range = { endExclusive: end };
+    // 空的也读一下：被独占（EBUSY）时 stat 照样回 0，读了才知道读不出来
+    if (end === 0) await readRange(path, 0, 1);
     // pass 1：行首取 id / role；revert 行与行首缺 id 的行整行留下解析（都极小）
     const lineIds: (string | null)[] = [];
     const reverts = new Map<number, string>();
-    await scanJsonlLines(
+    if (end > 0) await scanJsonlLines(
       path,
       (head) => {
         const id = headStringField(head, "id");
@@ -433,6 +439,7 @@ export class StatusDigestStore {
         if (record !== undefined && record.role === "revert") reverts.set(index, record.targetMessageId);
       },
       slice,
+      range,
     );
     // 模拟 foldReverts（store.ts）：revert 把生效列表截到 target 之前，界碑自己留下
     const survivors: number[] = [];
@@ -456,7 +463,7 @@ export class StatusDigestStore {
     const alive = new Set(survivors);
     const state = emptyStatusDigestState();
     let index = -1;
-    const consumed = await scanJsonlLines(
+    const consumed = end === 0 ? 0 : await scanJsonlLines(
       path,
       (head) => {
         index += 1;
@@ -465,6 +472,7 @@ export class StatusDigestStore {
       },
       (line) => this.foldLine({ state }, line),
       slice,
+      range,
     );
     entry.state = state;
     // 指纹只覆盖到最后一个完整行（半截行留给增量补扫，与 readLogEntries 跳过它对齐）

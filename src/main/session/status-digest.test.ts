@@ -7,7 +7,7 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -605,6 +605,60 @@ describe("StatusDigestStore：记下的摘要只在属于这份日志（到它�
       assert.ok(!outputsOf(got).includes("/w/aaaa.md"), `${round}：旧产出不留`);
     }
     await fresh.flush();
+  });
+});
+
+describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍都只扫开头那一刻的长度，后面的留给增量补扫）", () => {
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const realCreateReadStream = fsc.createReadStream;
+  let dir = "";
+  afterEach(async () => {
+    fsc.createReadStream = realCreateReadStream;
+    syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  /** 第 at 次打开日志来扫（全量重算的第二遍）之前，先往日志里追加 extra：恰好落在两遍之间，不靠时机 */
+  function appendBefore(log: string, at: number, extra: readonly SessionRecord[]): void {
+    let opened = 0;
+    fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
+      if (String(path) === log) {
+        opened += 1;
+        if (opened === at) appendFileSync(log, extra.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+      }
+      return realCreateReadStream(path, options);
+    }) as typeof realCreateReadStream;
+    syncBuiltinESMExports();
+  }
+
+  for (const how of ["第一次摸（没有 status.json）", "增量补扫见到回退之后的重算"] as const) test(`${how}：两遍之间追加的回答与文件账都折进来；落盘后新开的 store 读到的也是全的`, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-recompute-"));
+    const log = join(dir, `${ID}.jsonl`);
+    const u1 = user("第一句", 1000);
+    const late = [assistant([{ type: "text", text: "写了 /w/late.md" }], 1010), fileTurn(["/w/late.md"], 1011)];
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    if (how === "第一次摸（没有 status.json）") {
+      await writeLog(dir, ID, [u1, assistant([{ type: "text", text: "好" }], 1001)]);
+      appendBefore(log, 2, late);
+    } else {
+      await writeLog(dir, ID, [u1, assistant([{ type: "text", text: "好" }], 1001), user("第二句", 1002)]);
+      await store.digests([ID]);
+      await appendFile(log, `${JSON.stringify(revert(u1.id, 1003))}\n${JSON.stringify(user("回退之后", 1004))}\n`, "utf8");
+      appendBefore(log, 3, late);
+    }
+    store.touch(ID);
+    const got = (await store.digests([ID]))[ID];
+    assert.ok(got !== null && got !== undefined);
+    const expected = await expectedState(dir, ID);
+    assertSameDigest(got, expected, how);
+    assert.ok(JSON.stringify(digestOutputs(got)).includes("late.md"), "两遍之间追加的那份产出在");
+    await store.flush();
+    fsc.createReadStream = realCreateReadStream;
+    syncBuiltinESMExports();
+    const reopened = (await new StatusDigestStore(dir, { persistDelayMs: 5 }).digests([ID]))[ID];
+    assert.ok(reopened !== null && reopened !== undefined);
+    assertSameDigest(reopened, expected, "新开的 store");
+    assert.equal(reopened.meta.records, expected.meta.records, "记录数一条不少");
   });
 });
 
