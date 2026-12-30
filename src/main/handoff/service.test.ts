@@ -2164,3 +2164,48 @@ describe("记着的回合只认同一笔请求：写账间歇失败、续的那�
     });
   }
 });
+
+describe("续的那笔起来了、回合 id 写不进交接账、账本又认不出这笔请求：本进程记着的那一轮就是它", () => {
+  /** failNext 次 patch 写不进去，其余照常 */
+  class FailingNext extends HandoffStore {
+    failNext = 0;
+    override patch(id: string, change: (record: HandoffRecord) => HandoffRecord): Promise<HandoffRecord | null> {
+      if (this.failNext > 0) {
+        this.failNext -= 1;
+        return Promise.reject(new Error("EIO: handoffs.json 写不进去"));
+      }
+      return super.patch(id, change);
+    }
+  }
+
+  it("start 回了 turn-2 之后那次写账失败、问账本只得到「说不准」· 第一轮、第二轮看守都接上 turn-2（不挂在发送中）· 它做完交回它自己的回答", async () => {
+    const store = new FailingNext(join(dir, "handoffs.json"));
+    const svc = service(store);
+    const id = await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "ANSWER-ONE\nORBITA-STATUS: done" });
+    await svc.checkAll(true);
+    assert.equal((await store.get(id))?.state, "done", "precondition: the first turn came back");
+    cloud.ledgerAnswer = { kind: "unknown", detail: "the ledger on the linked computer could not be read" };
+    cloud.afterStart = async () => {
+      store.failNext = 1;
+    };
+    const reply = await svc.reply(PARENT, id, "再跑一组", "model");
+    cloud.afterStart = null;
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.notEqual((await store.get(id))?.sending, undefined, "precondition: the write after the start failed, so the record still says sending");
+    const before = reports().length;
+    for (const round of ["round 1", "round 2"]) {
+      await svc.checkAll(true);
+      const record = await store.get(id);
+      assert.equal(record?.sending, undefined, `${round}: not left sending (${JSON.stringify(record)})`);
+      assert.equal(record?.turnId, "turn-2", `${round}: it is the turn this send started`);
+      assert.equal(record?.state, "running", `${round}: running`);
+    }
+    cloud.outcomes.set("turn-2", { state: "ended", failure: null, finalText: "ANSWER-TWO\nORBITA-STATUS: done" });
+    await svc.checkAll(true);
+    const handed = reports().slice(before).map((event) => event.message.text);
+    assert.ok(handed.some((text) => text.includes("ANSWER-TWO")), `its own answer is handed back (${JSON.stringify(handed)})`);
+    assert.ok(!handed.some((text) => text.includes("ANSWER-ONE")), "never the first turn's answer");
+    assert.equal((await store.get(id))?.state, "done");
+  });
+});
