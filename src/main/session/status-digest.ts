@@ -87,7 +87,7 @@ interface Entry {
   logMissing: boolean;
   /** 上一次补扫时日志是 0 字节、而它有过内容（isEmptiedLog）：显示空摘要，给上传产出的是 unknown */
   logEmptied: boolean;
-  /** 这份日志见过的最大字节数（装载、补扫、播种推进到的偏移）：读失败打回没装载过时也不丢；日志整份换掉（invalidate）才清 */
+  /** 这份日志见过的最大字节数（装载、补扫、播种推进到的偏移）：读失败打回没装载过时也不丢；日志整份换掉（invalidate）也不清：换上的至少有一个换行，之后见到 0 字节同样是被截空 */
   knownBytes: number;
 }
 
@@ -247,7 +247,6 @@ export class StatusDigestStore {
       entry.loaded = false;
       entry.dirty = false;
       entry.logEmptied = false;
-      entry.knownBytes = 0;
       await this.deleteStatusFile(id);
     });
   }
