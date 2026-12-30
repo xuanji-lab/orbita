@@ -5,7 +5,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 import { POSIX_ONLY, waitFor } from "./test-rig.ts";
@@ -15,6 +15,7 @@ import {
   S1,
   S2,
   WS_SHARED,
+  cloudFilesTree,
   cloudOutputNames,
   copiesDir,
   filesSetsDropping,
@@ -59,18 +60,6 @@ async function shared(): Promise<World> {
   return { app, linkId, log: join(app.sessionsDir, `${S1}.jsonl`), report };
 }
 
-/** 一棵目录：相对路径 → 内容（base64；软链记它指向哪） */
-async function treeOf(root: string, prefix = ""): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
-  for (const entry of await orAbsent(readdir(join(root, prefix), { withFileTypes: true }), [])) {
-    const name = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) Object.assign(out, await treeOf(root, name));
-    else if (entry.isSymbolicLink()) out[name] = `link → ${await readlink(join(root, name))}`;
-    else out[name] = (await readFile(join(root, name))).toString("base64");
-  }
-  return out;
-}
-
 interface CloudSide {
   /** 副本提交点里的代与字节，和那一代日志的全部字节 */
   copy: { generation: unknown; bytes: unknown; log: string };
@@ -84,17 +73,18 @@ async function cloudSide(world: World): Promise<CloudSide> {
   const log = await readFile(join(sessions, `${S1}.g${String(committed.generation)}.jsonl`));
   return {
     copy: { generation: committed.generation, bytes: committed.bytes, log: log.toString("base64") },
-    files: await treeOf(join(copiesDir(world.app, world.linkId), "files", S1)),
+    files: await cloudFilesTree(world.app, world.linkId, S1),
   };
 }
 
 const TEMP = /\.part$|\.partial$|\.tmp$|\.tmp-\d+$/;
 
-/** 本机会话目录、remote.json 那一层、互联电脑上这条关联的目录里，名字像临时文件的 */
+/** 本机会话目录、remote.json 那一层、互联电脑上这条关联的目录里，摘要写完之后还留着、名字像临时文件的 */
 async function leftovers(world: World): Promise<string[]> {
+  await world.app.digests.flush();
   const places = [world.app.sessionsDir, dirname(world.app.configPath), copiesDir(world.app, world.linkId)];
   const found: string[] = [];
-  for (const place of places) for (const name of Object.keys(await treeOf(place))) if (TEMP.test(name)) found.push(join(place, name));
+  for (const place of places) for (const name of await orAbsent(readdir(place, { recursive: true }), [])) if (TEMP.test(name)) found.push(join(place, name));
   return found;
 }
 

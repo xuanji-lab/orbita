@@ -5,7 +5,7 @@
  */
 import { after } from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdir, readdir, readFile, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, readdir, readFile, readlink, writeFile, type FileHandle } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
 import type * as Fs from "node:fs";
 import { join } from "node:path";
@@ -313,6 +313,23 @@ export async function inSync(app: ScenarioApp, linkId: string, id: string): Prom
 export async function cloudIndex(app: ScenarioApp, linkId: string, id: string): Promise<MirrorFilesIndex | null> {
   const raw = await orAbsent(readFile(join(copiesDir(app, linkId), "files", id, "index.json"), "utf8"), null);
   return raw === null ? null : parseMirrorFilesIndex(JSON.parse(raw));
+}
+
+/** 一棵目录：相对路径 → 内容（base64；软链记它指向哪） */
+export async function treeOf(root: string, prefix = ""): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const entry of await orAbsent(readdir(join(root, prefix), { withFileTypes: true }), [])) {
+    const name = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) Object.assign(out, await treeOf(root, name));
+    else if (entry.isSymbolicLink()) out[name] = `link → ${await readlink(join(root, name))}`;
+    else out[name] = (await readFile(join(root, name))).toString("base64");
+  }
+  return out;
+}
+
+/** 互联电脑上这条会话的产出：files/<id>/ 下的 index.json 与每一份内容 */
+export async function cloudFilesTree(app: ScenarioApp, linkId: string, id: string): Promise<Record<string, string>> {
+  return treeOf(join(copiesDir(app, linkId), "files", id));
 }
 
 export async function cloudOutputNames(app: ScenarioApp, linkId: string, id: string): Promise<string[]> {
