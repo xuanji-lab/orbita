@@ -245,6 +245,21 @@ describe("步骤：Orbita 自己装", () => {
       strictEqual(offNeed({ computer: computer("pc", "dev@192.0.2.20"), computers: [], teams: null, typed: "dev@192.0.2.20" }).first.login, "dev@192.0.2.20");
     });
 
+    it("团队读到了、这台不在哪个团队里（或只在升级前拼出来的团队里），登录却是 Orbita 建的团队账号：照样问，不经它", () => {
+      for (const teams of [{ teams: [] }, team(["pc"], true)]) {
+        const { sudoLogin, first, posix } = offNeed({ computer: computer("pc", MADE), computers: [], teams, typed: "" });
+        deepStrictEqual(sudoLogin, { state: "ask", account: "orbita-01234567", refused: null });
+        strictEqual(first.login, null);
+        strictEqual(posix, null);
+      }
+    });
+
+    it("同一台电脑上另一条记着的也是 Orbita 建的团队账号（团队读到了、那一条不在哪个团队里）：不当成人自己的登录", () => {
+      const sibling = computer("other", "orbita-89abcdef@192.0.2.20");
+      const { first } = offNeed({ computer: computer("pc", "shared@192.0.2.20"), computers: [computer("pc", "shared@192.0.2.20"), sibling], teams: team(["pc"]), typed: "" });
+      strictEqual(first.login, null);
+    });
+
     it("团队账号就是 Orbita 建的那种名字：团队还没读到也认得出", () => {
       deepStrictEqual(sudoLoginOf({ computer: computer("pc", MADE), computers: [computer("mine", "alex@192.0.2.20")], teams: null, typed: "" }), { state: "ask", account: "orbita-01234567", refused: null });
     });
