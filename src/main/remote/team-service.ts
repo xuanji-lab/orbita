@@ -284,8 +284,9 @@ export class TeamService {
   /**
    * 定时同步只在本机有互联电脑或团队时排：没配互联的人不读公钥、不广播。
    * remote.json 被本进程写过、团队记录变过，都重新看一眼要不要排 / 停。
+   * 回的 stop 不再排新的一轮；它的承诺在已经开始的那一轮（及排在它前面的改动）落定之后才兑现，之后这个服务不再写盘。
    */
-  startSchedule(firstMs: number, everyMs: number): () => void {
+  startSchedule(firstMs: number, everyMs: number): () => Promise<void> {
     this.schedule = { firstMs, everyMs, ticked: false, timer: null };
     const unwatch = onRemoteConfigWritten(this.deps.configPath, () => void this.reschedule());
     const unwatchSwitch = this.interconnect().onChange((on) => {
@@ -300,6 +301,10 @@ export class TeamService {
       const timer = this.schedule?.timer ?? null;
       if (timer !== null) clearTimeout(timer);
       this.schedule = null;
+      return this.running.then(
+        () => undefined,
+        () => undefined,
+      );
     };
   }
 
