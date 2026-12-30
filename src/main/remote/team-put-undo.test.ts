@@ -533,6 +533,70 @@ describe("助手：整份写 JSON 时换不上去，不留 .tmp-<pid>", { skip: 
   });
 });
 
+describe("助手：移除一个人时 authorized_keys 写不进去，不当成做成了", { skip: POSIX_ONLY }, () => {
+  async function sshTemps(): Promise<string[]> {
+    return (await readdir(join(home, ".ssh"))).filter((name) => name.includes(".tmp-"));
+  }
+
+  const faults: { what: string; env: Record<string, string>; arrange?: () => Promise<() => Promise<void>> }[] = [
+    { what: "换上新的那一下失败", env: { FAIL_REPLACE: "authorized_keys" } },
+    {
+      what: "那里是个文件夹",
+      env: {},
+      arrange: async () => {
+        const path = join(home, ".ssh", "authorized_keys");
+        const saved = await readFile(path, "utf8");
+        await rm(path);
+        await mkdir(path);
+        return async () => {
+          await rm(path, { recursive: true });
+          await writeFile(path, saved, { mode: 0o600 });
+        };
+      },
+    },
+  ];
+
+  for (const fault of faults) {
+    test(`${fault.what}：移除 Sam 与随后的 team-put 都回 halfChanged 点名 authorized_keys，Sam 那一行照实还在、没有临时文件；好了之后普通的一次 team-put 删掉那一行、不再带`, async () => {
+      const { record } = await teamWithInvite();
+      const repair = fault.arrange === undefined ? null : await fault.arrange();
+      const edited = ok(await run("team-edit", { identityId: ALEX, keys: [ALEX_KEY], edit: { kind: "remove", personId: SAM } }, fault.env));
+      assert.deepEqual(edited["halfChanged"], ["~/.ssh/authorized_keys"], "the removal");
+      const team = edited["team"] as Record<string, unknown>;
+      assert.deepEqual((team["members"] as { id: string }[]).map((each) => each.id), [ALEX]);
+      const again = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team }, fault.env));
+      assert.deepEqual(again["halfChanged"], ["~/.ssh/authorized_keys"], "the second call");
+      if (repair === null) assert.ok((await authorized()).includes(SAM_KEY), "Sam's line is still there, as the receipt says");
+      assert.deepEqual(await sshTemps(), []);
+      if (repair !== null) await repair();
+      const healed = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: again["team"] }));
+      assert.equal("halfChanged" in healed, false);
+      assert.ok(!(await authorized()).includes(SAM_KEY), "the ordinary sync removes the line");
+    });
+  }
+
+  test("抢输了、登记了钥却没进名册的那一位：删他那一行写不进去时 team-put 回 halfChanged，那一行照实还在；好了之后照常删掉", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    assert.equal(ok(await enrol(inviteId, NEWCOMER_KEY))["enrolled"], true);
+    const args = { identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, NEWCOMER_KEY)] };
+    for (const round of [1, 2]) {
+      const out = ok(await run("team-put", args, { FAIL_REPLACE: "authorized_keys" }));
+      assert.deepEqual(out["halfChanged"], ["~/.ssh/authorized_keys"], `call ${String(round)}`);
+      assert.ok((await authorized()).includes(NEWCOMER_KEY));
+    }
+    const healed = ok(await run("team-put", args));
+    assert.equal("halfChanged" in healed, false);
+    assert.ok(!(await authorized()).includes(NEWCOMER_KEY));
+  });
+
+  test("对照：写得进去时移除 Sam 不带 halfChanged，那一行删掉", async () => {
+    await teamWithInvite();
+    const edited = ok(await run("team-edit", { identityId: ALEX, keys: [ALEX_KEY], edit: { kind: "remove", personId: SAM } }));
+    assert.equal("halfChanged" in edited, false);
+    assert.ok(!(await authorized()).includes(SAM_KEY));
+  });
+});
+
 describe("助手：临时文件 + 换上的写法，换不上时不留 .tmp-<pid>（一处：write_bytes_atomic）", { skip: POSIX_ONLY }, () => {
   test("write_bytes_atomic、write_unit、compact_notes、drop_link_comments：os.replace 失败时都抛出、原件不动、没有临时文件", async () => {
     const script = String.raw`import importlib.util, errno, json, os, sys

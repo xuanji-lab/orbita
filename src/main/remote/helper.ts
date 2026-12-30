@@ -7632,7 +7632,7 @@ def team_drop_stray_keys(home, record, stray):
         try:
             rewrite_authorized(home, lambda line: authorized_line_key(line) in doomed)
         except OSError:
-            pass  # 下一次 team-put 再删
+            keys_unwritten()
 
 
 # 「审查改动」：共享工作区主文件夹与附加文件夹的 git 状态、单个文件的改动，只读。
@@ -8604,8 +8604,15 @@ def team_apply_keys(home, record, spared=frozenset()):
         for key_type, body in sorted(wanted):
             append_authorized(home, key_type, body, key_type + " " + body + " orbita-team-" + record["id"][3:])
     except (OSError, HelperError):
+        keys_unwritten()
         return False, seen
     return True, seen
+
+
+def keys_unwritten():
+    # 在 team_locked 里：authorized_keys 该改没改成。名册与团队记录照写（别的电脑照样收到这次改动），回执带 halfChanged 点名它
+    if UNDO is not None:
+        UNDO.keys_unwritten = True
 
 
 def team_finish(home, record, entries, spared=frozenset()):
@@ -8655,6 +8662,8 @@ def team_locked(home, change):
         UNDO = None
         undo.commit()
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    if undo.keys_unwritten and isinstance(result, dict):
+        result["halfChanged"] = ["~/.ssh/authorized_keys"]
     return result
 
 
@@ -8674,6 +8683,7 @@ class Undo:
         self.home = home
         self.steps = []
         self.later = []
+        self.keys_unwritten = False
         self.started = now_ms()
         # 开始时 invites.json 就读不出：登记命令同样读不出、登记不了，撤回时不用它也知道这期间没人登记
         try:
