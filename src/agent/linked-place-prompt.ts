@@ -4,7 +4,7 @@
  */
 import { LINKED_AGENT_IDS, LINKED_AGENT_TOOLS, type LinkedAgentFact, type LinkedAgentId, type LinkedPlace, type LinkedPlaceOs } from "../shared/remote-agent.ts";
 import { LINKED_SUB_TOOL, linkedSubToolOn, type LinkedSubEarlier, type RunnerSub } from "../shared/linked-sub.ts";
-import { oneLineName, oneLinePath } from "../shared/name-chars.ts";
+import { oneLineName, oneLinePath, oneRow } from "../shared/name-chars.ts";
 
 const OS_NAME: Readonly<Record<LinkedPlaceOs, string>> = { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "system unknown" };
 
@@ -27,10 +27,13 @@ const EARLIER_STATE: Readonly<Record<LinkedSubEarlier["state"], string>> = {
   stopped: "was stopped",
 };
 
+/** 名单里每条子会话只占一行：最后的回答收成一行再截断（读进来时已截到 4000 字） */
+const EARLIER_TEXT_MAX = 4000;
+
 function earlierLine(entry: LinkedSubEarlier): string {
-  const who = `${AGENT_NAME[entry.agent]}${entry.model === undefined ? "" : `, ${entry.model}`}`;
+  const who = `${AGENT_NAME[entry.agent]}${entry.model === undefined ? "" : `, ${oneLineName(entry.model)}`}`;
   const title = entry.title === "" ? "" : ` "${oneLineName(entry.title)}"`;
-  const text = entry.text === undefined ? "" : ` Its last answer: ${entry.text}`;
+  const text = entry.text === undefined ? "" : ` Its last answer: ${oneRow(entry.text, EARLIER_TEXT_MAX)}`;
   return `- ${entry.sessionId} (${who})${title}: ${EARLIER_STATE[entry.state]}.${text}`;
 }
 

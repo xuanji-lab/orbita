@@ -23,6 +23,7 @@ import {
   type OfficeOp,
 } from "../shared/office.ts";
 import type { RequestBroker } from "./request-broker.ts";
+import { oneLineName } from "../shared/name-chars.ts";
 
 /** 本工具的名字。权限档描述与测试都认这一份 */
 export const OFFICE_TOOL_NAMES = ["read_office", "edit_office"] as const;
@@ -92,9 +93,9 @@ function describeEdit(outcome: Extract<OfficeAgentOutcome, { ok: true; kind: "ed
     `Office edit applied: ${outcome.items.length} change(s) in ${seconds}s (OfficeCLI ${outcome.version}).`,
   ];
   for (const item of outcome.items.slice(0, 20)) {
-    const before = item.before === null ? "∅" : item.before;
-    const after = item.after === null ? "∅" : item.after;
-    lines.push(`- ${item.command} ${item.path}: ${before} → ${after}`);
+    const before = item.before === null ? "∅" : oneLineName(item.before);
+    const after = item.after === null ? "∅" : oneLineName(item.after);
+    lines.push(`- ${item.command} ${oneLineName(item.path)}: ${before} → ${after}`);
   }
   if (outcome.items.length > 20) lines.push(`- … and ${outcome.items.length - 20} more (see the change list in the preview panel)`);
   if (outcome.failures.length > 0) {

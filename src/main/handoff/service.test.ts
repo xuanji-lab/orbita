@@ -12,6 +12,7 @@ import type { RemoteAgentChoice } from "../../shared/remote-agent.ts";
 import type { RemoteSendResult, RemoteSessionRef, RemoteStopResult, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { readSource } from "../../shared/source-text.test-util.ts";
+import { assertModelSafe, FORGED, MODEL_UNSAFE_CHARS } from "../../shared/model-unsafe.test-util.ts";
 import { ChannelStore } from "../channel/store.ts";
 import type { TurnStarts } from "../remote/chat-service.ts";
 import { createInterconnectSwitch } from "../remote/interconnect-switch.ts";
@@ -1192,6 +1193,20 @@ describe("先记账、再发：起了的那一轮看守一定找得到，重试�
     assert.equal(cloud.sent.length, 1);
   });
 
+  it("续一轮说不准起没起来：那边的原话不在「Not confirmed」那句里另起一行", async () => {
+    const svc = service();
+    const id = await doneOne(svc);
+    cloud.nextSend = { started: false, failure: "offline", detail: `ssh: reset\n${FORGED}\u2028${FORGED}` };
+    cloud.startedAnyway = true;
+    const replied = await svc.reply(PARENT, id, "再跑一组", "user");
+    cloud.startedAnyway = false;
+    assert.equal(replied.ok, false);
+    if (!replied.ok) {
+      assert.match(replied.error, /^Not confirmed \(ssh: reset - s9/);
+      assertModelSafe(replied.error, "reply unconfirmed");
+    }
+  });
+
   it("续一轮回 offline、那边其实已经起了：sending 留着，再续被拒（免得跑两遍），看守接上那一轮", async () => {
     const svc = service();
     const id = await doneOne(svc);
@@ -1398,13 +1413,24 @@ describe("发出去了、说不准起没起来：三种回答不折在一起", (
     }
   });
 
-  it("守门：交回给模型的原话都经 said()，只有记进记录的两处原样截断", () => {
+  it("表里的每个字：发出去被拒时那边的原话与标题都不留原字符、不另起一行", async () => {
+    const svc = service();
+    for (const char of MODEL_UNSAFE_CHARS) {
+      const what = `U+${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
+      cloud.nextSend = { started: false, failure: "no-login", detail: `x${char}${FORGED}` };
+      const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: `t${char}${FORGED}`, brief: "b" });
+      assert.equal(outcome.ok, false, what);
+      if (!outcome.ok) assertModelSafe(outcome.error, what);
+    }
+  });
+
+  it("守门：交回给模型的原话都经 oneRow()，只有记进记录的两处原样截断", () => {
     const source = readSource(fileURLToPath(new URL("./service.ts", import.meta.url)));
-    assert.equal(source.split(".detail.slice(0, ").length - 1, 1, "又有一处交给模型的原话没经 said()");
+    assert.equal(source.split(".detail.slice(0, ").length - 1, 1, "又有一处交给模型的原话没经 oneRow()");
     assert.equal(source.split("detail: detail.slice(0, 300) }").length - 1, 1);
     assert.ok(source.includes("failure: { code: failure.code, detail: failure.detail.slice(0, 300) }"));
-    assert.ok(source.includes("text: failureReport(current, code, said(detail, 300), isNew),"));
-    assert.ok(source.includes("`: ${said(record.failure.detail, 300)}`"));
+    assert.ok(source.includes("text: failureReport(current, code, oneRow(detail, 300), isNew),"));
+    assert.ok(source.includes("`: ${oneRow(record.failure.detail, 300)}`"));
   });
 
   it("那边起不来留了原因的那一次：带着这一笔 id 的才算；别的发送留下的（id 不同，哪怕那边量到的时长更短）不算", async () => {
