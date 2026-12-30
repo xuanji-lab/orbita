@@ -44,3 +44,10 @@ test("落盘往返：parseWorkspace 读得回 binaryWith，空串当没有", () 
   assert.equal(round?.binaryWith, "b");
   assert.equal(parseWorkspace({ id: "a", path: "/a", binaryWith: "" })?.binaryWith, undefined);
 });
+
+test("标签色：只认 #rgb / #rrggbb，别的当没有", () => {
+  assert.equal(parseWorkspace({ id: "a", path: "/a", color: "#3B82F6" })?.color, "#3b82f6");
+  assert.equal(parseWorkspace({ id: "a", path: "/a", color: "#abc" })?.color, "#abc");
+  assert.equal("color" in (parseWorkspace({ id: "a", path: "/a", color: "blue" }) ?? {}), false);
+  assert.equal("color" in (parseWorkspace({ id: "a", path: "/a" }) ?? {}), false);
+});
