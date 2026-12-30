@@ -5,12 +5,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { runnerPackage, testProvider } from "./agent-test-rig.ts";
 import { startAgentTurn } from "./agent-turns.ts";
+import { HelperCallError } from "./helper-client.ts";
 import { HELPER_SOURCE } from "./helper.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
@@ -18,6 +19,7 @@ import { NO_NOTES } from "./notes.ts";
 import { installRunner } from "./runner-install.ts";
 import { POSIX_ONLY, holdLedgerLock, installFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { tailTurn } from "./turns.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const ME_ID = testPersonId("a");
@@ -407,6 +409,37 @@ describe("包装进程报到晚于起回合那一等（账本锁着）", { skip:
       assert.deepEqual((await readdir(bench.runs)).filter((name) => name.endsWith(".pid")), [], "没有留下 .pid");
     } finally {
       await lock.release();
+      await bench.rig.cleanup();
+    }
+  });
+
+  test("自有服务那一路、agent/<id>/log.jsonl 是悬空软链：两次起回合都拒、点名它，不经它往别处写、不留 session.json；挪开后照常起", { skip: NO_SYMLINKS }, async () => {
+    const bench = await makeBench("fake");
+    try {
+      const installed = await installRunner({ exec: bench.rig.exec, target: "local", source: async () => runnerPackage("#!/bin/sh\ncat > /dev/null\n"), onState: () => undefined });
+      assert.ok(installed.ok);
+      const sdir = join(bench.rig.home, ".orbita-shared", "agent", SID);
+      await mkdir(sdir, { recursive: true });
+      const elsewhere = join(bench.rig.home, "elsewhere");
+      await mkdir(elsewhere);
+      await symlink(join(elsewhere, "log.jsonl"), join(sdir, "log.jsonl"));
+      const start = (): Promise<unknown> =>
+        startAgentTurn(bench.rig.exec, "local", {
+          dir: bench.ref.dir, sessionId: SID, prompt: "x", runner: installed.name, provider: testProvider("http://127.0.0.1:9/v1"),
+          label: { name: "我的服务", kind: "openai" }, modelId: "canned-model", thinkingLevel: "off", identityId: ME_ID,
+        }).then((value) => value, (error: unknown) => error);
+      for (const round of [1, 2]) {
+        const outcome = await start();
+        assert.ok(outcome instanceof HelperCallError && outcome.code === "unreadable-file", `call ${String(round)}: ${String(outcome)}`);
+        assert.match(outcome.detail, new RegExp(`agent/${SID}/log\\.jsonl exists but could not be read`));
+        assert.equal(await there(join(elsewhere, "log.jsonl")), false, `call ${String(round)}: nothing written through the link`);
+        assert.equal(await there(join(sdir, "session.json")), false, `call ${String(round)}`);
+      }
+      await rm(join(sdir, "log.jsonl"));
+      const started = await start();
+      assert.ok(typeof started === "object" && started !== null && Reflect.get(started, "started") === true, JSON.stringify(started));
+      await waitFor(async () => (await ledger(bench.rig)).some((entry) => entry.kind === "turn"), 20_000, "这一轮做完");
+    } finally {
       await bench.rig.cleanup();
     }
   });

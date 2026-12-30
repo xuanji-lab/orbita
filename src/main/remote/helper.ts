@@ -9139,7 +9139,7 @@ def cmd_runner_put(args, body):
         # 只接在现有长度之后：别人刚传了这一段、或上一次的回执没回到客户端，都回现有长度让客户端从那里续
         if offset != size or offset + len(chunk) > total:
             return {"installed": False, "partBytes": size}
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = open_record(path, os.O_WRONLY | os.O_APPEND, "runner/" + name + ".gz.part")
         try:
             write_all(fd, chunk)
             os.fsync(fd)
@@ -9497,6 +9497,9 @@ def cmd_agent_start(args):
         owning = next(entry for entry in workspaces if entry["dir"] == home_dir)
         by = require_identity(home, args)
         existing = agent_session_info(home, sid)
+        # 日志那条路径在却不是能读的文件（悬空软链）：在改任何东西之前拒并点名，不经它在别处建一份
+        if not os.path.exists(os.path.join(agent_dir(home, sid), "log.jsonl")) and not absent(os.path.join(agent_dir(home, sid), "log.jsonl")):
+            raise unreadable_file("agent/" + sid + "/log.jsonl")
         if existing is None and session_used(home, sid, ""):
             raise HelperError("engine", "this session is run by Claude Code; it cannot continue with your own model")
         via = "agent" if args.get("via") == "agent" else None
@@ -10059,7 +10062,7 @@ def cmd_ref_put(args, body):
     ensure_dir0700(os.path.join(shared_dir(home), "refs"))
     ensure_dir0700(directory)
     part = os.path.join(directory, key + ".txt.part")
-    fd = os.open(part, os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if offset == 0 else 0), 0o600)
+    fd = open_record(part, os.O_WRONLY | (os.O_TRUNC if offset == 0 else 0), "refs/" + sid + "/" + key + ".txt.part")
     try:
         size = os.fstat(fd).st_size
         if size != offset:
