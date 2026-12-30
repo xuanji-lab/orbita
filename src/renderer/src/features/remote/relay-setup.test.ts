@@ -15,11 +15,14 @@ import {
   relaySetupPlan,
   relayTunnelFact,
   sudoLoginOf,
+  sudoRefusalOf,
   type RelaySetupFacts,
+  type SudoLoginRefusal,
   type RelaySetupPlan,
   type RelayStepId,
 } from "./relay-setup.ts";
 import { passwordOffRemote } from "./relay-prepare.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 import { loopbackAuthCommand, relayKeyCommand, relayTunnelCommand, relayTunnelFull } from "./route-guide.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
@@ -501,5 +504,31 @@ describe("中转站那头谁来配", () => {
     strictEqual(relaySetupPlan(done, en.cloud).steps.find((step) => step.id === "prepare")?.status.state, "done");
     const again = relayPrepareNeedOf(done, en.cloud);
     ok(again.script !== null && again.script.includes("ACCOUNT=tunnel"));
+  });
+});
+
+describe("关密码要 root：框下那一句", () => {
+  const ALL: Record<SudoLoginRefusal, true> = { invalid: true, port: true, "ipv6-port": true, "no-account": true, team: true, elsewhere: true };
+
+  it("refused 的每一种，中英文都有一句、不空；elsewhere 说出是哪台，team 说出是哪个账号；没拒或已知登录时没有这一句", () => {
+    for (const m of [en, zh]) {
+      for (const refused of Object.keys(ALL) as SudoLoginRefusal[]) {
+        const said = sudoRefusalOf({ state: "ask", account: "orbita-01234567", refused }, "Lab Box", m.cloud);
+        ok(said !== null && said.trim() !== "", refused);
+      }
+      ok(sudoRefusalOf({ state: "ask", account: null, refused: "elsewhere" }, "Lab Box", m.cloud)?.includes("Lab Box"));
+      ok(sudoRefusalOf({ state: "ask", account: "orbita-01234567", refused: "team" }, "Lab Box", m.cloud)?.includes("orbita-01234567"));
+      strictEqual(sudoRefusalOf({ state: "ask", account: null, refused: "elsewhere" }, "Lab Box", m.cloud), m.cloud.relaySteps.say.loginElsewhere("Lab Box"));
+      strictEqual(sudoRefusalOf({ state: "ask", account: null, refused: "port" }, "Lab Box", m.cloud), m.cloud.teamAccount.refused.port);
+      strictEqual(sudoRefusalOf({ state: "ask", account: null, refused: null }, "Lab Box", m.cloud), null);
+      strictEqual(sudoRefusalOf({ state: "known", ssh: "alex@192.0.2.20" }, "Lab Box", m.cloud), null);
+    }
+  });
+
+  it("RelaySteps 的框经 sudoRefusalOf 取这一句，组件里不再自己挑", () => {
+    const source = readSource(new URL("./RelaySteps.tsx", import.meta.url));
+    ok(source.includes("refusal = sudoRefusalOf(sudoLogin, computer.name, t.cloud);"));
+    ok(!source.includes("teamAccount.refused["));
+    ok(!source.includes("say.teamLogin(") && !source.includes("say.loginElsewhere("));
   });
 });

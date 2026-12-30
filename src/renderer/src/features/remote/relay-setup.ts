@@ -127,6 +127,23 @@ export function sudoLoginOf(input: {
   return { state: "known", ssh: text };
 }
 
+export type SudoLoginRefusal = NonNullable<Extract<SudoLoginFact, { state: "ask" }>["refused"]>;
+
+/** 框下那一句：refused 的每一种都有一句，新加一种不配一句就编译不过 */
+export function sudoRefusalOf(fact: SudoLoginFact, computer: string, m: Messages["cloud"]): string | null {
+  if (fact.state === "known" || fact.refused === null) return null;
+  const account = fact.account ?? "";
+  const sentences: { [K in SudoLoginRefusal]: () => string } = {
+    invalid: () => m.teamAccount.refused.invalid,
+    port: () => m.teamAccount.refused.port,
+    "ipv6-port": () => m.teamAccount.refused["ipv6-port"],
+    "no-account": () => m.teamAccount.refused["no-account"],
+    team: () => m.relaySteps.say.teamLogin(account),
+    elsewhere: () => m.relaySteps.say.loginElsewhere(computer),
+  };
+  return sentences[fact.refused]();
+}
+
 export interface RelaySetupFacts {
   auth: { state: "checking" } | CloudAuthMethods;
   key: RelayKeyFact;

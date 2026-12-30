@@ -27,6 +27,7 @@ import {
   relaySideOf,
   relayTunnelFact,
   sudoLoginOf,
+  sudoRefusalOf,
   type RelayNeed,
   type RelaySetupPlan,
   type RelayStepId,
@@ -355,9 +356,7 @@ export function RelaySteps(props: {
       return null;
     }
     if (need.kind === "password-off") {
-      const refused = sudoLogin.state === "ask" ? sudoLogin.refused : null;
-      const account = sudoLogin.state === "ask" ? (sudoLogin.account ?? "") : "";
-      const refusal = refused === null ? null : refused === "team" ? w.say.teamLogin(account) : refused === "elsewhere" ? w.say.loginElsewhere(computer.name) : t.cloud.teamAccount.refused[refused];
+      const refusal = sudoRefusalOf(sudoLogin, computer.name, t.cloud);
       return (
         <>
           <StepSay>{w.say.passwordOn(computer.name)}</StepSay>
