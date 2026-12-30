@@ -20,7 +20,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { rm, stat, type FileHandle } from "node:fs/promises";
+import { readFile, rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -2240,7 +2240,7 @@ export class MirrorService {
 
   /**
    * 它的「留在本地」只是 guard 读不出来时猜的；或它是经引用传的、此刻仍可被引用的副本，而有哪条会话的 guard 或 meta 读不出来
-   * （引用它的那条可能就是，openedRefs 看不全；meta 读不出来的那几条只算这条关联上有过副本的）。先重读读不出来的那几份：刚修好的回到索引里，若它又要这份副本就留着
+   * （引用它的那条可能就是，openedRefs 看不全；meta 读不出来的那几条只算这条关联上有过副本的，或坏了的字节里还提到它的）。先重读读不出来的那几份：刚修好的回到索引里，若它又要这份副本就留着
    */
   private async guardUnsure(rt: LinkRuntime, meta: SessionMeta): Promise<boolean> {
     await this.refreshUnreadable();
@@ -2251,21 +2251,35 @@ export class MirrorService {
     if (assumed.has(meta.id)) return true;
     if (rt.cloud?.get(meta.id)?.referred !== true || !isReferableSession(meta, this.referenceLinks())) return false;
     if (unknown.size > 0) return true;
-    // 引用它而让它在这条关联上的，只能是这条关联上有自己副本的会话：读不出来的那几条里不在这上面的，不是它的引用者
-    return this.hold(rt, meta.id, (now) => [...now].filter((id) => id !== meta.id && this.hasCopyOn(rt, id)));
+    // 读不出来的那几条里，可能是它的引用者的：这条关联上有自己副本的，或副本还没传上来、盘上那份坏了的 meta 里还写着它（或一个字都看不出）的
+    return this.hold(rt, meta.id, async (now) => {
+      const out: string[] = [];
+      for (const id of now) if (id !== meta.id && (this.hasCopyOn(rt, id) || (await this.mayMention(id, meta.id)))) out.push(id);
+      return out;
+    });
+  }
+
+  /** 读不出来的那份 meta 的原样字节里有没有提到 target；字节本身读不了、或是空的：说不准，算提到 */
+  private async mayMention(id: string, target: string): Promise<boolean> {
+    try {
+      const text = await readFile(this.deps.sessions.metaPath(id), "utf8");
+      return text.trim() === "" || text.includes(target);
+    } catch (error) {
+      return !isNotFound(error);
+    }
   }
 
   /**
    * heldBy 与 filesHeld 只经这里加：扣下的同一刻重读读不出来的那几份，视图点名用的 lastUnreadable 与这次扣下出自同一次读。
    * outputs = 这条会话的产出 index 里有项因说不出是谁的子会话而留着；否则 by 从这一次读出的那几份里挑引用者可能是谁
    */
-  private async hold(rt: LinkRuntime, id: string, by: "outputs" | ((unreadable: ReadonlySet<string>) => string[])): Promise<boolean> {
+  private async hold(rt: LinkRuntime, id: string, by: "outputs" | ((unreadable: ReadonlySet<string>) => Promise<string[]>)): Promise<boolean> {
     const unreadable = await this.refreshUnreadable();
     if (by === "outputs") {
       rt.filesHeld.add(id);
       return true;
     }
-    const ids = by(unreadable);
+    const ids = await by(unreadable);
     if (ids.length === 0) return false;
     rt.heldBy.set(id, new Set(ids));
     return true;
