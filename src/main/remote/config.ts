@@ -381,8 +381,14 @@ export async function readWritableConfig(filePath: string): Promise<{ ok: true; 
   return { ok: true, config: current.config ?? { hosts: [], links: [] } };
 }
 
-/** updateRemoteLink：配置里没有这条关联（文件不在、这条读不出来、已经删了）。什么都没写 */
-export class LinkNotInConfig extends Error {}
+/** updateRemoteLink：配置里没有这条关联（文件不在、这条读不出来、已经删了）。什么都没写；missing = 文件不在，不是「读得出来、里面没有」 */
+export class LinkNotInConfig extends Error {
+  readonly missing: boolean;
+  constructor(message: string, missing: boolean) {
+    super(message);
+    this.missing = missing;
+  }
+}
 
 /** 每个配置文件一条写入链：设置页（setup-service）与共享上传（mirror）都写 remote.json，读改写不能交错 */
 const writeChains = new Map<string, Promise<unknown>>();
@@ -402,24 +408,34 @@ export function onRemoteConfigWritten(filePath: string, listener: () => void): (
  * 不拿一份空配置去建文件，也不把读不出来的那条当成没有。remote.json 坏着照 mutateRemoteConfig 抛 RemoteConfigDamaged
  */
 export function updateRemoteLink(filePath: string, linkId: string, change: (link: RemoteLinkConfig) => RemoteLinkConfig | null): Promise<RemoteConfig> {
-  return mutateRemoteConfig(filePath, (current) => {
-    const link = current.links.find((candidate) => candidate.linkId === linkId);
-    if (link === undefined) throw new LinkNotInConfig(`link ${linkId} is not in remote.json`);
+  return updateRemoteLinkWhere(filePath, (candidate) => candidate.linkId === linkId, `link ${linkId}`, change);
+}
+
+/** 同 updateRemoteLink，按别的认这一条（如工作区 id） */
+export function updateRemoteLinkWhere(
+  filePath: string,
+  pick: (link: RemoteLinkConfig) => boolean,
+  what: string,
+  change: (link: RemoteLinkConfig) => RemoteLinkConfig | null,
+): Promise<RemoteConfig> {
+  return mutateRemoteConfig(filePath, (current, { missing }) => {
+    const link = missing ? undefined : current.links.find(pick);
+    if (link === undefined) throw new LinkNotInConfig(missing ? "remote.json is not there" : `${what} is not in remote.json`, missing);
     const next = change(link);
     return { ...current, links: next === null ? current.links.filter((candidate) => candidate !== link) : current.links.map((candidate) => (candidate === link ? next : candidate)) };
   });
 }
 
 /**
- * 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置）；抛错 = 不写。
+ * 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置，missing 为 true）；抛错 = 不写。
  * 文件在却读不出来（不是 JSON，或有读不出来的条目）谁都不写，抛 RemoteConfigDamaged：读不出来不等于空，修好或移走它才能再写
  */
-export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig) => RemoteConfig): Promise<RemoteConfig> {
+export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig, read: { missing: boolean }) => RemoteConfig): Promise<RemoteConfig> {
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {
     const current = await readRemoteConfig(filePath, console.warn);
     if (current.damaged !== null || current.unparsed > 0) throw new RemoteConfigDamaged(current.damaged);
-    const next = change(current.config ?? { hosts: [], links: [] });
+    const next = change(current.config ?? { hosts: [], links: [] }, { missing: current.config === null });
     await saveRemoteConfig(filePath, next);
     for (const listener of [...(writeListeners.get(filePath) ?? [])]) {
       try {

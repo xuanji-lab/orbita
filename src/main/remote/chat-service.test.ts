@@ -1058,7 +1058,7 @@ describe("turnStarts / turnOutcome：设置里没有那台", () => {
     assert.equal((await off.turnStarts(ref)).kind, "unreachable");
   });
 
-  test("找那台与读不读得清楚出自同一次读：没有文件、好的 JSON 里没它是 gone；坏了的、有读不出的条目、读完那一刻正好修好的都不是", async () => {
+  test("找那台与读不读得清楚出自同一次读：读得出来的 JSON 里没它才是 gone；没有文件、坏了的、有读不出的条目、读完那一刻正好修好的都不是", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-config-readable-"));
     try {
       const path = join(dir, "remote.json");
@@ -1088,7 +1088,7 @@ describe("turnStarts / turnOutcome：设置里没有那台", () => {
         requestSidebarSync: () => undefined,
       });
       const kind = async () => (await service.turnStarts(ref)).kind;
-      assert.equal(await kind(), "gone");
+      assert.equal(await kind(), "unreachable", "no file: not known to be removed");
       await writeFile(path, JSON.stringify({ hosts: [], links: [] }));
       assert.equal(await kind(), "gone");
       await writeFile(path, "{ not json");

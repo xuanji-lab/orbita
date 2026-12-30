@@ -53,6 +53,7 @@ import {
   readRemoteConfigState,
   RemoteConfigDamaged,
   updateRemoteLink,
+  updateRemoteLinkWhere,
   type RemoteConfig,
   type RemoteConfigState,
   type RemoteHostConfig,
@@ -1024,10 +1025,7 @@ export class MirrorService {
   private async abandonLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
     const next = await this.withIntents(async (): Promise<RemoteConfig | null> => {
       try {
-        return await mutateRemoteConfig(this.deps.configPath, (current) => ({
-          ...current,
-          links: current.links.map((existing) => (existing.linkId === link.linkId ? { ...existing, pendingUnlink: true } : existing)),
-        }));
+        return await updateRemoteLink(this.deps.configPath, link.linkId, (existing) => ({ ...existing, pendingUnlink: true }));
       } catch (error) {
         console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}`);
         await this.recordUnlinkIntent(link.localWorkspaceId, { link, computerName: host.name, abandoned: true }).catch((intentError: unknown) =>
@@ -1104,18 +1102,17 @@ export class MirrorService {
   /**
    * 没有运行时（互联关着、remote.json 读不出来、还没接上）：在 remote.json 里记下要删，由运行时去删。remote.json 读不出、
    * 写不进（坏了、没权限、盘满）时记进旁边的 remote-unlinks.json，start 读得出 remote.json 时先把它补记进去；那份也记不下才抛。
-   * 读得出的 remote.json 里没有这条共享 = 本来就没共享
+   * 读得出的 remote.json 里没有这条共享、也没记着它 = 本来就没共享；remote.json 不在同读不出来，记下。
+   * 记下的意图按工作区 id 与此刻：只停这一刻之前共享上的那条（stopsLink），之后再共享的同一个工作区不受它管
    */
   private async unlinkWithoutRuntime(localWorkspaceId: string): Promise<CloudUnlinkResult> {
     const settled = await this.withIntents(async (): Promise<CloudUnlinkResult | null> => {
       try {
-        await mutateRemoteConfig(this.deps.configPath, (current) => {
-          if (!current.links.some((link) => link.localWorkspaceId === localWorkspaceId)) throw new NotLinked();
-          return { ...current, links: current.links.map((link) => (link.localWorkspaceId === localWorkspaceId ? { ...link, pendingUnlink: true } : link)) };
-        });
+        await updateRemoteLinkWhere(this.deps.configPath, (link) => link.localWorkspaceId === localWorkspaceId, `a share of ${localWorkspaceId}`, (link) => ({ ...link, pendingUnlink: true }));
         return null;
       } catch (error) {
-        if (error instanceof NotLinked) {
+        // 读得出来、里面真没有这条才可能是本来就没共享；文件不在是不知道，同读不出来一样记下
+        if (error instanceof LinkNotInConfig && !error.missing) {
           const recorded = await this.readIntents().catch(() => null);
           if (recorded === null || recorded.links.some((lost) => lost.link.localWorkspaceId === localWorkspaceId)) return { ok: true, deleted: false };
           return { ok: true, deleted: true };

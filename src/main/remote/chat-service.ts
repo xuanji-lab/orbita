@@ -177,7 +177,7 @@ export interface RemoteChatDeps {
   subAgentsOf?: (host: RemoteHostConfig) => Promise<LinkedSubAgent[] | null>;
   /** 互联总开关：关了停下所有在看的、不轮询；关着时来的订阅先记着，开回来照常看。缺席 = 一直开着 */
   interconnect?: InterconnectSwitch;
-  /** 找某台、分「真移走了」与「remote.json 读不清楚」用同一次读；缺席 = 只看 loadConfig，不在一律当读不清楚 */
+  /** 找某台、分「真移走了」与「remote.json 读不清楚（坏了、不在）」用同一次读；缺席 = 只看 loadConfig，不在一律当读不清楚 */
   readConfig?: () => Promise<RemoteConfigState>;
 }
 
@@ -1429,7 +1429,8 @@ export class RemoteChatService {
     if (read === null) return unknown;
     const host = findRemoteHost(read.state === "ok" ? read.config : read.state === "damaged" ? read.partial : null, ref.host);
     if (host !== undefined) return { host };
-    if (read.state === "damaged") return unknown;
+    // 读得出来、里面真没有它才算移走了；文件不在也是不知道（应用自己从不删这份文件）
+    if (read.state !== "ok") return unknown;
     return { failure: "gone", detail: `the linked computer "${ref.host}" is no longer set up in this app` };
   }
 
