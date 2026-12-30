@@ -544,7 +544,7 @@ describe("回话丢了的交接，按看守的真实节拍问真的助手", { sk
     const outcome = await b.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
     assert.equal(outcome.ok, false);
     if (!outcome.ok) {
-      assert.match(outcome.error, /could not start Claude Code \(.*workspaces\.json.*\)\. Nothing is running\./);
+      assert.match(outcome.error, /The turn could not be started on the linked computer "[^"]+": .*workspaces\.json.*\. Nothing is running\./);
       assert.doesNotMatch(outcome.error, /could not confirm|Do not hand it off again/);
     }
     assert.equal(await b.view(), undefined);

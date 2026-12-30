@@ -825,6 +825,29 @@ describe("Claude Code 用不了时用这个人自己的服务", () => {
     if (fallback.ok) assert.match(fallback.text, /Claude Code on the linked computer, on its default model \(none of the user's own model services can run there\)/);
   });
 
+  it("起不来、那边在起之前就拒了（people.json 读不出来）：起在我的服务上的那条不提 Claude Code、带着那个文件名；第一次、第二次一样", async () => {
+    cloud.claude = "missing";
+    providerList = [provider("deepseek")];
+    metas.set(PARENT, meta(PARENT, { providerId: "deepseek", modelId: "deepseek-chat" }));
+    const svc = service();
+    const refusal = { started: false as const, failure: "spawn" as const, detail: "助手报错（unreadable-file）：~/.orbita-shared/people.json exists but could not be read; it was left as it is", notStarted: true as const };
+    const errors: string[] = [];
+    for (const title of ["一", "二"]) {
+      cloud.nextSend = refusal;
+      const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title, brief: "b" });
+      assert.equal(outcome.ok, false);
+      if (!outcome.ok) errors.push(outcome.error);
+    }
+    assert.ok(cloud.sent.every((sent) => sent.agent !== undefined), "两次都起在我的服务上");
+    for (const error of errors) {
+      assert.doesNotMatch(error, /Claude Code/);
+      assert.match(error, /people\.json/);
+      assert.match(error, /^The turn could not be started on the linked computer "gpubox": .*\. Nothing is running\.$/);
+    }
+    assert.equal(errors[0], errors[1]);
+    assert.deepEqual(await svc.views(PARENT), [], "什么都没留下");
+  });
+
   it("没点型号、发起会话用的那家能带去：起在那家同一个型号上，思考档夹进型号的支持集；effort 不用并说一句", async () => {
     cloud.claude = "missing";
     providerList = [provider("kimi"), provider("deepseek")];
