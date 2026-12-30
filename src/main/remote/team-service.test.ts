@@ -807,7 +807,7 @@ def replace(src, dst, *args, **kwargs):
             with open(os.path.join(pause_dir, "paused"), "w") as handle:
                 handle.write("1")
             deadline = time.time() + 120
-            while not os.path.exists(os.path.join(pause_dir, "go")) and time.time() < deadline:
+            while not os.path.exists(os.path.join(pause_dir, "go")) and os.path.isdir(pause_dir) and time.time() < deadline:
                 time.sleep(0.01)
         raise OSError(errno.ENOSPC, "No space left on device", str(dst))
     return real_replace(src, dst, *args, **kwargs)
