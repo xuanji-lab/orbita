@@ -357,7 +357,7 @@ export function RelaySteps(props: {
     if (need.kind === "password-off") {
       const refused = sudoLogin.state === "ask" ? sudoLogin.refused : null;
       const account = sudoLogin.state === "ask" ? (sudoLogin.account ?? "") : "";
-      const refusal = refused === null ? null : refused === "team" ? w.say.teamLogin(account) : t.cloud.teamAccount.refused[refused];
+      const refusal = refused === null ? null : refused === "team" ? w.say.teamLogin(account) : refused === "elsewhere" ? w.say.loginElsewhere(computer.name) : t.cloud.teamAccount.refused[refused];
       return (
         <>
           <StepSay>{w.say.passwordOn(computer.name)}</StepSay>

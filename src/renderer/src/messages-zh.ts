@@ -6215,6 +6215,7 @@ export const zh: Messages = {
           `要你在终端里关掉${spaced(computer)}经中转站进来的密码登录，局域网和 Tailscale 里的登录不受影响。`,
         passwordOwnLogin: (computer) => `要用你自己在${spaced(computer)}上能用 sudo 的登录来关。你没有的话，请有的人关一次。`,
         teamLogin: (account) => `${account} 是团队的账号，用不了 sudo，填你自己的登录。`,
+        loginElsewhere: (computer) => `这不是${spaced(computer)}的地址。`,
         passwordUnknown: (computer) =>
           `Orbita 查不出${spaced(computer)}对经中转站进来的登录收不收密码。在终端里到${spaced(computer)}上查一次：最后括号里有 password 或 keyboard-interactive，就是还收。`,
         keyMaking: (computer) => `Orbita 正在${spaced(computer)}上生成一把只给转发用的钥匙，不动你已有的钥匙。`,

@@ -220,9 +220,9 @@ describe("步骤：Orbita 自己装", () => {
       const asked = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: "" });
       deepStrictEqual(asked.sudoLogin, { state: "ask", account: "orbita-01234567", refused: null });
       strictEqual(asked.first.login, null);
-      const typed = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: " alex@192.0.2.20:2201 " });
-      strictEqual(typed.first.login, "alex@192.0.2.20:2201");
-      ok(typed.posix?.startsWith("ssh -t -p 2201 -- alex@192.0.2.20 "), typed.posix ?? "");
+      const typed = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: " alex@192.0.2.20 " });
+      strictEqual(typed.first.login, "alex@192.0.2.20");
+      ok(typed.posix?.startsWith("ssh -t -- alex@192.0.2.20 "), typed.posix ?? "");
     });
 
     it("凭邀请码加入、在那台电脑上没有自己登录的人：没有命令（界面上只有那一句和「再查一次」）", () => {
@@ -235,6 +235,22 @@ describe("步骤：Orbita 自己装", () => {
       deepStrictEqual(sudoLoginOf({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: MADE }), { state: "ask", account: "orbita-01234567", refused: "team" });
       deepStrictEqual(sudoLoginOf({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: "192.0.2.20" }), { state: "ask", account: "orbita-01234567", refused: "no-account" });
       deepStrictEqual(sudoLoginOf({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20:99999" }), { state: "ask", account: "orbita-01234567", refused: "port" });
+    });
+
+    it("填的登录不是这台电脑的地址（别的主机、同一主机别的端口）：不出命令，说不是这台；地址的比法与找本机另一台记着的登录相同", () => {
+      for (const typed of ["alex@198.51.100.7", "alex@192.0.2.20:2201", "alex@192.0.2.200"]) {
+        const { sudoLogin, first, posix } = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed });
+        deepStrictEqual(sudoLogin, { state: "ask", account: "orbita-01234567", refused: "elsewhere" }, typed);
+        strictEqual(first.login, null, typed);
+        strictEqual(posix, null, typed);
+      }
+      const ported = computer("pc", "orbita-01234567@192.0.2.20:2201");
+      strictEqual(offNeed({ computer: ported, computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20:2201" }).first.login, "alex@192.0.2.20:2201");
+      strictEqual(offNeed({ computer: ported, computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20" }).first.login, null);
+      strictEqual(offNeed({ computer: ported, computers: [computer("mine", "alex@192.0.2.20")], teams: team(["pc"]), typed: "" }).first.login, null);
+      strictEqual(offNeed({ computer: ported, computers: [computer("mine", "alex@192.0.2.20:2201")], teams: team(["pc"]), typed: "" }).first.login, "alex@192.0.2.20:2201");
+      const unparsed = offNeed({ computer: computer("pc", "not an address"), computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20" });
+      strictEqual(unparsed.first.login, null);
     });
 
     it("看不出 computer.ssh 能不能 sudo（团队里「用已经建好的」账号、团队还没读到）：按团队的算，问；填回同一个登录也行", () => {
