@@ -758,10 +758,12 @@ describe("people.json 在却读不出：写命令说读不出、点名 people.js
         for (const [cmd, args] of writes()) failed(await run(cmd, args), "unreadable-file", /~\/\.orbita-shared\/people\.json exists but could not be read/);
       }
       assert.deepEqual(await snapshot(shared()), before, "nothing was written");
+      for (const _round of [1, 2]) failed(await run("list", { identityId: ME }), "unreadable-file", /~\/\.orbita-shared\/people\.json exists but could not be read/);
       await rm(path);
       await writeFile(path, saved);
       ok(await run("workspace-add", { identityId: ME, dir: join(home, "another"), name: "another" }));
       ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+      assert.equal("unreadableRecords" in ok(await run("list", { identityId: ME })), false);
     });
   }
 

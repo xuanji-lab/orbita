@@ -1359,17 +1359,21 @@ def cmd_list(args):
     projects = os.path.join(home, ".claude", "projects")
     # projects/ 或其中一个目录列不出：那里的会话点不出名，只能说「还有没列出来的」（同 agent/）
     claude_unlisted = False
+    # 在却读不出的记录，显示用的路径（unreadableRecords）：客户端在那台的组头下点名
+    records = []
     try:
         folders = project_folders(projects) if dirs else []
     except HelperError:
         folders = []
         claude_unlisted = True
+        records.append("~/.claude/projects")
     for project in folders:
         project_dir = os.path.join(projects, project)
         try:
             files = sorted(names_in(project_dir, "~/.claude/projects/" + project))
         except HelperError:
             claude_unlisted = True
+            records.append("~/.claude/projects/" + project)
             continue
         for name in files:
             if not name.endswith(".jsonl"):
@@ -1432,6 +1436,9 @@ def cmd_list(args):
         out["probed"] = probe_sessions(home, [sid for sid in probe if is_uuid(sid)][:MAX_PROBED], dirs)
     if unreadable_subs:
         out["subsUnreadable"] = sorted(unreadable_subs)[:MAX_PROBED]
+    records += ["~/.orbita-shared/" + ("agent/" if item == "agent/" else subs_shown(item)) for item in unreadable_subs]
+    if records:
+        out["unreadableRecords"] = sorted(set(records))[:MAX_PROBED]
     # 名单里认不出、跳过了的条目数：没有就不带这个键
     if skipped[0] > 0:
         out["workspacesSkipped"] = skipped[0]
