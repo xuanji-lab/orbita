@@ -194,6 +194,8 @@ export interface FilesSyncResult {
   leftOut: number;
   /** 只因 CHILDREN_UNKNOWN 才留着的项数：没有它，这几项这一轮就从 index 里去掉了 */
   heldBack?: number;
+  /** 这一轮读不出来（不知道在不在、算不出 sha256、传到一半变了 / 打不开）而沿用旧项或没进 index 的份数：调用方到点再对一次账 */
+  skipped?: number;
 }
 
 /**
@@ -223,7 +225,9 @@ export async function syncSessionFiles(input: {
   const staying = (cloud?.files ?? []).filter((entry) => !known.has(entry.id) && (listed.has(entry.id) || unsure || (childrenUnsure && entry.by !== null))).length;
   let room = MIRROR_FILES_MAX - staying;
   let leftOut = 0;
+  let skipped = 0;
   const keepPrevious = (id: string): boolean => {
+    skipped += 1;
     const previous = cloud?.files.find((entry) => entry.id === id);
     if (previous === undefined || placed.has(id)) return false;
     entries.push(previous);
@@ -279,9 +283,9 @@ export async function syncSessionFiles(input: {
       heldBack += 1;
     }
   }
-  const held = heldBack > 0 ? { heldBack } : {};
+  const held = { ...(heldBack > 0 ? { heldBack } : {}), ...(skipped > 0 ? { skipped } : {}) };
   if (cloud !== undefined && sameEntries(cloud.files, entries)) return { index: cloud, uploaded, leftOut, ...held };
-  if (cloud === undefined && entries.length === 0) return { index: { v: 1, files: [] }, uploaded, leftOut };
+  if (cloud === undefined && entries.length === 0) return { index: { v: 1, files: [] }, uploaded, leftOut, ...held };
   const data = await call("mirror-files-set", { sessionId: input.sessionId, files: entries });
   const index = parseMirrorFilesIndex({ v: 1, files: typeof data === "object" && data !== null ? Reflect.get(data, "files") : [] });
   return { index: index ?? { v: 1, files: entries }, uploaded, leftOut, ...held };

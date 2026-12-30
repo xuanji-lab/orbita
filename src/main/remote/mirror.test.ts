@@ -2071,7 +2071,9 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
     const upload = mirror.get("upload") ?? "";
     for (const verdict of ["share", "leave", "gone", "keep"]) assert.ok(upload.includes(`"${verdict}"`), `upload 认得 ${verdict}`);
     assert.ok(/verdict === "keep"\) await this\.dropStaging\(rt, id\)/.test(upload), "判成 keep（不删、不传）的也撤掉它的 staging");
-    assert.ok(/if \(now < at\) continue;/.test(upload), "没到再试的时候不放回 dirty");
+    assert.ok(/if \(now < at\) continue;/.test(mirror.get("dueAgain") ?? ""), "没到再试的时候不放回");
+    assert.ok(upload.includes("this.dueAgain(rt.unreadableLogs") && (mirror.get("uploadFiles") ?? "").includes("this.dueAgain(rt.unreadableOutputs"), "日志与产出到点再试都经 dueAgain");
+    assert.deepEqual(callers("retryLater"), ["uploadFiles", "uploadQueue"], "什么时候再试只在 retryLater 定");
   });
 });
 

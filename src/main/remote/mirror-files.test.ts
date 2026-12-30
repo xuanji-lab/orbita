@@ -391,6 +391,25 @@ describe("syncSessionFiles：变了的才传", () => {
     return { calls, call };
   }
 
+  test("skipped 数的是这一轮没传成、要到点再对一次账的：不知道在不在、算不出 sha256、传的时候大小变了；超过上限、确知不在、子会话不知道（另有修好再收的路）不算", async () => {
+    const cases: [string, () => Promise<LocalOutput>, number][] = [
+      ["不知道在不在", async () => ({ id: "unknown-one", missing: "unknown" }), 1],
+      ["摘要读不出来", async () => DIGEST_UNKNOWN, 1],
+      ["算不出 sha256（文件不见了）", async () => ({ ...(await local("gone.md", "x")), path: join(work, "not-there.md") }), 1],
+      ["传的时候大小变了", async () => ({ ...(await local("grew.md", "长了")), size: 1 }), 1],
+      ["超过上限：只进清单", () => local("big.mp4", null, MIRROR_FILE_MAX_BYTES + 1), 0],
+      ["确知不在了", async () => ({ id: "gone-one", missing: "known" }), 0],
+      ["子会话的 meta 读不出来", async () => CHILDREN_UNKNOWN, 0],
+      ["照常传上去", () => local("ok.md", "好的"), 0],
+    ];
+    for (const [label, make, expected] of cases) {
+      for (const round of ["第一次", "第二次"]) {
+        const result = await syncSessionFiles({ sessionId: S, local: [await make()], cloud: undefined, call: recorder().call, budget: 1e9 });
+        assert.equal(result.skipped ?? 0, expected, `${label}：${round}`);
+      }
+    }
+  });
+
   test("第一次：小的传内容（sha256 对得上）、超过上限的只进清单；同样的再对一次账：一次调用都没有", async () => {
     const small = await local("a.md", "第一版");
     const big = await local("b.mp4", null, MIRROR_FILE_MAX_BYTES + 1);
