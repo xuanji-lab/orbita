@@ -20,7 +20,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { open, rm, stat, type FileHandle } from "node:fs/promises";
+import { rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -43,7 +43,7 @@ import {
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { ioErrorCode, isNotFound, isReadableDir, isUnreadable } from "../fs-errors.ts";
+import { assertRegularFile, ioErrorCode, isNotFound, isReadableDir, isUnreadable, openRegularFile, type RegularFile } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
 import {
   LinkNotInConfig,
@@ -266,6 +266,7 @@ async function logReadsOtherSession(path: string, bytes: number): Promise<boolea
   if (bytes <= 0) return false;
   let stream: ReturnType<typeof createReadStream>;
   try {
+    assertRegularFile(await stat(path), path);
     stream = createReadStream(path, { start: 0, end: bytes - 1, encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of lines) {
@@ -438,6 +439,11 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let start = 0; start < items.length; start += size) out.push(items.slice(start, start + size));
   return out;
+}
+
+/** 日志是 0 字节、那边的副本却有内容：同读不出来（isUnreadable 认得），这一条先不传、点名、到点再试 */
+function emptiedLog(path: string, copied: number): Error {
+  return Object.assign(new Error(`${path} is empty but its copy holds ${String(copied)} bytes`), { code: "EINVAL", syscall: "read", path });
 }
 
 function sha256(data: Buffer): string {
@@ -1979,22 +1985,24 @@ export class MirrorService {
     const referred = !this.ownLinks(meta).has(rt);
     const staging = rt.staging.get(id);
     if (staging !== undefined) return this.stageStep(rt, id, meta, staging);
-    let handle: FileHandle;
+    let file: RegularFile;
     try {
-      handle = await open(this.deps.sessions.recordPath(id), "r");
+      file = await openRegularFile(this.deps.sessions.recordPath(id));
     } catch (error) {
       // 还没有日志：等它落了再传。绝不替它建文件
       if (isNotFound(error)) return null;
       throw error;
     }
+    const { handle, size } = file;
     let keep = false;
     try {
-      const size = (await handle.stat()).size;
       if (copy !== undefined) {
         const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
         if (replaced) {
+          // 本机不会把有内容的日志写成 0 字节（只追加；导入更新至少写一个换行）：空的是被别处截断 / 占位，不拿它换掉那边好的一份
+          if (size === 0 && copy.source.bytes > 0) throw emptiedLog(this.deps.sessions.recordPath(id), copy.source.bytes);
           keep = true;
-          return await this.startStaging(rt, id, meta, handle, size, copy);
+          return await this.startStaging(rt, id, meta, file, copy);
         }
       }
       const from = copy?.source.bytes ?? 0;
@@ -2053,10 +2061,10 @@ export class MirrorService {
   }
 
   /** 句柄留着（同一个 inode），登记与拿到句柄之间没有 await：之后哪一步失败都由 dropStaging 关掉它 */
-  private async startStaging(rt: LinkRuntime, id: string, meta: SessionMeta, handle: FileHandle, size: number, copy: CloudCopy): Promise<Step> {
+  private async startStaging(rt: LinkRuntime, id: string, meta: SessionMeta, file: RegularFile, copy: CloudCopy): Promise<Step> {
     const staging: Staging = {
-      handle,
-      size,
+      handle: file.handle,
+      size: file.size,
       offset: 0,
       partBytes: 0,
       head: Buffer.alloc(0),

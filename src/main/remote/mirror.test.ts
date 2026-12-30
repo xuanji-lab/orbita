@@ -1612,8 +1612,11 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
   const realOpen = fsp.open;
   const fault = { opens: 0, reads: 0, handles: [] as { closed: boolean }[] };
   const ioError = (code: string, syscall: string, path: string): Error => Object.assign(new Error(`${code}: cannot ${syscall} '${path}'`), { code, syscall, path });
-  /** at = open：打开就报；at = read：打开成功、读的时候才报（换代的 staging 已登记）；none = 不报，只记句柄关没关 */
-  function breakLog(path: string, at: "open" | "read" | "none", error: () => Error): void {
+  /**
+   * at = open：打开就报；at = read：打开成功、读的时候才报（换代的 staging 已登记）；none = 不报，只记句柄关没关；
+   * dir = 同 Windows 上那个位置是目录：打开成功、stat 说是目录、size 0、读出 0 字节（不靠平台自己报 EISDIR）
+   */
+  function breakLog(path: string, at: "open" | "read" | "none" | "dir", error: () => Error): void {
     fault.opens = 0;
     fault.reads = 0;
     fault.handles = [];
@@ -1637,6 +1640,13 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
             fault.reads += 1;
             throw error();
           },
+        });
+      }
+      if (at === "dir") {
+        const real = await handle.stat();
+        Object.assign(handle, {
+          stat: async () => Object.assign(Object.create(Object.getPrototypeOf(real) as object) as typeof real, real, { size: 0, isFile: () => false, isDirectory: () => true }),
+          read: async (buffer: Buffer) => ({ bytesRead: 0, buffer }),
         });
       }
       return handle;
@@ -1696,6 +1706,80 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
       await waitFor(idle, 5000, "synced after the repair");
     });
   }
+
+  const asDirectory = (): Error => new Error("not used: the handle itself says it is a directory");
+  for (const shared of ["已有副本", "第一次共享"] as const) test(`日志的位置上打得开、却是目录（size 0，同 Windows）· ${shared}：这一条不传、点名，什么都不暂存不提交，那边的副本一个字节不动；第一次、第二次；放回日志后普通的一轮传上去`, async () => {
+    await h.restart(QUICK);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S2, userItem("二"));
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      let linkId: string;
+      let before: Record<string, unknown> | null = null;
+      if (shared === "已有副本") {
+        linkId = await linkShared();
+        await settled(linkId, S1);
+        before = await cloudMeta(linkId, S1);
+        assert.ok(before !== null && Number(before["bytes"]) > 0);
+        breakLog(log, "dir", asDirectory);
+        await h.store.record(S1, userItem("那个位置成了目录之后"));
+      } else {
+        breakLog(log, "dir", asDirectory);
+        linkId = await linkShared();
+      }
+      const sent = h.requests.length;
+      await waitFor(async () => inSync(linkId, S2), 5000, "S2 uploaded");
+      for (const round of ["第一次", "第二次"]) {
+        const opens = fault.opens;
+        await waitFor(async () => fault.opens > (round === "第一次" ? 0 : opens), 5000, `${round}：tried`);
+        await waitFor(idle, 5000, `${round}：synced`);
+        assert.deepEqual(h.views[0]?.unreadableLogs, [S1], `${round}：那一行点名它`);
+        assert.deepEqual(await cloudMeta(linkId, S1), before, `${round}：那边的副本不动`);
+        assert.ok(!h.requests.slice(sent).some((text) => text.includes(S1) && /"op":"(stage|commit|append)"/.test(text)), `${round}：没给它发过暂存、提交、追加`);
+        assert.ok(fault.handles.every((handle) => handle.closed), `${round}：打开过的句柄都关了`);
+      }
+      mendLog();
+      await h.store.record(S2, userItem("别处的一句"));
+      await waitFor(async () => inSync(linkId, S1), 5000, "uploaded once the real log is back");
+      await waitFor(async () => h.views[0]?.unreadableLogs === undefined, 5000, "no longer named");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+
+  test("日志是个 0 字节的普通文件、那边的副本有内容（本机不会这样写：是被别处截断或占位）：不拿空的换掉那边的；点名、第一次第二次都不动；内容回来后照常", async () => {
+    await h.restart(QUICK);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const before = await cloudMeta(linkId, S1);
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    const content = await readFile(log);
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      breakLog(log, "none", asDirectory);
+      await writeFile(log, "");
+      await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      for (const round of ["第一次", "第二次"]) {
+        if (round === "第二次") {
+          const opens = fault.opens;
+          await waitFor(async () => fault.opens > opens, 5000, "tried again on its own");
+        }
+        await waitFor(idle, 5000, `${round}：synced`);
+        assert.deepEqual(h.views[0]?.unreadableLogs, [S1], `${round}：点名它`);
+        assert.deepEqual(await cloudMeta(linkId, S1), before, `${round}：那边的副本不动`);
+      }
+      await writeFile(log, content);
+      await waitFor(async () => h.views[0]?.unreadableLogs === undefined, 5000, "no longer named once the content is back");
+      assert.ok(await inSync(linkId, S1));
+    } finally {
+      warned.mock.restore();
+    }
+  });
 
   test("跳过的那条在那一行上说出来（unreadableLogs）：第一次、第二次都点名它，别的照传；修好后普通重试传上去、这一项就没了，不重启、不点立即同步", async () => {
     await h.restart(QUICK);
@@ -2076,6 +2160,19 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
     return text.slice(open);
   }
   const callers = (callee: string): string[] => [...mirror].filter(([name, body]) => name !== callee && body.includes(`this.${callee}(`)).map(([name]) => name).sort();
+
+  test("打开本机记录来读只经 openRegularFile（只认普通文件）：mirror.ts / mirror-files.ts 里没有别的 open；换代只收 RegularFile；status-digest 与清扫按 stat 的也经同一个 assertRegularFile", () => {
+    for (const [name, text] of [["mirror.ts", source], ["mirror-files.ts", read("./mirror-files.ts")]] as const) {
+      assert.ok(!/\bawait open\(/.test(text) && !/\bopen,|\{ open\b|, open \}/.test(text.split("\n").filter((line) => line.startsWith("import")).join("\n")), `${name} 不自己 open`);
+    }
+    assert.ok(mirror.get("plan")?.includes("openRegularFile("), "plan 经 openRegularFile");
+    assert.ok(/startStaging\(rt: LinkRuntime, id: string, meta: SessionMeta, file: RegularFile/.test(source), "startStaging 只收确认过的普通文件");
+    assert.ok(read("./mirror-files.ts").includes("await openRegularFile(file.path)"), "上传产出经 openRegularFile");
+    assert.ok((mirror.get("logReadsOtherSession") ?? "").includes("assertRegularFile("), "清扫先确认是普通文件");
+    assert.ok(read("../session/status-digest.ts").includes("assertRegularFile(info, path)"), "摘要的 logSize 经同一个检查");
+    const fsErrors = read("../fs-errors.ts");
+    assert.ok(/async function openRegularFile[\s\S]*?assertRegularFile\(info, path\)/.test(fsErrors), "openRegularFile 用同一个检查");
+  });
 
   test("不列 errno 白名单：mirror.ts / mirror-files.ts / status-digest.ts 里没有 E 码的集合，判「读不出来」都经 fs-errors 的 isUnreadable / ioErrorCode", () => {
     for (const [name, text] of [["mirror.ts", source], ["mirror-files.ts", read("./mirror-files.ts")], ["status-digest.ts", read("../session/status-digest.ts")]] as const) {

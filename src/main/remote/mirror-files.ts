@@ -11,9 +11,9 @@
  */
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
+import { lstat, realpath, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { isNotFound } from "../fs-errors.ts";
+import { isNotFound, openRegularFile } from "../fs-errors.ts";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, parseMirrorFilesIndex, type MirrorFileEntry, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
 import { remoteOutputKindOf, REMOTE_OUTPUT_CHUNK_BYTES, type RemoteOutputKind } from "../../shared/remote-outputs.ts";
 import { digestOutputs, type StatusDigestState, type StatusOutputKind } from "../../shared/status-digest.ts";
@@ -299,13 +299,16 @@ function sameEntries(a: readonly MirrorFileEntry[], b: readonly MirrorFileEntry[
 async function uploadFile(sessionId: string, file: ReadableOutput, digest: string, call: FilesSyncCall): Promise<boolean> {
   let handle: FileHandle;
   try {
-    handle = await open(file.path, "r");
+    const opened = await openRegularFile(file.path);
+    handle = opened.handle;
+    if (opened.size !== file.size) {
+      await handle.close();
+      return false;
+    }
   } catch {
     return false;
   }
   try {
-    const info = await handle.stat();
-    if (info.size !== file.size) return false;
     let offset = 0;
     // 助手说暂存的进度与我们的对不上时从它说的地方接着传；来回几次还不收敛就这一轮放弃
     let rounds = Math.ceil(file.size / REMOTE_OUTPUT_CHUNK_BYTES) * 2 + 2;

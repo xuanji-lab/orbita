@@ -36,7 +36,7 @@ import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { headStringField, scanJsonlLines, timeSlicer } from "../jsonl-scan.ts";
-import { ioErrorCode, isNotFound, isReadableDir } from "../fs-errors.ts";
+import { assertRegularFile, ioErrorCode, isNotFound, isReadableDir } from "../fs-errors.ts";
 import {
   emptyStatusDigestState,
   foldStatusRecord,
@@ -317,7 +317,7 @@ export class StatusDigestStore {
     entry.loaded = true;
   }
 
-  /** null = 日志不在（ENOENT）。它的位置上是目录或别的不是普通文件的东西：同读不出来，抛（Windows 上目录的 size 是 0，不能当成空日志） */
+  /** null = 日志不在（ENOENT）。它的位置上是目录或别的不是普通文件的东西：同读不出来，抛（assertRegularFile；不看它的 size） */
   private async logSize(id: string): Promise<number | null> {
     const path = this.logPath(id);
     const info = await stat(path).catch((cause: unknown) => {
@@ -325,7 +325,7 @@ export class StatusDigestStore {
       throw cause;
     });
     if (info === null) return null;
-    if (!info.isFile()) throw Object.assign(new Error(`${path} is not a regular file`), { code: info.isDirectory() ? "EISDIR" : "EINVAL", syscall: "stat", path });
+    assertRegularFile(info, path);
     return info.size;
   }
 
