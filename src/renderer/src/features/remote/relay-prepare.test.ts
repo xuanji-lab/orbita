@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -19,6 +19,10 @@ function script(account = "orbita", port = 2222, words = W): string {
   const text = relayPrepareScript({ account, port, sshPort: 22, publicKey: KEY }, words);
   ok(text !== null);
   return text;
+}
+
+function which(name: string): string {
+  return spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8", env: childEnv() }).stdout.trim();
 }
 
 function bashParses(text: string): boolean {
@@ -571,9 +575,38 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     strictEqual(existsSync(dropOf(c)), false);
   });
 
-  it("终端里那一段：整段交给 sudo bash；解出来就是那段", () => {
+  it("以登录的账号起头：sudo 成了以 root 重跑、做完；没有 sudo、sudo 不让：最后一行说这个登录用不了 sudo，什么都没动", () => {
+    const asFile = (b: Bench, path = `${join(b.root, "bin")}:/usr/bin:/bin`): { status: number | null; last: string; out: string } => {
+      const file = join(b.root, "password-off.sh");
+      writeFileSync(file, passwordOffScript(P).replaceAll("/etc/ssh", ETC_IN_SCRIPT));
+      const run = spawnSync(which("bash"), [file], { encoding: "utf8", cwd: b.root, env: { PATH: path, HOME: join(b.root, "me"), STATE: b.state, ROOT: b.root, ETC: b.etc, TMPDIR: b.root } });
+      return { status: run.status, last: run.stdout.trim().split("\n").at(-1) ?? "", out: run.stdout + run.stderr };
+    };
+    const yes = bench();
+    writeFileSync(join(yes.state, "uid"), "1000");
+    const done = asFile(yes);
+    strictEqual(done.last, P.done, done.out);
+    ok(yes.calls().includes("sudo true") && yes.calls().some((call) => call.startsWith("sudo bash ")));
+    for (const how of ["refused", "missing"] as const) {
+      const no = bench();
+      writeFileSync(join(no.state, "uid"), "1000");
+      if (how === "refused") writeFileSync(join(no.state, "sudo-exit"), "1");
+      else {
+        rmSync(join(no.root, "bin", "sudo"));
+        symlinkSync(which("cat"), join(no.root, "bin", "cat"));
+      }
+      const etc = snapshot(join(no.root, "etc"));
+      // 没有 sudo 的那一次 PATH 里只有替身：这台机器上真的 sudo 一次也不碰
+      const run = how === "refused" ? asFile(no) : asFile(no, join(no.root, "bin"));
+      strictEqual(run.status, 1, how);
+      strictEqual(run.last, P.failed.root, `${how}: ${run.out}`);
+      deepStrictEqual(snapshot(join(no.root, "etc")), etc, how);
+    }
+  });
+
+  it("终端里那一段：以登录的账号交给 bash，脚本自己去 sudo；解出来就是那段", () => {
     const remote = passwordOffRemote(zh.cloud.passwordOff);
-    ok(remote.startsWith("f=$(mktemp) && echo ") && remote.endsWith(" | base64 -d > $f && sudo bash $f; rm -f $f"), remote);
+    ok(remote.startsWith("f=$(mktemp) && echo ") && remote.endsWith(" | base64 -d > $f && bash $f; rm -f $f"), remote);
     const b64 = /echo (\S+) \|/.exec(remote)?.[1] ?? "";
     strictEqual(Buffer.from(b64, "base64").toString("utf8"), passwordOffScript(zh.cloud.passwordOff));
   });

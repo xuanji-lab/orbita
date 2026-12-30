@@ -23,7 +23,7 @@ export interface RelayPageState {
   line: RelaySetupFacts["line"];
 }
 
-export function relayFactsOf(state: RelayPageState, computer: Pick<CloudComputer, "ssh">, os: RelaySetupFacts["os"]): RelaySetupFacts {
+export function relayFactsOf(state: RelayPageState, computer: Pick<CloudComputer, "ssh">, os: RelaySetupFacts["os"], sudoLogin: RelaySetupFacts["sudoLogin"]): RelaySetupFacts {
   const marks = state.draft.marks ?? {};
   return {
     auth: state.auth,
@@ -35,6 +35,7 @@ export function relayFactsOf(state: RelayPageState, computer: Pick<CloudComputer
     line: state.line,
     os,
     ssh: computer.ssh,
+    sudoLogin,
   };
 }
 

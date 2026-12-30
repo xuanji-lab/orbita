@@ -7,9 +7,10 @@ import { zh } from "../../messages-zh.ts";
 import { fitsTerminalLines, inputBytesOf, longestLineBytes, TERMINAL_LINE_MAX } from "../terminal/terminal-input.ts";
 import { agentTerminalRemote } from "./agent-choices.ts";
 import { agentInstallRemote, agentSignInRemote, type PresetAgent } from "./linked-agent.ts";
+import { passwordOffTerminal, type RelayNeed } from "./relay-setup.ts";
 import { passwordOffRemote, relayPrepareCommand, relayPrepareScript } from "./relay-prepare.ts";
 import { relayTunnelRemote } from "./relay-steps.ts";
-import { loopbackAuthCommand, relayKeyCommand, relayTunnelFull, tailscalePingCommand } from "./route-guide.ts";
+import { loopbackAuthCommand, relayKeyCommand, relayTunnelCommand, relayTunnelFull, tailscalePingCommand } from "./route-guide.ts";
 import { retentionCommand } from "./setup-guide.ts";
 import { teamAccountCommand, teamAccountScript } from "./team-account.ts";
 import { claudeLoginRemote, passwordKeyCommand, setTerminalOwnKey, sshSessionCommand, type ShellKind } from "./terminal-command.ts";
@@ -62,6 +63,7 @@ function everyCommand(shell: ShellKind, m: typeof en): Built[] {
   const prepare = relayPrepareScript({ account: ACCOUNT, port: 65535, sshPort: 22, publicKey: KEY }, m.cloud.relayPrepare);
   const team = teamAccountScript({ teamId: "tm-0123456789abcdef", publicKey: KEY }, m.cloud.teamAccount.script);
   ok(prepare !== null && team !== null);
+  const off: Extract<RelayNeed, { kind: "password-off" }> = { kind: "password-off", command: passwordOffRemote(m.cloud.passwordOff), login: SSH };
   const target = { relay: { host: HOST, port: 65535, account: ACCOUNT }, relaySshPort: 65535, sshdPort: 65535 };
   const hint = m.cloud.agentsTab.switchHint["claude-code"] ?? null;
   return [
@@ -71,7 +73,7 @@ function everyCommand(shell: ShellKind, m: typeof en): Built[] {
     ...AGENTS.map((agent) => typed(`AgentPicker：${agent}`, sshSessionCommand(SSH, shell, agentTerminalRemote(agent, LONG_PATH, "/home/u") ?? null))),
     ...AGENTS.map((agent) => typed(`AgentsPanel 更新：${agent}`, sshSessionCommand(SSH, shell, agentInstallRemote(agent, LONG_PATH, "/home/u")))),
     ...AGENTS.map((agent) => typed(`AgentsPanel 登录：${agent}`, sshSessionCommand(SSH, shell, agentSignInRemote(agent, LONG_PATH, LONG_PATH, "/home/u", hint)))),
-    typed("RelaySteps 关密码：passwordOffRemote", sshSessionCommand(SSH, shell, passwordOffRemote(m.cloud.passwordOff))),
+    typed("RelaySteps 关密码：passwordOffTerminal", passwordOffTerminal(off, shell)),
     typed("RelaySteps 查密码：loopbackAuthCommand", sshSessionCommand(SSH, shell, loopbackAuthCommand(65535))),
     typed("RelaySteps 生成钥匙：relayKeyCommand", sshSessionCommand(SSH, shell, relayKeyCommand())),
     typed("RelaySteps 手跑转发：relayTunnelRemote", sshSessionCommand(SSH, shell, relayTunnelRemote(target, true))),
@@ -79,7 +81,10 @@ function everyCommand(shell: ShellKind, m: typeof en): Built[] {
     typed("RelaySteps 配中转站：relayPrepareCommand", relayPrepareCommand({ account: ACCOUNT, host: HOST }, 65535, prepare, shell)),
     typed("TeamAccountStep：teamAccountCommand", teamAccountCommand({ user: "u".repeat(32), host: HOST, port: 65535 }, team, shell)),
     { site: "RelaySteps 复制：relayTunnelFull", text: relayTunnelFull(target.relay, 65535, 65535, "linux"), needed: true },
+    { site: "RelaySteps 复制（不是 Linux、装不了常驻）：relayTunnelFull", text: relayTunnelFull(target.relay, 65535, 65535, "macos"), needed: true },
+    { site: "RelaySteps 复制：relayTunnelCommand", text: relayTunnelCommand(target.relay, 65535, 65535), needed: true },
     { site: "RelaySteps 复制：relayKeyCommand", text: relayKeyCommand(), needed: true },
+    { site: "RetentionDetail 复制（默认目录）：retentionCommand", text: retentionCommand("default"), needed: true },
     { site: "RetentionDetail 复制：retentionCommand", text: retentionCommand({ dir: `/${"d".repeat(255)}`, home: "/home/u" }), needed: true },
     { site: "RouteGuide 复制：tailscalePingCommand", text: tailscalePingCommand(`u@${"h".repeat(200)}`), needed: true },
   ];
