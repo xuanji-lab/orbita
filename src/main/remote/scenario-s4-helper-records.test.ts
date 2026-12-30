@@ -283,6 +283,8 @@ interface ClaudeBox {
   box: Box;
   projects: string;
   file: string;
+  /** 写进那份会话文件的字节：弄坏又放开之后它得一字不差地还在原处 */
+  written: string;
   service: RemoteService;
 }
 
@@ -322,7 +324,7 @@ async function withClaudeSessions(body: (claude: ClaudeBox) => Promise<void>): P
     await writeFile(configPath, JSON.stringify({ hosts: [{ id: "cloud-1", name: "Lab box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } }] }));
     const service = new RemoteService({ configPath, exec: box.exec, intervalMs: 60_000, heartbeatMs: 60_000 });
     try {
-      await body({ box, projects, file: join(folder, `${CLAUDE_SID}.jsonl`), service });
+      await body({ box, projects, file: join(folder, `${CLAUDE_SID}.jsonl`), written: turn("把实验跑一遍"), service });
     } finally {
       service.stop();
       await chmod(projects, 0o700).catch(() => undefined);
@@ -357,7 +359,10 @@ async function renameThroughClient(box: Box, sessionId: string, title: string): 
   }
 }
 
-/** 删、改名都被拒：不是「没有这条」，那一句（中英）点出 shown、不说是 Orbita 的记录；什么都没动 */
+/**
+ * 删、改名都被拒：不是「没有这条」，那一句（中英）点出 shown、不说是 Orbita 的记录；没写标题、没挪进 deleted/。
+ * 会话文件还在不在原处这时问不了（它或它上面那一层正读不出来）：放开之后由 untouchedAfter 逐字节比
+ */
 async function editsRefusedNaming(claude: ClaudeBox, call: string, shown: string): Promise<void> {
   const { box } = claude;
   for (const [what, result] of [
@@ -374,9 +379,13 @@ async function editsRefusedNaming(claude: ClaudeBox, call: string, shown: string
       assert.doesNotMatch(line, /Orbita/, `${call} ${what}: a Claude Code file is not called an Orbita record: ${line}`);
     }
   }
-  assert.ok(await pathThere(claude.file), `${call}: the session file stays where it was`);
   assert.equal(await pathThere(join(box.shared, "titles.json")), false, `${call}: no title was written`);
   assert.deepEqual(await readdir(join(box.shared, "deleted")).catch(() => [] as string[]), [], `${call}: nothing was moved to deleted/`);
+}
+
+/** 放开之后：那份会话文件一字不差地在原处 */
+async function untouchedAfter(claude: ClaudeBox): Promise<void> {
+  assert.equal(await readFile(claude.file, "utf8"), claude.written, "the session file is where it was, byte for byte");
 }
 
 async function editsWorkAgain(claude: ClaudeBox): Promise<void> {
@@ -401,6 +410,7 @@ describe("S4 · 互联电脑上 Claude Code 的会话记录读不出来（R6-C5 
         await editsRefusedNaming(claude, call, shown);
       }
       await chmod(claude.file, 0o600);
+      await untouchedAfter(claude);
       const after = await listed(claude);
       assert.equal(after.recordsUnreadable, undefined, "readable again: nothing named");
       assert.deepEqual(after.sessions.map((session) => session.id).sort(), [CLAUDE_SID, OTHER_SID], "readable again: both are listed");
@@ -419,6 +429,7 @@ describe("S4 · 互联电脑上 Claude Code 的会话记录读不出来（R6-C5 
         await editsRefusedNaming(claude, call, shown);
       }
       await chmod(claude.projects, 0o700);
+      await untouchedAfter(claude);
       const after = await listed(claude);
       assert.equal(after.recordsUnreadable, undefined, "readable again: nothing named");
       await editsWorkAgain(claude);
