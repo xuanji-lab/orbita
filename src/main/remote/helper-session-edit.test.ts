@@ -5,9 +5,10 @@
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
 import { childEnv, NO_PERMISSION_BITS, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
@@ -524,6 +525,33 @@ describe("一份 Claude Code 会话文件在却读不出：不当成没有这条
     await rm(path);
     await rename(saved, path);
     ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+  });
+
+  test("会话文件是指到别处一份普通文件的软链：list 列出它、转录与引用定位经它读；删、改名两次都拒（点名它），链接与那份文件都不动", { skip: NO_SYMLINKS }, async () => {
+    const path = join(projectDir(), `${MINE}.jsonl`);
+    const target = join(home, "elsewhere", `${MINE}.jsonl`);
+    await mkdir(dirname(target), { recursive: true });
+    await rename(path, target);
+    await symlink(target, path);
+    const content = await readFile(target, "utf8");
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+      const ids = (listed["workspaces"] as { sessions: { id: string }[] }[]).flatMap((w) => w.sessions).map((s) => s.id);
+      assert.ok(ids.includes(MINE), `call ${String(round)}: listed`);
+      assert.equal("unreadableRecords" in listed, false, `call ${String(round)}`);
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "present", `call ${String(round)}`);
+      const transcript = ok(await run("transcript", { identityId: ME, sessionId: MINE, offset: 0 }));
+      assert.equal(transcript["size"], Buffer.byteLength(content), `call ${String(round)}: read through the link`);
+      assert.equal(ok(await run("ref-locate", { identityId: ME, sessionId: MINE }))["path"], realpathSync(target));
+      for (const cmd of ["session-delete", "session-rename"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" });
+        failed(reply, "unreadable-file");
+        assert.equal(reply.error?.message, `${shown} exists but could not be read; it was left as it is`, `${cmd} call ${String(round)}`);
+      }
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), [], `call ${String(round)}: nothing moved`);
+      assert.equal((await lstat(path)).isSymbolicLink(), true);
+      assert.equal(await readFile(target, "utf8"), content);
+    }
   });
 
   test("对照：同一个 id 另有一份读得出、在共享工作区里的：照常删，两份一起挪走", async () => {
