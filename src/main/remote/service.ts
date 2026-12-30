@@ -274,17 +274,19 @@ export class RemoteService {
     this.broadcast(this.snapshot);
   }
 
-  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。读配置那一会儿关了：不清不读，开回来那一轮再来 */
+  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。读到一半关了：删到哪停在哪、这次读的不算，开回来那一轮再读 */
   private async storedSnapshot(config: RemoteConfig): Promise<RemoteSnapshot | null> {
     const store = this.deps.lastSync;
-    if (store === null || this.storedLoaded || !this.deps.interconnect.on()) return null;
-    this.storedLoaded = true;
-    await store.retain(config.hosts.map((host) => host.id)).catch(() => undefined);
+    const live = (): boolean => this.deps.interconnect.on();
+    if (store === null || this.storedLoaded || !live()) return null;
+    await store.retain(config.hosts.map((host) => host.id), live).catch(() => undefined);
     const workspaces: RemoteWorkspace[] = [];
     for (const host of config.hosts) {
-      const stored = await store.load(host.id, host.name);
+      const stored = await store.load(host.id, host.name, live);
       if (stored !== null) workspaces.push(...stored.workspaces);
     }
+    if (!live()) return null;
+    this.storedLoaded = true;
     return { workspaces };
   }
 

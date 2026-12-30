@@ -121,7 +121,9 @@ export class LinesService {
   /** 公钥文件以 remote-lines.json 为准重写：文件丢了、被改了都恢复 */
   async init(): Promise<void> {
     for (const [id, state] of this.deps.store.all()) {
-      if (state.hostKeys.length > 0) await this.deps.pins.write(id, state.hostKeys).catch(() => undefined);
+      if (state.hostKeys.length === 0) continue;
+      if (!this.live()) return;
+      await this.deps.pins.write(id, state.hostKeys).catch(() => undefined);
     }
     await this.refreshRoutes();
   }
@@ -144,6 +146,16 @@ export class LinesService {
 
   private live(): boolean {
     return (this.deps.live ?? sshAllowed)();
+  }
+
+  /** 换了线路、正在用哪条的通知都经这里：发的这一刻问开关，关着不发；它抛了也不拖累换线 */
+  private signal(send: () => void): void {
+    if (!this.live()) return;
+    try {
+      send();
+    } catch {
+      return;
+    }
   }
 
   private async computer(computerId: string): Promise<LinesComputer | null> {
@@ -224,7 +236,10 @@ export class LinesService {
     const entry = this.viewOf(computer).lines.find((line) => sameLine(line.line.address, address));
     if (entry === undefined) return { ok: false, failure: "no-line", detail: `${computerId} has no line at ${address}` };
     if (entry.inUse) {
-      if (this.stateOf(computer).by !== by) await this.deps.store.update(computerId, computer.home, (state) => ({ ...state, by }));
+      if (this.stateOf(computer).by !== by) {
+        if (!this.live()) return { ok: false, failure: "unreachable", reason: "unknown", detail: INTERCONNECT_OFF_DETAIL };
+        await this.deps.store.update(computerId, computer.home, (state) => ({ ...state, by }));
+      }
       return { ok: true, view: this.viewOf(computer) };
     }
     if (!sameLine(entry.line.address, computer.home)) await this.ensurePins(computer);
@@ -263,7 +278,7 @@ export class LinesService {
     if (by !== "best") this.basis.delete(computer.id);
     await this.refreshRoutes();
     const view = this.viewOf(computer);
-    if (by === "best" || by === "failover") this.deps.onSwitched({ computerId: computer.id, switch: change, view });
+    if (by === "best" || by === "failover") this.signal(() => this.deps.onSwitched({ computerId: computer.id, switch: change, view }));
     const entry = view.lines.find((line) => line.inUse);
     if (entry !== undefined) {
       const measured = entry.last === null ? null : lineReportOf(entry.last);
@@ -273,11 +288,7 @@ export class LinesService {
   }
 
   private tellInUse(computerId: string, inUse: string, line: CloudLineReport): void {
-    try {
-      this.deps.onLineInUse?.(computerId, inUse, line);
-    } catch {
-      return;
-    }
+    this.signal(() => this.deps.onLineInUse?.(computerId, inUse, line));
   }
 
   private async noteRefusal(computer: LinesComputer, address: string, reason: CloudUnreachable, detail: string): Promise<void> {
@@ -433,6 +444,7 @@ export class LinesService {
       if (keys.length === 0 || !(await this.homeAgrees(computer.home, keys))) return pinned.length > 0;
       if (!this.live()) return pinned.length > 0;
       await this.deps.pins.write(computer.id, keys);
+      if (!this.live()) return pinned.length > 0;
       await this.deps.store.update(computer.id, computer.home, (current) => ({ ...current, hostKeys: keys, refused: pinned.length > 0 ? [] : current.refused }));
       return true;
     })().finally(() => this.pinning.delete(computer.id));
@@ -504,6 +516,7 @@ export class LinesService {
     if (!offered.ok) return { ...base, outcome: "unreachable", reason: offered.reason, detail: offered.detail };
     if (!fingerprints.includes(offered.fingerprint)) return { ...base, outcome: "unreachable", reason: "host-key-changed", detail: mismatchDetail(offered.fingerprint, fingerprints) };
     const onEcho = sink === undefined ? undefined : (echo: { n: number; ms: number | null }): void => sink({ type: "echo", line, n: echo.n, ms: echo.ms });
+    if (!this.live()) return { ...base, outcome: "unreachable", reason: "unknown", detail: INTERCONNECT_OFF_DETAIL };
     return this.deps.pins.withTemporary(alias, offered.key, (options) => this.deps.checks.measure({ ...target, options }, onEcho));
   }
 

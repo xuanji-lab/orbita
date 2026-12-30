@@ -221,7 +221,8 @@ export class LastSyncStore {
     this.dir = options.dir;
   }
 
-  async load(hostId: string, hostName: string): Promise<LastSync | null> {
+  /** live：坏了的那份删之前问一下，关着就只是不读它 */
+  async load(hostId: string, hostName: string, live: () => boolean = () => true): Promise<LastSync | null> {
     const file = fileOf(hostId);
     await this.writing.get(file);
     const path = join(this.dir, file);
@@ -233,7 +234,7 @@ export class LastSyncStore {
       return null;
     }
     const parsed = parse(text, hostId, hostName);
-    if (parsed === null) {
+    if (parsed === null && live()) {
       console.warn(`[remote] 本机存的「上次同步」坏了，删掉：${file}`);
       await unlink(path).catch(() => undefined);
     }
@@ -270,7 +271,8 @@ export class LastSyncStore {
   }
 
   /** 顺手删掉写到一半留下的临时文件 */
-  async retain(hostIds: readonly string[]): Promise<void> {
+  /** live：每删一份之前问一下，关了就停 */
+  async retain(hostIds: readonly string[], live: () => boolean = () => true): Promise<void> {
     const keep = new Set(hostIds.map(fileOf));
     let names: string[];
     try {
@@ -280,8 +282,9 @@ export class LastSyncStore {
       throw error;
     }
     for (const name of names) {
-      if (keep.has(name) || this.writing.has(name)) continue;
-      if (name.endsWith(".json") || name.endsWith(".tmp")) await unlink(join(this.dir, name)).catch(() => undefined);
+      if (keep.has(name) || this.writing.has(name) || !(name.endsWith(".json") || name.endsWith(".tmp"))) continue;
+      if (!live()) return;
+      await unlink(join(this.dir, name)).catch(() => undefined);
     }
   }
 

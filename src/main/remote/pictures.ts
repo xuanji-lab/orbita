@@ -388,6 +388,8 @@ export class PersonPictureStore {
     }
     if (generation !== this.generation || !live()) return;
     if (this.mine !== null) await writeBytesAtomic(this.previousPath, this.mine.bytes);
+    // 留底之后、换本机的图之前再问一次；换了图，记录（saveState）跟着写，两样不分开
+    if (generation !== this.generation || !live()) return;
     if (bytes === null) {
       console.warn(`[remote] ${host.name}：另一台上按了「去掉」，本机的图也去掉${this.mine === null ? "" : "（原来那张留在 remote-picture.previous.bin）"}`);
       await rm(this.minePath, { force: true });
@@ -404,6 +406,7 @@ export class PersonPictureStore {
     this.refused.clear();
     this.missed.clear();
     await this.saveState();
+    if (!live()) return;
     this.deps.onChange?.(this.snapshot());
     this.deps.requestSync?.();
   }
