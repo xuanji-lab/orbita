@@ -2058,7 +2058,7 @@ def cmd_start(args):
             pass_fds=(lock_fd,),
         )
     os.close(lock_fd)
-    note_wrapper(runs, turn_id, {"pid": proc.pid, "pgid": proc.pid, "turnId": turn_id, "by": by, "startedAt": payload["startedAt"]})
+    note_wrapper(runs, turn_id, proc, {"pid": proc.pid, "pgid": proc.pid, "turnId": turn_id, "by": by, "startedAt": payload["startedAt"]})
     follow_sub_turn(home, sid, turn_id, args)
     return await_turn_start(runs, sid, turn_id, proc, TURN_START_WAIT_SEC)
 
@@ -2066,7 +2066,7 @@ def cmd_start(args):
 TURN_START_WAIT_SEC = 2
 
 
-def note_wrapper(runs, turn_id, info):
+def note_wrapper(runs, turn_id, proc, info):
     # 包装进程报到（.started）之前就记下它的 pid：在跑、能停、tail 不当没起来，都凭它还活着；它报到时整份换掉
     path = os.path.join(runs, turn_id + ".pid")
     if os.path.exists(os.path.join(runs, turn_id + ".started")):
@@ -2083,6 +2083,40 @@ def note_wrapper(runs, turn_id, info):
             os.unlink(temp)
         except OSError:
             pass
+    forget_dead_wrapper(runs, turn_id, proc)
+
+
+def wrapper_record(runs, turn_id, proc):
+    # 记着这个包装进程 pid 的那份 .pid（不论谁写的）；早记的那份没有 claudePid / runnerPid
+    try:
+        with open(os.path.join(runs, turn_id + ".pid"), "r", encoding="utf-8") as handle:
+            info = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) and info.get("pid") == proc.pid else None
+
+
+def forget_dead_wrapper(runs, turn_id, proc):
+    # 包装进程确知已经退了：记着它 pid 的 .pid 删掉，不然 pid 一被复用，这一轮就一直「在跑」、停会打到别人的进程组
+    if proc.poll() is None or wrapper_record(runs, turn_id, proc) is None:
+        return
+    try:
+        os.unlink(os.path.join(runs, turn_id + ".pid"))
+    except OSError:
+        pass
+
+
+def settle_wrapper_record(runs, turn_id, proc, keep_own):
+    # 回话之前等那份 .pid 有个定论：没了；或（keep_own）换成了包装进程自己的那份；或包装进程退了、删掉它。
+    # 报到之后还是早记的那份 = 它马上整份换掉，或已经做完删了、早记的这份是后来才补上的；留了 .err 的接下来就删 .pid、退出
+    while True:
+        info = wrapper_record(runs, turn_id, proc)
+        if info is None or (keep_own and ("claudePid" in info or "runnerPid" in info)):
+            return
+        if proc.poll() is not None:
+            forget_dead_wrapper(runs, turn_id, proc)
+            return
+        time.sleep(0.05)
 
 
 def await_turn_start(runs, sid, turn_id, proc, wait_sec):
@@ -2093,6 +2127,7 @@ def await_turn_start(runs, sid, turn_id, proc, wait_sec):
     deadline = time.time() + wait_sec
     while True:
         if os.path.exists(started_path):
+            settle_wrapper_record(runs, turn_id, proc, True)
             return {"started": True, "turnId": turn_id}
         exited = proc.poll() is not None
         if os.path.exists(err_path):
@@ -2101,12 +2136,14 @@ def await_turn_start(runs, sid, turn_id, proc, wait_sec):
                     text = handle.read(200)
             except OSError:
                 text = ""
+            settle_wrapper_record(runs, turn_id, proc, False)
             raise HelperError("start-failed", text or "the turn failed to start")
         if exited:
+            forget_dead_wrapper(runs, turn_id, proc)
             if os.path.exists(started_path):
                 return {"started": True, "turnId": turn_id}
             raise HelperError("start-failed", "turn failed to start (see runs/" + sid[:8] + ".../" + turn_id + ".log)")
-        if time.time() >= deadline:
+        if time.time() >= deadline and proc.poll() is None:
             return {"started": True, "turnId": turn_id}
         time.sleep(0.05)
 
@@ -9526,13 +9563,19 @@ def cmd_agent_start(args):
         )
     os.close(lock_fd)
     os.close(read_fd)
-    note_wrapper(runs, turn_id, {"pid": proc.pid, "pgid": proc.pid, "turnId": turn_id, "by": by, "startedAt": started, "runner": runner})
+    note_wrapper(runs, turn_id, proc, {"pid": proc.pid, "pgid": proc.pid, "turnId": turn_id, "by": by, "startedAt": started, "runner": runner})
     try:
         write_to_pipe(write_fd, json.dumps(turn, ensure_ascii=False).encode("utf-8"), time.time() + RUNNER_PIPE_DEADLINE_SEC)
+    except OSError:
+        # 读的一头全关了：包装进程正在退（或执行器已退、它在收尾），等它退了或报到了再回
+        while proc.poll() is None and not os.path.exists(os.path.join(runs, turn_id + ".started")):
+            time.sleep(0.05)
+        raise
     finally:
         os.close(write_fd)
         turn = None
         provider = None
+        forget_dead_wrapper(runs, turn_id, proc)
     return await_turn_start(runs, sid, turn_id, proc, AGENT_START_WAIT_SEC)
 
 
