@@ -8,7 +8,8 @@
  *
  * 所以 catch 里必须看一眼原因：只有「查无此物」才配返回空。
  */
-import { opendir } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { open, opendir, type FileHandle } from "node:fs/promises";
 
 /** 取 Node 的 errno（ENOENT / EACCES / ...）。不是 errno 错误就返回 null。 */
 export function errorCode(error: unknown): string | null {
@@ -53,5 +54,36 @@ export async function isReadableDir(path: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * 该是普通文件的地方是目录或别的东西：同读不出来（isUnreadable 认得），抛。不拿它的 size：Windows 上目录打得开、size 是 0，
+ * 当成空文件就会拿「空」去盖掉别处那份好的
+ */
+export function assertRegularFile(info: Pick<Stats, "isFile" | "isDirectory">, path: string): void {
+  if (info.isFile()) return;
+  throw Object.assign(new Error(`${path} is not a regular file`), { code: info.isDirectory() ? "EISDIR" : "EINVAL", syscall: "stat", path });
+}
+
+declare const regular: unique symbol;
+
+/** 确认过是普通文件的句柄与那一刻的大小：只有 openRegularFile 给得出 */
+export interface RegularFile {
+  readonly handle: FileHandle;
+  readonly size: number;
+  readonly [regular]: true;
+}
+
+/** 打开一份本地记录来读：只认普通文件（同一个句柄 fstat），别的关掉句柄、照 assertRegularFile 抛；打不开的错原样抛 */
+export async function openRegularFile(path: string): Promise<RegularFile> {
+  const handle = await open(path, "r");
+  try {
+    const info = await handle.stat();
+    assertRegularFile(info, path);
+    return { handle, size: info.size } as RegularFile;
+  } catch (error) {
+    await handle.close();
+    throw error;
   }
 }

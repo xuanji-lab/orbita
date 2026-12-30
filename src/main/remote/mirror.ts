@@ -20,7 +20,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { open, rm, stat, type FileHandle } from "node:fs/promises";
+import { rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -43,7 +43,7 @@ import {
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { ioErrorCode, isNotFound, isReadableDir, isUnreadable } from "../fs-errors.ts";
+import { assertRegularFile, ioErrorCode, isNotFound, isReadableDir, isUnreadable, openRegularFile, type RegularFile } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
 import {
   LinkNotInConfig,
@@ -221,6 +221,8 @@ interface LinkRuntime {
    * 不算待同步、不留 staging；到点后下一次运行（心跳、别的改动、对账、立即同步都算）再试，不在一份锁着的文件上空转
    */
   unreadableLogs: Map<string, number>;
+  /** 有产出这一轮读不出来 / 没传成而沿用旧项（或没进 index）的会话 → 到什么时候再放回 filesDirty；同 unreadableLogs 的节奏（retryLater / dueAgain） */
+  unreadableOutputs: Map<string, number>;
   /** 互联电脑上每条副本的产出 index（mirror-state 带回来的）；null 同 cloud */
   cloudFiles: Map<string, MirrorFilesIndex>;
   /** 产出要再对一次账的会话 */
@@ -264,6 +266,7 @@ async function logReadsOtherSession(path: string, bytes: number): Promise<boolea
   if (bytes <= 0) return false;
   let stream: ReturnType<typeof createReadStream>;
   try {
+    assertRegularFile(await stat(path), path);
     stream = createReadStream(path, { start: 0, end: bytes - 1, encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of lines) {
@@ -436,6 +439,11 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let start = 0; start < items.length; start += size) out.push(items.slice(start, start + size));
   return out;
+}
+
+/** 日志是 0 字节、那边的副本却有内容：同读不出来（isUnreadable 认得），这一条先不传、点名、到点再试 */
+function emptiedLog(path: string, copied: number): Error {
+  return Object.assign(new Error(`${path} is empty but its copy holds ${String(copied)} bytes`), { code: "EINVAL", syscall: "read", path });
 }
 
 function sha256(data: Buffer): string {
@@ -1336,6 +1344,7 @@ export class MirrorService {
       unscanned: new Set(),
       rejected: new Map(),
       unreadableLogs: new Map(),
+      unreadableOutputs: new Map(),
       cloudFiles: new Map(),
       filesDirty: new Set(),
       restored: new Set(),
@@ -1628,11 +1637,7 @@ export class MirrorService {
     const leaving: string[] = [];
     const queue: string[] = [];
     const now = this.deps.now();
-    for (const [id, at] of rt.unreadableLogs) {
-      if (now < at) continue;
-      rt.unreadableLogs.set(id, Number.POSITIVE_INFINITY);
-      rt.dirty.add(id);
-    }
+    for (const id of this.dueAgain(rt.unreadableLogs, now)) rt.dirty.add(id);
     const dirty = [...rt.dirty];
     rt.dirty.clear();
     for (const [index, id] of dirty.entries()) {
@@ -1681,6 +1686,7 @@ export class MirrorService {
         cloud.delete(id);
         rt.cloudFiles.delete(id);
         rt.filesDirty.delete(id);
+        rt.unreadableOutputs.delete(id);
         rt.heldBy.delete(id);
         rt.filesHeld.delete(id);
       }
@@ -1804,6 +1810,24 @@ export class MirrorService {
     if (restored > 0) comments.restored();
   }
 
+  /** 读不出来、这一轮先不传的（会话日志、会话的产出）：最长一档退避之后再试，只在这里定。true = 刚记上（之前不在里面） */
+  private retryLater(retry: Map<string, number>, id: string): boolean {
+    const fresh = !retry.has(id);
+    retry.set(id, this.deps.now() + (this.deps.tuning.backoffMs.at(-1) ?? 60_000));
+    return fresh;
+  }
+
+  /** 到点的拿出来再试一次；拿出来之后、试完之前记 Infinity（不再到点，也不再记日志） */
+  private dueAgain(retry: Map<string, number>, now: number): string[] {
+    const due: string[] = [];
+    for (const [id, at] of retry) {
+      if (now < at) continue;
+      retry.set(id, Number.POSITIVE_INFINITY);
+      due.push(id);
+    }
+    return due;
+  }
+
   /** 整轮出错时放回 dirty；这一轮因日志读不出来跳过、正等着到点再试的不放（不算待同步，到点由 upload 放回） */
   private requeue(rt: LinkRuntime, ids: Iterable<string>): void {
     for (const id of ids) {
@@ -1835,8 +1859,7 @@ export class MirrorService {
           } catch (error) {
             if (!isUnreadable(error)) throw error;
             await this.dropStaging(rt, id);
-            if (!rt.unreadableLogs.has(id)) console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传；过一会儿再试`, error);
-            rt.unreadableLogs.set(id, this.deps.now() + (this.deps.tuning.backoffMs.at(-1) ?? 60_000));
+            if (this.retryLater(rt.unreadableLogs, id)) console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传；过一会儿再试`, error);
             continue;
           }
           rt.unreadableLogs.delete(id);
@@ -1901,12 +1924,15 @@ export class MirrorService {
       rt.filesDirty.clear();
       return;
     }
-    if (rt.cloud === null || rt.filesDirty.size === 0) return;
+    if (rt.cloud === null) return;
+    for (const id of this.dueAgain(rt.unreadableOutputs, this.deps.now())) rt.filesDirty.add(id);
+    if (rt.filesDirty.size === 0) return;
     let budget = this.deps.tuning.filesBytesPerRun;
     for (const id of [...rt.filesDirty]) {
       const meta = this.deps.sessions.indexedMeta(id);
       if (meta === undefined || !rt.cloud.has(id) || !this.targetsOf(meta).has(rt)) {
         rt.filesDirty.delete(id);
+        rt.unreadableOutputs.delete(id);
         continue;
       }
       const local = await outputs(meta);
@@ -1922,6 +1948,8 @@ export class MirrorService {
         if (result.index === null) return;
         rt.cloudFiles.set(id, result.index);
         rt.filesDirty.delete(id);
+        if ((result.skipped ?? 0) === 0) rt.unreadableOutputs.delete(id);
+        else if (this.retryLater(rt.unreadableOutputs, id)) console.warn(`[mirror] ${id} 有 ${String(result.skipped)} 份产出这一轮读不出来或没传成，先不传，别的照传；过一会儿再试`);
       } catch (error) {
         // 不认识产出命令的助手（只有手动换过助手才会遇到：每个客户端带自己那一版）：这一轮不传产出，副本照常
         if (error instanceof HelperCallError && error.code === "unknown-command") {
@@ -1930,6 +1958,7 @@ export class MirrorService {
         }
         if (!isRejection(error)) throw error;
         rt.filesDirty.delete(id);
+        if (this.retryLater(rt.unreadableOutputs, id)) console.warn(`[mirror] ${id} 的产出这一轮被 ${rt.computerName} 拒了，先不传，别的照传；过一会儿再试`, error);
       }
       if (budget <= 0) return;
     }
@@ -1956,22 +1985,24 @@ export class MirrorService {
     const referred = !this.ownLinks(meta).has(rt);
     const staging = rt.staging.get(id);
     if (staging !== undefined) return this.stageStep(rt, id, meta, staging);
-    let handle: FileHandle;
+    let file: RegularFile;
     try {
-      handle = await open(this.deps.sessions.recordPath(id), "r");
+      file = await openRegularFile(this.deps.sessions.recordPath(id));
     } catch (error) {
       // 还没有日志：等它落了再传。绝不替它建文件
       if (isNotFound(error)) return null;
       throw error;
     }
+    const { handle, size } = file;
     let keep = false;
     try {
-      const size = (await handle.stat()).size;
       if (copy !== undefined) {
         const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
         if (replaced) {
+          // 本机不会把有内容的日志写成 0 字节（只追加；导入更新至少写一个换行）：空的是被别处截断 / 占位，不拿它换掉那边好的一份
+          if (size === 0 && copy.source.bytes > 0) throw emptiedLog(this.deps.sessions.recordPath(id), copy.source.bytes);
           keep = true;
-          return await this.startStaging(rt, id, meta, handle, size, copy);
+          return await this.startStaging(rt, id, meta, file, copy);
         }
       }
       const from = copy?.source.bytes ?? 0;
@@ -2030,10 +2061,10 @@ export class MirrorService {
   }
 
   /** 句柄留着（同一个 inode），登记与拿到句柄之间没有 await：之后哪一步失败都由 dropStaging 关掉它 */
-  private async startStaging(rt: LinkRuntime, id: string, meta: SessionMeta, handle: FileHandle, size: number, copy: CloudCopy): Promise<Step> {
+  private async startStaging(rt: LinkRuntime, id: string, meta: SessionMeta, file: RegularFile, copy: CloudCopy): Promise<Step> {
     const staging: Staging = {
-      handle,
-      size,
+      handle: file.handle,
+      size: file.size,
       offset: 0,
       partBytes: 0,
       head: Buffer.alloc(0),
