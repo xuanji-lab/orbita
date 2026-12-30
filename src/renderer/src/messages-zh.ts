@@ -6389,6 +6389,7 @@ export const zh: Messages = {
     removeAsk: (name: string) => `把${spaced(`${name}`)}移出团队？团队每台电脑上他的钥匙都会删掉，他开过的会话还在。`,
     removeConfirm: "移除",
     pending: (name: string, computers: string) => `${lead(`${name}`)}在${spaced(`${computers}`)}上还没删干净，连上后会自动删。`,
+    halfChanged: (computer: string, files: string) => `${lead(`${computer}`)}上的 ${files} 只改了一半，谁能登录这台可能和名单对不上。`,
     removedNoKey: (name: string, computers: string) =>
       `${lead(`${name}`)}已从成员里去掉，但${spaced(`${computers}`)}上没找到对方的钥匙，那边什么都没删；要彻底断开，得在那边手动删掉对方的公钥。`,
     listSeparator: "、",
