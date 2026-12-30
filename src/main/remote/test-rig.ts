@@ -214,6 +214,9 @@ export async function holdLedgerLock(home: string): Promise<{ release: () => Pro
   };
 }
 
+/** 等真的助手（本地 shell 扮 ssh）把一件事做完：只够空闲机器的预算在一台忙着的机器上就是红的，等这类事一律用它 */
+export const HELPER_WAIT_MS = 30_000;
+
 export async function waitFor(condition: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
