@@ -242,8 +242,10 @@ test("选中蓝底在：rail 入口走 quiet-control 配方，右栏开关跟任
   // 点亮不再是 inline 玻璃白（2026-10-19 回归：用户点名要保留蓝底）
   assert.ok(!rail.includes('background: lit ?'), "rail 入口的点亮又写回 inline 玻璃白了——走 quiet-control[aria-pressed]");
   assert.match(rail, /className="quiet-control"\n      title=\{props\.label\}/, "RailEntryButton 没挂 quiet-control");
-  // 右栏开关：点亮 = 面板开着（不是只看 drawer）；toggleOn 缺省就是 panelOpen
+  // 右栏开关：点亮 = 面板开着（不是只看 drawer）；书架原型里辅助对话是一张卡、不占右栏位置，App 单独给 toggleOn
   assert.match(toolbarTsx, /aria-pressed=\{\(props\.toggleOn \?\? props\.panelOpen\) \|\| undefined\}/, "右栏开关的点亮没跟任意面板开");
+  const app = readSource(join(RENDERER_SRC, "App.tsx"));
+  assert.match(app, /toggleOn=\{rightPanel !== null\}/, "App 给右栏开关的点亮不是「任意面板开着」");
 });
 
 test("对话卡的高度链：删页头后 grid 行数跟着切换（composer 曾卡半空）", () => {
