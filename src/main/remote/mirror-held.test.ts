@@ -248,8 +248,9 @@ describe("一份 meta 一直读不出来：只在它可能有关的地方留着�
   });
 
   for (const [what, spoil] of [
-    ["写了一半（坏了的字节里还提到被引用的那条）", (text: string) => text.slice(0, text.lastIndexOf("}"))],
-    ["空了（一个字都看不出）", () => ""],
+    ["写了一半（坏了的字节里还提到被引用的那条）", (path: string) => readFile(path, "utf8").then((text) => writeFile(path, text.slice(0, text.lastIndexOf("}"))))],
+    ["空了（一个字都看不出）", (path: string) => writeFile(path, "")],
+    ["字节本身读不了（同名的是个目录）", (path: string) => rm(path).then(() => mkdir(path))],
   ] as const) {
     test(`引用者的副本还没传上来、它的 meta 就坏了（${what}）：经引用传的那份留着，那一行点名它；移走它 → 下一轮收回`, async () => {
       await store.ensureSession(meta(S1, WS_SHARED));
@@ -268,13 +269,13 @@ describe("一份 meta 一直读不出来：只在它可能有关的地方留着�
         const cloudSessions = join(rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
         for (const name of await readdir(cloudSessions)) if (name.startsWith(S1)) await rm(join(cloudSessions, name), { recursive: true, force: true });
         assert.deepEqual(await sessionsOnCloud(linkId), [S2]);
-        await writeFile(referrer, spoil(await readFile(referrer, "utf8")));
+        await spoil(referrer);
         await boot();
         await waitFor(async () => JSON.stringify(views[0]?.heldBy) === JSON.stringify([S1]), 8000, "the line names the unreadable referrer");
         assert.deepEqual(await sessionsOnCloud(linkId), [S2], "引用它的可能就是读不出来、还没传上来的那条：留着");
         await new Promise((resolve) => setTimeout(resolve, 700));
         assert.deepEqual(await sessionsOnCloud(linkId), [S2], "下一轮也留着");
-        await rm(referrer);
+        await rm(referrer, { recursive: true });
         await rm(join(sessionsDir, `${S1}.jsonl`));
         await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "taken back within the ordinary round after it is moved away");
         await waitFor(async () => views[0]?.heldBy === undefined, 8000, "the line drops it");
