@@ -1114,7 +1114,7 @@ function WorkspaceGroup(props: {
             style={{
               minWidth: 0,
               fontSize: "var(--font-size-base)",
-              fontWeight: "var(--weight-semibold)",
+              fontWeight: "var(--weight-medium)",
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -1146,7 +1146,7 @@ function WorkspaceGroup(props: {
               color: "var(--color-text-primary)",
               fontFamily: "var(--font-family-base)",
               fontSize: "var(--font-size-base)",
-              fontWeight: "var(--weight-semibold)",
+              fontWeight: "var(--weight-medium)",
               outline: "none",
               boxShadow: "var(--focus-ring)",
             }}
