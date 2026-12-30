@@ -3222,7 +3222,7 @@ describe("停止共享写不进 remote.json 时只有一条退路", () => {
 });
 
 describe("共享上传：删了的会话那边删不成", { skip: POSIX_ONLY || NO_PERMISSION_BITS }, () => {
-  test("互联电脑上那份 meta 删不掉：关联报错（点名那份 meta）、副本照旧在、隔一会儿再删；修好后删掉、回到已同步", async () => {
+  test("互联电脑上 sessions/ 写不了（记号写不下、meta 也删不掉）：关联报错（点名先写不下的记号）、副本照旧在、隔一会儿再删；修好后删掉、回到已同步", async () => {
     await h.restart({ ...FAST, slowRetryMs: 300 });
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
@@ -3239,7 +3239,7 @@ describe("共享上传：删了的会话那边删不成", { skip: POSIX_ONLY || 
       await waitFor(async () => h.sent.slice(since).filter((cmd) => cmd === "mirror-remove").length >= 2 && h.views[0]?.state === "failing", 5000, "remove tried twice and still failing");
       const failure = h.views[0]?.failure;
       assert.equal(failure?.reason, "helper", JSON.stringify(failure));
-      assert.match(failure?.reason === "helper" ? failure.detail : "", new RegExp(`mirrors/${linkId}/sessions/${S2}\\.meta\\.json`));
+      assert.match(failure?.reason === "helper" ? failure.detail : "", new RegExp(`mirrors/${linkId}/sessions/${S2}\\.gone: Permission denied; the copy is not removed yet`));
       assert.deepEqual(await cloudIds(linkId), [S1, S2], "the copy is still there, and the view does not say it is gone");
     } finally {
       await chmod(sessions, 0o700);

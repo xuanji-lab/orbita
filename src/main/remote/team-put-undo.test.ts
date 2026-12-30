@@ -47,6 +47,27 @@ def opener(file, mode="r", *args, **kwargs):
         hold()
     return real_open(file, mode, *args, **kwargs)
 builtins.open = opener
+real_os_open = os.open
+os_pause, _, os_nth = pause[7:].partition("#") if pause.startswith("osopen:") else ("", "", "")
+os_seen = []
+def os_opener(path, flags, *args, **kwargs):
+    if os_pause and not held and os.path.basename(str(path)) == os_pause:
+        os_seen.append(1)
+        if len(os_seen) == int(os_nth or "1"):
+            hold()
+    return real_os_open(path, flags, *args, **kwargs)
+os.open = os_opener
+same_ino = os.environ.get("SAME_INO", "")
+class SameIno:
+    def __init__(self, info):
+        self.info = info
+    def __getattr__(self, name):
+        return 1 if name == "st_ino" else getattr(self.info, name)
+real_lstat = os.lstat
+def lstat(path, *args, **kwargs):
+    info = real_lstat(path, *args, **kwargs)
+    return SameIno(info) if same_ino and os.path.basename(str(path)) == same_ino else info
+os.lstat = lstat
 sys.argv = [helper] + sys.argv[2:]
 with real_open(helper, "r", encoding="utf-8") as handle:
     source = handle.read()
@@ -131,8 +152,8 @@ function run(cmd: string, args: Record<string, unknown>, env: Record<string, str
   return spawnHelper(["--stdin"], `${JSON.stringify({ cmd, args })}\n`, env);
 }
 
-function enrol(inviteId: string, key: string): Promise<Reply> {
-  return spawnHelper(["--enrol", inviteId], `${key}\n`);
+function enrol(inviteId: string, key: string, env: Record<string, string> = {}): Promise<Reply> {
+  return spawnHelper(["--enrol", inviteId], `${key}\n`, env);
 }
 
 function ok(reply: Reply): Record<string, unknown> {
@@ -164,10 +185,10 @@ async function teamWithInvite(): Promise<{ record: Record<string, unknown>; invi
 }
 
 /** 起一条在 pauseAt 停下的 team-put；回它的结果与「接着走」 */
-async function pausedTeamPut(args: Record<string, unknown>, pauseAt: string, failAt: string): Promise<{ done: Promise<Reply>; go: () => Promise<void> }> {
+async function pausedTeamPut(args: Record<string, unknown>, pauseAt: string, failAt: string, env: Record<string, string> = {}): Promise<{ done: Promise<Reply>; go: () => Promise<void> }> {
   const pauseDir = join(root, `pause-${String(Date.now())}-${String(Math.random()).slice(2)}`);
   await mkdir(pauseDir);
-  const done = run("team-put", args, { PAUSE_AT: pauseAt, PAUSE_DIR: pauseDir, FAIL_REPLACE: failAt });
+  const done = run("team-put", args, { ...env, PAUSE_AT: pauseAt, PAUSE_DIR: pauseDir, FAIL_REPLACE: failAt });
   const deadline = Date.now() + 30_000;
   let settled = false;
   void done.finally(() => (settled = true));
@@ -463,6 +484,77 @@ describe("助手：撤回 team-put 加的登录行时 invites.json 读不出", {
   }
 });
 
+describe("助手：撤回 team-put 加的登录行与登记命令交错，撤掉的不比回执说的多", { skip: POSIX_ONLY || NO_SYMLINKS }, () => {
+  const samLines = async (): Promise<number> => (await authorized()).split("\n").filter((each) => each.startsWith(SAM_KEY)).length;
+  const dropSamLine = async (): Promise<void> => {
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+  };
+
+  test("登记命令已经拿着 invites.lock、还没看 authorized_keys 时 team-put 开始并补上 Sam 那一行，登记见它已在、不再加；team-put 失败后那一行留着", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    await dropSamLine();
+    const pauseDir = join(root, "pause-enrol");
+    await mkdir(pauseDir);
+    // 第一次是启动时收拾邀请（不拿锁）读它，第二次是登记本身持着 invites.lock 改写它
+    const enrolled = enrol(inviteId, SAM_KEY, { PAUSE_AT: "osopen:authorized_keys#2", PAUSE_DIR: pauseDir });
+    const deadline = Date.now() + 30_000;
+    while (!(await exists(join(pauseDir, "paused")))) {
+      if (Date.now() > deadline) assert.fail("enrol never reached authorized_keys");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const put = run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }, { FAIL_REPLACE: "team.json" });
+    while ((await samLines()) === 0) {
+      if (Date.now() > deadline) assert.fail("team-put never added Sam's line");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await writeFile(join(pauseDir, "go"), "1");
+    const done = ok(await enrolled);
+    assert.equal(done["added"], false, "the enrolment found the line team-put had just added");
+    const reply = await put;
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.equal(await samLines(), 1, "the line the enrolment counts on stays");
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "used");
+  });
+
+  for (const [form, breakIt] of BROKEN_INVITES) {
+    test(`invites.json 一开始读不出（${form}），中途好过、有人登记了同一把钥、又坏了：那一行照样撤掉，回执报半截、点名 invites.json 与 authorized_keys`, async () => {
+      const { record, inviteId } = await teamWithInvite();
+      await dropSamLine();
+      const invitesJson = join(shared(), "invites.json");
+      const saved = await readFile(invitesJson, "utf8");
+      await breakIt(invitesJson);
+      const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record }, "replace:team.json", "team.json");
+      assert.equal(await samLines(), 1, "team-put added Sam's line before it stopped");
+      await rm(invitesJson);
+      await writeFile(invitesJson, saved, "utf8");
+      assert.equal(ok(await enrol(inviteId, SAM_KEY))["added"], false);
+      await breakIt(invitesJson);
+      await put.go();
+      const reply = await put.done;
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*invites\.json/, JSON.stringify(reply));
+      assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*authorized_keys/, JSON.stringify(reply));
+    });
+  }
+
+  test("同上，坏了又好、又坏的那份恰好拿回原来的 inode 号（原件删了号空出来）：只凭 ctime 也认得出换过，照样报半截", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    await dropSamLine();
+    const invitesJson = join(shared(), "invites.json");
+    const saved = await readFile(invitesJson, "utf8");
+    await writeFile(invitesJson, '{"invites": [', "utf8");
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record }, "replace:team.json", "team.json", { SAME_INO: "invites.json" });
+    await rm(invitesJson);
+    await writeFile(invitesJson, saved, "utf8");
+    assert.equal(ok(await enrol(inviteId, SAM_KEY))["added"], false);
+    await writeFile(invitesJson, '{"invites": [', "utf8");
+    await put.go();
+    const reply = await put.done;
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*invites\.json[^(]*authorized_keys/, JSON.stringify(reply));
+  });
+});
+
 describe("助手：撤回时 invites.lock 拿不到", { skip: POSIX_ONLY }, () => {
   test("停在写 team.json 之前、invites.lock 换成一个文件夹：钥那一行撤不了，回执点名 authorized_keys（与 invites.json），不吞掉；换回之后再来一次照常", async () => {
     const { record } = await teamWithInvite();
@@ -530,5 +622,127 @@ describe("助手：整份写 JSON 时换不上去，不留 .tmp-<pid>", { skip: 
       assert.deepEqual(await temps(shared()), []);
     }
     assert.equal(ok(await run("mirror-link", link))["created"], true);
+  });
+});
+
+describe("助手：移除一个人时 authorized_keys 写不进去，不当成做成了", { skip: POSIX_ONLY }, () => {
+  async function sshTemps(): Promise<string[]> {
+    return (await readdir(join(home, ".ssh"))).filter((name) => name.includes(".tmp-"));
+  }
+
+  const faults: { what: string; env: Record<string, string>; arrange?: () => Promise<() => Promise<void>> }[] = [
+    { what: "换上新的那一下失败", env: { FAIL_REPLACE: "authorized_keys" } },
+    {
+      what: "那里是个文件夹",
+      env: {},
+      arrange: async () => {
+        const path = join(home, ".ssh", "authorized_keys");
+        const saved = await readFile(path, "utf8");
+        await rm(path);
+        await mkdir(path);
+        return async () => {
+          await rm(path, { recursive: true });
+          await writeFile(path, saved, { mode: 0o600 });
+        };
+      },
+    },
+  ];
+
+  for (const fault of faults) {
+    test(`${fault.what}：移除 Sam 与随后的 team-put 都回 halfChanged 点名 authorized_keys，Sam 那一行照实还在、没有临时文件；好了之后普通的一次 team-put 删掉那一行、不再带`, async () => {
+      const { record } = await teamWithInvite();
+      const repair = fault.arrange === undefined ? null : await fault.arrange();
+      const edited = ok(await run("team-edit", { identityId: ALEX, keys: [ALEX_KEY], edit: { kind: "remove", personId: SAM } }, fault.env));
+      assert.deepEqual(edited["halfChanged"], ["~/.ssh/authorized_keys"], "the removal");
+      const team = edited["team"] as Record<string, unknown>;
+      assert.deepEqual((team["members"] as { id: string }[]).map((each) => each.id), [ALEX]);
+      const again = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team }, fault.env));
+      assert.deepEqual(again["halfChanged"], ["~/.ssh/authorized_keys"], "the second call");
+      if (repair === null) assert.ok((await authorized()).includes(SAM_KEY), "Sam's line is still there, as the receipt says");
+      assert.deepEqual(await sshTemps(), []);
+      if (repair !== null) await repair();
+      const healed = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: again["team"] }));
+      assert.equal("halfChanged" in healed, false);
+      assert.ok(!(await authorized()).includes(SAM_KEY), "the ordinary sync removes the line");
+    });
+  }
+
+  test("抢输了、登记了钥却没进名册的那一位：删他那一行写不进去时 team-put 回 halfChanged，那一行照实还在；好了之后照常删掉", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    assert.equal(ok(await enrol(inviteId, NEWCOMER_KEY))["enrolled"], true);
+    const args = { identityId: ALEX, keys: [ALEX_KEY], team: record, closedInvites: [usedFact(INVITE_KEY, NEWCOMER_KEY)] };
+    for (const round of [1, 2]) {
+      const out = ok(await run("team-put", args, { FAIL_REPLACE: "authorized_keys" }));
+      assert.deepEqual(out["halfChanged"], ["~/.ssh/authorized_keys"], `call ${String(round)}`);
+      assert.ok((await authorized()).includes(NEWCOMER_KEY));
+    }
+    const healed = ok(await run("team-put", args));
+    assert.equal("halfChanged" in healed, false);
+    assert.ok(!(await authorized()).includes(NEWCOMER_KEY));
+  });
+
+  test("对照：写得进去时移除 Sam 不带 halfChanged，那一行删掉", async () => {
+    await teamWithInvite();
+    const edited = ok(await run("team-edit", { identityId: ALEX, keys: [ALEX_KEY], edit: { kind: "remove", personId: SAM } }));
+    assert.equal("halfChanged" in edited, false);
+    assert.ok(!(await authorized()).includes(SAM_KEY));
+  });
+});
+
+describe("助手：临时文件 + 换上的写法，换不上时不留 .tmp-<pid>（一处：write_bytes_atomic）", { skip: POSIX_ONLY }, () => {
+  test("write_bytes_atomic、write_unit、compact_notes、drop_link_comments：os.replace 失败时都抛出、原件不动、没有临时文件", async () => {
+    const script = String.raw`import importlib.util, errno, json, os, sys
+spec = importlib.util.spec_from_file_location("h", sys.argv[1])
+h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+home = os.path.expanduser("~")
+os.makedirs(h.shared_dir(home), exist_ok=True)
+notes = h.notes_path(home)
+with open(notes, "w") as handle:
+    handle.write(json.dumps({"kind": "note", "id": "n1", "link": "lk-0123456789abcdef", "about": "s"}) + "\n")
+plain = os.path.join(home, "plain.txt")
+with open(plain, "w") as handle:
+    handle.write("before")
+real = os.replace
+def failing(src, dst, *args, **kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+os.replace = failing
+out = {}
+for name, call in [("write_bytes_atomic", lambda: h.write_bytes_atomic(plain, b"after", 0o600)),
+                   ("write_unit", lambda: h.write_unit(home, "[Unit]\n")),
+                   ("compact_notes", lambda: h.compact_notes(home)),
+                   ("drop_link_comments", lambda: h.drop_link_comments(home, "lk-0123456789abcdef", None))]:
+    try:
+        call()
+        out[name] = "returned"
+    except OSError:
+        out[name] = "raised"
+os.replace = real
+temps = []
+for root, dirs, files in os.walk(home):
+    temps += [name for name in files if ".tmp-" in name]
+out["temps"] = temps
+out["plain"] = open(plain).read()
+print(json.dumps(out))
+`;
+    const out = await new Promise<string>((resolve, reject) => {
+      const child = spawn("python3", ["-c", script, helperPath], { env: { PATH: "/usr/bin:/bin", HOME: home } });
+      let text = "";
+      child.stdout.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", () => resolve(text.trim()));
+    });
+    assert.deepEqual(JSON.parse(out), { write_bytes_atomic: "raised", write_unit: "raised", compact_notes: "raised", drop_link_comments: "raised", temps: [], plain: "before" });
+  });
+
+  test("守卫：.tmp-<pid> 这种临时文件名只在那几个会清理它的写法里拼", () => {
+    const owners: string[] = [];
+    let current = "";
+    for (const line of HELPER_SOURCE.split("\n")) {
+      const head = /^def ([a-z_0-9]+)\(/.exec(line);
+      if (head !== null) current = head[1] ?? "";
+      if (line.includes('".tmp-" + str(os.getpid())')) owners.push(current);
+    }
+    assert.deepEqual(owners.sort(), ["note_wrapper", "write_bytes_atomic", "write_json_file", "write_private_json"]);
   });
 });

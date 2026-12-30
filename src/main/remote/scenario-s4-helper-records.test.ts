@@ -125,7 +125,7 @@ describe("S4 · subs.json 坏了", { skip: POSIX_ONLY }, () => {
       for (const call of ["call 1", "call 2"]) {
         const result = await deleteThroughClient(box, PARENT);
         assert.ok(!result.ok && result.failure === "unreadable", `${call}: refused as unreadable (${JSON.stringify(result)})`);
-        assert.equal(result.file, `agent/${PARENT}/subs.json`, `${call}: the result names the file`);
+        assert.equal(result.file, `~/.orbita-shared/agent/${PARENT}/subs.json`, `${call}: the result names the file`);
         for (const line of await sessionFailedLines(result)) assert.ok(line.includes(`~/.orbita-shared/agent/${PARENT}/subs.json`), `${call}: the line names the file: ${line}`);
         assert.ok(await pathThere(join(box.shared, "agent", PARENT, "log.jsonl")), `${call}: the parent stays`);
       }

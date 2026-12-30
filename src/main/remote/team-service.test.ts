@@ -962,6 +962,28 @@ describe("团队同步：那台的团队记录只改了一半，界面读的团�
     }
   });
 
+  test("gpubox 的 team-put 交成了、却说 authorized_keys 没改成（halfChanged）：两轮都带着它；之后不说了就没了", async () => {
+    const { alex, gpu, computers } = await alexTeam();
+    const real = executor(computers, ALEX_KEY);
+    let failing = true;
+    const exec: SshExecutor = async (request) => {
+      const result = await real(request);
+      if (!failing || request.target !== gpu.ssh || helperRequestOf(request)?.cmd !== "team-put") return result;
+      const reply = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "") as { ok: boolean; data: Record<string, unknown> };
+      return { ...result, stdout: `${JSON.stringify({ ...reply, data: { ...reply.data, halfChanged: ["~/.ssh/authorized_keys"] } })}\n` };
+    };
+    const pushed: CloudTeams[] = [];
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY], onChanged: (teams) => pushed.push(teams) });
+    const half = (teams: CloudTeams): Record<string, string[] | undefined> => Object.fromEntries(only(teams).computers.map((each) => [each.name, each.halfChanged]));
+    for (const round of [1, 2]) {
+      ok(await svc.sync());
+      assert.deepEqual(half(await svc.list()), { gpubox: ["~/.ssh/authorized_keys"], labbox: undefined }, `round ${String(round)}`);
+    }
+    failing = false;
+    ok(await svc.sync());
+    assert.deepEqual(half(await svc.list()), { gpubox: undefined, labbox: undefined });
+  });
+
   test("老助手的回话、或别的错：不带这一项", async () => {
     const { alex, gpu, computers } = await alexTeam();
     const real = executor(computers, ALEX_KEY);

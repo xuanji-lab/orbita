@@ -117,7 +117,7 @@ function warnTeamPut(host: Pick<RemoteHostConfig, "name">, computerId: string, e
 
 const HALF_CHANGED = /^left half-changed: (.*?) \(/;
 
-/** 助手说改了一半、没撤干净的那几份文件（显示用的 ~/ 路径）；不是这一句回 null */
+/** 助手说改了一半、没撤干净的那几份文件（显示用的 ~/ 路径）；不是这一句回 null。做成了、只是 authorized_keys 没改成的，在回执的 halfChanged 里 */
 export function halfChangedOf(error: unknown): string[] | null {
   if (!(error instanceof HelperCallError)) return null;
   const listed = HALF_CHANGED.exec(error.detail)?.[1];
@@ -344,7 +344,9 @@ export class TeamService {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
       const data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd, args });
       this.note(host.id, true);
-      if (cmd === "team-put") this.halfChanged.delete(host.id);
+      const half = parseShownPaths(typeof data === "object" && data !== null ? Reflect.get(data, "halfChanged") : null);
+      if (half !== null) this.halfChanged.set(host.id, half);
+      else if (cmd === "team-put") this.halfChanged.delete(host.id);
       return data;
     } catch (error) {
       if (error instanceof HelperTransportError && !this.interconnect().on()) throw new SwitchedOff();

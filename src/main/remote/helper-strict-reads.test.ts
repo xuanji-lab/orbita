@@ -5,6 +5,7 @@
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -501,6 +502,81 @@ describe("删发起会话时 subs.json 读不出：拒（unreadable-file），�
     ok(await run("session-delete", { identityId: ME, sessionId: PARENT }));
     assert.ok(!(await exists(subFile)));
     assert.ok(!(await exists(join(shared(), "agent", PARENT))));
+  });
+});
+
+describe("在却读不出的不当成没有（absent）：notes.jsonl、智能体会话的 log.jsonl 是悬空软链", { skip: POSIX_ONLY }, () => {
+  /** 一条没经引用传上来的副本（删它不挪评论）、Sam 在上面的一条评论；notes.jsonl 换成悬空软链，回「放回去」 */
+  async function plainCopyWithDanglingNotes(): Promise<{ directory: string; repair: () => Promise<void> }> {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    const directory = join(shared(), "mirrors", LINK);
+    await writeJson(join(directory, "sessions", `${COPY}.meta.json`), { sessionId: COPY, generation: 1, bytes: 0, title: "副本" });
+    ok(await run("comment-post", { identityId: SAM, workspaceId: WS, about: COPY, link: LINK, text: "这里看看", anchor: ANCHOR }));
+    const notes = join(shared(), "notes.jsonl");
+    await rename(notes, `${notes}.saved`);
+    await symlink(join(home, "nowhere", "notes.jsonl"), notes);
+    return {
+      directory,
+      repair: async () => {
+        await rm(notes);
+        await rename(`${notes}.saved`, notes);
+      },
+    };
+  }
+
+  test("删副本（不带 known）：两次都拒并点名 notes.jsonl，副本留着、不记 .gone；放回后照常删、评论跟着删", async () => {
+    const { directory, repair } = await plainCopyWithDanglingNotes();
+    for (const round of [1, 2]) {
+      const message = failed(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY] }), "unreadable-file");
+      assert.match(message, /~\/\.orbita-shared\/notes\.jsonl exists/, `call ${String(round)}`);
+      assert.ok(await exists(join(directory, "sessions", `${COPY}.meta.json`)), "the copy stays");
+      assert.ok(!(await exists(join(directory, "sessions", `${COPY}.gone`))));
+    }
+    await repair();
+    ok(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY] }));
+    assert.doesNotMatch(await notesBytes(), /这里看看/);
+  });
+
+  test("停止共享（不带 known）：关联在与不在两条路都拒并点名 notes.jsonl；放回后照常删", async () => {
+    const { directory, repair } = await plainCopyWithDanglingNotes();
+    for (const round of [1, 2]) {
+      assert.match(failed(await run("mirror-unlink", { identityId: ME, linkId: LINK }), "unreadable-file"), /notes\.jsonl/, `call ${String(round)}`);
+      assert.ok(await exists(directory), "the link stays");
+    }
+    await rename(directory, `${directory}.saved`);
+    assert.match(failed(await run("mirror-unlink", { identityId: ME, linkId: LINK }), "unreadable-file"), /notes\.jsonl/, "the link directory is not there");
+    await rename(`${directory}.saved`, directory);
+    await repair();
+    ok(await run("mirror-unlink", { identityId: ME, linkId: LINK }));
+    assert.ok(!(await exists(directory)));
+    assert.doesNotMatch(await notesBytes(), /这里看看/);
+  });
+
+  test("智能体会话的 log.jsonl 是悬空软链：转录、ref-locate 两次都拒并点名它，不回 not-found；放回后照常读", async () => {
+    const dir = join(shared(), "agent", PARENT);
+    await mkdir(dir, { recursive: true });
+    await writeJson(join(dir, "session.json"), { sessionId: PARENT, dir: ws, title: "发起会话", createdAt: 1, by: { id: ME } });
+    const log = join(dir, "log.jsonl");
+    await writeFile(log, `${JSON.stringify({ orbita: "session-jsonl", version: 1 })}\n`, "utf8");
+    await rename(log, `${log}.saved`);
+    await symlink(join(home, "nowhere", "log.jsonl"), log);
+    const named = new RegExp(`~/\\.orbita-shared/agent/${PARENT}/log\\.jsonl exists`);
+    for (const round of [1, 2]) {
+      assert.match(failed(await run("transcript", { identityId: ME, sessionId: PARENT, offset: 0 }), "unreadable-file"), named, `call ${String(round)}`);
+      assert.match(failed(await run("ref-locate", { identityId: ME, sessionId: PARENT }), "unreadable-file"), named, `call ${String(round)}`);
+    }
+    await rm(log);
+    await rename(`${log}.saved`, log);
+    assert.ok((ok(await run("transcript", { identityId: ME, sessionId: PARENT, offset: 0 }))["size"] as number) > 0);
+    assert.equal(ok(await run("ref-locate", { identityId: ME, sessionId: PARENT }))["path"], realpathSync(log));
+  });
+
+  test("对照：智能体会话的目录在、log.jsonl 还没写出来（不在）：照旧当成没有这条，回 not-found", async () => {
+    const dir = join(shared(), "agent", PARENT);
+    await mkdir(dir, { recursive: true });
+    await writeJson(join(dir, "session.json"), { sessionId: PARENT, dir: ws, title: "发起会话", createdAt: 1, by: { id: ME } });
+    failed(await run("transcript", { identityId: ME, sessionId: PARENT, offset: 0 }), "not-found");
+    failed(await run("ref-locate", { identityId: ME, sessionId: PARENT }), "not-found");
   });
 });
 
