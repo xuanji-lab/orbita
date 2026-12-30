@@ -28,7 +28,7 @@ function bytesOf(text: string): number {
   return encoder.encode(text).length;
 }
 
-/** 一个转义序列（ESC [ … 终结字节，或 ESC 加一个字），或一个字（码点） */
+/** 一个 CSI 转义序列（ESC [ … 终结字节，bracketed paste 的标记就是），或一个字（码点） */
 function tokensOf(data: string): string[] {
   const tokens: string[] = [];
   const chars = [...data];
@@ -40,9 +40,6 @@ function tokensOf(data: string): string[] {
       while (end < chars.length && !/[@-~]/.test(chars[end] ?? "")) end += 1;
       tokens.push(chars.slice(at, end + 1).join(""));
       at = end + 1;
-    } else if (char === "\u001b" && at + 1 < chars.length) {
-      tokens.push(char + (chars[at + 1] ?? ""));
-      at += 2;
     } else {
       tokens.push(char);
       at += 1;
@@ -90,7 +87,7 @@ export class WriteQueue {
   }
 
   input(data: string): void {
-    if (this.dropped || data === "") return;
+    if (this.dropped) return;
     if (this.idle && bytesOf(data) <= WRITE_BLOCK_BYTES) {
       this.send(data);
       return;
@@ -124,7 +121,7 @@ export class WriteQueue {
   private next(): void {
     this.stopTimers();
     const block = this.blocks.shift();
-    if (block === undefined || this.dropped) {
+    if (block === undefined) {
       this.waiting = false;
       return;
     }

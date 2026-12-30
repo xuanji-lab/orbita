@@ -1,7 +1,9 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { readdirSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { readSource } from "../shared/source-text.test-util.ts";
 import { WRITE_BLOCK_BYTES, WRITE_FALLBACK_MS, WRITE_QUIET_MS, WriteQueue, writeBlocksOf, type WriteClock } from "./write-queue.ts";
 
 /** 注入的钟：只在 tick 时往前走 */
@@ -269,8 +271,7 @@ describe("macOS 的条件（注入的模型）：一块回显出来之前不会�
 
 /** 看源码字面：看不见换了名字或拆开取的写法（const w = pty.write、pty["write"]）、把 pty 交给别的文件再写；行为由 runtime-input.test.ts 跑 */
 describe("守门：runtime 往 PTY 写字只经 WriteQueue", () => {
-  const here = new URL(".", import.meta.url).pathname;
-  const runtime = readFileSync(join(here, "runtime.ts"), "utf8");
+  const runtime = readSource(new URL("./runtime.ts", import.meta.url));
 
   it("runtime.ts 里 .write( 只有交给 WriteQueue 的那一处；input 经它；退出、杀掉时 drop", () => {
     deepStrictEqual(runtime.match(/\.write\(/g)?.length, 1);
@@ -282,16 +283,16 @@ describe("守门：runtime 往 PTY 写字只经 WriteQueue", () => {
   });
 
   it("队列没有按平台分的路；node-pty 只在 runtime.ts 里 import", () => {
-    ok(!readFileSync(join(here, "write-queue.ts"), "utf8").includes("process.platform"));
+    ok(!readSource(new URL("./write-queue.ts", import.meta.url)).includes("process.platform"));
     const inputCase = /case "input":[\s\S]*?return;/.exec(runtime)?.[0] ?? "";
     ok(inputCase !== "" && !inputCase.includes("platform"));
-    const src = join(here, "..");
+    const src = fileURLToPath(new URL("..", import.meta.url));
     const importers: string[] = [];
     const walk = (dir: string): void => {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
         if (statSync(path).isDirectory()) walk(path);
-        else if (/\.tsx?$/.test(name) && !name.endsWith(".test.ts") && /from "node-pty"/.test(readFileSync(path, "utf8"))) importers.push(relative(src, path));
+        else if (/\.tsx?$/.test(name) && !name.endsWith(".test.ts") && /from "node-pty"/.test(readSource(path))) importers.push(relative(src, path).split(sep).join("/"));
       }
     };
     walk(src);
