@@ -637,7 +637,7 @@ describe("停止共享：副本的 sessions/ 列不出时不当成没有副本",
 describe("删一条副本：删不成时不回 removed", { skip: POSIX_ONLY }, () => {
   const remove = (ids: string[]): Promise<Reply> => run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids });
 
-  test("meta 删不掉（sessions/ 是 0500）：两次都回 failed、点名那份 meta，副本、日志与产出都在；改回 0700 后 removed，留下删过的记号", { skip: NO_PERMISSION_BITS }, async () => {
+  test("sessions/ 是 0500（记号写不下、meta 也删不掉）：两次都回 failed、点名先写不下的记号，副本、日志与产出都在；改回 0700 后 removed，留下删过的记号", { skip: NO_PERMISSION_BITS }, async () => {
     const directory = await linkWithComment();
     const ids = await noteIds();
     const sessions = join(directory, "sessions");
@@ -648,7 +648,7 @@ describe("删一条副本：删不成时不回 removed", { skip: POSIX_ONLY }, (
     await mkdir(files, { recursive: true });
     await writeFile(join(files, "index.json"), "{}\n");
     await chmod(sessions, 0o500);
-    const named = new RegExp(`~/\\.orbita-shared/mirrors/${LINK}/sessions/${COPY}\\.meta\\.json`);
+    const named = new RegExp(`~/\\.orbita-shared/mirrors/${LINK}/sessions/${COPY}\\.gone: Permission denied; the copy is not removed yet`);
     failed(await remove(ids), "failed", named);
     failed(await remove(ids), "failed", named);
     assert.ok(await exists(meta), "the copy is still there");
@@ -662,18 +662,14 @@ describe("删一条副本：删不成时不回 removed", { skip: POSIX_ONLY }, (
     assert.ok(await exists(join(sessions, `${COPY}.gone`)));
   });
 
-  test("删过的记号写不进（那里是个文件夹）：两次都回 failed、点名 .gone；挪开后 removed，记号是一份文件", async () => {
+  test("删过的记号那里已经有东西（一个文件夹）：同读的人一样算记下了，照常删、回 removed，那个文件夹原样留着", async () => {
     const directory = await linkWithComment();
     const ids = await noteIds();
     const gone = join(directory, "sessions", `${COPY}.gone`);
     await mkdir(join(gone, "inside"), { recursive: true });
-    const named = new RegExp(`~/\\.orbita-shared/mirrors/${LINK}/sessions/${COPY}\\.gone`);
-    failed(await remove(ids), "failed", named);
-    failed(await remove(ids), "failed", named);
-    assert.ok(!(await exists(join(directory, "sessions", `${COPY}.meta.json`))));
-    await rm(gone, { recursive: true });
     assert.deepEqual(ok(await remove(ids))["removed"], [COPY]);
-    assert.ok((await stat(gone)).isFile());
+    assert.ok(!(await exists(join(directory, "sessions", `${COPY}.meta.json`))));
+    assert.ok(await exists(join(gone, "inside")));
   });
 });
 

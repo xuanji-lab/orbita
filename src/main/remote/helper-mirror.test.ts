@@ -52,6 +52,46 @@ function runHelper(cmd: string, args: Record<string, unknown>, stdin = ""): Prom
   });
 }
 
+/** 包着真的助手跑：FAIL_CREATE 结尾的路径带 O_CREAT 打开、FAIL_UNLINK 结尾的路径删，都报盘满 / 不让删 */
+const WRAPPER = String.raw`import errno, os, sys
+helper = sys.argv[1]
+create = os.environ.get("FAIL_CREATE", "")
+unlink = os.environ.get("FAIL_UNLINK", "")
+real_open = os.open
+def fault_open(path, flags, *args, **kwargs):
+    if create and str(path).endswith(create) and flags & os.O_CREAT:
+        raise OSError(errno.ENOSPC, "No space left on device", str(path))
+    return real_open(path, flags, *args, **kwargs)
+os.open = fault_open
+real_unlink = os.unlink
+def fault_unlink(path, *args, **kwargs):
+    if unlink and str(path).endswith(unlink):
+        raise OSError(errno.EPERM, "Operation not permitted", str(path))
+    return real_unlink(path, *args, **kwargs)
+os.unlink = fault_unlink
+sys.argv = [helper] + sys.argv[2:]
+with open(helper, "r", encoding="utf-8") as handle:
+    source = handle.read()
+exec(compile(source, helper, "exec"), {"__name__": "__main__", "__file__": helper})
+`;
+
+function runWrapped(cmd: string, args: Record<string, unknown>, faults: { FAIL_CREATE?: string; FAIL_UNLINK?: string }): Promise<Reply & { message: string }> {
+  return new Promise((resolve, reject) => {
+    const wrapper = join(root, "wrapper.py");
+    void writeFile(wrapper, WRAPPER, "utf8").then(() => {
+      const child = spawn("python3", [wrapper, helperPath, "--stdin"], { env: { PATH: "/usr/bin:/bin:/opt/homebrew/bin", HOME: home, ...faults } });
+      let stdout = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (code) => {
+        const parsed = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null") as { ok: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } };
+        resolve({ code, ok: parsed.ok, data: parsed.data ?? {}, error: parsed.error?.code ?? null, message: parsed.error?.message ?? "" });
+      });
+      child.stdin.end(`${JSON.stringify({ cmd, args })}\n`);
+    }, reject);
+  });
+}
+
 const shared = (): string => join(home, ".orbita-shared");
 const sessionsDir = (): string => join(shared(), "mirrors", LINK, "sessions");
 
@@ -303,6 +343,34 @@ describe("helper mirror-remove / mirror-unlink", { skip: POSIX_ONLY }, () => {
     assert.deepEqual(await readdir(sessionsDir()), [`${SID}.gone`], "only the mark that this copy was removed stays");
     const state = await runHelper("mirror-state", { linkId: LINK });
     assert.deepEqual(state.data["sessions"], []);
+  });
+
+  test("删过的记号写不下：两次都回 failed、点名 .gone、说还没删，副本（meta、日志）与 mirror-state 都照旧；写得下了照常删、只剩记号", async () => {
+    const before = (await readdir(sessionsDir())).sort();
+    assert.ok(before.includes(`${SID}.meta.json`) && before.length >= 2, JSON.stringify(before));
+    for (const round of [1, 2]) {
+      const refused = await runWrapped("mirror-remove", { linkId: LINK, identityId: ID_ME, sessionIds: [SID] }, { FAIL_CREATE: ".gone" });
+      assert.equal(refused.error, "failed", `call ${String(round)}`);
+      assert.match(refused.message, new RegExp(`could not write ~/\\.orbita-shared/mirrors/${LINK}/sessions/${SID}\\.gone: No space left on device; the copy is not removed yet`));
+      assert.deepEqual((await readdir(sessionsDir())).sort(), before, "nothing on disk changed");
+      assert.deepEqual(((await runHelper("mirror-state", { linkId: LINK })).data["sessions"] as { sessionId: string }[]).map((each) => each.sessionId), [SID]);
+    }
+    assert.equal((await runHelper("mirror-remove", { linkId: LINK, identityId: ID_ME, sessionIds: [SID] })).ok, true);
+    assert.deepEqual(await readdir(sessionsDir()), [`${SID}.gone`]);
+  });
+
+  test("meta 删不掉：回 failed 点名 meta，副本照旧，先落下的记号撤掉、不留", async () => {
+    const before = (await readdir(sessionsDir())).sort();
+    const refused = await runWrapped("mirror-remove", { linkId: LINK, identityId: ID_ME, sessionIds: [SID] }, { FAIL_UNLINK: ".meta.json" });
+    assert.equal(refused.error, "failed");
+    assert.match(refused.message, new RegExp(`could not delete ~/\\.orbita-shared/mirrors/${LINK}/sessions/${SID}\\.meta\\.json`));
+    assert.deepEqual((await readdir(sessionsDir())).sort(), before);
+  });
+
+  test("上一次删到一半留下的记号（meta 还在）：照常删，记号留着", async () => {
+    await writeFile(join(sessionsDir(), `${SID}.gone`), "");
+    assert.equal((await runHelper("mirror-remove", { linkId: LINK, identityId: ID_ME, sessionIds: [SID] })).ok, true);
+    assert.deepEqual(await readdir(sessionsDir()), [`${SID}.gone`]);
   });
 
   test("unlink：整个关联目录没了、.trash 清空；再 unlink 也算成功；state → not-found；不在名册里也能删自己的", async () => {

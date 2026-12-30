@@ -3487,22 +3487,32 @@ def cmd_mirror_remove(args):
             parked = drop_link_comments(home, link_id, set(sids), park, owner)
             stuck = []
             for sid in sids:
+                # 删过的记号先落下、再删：主人之后再往这条上写评论也拒（不然没人收得回）；再传上来时 remove_session_files 顺手清掉。
+                # 记号写不下就什么都不删，回执说的「还没删」与盘上一致，下一次照样再来
+                gone = session_path(directory, sid, ".gone")
+                marked = False
+                if absent(gone):
+                    try:
+                        os.close(os.open(gone, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                        marked = True
+                    except OSError as error:
+                        stuck.append(("write", gone, error))
+                        continue
                 meta = session_path(directory, sid, ".meta.json")
                 try:
                     os.unlink(meta)
                 except OSError as error:
-                    # meta 删不掉（或那里看不清）：这条副本读者照样看得见，日志与产出也留着（不留一份只剩 meta 的残缺副本）
+                    # meta 删不掉（或那里看不清）：这条副本读者照样看得见，日志与产出也留着（不留一份只剩 meta 的残缺副本），记号也撤掉
                     if not absent(meta):
                         stuck.append(("delete", meta, error))
+                        if marked:
+                            try:
+                                os.unlink(gone)
+                            except OSError:
+                                pass  # meta 还在时谁都不看这个记号（同 comment-post）
                         continue
-                remove_session_files(directory, sid)
+                remove_session_files(directory, sid, sid + ".gone")
                 shutil.rmtree(files_dir(directory, sid), ignore_errors=True)
-                # 删过的记号：主人之后再往这条上写评论也拒（不然没人收得回）；再传上来时 remove_session_files 顺手清掉
-                gone = session_path(directory, sid, ".gone")
-                try:
-                    os.close(os.open(gone, os.O_WRONLY | os.O_CREAT, 0o600))
-                except OSError as error:
-                    stuck.append(("write", gone, error))
             if stuck:
                 verb, path, error = stuck[0]
                 more = "" if len(stuck) == 1 else " (and " + str(len(stuck) - 1) + " more)"
