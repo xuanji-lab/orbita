@@ -321,15 +321,11 @@ export class StatusDigestStore {
     }
     const parsed = await this.readStatusFile(id);
     entry.knownBytes = Math.max(entry.knownBytes, parsed?.logOffset ?? 0);
-    if (this.emptied(entry, logSize)) return;
     if (parsed === null || !(await this.belongs(id, parsed.logOffset, parsed.logPrint))) await this.recompute(id, entry);
     else {
       entry.state = parsed.state;
       entry.logOffset = parsed.logOffset;
-      // 先算装载过：补扫这一刻看见日志不在、被截空，由它打回没装载过
-      entry.loaded = true;
       if (logSize > parsed.logOffset) await this.catchUp(id, entry);
-      return;
     }
     entry.loaded = true;
   }

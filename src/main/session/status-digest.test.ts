@@ -731,6 +731,55 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
     }
     await store.flush();
   });
+
+  test("读这份日志失败过一次（位置上成了目录）、没有 status.json：之后它被截成 0 字节，仍是 unknown——失败的那一次不抹掉它有过内容", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const first = (await store.outputDigests([ID]))[ID];
+    assert.ok(first !== null && first !== undefined && first !== "unknown");
+    await store.flush();
+    await rm(join(dir, `${ID}.status.json`));
+    await rm(log);
+    await mkdir(log);
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown", "the failed read");
+    await rm(log, { recursive: true });
+    await writeFile(log, "");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await store.flush();
+  });
+
+  test("从 0 字节装载过的新会话，之后补扫读到了内容（没有 status.json）：日志被截成 0 字节，是 unknown", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, []);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const empty = (await store.outputDigests([ID]))[ID];
+    assert.ok(empty !== null && empty !== undefined && empty !== "unknown");
+    await appendFile(log, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)].map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+    store.touch(ID);
+    const caught = (await store.outputDigests([ID]))[ID];
+    assert.ok(caught !== null && caught !== undefined && caught !== "unknown" && JSON.stringify(digestOutputs(caught)).includes("/w/a.md"), "caught up");
+    await store.flush();
+    await rm(join(dir, `${ID}.status.json`));
+    await writeFile(log, "");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await store.flush();
+  });
+
+  test("分支 / 导入播种的会话（这一进程只经播种知道它有多长）：日志被截成 0 字节，是 unknown", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const records = [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)];
+    const bytes = await writeLog(dir, ID, records);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    store.seed(ID, records, bytes);
+    const seeded = (await store.outputDigests([ID]))[ID];
+    assert.ok(seeded !== null && seeded !== undefined && seeded !== "unknown" && JSON.stringify(digestOutputs(seeded)).includes("/w/a.md"));
+    await writeFile(join(dir, `${ID}.jsonl`), "");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await store.flush();
+  });
 });
 
 describe("StatusDigestStore 守卫：读盘只经 refresh 一处，读失败的那一次在那里整个忘掉", () => {
