@@ -6680,7 +6680,7 @@ def comment_owner(home, people, ws, about, link, me):
     owner = data.get("ownerId")
     if not is_person_id(owner) or owner not in people:
         return None
-    if read_session_meta(directory, about) is None and (owner != me or os.path.exists(session_path(directory, about, ".gone"))):
+    if read_session_meta(directory, about) is None and (owner != me or not absent(session_path(directory, about, ".gone"))):
         return None
     return owner
 

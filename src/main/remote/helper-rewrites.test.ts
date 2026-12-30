@@ -791,3 +791,23 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
   await walk(dir, "");
   return out;
 }
+
+describe("删过的副本：删过的记号（.gone）是悬空软链也算删过", { skip: SKIP }, () => {
+  test("主人往删过的副本上写评论：.gone 是悬空软链时两次都拒，换成普通文件照样拒；记号拿掉后（没删过）主人可以先写", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    ok(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }));
+    const gone = join(directory, "sessions", `${COPY}.gone`);
+    await rm(gone);
+    await symlink(join(home, "nowhere", "copy.gone"), gone);
+    const post = { identityId: ME, workspaceId: WS, about: COPY, link: LINK, text: "主人写的", anchor: ANCHOR };
+    const first = await run("comment-post", post);
+    assert.equal(first.ok, false, JSON.stringify(first));
+    assert.deepEqual(await run("comment-post", post), first);
+    await rm(gone);
+    await writeFile(gone, "");
+    assert.deepEqual(await run("comment-post", post), first);
+    await rm(gone);
+    ok(await run("comment-post", post));
+  });
+});
