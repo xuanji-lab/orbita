@@ -1229,6 +1229,32 @@ describe("remote.json 读不出来：起名、认领、起名添加在发给互�
     }
   });
 
+  test("起名添加（addNamed）：坏着两次都拒、什么都没发、那边名册不多人（不先在那边起好名字）；修好就加上、起上", async () => {
+    const rig = await countingRig();
+    try {
+      await rig.setup.add({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null });
+      const good = await readFile(rig.configPath, "utf8");
+      await writeFile(rig.configPath, SPOILED);
+      const draft = { name: "本地", ssh: "local", claudeConfigDir: null };
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        await refusedTwice(rig, () => rig.setup.addNamed({ draft, identity: { name: "Alex" } }), "addNamed");
+      } finally {
+        warned.mock.restore();
+      }
+      await writeFile(rig.configPath, good);
+      const added = await rig.setup.addNamed({ draft, identity: { name: "Alex" } });
+      assert.ok(added.ok, JSON.stringify(added));
+      assert.deepEqual(await rig.people(), ["Alex"]);
+      assert.deepEqual((await loadRemoteConfig(rig.configPath))?.hosts.map((host) => [host.name, host.me?.name ?? null]), [
+        ["gpubox", null],
+        ["本地", "Alex"],
+      ]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
   /** 探测要跟着写本机的两种：那边改了我的名字、那边把我移除了 */
   for (const [elsewhere, change, settled] of [
     ["renamed", (rig: TestRig, me: { id: string }) => nameOnRig(rig, me.id, "Alex from B"), (me: unknown) => (me as { name?: string } | null)?.name === "Alex from B"],

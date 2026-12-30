@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RETRY_DELAYS_MS, writeTextAtomic } from "./atomic-write.ts";
 import { NO_PERMISSION_BITS } from "../shared/test-env.test-util.ts";
-import { loadRemoteConfig, saveRemoteConfig } from "./remote/config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, saveRemoteConfig } from "./remote/config.ts";
 
 let dir = "";
 
@@ -88,6 +88,17 @@ describe("writeTextAtomic", () => {
     assert.equal((await stat(file)).mode & 0o777, 0o600);
   });
 
+  test("给了权限位、进程的 umask 更严（077）：落下的仍是给的那个（0644），不是被 umask 削过的", { skip: NO_PERMISSION_BITS }, async () => {
+    const file = join(dir, "shared");
+    const before = process.umask(0o077);
+    try {
+      await writeTextAtomic(file, "k", { mode: 0o644 });
+    } finally {
+      process.umask(before);
+    }
+    assert.equal((await stat(file)).mode & 0o777, 0o644);
+  });
+
   /** 退避的等待不真等：记下要等多久，立刻接着走 */
   function instantWaits(): number[] {
     const waits: number[] = [];
@@ -141,5 +152,67 @@ describe("writeTextAtomic", () => {
     } finally {
       restore();
     }
+  });
+
+  /** 记下临时文件的 fsync 与换上去的先后（真的照做，只多记一笔） */
+  function recordSyncAndRename(target: string): string[] {
+    const events: string[] = [];
+    const realOpen = fsp.open;
+    const realRename = fsp.rename;
+    mock.method(fsp, "open", (async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await realOpen(...args);
+      const realSync = handle.sync.bind(handle);
+      const name = String(args[0]);
+      handle.sync = async () => {
+        events.push(`sync ${name === target ? "target" : name.startsWith(`${target}.`) && name.endsWith(".tmp") ? "temp" : name}`);
+        return realSync();
+      };
+      return handle;
+    }) as typeof fsp.open);
+    mock.method(fsp, "rename", async (from: string, to: string) => {
+      await realRename(from, to);
+      if (to === target) events.push("rename onto target");
+    });
+    syncBuiltinESMExports();
+    return events;
+  }
+
+  test("durable：临时文件先落到盘上（fsync）再换上去；不要 durable 的不 fsync", async () => {
+    const file = join(dir, "a.json");
+    try {
+      const events = recordSyncAndRename(file);
+      await writeTextAtomic(file, "durable\n", { durable: true });
+      assert.deepEqual(events, ["sync temp", "rename onto target"]);
+      events.length = 0;
+      await writeTextAtomic(file, "plain\n");
+      assert.deepEqual(events, ["rename onto target"]);
+    } finally {
+      restore();
+    }
+  });
+
+  test("remote.json 的每一笔写（saveRemoteConfig、mutateRemoteConfig）都先 fsync 再换上去", async () => {
+    const file = join(dir, "remote.json");
+    try {
+      const events = recordSyncAndRename(file);
+      await saveRemoteConfig(file, { hosts: [], links: [] });
+      await mutateRemoteConfig(file, (config) => ({ ...config, hosts: [{ id: "h-1", name: "gpubox", ssh: "dev@example.com", claudeConfigDir: null, claudePath: null, me: null }] }));
+      assert.deepEqual(events, ["sync temp", "rename onto target", "sync temp", "rename onto target"]);
+    } finally {
+      restore();
+    }
+  });
+
+  test("remote.json 写完是 0600：新建的、原来被改成 0644 的，saveRemoteConfig 与 mutateRemoteConfig 写完都是", { skip: NO_PERMISSION_BITS }, async () => {
+    const file = join(dir, "remote.json");
+    const host = { id: "h-1", name: "gpubox", ssh: "dev@example.com", claudeConfigDir: null, claudePath: null, me: null };
+    await saveRemoteConfig(file, { hosts: [], links: [] });
+    assert.equal((await stat(file)).mode & 0o777, 0o600, "created");
+    await fsp.chmod(file, 0o644);
+    await mutateRemoteConfig(file, (config) => ({ ...config, hosts: [host] }));
+    assert.equal((await stat(file)).mode & 0o777, 0o600, "after mutateRemoteConfig over a 0644 file");
+    await fsp.chmod(file, 0o644);
+    await saveRemoteConfig(file, { hosts: [host], links: [] });
+    assert.equal((await stat(file)).mode & 0o777, 0o600, "after saveRemoteConfig over a 0644 file");
   });
 });

@@ -1,10 +1,11 @@
 /**
  * remote.json 在却打不开（别的程序独占、没权限）：界面能叫到的每一个读它、写它的地方都给同一个结论——
  * 读的回读得出来的那部分并带上「读不出来」，写的什么都不发、不写，回 config-damaged 或带标记的设置；谁都不把系统原话（EBUSY…）抛给界面。
- * 打不开是在读那一刻注入的：不靠哪个平台锁文件时报什么。
+ * EBUSY / EPERM / EACCES 在读那一刻注入（不靠哪个平台锁文件时报什么）；权限 000、位置上是一个目录是磁盘上真的这样。
  */
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import fsp, { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import { RemoteService } from "./service.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 import { TeamService } from "./team-service.ts";
+import { NO_PERMISSION_BITS } from "../../shared/test-env.test-util.ts";
 import { localTeamRecord, serializeTeamStore, stamp } from "./team-store.ts";
 
 const ME = "ab".repeat(16);
@@ -22,11 +24,52 @@ const WRITER = "pc-0123456789ab";
 const TEAM = "tm-0123456789abcdef";
 const COMPUTER = "pc-000000000000";
 const HOST: RemoteHostConfig = { id: "cloud-a", name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null, claudePath: null, me: { id: ME, name: "Alex" } };
-const CODES = ["EBUSY", "EPERM", "EACCES"] as const;
-const ERRNO_TEXT = /\bE[A-Z]{3,}\b|resource busy|operation not permitted|permission denied|\bat .+:\d+:\d+/i;
+/** 前三个在读的那一刻注入（不靠平台怎么报）；后两个是磁盘上真的这样：权限 000、文件的位置上是一个目录（读时 EISDIR） */
+const CODES = ["EBUSY", "EPERM", "EACCES", "mode 000", "directory in its place"] as const;
+type Fault = (typeof CODES)[number];
+const ERRNO_TEXT = /\bE[A-Z]{3,}\b|resource busy|operation not permitted|permission denied|illegal operation on a directory|\bat .+:\d+:\d+/i;
 
-/** 读 remote.json 时系统报 code；held 为 false 时照常读 */
-function lockRead(configPath: string, code: string): { set: (held: boolean) => void; restore: () => void } {
+function probeReadDenial(): string | false {
+  if (NO_PERMISSION_BITS !== false) return NO_PERMISSION_BITS;
+  const dir = mkdtempSync(join(tmpdir(), "orbita-deny-probe-"));
+  try {
+    const file = join(dir, "f");
+    writeFileSync(file, "x");
+    chmodSync(file, 0o000);
+    try {
+      readFileSync(file);
+      return "权限 000 的文件在这台机器上照样读得出（以 root 跑）";
+    } catch {
+      return false;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const NO_READ_DENIAL = probeReadDenial();
+const skipOf = (fault: Fault): string | false => (fault === "mode 000" ? NO_READ_DENIAL : false);
+
+/** 读 remote.json 时打不开；held 为 false 时照常读 */
+function lockRead(configPath: string, fault: Fault): { set: (held: boolean) => void; restore: () => void } {
+  if (fault === "mode 000" || fault === "directory in its place") {
+    const kept = `${configPath}.kept`;
+    let held = false;
+    const set = (next: boolean): void => {
+      if (next === held) return;
+      held = next;
+      if (fault === "mode 000") chmodSync(configPath, next ? 0o000 : 0o600);
+      else if (next) {
+        renameSync(configPath, kept);
+        mkdirSync(configPath);
+      } else {
+        rmdirSync(configPath);
+        renameSync(kept, configPath);
+      }
+    };
+    set(true);
+    return { set, restore: () => set(false) };
+  }
+  const code = fault;
   let held = true;
   const real = fsp.readFile;
   mock.method(fsp, "readFile", (async (path: unknown, ...rest: unknown[]) => {
@@ -94,7 +137,7 @@ async function world(): Promise<World> {
   return { dir, configPath, teamsPath, sent: () => sent, exec, events, setup, team, service };
 }
 
-async function within(code: string, run: (w: World, lock: ReturnType<typeof lockRead>) => Promise<void>): Promise<void> {
+async function within(code: Fault, run: (w: World, lock: ReturnType<typeof lockRead>) => Promise<void>): Promise<void> {
   const w = await world();
   const warned = mock.method(console, "warn", () => undefined);
   const lock = lockRead(w.configPath, code);
@@ -129,7 +172,7 @@ const DRAFT = { name: "labbox", ssh: "dev@labbox", claudeConfigDir: null };
 
 describe("删电脑：先查时读得出、真正写的那一刻打不开", () => {
   for (const code of CODES) {
-    test(`${code}：回带标记的设置不抛，不叫「已删」，原件不动`, async () => {
+    test(`${code}：回带标记的设置不抛，不叫「已删」，原件不动`, { skip: skipOf(code) }, async () => {
       await within(code, async (w, lock) => {
         lock.set(false);
         const before = await readFile(w.configPath, "utf8");
@@ -155,7 +198,7 @@ describe("删电脑：先查时读得出、真正写的那一刻打不开", () =
 
 describe("remote.json 在却打不开：设置页第一次打开、重试、第二次都说那一句，不抛原话；放开之后自己换回", () => {
   for (const code of CODES) {
-    test(`${code}：setup.get 第一次、第二次带标记不抛；放开后不带标记、列出电脑`, async () => {
+    test(`${code}：setup.get 第一次、第二次带标记不抛；放开后不带标记、列出电脑`, { skip: skipOf(code) }, async () => {
       await within(code, async (w, lock) => {
         for (const call of ["first", "second"]) flagged(await answered(() => w.setup.get(), `get ${call}`), `get ${call}`);
         lock.set(false);
@@ -166,7 +209,7 @@ describe("remote.json 在却打不开：设置页第一次打开、重试、第�
       });
     });
 
-    test(`${code}：加、改、删电脑第一次、第二次都不写、不发、不抛，回带标记的设置；删电脑连「删之前先收副本」都不走；放开后照常`, async () => {
+    test(`${code}：加、改、删电脑第一次、第二次都不写、不发、不抛，回带标记的设置；删电脑连「删之前先收副本」都不走；放开后照常`, { skip: skipOf(code) }, async () => {
       await within(code, async (w, lock) => {
         lock.set(false);
         const before = await readFile(w.configPath, "utf8");
@@ -187,7 +230,7 @@ describe("remote.json 在却打不开：设置页第一次打开、重试、第�
       });
     });
 
-    test(`${code}：改线路（setRoute、加线路、删线路）第一次、第二次都回 config-damaged，什么都没发`, async () => {
+    test(`${code}：改线路（setRoute、加线路、删线路）第一次、第二次都回 config-damaged，什么都没发`, { skip: skipOf(code) }, async () => {
       await within(code, async (w) => {
         for (const call of ["first", "second"]) {
           const route = await answered(() => w.setup.setRoute(HOST.id, { kind: "direct", address: "10.0.0.2" }), `setRoute ${call}`);
@@ -201,7 +244,7 @@ describe("remote.json 在却打不开：设置页第一次打开、重试、第�
       });
     });
 
-    test(`${code}：侧栏的「重试」与标已读第一次、第二次不抛，快照带标记`, async () => {
+    test(`${code}：侧栏的「重试」与标已读第一次、第二次不抛，快照带标记`, { skip: skipOf(code) }, async () => {
       await within(code, async (w) => {
         for (const call of ["first", "second"]) {
           const retried = await answered(() => w.service.retry({ host: HOST.name, dir: "/home/dev/a" }), `retry ${call}`);
@@ -212,7 +255,7 @@ describe("remote.json 在却打不开：设置页第一次打开、重试、第�
       });
     });
 
-    test(`${code}：团队：列出不抛；改名、移出电脑第一次、第二次回 config-damaged、什么都没发、团队账不动`, async () => {
+    test(`${code}：团队：列出不抛；改名、移出电脑第一次、第二次回 config-damaged、什么都没发、团队账不动`, { skip: skipOf(code) }, async () => {
       await within(code, async (w) => {
         const teamsBefore = await readFile(w.teamsPath, "utf8");
         for (const call of ["first", "second"]) {
