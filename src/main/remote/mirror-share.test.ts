@@ -31,7 +31,7 @@ import { localOutputs, outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import { emptyStatusDigestState } from "../../shared/status-digest.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, waitFor, sleep, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, waitFor, sleep, pathThere, type TestRig } from "./test-rig.ts";
 
 type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
 
@@ -831,7 +831,7 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     await assert.rejects(stat(filesDir(linkId, S2)));
     await h.store.setKeepLocal(S1, true);
     // 助手先删 meta（读者立刻看不到）、再删日志与产出：等它整个删完
-    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0 && (await stat(filesDir(linkId, S1)).then(() => false, () => true)), 8000, "copy and its files removed");
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0 && !(await pathThere(filesDir(linkId, S1))), 8000, "copy and its files removed");
   });
 
   test("副本这一轮刚推上去、还没传产出时会话被改成留在本地 → 这一轮的产出一份都不传", async () => {
@@ -1473,7 +1473,6 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
   }
 
   const intentsFile = (): string => join(dirname(h.configPath), "remote-unlinks.json");
-  const exists = async (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
 
   test("收回的评论第一次没写进本机盘：重试不当成已经收下、不请助手删；盘好了才删，重开读得到", async () => {
     const linkId = await twoShared();
@@ -1669,20 +1668,20 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     try {
       await h.mirror.stop();
       await mirror.onWorkspaceRemoved(WS_SHARED);
-      assert.ok(await exists(intentsFile()));
+      assert.ok(await pathThere(intentsFile()));
       assert.equal(await readFile(h.configPath, "utf8"), "{ not json");
       assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(intentsFile())), "日志里说记在哪");
       interconnect.set(true);
       await sleep(300);
       assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "remote.json 还坏着：什么都不删，意图留着");
-      assert.ok(await exists(intentsFile()));
+      assert.ok(await pathThere(intentsFile()));
       interconnect.set(false);
       await writeFile(h.configPath, good);
       interconnect.set(true);
       await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
       await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link record dropped");
-      assert.ok(!(await exists(intentsFile())), "意图同 remote.json 里那条一起去掉");
+      assert.ok(!(await pathThere(intentsFile())), "意图同 remote.json 里那条一起去掉");
     } finally {
       warned.mock.restore();
       await mirror.stop();
@@ -1707,10 +1706,10 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       h.muted = true;
       await h.store.remove(S1);
       mirror.onRemoved(S1);
-      await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
+      await waitFor(async () => pathThere(intentsFile()), 4000, "intent recorded");
       await writeFile(h.configPath, good);
       interconnect.set(true);
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await exists(intentsFile())), 8000, "link removed, and the intent with it");
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await pathThere(intentsFile())), 8000, "link removed, and the intent with it");
       assert.deepEqual(await sessionsOnCloud(linkId), []);
       await h.store.ensureSession(meta(S2, WS_PRIVATE));
       await h.store.record(S2, userItem("后来共享的"));
@@ -1720,7 +1719,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       interconnect.set(true);
       await sleep(300);
       assert.equal((await loadRemoteConfig(h.configPath))?.links.find((link) => link.localWorkspaceId === sessionLinkKey(S2))?.pendingUnlink, false);
-      assert.ok(!(await exists(intentsFile())), "补过了：那条旧意图丢掉");
+      assert.ok(!(await pathThere(intentsFile())), "补过了：那条旧意图丢掉");
     } finally {
       h.muted = false;
       warned.mock.restore();
@@ -1742,13 +1741,13 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
       await sleep(300);
       assert.deepEqual(h.calls.slice(since), []);
-      assert.ok(await exists(intentsFile()), "意图记在旁边");
+      assert.ok(await pathThere(intentsFile()), "意图记在旁边");
       assert.equal(await readFile(h.configPath, "utf8"), "{ not json", "坏的那份不动");
       await writeFile(h.configPath, good);
       await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
       assert.ok(!h.calls.slice(since).includes("mirror-push"));
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await exists(intentsFile())), 8000, "link record and intent dropped");
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await pathThere(intentsFile())), 8000, "link record and intent dropped");
     } finally {
       warned.mock.restore();
     }
@@ -1767,7 +1766,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       await first.start();
       const since = h.calls.length;
       await first.onWorkspaceRemoved(WS_SHARED);
-      assert.ok(await exists(intentsFile()));
+      assert.ok(await pathThere(intentsFile()));
       await first.stop();
       assert.deepEqual(h.calls.slice(since), []);
       await writeFile(h.configPath, good);
@@ -1797,7 +1796,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     const failed = mock.method(console, "error", () => undefined);
     try {
       await h.store.remove(S1);
-      await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
+      await waitFor(async () => pathThere(intentsFile()), 4000, "intent recorded");
       assert.ok((await sessionsOnCloud(linkId)).includes(S1), "坏着的时候不删");
       await writeFile(h.configPath, good);
       await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "no empty link left behind");
@@ -1907,7 +1906,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     let second: MirrorService | null = null;
     try {
       await first.start();
-      assert.ok(await exists(intentsFile()), "remote.json 不在：意图留着");
+      assert.ok(await pathThere(intentsFile()), "remote.json 不在：意图留着");
       await first.stop();
       await writeFile(h.configPath, good);
       second = another(h.store);

@@ -132,7 +132,7 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
       "const dir = process.argv[2];",
       'mkdirSync(join(dir, "build"), { recursive: true });',
       'const stop = join(dir, ".stop");',
-      "while (!existsSync(stop)) await new Promise((done) => setTimeout(done, 10));",
+      "while (!existsSync(stop) && existsSync(dir)) await new Promise((done) => setTimeout(done, 10));",
       'writeFileSync(join(dir, "build", "main.log"), "Output written on build/main.pdf (2 pages, 9 bytes).\\n");',
       'writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 fake\\n");',
     ]);

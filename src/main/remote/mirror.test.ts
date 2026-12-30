@@ -15,7 +15,7 @@ import { MirrorService } from "./mirror.ts";
 import { INTERCONNECT_OFF_DETAIL, createInterconnectSwitch, gateExecutor, type InterconnectSwitchControl } from "./interconnect-switch.ts";
 import { mirrorLine } from "./mirror-transform.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, pathThere, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 /** 构造参数里的两样（mirror.ts 不为测试导出类型） */
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
@@ -2820,7 +2820,7 @@ describe("共享上传：单独共享一条会话（不经本机工作区）", {
       h.offline = false;
       await waitFor(async () => (await linksOnCloud()).length === 0, 8000, "the recorded link is put back and deleted");
       await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && h.views.length === 0, 8000, "nothing left locally");
-      await waitFor(async () => readFile(join(dirname(h.configPath), "remote-unlinks.json"), "utf8").then(() => false, () => true), 8000, "intent dropped");
+      await waitFor(async () => !(await pathThere(join(dirname(h.configPath), "remote-unlinks.json"))), 8000, "intent dropped");
       assert.ok(!h.sent.includes("mirror-push"), "一个字节都不传");
     } finally {
       h.store.setKeepLocal = original;

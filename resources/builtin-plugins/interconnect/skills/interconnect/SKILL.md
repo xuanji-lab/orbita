@@ -41,10 +41,10 @@ It never gets a password, from you or from the user. When a fix needs sudo, a pa
 You may install it into the account's home with `linked_run`:
 
 ```
-curl -fsSL https://claude.ai/install.sh | bash
+{ orbita_t=$(mktemp /tmp/orbita-install.XXXXXX) && curl -fsSL https://claude.ai/install.sh -o $orbita_t && bash $orbita_t; orbita_s=$?; [ -z $orbita_t ] || rm -f $orbita_t; [ $orbita_s -eq 0 ]; }
 ```
 
-That needs no sudo and lands in `~/.local/bin/claude`. Do **not** start `claude` or its login through `linked_run` — signing in needs a browser click only the user can do. Then tell the user to press 「在终端里装 Claude Code」 on the card (it opens claude in a terminal) or to run `claude` in Orbita's terminal and type `/login`. To check whether it is installed, look at the file (`ls -l ~/.local/bin/claude`) rather than running `claude`.
+It downloads the installer to a temporary file first so a failed download fails the command. That needs no sudo and lands in `~/.local/bin/claude`. Do **not** start `claude` or its login through `linked_run` — signing in needs a browser click only the user can do. Then tell the user to press 「在终端里装 Claude Code」 on the card (it opens claude in a terminal) or to run `claude` in Orbita's terminal and type `/login`. To check whether it is installed, look at the file (`ls -l ~/.local/bin/claude`) rather than running `claude`.
 
 ## What these tools do not touch
 

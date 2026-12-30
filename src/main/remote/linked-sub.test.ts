@@ -14,7 +14,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner } from "./runner-install.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, waitTurnEnded, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, waitTurnEnded, pathThere, type TestRig } from "./test-rig.ts";
 
 const ME = { identityId: testPersonId("a") };
 const SAM = { identityId: testPersonId("b") };
@@ -78,13 +78,6 @@ async function start(rig: TestRig, ctx: { workDir: string; runner: string }, ses
     ...ME,
     ...(subAgents === undefined ? {} : { subAgents }),
   });
-}
-
-async function exists(path: string): Promise<boolean> {
-  return readFile(path).then(
-    () => true,
-    () => false,
-  );
 }
 
 async function waitEnd(rig: TestRig, sessionId: string, turnId: string): Promise<void> {
@@ -176,8 +169,8 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await waitEnd(rig, PARENT2, expired.turnId);
       assert.ok(toolNamesOf(model.bodies[1]).includes("linked_subsession"));
       assert.match(model.bodies[2] ?? "", /sign-in on this computer is not usable/);
-      assert.equal(await exists(join(rig.root, "claude-argv.txt")), false, "Claude Code never ran");
-      assert.equal(await exists(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
+      assert.equal(await pathThere(join(rig.root, "claude-argv.txt")), false, "Claude Code never ran");
+      assert.equal(await pathThere(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
     } finally {
       await model.close();
       await rig.cleanup();
@@ -202,7 +195,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await waitEnd(rig, PARENT, parent.turnId);
       const after = (await listed(rig, ctx.helper)).find((session) => session.id === child?.id);
       assert.equal(after?.sub?.state, "stopped");
-      assert.equal(await exists(join(rig.home, ".orbita-shared", "runs", child?.id ?? "?", `${(await readSubs(rig, PARENT))[0]?.turnId ?? "?"}.pid`)), false, "the sub-session's turn is gone");
+      assert.equal(await pathThere(join(rig.home, ".orbita-shared", "runs", child?.id ?? "?", `${(await readSubs(rig, PARENT))[0]?.turnId ?? "?"}.pid`)), false, "the sub-session's turn is gone");
       const next = await start(rig, ctx, PARENT, "刚才那个呢", model.url, [CLAUDE]);
       assert.ok(next.started);
       await waitEnd(rig, PARENT, next.turnId);
@@ -311,7 +304,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
           callHelper(rig.exec, "local", ctx.helper, { cmd: "sub-start", args: { parentId: PARENT2, agent: "claude-code", task: "t" } }),
           (error: unknown) => error instanceof HelperCallError && error.code === "no-login",
         );
-        assert.equal(await exists(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
+        assert.equal(await pathThere(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
         release();
         await waitEnd(rig, PARENT2, fifth.turnId);
       } finally {
@@ -344,7 +337,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await assert.rejects(call("sub-start", { parentId: PARENT2, agent: "claude-code", task: "t" }), code("not-found"), "not a session Orbita runs here");
       await assert.rejects(call("sub-start", { parentId: PARENT, agent: "codex", task: "t" }), code("invalid"), "only listed agents");
       await assert.rejects(call("sub-start", { parentId: PARENT, agent: "claude-code", task: "t", continue: "cccccccc-3333-4333-8333-cccccccccccc" }), code("not-found"), "continue only what this parent started");
-      assert.equal(await exists(join(rig.root, "claude-argv.txt")), false, "none of these started anything");
+      assert.equal(await pathThere(join(rig.root, "claude-argv.txt")), false, "none of these started anything");
 
       const sub = await call("sub-start", { parentId: PARENT, agent: "claude-code", task: "会出错的活" });
       await waitListed(rig, ctx.helper, sub.sessionId, (session) => session.sub !== undefined && session.sub.state !== "running", "the sub-session ended");
@@ -387,11 +380,11 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       release();
       await waitEnd(rig, PARENT, parent.turnId);
       const subFile = join(rig.home, ".claude", "projects", "-proj", `${sub.sessionId}.jsonl`);
-      await waitFor(() => exists(subFile), 10_000, "the sub-session wrote its file");
+      await waitFor(() => pathThere(subFile), 10_000, "the sub-session wrote its file");
 
       await assert.rejects(call("session-delete", { sessionId: PARENT, ...ME }), code("running"), "a sub-session still runs: stop it first");
       await assert.rejects(call("session-delete", { sessionId: sub.sessionId, ...ME }), code("invalid"), "a sub-session is not deleted on its own");
-      assert.ok(await exists(join(rig.home, ".orbita-shared", "agent", PARENT, "subs.json")));
+      assert.ok(await pathThere(join(rig.home, ".orbita-shared", "agent", PARENT, "subs.json")));
 
       const stopped = await stopTurn(rig.exec, "local", { sessionId: sub.sessionId, turnId: sub.turnId, ...ME });
       assert.equal(stopped.stopped, true);
@@ -399,14 +392,14 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       const ids = (await listed(rig, ctx.helper)).map((session) => session.id);
       assert.ok(!ids.includes(PARENT) && !ids.includes(sub.sessionId), JSON.stringify(ids));
       for (const gone of [subFile, join(rig.home, ".orbita-shared", "runs", sub.sessionId), join(rig.home, ".orbita-shared", "agent", PARENT)]) {
-        assert.equal(await exists(gone).then((there) => there || readdir(gone).then(() => true, () => false)), false, gone);
+        assert.equal(await pathThere(gone).then((there) => there || readdir(gone).then(() => true, () => false)), false, gone);
       }
 
       await call("session-restore", { sessionId: PARENT, ...ME });
       const back = await listed(rig, ctx.helper);
       assert.ok(back.some((session) => session.id === PARENT));
       assert.equal(back.find((session) => session.id === sub.sessionId)?.sub?.state, "stopped", "the sub-session is back with its record");
-      assert.ok(await exists(subFile));
+      assert.ok(await pathThere(subFile));
     } finally {
       release();
       await model.close();
@@ -416,7 +409,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
 });
 
 test("守门：子会话的测试不拿「还没出现」当「已经结束」——等结束走 waitTurnEnded、等名单里的状态走 waitListed", () => {
-  const absentPid = /waitFor\(\s*async \(\) => !\(await exists\([^)]*\.pid/;
+  const absentPid = /waitFor\(\s*async \(\) => !\(await (?:exists|pathThere)\([^)]*\.pid/;
   const absentState = /waitFor\(\s*async \(\) => \(await listed\(/;
   for (const file of ["./linked-sub.test.ts", "./linked-sub-index.test.ts"]) {
     const source = readSource(new URL(file, import.meta.url));
@@ -425,6 +418,6 @@ test("守门：子会话的测试不拿「还没出现」当「已经结束」�
     assert.deepEqual(lines.filter((line) => absentState.test(line)), [], `${file}：名单里找不到时 ?.sub?.state 是 undefined，会被当成满足`);
   }
   const call = ["await wait", "For(async () => "].join("");
-  assert.match(`${call}!(await exists(join(runs, \`\${t}.pid\`))), 1, "x");`, absentPid);
+  assert.match(`${call}!(await pathThere(join(runs, \`\${t}.pid\`))), 1, "x");`, absentPid);
   assert.match(`${call}(await listed(rig, h)).find((s) => s.id === id)?.sub?.state !== "running", 1, "x");`, absentState);
 });

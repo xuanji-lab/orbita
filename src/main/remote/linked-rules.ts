@@ -160,7 +160,7 @@ export function listText(all: readonly LinkedComputerFacts[], words: LinkWords):
     const lines = [`- ${computer.name}${computer.team === null ? "" : ` · team ${computer.team}`}`];
     if (computer.account !== null) lines.push(`  team account: ${computer.account}`);
     lines.push(`  system: ${OS_NAME[computer.os]}`);
-    lines.push(`  line in use: ${computer.line.kind === null ? "" : `${LINE_NAME[computer.line.kind]} · `}${computer.line.address}`);
+    lines.push(`  line in use: ${computer.line.kind === null ? "" : `${LINE_NAME[computer.line.kind]} · `}${oneLineName(computer.line.address)}`);
     lines.push(`  links: ${computer.links.links.map((link) => `${words.linkName[link.id]}: ${words.linkState[link.state]}`).join("; ")} (${String(computer.links.okCount)}/5)`);
     const first = firstLinkSentence(computer.links, computer.name, computer.account, words);
     if (first !== null) lines.push(`  not in place — ${words.linkName[first.link]}: ${first.sentence}`);

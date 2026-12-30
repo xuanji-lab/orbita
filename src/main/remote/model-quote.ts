@@ -1,7 +1,9 @@
-/** JSON.stringify 不转义的、模型会当成换行或会倒转显示的几种字：行 / 段分隔符、改写文字方向的控制符 */
-const UNSAFE = /[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+import { replaceModelUnsafe } from "../../shared/name-chars.ts";
 
-/** 别人写的字符串（标题、电脑名、工作区名、型号）引给模型：JSON 字符串，外加上面那几种写成 \u 转义 */
+/**
+ * 别人写的字符串（标题、电脑名、工作区名、型号）引给模型：JSON 字符串；JSON.stringify 不转义、而 name-chars.ts 那张表里有的字
+ * （C1 控制字符、行 / 段分隔符、方向控制符与方向记号）再写成 \u 转义
+ */
 export function quoted(text: string): string {
-  return JSON.stringify(text).replace(UNSAFE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return replaceModelUnsafe(JSON.stringify(text), (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }

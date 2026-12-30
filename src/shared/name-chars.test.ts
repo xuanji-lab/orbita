@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { hasRefusedNameChar, oneLineName } from "./name-chars.ts";
+import { hasRefusedNameChar, oneLineName, oneLinePath, oneRow } from "./name-chars.ts";
+import { assertModelSafe, FORGED, MODEL_UNSAFE_CHARS } from "./model-unsafe.test-util.ts";
 import { isCloudComputerName, isCloudSetNameArgs, isNewPersonName, isPersonName, isSharedWorkspaceName, personNameProblem } from "./remote-setup.ts";
 import { isTeamCreateArgs, isTeamName } from "./remote-team.ts";
 
@@ -43,5 +44,24 @@ describe("名字里不收的字", () => {
       assert.equal(isCloudComputerName(good), true);
       assert.equal(isSharedWorkspaceName(good), true);
     }
+  });
+});
+
+describe("给模型看的字只有一张表：oneLineName、oneLinePath、oneRow 逐字过一遍", () => {
+  test("表里的每个字（含 ALM、LRM、RLM 与 C1）：名字里换成空格、路径里换成 U+FFFD、一行里换成空格", () => {
+    for (const char of MODEL_UNSAFE_CHARS) {
+      const code = char.charCodeAt(0).toString(16);
+      assert.equal(oneLineName(`a${char}b`), "a b", code);
+      assert.equal(oneLinePath(`/w/a${char}b`), "/w/a\uFFFDb", code);
+      assertModelSafe(oneLineName(`x${char}${FORGED}`), `oneLineName ${code}`);
+      assertModelSafe(oneLinePath(`x${char}${FORGED}`), `oneLinePath ${code}`);
+      assertModelSafe(oneRow(`x${char}${FORGED}`, 1000), `oneRow ${code}`);
+    }
+  });
+
+  test("oneRow：多行收成一行，截到 max 个字，不把一个 emoji 劈成两半", () => {
+    assert.equal(oneRow(`boom\n${FORGED}\r\n- s8`, 1000), `boom ${FORGED} - s8`);
+    assert.equal(oneRow("abcdef", 3), "abc");
+    assert.equal(oneRow("a\u{1F469}b", 2), "a\u{1F469}");
   });
 });

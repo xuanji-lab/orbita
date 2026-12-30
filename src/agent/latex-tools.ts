@@ -482,7 +482,7 @@ function render(result: LatexResult, budget: ReplyBudget): string {
     if (budget.layout) {
       for (const issue of layouts.slice(0, MAX_LAYOUT_SHOWN)) {
         const where = whereOf(issue);
-        lines.push(`- ${where}${clip(issue.message.replace(/\s+/g, " "), MAX_MESSAGE_CHARS)}`);
+        lines.push(`- ${where}${clip(oneLineName(issue.message), MAX_MESSAGE_CHARS)}`);
       }
     }
   }
