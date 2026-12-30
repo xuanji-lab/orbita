@@ -18,8 +18,9 @@ import type { RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessio
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { NO_NOTES } from "./notes.ts";
-import { POSIX_ONLY, sleep, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, pathThere, sleep, waitFor } from "./test-rig.ts";
 import {
+  HELPER_WAIT_MS,
   CLOUD_WS,
   CLOUD_WS_OTHER,
   HOST,
@@ -38,6 +39,7 @@ import {
   userItem,
   viewOf,
   type ScenarioApp,
+  orAbsent,
 } from "./scenario-rig.test-util.ts";
 
 const COMPUTER = "Lab box";
@@ -112,7 +114,7 @@ async function nowhere(app: ScenarioApp, id: string, what: string): Promise<void
 }
 
 const linksOnCloud = async (app: ScenarioApp): Promise<string[]> =>
-  (await readdir(join(app.rig.home, ".orbita-shared", "mirrors")).catch(() => [] as string[])).filter((name) => !name.startsWith(".")).sort();
+  (await orAbsent(readdir(join(app.rig.home, ".orbita-shared", "mirrors")), [] as string[])).filter((name) => !name.startsWith(".")).sort();
 
 const ANCHOR: NoteAnchor = { turn: 1, role: "user", text: "评论的锚", before: "", after: "" };
 
@@ -124,7 +126,7 @@ async function postOnCopy(app: ScenarioApp, linkId: string, cloudWorkspaceId: st
 
 /** 互联电脑上 notes.jsonl 里挂在这条关联上的评论 id */
 async function notesOnCloud(app: ScenarioApp, linkId: string): Promise<string[]> {
-  const text = await readFile(join(app.rig.home, ".orbita-shared", "notes.jsonl"), "utf8").catch(() => "");
+  const text = await orAbsent(readFile(join(app.rig.home, ".orbita-shared", "notes.jsonl"), "utf8"), "");
   return text
     .split("\n")
     .filter((line) => line.trim() !== "")
@@ -179,7 +181,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       await app.store.ensureSession(meta(S1, WS_SHARED, app.work));
       await app.store.record(S1, userItem("共享着的"));
       const linkId = await linkWorkspace(app, WS_SHARED);
-      await waitFor(async () => (await sessionsOnCloud(app, linkId)).includes(S1), 10_000, "uploaded");
+      await waitFor(async () => (await sessionsOnCloud(app, linkId)).includes(S1), HELPER_WAIT_MS, "uploaded");
       await settled(app, linkId, "normal");
       await sameEverywhere(app, S1, "own link");
     });
@@ -193,7 +195,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       await app.store.record(S2, userItem("被引用的"));
       const linkId = await linkWorkspace(app, WS_SHARED);
       assert.deepEqual(await app.mirror.openOnSend(S1, [S2]), [S2]);
-      await waitFor(async () => (await sessionsOnCloud(app, linkId)).includes(S2), 10_000, "referred copy uploaded");
+      await waitFor(async () => (await sessionsOnCloud(app, linkId)).includes(S2), HELPER_WAIT_MS, "referred copy uploaded");
       await settled(app, linkId, "normal");
       await sameEverywhere(app, S2, "through another session's link");
     });
@@ -208,7 +210,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       const single = await linkSingle(app, S1);
       const workspace = await linkWorkspace(app, WS_SHARED);
       assert.deepEqual(await app.mirror.openOnSend(S1, [S2]), [S2]);
-      await waitFor(async () => (await placesOnCloud(app, S2)).length > 0, 10_000, "referred copy uploaded");
+      await waitFor(async () => (await placesOnCloud(app, S2)).length > 0, HELPER_WAIT_MS, "referred copy uploaded");
       await settled(app, single, "single");
       await settled(app, workspace, "workspace");
       await sameEverywhere(app, S1, "the referrer itself");
@@ -225,7 +227,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       const shared = await linkWorkspace(app, WS_SHARED);
       const own = await linkWorkspace(app, WS_PRIVATE, CLOUD_WS_OTHER);
       await app.mirror.openOnSend(S1, [S2]);
-      await waitFor(async () => (await sessionsOnCloud(app, own)).includes(S2), 10_000, "own copy uploaded");
+      await waitFor(async () => (await sessionsOnCloud(app, own)).includes(S2), HELPER_WAIT_MS, "own copy uploaded");
       await settled(app, shared, "shared");
       await settled(app, own, "own");
       await sameEverywhere(app, S2, "own link and referred");
@@ -238,7 +240,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       await app.store.record(S1, userItem("两处都有"));
       const single = await linkSingle(app, S1, CLOUD_WS_OTHER);
       const workspace = await linkWorkspace(app, WS_SHARED);
-      await waitFor(async () => (await placesOnCloud(app, S1)).length === 2, 10_000, "both copies uploaded");
+      await waitFor(async () => (await placesOnCloud(app, S1)).length === 2, HELPER_WAIT_MS, "both copies uploaded");
       await settled(app, single, "single");
       await settled(app, workspace, "workspace");
       await sameEverywhere(app, S1, "before removal: two places");
@@ -246,7 +248,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       const onWorkspace = await postOnCopy(app, workspace, CLOUD_WS, S1, "工作区那份上的");
 
       assert.deepEqual(await app.mirror.unlink({ localWorkspaceId: sessionLinkKey(S1) }), { ok: true, deleted: true });
-      await waitFor(async () => viewOf(app, single) === undefined, 10_000, "single link gone");
+      await waitFor(async () => viewOf(app, single) === undefined, HELPER_WAIT_MS, "single link gone");
       await sameEverywhere(app, S1, "after stopping the single share");
       assert.deepEqual(await placesOnCloud(app, S1), [workspace]);
       assert.deepEqual((await app.localComments.list(S1)).map((entry) => entry.id), [onSingle], "the comment on the removed copy is on this computer; the other copy's stays there");
@@ -254,7 +256,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       assert.deepEqual(await notesOnCloud(app, single), []);
 
       assert.deepEqual(await app.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
-      await waitFor(async () => app.views.length === 0, 10_000, "workspace link gone");
+      await waitFor(async () => app.views.length === 0, HELPER_WAIT_MS, "workspace link gone");
       await nowhere(app, S1, "after stopping the workspace share");
       assert.deepEqual((await app.localComments.list(S1)).map((entry) => entry.id).sort(), [onSingle, onWorkspace].sort(), "both comments home, each once");
       assert.deepEqual(await linksOnCloud(app), []);
@@ -268,7 +270,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       const workspace = await linkWorkspace(app, WS_SHARED);
       await settled(app, workspace, "workspace");
       const single = await linkSingle(app, S4);
-      await waitFor(async () => (await sessionsOnCloud(app, single)).includes(S4), 10_000, "single copy uploaded");
+      await waitFor(async () => (await sessionsOnCloud(app, single)).includes(S4), HELPER_WAIT_MS, "single copy uploaded");
       await settled(app, single, "single");
       await sameEverywhere(app, S4, "single only");
       await app.localComments.post({ sessionId: S4, text: "只有我看得到的", anchor: ANCHOR });
@@ -287,7 +289,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       assert.deepEqual(uploadedTo, [localKeyOf(app, single)], "the private comment goes to the one place the copy is");
 
       await changeChatShare(app.store, currentLinkId, onChatShare, S4, null);
-      await waitFor(async () => (await placesOnCloud(app, S4)).length === 0, 10_000, "copy removed once taken out (taking out = keep local)");
+      await waitFor(async () => (await placesOnCloud(app, S4)).length === 0, HELPER_WAIT_MS, "copy removed once taken out (taking out = keep local)");
       await settled(app, workspace, "workspace after the chat moved out");
       await nowhere(app, S4, "chat taken out");
       assert.deepEqual(askedFrom, [localKeyOf(app, single) ?? sessionLinkKey(S4)], "taking out takes back from the place the copy was, once");
@@ -301,7 +303,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       await app.store.ensureSession(meta(S2, WS_SHARED, app.work));
       await app.store.record(S2, userItem("工作区里照常共享的"));
       const workspace = await linkWorkspace(app, WS_SHARED);
-      await waitFor(async () => (await sessionsOnCloud(app, workspace)).includes(S2), 10_000, "workspace copy uploaded");
+      await waitFor(async () => (await sessionsOnCloud(app, workspace)).includes(S2), HELPER_WAIT_MS, "workspace copy uploaded");
       await settled(app, workspace, "workspace");
       await nowhere(app, S1, "kept local, before");
       const before = await readFile(app.configPath, "utf8");
@@ -329,8 +331,8 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       await writeFile(app.configPath, before);
       app.offline = false;
       await app.boot();
-      await waitFor(async () => !(await linksOnCloud(app)).includes(left[0] ?? "?"), 10_000, "the abandoned link is deleted at the next start");
-      await waitFor(async () => readFile(join(dirname(app.configPath), "remote-unlinks.json"), "utf8").then(() => false, () => true), 10_000, "intent dropped");
+      await waitFor(async () => !(await linksOnCloud(app)).includes(left[0] ?? "?"), HELPER_WAIT_MS, "the abandoned link is deleted at the next start");
+      await waitFor(async () => !(await pathThere(join(dirname(app.configPath), "remote-unlinks.json"))), HELPER_WAIT_MS, "intent dropped");
       await settled(app, workspace, "workspace after restart");
       await nowhere(app, S1, "after the next start");
       await sameEverywhere(app, S2, "the workspace session is untouched");

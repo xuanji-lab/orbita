@@ -8,6 +8,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { POSIX_ONLY, waitFor } from "./test-rig.ts";
 import {
+  HELPER_WAIT_MS,
   S1,
   WS_SHARED,
   cloudOutputNames,
@@ -37,7 +38,7 @@ async function shared(): Promise<{ app: ScenarioApp; linkId: string }> {
   for (const record of wroteOutput(join(app.work, "report.md"), "写好了 report.md")) await app.store.record(S1, record);
   for (const record of wroteOutput(join(app.work, "plot.png"), "画好了 plot.png")) await app.store.record(S1, record);
   const linkId = await linkWorkspace(app, WS_SHARED);
-  await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "plot.png,report.md", 10_000, "both outputs on the linked computer");
+  await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "plot.png,report.md", HELPER_WAIT_MS, "both outputs on the linked computer");
   await settled(app, linkId, "normal");
   return { app, linkId };
 }
@@ -48,7 +49,7 @@ async function quietAfter(app: ScenarioApp, linkId: string, reconcile: () => Pro
   await reconcile();
   await waitFor(
     async () => app.requests.slice(since).some((request) => request.cmd === "mirror-state") && viewOf(app, linkId)?.state === "synced" && viewOf(app, linkId)?.syncedAt !== null,
-    10_000,
+    HELPER_WAIT_MS,
     `${what}: the reconcile ran to the end`,
   );
   assert.deepEqual(fileWrites(app.requests.slice(since)), [], `${what}: the reconcile itself re-sends no output`);

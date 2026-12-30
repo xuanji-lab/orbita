@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,7 @@ import { RemoteChatService } from "../remote/chat-service.ts";
 import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
+import { HELPER_WAIT_MS, orAbsent } from "../remote/scenario-rig.test-util.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
@@ -95,6 +96,21 @@ interface Bench {
   cleanup: () => Promise<void>;
 }
 
+const TRACE = process.env["ORBITA_SCENARIO_TRACE"] === "1";
+
+/** 那边 runs/ 里每个文件的 mtime（毫秒）：start 回话之后那一轮到底起没起、几时起的 */
+async function runsTimes(home: string): Promise<string[]> {
+  const root = join(home, ".orbita-shared", "runs");
+  const out: string[] = [];
+  for (const sid of await readdir(root).catch(() => [] as string[])) {
+    for (const name of await readdir(join(root, sid)).catch(() => [] as string[])) {
+      const info = await stat(join(root, sid, name)).catch(() => null);
+      if (info !== null) out.push(`${String(Math.round(info.mtimeMs))} runs/${sid.slice(0, 8)}/${name}`);
+    }
+  }
+  return out.sort();
+}
+
 async function makeBench(): Promise<Bench> {
   const rig = await makeTestRig();
   const local = await mkdtemp(join(realpathSync(tmpdir()), "orbita-s6-"));
@@ -108,7 +124,15 @@ async function makeBench(): Promise<Bench> {
   const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: ME_ID, name: "Alex" } }], links: [] } as RemoteConfig;
   const startReply = { current: "normal" as StartReply };
   const askLost = { current: false };
-  const exec = async (request: SshExecRequest): Promise<SshExecResult> => {
+  const trace: string[] = [];
+  const traced = async (cmd: string, run: () => Promise<SshExecResult>): Promise<SshExecResult> => {
+    const at = Date.now();
+    const result = await run();
+    if (TRACE) trace.push(`${String(at)} +${String(Date.now() - at)}ms ${cmd} ${String(result.code)} ${result.stdout.slice(0, 160).replace(/\s+/g, " ")}`);
+    return result;
+  };
+  const exec = async (request: SshExecRequest): Promise<SshExecResult> => traced(helperRequestOf(request)?.cmd ?? "-", () => send(request));
+  const send = async (request: SshExecRequest): Promise<SshExecResult> => {
     const call = helperRequestOf(request);
     if (call?.cmd === "start" && startReply.current === "never-sent") return TRANSPORT_LOST;
     if (call?.cmd === "start" && startReply.current === "lost") {
@@ -184,10 +208,11 @@ async function makeBench(): Promise<Bench> {
     view: async () => (await service.views(PARENT))[0],
     cleanup: async () => {
       watcher?.stop();
+      if (TRACE) process.stderr.write(`${[...trace, ...(await runsTimes(rig.home))].map((line) => `[s6-trace] ${line}`).join("\n")}\n`);
       await waitFor(async () => {
-        const text = await readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8").catch(() => "");
+        const text = await orAbsent(readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8"), "");
         return text.split('"kind": "turn"').length >= text.split('"kind": "start"').length;
-      }, 10_000, "every turn on the linked computer wrapped up").catch(() => undefined);
+      }, HELPER_WAIT_MS, "every turn on the linked computer wrapped up").catch(() => undefined);
       await rig.cleanup();
       await rm(local, { recursive: true, force: true });
     },
@@ -239,14 +264,14 @@ async function upToReleasedSecond(bench: Bench): Promise<{ id: string; sessionId
   const view = await bench.view();
   assert.ok(view !== undefined);
   const { id, sessionId } = view;
-  await waitFor(async () => (await endedTurns(bench, sessionId)).length >= 1, 10_000, "send 1 finished there");
+  await waitFor(async () => (await endedTurns(bench, sessionId)).length >= 1, HELPER_WAIT_MS, "send 1 finished there");
   assert.equal((await settle(bench))?.state, "done", "send 1 comes back as done");
   assert.ok(childTexts(bench.events).some((text) => text.includes("ANSWER-ONE")), "send 1's answer was handed back");
   const [first = ""] = await endedTurns(bench, sessionId);
   bench.startReply.current = "lost";
   const second = await bench.service.reply(PARENT, id, "MSG-TWO", "model", undefined);
   assert.equal(second.ok, false, "send 2's reply was lost: not confirmed");
-  await waitFor(async () => (await endedTurns(bench, sessionId)).length >= 2, 10_000, "send 2 really started and finished there");
+  await waitFor(async () => (await endedTurns(bench, sessionId)).length >= 2, HELPER_WAIT_MS, "send 2 really started and finished there");
   const secondTurn = (await endedTurns(bench, sessionId))[1] ?? "";
   bench.askLost.current = true;
   const stopped = await bench.service.handle(PARENT, { action: "stop", handoffId: id });
@@ -268,7 +293,8 @@ async function sendThirdNeverStarted(bench: Bench, id: string): Promise<number> 
 function neverGetsSecondAnswer(bench: Bench, since: number, view: HandoffView | undefined): void {
   const handed = childTexts(bench.events.slice(since));
   assert.ok(!handed.some((text) => text.includes("ANSWER-TWO")), `send 3 is never answered with send 2's result (handed back: ${JSON.stringify(handed)})`);
-  assert.notEqual(view?.state, "done", `send 3 never started, so it does not come back as done (${JSON.stringify(view)})`);
+  assert.ok(view !== undefined, "the hand-off is still listed");
+  assert.notEqual(view.state, "done", `send 3 never started, so it does not come back as done (${JSON.stringify(view)})`);
 }
 
 describe("S6 · 交接经生产链与真的助手", { skip: POSIX_ONLY }, () => {
@@ -313,7 +339,7 @@ describe("S6 · 交接经生产链与真的助手", { skip: POSIX_ONLY }, () => 
     const view = await b.view();
     assert.ok(view !== undefined);
     const { sessionId } = view;
-    await waitFor(async () => (await endedTurns(b, sessionId)).length >= 1, 10_000, "the turn ran there");
+    await waitFor(async () => (await endedTurns(b, sessionId)).length >= 1, HELPER_WAIT_MS, "the turn ran there");
     const [turnId = ""] = await endedTurns(b, sessionId);
     const runs = join(b.rig.home, ".orbita-shared", "runs", sessionId);
     assert.ok((await readdir(runs)).includes(`${turnId}.started`), "precondition: .started is there");
@@ -326,6 +352,7 @@ describe("S6 · 交接经生产链与真的助手", { skip: POSIX_ONLY }, () => 
     const old = new Date(Date.now() - 90_000);
     await utimes(join(runs, `${turnId}.json`), old, old);
     const settled = await settle(b);
-    assert.notEqual(settled?.failure?.code, "not-started", `.started outranks the missing start line (${JSON.stringify(settled)})`);
+    assert.ok(settled !== undefined, "the hand-off is still listed");
+    assert.notEqual(settled.failure?.code, "not-started", `.started outranks the missing start line (${JSON.stringify(settled)})`);
   });
 });

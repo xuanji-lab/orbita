@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { SessionRecord } from "../../shared/session.ts";
 import { POSIX_ONLY, waitFor } from "./test-rig.ts";
 import {
+  HELPER_WAIT_MS,
   FsFaults,
   S1,
   S2,
@@ -51,8 +52,8 @@ async function normal(): Promise<World> {
   await app.store.ensureSession(meta(S2, WS_SHARED, app.work));
   await app.store.record(S2, userItem("二"));
   const linkId = await linkWorkspace(app, WS_SHARED);
-  await waitFor(async () => (await inSync(app, linkId, S1)) && (await inSync(app, linkId, S2)), 10_000, "both copies uploaded");
-  await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "report.md", 10_000, "the output listed on the linked computer");
+  await waitFor(async () => (await inSync(app, linkId, S1)) && (await inSync(app, linkId, S2)), HELPER_WAIT_MS, "both copies uploaded");
+  await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "report.md", HELPER_WAIT_MS, "the output listed on the linked computer");
   await settled(app, linkId, "normal");
   const log = join(app.sessionsDir, `${S1}.jsonl`);
   faults.watch(log);
@@ -73,11 +74,12 @@ async function heldBack(world: World, call: string, copyBefore: string, since: n
   assert.equal((await cloudCopy(app, linkId, S1))?.text, copyBefore, `${call}: S1's copy untouched`);
   assert.ok(await inSync(app, linkId, S2), `${call}: the other session synced`);
   const view = viewOf(app, linkId);
-  assert.notEqual(view?.state, "syncing", `${call}: the link is not left syncing (${JSON.stringify(view)})`);
-  assert.equal(view?.pendingSessions, 0, `${call}: the pending count does not include S1`);
+  assert.ok(view !== undefined, `${call}: the link is listed`);
+  assert.notEqual(view.state, "syncing", `${call}: the link is not left syncing (${JSON.stringify(view)})`);
+  assert.equal(view.pendingSessions, 0, `${call}: the pending count does not include S1`);
   assert.equal(world.faults.stillOpen(world.log), 0, `${call}: no handle on S1's log left open`);
   if (named) await skippedNamed(world, call);
-  else assert.equal(view?.unreadableLogs, undefined, `${call}: a log that is known gone is not named as unreadable`);
+  else assert.equal(view.unreadableLogs, undefined, `${call}: a log that is known gone is not named as unreadable`);
 }
 
 const SKIPPED_FILE = `sessions/${S1.slice(0, 8)}….jsonl`;
@@ -96,14 +98,15 @@ async function skippedNamed(world: World, call: string): Promise<void> {
 async function recovered(world: World): Promise<void> {
   const { app, linkId } = world;
   await syncNow(world);
-  await waitFor(async () => inSync(app, linkId, S1), 10_000, "S1 uploaded by the first ordinary sync after the repair");
+  await waitFor(async () => inSync(app, linkId, S1), HELPER_WAIT_MS, "S1 uploaded by the first ordinary sync after the repair");
   assert.deepEqual(await cloudOutputNames(app, linkId, S1), ["report.md"], "S1's output still there after the repair");
   await settled(app, linkId, "after the repair");
   assert.equal(viewOf(app, linkId)?.pendingSessions, 0);
   assert.equal(world.faults.stillOpen(world.log), 0, "no handle left open after the repair");
   const view = viewOf(app, linkId);
-  assert.equal(view?.unreadableLogs, undefined, "after the repair nothing is named as skipped");
-  assert.deepEqual(view === undefined ? [] : (await renderedShare(view)).en.local, [], "and no line says so");
+  assert.ok(view !== undefined, "after the repair the link is listed");
+  assert.equal(view.unreadableLogs, undefined, "after the repair nothing is named as skipped");
+  assert.deepEqual((await renderedShare(view)).en.local, [], "and no line says so");
 }
 
 /** break_ 之后同步两次、修好、同步一次；break_ 返回修好的办法 */
@@ -114,7 +117,7 @@ async function walk(world: World, break_: () => Promise<() => Promise<void>>, na
   const repair = await break_();
   await app.store.record(S2, userItem("二之后"));
   await syncNow(world);
-  await waitFor(async () => inSync(app, linkId, S2), 10_000, "call 1: S2 uploaded");
+  await waitFor(async () => inSync(app, linkId, S2), HELPER_WAIT_MS, "call 1: S2 uploaded");
   await heldBack(world, "call 1", copyBefore, since, named);
   since = app.requests.length;
   await syncNow(world);
@@ -188,7 +191,7 @@ describe("S1 · 一条共享会话的日志读不出来", { skip: POSIX_ONLY }, 
       await app.boot();
       await app.store.record(S2, userItem("重启之后二说的"));
       await syncNow(world);
-      await waitFor(async () => inSync(app, linkId, S2), 10_000, "call 1: S2 uploaded");
+      await waitFor(async () => inSync(app, linkId, S2), HELPER_WAIT_MS, "call 1: S2 uploaded");
       await heldBack(world, "call 1", copyBefore, since);
       since = app.requests.length;
       await syncNow(world);
@@ -215,7 +218,7 @@ describe("S1 · 一条共享会话的日志读不出来", { skip: POSIX_ONLY }, 
         await app.store.commitImportUpdate(S1, records, { recentQueries: [], stats: null, updatedAt: 3000 });
         await app.store.record(S2, userItem("二之后"));
       }, "call 1");
-      await waitFor(async () => inSync(app, linkId, S2), 10_000, "call 1: S2 uploaded");
+      await waitFor(async () => inSync(app, linkId, S2), HELPER_WAIT_MS, "call 1: S2 uploaded");
       await heldBack(world, "call 1", copyBefore, since);
       since = app.requests.length;
       await nextRun(app, linkId, () => app.store.setPinned(S1, true), "call 2");

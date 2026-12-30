@@ -9,6 +9,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { POSIX_ONLY, waitFor } from "./test-rig.ts";
 import {
+  HELPER_WAIT_MS,
   S1,
   S2,
   S3,
@@ -32,6 +33,8 @@ import {
 
 const KID = S4;
 const UNRELATED = S3;
+/** 同一个共享工作区里、这条关联上有副本的另一条：它读不出来时，可能就是被引用那条的引用者 */
+const OTHER_ON_LINK = S3;
 
 const metaPath = (app: ScenarioApp, id: string): string => join(app.sessionsDir, `${id}.meta.json`);
 
@@ -49,8 +52,9 @@ async function assertNamed(app: ScenarioApp, linkId: string, id: string, what: s
 
 async function assertNotNamed(app: ScenarioApp, linkId: string, what: string): Promise<void> {
   const view = viewOf(app, linkId);
-  assert.equal(view?.heldBy, undefined, `${what}: nothing is held back any more (${JSON.stringify(view)})`);
-  assert.deepEqual(view === undefined ? [] : (await renderedShare(view)).en.local, [], `${what}: and no line says so`);
+  assert.ok(view !== undefined, `${what}: the link is listed`);
+  assert.equal(view.heldBy, undefined, `${what}: nothing is held back any more (${JSON.stringify(view)})`);
+  assert.deepEqual((await renderedShare(view)).en.local, [], `${what}: and no line says so`);
 }
 
 async function damage(app: ScenarioApp, id: string): Promise<string> {
@@ -86,7 +90,7 @@ async function parentAndChild(app: ScenarioApp): Promise<string> {
   await app.store.record(KID, userItem("子任务"));
   for (const record of wroteOutput(join(app.work, "old.md"), "写好了 old.md")) await app.store.record(KID, record);
   const linkId = await linkWorkspace(app, WS_SHARED);
-  await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md,old.md", 10_000, "both outputs on the linked computer");
+  await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md,old.md", HELPER_WAIT_MS, "both outputs on the linked computer");
   await settled(app, linkId, "normal");
   return linkId;
 }
@@ -99,7 +103,7 @@ async function referrerAndReferred(app: ScenarioApp): Promise<string> {
   await app.store.record(S2, userItem("被引用的"));
   const linkId = await linkWorkspace(app, WS_SHARED);
   assert.deepEqual(await app.mirror.openOnSend(S1, [S2]), [S2]);
-  await waitFor(async () => (await sessionsOnCloud(app, linkId)).join() === [S1, S2].sort().join(), 10_000, "referred copy uploaded");
+  await waitFor(async () => (await sessionsOnCloud(app, linkId)).join() === [S1, S2].sort().join(), HELPER_WAIT_MS, "referred copy uploaded");
   await settled(app, linkId, "normal");
   return linkId;
 }
@@ -127,33 +131,42 @@ describe("S2 · 一份 .meta.json 读不出来", { skip: POSIX_ONLY }, () => {
           ["call 2", () => app.store.setPinned(S1, true)],
         ] as const) {
           await nextRun(app, linkId, trigger, call);
-          const names = await cloudOutputNames(app, linkId, S1);
-          if (names.includes("old.md")) await assertNamed(app, linkId, UNRELATED, `${call}: old.md is held back`);
+          assert.deepEqual(await cloudOutputNames(app, linkId, S1), ["a.md", "old.md"], `${call}: old.md is held back while it can't be told whose it is`);
+          await assertNamed(app, linkId, UNRELATED, `${call}: old.md is held back`);
         }
         if (how === "修好") await writeFile(metaPath(app, UNRELATED), good);
         else await rm(metaPath(app, UNRELATED));
         await nextRun(app, linkId, () => app.store.record(S1, userItem(`${how}之后`)), "after the repair");
-        await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md", 10_000, "the held-back old output is cleaned without a restart");
+        await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md", HELPER_WAIT_MS, "the held-back old output is cleaned without a restart");
         await assertNotNamed(app, linkId, `${how}: the line goes`);
       });
     });
   }
 
-  test("S2 · 无关的一份坏了（启动时）、引用者改成留在本地 · 扣下的经引用副本点名那份文件 · 第一次、第二次、修好之后收回", async () => {
+  test("S2 · 这条关联上另有一条（可能是引用者）的那份坏了（启动时）、引用者改成留在本地 · 扣下的经引用副本点名那份文件 · 第一次、第二次、修好之后收回", async () => {
     await within(async (app) => {
-      await unrelatedSession(app);
-      const good = await damage(app, UNRELATED);
+      await app.store.ensureSession(meta(OTHER_ON_LINK, WS_SHARED, app.work));
+      await app.store.record(OTHER_ON_LINK, userItem("同一个工作区里的另一条"));
+      await app.store.ensureSession(meta(S1, WS_SHARED, app.work));
+      await app.store.record(S1, userItem("引用者"));
+      await app.store.ensureSession(meta(S2, WS_PRIVATE, app.work));
+      await app.store.record(S2, userItem("被引用的"));
+      const linkId = await linkWorkspace(app, WS_SHARED);
+      assert.deepEqual(await app.mirror.openOnSend(S1, [S2]), [S2]);
+      await waitFor(async () => (await sessionsOnCloud(app, linkId)).join() === [S1, S2, OTHER_ON_LINK].sort().join(), HELPER_WAIT_MS, "all three copies uploaded");
+      await settled(app, linkId, "normal");
+      const good = await damage(app, OTHER_ON_LINK);
       await restart(app);
-      const linkId = await referrerAndReferred(app);
       await nextRun(app, linkId, () => app.store.setKeepLocal(S1, true), "call 1");
-      await waitFor(async () => !(await sessionsOnCloud(app, linkId)).includes(S1), 10_000, "the referrer's own copy taken back");
+      await waitFor(async () => !(await sessionsOnCloud(app, linkId)).includes(S1), HELPER_WAIT_MS, "the referrer's own copy taken back");
       for (const call of ["call 1", "call 2"]) {
-        if (call === "call 2") await syncNow(app);
-        if ((await sessionsOnCloud(app, linkId)).includes(S2)) await assertNamed(app, linkId, UNRELATED, `${call}: the referred copy is held back`);
+        if (call === "call 2") await nextRun(app, linkId, () => syncNow(app), call);
+        assert.deepEqual(await sessionsOnCloud(app, linkId), [S2, OTHER_ON_LINK].sort(), `${call}: the referred copy is held back (and the unreadable one's own copy kept)`);
+        await assertNamed(app, linkId, OTHER_ON_LINK, `${call}: the referred copy is held back`);
       }
-      await writeFile(metaPath(app, UNRELATED), good);
+      await writeFile(metaPath(app, OTHER_ON_LINK), good);
       await syncNow(app);
-      await waitFor(async () => (await sessionsOnCloud(app, linkId)).length === 0, 10_000, "the held-back withdrawal happens without a restart");
+      await waitFor(async () => (await sessionsOnCloud(app, linkId)).join() === OTHER_ON_LINK, HELPER_WAIT_MS, "the held-back withdrawal happens without a restart");
       await assertNotNamed(app, linkId, "repaired: the line goes");
     });
   });
@@ -171,7 +184,7 @@ describe("S2 · 一份 .meta.json 读不出来", { skip: POSIX_ONLY }, () => {
       await rm(metaPath(app, S1));
       await rm(join(app.sessionsDir, `${S1}.jsonl`));
       await syncNow(app);
-      await waitFor(async () => (await sessionsOnCloud(app, linkId)).length === 0, 10_000, "both copies withdrawn once the broken session is gone");
+      await waitFor(async () => (await sessionsOnCloud(app, linkId)).length === 0, HELPER_WAIT_MS, "both copies withdrawn once the broken session is gone");
       await assertNotNamed(app, linkId, "removed: the line goes");
     });
   });
@@ -211,7 +224,7 @@ describe("S2 · 一份 .meta.json 读不出来", { skip: POSIX_ONLY }, () => {
       await writeFile(metaPath(app, KID), good);
       await rm(join(app.work, "old.md"));
       await nextRun(app, linkId, () => app.store.record(S1, userItem("修好之后")), "after the repair");
-      await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md", 10_000, "a deleted output is cleaned once the record reads again, no restart");
+      await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md", HELPER_WAIT_MS, "a deleted output is cleaned once the record reads again, no restart");
       await assertNotNamed(app, linkId, "repaired");
     });
   });
@@ -229,11 +242,12 @@ describe("S2 · 一份 .meta.json 读不出来", { skip: POSIX_ONLY }, () => {
         ["call 2", () => app.store.setPinned(S1, true)],
       ] as const) {
         await nextRun(app, linkId, trigger, call);
-        if ((await cloudOutputNames(app, linkId, S1)).includes("old.md")) await assertNamed(app, linkId, UNRELATED, `${call}: old.md is held back`);
+        assert.deepEqual(await cloudOutputNames(app, linkId, S1), ["a.md", "old.md"], `${call}: old.md is held back while it can't be told whose it is`);
+        await assertNamed(app, linkId, UNRELATED, `${call}: old.md is held back`);
       }
       await writeFile(metaPath(app, UNRELATED), good);
       await nextRun(app, linkId, () => app.store.record(S1, userItem("修好之后")), "after the repair");
-      await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md", 10_000, "the held-back old output is cleaned without a restart");
+      await waitFor(async () => (await cloudOutputNames(app, linkId, S1)).join() === "a.md", HELPER_WAIT_MS, "the held-back old output is cleaned without a restart");
       await assertNotNamed(app, linkId, "repaired");
     });
   });
