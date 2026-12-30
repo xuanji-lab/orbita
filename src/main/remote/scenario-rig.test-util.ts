@@ -473,6 +473,13 @@ export class FsFaults {
     return this.openHandles.get(path)?.size ?? 0;
   }
 
+  /** path 上经 fs/promises 打开的句柄都关上了。正当的读者（摘要按计时落盘时读一段指纹）读完自己会关，只看一瞬间会撞上它；漏掉的永远不归零 */
+  async allClosed(path: string, what: string): Promise<void> {
+    await waitFor(async () => this.stillOpen(path) === 0, HELPER_WAIT_MS, `${what}: every handle on ${path} closed`).catch((error: unknown) => {
+      throw new Error(`${error instanceof Error ? error.message : String(error)} (${String(this.stillOpen(path))} still open)`);
+    });
+  }
+
   restore(): void {
     if (!this.installed) return;
     fsp.open = this.realOpen;
