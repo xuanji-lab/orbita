@@ -17,6 +17,7 @@ import { createPasteGate, inputBytesOf, type PasteGate, type TerminalInput } fro
 
 function deliverInput(terminal: Terminal, terminalId: string, input: TerminalInput, shell: string): void {
   const bytes = inputBytesOf(input, shell);
+  if (bytes === null) return;
   terminal.paste(bytes.paste);
   if (bytes.enter) void api.terminal.input(terminalId, "\r").catch(() => undefined);
 }

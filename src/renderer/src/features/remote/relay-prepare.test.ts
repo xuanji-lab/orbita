@@ -9,6 +9,7 @@ import { zh } from "../../messages-zh.ts";
 import { passwordOffRemote, passwordOffScript, relayPrepareCommand, relayPrepareRemote, relayPrepareScript } from "./relay-prepare.ts";
 import { PASSWORD_OFF_FILE, relayKeyOptions, relaySshdSnippet } from "./route-guide.ts";
 import { childEnv } from "../../../../shared/test-env.test-util.ts";
+import { fitsTerminalLines, longestLineBytes } from "../terminal/terminal-input.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
 const BLOB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
@@ -487,20 +488,22 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
 });
 
 describe("终端里那一行", { skip: process.platform === "win32" }, () => {
-  it("用人自己的账号登录中转站；ssh 端口不是 22 时带 -p；整段在一行里，解出来就是那段", () => {
+  it("用人自己的账号登录中转站；ssh 端口不是 22 时带 -p；一行放不下就折成几行，sh 读出来的参数就是那段，解出来就是那段脚本", () => {
     const text = script();
     const posix = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 2200, text, "posix");
-    ok(posix !== null && !posix.includes("\n"));
-    ok(posix.startsWith("ssh -t -p 2200 -- alex@relay.example.net 'f=$(mktemp) && echo "), posix);
-    ok(posix.endsWith(" | base64 -d > $f && bash $f; rm -f $f'"), posix);
+    ok(posix !== null && posix.startsWith("ssh -t -p 2200 -- alex@relay.example.net \\\n"), posix ?? "");
+    ok(fitsTerminalLines(posix), String(longestLineBytes(posix)));
+    const args = spawnSync("sh", ["-c", `set -- ${posix.slice(4)}; printf '%s\\0' "$@"`], { encoding: "utf8", env: childEnv() }).stdout.split("\0").slice(0, -1);
+    deepStrictEqual(args, ["-t", "-p", "2200", "--", "alex@relay.example.net", relayPrepareRemote(text)]);
     strictEqual(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "posix")?.startsWith("ssh -t -- alex@relay.example.net "), true);
     const b64 = /echo (\S+) \|/.exec(relayPrepareRemote(text))?.[1] ?? "";
     strictEqual(Buffer.from(b64, "base64").toString("utf8"), text);
     const zhText = script("orbita", 2222, zh.cloud.relayPrepare);
     const zh64 = /echo (\S+) \|/.exec(relayPrepareRemote(zhText))?.[1] ?? "";
     strictEqual(Buffer.from(zh64, "base64").toString("utf8"), zhText);
-    ok(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "cmd") !== null);
-    ok(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "powershell") !== null);
+    strictEqual(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "cmd"), null);
+    const powershell = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "powershell");
+    ok(powershell !== null && fitsTerminalLines(powershell));
     ok(bashParses(posix));
   });
 });
