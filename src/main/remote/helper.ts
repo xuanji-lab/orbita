@@ -2058,26 +2058,57 @@ def cmd_start(args):
             pass_fds=(lock_fd,),
         )
     os.close(lock_fd)
+    note_wrapper(runs, turn_id, {"pid": proc.pid, "pgid": proc.pid, "turnId": turn_id, "by": by, "startedAt": payload["startedAt"]})
     follow_sub_turn(home, sid, turn_id, args)
-    # 等包装进程写出 pid 文件（= claude 真的起来了）再回，最多 2 秒
-    pid_path = os.path.join(runs, turn_id + ".pid")
+    return await_turn_start(runs, sid, turn_id, proc, TURN_START_WAIT_SEC)
+
+
+TURN_START_WAIT_SEC = 2
+
+
+def note_wrapper(runs, turn_id, info):
+    # 包装进程报到（.started）之前就记下它的 pid：在跑、能停、tail 不当没起来，都凭它还活着；它报到时整份换掉
+    path = os.path.join(runs, turn_id + ".pid")
+    if os.path.exists(os.path.join(runs, turn_id + ".started")):
+        return
+    temp = path + ".tmp-" + str(os.getpid())
+    try:
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+            json.dump(info, handle)
+        os.link(temp, path)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+
+
+def await_turn_start(runs, sid, turn_id, proc, wait_sec):
+    # 起没起来只凭证据：报到了（.started）是起了；留了 .err、或没报到就退了，是没起来。
+    # 等到时候了包装进程还活着：是起了、只是慢，回合 id 照回，结局走这一轮自己的收尾
+    started_path = os.path.join(runs, turn_id + ".started")
     err_path = os.path.join(runs, turn_id + ".err")
-    deadline = time.time() + 2
-    while time.time() < deadline:
-        if os.path.exists(pid_path) or os.path.exists(os.path.join(runs, turn_id + ".started")):
+    deadline = time.time() + wait_sec
+    while True:
+        if os.path.exists(started_path):
             return {"started": True, "turnId": turn_id}
+        exited = proc.poll() is not None
         if os.path.exists(err_path):
             try:
-                with open(err_path, "r", encoding="utf-8") as handle:
-                    raise HelperError("start-failed", handle.read()[:200])
+                with open(err_path, "r", encoding="utf-8", errors="replace") as handle:
+                    text = handle.read(200)
             except OSError:
-                break
-        if proc.poll() is not None:
-            if os.path.exists(os.path.join(runs, turn_id + ".started")):
+                text = ""
+            raise HelperError("start-failed", text or "the turn failed to start")
+        if exited:
+            if os.path.exists(started_path):
                 return {"started": True, "turnId": turn_id}
-            break
+            raise HelperError("start-failed", "turn failed to start (see runs/" + sid[:8] + ".../" + turn_id + ".log)")
+        if time.time() >= deadline:
+            return {"started": True, "turnId": turn_id}
         time.sleep(0.05)
-    raise HelperError("start-failed", "turn failed to start (see runs/" + sid[:8] + ".../" + turn_id + ".log")
 
 
 def cmd_run(payload_path, lock_fd_text):
@@ -2139,11 +2170,10 @@ def cmd_run(payload_path, lock_fd_text):
                 )
                 # pid 文件回合一结束就删，claude 秒退（如登录失效）时 start 可能来不及看见它而误报 start-failed；这个标记不删，start 认它
                 os.close(open_private(os.path.join(runs, turn_id + ".started"), False))
-                with os.fdopen(open_private(os.path.join(runs, turn_id + ".pid"), False), "w", encoding="utf-8") as handle:
-                    json.dump({
-                        "pid": os.getpid(), "pgid": os.getpgid(0), "claudePid": proc.pid,
-                        "turnId": turn_id, "by": payload["by"], "startedAt": int(started * 1000),
-                    }, handle)
+                write_private_json(os.path.join(runs, turn_id + ".pid"), {
+                    "pid": os.getpid(), "pgid": os.getpgid(0), "claudePid": proc.pid,
+                    "turnId": turn_id, "by": payload["by"], "startedAt": int(started * 1000),
+                })
                 try:
                     # 提示词走 stdin（claude -p 没有位置参数时从 stdin 读），不进 ps
                     proc.communicate(input=payload["prompt"].encode("utf-8"))
@@ -2153,6 +2183,12 @@ def cmd_run(payload_path, lock_fd_text):
                     raise
         except OSError as error:
             error_message = str(error)[:200]
+            if not os.path.exists(os.path.join(runs, turn_id + ".started")):
+                try:
+                    with os.fdopen(open_private(os.path.join(runs, turn_id + ".err"), False), "w", encoding="utf-8") as handle:
+                        handle.write(error_message)
+                except OSError:
+                    pass
     try:
         os.unlink(os.path.join(runs, turn_id + ".pid"))
     except OSError:
@@ -2308,11 +2344,11 @@ def cmd_transcript(args):
     registered = [entry["dir"] for entry in read_workspaces(home)]
     path, cwd = find_session_file(home, sid, registered)
     if path is None:
-        # 刚发话的新会话还没写出会话文件（通常几百毫秒）：账本里有它 60 秒内的 start 就回空记录 + 活回合，不闪「读不出来」
+        # 刚发话的新会话还没写出会话文件（通常几百毫秒）：这一轮还活着、或账本里有它 60 秒内的 start，就回空记录 + 活回合，不闪「读不出来」
         turns = ledger_turns(home, sid)
         latest = turns[-1] if turns else None
-        if offset == 0 and latest is not None and time.time() * 1000 - latest["t"] < 60_000:
-            live = live_turn(home, sid)
+        live = live_turn(home, sid)
+        if offset == 0 and (live is not None or (latest is not None and time.time() * 1000 - latest["t"] < 60_000)):
             live_out = None
             if live is not None:
                 started = live.get("startedAt")
@@ -2566,23 +2602,33 @@ def cmd_tail(args):
     home = os.path.expanduser("~")
     runs = os.path.join(shared_dir(home), "runs", sid)
     path = os.path.join(runs, turn_id + ".ndjson")
+    # done = pid 文件没了，或里面的进程死了（被 SIGKILL 的包装进程来不及删 pid 文件）
+    done = True
+    try:
+        with open(os.path.join(runs, turn_id + ".pid"), "r", encoding="utf-8") as handle:
+            done = not pid_alive(int(json.load(handle).get("pid")))
+    except (OSError, ValueError, TypeError, AttributeError):
+        done = True
+    # failed = 包装进程留下的「起不来」原话（.err）
+    failed = turn_start_error(runs, turn_id, "") if os.path.exists(os.path.join(runs, turn_id + ".err")) else ""
     try:
         size = os.path.getsize(path)
     except OSError:
+        if failed or not done:
+            out = {"data": "", "offset": 0, "done": done, "size": 0}
+            if failed:
+                out["failed"] = failed
+            return out
         raise HelperError("not-found", "no output for this turn")
     if offset > size:
         offset = size
     with open(path, "rb") as handle:
         handle.seek(offset)
         data = handle.read(MAX_TAIL_READ)
-    # done = pid 文件没了，或里面的进程死了（被 SIGKILL 的包装进程来不及删 pid 文件）
-    done = True
-    try:
-        with open(os.path.join(runs, turn_id + ".pid"), "r", encoding="utf-8") as handle:
-            done = not pid_alive(int(json.load(handle).get("pid")))
-    except (OSError, ValueError, TypeError):
-        done = True
-    return {"data": data.decode("utf-8", "replace"), "offset": offset + len(data), "done": done, "size": size}
+    out = {"data": data.decode("utf-8", "replace"), "offset": offset + len(data), "done": done, "size": size}
+    if failed:
+        out["failed"] = failed
+    return out
 
 
 # 输出（stdout 一行一个 JSON，每行立刻写出，不经缓冲）：
@@ -9480,20 +9526,17 @@ def cmd_agent_start(args):
         )
     os.close(lock_fd)
     os.close(read_fd)
+    note_wrapper(runs, turn_id, {"pid": proc.pid, "pgid": proc.pid, "turnId": turn_id, "by": by, "startedAt": started, "runner": runner})
     try:
         write_to_pipe(write_fd, json.dumps(turn, ensure_ascii=False).encode("utf-8"), time.time() + RUNNER_PIPE_DEADLINE_SEC)
     finally:
         os.close(write_fd)
         turn = None
         provider = None
-    deadline = time.time() + 3
-    while time.time() < deadline:
-        if os.path.exists(os.path.join(runs, turn_id + ".started")):
-            return {"started": True, "turnId": turn_id}
-        if proc.poll() is not None:
-            break
-        time.sleep(0.05)
-    raise HelperError("start-failed", "turn failed to start (see runs/" + sid[:8] + ".../" + turn_id + ".log)")
+    return await_turn_start(runs, sid, turn_id, proc, AGENT_START_WAIT_SEC)
+
+
+AGENT_START_WAIT_SEC = 3
 
 
 def last_event_line(path):

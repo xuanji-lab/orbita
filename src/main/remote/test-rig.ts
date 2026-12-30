@@ -185,6 +185,35 @@ export async function waitTurnEnded(home: string, sessionId: string, turnId: str
   await waitFor(async () => (await pathThere(join(runs, `${turnId}.started`))) && !(await pathThere(join(runs, `${turnId}.pid`))), timeoutMs, what);
 }
 
+/**
+ * 扮演那台电脑上别的进程正拿着账本锁：包装进程记 start 时卡在那里，报到（.started）一定晚于起回合的那一等，不靠机器忙不忙。
+ * release 放开并等那个进程退出；放不开就按它的 pid 杀掉
+ */
+export async function holdLedgerLock(home: string): Promise<{ release: () => Promise<void> }> {
+  const shared = join(home, ".orbita-shared");
+  await mkdir(shared, { recursive: true, mode: 0o700 });
+  const script = ["import fcntl, sys", "handle = open(sys.argv[1], 'a')", "fcntl.flock(handle.fileno(), fcntl.LOCK_EX)", "print('held', flush=True)", "sys.stdin.read()"].join("\n");
+  const child = spawn("python3", ["-c", script, join(shared, "ledger.jsonl")], { stdio: ["pipe", "pipe", "ignore"] });
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.once("data", () => resolve());
+    child.once("exit", (code) => reject(new Error(`the ledger lock holder exited (${String(code)})`)));
+  });
+  let released = false;
+  return {
+    release: async () => {
+      if (released) return;
+      released = true;
+      child.stdin.end();
+      const late = setTimeout(() => {
+        if (child.pid !== undefined && child.exitCode === null) process.kill(child.pid, "SIGKILL");
+      }, 5_000);
+      await exited;
+      clearTimeout(late);
+    },
+  };
+}
+
 export async function waitFor(condition: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

@@ -620,7 +620,9 @@ export class RemoteChatService {
         });
       }
       // 读尾部期间又起了新一轮：结论作废（新回合起来时 turnFailure 已清）
-      if (view.live === null) view.turnFailure = parseTurnFailure(latest.turnId, tail);
+      if (view.live !== null) return;
+      const failed = typeof tail === "object" && tail !== null ? Reflect.get(tail, "failed") : null;
+      view.turnFailure = parseTurnFailure(latest.turnId, tail) ?? (typeof failed === "string" && failed !== "" ? classifyTurnFailure(latest.turnId, failed.slice(0, 300)) : null);
     } catch {
       // 查失败原因本身失败（回合输出被清了等）：不挡读取主路
     }
@@ -1466,7 +1468,8 @@ export class RemoteChatService {
         data = await this.readTurnRange(ssh, ref.sessionId, turnId, Math.max(0, probe.size - RESULT_WINDOW_MAX), probe.size);
         finalText = lastResultText(data);
       }
-      const failure = parseTurnFailure(turnId, { data });
+      const failed = tail.failed ?? probe.failed;
+      const failure = parseTurnFailure(turnId, { data }) ?? (failed === null ? null : classifyTurnFailure(turnId, failed));
       return {
         state: "ended",
         failure: failure === null ? null : { code: failure.code === "runner" ? "failed" : failure.code, detail: failure.detail },

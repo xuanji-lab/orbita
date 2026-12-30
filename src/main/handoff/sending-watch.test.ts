@@ -19,7 +19,7 @@ import { RemoteChatService } from "../remote/chat-service.ts";
 import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, holdLedgerLock, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
 import { HANDOFF_CHECK_MS, HandoffService } from "./service.ts";
@@ -76,6 +76,7 @@ interface Bench {
   config: { current: RemoteConfig };
   configReadable: { current: boolean };
   startReply: { current: StartReply };
+  /** 老助手：没有 turn-starts；没有会话文件时只认 60 秒内的 start（不看这一轮还活着） */
   oldHelper: { current: boolean };
   /** turn-starts 回「账本读不了」（助手的 unreadable）：摆出「那一刻认不出」 */
   ledgerUnreadable: { current: boolean };
@@ -117,6 +118,14 @@ async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
     }
     if (call?.cmd === "turn-starts" && oldHelper.current) {
       return { code: 0, stdout: `${JSON.stringify({ ok: false, error: { code: "unknown-command", message: "unknown cmd: turn-starts" } })}\n`, stderr: "", timedOut: false, spawnError: null };
+    }
+    if (call?.cmd === "transcript" && oldHelper.current) {
+      const result = await rig.exec(request);
+      const reply = JSON.parse(result.stdout) as { ok: boolean; data?: { size?: number; lines?: unknown[]; turns?: { t: number }[] } };
+      const lastStart = reply.data?.turns?.at(-1)?.t ?? 0;
+      const empty = reply.ok && reply.data?.size === 0 && reply.data.lines?.length === 0;
+      if (!empty || Date.now() - lastStart < 60_000) return result;
+      return { code: 0, stdout: `${JSON.stringify({ ok: false, error: { code: "not-found", message: "no transcript file for this session" } })}\n`, stderr: "", timedOut: false, spawnError: null };
     }
     if (call?.cmd === "turn-starts" && ledgerUnreadable.current) {
       return { code: 0, stdout: `${JSON.stringify({ ok: false, error: { code: "unreadable", message: "ledger.jsonl: [Errno 13] Permission denied" } })}\n`, stderr: "", timedOut: false, spawnError: null };
@@ -407,6 +416,52 @@ describe("回话丢了的交接，按看守的真实节拍问真的助手", { sk
     assert.equal((await b.view())?.state, "done");
     assert.deepEqual(childReports(b.events).map((message) => message.kind), ["done"]);
     assert.match(childReports(b.events)[0]?.text ?? "", /answer-1/);
+  });
+
+  test("回话照常、包装进程报到晚于助手那一等（账本锁着）：当场算起了、记下回合 id，看守跟着；放开后做完照常交回", async () => {
+    const b = (bench = await makeBench("hold"));
+    b.startReply.current = "normal";
+    const lock = await holdLedgerLock(b.rig.home);
+    try {
+      const outcome = await b.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      const view = await b.view();
+      assert.ok(view !== undefined);
+      const stored = JSON.parse(await readFile(join(b.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; turnId: string }[] };
+      assert.equal(stored.handoffs[0]?.sending, undefined, "不是说不准的那一笔");
+      await b.tick();
+      assert.equal((await b.view())?.state, "running", "报到之前问：还在跑，不当没起来");
+      await lock.release();
+      await writeFile(join(b.rig.home, "release"), "");
+      await waitFor(async () => (await ledgerKinds(b, view.sessionId)).includes("turn"), 10_000, "那一轮做完");
+      await b.tick();
+      assert.equal((await b.view())?.state, "done");
+      assert.match(childReports(b.events)[0]?.text ?? "", /answer-1/);
+    } finally {
+      await lock.release();
+    }
+  });
+
+  test("回话照常、包装进程报到晚、随后留下起不来的原话（claude 不在）：当场算起了；放开后以失败收尾、交回那边的原话，不说没确认", async () => {
+    const b = (bench = await makeBench("missing"));
+    b.startReply.current = "normal";
+    const lock = await holdLedgerLock(b.rig.home);
+    try {
+      const outcome = await b.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      const view = await b.view();
+      assert.ok(view !== undefined);
+      await lock.release();
+      await waitFor(async () => (await ledgerKinds(b, view.sessionId)).includes("turn"), 10_000, "那一轮收尾");
+      await b.tick();
+      const after = await b.view();
+      assert.equal(after?.state, "failed");
+      assert.match(after?.failure?.detail ?? "", /No such file or directory/);
+      assert.notEqual(after?.failure?.code, "unconfirmed");
+      assert.match(childReports(b.events)[0]?.text ?? "", /No such file or directory/);
+    } finally {
+      await lock.release();
+    }
   });
 
   test("那边记了 start、claude 起不来：第一问就以「没起来」失败收尾，原因是那边的原话，交回给模型", async () => {
