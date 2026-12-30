@@ -18,7 +18,7 @@ import type { RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessio
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { NO_NOTES } from "./notes.ts";
-import { POSIX_ONLY, sleep, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, pathThere, sleep, waitFor } from "./test-rig.ts";
 import {
   HELPER_WAIT_MS,
   CLOUD_WS,
@@ -39,6 +39,7 @@ import {
   userItem,
   viewOf,
   type ScenarioApp,
+  orAbsent,
 } from "./scenario-rig.test-util.ts";
 
 const COMPUTER = "Lab box";
@@ -113,7 +114,7 @@ async function nowhere(app: ScenarioApp, id: string, what: string): Promise<void
 }
 
 const linksOnCloud = async (app: ScenarioApp): Promise<string[]> =>
-  (await readdir(join(app.rig.home, ".orbita-shared", "mirrors")).catch(() => [] as string[])).filter((name) => !name.startsWith(".")).sort();
+  (await orAbsent(readdir(join(app.rig.home, ".orbita-shared", "mirrors")), [] as string[])).filter((name) => !name.startsWith(".")).sort();
 
 const ANCHOR: NoteAnchor = { turn: 1, role: "user", text: "评论的锚", before: "", after: "" };
 
@@ -125,7 +126,7 @@ async function postOnCopy(app: ScenarioApp, linkId: string, cloudWorkspaceId: st
 
 /** 互联电脑上 notes.jsonl 里挂在这条关联上的评论 id */
 async function notesOnCloud(app: ScenarioApp, linkId: string): Promise<string[]> {
-  const text = await readFile(join(app.rig.home, ".orbita-shared", "notes.jsonl"), "utf8").catch(() => "");
+  const text = await orAbsent(readFile(join(app.rig.home, ".orbita-shared", "notes.jsonl"), "utf8"), "");
   return text
     .split("\n")
     .filter((line) => line.trim() !== "")
@@ -331,7 +332,7 @@ describe("S8 · 副本在哪：界面各处与互联电脑上的一致", { skip:
       app.offline = false;
       await app.boot();
       await waitFor(async () => !(await linksOnCloud(app)).includes(left[0] ?? "?"), HELPER_WAIT_MS, "the abandoned link is deleted at the next start");
-      await waitFor(async () => readFile(join(dirname(app.configPath), "remote-unlinks.json"), "utf8").then(() => false, () => true), HELPER_WAIT_MS, "intent dropped");
+      await waitFor(async () => !(await pathThere(join(dirname(app.configPath), "remote-unlinks.json"))), HELPER_WAIT_MS, "intent dropped");
       await settled(app, workspace, "workspace after restart");
       await nowhere(app, S1, "after the next start");
       await sameEverywhere(app, S2, "the workspace session is untouched");

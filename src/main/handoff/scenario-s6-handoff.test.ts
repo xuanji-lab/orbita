@@ -20,7 +20,7 @@ import { RemoteChatService } from "../remote/chat-service.ts";
 import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
-import { HELPER_WAIT_MS } from "../remote/scenario-rig.test-util.ts";
+import { HELPER_WAIT_MS, orAbsent } from "../remote/scenario-rig.test-util.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
@@ -210,7 +210,7 @@ async function makeBench(): Promise<Bench> {
       watcher?.stop();
       if (TRACE) process.stderr.write(`${[...trace, ...(await runsTimes(rig.home))].map((line) => `[s6-trace] ${line}`).join("\n")}\n`);
       await waitFor(async () => {
-        const text = await readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8").catch(() => "");
+        const text = await orAbsent(readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8"), "");
         return text.split('"kind": "turn"').length >= text.split('"kind": "start"').length;
       }, HELPER_WAIT_MS, "every turn on the linked computer wrapped up").catch(() => undefined);
       await rig.cleanup();

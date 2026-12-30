@@ -20,7 +20,7 @@ import { RemoteChatService } from "../remote/chat-service.ts";
 import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
-import { HELPER_WAIT_MS } from "../remote/scenario-rig.test-util.ts";
+import { HELPER_WAIT_MS, orAbsent } from "../remote/scenario-rig.test-util.ts";
 import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
@@ -87,8 +87,8 @@ async function settleWrappers(home: string): Promise<void> {
   const runs = join(home, ".orbita-shared", "runs");
   const wrappers = async (): Promise<{ pid: number; pgid: number }[]> => {
     const out: { pid: number; pgid: number }[] = [];
-    for (const sid of await readdir(runs).catch((): string[] => [])) {
-      for (const name of await readdir(join(runs, sid)).catch((): string[] => [])) {
+    for (const sid of await orAbsent(readdir(runs), [] as string[])) {
+      for (const name of await orAbsent(readdir(join(runs, sid)), [] as string[])) {
         if (!name.endsWith(".pid")) continue;
         const info = JSON.parse(await readFile(join(runs, sid, name), "utf8").catch(() => "{}")) as { pid?: unknown; pgid?: unknown };
         if (typeof info.pid === "number" && typeof info.pgid === "number") out.push({ pid: info.pid, pgid: info.pgid });
@@ -169,7 +169,7 @@ describe("S6b · 我的服务上的交接，续一轮撞上读不出来的 sessi
           .filter((line) => line.trim() !== "")
           .map((line) => JSON.parse(line) as { kind?: string; sessionId?: string; requestId?: string });
       const starts = async (): Promise<{ requestId?: string }[]> => (await ledger()).filter((entry) => entry.kind === "start" && entry.sessionId === sessionId);
-      const payloads = async (): Promise<string[]> => (await readdir(join(shared, "runs", sessionId)).catch((): string[] => [])).filter((name) => name.endsWith(".json")).sort();
+      const payloads = async (): Promise<string[]> => (await orAbsent(readdir(join(shared, "runs", sessionId)), [] as string[])).filter((name) => name.endsWith(".json")).sort();
       const sessionFile = join(shared, "agent", sessionId, "session.json");
       const good = await readFile(sessionFile, "utf8");
       await writeFile(sessionFile, "{ not json");

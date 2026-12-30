@@ -8,11 +8,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import { loadRemoteConfig, readRemoteConfigState } from "./config.ts";
+import { readRemoteConfigState } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { POSIX_ONLY, sleep, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, pathThere, sleep, waitFor } from "./test-rig.ts";
 import {
   HELPER_WAIT_MS,
   S1,
@@ -67,10 +67,7 @@ async function copyStillThere(world: Shared): Promise<boolean> {
 }
 
 async function copyGone(world: Shared): Promise<boolean> {
-  return readFile(join(copiesDir(world.app, world.linkId), "link.json"), "utf8").then(
-    () => false,
-    () => true,
-  );
+  return !(await pathThere(join(copiesDir(world.app, world.linkId), "link.json")));
 }
 
 const intentsPath = (app: ScenarioApp): string => join(dirname(app.configPath), "remote-unlinks.json");
@@ -199,55 +196,53 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
     });
   });
 
-  test("S3 · 修好的那一刻正好落在一轮同步读 remote.json 的两步之间 · 推出去的每一份要么带 configUnreadable、要么列着那台电脑的工作区，不出一份「什么都没有」", async () => {
-    await within(async (world) => {
-      const { app } = world;
-      const repairBetweenReads = { armed: false };
-      const service = new RemoteService({
-        configPath: app.configPath,
-        exec: app.exec,
-        intervalMs: 25,
-        heartbeatMs: 60_000,
-        interconnect: app.interconnect,
-        loadConfig: async () => {
-          const config = await loadRemoteConfig(app.configPath);
-          if (repairBetweenReads.armed) {
-            repairBetweenReads.armed = false;
-            await writeFile(app.configPath, world.good);
-          }
-          return config;
-        },
-        configUnreadable: async () => (await readRemoteConfigState(app.configPath)).state === "damaged",
-      });
-      const pushed: (RemoteSnapshot | null)[] = [];
-      const warned = mock.method(console, "warn", () => undefined);
-      try {
-        service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
-        await waitFor(async () => pushed.at(-1)?.workspaces.length === 2, HELPER_WAIT_MS, "first settings snapshot lists the workspaces");
-        await writeFile(app.configPath, "{坏了");
-        await waitFor(async () => pushed.at(-1)?.configUnreadable === true, HELPER_WAIT_MS, "the flag is pushed");
-        const since = pushed.length;
-        repairBetweenReads.armed = true;
-        await waitFor(async () => !repairBetweenReads.armed, HELPER_WAIT_MS, "a round read remote.json while it was being repaired");
-        await waitFor(async () => pushed.length > since, HELPER_WAIT_MS, "that round pushed");
-        const empty = (): (RemoteSnapshot | null)[] => pushed.slice(since).filter((snapshot) => snapshot !== null && snapshot.configUnreadable !== true && snapshot.workspaces.length === 0);
-        assert.deepEqual(empty(), [], "no snapshot says there is nothing while remote.json was only just repaired");
-        const opened = await service.list();
-        assert.equal(opened?.workspaces.length, 2, "opening 设置 › 互联 lists the linked computer's workspaces");
-        await waitFor(
-          async () => {
-            const last = pushed.at(-1);
-            return last !== null && last !== undefined && last.configUnreadable === undefined && last.workspaces.length === 2;
+  for (const direction of ["repaired", "damaged"] as const) {
+    test(`S3 · ${direction === "repaired" ? "修好" : "写坏"}的那一刻正好落在一轮同步读完 remote.json 之后 · 推出去的每一份要么带 configUnreadable、要么列着那台电脑的工作区，不出一份「什么都没有」；照常轮询，下一轮就是${direction === "repaired" ? "修好" : "写坏"}之后的样子`, async () => {
+      await within(async (world) => {
+        const { app } = world;
+        const afterRead = { change: null as string | null };
+        const service = new RemoteService({
+          configPath: app.configPath,
+          exec: app.exec,
+          intervalMs: 25,
+          heartbeatMs: 60_000,
+          interconnect: app.interconnect,
+          readConfig: async () => {
+            const read = await readRemoteConfigState(app.configPath, () => undefined);
+            const change = afterRead.change;
+            if (change !== null) {
+              afterRead.change = null;
+              await writeFile(app.configPath, change);
+            }
+            return read;
           },
-          HELPER_WAIT_MS,
-          "repaired: the workspaces are listed again",
-        );
-      } finally {
-        service.stop();
-        warned.mock.restore();
-      }
+        });
+        const pushed: (RemoteSnapshot | null)[] = [];
+        const warned = mock.method(console, "warn", () => undefined);
+        const flagged = (snapshot: RemoteSnapshot | null | undefined): boolean => snapshot?.configUnreadable === true;
+        const listed = (snapshot: RemoteSnapshot | null | undefined): boolean => snapshot !== null && snapshot !== undefined && snapshot.configUnreadable === undefined && snapshot.workspaces.length === 2;
+        try {
+          service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
+          await waitFor(async () => listed(pushed.at(-1)), HELPER_WAIT_MS, "first settings snapshot lists the workspaces");
+          if (direction === "repaired") {
+            await writeFile(app.configPath, "{坏了");
+            await waitFor(async () => flagged(pushed.at(-1)), HELPER_WAIT_MS, "the flag is pushed");
+          }
+          const since = pushed.length;
+          afterRead.change = direction === "repaired" ? world.good : "{坏了";
+          await waitFor(async () => afterRead.change === null, HELPER_WAIT_MS, "a round read remote.json just before it changed");
+          const end = direction === "repaired" ? listed : flagged;
+          const nothing = (): (RemoteSnapshot | null)[] => pushed.slice(since).filter((snapshot) => !flagged(snapshot) && !listed(snapshot));
+          await waitFor(async () => end(pushed.at(-1)) || nothing().length > 0, HELPER_WAIT_MS, `a later round shows remote.json as it is now (${direction})`);
+          assert.deepEqual(nothing(), [], "every snapshot pushed is either flagged or lists the linked computer's workspaces");
+          assert.ok(end(pushed.at(-1)), `polling goes on: the last snapshot shows remote.json as it is now (${direction})`);
+        } finally {
+          service.stop();
+          warned.mock.restore();
+        }
+      });
     });
-  });
+  }
 
   test("S3 · 运行中 remote.json 不见了、停止共享 · 第一次、第二次都不说停了、意图留着 · 放回去之后在普通重试里删掉", async () => {
     await within(async (world) => {

@@ -50,6 +50,17 @@ const TRACE = process.env["ORBITA_SCENARIO_TRACE"] === "1";
  */
 export const HELPER_WAIT_MS = 180_000;
 
+/** 读一份东西；只有它不在（ENOENT / ENOTDIR）才回 fallback，别的读不出来照抛：「读不出来」不能当成「没了」 */
+export async function orAbsent<T>(read: Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await read;
+  } catch (error) {
+    const code: unknown = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
+    if (code === "ENOENT" || code === "ENOTDIR") return fallback;
+    throw error;
+  }
+}
+
 /** 搭底座时就失败了（还没进 try）的那几个也收：停服务、删临时 HOME */
 const openApps = new Set<ScenarioApp>();
 after(async () => {
@@ -265,7 +276,7 @@ export async function inSync(app: ScenarioApp, linkId: string, id: string): Prom
 }
 
 export async function cloudIndex(app: ScenarioApp, linkId: string, id: string): Promise<MirrorFilesIndex | null> {
-  const raw = await readFile(join(copiesDir(app, linkId), "files", id, "index.json"), "utf8").catch(() => null);
+  const raw = await orAbsent(readFile(join(copiesDir(app, linkId), "files", id, "index.json"), "utf8"), null);
   return raw === null ? null : parseMirrorFilesIndex(JSON.parse(raw));
 }
 
@@ -274,7 +285,7 @@ export async function cloudOutputNames(app: ScenarioApp, linkId: string, id: str
 }
 
 export async function sessionsOnCloud(app: ScenarioApp, linkId: string): Promise<string[]> {
-  return (await readdir(join(copiesDir(app, linkId), "sessions")).catch(() => [] as string[]))
+  return (await orAbsent(readdir(join(copiesDir(app, linkId), "sessions")), [] as string[]))
     .filter((name) => name.endsWith(".meta.json"))
     .map((name) => name.slice(0, -".meta.json".length))
     .sort();
