@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { childEnv } from "../../../../shared/test-env.test-util.ts";
+import { childEnv, noPosixShell, toolPath } from "../../../../shared/test-env.test-util.ts";
 import { zh } from "../../messages-zh.ts";
 import { TERMINAL_LINE_MAX, fitsTerminalLines } from "../terminal/terminal-input.ts";
 import { passwordOffRemote, relayPrepareCommand, relayPrepareRemote, relayPrepareScript } from "./relay-prepare.ts";
@@ -85,13 +85,8 @@ after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-function which(name: string): string | null {
-  const found = spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8", env: childEnv() }).stdout.trim();
-  return found === "" ? null : found;
-}
-
-const PYTHON = process.platform === "win32" ? null : which("python3");
-const SKIP = PYTHON === null ? "要 python3 的 pty（Windows 上没有）" : false;
+const PYTHON = noPosixShell() === false ? toolPath("python3") : null;
+const SKIP = noPosixShell() || (PYTHON === null ? "要 python3 的 pty" : false);
 
 /** 这台机器上有的交互 shell；bash、zsh 起来时打开自己的行编辑器，sh 一行一行读 */
 const SHELLS = (
@@ -101,7 +96,7 @@ const SHELLS = (
     ["zsh", ["-f", "-i"]],
   ] as const
 ).flatMap(([name, args]) => {
-  const path = PYTHON === null ? null : which(name);
+  const path = PYTHON === null ? null : toolPath(name);
   return path === null ? [] : [{ name, argv: [path, ...args] }];
 });
 

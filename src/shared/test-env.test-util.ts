@@ -3,9 +3,9 @@
  * 只给测试用（文件名里的 `.test-util`），不进任何打包入口。
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 
 function codeOf(error: unknown): string {
   return error instanceof Error && "code" in error ? String(error.code) : "unknown";
@@ -115,4 +115,25 @@ export function childEnv(extra: Record<string, string> = {}, platform: NodeJS.Pl
     env[key] = value;
   }
   return { ...env, ...home, ...extra };
+}
+
+/**
+ * sh 在它的 PATH 上找到的 name，并且这个进程照这个路径真能用；sh 起不来、找不到、是内建的、
+ * 路径这个进程用不了（Windows 上 Git 的 sh 报的 /usr/bin/…）都是 null。从不抛
+ */
+export function toolPath(name: string): string | null {
+  const probe = spawnSync("sh", ["-c", 'command -v "$1"', "sh", name], { encoding: "utf8", timeout: 10_000, env: childEnv() });
+  const found = probe.status === 0 && typeof probe.stdout === "string" ? probe.stdout.trim() : "";
+  return found !== "" && isAbsolute(found) && existsSync(found) ? found : null;
+}
+
+let posixSays: string | false | undefined;
+
+/** 测试要真跑 sh / bash（或写 #!/bin/sh 的替身）时的跳过原因：这台没有这个进程照路径起得来的 sh 与 bash */
+export function noPosixShell(): string | false {
+  if (posixSays !== undefined) return posixSays;
+  const sh = toolPath("sh");
+  const ran = sh === null || toolPath("bash") === null ? null : spawnSync(sh, ["-c", "exit 7"], { timeout: 10_000, env: childEnv() });
+  posixSays = ran?.status === 7 ? false : "这台机器上没有这个进程起得来的 sh 与 bash（Windows 上就是：没有，或 Git 的 sh 报的路径这个进程用不了）";
+  return posixSays;
 }

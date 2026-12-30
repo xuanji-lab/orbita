@@ -15,6 +15,7 @@ import { sshSessionCommand } from "./terminal-command.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { readSource } from "../../../../shared/source-text.test-util.ts";
+import { noPosixShell } from "../../../../shared/test-env.test-util.ts";
 
 const keyed = {
   id: "north",
@@ -307,7 +308,7 @@ describe("经终端装的四家", () => {
     { agent: "antigravity", url: "https://antigravity.google/cli/install.sh", pipe: "bash", rel: ".local/bin/agy", opens: true },
   ];
   for (const each of runs) {
-    test(`真用 sh 跑 ${each.agent} 那一段（curl 换成桩）：装到 ~/${each.rel}，${each.opens ? "接着打开它" : "不再打开"}，最后才有标记`, { skip: process.platform === "win32" }, () => {
+    test(`真用 sh 跑 ${each.agent} 那一段（curl 换成桩）：装到 ~/${each.rel}，${each.opens ? "接着打开它" : "不再打开"}，最后才有标记`, { skip: noPosixShell() }, () => {
       const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
       try {
         const home = join(root, "home");
@@ -332,7 +333,7 @@ describe("经终端装的四家", () => {
     });
   }
 
-  test("下载没成（curl 22）：要打开的那个不在，不打完成标记、打「停了」让卡再查；Codex 没有打开那一步，也打「停了」", { skip: process.platform === "win32" }, () => {
+  test("下载没成（curl 22）：要打开的那个不在，不打完成标记、打「停了」让卡再查；Codex 没有打开那一步，也打「停了」", { skip: noPosixShell() }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       const stub = join(root, "bin");
@@ -350,7 +351,7 @@ describe("经终端装的四家", () => {
     }
   });
 
-  test("安装脚本自己非零退出：四家都不打完成标记、不打开，打「停了」让卡再查一次", { skip: process.platform === "win32" }, () => {
+  test("安装脚本自己非零退出：四家都不打完成标记、不打开，打「停了」让卡再查一次", { skip: noPosixShell() }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       for (const each of runs) {
@@ -373,7 +374,7 @@ describe("经终端装的四家", () => {
 
   const SHELLS = ["sh", "dash", "bash", "zsh"].filter((shell) => spawnSync(shell, ["-c", "exit 0"]).status === 0);
 
-  test("每一家、每种 shell：下载失败（curl 22）、下载成了安装脚本退出 1、两步都成——只有最后一种打完成标记；临时文件跑完就删", { skip: process.platform === "win32" }, () => {
+  test("每一家、每种 shell：下载失败（curl 22）、下载成了安装脚本退出 1、两步都成——只有最后一种打完成标记；临时文件跑完就删", { skip: noPosixShell() }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       const cases = [
@@ -423,7 +424,7 @@ describe("经终端装的四家", () => {
   }
 
   for (const name of ["team home", "家目录-é"]) {
-    test(`家目录是「${name}」：装完照样打开它、最后才有标记（sh 与 bash 都是）；cmd 那一层也包得住`, { skip: process.platform === "win32" }, () => {
+    test(`家目录是「${name}」：装完照样打开它、最后才有标记（sh 与 bash 都是）；cmd 那一层也包得住`, { skip: noPosixShell() }, () => {
       const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
       try {
         for (const each of runs.filter((run) => run.opens)) {
@@ -443,7 +444,7 @@ describe("经终端装的四家", () => {
     });
   }
 
-  test("装好了却打不开（不在它说的位置）：不打完成标记、打「停了」，人看得到那句报错；打开后它自己非零退出：照样打标记", { skip: process.platform === "win32" }, () => {
+  test("装好了却打不开（不在它说的位置）：不打完成标记、打「停了」，人看得到那句报错；打开后它自己非零退出：照样打标记", { skip: noPosixShell() }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       for (const each of runs.filter((run) => run.opens)) {
@@ -463,7 +464,7 @@ describe("经终端装的四家", () => {
     }
   });
 
-  test("只为登录打开那一个：在就打开、退出后打完成标记；路径上没有它（被删了）只打「停了」", { skip: process.platform === "win32" }, () => {
+  test("只为登录打开那一个：在就打开、退出后打完成标记；路径上没有它（被删了）只打「停了」", { skip: noPosixShell() }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       const home = join(root, "home é");

@@ -1,7 +1,7 @@
 import { ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { childEnv } from "../../../../shared/test-env.test-util.ts";
+import { childEnv, noPosixShell } from "../../../../shared/test-env.test-util.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { fitsTerminalLines, inputBytesOf, longestLineBytes, TERMINAL_LINE_MAX } from "../terminal/terminal-input.ts";
@@ -133,7 +133,7 @@ function posixArgs(command: string): string[] {
   return run.stdout.split("\0").slice(0, -1);
 }
 
-describe("折成几行的命令：sh 拼回来的参数一字不差", { skip: process.platform === "win32" ? "要 sh" : false }, () => {
+describe("折成几行的命令：sh 拼回来的参数一字不差", { skip: noPosixShell() }, () => {
   it("关密码、配中转站、建团队账号、放最长的公钥、带引号与中文的段落", () => {
     const off = passwordOffRemote(zh.cloud.passwordOff);
     const folded = sshSessionCommand(SSH, "posix", off);

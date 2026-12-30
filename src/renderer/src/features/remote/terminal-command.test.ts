@@ -7,7 +7,7 @@ import { authorizeKeyCommand } from "./setup-guide.ts";
 import { relayPrepareCommand } from "./relay-prepare.ts";
 import { teamAccountCommand } from "./team-account.ts";
 import { claudeLoginRemote, passwordKeyCommand, quoteArg, setTerminalOwnKey, shellKindOf, sshSessionCommand } from "./terminal-command.ts";
-import { childEnv } from "../../../../shared/test-env.test-util.ts";
+import { childEnv, noPosixShell } from "../../../../shared/test-env.test-util.ts";
 
 function field(bytes: Buffer): Buffer {
   const length = Buffer.alloc(4);
@@ -52,7 +52,7 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(quoteArg("printf '%s'", "cmd"), `"printf '%s'"`);
   });
 
-  it("输密码加公钥：端口拆成 -p，目标在 -- 后面，远端是 authorizeKeyCommand 那一段，POSIX shell 读出来一字不差", { skip: process.platform === "win32" }, () => {
+  it("输密码加公钥：端口拆成 -p，目标在 -- 后面，远端是 authorizeKeyCommand 那一段，POSIX shell 读出来一字不差", { skip: noPosixShell() }, () => {
     const key = edLine("me@laptop");
     const parsed = parsePublicKey(key);
     ok(parsed.ok);
@@ -80,7 +80,7 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(passwordKeyCommand("dev@host", "-----BEGIN OPENSSH PRIVATE KEY-----", "posix"), null);
   });
 
-  it("连上去：-t，端口、目标；要先跑的一段原样作最后一个参数", { skip: process.platform === "win32" }, () => {
+  it("连上去：-t，端口、目标；要先跑的一段原样作最后一个参数", { skip: noPosixShell() }, () => {
     const shell = sshSessionCommand("dev@10.0.0.5:2201", "posix");
     ok(shell !== null);
     deepStrictEqual(posixArgs(shell), ["-t", "-p", "2201", "--", "dev@10.0.0.5"]);
@@ -91,7 +91,7 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(sshSessionCommand("bad host", "posix"), null);
   });
 
-  it("那边的 Claude Code：默认登录目录不带 CLAUDE_CONFIG_DIR；路径里有空格、引号照样是一个词", { skip: process.platform === "win32" }, () => {
+  it("那边的 Claude Code：默认登录目录不带 CLAUDE_CONFIG_DIR；路径里有空格、引号照样是一个词", { skip: noPosixShell() }, () => {
     strictEqual(claudeLoginRemote("/usr/local/bin/claude", "/home/dev/.claude", "/home/dev"), "/usr/local/bin/claude");
     strictEqual(claudeLoginRemote("/usr/local/bin/claude", null, "/home/dev"), "/usr/local/bin/claude");
     strictEqual(claudeLoginRemote("/opt/my tools/claude", "/srv/it's/.claude", "/home/dev"), `CLAUDE_CONFIG_DIR='/srv/it'\\''s/.claude' '/opt/my tools/claude'`);
@@ -111,7 +111,7 @@ describe("开发版自己一把钥匙：交给终端的 ssh 也只用它", () =>
   const identity = ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"];
   afterEach(() => setTerminalOwnKey(null));
 
-  it("输密码加公钥、连上去：身份那一段在目标之前，带空格的路径是一个参数", { skip: process.platform === "win32" }, () => {
+  it("输密码加公钥、连上去：身份那一段在目标之前，带空格的路径是一个参数", { skip: noPosixShell() }, () => {
     setTerminalOwnKey(key);
     const pub = edLine();
     const parsed = parsePublicKey(pub);
@@ -126,7 +126,7 @@ describe("开发版自己一把钥匙：交给终端的 ssh 也只用它", () =>
     strictEqual(sshSessionCommand("dev@host", "cmd"), `ssh -t -i "${key}" -o IdentitiesOnly=yes -o IdentityAgent=none -- dev@host`);
   });
 
-  it("团队账号脚本与中转站准备经同一处，也带上", { skip: process.platform === "win32" }, () => {
+  it("团队账号脚本与中转站准备经同一处，也带上", { skip: noPosixShell() }, () => {
     setTerminalOwnKey(key);
     const team = teamAccountCommand({ user: "root", host: "box", port: null }, "true", "posix");
     ok(team !== null);
