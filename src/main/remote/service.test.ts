@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import { mutateRemoteConfig, readRemoteConfigState, readWritableConfig, saveRemoteConfig, type RemoteConfig, type RemoteConfigState } from "./config.ts";
+import { mutateRemoteConfig, readRemoteConfigState, readWritableConfig, RemoteConfigDamaged, saveRemoteConfig, type RemoteConfig, type RemoteConfigState } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { LastSyncStore } from "./last-sync.ts";
@@ -504,7 +504,7 @@ describe("remote.json 在却打不开（别的程序独占、没权限）：同�
           assert.equal(listed?.configUnreadable, true, `${call}: list() says it can't be read (${JSON.stringify(listed)})`);
           assert.deepEqual(listed?.workspaces, []);
         }
-        await assert.rejects(mutateRemoteConfig(configPath, (config) => config), (error: unknown) => (error as { code?: string }).code === code, "writing still refuses");
+        await assert.rejects(mutateRemoteConfig(configPath, (config) => config), (error: unknown) => error instanceof RemoteConfigDamaged && error.unopened === code && !error.message.includes(code), "writing still refuses, without the system's words");
         const gate = await readWritableConfig(configPath);
         assert.equal(gate.ok ? "ok" : gate.failure, "config-damaged", "naming and adding refuse before sending, with the same sentence");
         service.subscribe(sub.key, sub.sink);

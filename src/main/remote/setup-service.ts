@@ -61,7 +61,7 @@ import { AGENT_FIND, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
 import { claudeSignedInOf } from "../../shared/remote-cli-agents.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
-import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, readWritableConfig, RemoteConfigDamaged, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, mutateRemoteConfig, readRemoteConfigView, readWritableConfig, RemoteConfigDamaged, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -75,6 +75,7 @@ export type LoginResolution =
   | { ok: false; failure: "offline" | "no-login"; detail: string };
 
 const LINE_REPORT_TIMEOUT_MS = 15_000;
+const CONFIG_UNREADABLE = "remote.json can't be read; nothing was sent";
 const PATH_REFUSED = "the folder path carries a line break, control or text-direction character";
 
 export interface CloudSetupDeps {
@@ -259,13 +260,20 @@ export class CloudSetupService {
     return keys.length === 0 ? {} : { keys };
   }
 
-  private async config(): Promise<RemoteConfig> {
-    return (await loadRemoteConfig(this.deps.configPath)) ?? emptyConfig();
+  /** 界面能叫到的每一次读 remote.json 都经这里（readRemoteConfigView）：读不出来不抛，回读得出来的那部分与 unreadable */
+  private async read(): Promise<{ config: RemoteConfig; unreadable: boolean }> {
+    const view = await readRemoteConfigView(this.deps.configPath);
+    return { config: view.config ?? emptyConfig(), unreadable: view.unreadable };
   }
 
-  private async toSettings(config: RemoteConfig): Promise<CloudSettings> {
+  private async config(): Promise<RemoteConfig> {
+    return (await this.read()).config;
+  }
+
+  private async toSettings(config: RemoteConfig, unreadable = false): Promise<CloudSettings> {
     const rosters = await this.roster.all();
     return {
+      ...(unreadable ? { configUnreadable: true as const } : {}),
       computers: config.hosts.map((host) => ({
         id: host.id,
         name: host.name,
@@ -284,7 +292,23 @@ export class CloudSetupService {
   }
 
   async get(): Promise<CloudSettings> {
-    return this.toSettings(await this.config());
+    const { config, unreadable } = await this.read();
+    return this.toSettings(config, unreadable);
+  }
+
+  /** 加、改、删电脑没写成（remote.json 读不出来）：回读得出来的那部分，带 configUnreadable，界面说那一句 */
+  private async refused(): Promise<CloudSettings> {
+    return this.toSettings((await this.read()).config, true);
+  }
+
+  /** 设置页的加、改、删：remote.json 读不出来就什么都不写、不抛，回带 configUnreadable 的一份 */
+  private async edited(change: (config: RemoteConfig) => RemoteConfig): Promise<CloudSettings> {
+    try {
+      return await this.mutate(change);
+    } catch (error) {
+      if (error instanceof RemoteConfigDamaged) return this.refused();
+      throw error;
+    }
   }
 
   /** 串行（共享上传写 links 也排在同一条写入链上）：两次快速点击、设置与共享之间不互相覆盖 */
@@ -295,7 +319,7 @@ export class CloudSetupService {
   }
 
   add(draft: CloudComputerDraft): Promise<CloudSettings> {
-    return this.mutate((config) => {
+    return this.edited((config) => {
       const name = draft.name.trim();
       if (config.hosts.some((host) => host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: null };
@@ -306,7 +330,7 @@ export class CloudSetupService {
   async update(update: CloudComputerUpdate): Promise<CloudSettings> {
     this.probes.delete(update.id);
     const renamed: { from: string; to: string }[] = [];
-    const settings = await this.mutate((config) => {
+    const settings = await this.edited((config) => {
       const name = update.name.trim();
       const before = config.hosts.find((host) => host.id === update.id);
       if (before === undefined) throw new Error(`no linked computer with id ${update.id}`);
@@ -329,15 +353,16 @@ export class CloudSetupService {
    * 删不成（连不上）的连同记录一起丢掉、副本留在那台上：确认那一步的话里说了
    */
   async remove(id: string): Promise<CloudSettings> {
+    if (!(await readWritableConfig(this.deps.configPath)).ok) return this.refused();
     await this.deps.beforeComputerRemoved(id).catch(() => undefined);
     this.probes.delete(id);
     await this.roster.remove(id, this.deps.now());
     await this.agentsSeen.forget(id);
-    const settings = await this.mutate((config) => ({
+    const settings = await this.edited((config) => ({
       hosts: config.hosts.filter((host) => host.id !== id),
       links: config.links.filter((link) => link.computerId !== id),
     }));
-    this.deps.onComputerRemoved(id);
+    if (settings.configUnreadable !== true) this.deps.onComputerRemoved(id);
     return settings;
   }
 
@@ -460,7 +485,7 @@ export class CloudSetupService {
 
   /** 本机不另查我是不是管理员：以互联电脑上的名册为准 */
   async setMark(args: CloudSetMarkArgs): Promise<CloudSetMarkResult> {
-    const host = await this.hostById(args.computerId);
+    const host = await this.knownHost(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     let data: unknown;
@@ -481,7 +506,7 @@ export class CloudSetupService {
 
   /** 名字去掉了就是成功；钥匙那一半照实带回（keys） */
   async removePerson(args: CloudRemovePersonArgs): Promise<CloudRemovePersonResult> {
-    const host = await this.hostById(args.computerId);
+    const host = await this.knownHost(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     if (args.personId === host.me.id) return { ok: false, failure: "self", detail: "you cannot remove yourself" };
@@ -521,12 +546,12 @@ export class CloudSetupService {
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
     if (probed.removed && host.me !== null) {
       const gone = host.me.id;
-      await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === gone ? { ...h, me: null } : h)) }));
+      await this.edited((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === gone ? { ...h, me: null } : h)) }));
     }
     if (result.reachable && result.python3) await this.roster.seen(host.id, result.people, this.deps.now(), result.os, result.route, result.lines ?? null);
     if (result.reachable && result.me !== null && host.me !== null && result.me.id === host.me.id && result.me.name !== host.me.name) {
       const fresh = result.me;
-      await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === fresh.id ? { ...h, me: fresh } : h)) }));
+      await this.edited((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === fresh.id ? { ...h, me: fresh } : h)) }));
     }
     if (result.reachable && result.python3) this.deps.onProbed(host.id, result.lines !== undefined);
     return result;
@@ -656,6 +681,7 @@ export class CloudSetupService {
   /** 地址由助手拼 */
   async setRoute(computerId: string, choice: { kind: "direct" | "tailscale"; address: string } | { kind: "relay"; relay: CloudRelay }): Promise<CloudRouteSetResult> {
     const host = await this.hostById(computerId);
+    if (host === "unreadable") return { ok: false, failure: "config-damaged", detail: CONFIG_UNREADABLE };
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     let data: unknown;
@@ -680,7 +706,7 @@ export class CloudSetupService {
   }
 
   async lineReport(computerId: string, line: CloudLineReport): Promise<LineReportOutcome> {
-    const host = await this.hostById(computerId);
+    const host = await this.knownHost(computerId);
     if (host === null || host.me === null) return "no-name";
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
@@ -701,6 +727,7 @@ export class CloudSetupService {
     args: Record<string, unknown>,
   ): Promise<{ ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string }> {
     const host = await this.hostById(computerId);
+    if (host === "unreadable") return { ok: false, failure: "config-damaged", detail: CONFIG_UNREADABLE };
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     let data: unknown;
@@ -721,7 +748,7 @@ export class CloudSetupService {
 
   /** 读不到回空 */
   async hostKeyLines(computerId: string): Promise<string[]> {
-    const host = await this.hostById(computerId);
+    const host = await this.knownHost(computerId);
     if (host === null) return [];
     try {
       const helperPath = await ensureHelper(this.deps.homeExec, host.ssh);
@@ -746,13 +773,13 @@ export class CloudSetupService {
   }
 
   async computerOf(computerId: string): Promise<{ name: string; ssh: string } | null> {
-    const host = await this.hostById(computerId);
+    const host = await this.knownHost(computerId);
     return host === null ? null : { name: host.name, ssh: host.ssh };
   }
 
   async authorizeKey(args: CloudAuthorizeKeyArgs): Promise<CloudAuthorizeKeyResult> {
     if (!isCanonicalPublicKey(args.key)) return { ok: false, failure: "invalid", detail: "not a single canonical public key line" };
-    const host = await this.hostById(args.computerId);
+    const host = await this.knownHost(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let data: unknown;
     try {
@@ -772,7 +799,7 @@ export class CloudSetupService {
    * 那边的助手不认 invite-create（unknown-command）：unsupported，界面照旧给不带码的邀请
    */
   async inviteCreate(computerId: string): Promise<CloudInviteCreateResult> {
-    const host = await this.hostById(computerId);
+    const host = await this.knownHost(computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     const fresh = freshInviteSecret();
@@ -795,7 +822,7 @@ export class CloudSetupService {
   }
 
   async inviteWithdraw(computerId: string, inviteId: string): Promise<CloudInviteWithdrawResult> {
-    const host = await this.hostById(computerId);
+    const host = await this.knownHost(computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     let data: unknown;
@@ -818,7 +845,7 @@ export class CloudSetupService {
 
   /** 读不到回空数组，邀请消息里就不写 */
   async hostFingerprints(computerId: string): Promise<CloudHostFingerprints> {
-    const host = await this.hostById(computerId);
+    const host = await this.knownHost(computerId);
     if (host === null) return [];
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
@@ -890,7 +917,7 @@ export class CloudSetupService {
     args: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<{ ok: true; data: object } | { ok: false; failure: RelayOpFailure | "conflict" | "no-key"; detail: string }> {
-    const host = await this.hostById(computerId);
+    const host = await this.knownHost(computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     let data: unknown;
@@ -911,12 +938,19 @@ export class CloudSetupService {
     return { ok: true, data };
   }
 
-  private async hostById(id: string): Promise<RemoteHostConfig | null> {
-    return (await this.config()).hosts.find((host) => host.id === id) ?? null;
+  /** remote.json 读不出来、这台又不在读得出来的那部分里：unreadable，不说成「没有这台」 */
+  private async hostById(id: string): Promise<RemoteHostConfig | null | "unreadable"> {
+    const { config, unreadable } = await this.read();
+    return config.hosts.find((host) => host.id === id) ?? (unreadable ? "unreadable" : null);
+  }
+
+  private async knownHost(id: string): Promise<RemoteHostConfig | null> {
+    const host = await this.hostById(id);
+    return host === "unreadable" ? null : host;
   }
 
   async listDirs(args: CloudListDirsArgs): Promise<CloudListDirsResult> {
-    const host = await this.hostById(args.computerId);
+    const host = await this.knownHost(args.computerId);
     if (host === null) return { ok: false, failure: "missing", detail: `no linked computer with id ${args.computerId}` };
     try {
       const listing = await listRemoteDirs(this.deps.exec, host.ssh, args.path, args.purpose ?? "attach");
@@ -933,7 +967,7 @@ export class CloudSetupService {
 
   async addWorkspace(args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> {
     if (hasRefusedNameChar(args.dir)) return { ok: false, failure: "invalid", detail: PATH_REFUSED };
-    const host = await this.hostById(args.computerId);
+    const host = await this.knownHost(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     try {

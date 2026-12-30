@@ -156,7 +156,9 @@ export function relayTrialOf(result: LineEditResult): RelayTrial {
 }
 
 /** 加 / 删一条线路没成时的那一句；读主机钥匙那几种同以前试连中转站的说法 */
-export function lineEditText(failure: LineEditFailure, computer: string, r: Messages["cloud"]["route"], words: Messages["cloud"]["lines"]): string {
+/** unreadable：remote.json 读不出来的那一句（configUnreadableLine），config-damaged 用它 */
+export function lineEditText(failure: LineEditFailure, computer: string, r: Messages["cloud"]["route"], words: Messages["cloud"]["lines"], unreadable: string): string {
+  if (failure === "config-damaged") return unreadable;
   if (failure === "too-many") return words.failed["too-many"](LINES_MAX);
   if (failure === "password-on") return r.tryBlocked;
   if (failure === "mismatch" || failure === "no-fingerprints") return r.result[failure](computer);
