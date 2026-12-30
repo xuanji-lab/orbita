@@ -15,6 +15,8 @@ import { eventsOfResults, lineFactOf, lineFactText, lineKindWordOf, measureStep,
 
 export function LinesPanel(props: {
   computer: CloudComputer;
+  /** 本机记着的每一台（加中转站那几步要找人自己在同一台电脑上的登录） */
+  computers: readonly CloudComputer[];
   probe: CloudProbe | undefined;
   viewer: CloudViewer;
   onInUse: (result: LineCheckDone) => void;
@@ -274,7 +276,7 @@ export function LinesPanel(props: {
       {adding === "address" && listed?.add.address === true && <AddAddress computer={computer} onAdded={added} onCancel={() => setAdding(null)} />}
       {adding === "relay" && listed?.add.relay === true && props.probe !== undefined && props.probe.reachable && (
         <div className="cl-add-line" data-kind="relay">
-          <RelaySteps computer={computer} probe={props.probe} viewer={props.viewer} lines={view?.lines.map((line) => line.line) ?? []} onAdded={added} onCancel={() => setAdding(null)} />
+          <RelaySteps computer={computer} computers={props.computers} probe={props.probe} viewer={props.viewer} lines={view?.lines.map((line) => line.line) ?? []} onAdded={added} onCancel={() => setAdding(null)} />
         </div>
       )}
     </div>

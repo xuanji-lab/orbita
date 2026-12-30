@@ -9,6 +9,7 @@ import { encodeInviteCode } from "../../../../shared/invite-code.ts";
 import type { CloudTeam, TeamFailure, TeamJoinResult } from "../../../../shared/remote-team.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
+import { fitsTerminalLines } from "../terminal/terminal-input.ts";
 import {
   addPathOf,
   refusedLinksOf,
@@ -271,11 +272,11 @@ describe("建账号的那一段：拼出来的样子", () => {
     ok(zh.cloud.teamAccount.script.start(ACCOUNT).includes(ACCOUNT));
   });
 
-  it("终端里那一行：用人自己的登录（端口照带）；整段一行；解出来就是那段", () => {
+  it("终端里那一条：用人自己的登录（端口照带）；一行放不下就折行，每行都在上限之内；解出来就是那段", () => {
     const text = script();
     const posix = teamAccountCommand({ user: "alex", host: "box.example", port: 2200 }, text, "posix");
-    ok(posix !== null && !posix.includes("\n"));
-    ok(posix.startsWith("ssh -t -p 2200 -- alex@box.example 'f=$(mktemp) && echo "), posix);
+    ok(posix !== null && fitsTerminalLines(posix));
+    ok(posix.startsWith("ssh -t -p 2200 -- alex@box.example \\\n'f=$(mktemp) && echo "), posix);
     strictEqual(teamAccountCommand({ user: "alex", host: "box.example", port: null }, text, "posix")?.startsWith("ssh -t -- alex@box.example "), true);
     const b64 = /echo (\S+) \|/.exec(relayPrepareRemote(text))?.[1] ?? "";
     strictEqual(Buffer.from(b64, "base64").toString("utf8"), text);

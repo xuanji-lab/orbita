@@ -13,8 +13,11 @@ import "./route.css";
 import type { CloudViewer } from "./cloud-view.ts";
 import { ErrorActions } from "./ErrorActions.tsx";
 import { TerminalButton } from "./JoinCloudComputer.tsx";
+import { OwnLoginField } from "./TeamAccountStep.tsx";
+import { useTeams } from "./team-source.ts";
 import { lineEditText, type RelayTrial } from "./lines-panel.ts";
 import {
+  passwordOffTerminal,
   relayDraftWithSuggestions,
   relayKeyFact,
   relayOwnerRequest,
@@ -23,6 +26,7 @@ import {
   relaySetupPlan,
   relaySideOf,
   relayTunnelFact,
+  sudoLoginOf,
   type RelayNeed,
   type RelaySetupPlan,
   type RelayStepId,
@@ -80,6 +84,8 @@ export function RelaySteps(props: {
   probe: Reachable;
   viewer: CloudViewer;
   lines: readonly CloudRoute[];
+  /** 本机记着的每一台：同一台电脑上人自己的登录可能在里面 */
+  computers: readonly CloudComputer[];
   onAdded: (view: LinesView) => void;
   onCancel: () => void;
 }) {
@@ -90,6 +96,8 @@ export function RelaySteps(props: {
   const [state, setState] = useState<RelayPageState | null>(null);
   const [reopened, setReopened] = useState<RelayStepId | null>(null);
   const [scriptShown, setScriptShown] = useState(false);
+  const [ownLogin, setOwnLogin] = useState("");
+  const teams = useTeams();
   const keyStarted = useRef(false);
   const installing = useRef(false);
   const saved = useRef<string>("");
@@ -116,6 +124,7 @@ export function RelaySteps(props: {
   useEffect(() => {
     let live = true;
     keyStarted.current = false;
+    setOwnLogin("");
     Promise.all([api.remoteSetup.relayDrafts().catch(() => null), api.remoteSetup.relayTunnelStatus(computer.id).catch(() => null)])
       .then(([drafts, status]) => {
         if (!live) return;
@@ -142,7 +151,9 @@ export function RelaySteps(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
 
-  const facts = useMemo(() => (state === null ? null : relayFactsOf(state, computer, probe.os)), [state, computer, probe.os]);
+  const sudoLogin = useMemo(() => sudoLoginOf({ computer, computers: props.computers, teams, typed: ownLogin }), [computer, props.computers, teams, ownLogin]);
+  const loginAsked = useMemo(() => sudoLoginOf({ computer, computers: props.computers, teams, typed: "" }).state === "ask", [computer, props.computers, teams]);
+  const facts = useMemo(() => (state === null ? null : relayFactsOf(state, computer, probe.os, sudoLogin)), [state, computer, probe.os, sudoLogin]);
   const plan = useMemo(() => (facts === null ? null : relaySetupPlan(facts, t.cloud)), [facts, t.cloud]);
 
   const makeKey = (): void => {
@@ -344,11 +355,22 @@ export function RelaySteps(props: {
       return null;
     }
     if (need.kind === "password-off") {
+      const refused = sudoLogin.state === "ask" ? sudoLogin.refused : null;
+      const account = sudoLogin.state === "ask" ? (sudoLogin.account ?? "") : "";
+      const refusal = refused === null ? null : refused === "team" ? w.say.teamLogin(account) : t.cloud.teamAccount.refused[refused];
       return (
         <>
           <StepSay>{w.say.passwordOn(computer.name)}</StepSay>
+          {loginAsked && (
+            <>
+              <StepSay>{w.say.passwordOwnLogin(computer.name)}</StepSay>
+              <div className="relay-fields" data-fields="own-login">
+                <OwnLoginField login={ownLogin} onLogin={setOwnLogin} refusal={refusal} />
+              </div>
+            </>
+          )}
           <StepActions>
-            <TerminalButton label={w.action.offInTerminal} build={terminalOf(need.command)} primary />
+            {need.login !== null && <TerminalButton label={w.action.offInTerminal} build={(shell) => passwordOffTerminal(need, shell)} primary />}
             <button type="button" className="pv-btn line" data-relay-action="recheck" onClick={check}>
               {w.action.recheck}
             </button>

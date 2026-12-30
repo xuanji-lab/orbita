@@ -81,6 +81,31 @@ function useTeamAccountResult(account: string | null): TeamAccountResult | null 
   return result;
 }
 
+/** 「你自己在那台电脑上的登录」那一格：建团队账号、关密码两处问的是同一样，用同一格 */
+export function OwnLoginField(props: { login: string; onLogin: (text: string) => void; refusal: string | null }) {
+  const w = useT().cloud.teamAccount;
+  return (
+    <label className="cloud-field relay-field" data-field="login">
+      <span className="cloud-secondary">{w.field.login}</span>
+      <input
+        className="pv-input"
+        value={props.login}
+        spellCheck={false}
+        autoComplete="off"
+        data-focus
+        placeholder={w.loginPlaceholder}
+        aria-invalid={props.refusal !== null || undefined}
+        onChange={(event) => props.onLogin(event.target.value)}
+      />
+      {props.refusal !== null && (
+        <span className="cloud-field-hint" data-bad role="status">
+          {props.refusal}
+        </span>
+      )}
+    </label>
+  );
+}
+
 export function NewTeamAccount(props: {
   teamId: string;
   login: string;
@@ -113,24 +138,7 @@ export function NewTeamAccount(props: {
     <div className="team-account-new">
       <StepSay>{w.say}</StepSay>
       <div className="relay-fields" data-fields="team-account">
-        <label className="cloud-field relay-field" data-field="login">
-          <span className="cloud-secondary">{w.field.login}</span>
-          <input
-            className="pv-input"
-            value={props.login}
-            spellCheck={false}
-            autoComplete="off"
-            data-focus
-            placeholder={w.loginPlaceholder}
-            aria-invalid={refusal !== null || undefined}
-            onChange={(event) => props.onLogin(event.target.value)}
-          />
-          {refusal !== null && (
-            <span className="cloud-field-hint" data-bad role="status">
-              {refusal}
-            </span>
-          )}
-        </label>
+        <OwnLoginField login={props.login} onLogin={props.onLogin} refusal={refusal} />
         {account !== null && (
           <div className="cloud-field relay-field" data-field="account">
             <span className="cloud-secondary">{w.field.account}</span>

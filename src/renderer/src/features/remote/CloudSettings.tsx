@@ -1102,7 +1102,7 @@ function SavedBody(props: {
       </div>
       <div className="cl-body" role="tabpanel" id={`cl-panel-${computer.id}`} aria-labelledby={`cl-tab-${computer.id}-${tab}`} data-panel={tab}>
         {tab === "lines" && (
-          <LinesPanel computer={computer} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
+          <LinesPanel computer={computer} computers={props.settings.computers} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
         )}
         {tab === "details" && (
           <DetailsPanel

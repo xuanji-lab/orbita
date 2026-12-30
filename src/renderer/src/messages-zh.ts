@@ -6139,6 +6139,7 @@ export const zh: Messages = {
         test: "Orbita：没改成，改过的 ssh 配置没通过检查，已经改回去了。",
         scope: "Orbita：这台电脑的 ssh 没法只对经中转站进来的登录关密码，什么都没改。",
         reload: "Orbita：没改完，重新加载 ssh 没成。",
+        root: "Orbita：没改成，这个登录在这台电脑上用不了 sudo。什么都没改。",
       },
     },
     relaySetup: {
@@ -6212,6 +6213,8 @@ export const zh: Messages = {
       say: {
         passwordOn: (computer) =>
           `要你在终端里关掉${spaced(computer)}经中转站进来的密码登录，局域网和 Tailscale 里的登录不受影响。`,
+        passwordOwnLogin: (computer) => `要用你自己在${spaced(computer)}上能用 sudo 的登录来关。你没有的话，请有的人关一次。`,
+        teamLogin: (account) => `${account} 是团队的账号，用不了 sudo，填你自己的登录。`,
         passwordUnknown: (computer) =>
           `Orbita 查不出${spaced(computer)}对经中转站进来的登录收不收密码。在终端里到${spaced(computer)}上查一次：最后括号里有 password 或 keyboard-interactive，就是还收。`,
         keyMaking: (computer) => `Orbita 正在${spaced(computer)}上生成一把只给转发用的钥匙，不动你已有的钥匙。`,

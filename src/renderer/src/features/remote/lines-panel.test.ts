@@ -351,7 +351,7 @@ describe("页面接线（读源码）", () => {
   });
 
   it("设置页把真的身份传进来，量完正在用的那条跟到卡头", () => {
-    match(settings, /<LinesPanel computer=\{computer\} probe=\{probe\} viewer=\{view\.viewer\} onInUse=\{props\.onInUse\} onMeasuring=\{props\.onMeasuring\} asked=\{asked\} onAskTaken=\{takeAsk\} \/>/);
+    match(settings, /<LinesPanel computer=\{computer\} computers=\{props\.settings\.computers\} probe=\{probe\} viewer=\{view\.viewer\} onInUse=\{props\.onInUse\} onMeasuring=\{props\.onMeasuring\} asked=\{asked\} onAskTaken=\{takeAsk\} \/>/);
     match(settings, /onInUse=\{setMeasured\}\s*onMeasuring=\{setComparing\}/);
     match(settings, /const result = props\.measured \?\? check\.done;/);
   });;
