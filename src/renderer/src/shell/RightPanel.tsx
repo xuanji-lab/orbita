@@ -210,6 +210,11 @@ function useParentWidth(ref: React.RefObject<HTMLElement | null>, active: boolea
 }
 
 /**
+ * 面板页头一律画在卡里（书架原型的辅助对话卡：它不在右栏位置上，顶上没有右栏胶囊）。缺省 false。
+ */
+export const PanelInlineContext = createContext(false);
+
+/**
  * 面板内容的版式骨架：内容区（120ms 淡入，contentKey 换帧）+ footer 动作区（发丝
  * 顶线分隔，只有表单页用）。右栏全部面板共用这一副骨架；宽度、竖线与开合动画都在
  * RightPanelSlot（壳）上，这里只管内容怎么排。
@@ -239,7 +244,8 @@ export function RightPanelFrame(props: {
   children: React.ReactNode;
 }) {
   const slot = useContext(ToolbarPanelSlotContext);
-  const inline = props.inline === true;
+  const inlineByCard = useContext(PanelInlineContext);
+  const inline = props.inline === true || inlineByCard;
   const edge = useScrolledEdge(props.contentKey);
   return (
     <div

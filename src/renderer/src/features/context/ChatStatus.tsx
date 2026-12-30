@@ -85,13 +85,19 @@ export function ChatStatus(props: {
   onOpenAutomation: (automationId: string) => void;
   onOpenMemory: () => void;
   onOpenAbilities: () => void;
+  /**
+   * 附页（书架原型）：卡贴在会话卡右边、不浮在对话区里——定宽 PAPER_WIDTH、不给对话列让位、没有拖宽柄；
+   * 放不放得下按「卡 + 附页」这一整块（最近的 .card-unit）量，放不下时浮在卡的右上角。
+   */
+  paper?: boolean;
 }) {
   const t = useT();
   const { entry, sessionId, session } = props;
+  const paper = props.paper === true;
   const turnActive = entry.phase === "turn";
   // 窄（放下最窄的卡后对话列不到 480，见 fitsPanel）时卡默认收成小钮；在窄的时候点开算这一次的，不改宽时记住的开 / 收
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const paneWidth = usePaneWidth(hostRef);
+  const paneWidth = usePaneWidth(hostRef, paper);
   const narrow = paneWidth > 0 && !fitsPanel(paneWidth);
   // 卡的状态按会话记（chat-status-memory.ts）：开 / 收、展开哪一步、滚到哪，切走再切回都在
   const memo = useMemo<StatusMemo>(() => ({ get: () => readView(sessionId), patch: (patch) => patchView(sessionId, patch) }), [sessionId]);
@@ -115,10 +121,12 @@ export function ChatStatus(props: {
   }, [session.sessions, session.sessionsLoaded, sessionId]);
   // 宽度：存的是用户拖到的值；显示时再按对话区宽度夹一次（窗口变窄时卡跟着让）
   const [wantWidth, setWantWidth] = useState(() => readWidth());
-  const width = clampPanelWidth(wantWidth, paneWidth > 0 ? paneWidth : 1440);
+  const width = paper ? PAPER_WIDTH : clampPanelWidth(wantWidth, paneWidth > 0 ? paneWidth : 1440);
   // 挤对话列：卡开着时对话列右侧让出「卡宽 + 两侧间距」（chat-status.css 的 .pane-main .chat-pane 读这个变量）；收起 / 卸载就还回去。
   // 放不下（窄，但用户在卡里点开了右栏、或自己点开了小钮）时不挤——挤了对话列只剩两百来宽、一行三个字，改成像第一版那样浮在上面
-  const squeeze = open && !narrow;
+  const squeeze = open && !narrow && !paper;
+  // 附页放不下（卡太窄）：不占一列，像原来那样浮在卡的右上角
+  const paperMode = !paper ? undefined : narrow ? "float" : "column";
   useLayoutEffect(() => {
     const pane = hostRef.current?.parentElement ?? null;
     if (pane === null) return undefined;
@@ -218,7 +226,7 @@ export function ChatStatus(props: {
   if (!open) {
     const label = signal === null ? t.chatStatus.pill.quiet : t.chatStatus.pill[signal.kind](signal.count);
     return (
-      <div className="cs-host" ref={hostRef}>
+      <div className="cs-host" ref={hostRef} data-paper={paperMode}>
         <div className="cs-collapsed">
           <button
             type="button"
@@ -246,13 +254,15 @@ export function ChatStatus(props: {
   const working = props.working || turnActive;
   const hasPlan = timeline !== null && plan !== null;
   return (
-    <div className="cs-host" ref={hostRef}>
-      <div className="cs-card" role="complementary" aria-label={t.chatStatus.name} data-over={!squeeze || undefined} style={{ width }}>
-        <Resizer
-          width={width}
-          onChange={(next) => setWantWidth(clampPanelWidth(next, paneWidth))}
-          onCommit={(next) => writeWidth(clampPanelWidth(next, paneWidth))}
-        />
+    <div className="cs-host" ref={hostRef} data-paper={paperMode}>
+      <div className="cs-card" role="complementary" aria-label={t.chatStatus.name} data-over={(!squeeze && paperMode !== "column") || undefined} style={{ width }}>
+        {!paper && (
+          <Resizer
+            width={width}
+            onChange={(next) => setWantWidth(clampPanelWidth(next, paneWidth))}
+            onCommit={(next) => writeWidth(clampPanelWidth(next, paneWidth))}
+          />
+        )}
         {/* 头：目标常驻（往下滚也看得见在为什么干活）+ 收起键；没有目标时只剩收起键 */}
         <div className="cs-top">
           {ledger.goal !== null ? <GoalRow memo={memo} text={ledger.goal.text} versions={goalVersions.map((item) => (item.kind === "goal" ? item.to : ""))} /> : <span className="cs-top-fill" />}
@@ -328,10 +338,13 @@ export function ChatStatus(props: {
 const UNASSIGNED = "__unassigned";
 const WIDTH_KEY = "orbita.proto.chatStatus.width";
 
-function usePaneWidth(hostRef: React.RefObject<HTMLDivElement | null>): number {
+/** 附页的宽：设计稿「评论栏宽 280」，状态卡在同一列 */
+const PAPER_WIDTH = 280;
+
+function usePaneWidth(hostRef: React.RefObject<HTMLDivElement | null>, paper: boolean): number {
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
-    const pane = hostRef.current?.parentElement ?? null;
+    const pane = paper ? (hostRef.current?.closest<HTMLElement>(".card-unit") ?? null) : (hostRef.current?.parentElement ?? null);
     if (pane === null) return undefined;
     const measure = () => setWidth(pane.clientWidth);
     measure();
