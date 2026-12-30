@@ -7,11 +7,12 @@ import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const WRAPPER = String.raw`import builtins, errno, os, sys, time
 helper = sys.argv[1]
@@ -388,5 +389,93 @@ describe("助手：team-put 做成了、移走了一个人：他的头像文件�
     const out = ok(await run("team-put", args));
     assert.deepEqual((out["team"] as { members: { id: string }[] }).members.map((each) => each.id), [ALEX]);
     assert.equal(await exists(file), false, "a successful removal deletes the picture");
+  });
+});
+
+/** invites.json 读不出的两种样子：解不开的 JSON、指到不存在处的软链 */
+const BROKEN_INVITES: readonly ["坏 JSON" | "悬空软链", (path: string) => Promise<void>][] = [
+  ["坏 JSON", (path) => writeFile(path, '{"invites": [', "utf8")],
+  ["悬空软链", async (path) => {
+    await rm(path, { force: true });
+    await symlink(join(dirname(path), "nowhere", "invites.json"), path);
+  }],
+];
+
+describe("助手：撤回 team-put 加的登录行时 invites.json 读不出", { skip: POSIX_ONLY || NO_SYMLINKS }, () => {
+  const samLines = async (): Promise<number> => (await authorized()).split("\n").filter((each) => each.startsWith(SAM_KEY)).length;
+  const dropSamLine = async (): Promise<void> => {
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+  };
+
+  for (const [form, breakIt] of BROKEN_INVITES) {
+    test(`一开始就读不出（${form}）：写 team.json 失败，这一次补上的 Sam 那一行撤掉，不报半截；再来一次（不弄坏）照常补上`, async () => {
+      const { record } = await teamWithInvite();
+      await dropSamLine();
+      const invitesJson = join(shared(), "invites.json");
+      await breakIt(invitesJson);
+      const broken = await lstat(invitesJson);
+      const args = { identityId: ALEX, keys: [ALEX_KEY], team: record };
+      const reply = await run("team-put", args, { FAIL_REPLACE: "team.json" });
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.doesNotMatch(reply.error?.message ?? "", /half-changed/, JSON.stringify(reply));
+      assert.equal(await samLines(), 0, "the login line this command added is gone again");
+      assert.equal((await lstat(invitesJson)).isSymbolicLink(), broken.isSymbolicLink(), "invites.json is left as it was");
+      ok(await run("team-put", args));
+      assert.equal(await samLines(), 1, "a run that succeeds puts Sam's line in");
+    });
+
+    test(`中途才读不出（${form}，停在写 team.json 之前弄坏）：这一次补上的那一行照样撤掉，回执报半截、点名 invites.json 与 authorized_keys；修好后再来一次照常`, async () => {
+      const { record } = await teamWithInvite();
+      await dropSamLine();
+      const invitesJson = join(shared(), "invites.json");
+      const saved = await readFile(invitesJson, "utf8");
+      const args = { identityId: ALEX, keys: [ALEX_KEY], team: record };
+      const put = await pausedTeamPut(args, "replace:team.json", "team.json");
+      assert.equal(await samLines(), 1, "team-put added Sam's line before it stopped");
+      await breakIt(invitesJson);
+      await put.go();
+      const reply = await put.done;
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*invites\.json/, JSON.stringify(reply));
+      assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*authorized_keys/, JSON.stringify(reply));
+      assert.equal(await samLines(), 0, "no login line is left that nobody accounts for");
+      await rm(invitesJson);
+      await writeFile(invitesJson, saved, "utf8");
+      ok(await run("team-put", args));
+      assert.equal(await samLines(), 1);
+    });
+  }
+});
+
+describe("助手：撤回时 invites.lock 拿不到", { skip: POSIX_ONLY }, () => {
+  test("停在写 team.json 之前、invites.lock 换成一个文件夹：钥那一行撤不了，回执点名 authorized_keys（与 invites.json），不吞掉；换回之后再来一次照常", async () => {
+    const { record } = await teamWithInvite();
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+    const args = { identityId: ALEX, keys: [ALEX_KEY], team: record };
+    const put = await pausedTeamPut(args, "replace:team.json", "team.json");
+    const lock = join(shared(), "invites.lock");
+    await rm(lock, { force: true });
+    await mkdir(lock);
+    await put.go();
+    const reply = await put.done;
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*authorized_keys/, JSON.stringify(reply));
+    await rm(lock, { recursive: true });
+    ok(await run("team-put", args));
+  });
+});
+
+describe("助手：撤回只留这一次进行当中别人登记的同一把钥，早先登记过的不算", { skip: POSIX_ONLY }, () => {
+  test("Sam 早先拿邀请登记过（邀请记着 used、by = Sam 的钥），后来那一行被删（移出后换身份再加入）；team-put 补上它又失败：那一行撤掉", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    const enrolled = ok(await enrol(inviteId, SAM_KEY));
+    assert.equal(enrolled["added"], false);
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.by, SAM_KEY);
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+    const before = await authorized();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const reply = await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }, { FAIL_REPLACE: "team.json" });
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.equal(await authorized(), before, "the line this command added is undone; the old enrolment does not keep it");
   });
 });

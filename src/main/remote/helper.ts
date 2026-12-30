@@ -129,6 +129,20 @@ def open_private(path, append):
     return os.open(path, flags, 0o600)
 
 
+def open_record(path, flags, shown, code="unreadable-file"):
+    # 写一份之后要读回来的记录（不带 O_CREAT 的 flags）：在就照常打开；不在才新建，只建在这条路径上（O_EXCL | O_NOFOLLOW）。
+    # 指到不存在处的软链同严格的读：在却读不出，拒并点名，不经它在别处另起一份
+    try:
+        return os.open(path, flags, 0o600)
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            raise HelperError(code, unreadable_file(shown).message)
+    try:
+        return os.open(path, flags | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return os.open(path, flags, 0o600)
+
+
 def harden_permissions(home):
     # 0700 目录、0600 文件，每次调用都收紧一次（老版本建宽了的就地收回来）；不跟软链。
     # mirrors/ 不往下走：那里全由本脚本以 0600 / 0700 直接创建，而它的文件数随共享的会话线性增长，每次都 walk 是白花的
@@ -2938,6 +2952,10 @@ def link_dir(home, link_id):
     return os.path.join(mirrors_root(home), link_id)
 
 
+def mirror_shown(directory, path):
+    return "mirrors/" + os.path.basename(directory) + "/" + os.path.relpath(path, directory)
+
+
 def read_link_strict(directory, link_id, code="unreadable-file"):
     # 不在 = None（lstat 说没有；悬空软链算在却读不出）；在却读不出、不是一个对象：失败。mirror-state 回 not-found 客户端就会 mirror-link 重建，盖掉原件。
     # 要据此删副本、收评论的命令用 code="unreadable"：主人那一行据它说「那边的副本坏了、原样留着」
@@ -3102,7 +3120,7 @@ def mirror_apply(directory, item, data, now):
         else:
             target_generation = generation
         log = session_path(directory, sid, ".g" + str(target_generation) + ".jsonl")
-        fd = os.open(log, os.O_WRONLY | os.O_CREAT, 0o600)
+        fd = open_record(log, os.O_WRONLY, mirror_shown(directory, log), "unreadable")
         try:
             os.ftruncate(fd, committed)  # 上次提交前崩溃留下的尾巴先截掉
             os.lseek(fd, committed, os.SEEK_SET)
@@ -3126,7 +3144,7 @@ def mirror_apply(directory, item, data, now):
         offset = expect["partBytes"]
         if offset > part_size:
             return conflict()
-        fd = os.open(part, os.O_WRONLY | os.O_CREAT, 0o600)
+        fd = open_record(part, os.O_WRONLY, mirror_shown(directory, part), "unreadable")
         try:
             os.ftruncate(fd, offset)
             os.lseek(fd, offset, os.SEEK_SET)
@@ -6467,7 +6485,7 @@ def append_locked(home, records):
     # 调用方持着 notes.lock
     path = notes_path(home)
     line = b"".join((json.dumps(one, ensure_ascii=False) + "\n").encode("utf-8") for one in records)
-    fd = open_private(path, True)
+    fd = open_record(path, os.O_WRONLY | os.O_APPEND, "notes.jsonl")
     try:
         size = os.fstat(fd).st_size
         if size > 0:
@@ -6916,10 +6934,13 @@ def referred_sids(directory, sids):
 
 
 def all_session_ids(directory):
+    # 列不出不当成没有副本：停止共享据它挪开被引用副本上的评论，当空就把该挪开的一起删了
     try:
         names = os.listdir(os.path.join(directory, "sessions"))
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return []
+    except OSError:
+        raise HelperError("unreadable", unreadable_file(mirror_shown(directory, os.path.join(directory, "sessions"))).message)
     return [name[:-len(".meta.json")] for name in names if name.endswith(".meta.json") and LOWER_UUID_RE.match(name[:-len(".meta.json")]) is not None]
 
 
@@ -8483,6 +8504,13 @@ class Undo:
         self.home = home
         self.steps = []
         self.later = []
+        self.started = now_ms()
+        # 开始时 invites.json 就读不出：登记命令同样读不出、登记不了，撤回时不用它也知道这期间没人登记
+        try:
+            read_entries_raw(home, "invites")
+            self.invites_unreadable = False
+        except HelperError:
+            self.invites_unreadable = True
 
     def commit(self):
         for action in self.later:
@@ -8513,11 +8541,14 @@ class Undo:
                             left.append(shown_path(self.home, invites))
                     if keys:
                         try:
-                            self.revert_keys(keys)
+                            if self.revert_keys(keys):
+                                left += [shown_path(self.home, invites), "~/.ssh/authorized_keys"]
                         except (OSError, HelperError):
                             left.append("~/.ssh/authorized_keys")
             except OSError:
                 left.append(shown_path(self.home, invites))
+                if keys:
+                    left.append("~/.ssh/authorized_keys")
         return sorted(set(left))
 
     def revert_entries(self, step):
@@ -8554,22 +8585,26 @@ class Undo:
                     removed.remove(match)
                 else:
                     added.append(text)
+        # 回 True = 撤是撤了，却没法核对这期间有没有人登记（invites.json 是中途才读不出的）
         if not added and not removed:
-            return
-        # 这期间登记命令可能登记了同一把钥（钥已经在，它不再加一行）：记成它用掉的邀请里的那把，那一行不撤
+            return False
+        # 这一次加的行都撤掉，只留一种：这一次进行当中，登记命令拿邀请登记了同一把钥（钥已经在，它不再加一行）。
+        # 早先登记过、后来又被移出的钥不算。invites.json 读不出就核对不了：照样撤（不留没人认的登录行），中途才读不出的报出来
         try:
             entries = read_entries_raw(self.home, "invites")
-            known = True
+            unsure = False
         except HelperError:
             entries = []
-            known = False
+            unsure = not self.invites_unreadable
         now = now_ms()
         live = set(entry["id"] for entry in entries if invite_is_live(entry, now))
-        enrolled = set(invite_clean_key(entry.get("by")) for entry in entries if invite_valid(entry) and isinstance(entry.get("by"), str))
+        took = set(invite_clean_key(entry["by"]) for entry in entries
+                   if invite_valid(entry) and entry["state"] == "used" and isinstance(entry.get("by"), str)
+                   and is_count(entry.get("closedAt")) and entry["closedAt"] >= self.started)
         doomed = {}
         for text in added:
             key = authorized_line_key(text)
-            if known and (key is None or key[0] + " " + key[1] not in enrolled):
+            if key is None or key[0] + " " + key[1] not in took:
                 doomed[text] = doomed.get(text, 0) + 1
 
         def drop(line):
@@ -8604,6 +8639,7 @@ class Undo:
             return kept
 
         rewrite_authorized(self.home, drop, edit=put_back)
+        return unsure and len(added) > 0
 
 
 def entry_identity(entry):
