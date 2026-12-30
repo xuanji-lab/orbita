@@ -653,21 +653,20 @@ def rewrite_authorized(home, drop, spared=frozenset(), add_line=None, edit=None)
 
 
 def write_bytes_atomic(path, data, mode):
+    # 临时文件 + fsync + os.replace；没换成（写、换哪一步失败）就不留临时文件
     temp = path + ".tmp-" + str(os.getpid())
-    out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        write_all(out, data)
-        os.fchmod(out, mode)
-        os.fsync(out)
-    except BaseException:
-        os.close(out)
+        out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
+            write_all(out, data)
+            os.fchmod(out, mode)
+            os.fsync(out)
+        finally:
+            os.close(out)
+        os.replace(temp, path)
+    finally:
+        if os.path.lexists(temp):
             os.unlink(temp)
-        except OSError:
-            pass
-        raise
-    os.close(out)
-    os.replace(temp, path)
 
 
 def cmd_person_remove(args):
@@ -1307,16 +1306,18 @@ def workspace_of(cwd, dirs):
     return best
 
 
-def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset(), unreadable=None):
-    # unreadable：给了就记下在盘上、却读不出或还没有 cwd 的（不等于没有这条会话）
+def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset(), unreadable=None, records=None, shown=None):
+    # unreadable：给了就记下在盘上、却读不出或还没有 cwd 的（不等于没有这条会话）；读不出的另把 shown 记进 records
     try:
         stat = os.stat(path)
         head_objs, tail_objs = read_windows(path, stat.st_size)
-    except FileNotFoundError:
-        return None
     except OSError:
+        if absent(path):
+            return None
         if unreadable is not None:
             unreadable.append(sid)
+        if records is not None and shown is not None:
+            records.append(shown)
         return None
     cwd = pick_cwd(head_objs)
     if cwd is None:
@@ -1381,7 +1382,8 @@ def cmd_list(args):
             sid = name[:-len(".jsonl")]
             if not is_uuid(sid):
                 continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
-            info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids, unreadable)
+            info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids, unreadable,
+                                records, "~/.claude/projects/" + project + "/" + name)
             if info is None:
                 continue
             bucket = by_dir[info["dir"]]
@@ -2106,9 +2108,10 @@ def forget_dead_wrapper(runs, turn_id, proc):
         pass
 
 
-def settle_wrapper_record(runs, turn_id, proc, keep_own):
+def settle_wrapper_record(runs, turn_id, proc, keep_own, deadline):
     # 回话之前等那份 .pid 有个定论：没了；或（keep_own）换成了包装进程自己的那份；或包装进程退了、删掉它。
-    # 报到之后还是早记的那份 = 它马上整份换掉，或已经做完删了、早记的这份是后来才补上的；留了 .err 的接下来就删 .pid、退出
+    # 报到之后还是早记的那份 = 它马上整份换掉，或已经做完删了、早记的这份是后来才补上的；留了 .err 的接下来就删 .pid、退出。
+    # 等到 deadline 还没定论就不等了：早记的那份记着的是还活着的包装进程，它收尾时自己删
     while True:
         info = wrapper_record(runs, turn_id, proc)
         if info is None or (keep_own and ("claudePid" in info or "runnerPid" in info)):
@@ -2116,7 +2119,18 @@ def settle_wrapper_record(runs, turn_id, proc, keep_own):
         if proc.poll() is not None:
             forget_dead_wrapper(runs, turn_id, proc)
             return
+        if time.time() >= deadline:
+            return
         time.sleep(0.05)
+
+
+def wrapper_gone_or_started(runs, turn_id, proc, deadline):
+    # 等包装进程退了或报到了；到 deadline 为止。回它是不是已经有了定论
+    while proc.poll() is None and not os.path.exists(os.path.join(runs, turn_id + ".started")):
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def await_turn_start(runs, sid, turn_id, proc, wait_sec):
@@ -2127,7 +2141,7 @@ def await_turn_start(runs, sid, turn_id, proc, wait_sec):
     deadline = time.time() + wait_sec
     while True:
         if os.path.exists(started_path):
-            settle_wrapper_record(runs, turn_id, proc, True)
+            settle_wrapper_record(runs, turn_id, proc, True, deadline)
             return {"started": True, "turnId": turn_id}
         exited = proc.poll() is not None
         if os.path.exists(err_path):
@@ -2136,7 +2150,7 @@ def await_turn_start(runs, sid, turn_id, proc, wait_sec):
                     text = handle.read(200)
             except OSError:
                 text = ""
-            settle_wrapper_record(runs, turn_id, proc, False)
+            settle_wrapper_record(runs, turn_id, proc, False, deadline)
             raise HelperError("start-failed", text or "the turn failed to start")
         if exited:
             forget_dead_wrapper(runs, turn_id, proc)
@@ -3473,22 +3487,32 @@ def cmd_mirror_remove(args):
             parked = drop_link_comments(home, link_id, set(sids), park, owner)
             stuck = []
             for sid in sids:
+                # 删过的记号先落下、再删：主人之后再往这条上写评论也拒（不然没人收得回）；再传上来时 remove_session_files 顺手清掉。
+                # 记号写不下就什么都不删，回执说的「还没删」与盘上一致，下一次照样再来
+                gone = session_path(directory, sid, ".gone")
+                marked = False
+                if absent(gone):
+                    try:
+                        os.close(os.open(gone, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                        marked = True
+                    except OSError as error:
+                        stuck.append(("write", gone, error))
+                        continue
                 meta = session_path(directory, sid, ".meta.json")
                 try:
                     os.unlink(meta)
                 except OSError as error:
-                    # meta 删不掉（或那里看不清）：这条副本读者照样看得见，日志与产出也留着（不留一份只剩 meta 的残缺副本）
+                    # meta 删不掉（或那里看不清）：这条副本读者照样看得见，日志与产出也留着（不留一份只剩 meta 的残缺副本），记号也撤掉
                     if not absent(meta):
                         stuck.append(("delete", meta, error))
+                        if marked:
+                            try:
+                                os.unlink(gone)
+                            except OSError:
+                                pass  # meta 还在时谁都不看这个记号（同 comment-post）
                         continue
-                remove_session_files(directory, sid)
+                remove_session_files(directory, sid, sid + ".gone")
                 shutil.rmtree(files_dir(directory, sid), ignore_errors=True)
-                # 删过的记号：主人之后再往这条上写评论也拒（不然没人收得回）；再传上来时 remove_session_files 顺手清掉
-                gone = session_path(directory, sid, ".gone")
-                try:
-                    os.close(os.open(gone, os.O_WRONLY | os.O_CREAT, 0o600))
-                except OSError as error:
-                    stuck.append(("write", gone, error))
             if stuck:
                 verb, path, error = stuck[0]
                 more = "" if len(stuck) == 1 else " (and " + str(len(stuck) - 1) + " more)"
@@ -6300,12 +6324,7 @@ def relay_report(home):
 def write_unit(home, text):
     path = relay_unit_path(home)
     os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
-    temp = path + ".tmp-" + str(os.getpid())
-    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), "w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, path)
+    write_bytes_atomic(path, text.encode("utf-8"), 0o644)
 
 
 def relay_systemctl(systemctl, *argv):
@@ -6650,14 +6669,7 @@ def compact_notes(home):
     cut = data.find(b"\n")
     keep = data[cut + 1:] if cut >= 0 else b""
     header = (json.dumps({"v": 1, "kind": "compacted", "at": now_ms()}) + "\n").encode("utf-8")
-    temp = path + ".tmp-" + str(os.getpid())
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        write_all(fd, header + keep)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temp, path)
+    write_bytes_atomic(path, header + keep, 0o600)
 
 
 def append_locked(home, records):
@@ -7065,10 +7077,13 @@ def drop_link_comments(home, link_id, sids, park=frozenset(), owner=None):
             now = now_ms()
             parked = rewrite_parked(home, set(n["id"] for n in fresh), [dict(n, owner=owner, parkedAt=now) for n in fresh])
     mine = [note_out(n) for n in parked if n["owner"] == owner and n["link"] == link_id and (sids is None or n["about"] in sids)]
-    if not os.path.exists(path):
+    if absent(path):
         return mine
-    with open(path, "rb") as handle:
-        data = handle.read()
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        raise unreadable_file("notes.jsonl")
     doomed = set()
     parsed = []
     for raw in data.split(b"\n"):
@@ -7092,14 +7107,7 @@ def drop_link_comments(home, link_id, sids, park=frozenset(), owner=None):
             continue
         if raw.strip():
             kept.append(raw)
-    temp = path + ".tmp-" + str(os.getpid())
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        write_all(fd, b"".join(line + b"\n" for line in kept))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temp, path)
+    write_bytes_atomic(path, b"".join(line + b"\n" for line in kept), 0o600)
     return mine
 
 
@@ -7439,8 +7447,10 @@ def cmd_enrol(invite_id, stream):
             raise HelperError("failed", str(error))
         if result is None:
             raise HelperError("failed", "~/.ssh/authorized_keys is missing")
+        # 关上的时刻取在钥写进去之后：撤 team 命令的（Undo）认「它开始之后登记的」，这里见到的它那一行一定早于这一刻
+        closed = now_ms()
         entry["state"] = "used"
-        entry["closedAt"] = now
+        entry["closedAt"] = closed
         entry["by"] = key_type + " " + body
         entry["added"] = result[2]
         entry["uses"] = invite_merge_uses(invite_uses_of(entry), [{"by": entry["by"], "at": now, "added": result[2]}])
@@ -7637,7 +7647,7 @@ def team_drop_stray_keys(home, record, stray):
         try:
             rewrite_authorized(home, lambda line: authorized_line_key(line) in doomed)
         except OSError:
-            pass  # 下一次 team-put 再删
+            keys_unwritten()
 
 
 # 「审查改动」：共享工作区主文件夹与附加文件夹的 git 状态、单个文件的改动，只读。
@@ -8609,8 +8619,15 @@ def team_apply_keys(home, record, spared=frozenset()):
         for key_type, body in sorted(wanted):
             append_authorized(home, key_type, body, key_type + " " + body + " orbita-team-" + record["id"][3:])
     except (OSError, HelperError):
+        keys_unwritten()
         return False, seen
     return True, seen
+
+
+def keys_unwritten():
+    # 在 team_locked 里：authorized_keys 该改没改成。名册与团队记录照写（别的电脑照样收到这次改动），回执带 halfChanged 点名它
+    if UNDO is not None:
+        UNDO.keys_unwritten = True
 
 
 def team_finish(home, record, entries, spared=frozenset()):
@@ -8660,6 +8677,8 @@ def team_locked(home, change):
         UNDO = None
         undo.commit()
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    if undo.keys_unwritten and isinstance(result, dict):
+        result["halfChanged"] = ["~/.ssh/authorized_keys"]
     return result
 
 
@@ -8672,6 +8691,20 @@ def line_text(line):
     return line.rstrip(b"\r\n")
 
 
+def invites_unreadable_as(home):
+    # invites.json 读得出：None。读不出：那一项的 lstat（设备、inode、ctime），好过又坏（换过、写过）就对不上
+    try:
+        read_entries_raw(home, "invites")
+        return None
+    except HelperError:
+        pass
+    try:
+        info = os.lstat(os.path.join(shared_dir(home), "invites.json"))
+    except OSError as error:
+        return ("lstat", error.errno)
+    return (info.st_dev, info.st_ino, info.st_ctime_ns)
+
+
 class Undo:
     # 一次 team_locked 里真改过的：条目文件按条（id）、authorized_keys 按行（team.json 是最后一笔，不记）。
     # 撤回时每一处都核对「现在还是这一次写下的样子」才换回，别人后来改过的留着
@@ -8679,13 +8712,10 @@ class Undo:
         self.home = home
         self.steps = []
         self.later = []
+        self.keys_unwritten = False
         self.started = now_ms()
-        # 开始时 invites.json 就读不出：登记命令同样读不出、登记不了，撤回时不用它也知道这期间没人登记
-        try:
-            read_entries_raw(home, "invites")
-            self.invites_unreadable = False
-        except HelperError:
-            self.invites_unreadable = True
+        # 开始时 invites.json 就读不出、撤回时那一项还是原样：登记命令同样读不出、登记不了，撤回时不用它也知道这期间没人登记
+        self.invites_broken = invites_unreadable_as(home)
 
     def commit(self):
         for action in self.later:
@@ -8770,7 +8800,7 @@ class Undo:
             unsure = False
         except HelperError:
             entries = []
-            unsure = not self.invites_unreadable
+            unsure = self.invites_broken is None or invites_unreadable_as(self.home) != self.invites_broken
         now = now_ms()
         live = set(entry["id"] for entry in entries if invite_is_live(entry, now))
         took = set(invite_clean_key(entry["by"]) for entry in entries
@@ -9134,7 +9164,7 @@ def cmd_runner_put(args, body):
         # 只接在现有长度之后：别人刚传了这一段、或上一次的回执没回到客户端，都回现有长度让客户端从那里续
         if offset != size or offset + len(chunk) > total:
             return {"installed": False, "partBytes": size}
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = open_record(path, os.O_WRONLY | os.O_APPEND, "runner/" + name + ".gz.part")
         try:
             write_all(fd, chunk)
             os.fsync(fd)
@@ -9308,11 +9338,28 @@ def agent_session_file(home, sid, registered_dirs):
     # find_session_file 的第一站：这条是 Orbita 的会话就回它的转录与工作目录
     if not is_uuid(sid):
         return None
+    found = agent_session_seen(home, sid)
+    if found is None:
+        return None
+    info, log = found
+    return log, info["dir"]
+
+
+def agent_session_seen(home, sid):
+    # 是 Orbita 自己的会话：回 (session.json 的内容, 日志路径)；不是（session.json 或日志不在）：None。
+    # session.json 或日志在却读不出（agent/ 是悬空软链）：拒并点名（agent/ 本身列不出就点它），不当成不是
     info = agent_session_info(home, sid)
     log = os.path.join(agent_dir(home, sid), "log.jsonl")
-    if info is None or not os.path.isfile(log):
-        return None
-    return log, info["dir"]
+    if info is None:
+        if absent(os.path.join(agent_dir(home, sid), "session.json")):
+            return None
+        agent_names(home)
+        raise unreadable_file("agent/" + sid + "/session.json")
+    if not os.path.isfile(log):
+        if absent(log):
+            return None
+        raise unreadable_file("agent/" + sid + "/log.jsonl")
+    return info, log
 
 
 def agent_names(home):
@@ -9492,6 +9539,9 @@ def cmd_agent_start(args):
         owning = next(entry for entry in workspaces if entry["dir"] == home_dir)
         by = require_identity(home, args)
         existing = agent_session_info(home, sid)
+        # 日志那条路径在却不是能读的文件（悬空软链）：在改任何东西之前拒并点名，不经它在别处建一份
+        if not os.path.exists(os.path.join(agent_dir(home, sid), "log.jsonl")) and not absent(os.path.join(agent_dir(home, sid), "log.jsonl")):
+            raise unreadable_file("agent/" + sid + "/log.jsonl")
         if existing is None and session_used(home, sid, ""):
             raise HelperError("engine", "this session is run by Claude Code; it cannot continue with your own model")
         via = "agent" if args.get("via") == "agent" else None
@@ -9564,12 +9614,12 @@ def cmd_agent_start(args):
     os.close(lock_fd)
     os.close(read_fd)
     note_wrapper(runs, turn_id, proc, {"pid": proc.pid, "pgid": proc.pid, "turnId": turn_id, "by": by, "startedAt": started, "runner": runner})
+    pipe_deadline = time.time() + RUNNER_PIPE_DEADLINE_SEC
     try:
-        write_to_pipe(write_fd, json.dumps(turn, ensure_ascii=False).encode("utf-8"), time.time() + RUNNER_PIPE_DEADLINE_SEC)
+        write_to_pipe(write_fd, json.dumps(turn, ensure_ascii=False).encode("utf-8"), pipe_deadline)
     except OSError:
         # 读的一头全关了：包装进程正在退（或执行器已退、它在收尾），等它退了或报到了再回
-        while proc.poll() is None and not os.path.exists(os.path.join(runs, turn_id + ".started")):
-            time.sleep(0.05)
+        wrapper_gone_or_started(runs, turn_id, proc, pipe_deadline)
         raise
     finally:
         os.close(write_fd)
@@ -9708,7 +9758,7 @@ def clean_title(value):
 
 def claude_session_paths(home, sid):
     # 同一个 id 可能有几份（桌面应用分叉会复制历史）：全算这条会话的；旁边同名的文件夹是它的子智能体与工具结果
-    # 列不出、某个目录里这一份在却看不清（悬空软链、没权限）：失败并点名，不当成没有这条（据它删、改名、回 not-found）。
+    # 列不出、某个目录里这一份在却看不清（悬空软链、没权限）、或在那里的不是普通文件：失败并点名，不当成没有这条（据它删、改名、回 not-found）。
     # projects/ 下零散的普通文件不是目录，跳过；会话文件本身是软链的不认（不经它挪别处的东西）
     projects = os.path.join(home, ".claude", "projects")
     found = []
@@ -9720,10 +9770,15 @@ def claude_session_paths(home, sid):
         except OSError:
             if absent(path) or plain_file(folder):
                 continue
-            raise unreadable_file("~/.claude/projects/" + project + "/" + sid + ".jsonl")
-        if stat.S_ISREG(mode):
-            found.append(path)
+            raise unreadable_file(claude_shown(home, path))
+        if not stat.S_ISREG(mode):
+            raise unreadable_file(claude_shown(home, path))
+        found.append(path)
     return found
+
+
+def claude_shown(home, path):
+    return "~/" + os.path.relpath(path, home)
 
 
 def plain_file(path):
@@ -9738,31 +9793,31 @@ def own_session(home, sid, identity_id):
     if not is_uuid(sid):
         raise HelperError("invalid", "sessionId must be a UUID")
     registered = [entry["dir"] for entry in read_workspaces(home)]
-    info = agent_session_info(home, sid)
-    log = os.path.join(agent_dir(home, sid), "log.jsonl")
-    # 是不是 Orbita 自己的会话看不清（session.json 或日志在却读不出、agent/ 是悬空软链）：拒并点名（agent/ 本身列不出就点它），
-    # 不当成没有、也不去别处找
-    if info is None and not absent(os.path.join(agent_dir(home, sid), "session.json")):
-        agent_names(home)
-        raise unreadable_file("agent/" + sid + "/session.json")
-    if info is not None and not os.path.isfile(log) and not absent(log):
-        raise unreadable_file("agent/" + sid + "/log.jsonl")
-    if info is not None and os.path.isfile(log):
+    # 是不是 Orbita 自己的会话看不清：拒并点名，不当成没有、也不去别处找
+    agent = agent_session_seen(home, sid)
+    if agent is not None:
+        info, log = agent
         if workspace_of(info["dir"], registered) is None:
             raise HelperError("not-found", "session is not inside any registered workspace")
         require_owner(home, sid, identity_id, False)
         return "agent", [agent_dir(home, sid)], log
     paths = claude_session_paths(home, sid)
     inside_any = None
+    # 在却读不出的那几份：看不清它在不在共享工作区里。没有一份读得出、在里面时据它拒并点名，不回 not-found
+    unclear = []
     for path in paths:
         try:
             head_objs, _tail = read_windows(path, os.path.getsize(path))
         except OSError:
+            if not absent(path):
+                unclear.append(path)
             continue
         cwd = pick_cwd(head_objs)
         if cwd is not None and workspace_of(cwd, registered) is not None:
             inside_any = path
             break
+    if inside_any is None and unclear:
+        raise unreadable_file(claude_shown(home, unclear[0]))
     if inside_any is None:
         raise HelperError("not-found", "no session with this id in a shared workspace")
     require_owner(home, sid, identity_id, False)
@@ -10043,7 +10098,7 @@ def cmd_ref_put(args, body):
     ensure_dir0700(os.path.join(shared_dir(home), "refs"))
     ensure_dir0700(directory)
     part = os.path.join(directory, key + ".txt.part")
-    fd = os.open(part, os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if offset == 0 else 0), 0o600)
+    fd = open_record(part, os.O_WRONLY | (os.O_TRUNC if offset == 0 else 0), "refs/" + sid + "/" + key + ".txt.part")
     try:
         size = os.fstat(fd).st_size
         if size != offset:

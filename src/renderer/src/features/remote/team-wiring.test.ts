@@ -4,7 +4,7 @@ import { setTeamFolded, teamCardKey } from "../../shell/sidebar-interconnect.ts"
 import { readSource } from "../../../../shared/source-text.test-util.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { configUnreadableLine, nameFailedLine } from "./config-unreadable.ts";
+import { configUnreadableLine, nameFailedLine, settingsUnreadable } from "./config-unreadable.ts";
 
 const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const block = read("./TeamBlock.tsx");
@@ -124,7 +124,9 @@ describe("团队块（读源码）", () => {
     const bar = between(page.slice(page.indexOf("export function CloudSettingsView")), "<WallToolbar label={t.cloud.title}>", "</WallToolbar>");
     ok(bar.includes("label={t.team.create}") && bar.includes("label={t.team.paste}"));
     ok(!bar.includes("teamsPageOf"), "按钮不看有没有团队");
-    ok(page.includes('{(configUnreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}'), "读不出来时有团队也说那一句，不和侧栏、共享那几行打架");
+    ok(page.includes('{(unreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(unreadable, t.team.none, t)}</p>}'), "读不出来时有团队也说那一句，不和侧栏、共享那几行打架");
+    ok(page.includes("const unreadable = settingsUnreadable(configUnreadable, settings);"), "设置这一次读到的读不出来也算：快照还没到时第一次打开也说那一句");
+    ok(/if \(unreadableSeen\.current === configUnreadable\) return;\s*unreadableSeen\.current = configUnreadable;\s*api\.remoteSetup\.get\(\)\.then\(setSettings\)/.test(page), "侧栏的轮询读到能读 / 不能读了，电脑列表跟着重取（自己清掉那一句）");
     ok(!page.includes("function TeamStart("));
     const after = page.slice(page.indexOf("{blocks}"), page.indexOf("</OwnModelContext.Provider>"));
     ok(!after.includes("WallButton") && !after.includes("CreateTeam") && !after.includes("START_GROUP"), "新建、粘贴那一组在团队前面");
@@ -160,7 +162,7 @@ describe("remote.json 读不出来的那一句只有一处出（读源码）", (
   const join = read("./JoinCloudComputer.tsx");
   const unreadable = read("./config-unreadable.ts");
   it("三处原来的空状态句都经 remoteEmptyLine，看同一个标记", () => {
-    ok(page.includes("{remoteEmptyLine(configUnreadable, t.team.none, t)}"));
+    ok(page.includes("{remoteEmptyLine(unreadable, t.team.none, t)}"));
     ok(sidebar.includes("{remoteEmptyLine(snapshot.configUnreadable === true, t.remote.noneYet, t)}"));
     ok(share.includes("remoteEmptyLine(input.configUnreadable === true, t.share.noTargets, t)"));
     ok(unreadable.includes("return unreadable ? configUnreadableLine(t) : empty;"));
@@ -176,6 +178,12 @@ describe("remote.json 读不出来的那一句只有一处出（读源码）", (
 });
 
 describe("起名、认领、起名添加被 remote.json 读不出来拒了：同一句", () => {
+  it("设置页说不说那一句：快照说读不出来，或设置这一次读到的就读不出来（快照还没到）；两边都读得出来才不说", () => {
+    strictEqual(settingsUnreadable(false, { computers: [], configUnreadable: true }), true);
+    strictEqual(settingsUnreadable(true, { computers: [] }), true);
+    strictEqual(settingsUnreadable(false, { computers: [] }), false);
+  });
+
   it("config-damaged 出 configUnreadableLine（中英），别的照旧是起名失败那一句", () => {
     for (const t of [zh, en]) {
       strictEqual(nameFailedLine("config-damaged", "gpubox", t), configUnreadableLine(t));

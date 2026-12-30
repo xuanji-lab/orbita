@@ -133,11 +133,19 @@ describe("那边一份记录读不出来、说得出是哪份：点名那份文�
     strictEqual(shareStateLine(link({ state: "pending-unlink", failure: damaged }), NOW, en), "Sharing stopped, but the copy on Lab box isn't deleted yet: ~/.orbita-shared/mirrors/lk-0123456789abcdef/link.json there can't be read. Fix or move it on that computer.");
   });
   it("删互联会话：那边的 unreadable 说得出文件时点名，说不出时照旧一句", () => {
-    const failed = { ok: false, failure: "unreadable", detail: "x", file: "sessions.json" } as const;
+    const failed = { ok: false, failure: "unreadable", detail: "x", file: "~/.orbita-shared/sessions.json" } as const;
     strictEqual(sessionFailedLine(failed, "Lab box", zh), "没删：Lab box 上的 ~/.orbita-shared/sessions.json 读不出来。到那台电脑上修好或移走它。");
     strictEqual(sessionFailedLine(failed, "Lab box", en), "Not deleted: ~/.orbita-shared/sessions.json on Lab box can't be read. Fix or move it on that computer.");
     strictEqual(sessionFailedLine({ ok: false, failure: "unreadable", detail: "x" }, "Lab box", zh), zh.linkedEdit.sessionFailed.unreadable("Lab box"));
     strictEqual(sessionFailedLine({ ok: false, failure: "missing", detail: "x" }, "Lab box", en), en.linkedEdit.sessionFailed.missing("Lab box"));
+  });
+  it("删、改名互联会话：读不出的是 Claude Code 的会话记录时照它点名，不说是 Orbita 的记录", () => {
+    for (const file of ["~/.claude/projects", "~/.claude/projects/-srv-ws/11111111-1111-4111-8111-111111111111.jsonl"]) {
+      const failed = { ok: false, failure: "unreadable", detail: "x", file } as const;
+      strictEqual(sessionFailedLine(failed, "Lab box", zh), `没删：Lab box 上的 ${file} 读不出来。到那台电脑上修好或移走它。`);
+      strictEqual(sessionFailedLine(failed, "Lab box", en), `Not deleted: ${file} on Lab box can't be read. Fix or move it on that computer.`);
+      for (const t of [zh, en]) ok(!sessionFailedLine(failed, "Lab box", t).includes("Orbita"));
+    }
   });
   it("这几句都不说「过一会儿再试」，也不说不会重试", () => {
     for (const line of [zh.share.state.unlinkDamaged("Lab box"), zh.share.state.unlinkDamagedFile("Lab box", "f"), zh.share.state.damagedFile("Lab box", "f"), zh.linkedEdit.sessionFailed.unreadableFile("Lab box", "f")]) {

@@ -7,7 +7,8 @@
  */
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import fsp, { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
@@ -164,7 +165,7 @@ describe("侧栏同步：没有互联电脑不轮询", () => {
   });
 });
 
-function team(path: string): { service: TeamService; keyReads: () => number; broadcasts: () => number; stop: () => void } {
+function team(path: string): { service: TeamService; keyReads: () => number; broadcasts: () => number; stop: () => Promise<void> } {
   let keyReads = 0;
   let broadcasts = 0;
   const service = new TeamService({
@@ -233,5 +234,30 @@ describe("团队同步：没有电脑、没有团队不排定时器", () => {
     await writeFile(path, serializeRemoteConfig({ hosts: [HOST], links: [] }));
     await ticksUntil(10, () => keyReads() >= 2 && broadcasts() >= 2, () => `读得出之后只读了 ${String(keyReads())} 次公钥、广播了 ${String(broadcasts())} 次`);
     stop();
+  });
+
+  test("启动排期时 remote.json 在却打不开（读的那一刻报 EBUSY，文件里没有电脑）：照排下一轮；放开、配了电脑之后按拍同步", async () => {
+    const path = await configPath();
+    await writeFile(path, serializeRemoteConfig({ hosts: [], links: [] }));
+    const realReadFile = fsp.readFile;
+    let held = true;
+    mock.method(fsp, "readFile", (async (file: unknown, ...rest: unknown[]) => {
+      if (held && file === path) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${path}'`), { code: "EBUSY" });
+      return (realReadFile as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
+    }) as typeof fsp.readFile);
+    syncBuiltinESMExports();
+    mock.method(console, "warn", () => undefined);
+    const scheduled = mock.method(globalThis, "setTimeout");
+    try {
+      const { keyReads, broadcasts, stop } = team(path);
+      await ticksUntil(0, () => scheduled.mock.callCount() >= 1, () => "打不开时没有排下一轮");
+      await writeFile(path, serializeRemoteConfig({ hosts: [HOST], links: [] }));
+      held = false;
+      await ticksUntil(10, () => keyReads() >= 2 && broadcasts() >= 2, () => `放开之后只读了 ${String(keyReads())} 次公钥、广播了 ${String(broadcasts())} 次`);
+      await stop();
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
   });
 });

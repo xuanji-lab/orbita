@@ -1,7 +1,7 @@
 /** 断言都落在互联电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。 */
 import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports, createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -1611,19 +1611,20 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
   const QUICK: MirrorTuning = { ...FAST, heartbeatMs: 300 };
   const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
   const realOpen = fsp.open;
-  const fault = { opens: 0, reads: 0, handles: [] as { closed: boolean }[] };
+  const fault = { opens: 0, reads: 0, handles: [] as { closed: boolean }[], dirSize: "zero" as "zero" | "real" };
   const ioError = (code: string, syscall: string, path: string): Error => Object.assign(new Error(`${code}: cannot ${syscall} '${path}'`), { code, syscall, path });
   /**
    * at = open：打开就报；at = read：打开成功、读的时候才报（换代的 staging 已登记）；none = 不报，只记句柄关没关；
    * dir = 同 Windows 上那个位置是目录：打开成功、stat 说是目录、size 0、读出 0 字节（不靠平台自己报 EISDIR）
    */
-  function breakLog(path: string, at: "open" | "read" | "none" | "dir", error: () => Error): void {
+  function breakLog(path: string, at: "open" | "read" | "none" | "dir", error: () => Error, healthyOpens = 0): void {
     fault.opens = 0;
     fault.reads = 0;
     fault.handles = [];
     fsp.open = (async (...args: Parameters<typeof realOpen>) => {
       if (String(args[0]) !== path) return realOpen(...args);
       fault.opens += 1;
+      if (fault.opens <= healthyOpens) return realOpen(...args);
       if (at === "open") throw error();
       const handle = await realOpen(...args);
       const tracked = { closed: false };
@@ -1646,7 +1647,7 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
       if (at === "dir") {
         const real = await handle.stat();
         Object.assign(handle, {
-          stat: async () => Object.assign(Object.create(Object.getPrototypeOf(real) as object) as typeof real, real, { size: 0, isFile: () => false, isDirectory: () => true }),
+          stat: async () => Object.assign(Object.create(Object.getPrototypeOf(real) as object) as typeof real, real, { size: fault.dirSize === "zero" ? 0 : real.size, isFile: () => false, isDirectory: () => true }),
           read: async (buffer: Buffer) => ({ bytesRead: 0, buffer }),
         });
       }
@@ -1655,6 +1656,7 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     syncBuiltinESMExports();
   }
   function mendLog(): void {
+    fault.dirSize = "zero";
     fsp.open = realOpen;
     syncBuiltinESMExports();
   }
@@ -1709,7 +1711,7 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
   }
 
   const asDirectory = (): Error => new Error("not used: the handle itself says it is a directory");
-  for (const shared of ["已有副本", "第一次共享"] as const) test(`日志的位置上打得开、却是目录（size 0，同 Windows）· ${shared}：这一条不传、点名，什么都不暂存不提交，那边的副本一个字节不动；第一次、第二次；放回日志后普通的一轮传上去`, async () => {
+  for (const [shared, dirSize] of [["已有副本", "zero"], ["第一次共享", "zero"], ["已有副本 · 目录报的 size 不比那边记着的短", "real"]] as const) test(`日志的位置上打得开、却是目录（${dirSize === "zero" ? "size 0，同 Windows" : "size 照报、读出 0 字节，不靠平台自己报 EISDIR"}）· ${shared}：这一条不传、点名，什么都不暂存不提交，那边的副本一个字节不动；第一次、第二次；放回日志后普通的一轮传上去`, async () => {
     await h.restart(QUICK);
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.ensureSession(meta(S2, WS_SHARED));
@@ -1720,11 +1722,12 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     try {
       let linkId: string;
       let before: Record<string, unknown> | null = null;
-      if (shared === "已有副本") {
+      if (shared !== "第一次共享") {
         linkId = await linkShared();
         await settled(linkId, S1);
         before = await cloudMeta(linkId, S1);
         assert.ok(before !== null && Number(before["bytes"]) > 0);
+        fault.dirSize = dirSize;
         breakLog(log, "dir", asDirectory);
         await h.store.record(S1, userItem("那个位置成了目录之后"));
       } else {
@@ -2024,7 +2027,8 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     await writeFile(h.configPath, JSON.stringify(config));
     const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
     const log = join(h.sessionsDir, `${S1}.jsonl`);
-    breakLog(log, "read", () => ioError("EIO", "read", log));
+    // 重启后第一次打开这份日志的是升级清扫（对账在上传之前）：它读得出来、标了要换代；之后换代的读才出错
+    breakLog(log, "read", () => ioError("EIO", "read", log), 1);
     await h.restart(QUICK);
     await waitFor(idle, 5000, "synced with nothing pending");
     await waitFor(async () => fault.reads >= 2, 5000, "tried twice");
@@ -2034,6 +2038,26 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     mendLog();
     await waitFor(foreignGone, 5000, "regenerated once the log reads");
     await waitFor(async () => (await rev()) === 3, 5000, "recorded after the regeneration");
+  });
+
+  test("升级清扫读到一行读别的会话的、就此不往下读（日志比一块长）：清扫与换代打开过这份日志的句柄都关上", async () => {
+    await sessionReading(S1);
+    for (let index = 0; index < 40; index += 1) await h.store.record(S1, userItem(`后面的一句 ${String(index)} ${"长".repeat(1200)}`));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    delete config.links[0]?.["transformRev"];
+    await writeFile(h.configPath, JSON.stringify(config));
+    const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    assert.ok((await stat(log)).size > 128 * 1024, "longer than one read");
+    breakLog(log, "none", () => new Error("not used"));
+    await h.restart(QUICK);
+    await waitFor(async () => (await rev()) === 3, 10_000, "swept and regenerated");
+    await waitFor(idle, 5000, "synced");
+    assert.ok(fault.handles.length > 0, "the log was opened");
+    await waitFor(async () => fault.handles.every((handle) => handle.closed), 3000, "every handle on the log closed");
   });
 
   test("读日志时出的是程序错（没有 errno，TypeError）：不当成读不出来吞掉，关联报错；错没了之后照常补上", async () => {
@@ -2162,17 +2186,22 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
   }
   const callers = (callee: string): string[] => [...mirror].filter(([name, body]) => name !== callee && body.includes(`this.${callee}(`)).map(([name]) => name).sort();
 
-  test("打开本机记录来读只经 openRegularFile（只认普通文件）：mirror.ts / mirror-files.ts 里没有别的 open；换代只收 RegularFile；status-digest 与清扫按 stat 的也经同一个 assertRegularFile", () => {
-    for (const [name, text] of [["mirror.ts", source], ["mirror-files.ts", read("./mirror-files.ts")]] as const) {
-      assert.ok(!/\bawait open\(/.test(text) && !/\bopen,|\{ open\b|, open \}/.test(text.split("\n").filter((line) => line.startsWith("import")).join("\n")), `${name} 不自己 open`);
+  test("打开本机记录来读只经 openRegularFile（只认普通文件、打开不等）：mirror.ts / mirror-files.ts / status-digest.ts / jsonl-scan.ts 里没有别的 open、readFile、createReadStream；换代只收 RegularFile；摘要按 stat 的也经同一个 assertRegularFile", () => {
+    for (const [name, text] of [["mirror.ts", source], ["mirror-files.ts", read("./mirror-files.ts")], ["status-digest.ts", read("../session/status-digest.ts")], ["jsonl-scan.ts", read("../jsonl-scan.ts")]] as const) {
+      const imports = text.split("\n").filter((line) => line.startsWith("import")).join("\n");
+      assert.ok(!/\bawait open\(/.test(text) && !/\bopen,|\{ open\b|, open \}/.test(imports), `${name} 不自己 open`);
+      assert.ok(!/\b(readFile|createReadStream)\b/.test(imports), `${name} 不自己 readFile / createReadStream（经 readRegularFile / streamRegularFile / streamOf）`);
     }
-    assert.ok(mirror.get("plan")?.includes("openRegularFile("), "plan 经 openRegularFile");
+    assert.ok(mirror.get("plan")?.includes("this.openLog(") && mirror.get("openLog")?.includes("openRegularFile("), "plan 经 openLog → openRegularFile");
+    assert.deepEqual(callers("openLog"), ["logUntrusted", "plan"], "判本机日志此刻可不可信只经 openLog：plan 与产出前的那一问");
     assert.ok(/startStaging\(rt: LinkRuntime, id: string, meta: SessionMeta, file: RegularFile/.test(source), "startStaging 只收确认过的普通文件");
     assert.ok(read("./mirror-files.ts").includes("await openRegularFile(file.path)"), "上传产出经 openRegularFile");
-    assert.ok((mirror.get("logReadsOtherSession") ?? "").includes("assertRegularFile("), "清扫先确认是普通文件");
+    assert.ok((mirror.get("logReadsOtherSession") ?? "").includes("openRegularFile("), "清扫经 openRegularFile");
     assert.ok(read("../session/status-digest.ts").includes("assertRegularFile(info, path)"), "摘要的 logSize 经同一个检查");
     const fsErrors = read("../fs-errors.ts");
     assert.ok(/async function openRegularFile[\s\S]*?assertRegularFile\(info, path\)/.test(fsErrors), "openRegularFile 用同一个检查");
+    assert.ok(/async function openRegularFile[\s\S]*?await open\(path, READ_WITHOUT_WAITING\)/.test(fsErrors), "openRegularFile 打开不等");
+    assert.equal(fsErrors.split("createReadStream(").length - 1, 1, "fs-errors 里只有 streamOf 一处建流");
   });
 
   test("不列 errno 白名单：mirror.ts / mirror-files.ts / status-digest.ts 里没有 E 码的集合，判「读不出来」都经 fs-errors 的 isUnreadable / ioErrorCode", () => {
@@ -2193,9 +2222,10 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
       const block = blockAt(queue, match.index);
       if (!/\bcontinue;/.test(block)) continue;
       catches += 1;
-      assert.ok(block.includes("this.dropStaging("), `跳过前没撤 staging：${block.slice(0, 120)}`);
+      assert.ok(block.includes("this.dropStaging(") || block.includes("this.logUnreadable("), `跳过前没撤 staging：${block.slice(0, 120)}`);
     }
     assert.ok(catches >= 1, "认出了跳过的 catch");
+    assert.ok(mirror.get("logUnreadable")?.includes("this.dropStaging("), "记进 unreadableLogs 之前先撤 staging");
     const nullStep = queue.indexOf("if (step === null)");
     assert.ok(nullStep >= 0 && blockAt(queue, nullStep).includes("this.dropStaging("), "plan 回 null 也撤");
     assert.equal(source.split("rt.staging.set(").length - 1, 1);
@@ -2209,7 +2239,8 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
     assert.ok(/verdict === "keep"\) await this\.dropStaging\(rt, id\)/.test(upload), "判成 keep（不删、不传）的也撤掉它的 staging");
     assert.ok(/if \(now < at\) continue;/.test(mirror.get("dueAgain") ?? ""), "没到再试的时候不放回");
     assert.ok(upload.includes("this.dueAgain(rt.unreadableLogs") && (mirror.get("uploadFiles") ?? "").includes("this.dueAgain(rt.unreadableOutputs"), "日志与产出到点再试都经 dueAgain");
-    assert.deepEqual(callers("retryLater"), ["uploadFiles", "uploadQueue"], "什么时候再试只在 retryLater 定");
+    assert.deepEqual(callers("retryLater"), ["logUnreadable", "uploadFiles"], "什么时候再试只在 retryLater 定");
+    assert.deepEqual(callers("logUnreadable"), ["logUntrusted", "uploadQueue"], "日志读不出来只在 logUnreadable 记：plan 看出来的与产出前那一问看出来的同一处");
   });
 });
 
@@ -3191,7 +3222,7 @@ describe("停止共享写不进 remote.json 时只有一条退路", () => {
 });
 
 describe("共享上传：删了的会话那边删不成", { skip: POSIX_ONLY || NO_PERMISSION_BITS }, () => {
-  test("互联电脑上那份 meta 删不掉：关联报错（点名那份 meta）、副本照旧在、隔一会儿再删；修好后删掉、回到已同步", async () => {
+  test("互联电脑上 sessions/ 写不了（记号写不下、meta 也删不掉）：关联报错（点名先写不下的记号）、副本照旧在、隔一会儿再删；修好后删掉、回到已同步", async () => {
     await h.restart({ ...FAST, slowRetryMs: 300 });
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
@@ -3208,7 +3239,7 @@ describe("共享上传：删了的会话那边删不成", { skip: POSIX_ONLY || 
       await waitFor(async () => h.sent.slice(since).filter((cmd) => cmd === "mirror-remove").length >= 2 && h.views[0]?.state === "failing", 5000, "remove tried twice and still failing");
       const failure = h.views[0]?.failure;
       assert.equal(failure?.reason, "helper", JSON.stringify(failure));
-      assert.match(failure?.reason === "helper" ? failure.detail : "", new RegExp(`mirrors/${linkId}/sessions/${S2}\\.meta\\.json`));
+      assert.match(failure?.reason === "helper" ? failure.detail : "", new RegExp(`mirrors/${linkId}/sessions/${S2}\\.gone: Permission denied; the copy is not removed yet`));
       assert.deepEqual(await cloudIds(linkId), [S1, S2], "the copy is still there, and the view does not say it is gone");
     } finally {
       await chmod(sessions, 0o700);

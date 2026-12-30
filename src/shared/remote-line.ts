@@ -394,9 +394,11 @@ export interface LinesView {
 /**
  * - unsupported：互联电脑上的助手太旧，只认一条线路，什么都没改；
  * - duplicate：已经有这个地址；last-line：只剩这一条；no-line：没有这一条；too-many：已经有 LINES_MAX 条；
- * - password-on / mismatch / refused / timeout / no-fingerprints：加中转站之前从中转站那个端口读主机密钥（同 relayTest），没对上就不存
+ * - password-on / mismatch / refused / timeout / no-fingerprints：加中转站之前从中转站那个端口读主机密钥（同 relayTest），没对上就不存；
+ * - config-damaged：本机的 remote.json 读不出来、这台不在读得出来的那部分里，什么都没发
  */
 export type LineEditFailure =
+  | "config-damaged"
   | "unsupported"
   | "not-manager"
   | "no-name"

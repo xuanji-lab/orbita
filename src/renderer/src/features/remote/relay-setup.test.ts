@@ -15,11 +15,14 @@ import {
   relaySetupPlan,
   relayTunnelFact,
   sudoLoginOf,
+  sudoRefusalOf,
   type RelaySetupFacts,
+  type SudoLoginRefusal,
   type RelaySetupPlan,
   type RelayStepId,
 } from "./relay-setup.ts";
 import { passwordOffRemote } from "./relay-prepare.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 import { loopbackAuthCommand, relayKeyCommand, relayTunnelCommand, relayTunnelFull } from "./route-guide.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
@@ -220,9 +223,9 @@ describe("步骤：Orbita 自己装", () => {
       const asked = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: "" });
       deepStrictEqual(asked.sudoLogin, { state: "ask", account: "orbita-01234567", refused: null });
       strictEqual(asked.first.login, null);
-      const typed = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: " alex@192.0.2.20:2201 " });
-      strictEqual(typed.first.login, "alex@192.0.2.20:2201");
-      ok(typed.posix?.startsWith("ssh -t -p 2201 -- alex@192.0.2.20 "), typed.posix ?? "");
+      const typed = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: " alex@192.0.2.20 " });
+      strictEqual(typed.first.login, "alex@192.0.2.20");
+      ok(typed.posix?.startsWith("ssh -t -- alex@192.0.2.20 "), typed.posix ?? "");
     });
 
     it("凭邀请码加入、在那台电脑上没有自己登录的人：没有命令（界面上只有那一句和「再查一次」）", () => {
@@ -235,6 +238,22 @@ describe("步骤：Orbita 自己装", () => {
       deepStrictEqual(sudoLoginOf({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: MADE }), { state: "ask", account: "orbita-01234567", refused: "team" });
       deepStrictEqual(sudoLoginOf({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: "192.0.2.20" }), { state: "ask", account: "orbita-01234567", refused: "no-account" });
       deepStrictEqual(sudoLoginOf({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20:99999" }), { state: "ask", account: "orbita-01234567", refused: "port" });
+    });
+
+    it("填的登录不是这台电脑的地址（别的主机、同一主机别的端口）：不出命令，说不是这台；地址的比法与找本机另一台记着的登录相同", () => {
+      for (const typed of ["alex@198.51.100.7", "alex@192.0.2.20:2201", "alex@192.0.2.200"]) {
+        const { sudoLogin, first, posix } = offNeed({ computer: computer("pc", MADE), computers: [], teams: team(["pc"]), typed });
+        deepStrictEqual(sudoLogin, { state: "ask", account: "orbita-01234567", refused: "elsewhere" }, typed);
+        strictEqual(first.login, null, typed);
+        strictEqual(posix, null, typed);
+      }
+      const ported = computer("pc", "orbita-01234567@192.0.2.20:2201");
+      strictEqual(offNeed({ computer: ported, computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20:2201" }).first.login, "alex@192.0.2.20:2201");
+      strictEqual(offNeed({ computer: ported, computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20" }).first.login, null);
+      strictEqual(offNeed({ computer: ported, computers: [computer("mine", "alex@192.0.2.20")], teams: team(["pc"]), typed: "" }).first.login, null);
+      strictEqual(offNeed({ computer: ported, computers: [computer("mine", "alex@192.0.2.20:2201")], teams: team(["pc"]), typed: "" }).first.login, "alex@192.0.2.20:2201");
+      const unparsed = offNeed({ computer: computer("pc", "not an address"), computers: [], teams: team(["pc"]), typed: "alex@192.0.2.20" });
+      strictEqual(unparsed.first.login, null);
     });
 
     it("看不出 computer.ssh 能不能 sudo（团队里「用已经建好的」账号、团队还没读到）：按团队的算，问；填回同一个登录也行", () => {
@@ -485,5 +504,31 @@ describe("中转站那头谁来配", () => {
     strictEqual(relaySetupPlan(done, en.cloud).steps.find((step) => step.id === "prepare")?.status.state, "done");
     const again = relayPrepareNeedOf(done, en.cloud);
     ok(again.script !== null && again.script.includes("ACCOUNT=tunnel"));
+  });
+});
+
+describe("关密码要 root：框下那一句", () => {
+  const ALL: Record<SudoLoginRefusal, true> = { invalid: true, port: true, "ipv6-port": true, "no-account": true, team: true, elsewhere: true };
+
+  it("refused 的每一种，中英文都有一句、不空；elsewhere 说出是哪台，team 说出是哪个账号；没拒或已知登录时没有这一句", () => {
+    for (const m of [en, zh]) {
+      for (const refused of Object.keys(ALL) as SudoLoginRefusal[]) {
+        const said = sudoRefusalOf({ state: "ask", account: "orbita-01234567", refused }, "Lab Box", m.cloud);
+        ok(said !== null && said.trim() !== "", refused);
+      }
+      ok(sudoRefusalOf({ state: "ask", account: null, refused: "elsewhere" }, "Lab Box", m.cloud)?.includes("Lab Box"));
+      ok(sudoRefusalOf({ state: "ask", account: "orbita-01234567", refused: "team" }, "Lab Box", m.cloud)?.includes("orbita-01234567"));
+      strictEqual(sudoRefusalOf({ state: "ask", account: null, refused: "elsewhere" }, "Lab Box", m.cloud), m.cloud.relaySteps.say.loginElsewhere("Lab Box"));
+      strictEqual(sudoRefusalOf({ state: "ask", account: null, refused: "port" }, "Lab Box", m.cloud), m.cloud.teamAccount.refused.port);
+      strictEqual(sudoRefusalOf({ state: "ask", account: null, refused: null }, "Lab Box", m.cloud), null);
+      strictEqual(sudoRefusalOf({ state: "known", ssh: "alex@192.0.2.20" }, "Lab Box", m.cloud), null);
+    }
+  });
+
+  it("RelaySteps 的框经 sudoRefusalOf 取这一句，组件里不再自己挑", () => {
+    const source = readSource(new URL("./RelaySteps.tsx", import.meta.url));
+    ok(source.includes("refusal = sudoRefusalOf(sudoLogin, computer.name, t.cloud);"));
+    ok(!source.includes("teamAccount.refused["));
+    ok(!source.includes("say.teamLogin(") && !source.includes("say.loginElsewhere("));
   });
 });

@@ -1,11 +1,12 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readSource } from "./source-text.test-util.ts";
-import { childEnv, homeVariables, testHome } from "./test-env.test-util.ts";
+import { childEnv, homeVariables, noPosixShell, testHome, toolPath } from "./test-env.test-util.ts";
 
 const NO_PYTHON3 = spawnSync("python3", ["-I", "-c", "pass"], { stdio: "ignore", timeout: 20_000 }).status === 0 ? false : "这台机器上没有能跑的 python3";
 
@@ -54,6 +55,59 @@ describe("childEnv：子进程的家目录", () => {
     const run = spawnSync("python3", ["-I", "-c", "import os, sys; sys.stdout.write(os.path.expanduser('~'))"], { env: childEnv(), encoding: "utf8", timeout: 20_000 });
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout, testHome());
+  });
+});
+
+function withPath<T>(path: string, run: () => T): T {
+  const saved = process.env["PATH"];
+  process.env["PATH"] = path;
+  try {
+    return run();
+  } finally {
+    if (saved === undefined) delete process.env["PATH"];
+    else process.env["PATH"] = saved;
+  }
+}
+
+describe("toolPath：找不到、起不来、路径用不了都是 null，从不抛", () => {
+  test("PATH 上没有 sh（Windows 上就是）：null，不是抛 TypeError", () => {
+    const empty = mkdtempSync(join(tmpdir(), "orbita-no-sh-"));
+    try {
+      assert.equal(
+        withPath(empty, () => toolPath("bash")),
+        null,
+      );
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  test("sh 报出一个这个进程用不了的路径（Windows 上 Git 的 sh 报 /usr/bin/bash）：null", { skip: noPosixShell() }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "orbita-fake-sh-"));
+    try {
+      const sh = toolPath("sh");
+      assert.ok(sh !== null);
+      writeFileSync(join(dir, "sh"), `#!${sh}\nprintf '%s\\n' /no-such-dir-for-orbita/bin/bash\n`);
+      chmodSync(join(dir, "sh"), 0o755);
+      assert.equal(
+        withPath(dir, () => toolPath("bash")),
+        null,
+      );
+      writeFileSync(join(dir, "sh"), `#!${sh}\nprintf '%s\\n' bash\n`);
+      assert.equal(
+        withPath(dir, () => toolPath("bash")),
+        null,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("找得到时是这个进程照着能起的绝对路径", { skip: noPosixShell() }, () => {
+    const bash = toolPath("bash");
+    assert.ok(bash !== null);
+    assert.equal(spawnSync(bash, ["-c", "exit 3"], { env: childEnv() }).status, 3);
+    assert.equal(toolPath("orbita-no-such-tool"), null);
   });
 });
 

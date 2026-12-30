@@ -132,6 +132,7 @@ const NEVER_SSH: Readonly<Record<string, string>> = {
   "src/main/computer-use/capability.ts": "本机虚拟化能力探测",
   "src/main/remote/runner-source.ts": "bun 构建 runner",
   "src/main/remote/test-rig.ts": "只给测试：sh 在本机扮演互联电脑",
+  "src/main/fifo.test-util.ts": "只给测试：mkfifo 建 FIFO",
 };
 
 async function mainSources(dir: string): Promise<string[]> {

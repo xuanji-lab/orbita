@@ -77,7 +77,7 @@ async function heldBack(world: World, call: string, copyBefore: string, since: n
   assert.ok(view !== undefined, `${call}: the link is listed`);
   assert.notEqual(view.state, "syncing", `${call}: the link is not left syncing (${JSON.stringify(view)})`);
   assert.equal(view.pendingSessions, 0, `${call}: the pending count does not include S1`);
-  assert.equal(world.faults.stillOpen(world.log), 0, `${call}: no handle on S1's log left open`);
+  await world.faults.allClosed(world.log, `${call}: no handle on S1's log left open`);
   if (named) await skippedNamed(world, call);
   else assert.equal(view.unreadableLogs, undefined, `${call}: a log that is known gone is not named as unreadable`);
 }
@@ -102,7 +102,7 @@ async function recovered(world: World): Promise<void> {
   assert.deepEqual(await cloudOutputNames(app, linkId, S1), ["report.md"], "S1's output still there after the repair");
   await settled(app, linkId, "after the repair");
   assert.equal(viewOf(app, linkId)?.pendingSessions, 0);
-  assert.equal(world.faults.stillOpen(world.log), 0, "no handle left open after the repair");
+  await world.faults.allClosed(world.log, "no handle left open after the repair");
   const view = viewOf(app, linkId);
   assert.ok(view !== undefined, "after the repair the link is listed");
   assert.equal(view.unreadableLogs, undefined, "after the repair nothing is named as skipped");
@@ -255,7 +255,7 @@ describe("S1 · 一条共享会话的日志读不出来", { skip: POSIX_ONLY }, 
         assert.deepEqual(filesSetsDropping(app.requests.slice(since), S1, outputId(world.report)), [], `${call}: no request that empties S1's outputs`);
         assert.deepEqual(await cloudOutputNames(app, linkId, S1), ["report.md"], `${call}: outputs untouched`);
         assert.equal((await cloudCopy(app, linkId, S1))?.text, copyBefore, `${call}: copy untouched`);
-        assert.equal(world.faults.stillOpen(world.log), 0, `${call}: no handle left open`);
+        await world.faults.allClosed(world.log, `${call}: no handle left open`);
         since = app.requests.length;
       }
       world.faults.heal(world.log);

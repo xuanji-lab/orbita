@@ -277,7 +277,7 @@ describe("关之前就在飞的：关了之后走到的下一步也不起 ssh，
       control.set(true);
       await waitFor(() => calls > seen, "开回来马上同步", 3_000);
     } finally {
-      stop();
+      await stop();
     }
   });
 });

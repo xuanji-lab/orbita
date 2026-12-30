@@ -5,7 +5,7 @@
  */
 import { after } from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdir, readdir, readFile, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, readdir, readFile, readlink, writeFile, type FileHandle } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
 import type * as Fs from "node:fs";
 import { join } from "node:path";
@@ -112,6 +112,8 @@ export interface ScenarioApp {
   exec: SshExecutor;
   /** 本机钩子转给摘要与上传服务之前先调（同步）：测试在「日志刚整份换掉」那一刻插一件事 */
   interpose: { logReplaced?: (id: string) => void };
+  /** 上传服务的钟比真钟快多少毫秒：拨它让「到点对账」这一类按时刻定的事到点，不真等 */
+  clock: { ahead: number };
   /** 应用重启：新的 SessionStore、StatusDigestStore、上传服务（读盘重建），并 start */
   boot: () => Promise<void>;
   cleanup: () => Promise<void>;
@@ -173,7 +175,7 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
   const sessionsDir = join(rig.root, "local", "sessions");
   const work = join(rig.root, "work");
   await mkdir(work, { recursive: true });
-  const app = { rig, configPath, sessionsDir, work, views: [], requests: [], offline: false, interconnect: createInterconnectSwitch(true), interpose: {} } as unknown as ScenarioApp;
+  const app = { rig, configPath, sessionsDir, work, views: [], requests: [], offline: false, interconnect: createInterconnectSwitch(true), interpose: {}, clock: { ahead: 0 } } as unknown as ScenarioApp;
   const t0 = Date.now();
   const trace: string[] = [];
   const mark = (what: string | (() => string)): void => {
@@ -253,6 +255,7 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
         return found;
       },
       takeBack: (link, notes) => keepTakenBack(app.localComments, notes, link, null),
+      now: () => Date.now() + app.clock.ahead,
       tuning: { ...FAST, ...options.tuning },
     });
     current = mirror;
@@ -310,6 +313,23 @@ export async function inSync(app: ScenarioApp, linkId: string, id: string): Prom
 export async function cloudIndex(app: ScenarioApp, linkId: string, id: string): Promise<MirrorFilesIndex | null> {
   const raw = await orAbsent(readFile(join(copiesDir(app, linkId), "files", id, "index.json"), "utf8"), null);
   return raw === null ? null : parseMirrorFilesIndex(JSON.parse(raw));
+}
+
+/** 一棵目录：相对路径 → 内容（base64；软链记它指向哪） */
+export async function treeOf(root: string, prefix = ""): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const entry of await orAbsent(readdir(join(root, prefix), { withFileTypes: true }), [])) {
+    const name = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) Object.assign(out, await treeOf(root, name));
+    else if (entry.isSymbolicLink()) out[name] = `link → ${await readlink(join(root, name))}`;
+    else out[name] = (await readFile(join(root, name))).toString("base64");
+  }
+  return out;
+}
+
+/** 互联电脑上这条会话的产出：files/<id>/ 下的 index.json 与每一份内容 */
+export async function cloudFilesTree(app: ScenarioApp, linkId: string, id: string): Promise<Record<string, string>> {
+  return treeOf(join(copiesDir(app, linkId), "files", id));
 }
 
 export async function cloudOutputNames(app: ScenarioApp, linkId: string, id: string): Promise<string[]> {
@@ -415,10 +435,13 @@ type Failure = { at: "open" | "read"; code: string | null };
  */
 export class FsFaults {
   private readonly failures = new Map<string, Failure>();
+  /** 这几条路径上一口气读整份（fs/promises 的 readFile）也照 failures 出错 */
+  private readonly wholeReads = new Set<string>();
   private readonly watched = new Set<string>();
   private readonly openHandles = new Map<string, Set<FileHandle>>();
   private readonly fdPaths = new Map<number, string>();
   private readonly realOpen = fsp.open;
+  private readonly realReadFile = fsp.readFile;
   private readonly realCbOpen = fsc.open;
   private readonly realCbRead = fsc.read;
   private readonly realCbClose = fsc.close;
@@ -429,8 +452,15 @@ export class FsFaults {
     this.install();
   }
 
+  /** 打开 path 就报 code（打开再读与 readFile 一口气读整份都是）：别的程序独占着、没权限的那种「在却打不开」 */
+  refuseOpen(path: string, code: string): void {
+    this.wholeReads.add(path);
+    this.failAt(path, "open", code);
+  }
+
   heal(path: string): void {
     this.failures.delete(path);
+    this.wholeReads.delete(path);
   }
 
   /** 记下 path 上打开着的句柄（不改它的行为） */
@@ -443,15 +473,24 @@ export class FsFaults {
     return this.openHandles.get(path)?.size ?? 0;
   }
 
+  /** path 上经 fs/promises 打开的句柄都关上了。正当的读者（摘要按计时落盘时读一段指纹）读完自己会关，只看一瞬间会撞上它；漏掉的永远不归零 */
+  async allClosed(path: string, what: string): Promise<void> {
+    await waitFor(async () => this.stillOpen(path) === 0, HELPER_WAIT_MS, `${what}: every handle on ${path} closed`).catch((error: unknown) => {
+      throw new Error(`${error instanceof Error ? error.message : String(error)} (${String(this.stillOpen(path))} still open)`);
+    });
+  }
+
   restore(): void {
     if (!this.installed) return;
     fsp.open = this.realOpen;
+    fsp.readFile = this.realReadFile;
     fsc.open = this.realCbOpen;
     fsc.read = this.realCbRead;
     fsc.close = this.realCbClose;
     syncBuiltinESMExports();
     this.installed = false;
     this.failures.clear();
+    this.wholeReads.clear();
     this.watched.clear();
     this.fdPaths.clear();
   }
@@ -495,6 +534,13 @@ export class FsFaults {
       }
       return handle;
     }) as typeof realOpen;
+    const realReadFile = this.realReadFile;
+    fsp.readFile = (async (...args: Parameters<typeof realReadFile>) => {
+      const path = String(args[0]);
+      const failure = faults.wholeReads.has(path) ? faults.failures.get(path) : undefined;
+      if (failure !== undefined) throw faults.error(path, failure, failure.at);
+      return realReadFile(...args);
+    }) as typeof realReadFile;
     const cbOpen = this.realCbOpen;
     fsc.open = ((path: Fs.PathLike, ...rest: unknown[]) => {
       const failure = faults.failures.get(String(path));

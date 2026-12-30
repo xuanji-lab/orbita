@@ -19,8 +19,7 @@
  * 会按「已不在 runtimes 里」把这个关联的全部副本删光。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { readFile, rm, stat, type FileHandle } from "node:fs/promises";
+import { rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -43,7 +42,7 @@ import {
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { assertRegularFile, ioErrorCode, isNotFound, isReadableDir, isUnreadable, openRegularFile, type RegularFile } from "../fs-errors.ts";
+import { ioErrorCode, isEmptiedLog, isNotFound, isReadableDir, isUnreadable, openRegularFile, readRegularFile, streamOf, type RegularFile } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
 import {
   LinkNotInConfig,
@@ -265,10 +264,14 @@ const MIRROR_TRANSFORM_REV = 3;
 /** null = 本地日志此刻不在或读不出来（系统报的任何读错），扫不了：这一条留到下一轮再扫。程序错照抛 */
 async function logReadsOtherSession(path: string, bytes: number): Promise<boolean | null> {
   if (bytes <= 0) return false;
-  let stream: ReturnType<typeof createReadStream>;
+  let stream: ReturnType<typeof streamOf>;
   try {
-    assertRegularFile(await stat(path), path);
-    stream = createReadStream(path, { start: 0, end: bytes - 1, encoding: "utf8" });
+    const file = await openRegularFile(path);
+    if (isEmptiedLog(file.size, bytes)) {
+      await file.handle.close();
+      return null;
+    }
+    stream = streamOf(path, file, { start: 0, end: bytes - 1, encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of lines) {
       if (readsOtherSession(line)) {
@@ -445,6 +448,11 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
 /** 日志是 0 字节、那边的副本却有内容：同读不出来（isUnreadable 认得），这一条先不传、点名、到点再试 */
 function emptiedLog(path: string, copied: number): Error {
   return Object.assign(new Error(`${path} is empty but its copy holds ${String(copied)} bytes`), { code: "EINVAL", syscall: "read", path });
+}
+
+/** 换代暂存着的那一份（同一个句柄）在原地被截短了：同读不出来，已读的那一截不拿去换代 */
+function truncatedWhileStaging(path: string, size: number, staged: number): Error {
+  return Object.assign(new Error(`${path} shrank to ${String(size)} bytes while ${String(staged)} bytes of it were being staged`), { code: "EINVAL", syscall: "read", path });
 }
 
 function sha256(data: Buffer): string {
@@ -1809,6 +1817,49 @@ export class MirrorService {
     if (restored > 0) comments.restored();
   }
 
+  /**
+   * 这条会话的本机日志此刻给不出可信的答案：关于它的什么都不发——不传副本、不换代、不写它的产出清单。
+   * 已记在 unreadableLogs 里的照记着；这一轮 plan 还没看过它的，现在就看（openLog，与 plan 同一处判），
+   * 看出不可信就记进 unreadableLogs，同 plan 看出来的一样点名、到点再试
+   */
+  private async logUntrusted(rt: LinkRuntime, id: string, copy: CloudCopy | undefined): Promise<boolean> {
+    if (rt.unreadableLogs.has(id)) return true;
+    try {
+      await (await this.openLog(id, copy))?.handle.close();
+      return false;
+    } catch (error) {
+      if (!isUnreadable(error)) throw error;
+      await this.logUnreadable(rt, id, error);
+      return true;
+    }
+  }
+
+  /** 本机日志读不出来：丢掉暂存着的那一份、记进 unreadableLogs（点名、到点再试），只在这里记 */
+  private async logUnreadable(rt: LinkRuntime, id: string, error: unknown): Promise<void> {
+    await this.dropStaging(rt, id);
+    if (this.retryLater(rt.unreadableLogs, id)) console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传；过一会儿再试`, error);
+  }
+
+  /**
+   * 打开本机日志并判它此刻可不可信，plan 与 logUntrusted 只经这里。null = 还没有日志（ENOENT）。
+   * 不是普通文件、打不开、0 字节而那边的副本有内容（isEmptiedLog）：照抛，isUnreadable 认得
+   */
+  private async openLog(id: string, copy: CloudCopy | undefined): Promise<RegularFile | null> {
+    const path = this.deps.sessions.recordPath(id);
+    let file: RegularFile;
+    try {
+      file = await openRegularFile(path);
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+    if (copy !== undefined && isEmptiedLog(file.size, copy.source.bytes)) {
+      await file.handle.close();
+      throw emptiedLog(path, copy.source.bytes);
+    }
+    return file;
+  }
+
   /** 读不出来、这一轮先不传的（会话日志、会话的产出）：最长一档退避之后再试，只在这里定。true = 刚记上（之前不在里面） */
   private retryLater(retry: Map<string, number>, id: string): boolean {
     const fresh = !retry.has(id);
@@ -1857,8 +1908,7 @@ export class MirrorService {
             step = await this.plan(rt, id, cloud.get(id));
           } catch (error) {
             if (!isUnreadable(error)) throw error;
-            await this.dropStaging(rt, id);
-            if (this.retryLater(rt.unreadableLogs, id)) console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传；过一会儿再试`, error);
+            await this.logUnreadable(rt, id, error);
             continue;
           }
           rt.unreadableLogs.delete(id);
@@ -1934,6 +1984,11 @@ export class MirrorService {
         rt.unreadableOutputs.delete(id);
         continue;
       }
+      // 读得出来之后 upload 把它排进队列时又放回 filesDirty
+      if (await this.logUntrusted(rt, id, rt.cloud.get(id))) {
+        rt.filesDirty.delete(id);
+        continue;
+      }
       const local = await outputs(meta);
       this.ensureLive(rt);
       const call: FilesSyncCall = (cmd: string, args: Record<string, unknown>, body?: string) =>
@@ -1984,22 +2039,15 @@ export class MirrorService {
     const referred = !this.ownLinks(meta).has(rt);
     const staging = rt.staging.get(id);
     if (staging !== undefined) return this.stageStep(rt, id, meta, staging);
-    let file: RegularFile;
-    try {
-      file = await openRegularFile(this.deps.sessions.recordPath(id));
-    } catch (error) {
-      // 还没有日志：等它落了再传。绝不替它建文件
-      if (isNotFound(error)) return null;
-      throw error;
-    }
+    const file = await this.openLog(id, copy);
+    // 还没有日志：等它落了再传。绝不替它建文件
+    if (file === null) return null;
     const { handle, size } = file;
     let keep = false;
     try {
       if (copy !== undefined) {
         const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
         if (replaced) {
-          // 本机不会把有内容的日志写成 0 字节（只追加；导入更新至少写一个换行）：空的是被别处截断 / 占位，不拿它换掉那边好的一份
-          if (size === 0 && copy.source.bytes > 0) throw emptiedLog(this.deps.sessions.recordPath(id), copy.source.bytes);
           keep = true;
           return await this.startStaging(rt, id, meta, file, copy);
         }
@@ -2088,6 +2136,8 @@ export class MirrorService {
   private async stageStep(rt: LinkRuntime, id: string, meta: SessionMeta, staging: Staging): Promise<Step> {
     const raw = staging.offset < staging.size ? await readLines(staging.handle, staging.offset, staging.size, this.deps.tuning.pushBytes / 2) : Buffer.alloc(0);
     if (raw.length === 0 && staging.started) {
+      const now = (await staging.handle.stat()).size;
+      if (now < staging.size) throw truncatedWhileStaging(this.deps.sessions.recordPath(id), now, staging.size);
       const item: PushItem = {
         sessionId: id,
         op: "commit",
@@ -2261,7 +2311,7 @@ export class MirrorService {
   /** 读不出来的那份 meta 的原样字节里有没有提到 target；字节本身读不了、或是空的：说不准，算提到 */
   private async mayMention(id: string, target: string): Promise<boolean> {
     try {
-      const text = await readFile(this.deps.sessions.metaPath(id), "utf8");
+      const text = (await readRegularFile(this.deps.sessions.metaPath(id))).toString("utf8");
       return text.trim() === "" || text.includes(target);
     } catch (error) {
       return !isNotFound(error);

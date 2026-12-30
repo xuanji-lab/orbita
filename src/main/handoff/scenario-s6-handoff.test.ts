@@ -21,7 +21,7 @@ import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
 import { HELPER_WAIT_MS, orAbsent } from "../remote/scenario-rig.test-util.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, holdLedgerLock, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
 import { HandoffService } from "./service.ts";
@@ -90,6 +90,8 @@ interface Bench {
   startReply: { current: StartReply };
   /** turn-starts 这一问连不上（那一刻那台电脑掉线了） */
   askLost: { current: boolean };
+  /** 每一次 start 这一问：是助手自己回的话，还是等到外层 ssh 超时被掐断的 */
+  starts: { timedOut: boolean; ms: number }[];
   tick: () => Promise<number>;
   scheduled: () => boolean;
   view: () => Promise<HandoffView | undefined>;
@@ -124,6 +126,7 @@ async function makeBench(): Promise<Bench> {
   const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: ME_ID, name: "Alex" } }], links: [] } as RemoteConfig;
   const startReply = { current: "normal" as StartReply };
   const askLost = { current: false };
+  const starts: { timedOut: boolean; ms: number }[] = [];
   const trace: string[] = [];
   const traced = async (cmd: string, run: () => Promise<SshExecResult>): Promise<SshExecResult> => {
     const at = Date.now();
@@ -140,7 +143,11 @@ async function makeBench(): Promise<Bench> {
       return TRANSPORT_LOST;
     }
     if (call?.cmd === "turn-starts" && askLost.current) return TRANSPORT_LOST;
-    return rig.exec(request);
+    if (call?.cmd !== "start") return rig.exec(request);
+    const at = Date.now();
+    const result = await rig.exec(request);
+    starts.push({ timedOut: result.timedOut, ms: Date.now() - at });
+    return result;
   };
   const snapshot: RemoteSnapshot = {
     workspaces: [{ id: "ws-000000000001", host: HOST, dir: workDir, name: "ddpm", me: ME_ID, connection: { status: "online", syncedAt: 1 }, sessions: [], notes: NO_NOTES }],
@@ -203,6 +210,7 @@ async function makeBench(): Promise<Bench> {
     events,
     startReply,
     askLost,
+    starts,
     tick,
     scheduled: () => timers.length > 0,
     view: async () => (await service.views(PARENT))[0],
@@ -258,7 +266,8 @@ async function drive(bench: Bench, most = 15): Promise<HandoffView | undefined> 
   return bench.view();
 }
 
-async function upToReleasedSecond(bench: Bench): Promise<{ id: string; sessionId: string; first: string; second: string }> {
+/** 第一条照常起来、做完、交回 */
+async function firstDone(bench: Bench): Promise<{ id: string; sessionId: string; first: string }> {
   const started = await bench.service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
   assert.equal(started.ok, true, JSON.stringify(started));
   const view = await bench.view();
@@ -268,11 +277,22 @@ async function upToReleasedSecond(bench: Bench): Promise<{ id: string; sessionId
   assert.equal((await settle(bench))?.state, "done", "send 1 comes back as done");
   assert.ok(childTexts(bench.events).some((text) => text.includes("ANSWER-ONE")), "send 1's answer was handed back");
   const [first = ""] = await endedTurns(bench, sessionId);
+  return { id, sessionId, first };
+}
+
+/** 第二条续话那边真的起了、回话丢了，那边也做完了 */
+async function secondLost(bench: Bench, id: string, sessionId: string): Promise<string> {
   bench.startReply.current = "lost";
   const second = await bench.service.reply(PARENT, id, "MSG-TWO", "model", undefined);
   assert.equal(second.ok, false, "send 2's reply was lost: not confirmed");
   await waitFor(async () => (await endedTurns(bench, sessionId)).length >= 2, HELPER_WAIT_MS, "send 2 really started and finished there");
-  const secondTurn = (await endedTurns(bench, sessionId))[1] ?? "";
+  bench.startReply.current = "normal";
+  return (await endedTurns(bench, sessionId))[1] ?? "";
+}
+
+async function upToReleasedSecond(bench: Bench): Promise<{ id: string; sessionId: string; first: string; second: string }> {
+  const { id, sessionId, first } = await firstDone(bench);
+  const secondTurn = await secondLost(bench, id, sessionId);
   bench.askLost.current = true;
   const stopped = await bench.service.handle(PARENT, { action: "stop", handoffId: id });
   bench.askLost.current = false;
@@ -304,11 +324,25 @@ describe("S6 · 交接经生产链与真的助手", { skip: POSIX_ONLY }, () => 
     bench = null;
   });
 
-  test("S6 · 第二条起了被放掉、第三条没送到 · after 在窗里（账本很小）· 第三条不拿第二条的回答", async () => {
+  test("S6 · 第二条起了被放掉、第三条没送到 · after 在窗里（账本很小）· 第三条不拿第二条的回答，凭请求 id 认定它没起来", async () => {
     const b = (bench = await makeBench());
     const { id } = await upToReleasedSecond(b);
     const since = await sendThirdNeverStarted(b, id);
-    neverGetsSecondAnswer(b, since, await drive(b));
+    const view = await drive(b);
+    neverGetsSecondAnswer(b, since, view);
+    assert.equal(view?.failure?.code, "not-started", `the ledger is complete and no turn carries send 3's request id: it did not start (${JSON.stringify(view)})`);
+  });
+
+  test("S6 · 第二条回话丢了、那边真的起了、做完了 · 看守凭请求 id 认出那一轮，交回第二条自己的回答", async () => {
+    const b = (bench = await makeBench());
+    const { id, sessionId } = await firstDone(b);
+    const since = b.events.length;
+    await secondLost(b, id, sessionId);
+    const view = await drive(b);
+    const handed = childTexts(b.events.slice(since));
+    assert.ok(handed.some((text) => text.includes("ANSWER-TWO")), `send 2's own answer is handed back (handed back: ${JSON.stringify(handed)}; ${JSON.stringify(view)})`);
+    assert.ok(!handed.some((text) => text.includes("ANSWER-ONE")), "send 1's answer is not handed back again");
+    assert.equal(view?.state, "done", `send 2 comes back as done (${JSON.stringify(view)})`);
   });
 
   test("S6 · 第二条起了被放掉、第三条没送到 · after 被挤出窗外（第一、二条之间另有 210 轮）· 第三条不拿第二条的回答", async () => {
@@ -354,5 +388,55 @@ describe("S6 · 交接经生产链与真的助手", { skip: POSIX_ONLY }, () => 
     const settled = await settle(b);
     assert.ok(settled !== undefined, "the hand-off is still listed");
     assert.notEqual(settled.failure?.code, "not-started", `.started outranks the missing start line (${JSON.stringify(settled)})`);
+  });
+
+  test("S6 · 续的那一条：包装进程报到（.started）之后一直不落定 · start 自己在预算内回话（不靠外层 ssh 超时）· 之后几轮不交别轮的结果、不说没起来 · 落定之后交回它自己的回答", async () => {
+    const b = (bench = await makeBench());
+    const { id, sessionId } = await firstDone(b);
+    const since = b.events.length;
+    const runs = join(b.rig.home, ".orbita-shared", "runs", sessionId);
+    const before = new Set(await readdir(runs));
+    // 账本被别的进程锁着：包装进程卡在记 start 那一步，早记的那份 .pid 一直不换；这时 .started 出现 = 「报到了、却一直不落定」
+    const hold = await holdLedgerLock(b.rig.home);
+    try {
+      const planted = (async (): Promise<{ turnId: string; lateBy: number }> => {
+        const deadline = Date.now() + HELPER_WAIT_MS;
+        for (;;) {
+          const early = (await readdir(runs)).find((name) => name.endsWith(".pid") && !before.has(name));
+          if (early !== undefined) {
+            const turnId = early.slice(0, -".pid".length);
+            await writeFile(join(runs, `${turnId}.started`), "");
+            const payload = JSON.parse(await readFile(join(runs, `${turnId}.json`), "utf8")) as { startedAt: number };
+            return { turnId, lateBy: Date.now() - payload.startedAt };
+          }
+          if (Date.now() > deadline) throw new Error("timed out waiting for: the starter's early wrapper record");
+          await sleep(5);
+        }
+      })();
+      const reply = await b.service.reply(PARENT, id, "MSG-TWO", "model", undefined);
+      const { turnId, lateBy } = await planted;
+      assert.ok(lateBy < 1_500, `precondition: .started appeared while start was still waiting for the wrapper (${String(lateBy)} ms after it spawned it)`);
+      const early = JSON.parse(await readFile(join(runs, `${turnId}.pid`), "utf8")) as Record<string, unknown>;
+      assert.ok(!("claudePid" in early), `precondition: the wrapper had not settled its record when start answered (${JSON.stringify(early)})`);
+      const start = b.starts.at(-1);
+      assert.ok(start !== undefined, "start was asked");
+      assert.equal(start.timedOut, false, `start answered by itself within its budget, not cut off by the outer ssh timeout (${String(start.ms)} ms)`);
+      if (!reply.ok) assert.doesNotMatch(reply.error, /did not start|Nothing is running|Nothing was started/i, `the start is not called "not started": ${reply.error}`);
+      for (let round = 0; round < 3 && b.scheduled(); round += 1) {
+        await b.tick();
+        const view = await b.view();
+        assert.notEqual(view?.failure?.code, "not-started", `round ${String(round + 1)}: not called "not started" (${JSON.stringify(view)})`);
+        assert.notEqual(view?.state, "done", `round ${String(round + 1)}: nothing came back yet (${JSON.stringify(view)})`);
+        assert.deepEqual(childTexts(b.events.slice(since)), [], `round ${String(round + 1)}: no other turn's result is handed back`);
+      }
+    } finally {
+      await hold.release();
+    }
+    await waitFor(async () => (await endedTurns(b, sessionId)).length >= 2, HELPER_WAIT_MS, "once the wrapper settles, the turn runs to its end there");
+    const view = await drive(b);
+    const handed = childTexts(b.events.slice(since));
+    assert.ok(handed.some((text) => text.includes("ANSWER-TWO")), `its own answer is handed back (handed back: ${JSON.stringify(handed)}; ${JSON.stringify(view)})`);
+    assert.ok(!handed.some((text) => text.includes("ANSWER-ONE")), "never send 1's answer");
+    assert.equal(view?.state, "done", JSON.stringify(view));
   });
 });

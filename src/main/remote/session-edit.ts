@@ -26,7 +26,7 @@ export function sessionEditFailure(error: unknown): Extract<RemoteSessionEditRes
   if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
   if (!(error instanceof HelperCallError)) return { ok: false, failure: "invalid", detail };
   const record = unreadableRecordOf(error);
-  if (record !== null) return { ok: false, failure: "unreadable", detail, ...(record.file === null ? {} : { file: record.file }) };
+  if (record !== null) return { ok: false, failure: "unreadable", detail, ...(record.shown === null ? {} : { file: record.shown }) };
   switch (error.code) {
     case "not-owner":
     case "no-identity":

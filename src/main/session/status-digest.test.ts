@@ -6,8 +6,9 @@
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
-import { appendFileSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
+import { appendFileSync, constants as fsConstants, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +23,8 @@ import {
   type StatusDigestState,
 } from "../../shared/status-digest.ts";
 import type { SessionRecord } from "../../shared/session.ts";
+import { missingTool } from "../../shared/test-env.test-util.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
 
 const ID = "a7f3c1d2-4b8e-4f21-9c3a-0d1e2f3a4b5c";
 const CHILD = "b1c2d3e4-5f60-4a71-8b92-0c1d2e3f4a5b";
@@ -620,17 +623,30 @@ describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍�
     await rm(dir, { recursive: true, force: true });
   });
 
-  /** 第 at 次打开日志来扫（全量重算的第二遍）之前，先往日志里追加 extra：恰好落在两遍之间，不靠时机 */
-  function appendBefore(log: string, at: number, extra: readonly SessionRecord[]): void {
-    let opened = 0;
+  /**
+   * 下一次全量重算的两遍之间往日志里追加 extra：第一遍的读扣到它读完，追加，再放第二遍去读。
+   * 全量重算的两遍是带结束位置的整段扫（scanJsonlLines 的 highWaterMark）；落盘时认指纹的那两小段读（readRange）、增量补扫不算，
+   * 落盘的定时器什么时候到都挪不动这一下。回这一下前后发生了什么，测试据此确认确实落在两遍之间
+   */
+  function appendBetweenPasses(log: string, extra: readonly SessionRecord[]): string[] {
+    const events: string[] = [];
+    let passes = 0;
     fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
-      if (String(path) === log) {
-        opened += 1;
-        if (opened === at) appendFileSync(log, extra.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+      const stream = realCreateReadStream(path, options);
+      const pass = String(path) === log && typeof options === "object" && options.highWaterMark !== undefined && typeof options.end === "number";
+      if (!pass) return stream;
+      passes += 1;
+      if (passes === 1) {
+        events.push("pass 1 opened");
+        stream.once("end", () => events.push("pass 1 read to its end"));
+      } else if (passes === 2) {
+        appendFileSync(log, extra.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+        events.push("appended", "pass 2 opened");
       }
-      return realCreateReadStream(path, options);
+      return stream;
     }) as typeof realCreateReadStream;
     syncBuiltinESMExports();
+    return events;
   }
 
   for (const how of ["第一次摸（没有 status.json）", "增量补扫见到回退之后的重算"] as const) test(`${how}：两遍之间追加的回答与文件账都折进来；落盘后新开的 store 读到的也是全的`, async () => {
@@ -639,17 +655,19 @@ describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍�
     const u1 = user("第一句", 1000);
     const late = [assistant([{ type: "text", text: "写了 /w/late.md" }], 1010), fileTurn(["/w/late.md"], 1011)];
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    let events: string[];
     if (how === "第一次摸（没有 status.json）") {
       await writeLog(dir, ID, [u1, assistant([{ type: "text", text: "好" }], 1001)]);
-      appendBefore(log, 2, late);
+      events = appendBetweenPasses(log, late);
     } else {
       await writeLog(dir, ID, [u1, assistant([{ type: "text", text: "好" }], 1001), user("第二句", 1002)]);
       await store.digests([ID]);
       await appendFile(log, `${JSON.stringify(revert(u1.id, 1003))}\n${JSON.stringify(user("回退之后", 1004))}\n`, "utf8");
-      appendBefore(log, 3, late);
+      events = appendBetweenPasses(log, late);
     }
     store.touch(ID);
     const got = (await store.digests([ID]))[ID];
+    assert.deepEqual(events, ["pass 1 opened", "pass 1 read to its end", "appended", "pass 2 opened"], "追加恰好落在两遍之间");
     assert.ok(got !== null && got !== undefined);
     const expected = await expectedState(dir, ID);
     assertSameDigest(got, expected, how);
@@ -663,6 +681,260 @@ describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍�
     assert.ok(reopened !== null && reopened !== undefined);
     assertSameDigest(reopened, expected, "新开的 store");
     assert.equal(reopened.meta.records, expected.meta.records, "记录数一条不少");
+  });
+});
+
+describe("StatusDigestStore：日志被截成 0 字节、而它有过内容——给上传产出的是 unknown，不是「没有产出」；状态卡照旧是空摘要", () => {
+  let dir = "";
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  for (const known of ["status.json 记着它有过内容", "只有这一进程读过它（status.json 不在了）"] as const) test(`${known}：第一、二、三次都是 unknown，状态卡是空摘要，盘上记着的不改；内容回来后回真的摘要`, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
+    const content = await readFile(log);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const first = (await store.outputDigests([ID]))[ID];
+    assert.ok(first !== null && first !== undefined && first !== "unknown" && JSON.stringify(digestOutputs(first)).includes("/w/a.md"));
+    await store.flush();
+    const statusPath = join(dir, `${ID}.status.json`);
+    if (known === "只有这一进程读过它（status.json 不在了）") await rm(statusPath);
+    const recorded = await readFile(statusPath, "utf8").catch(() => null);
+    await writeFile(log, "");
+    const stores = known === "status.json 记着它有过内容" ? [store, new StatusDigestStore(dir, { persistDelayMs: 0 })] : [store];
+    for (const reader of stores) {
+      for (const round of [1, 2, 3]) {
+        assert.equal((await reader.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+        const shown = (await reader.digests([ID]))[ID];
+        assert.ok(shown !== null && shown !== undefined);
+        assert.deepEqual(digestOutputs(shown), [], `第 ${String(round)} 次：状态卡是空的日志的空摘要`);
+      }
+      await reader.flush();
+      assert.equal(await readFile(statusPath, "utf8").catch(() => null), recorded, "盘上记着的不被空摘要盖掉");
+    }
+    await writeFile(log, content);
+    for (const reader of stores) {
+      const back = (await reader.outputDigests([ID]))[ID];
+      assert.ok(back !== null && back !== undefined && back !== "unknown", "内容回来了");
+      assertSameDigest(back, await expectedState(dir, ID), "内容回来了");
+      await reader.flush();
+    }
+  });
+
+  test("老实的新会话：日志 0 字节、从没有过内容（没有 status.json）——是空摘要，不是 unknown", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    await writeLog(dir, ID, []);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    for (const round of [1, 2]) {
+      const got = (await store.outputDigests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined && got !== "unknown", `第 ${String(round)} 次`);
+      assert.deepEqual(digestOutputs(got), []);
+    }
+    await store.flush();
+  });
+
+  test("读这份日志失败过一次（位置上成了目录）、没有 status.json：之后它被截成 0 字节，仍是 unknown——失败的那一次不抹掉它有过内容", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const first = (await store.outputDigests([ID]))[ID];
+    assert.ok(first !== null && first !== undefined && first !== "unknown");
+    await store.flush();
+    await rm(join(dir, `${ID}.status.json`));
+    await rm(log);
+    await mkdir(log);
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown", "the failed read");
+    await rm(log, { recursive: true });
+    await writeFile(log, "");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await store.flush();
+  });
+
+  test("从 0 字节装载过的新会话，之后补扫读到了内容（没有 status.json）：日志被截成 0 字节，是 unknown", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, []);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const empty = (await store.outputDigests([ID]))[ID];
+    assert.ok(empty !== null && empty !== undefined && empty !== "unknown");
+    await appendFile(log, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)].map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+    store.touch(ID);
+    const caught = (await store.outputDigests([ID]))[ID];
+    assert.ok(caught !== null && caught !== undefined && caught !== "unknown" && JSON.stringify(digestOutputs(caught)).includes("/w/a.md"), "caught up");
+    await store.flush();
+    await rm(join(dir, `${ID}.status.json`));
+    await writeFile(log, "");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await store.flush();
+  });
+
+  test("分支 / 导入播种的会话（这一进程只经播种知道它有多长）：日志被截成 0 字节，是 unknown", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const records = [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)];
+    const bytes = await writeLog(dir, ID, records);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    store.seed(ID, records, bytes);
+    const seeded = (await store.outputDigests([ID]))[ID];
+    assert.ok(seeded !== null && seeded !== undefined && seeded !== "unknown" && JSON.stringify(digestOutputs(seeded)).includes("/w/a.md"));
+    await writeFile(join(dir, `${ID}.jsonl`), "");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await store.flush();
+  });
+});
+
+describe("StatusDigestStore：日志的位置上不是普通文件、或末尾一行还没写完", () => {
+  let dir = "";
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("补扫到一条整的 JSON、换行还没落：不折它、偏移停在它前面；换行落了之后只折一次（与全量重算的记录数一样）", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-half-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000)]);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    await store.outputDigests([ID]);
+    await appendFile(log, JSON.stringify(assistant([{ type: "text", text: "写了 /w/a.md" }], 1001)), "utf8");
+    store.touch(ID);
+    const half = (await store.outputDigests([ID]))[ID];
+    assert.ok(half !== null && half !== undefined && half !== "unknown");
+    assert.equal(half.meta.records, 1, "the half-written line is not folded yet");
+    await appendFile(log, "\n", "utf8");
+    store.touch(ID);
+    const whole = (await store.outputDigests([ID]))[ID];
+    assert.ok(whole !== null && whole !== undefined && whole !== "unknown");
+    const expected = await expectedState(dir, ID);
+    assertSameDigest(whole, expected, "after the newline");
+    assert.equal(whole.meta.records, expected.meta.records, "folded once");
+    await store.flush();
+  });
+
+  test("日志的位置上成了目录、目录报出的 size 正好等于记下的偏移：是 unknown，不把目录的 size 当日志长度", async (t) => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-dir-"));
+    const probe = join(dir, "probe");
+    await mkdir(probe);
+    const size = (await stat(probe)).size;
+    await rm(probe, { recursive: true });
+    const log = join(dir, `${ID}.jsonl`);
+    if (size === 0) await writeLog(dir, ID, []);
+    else {
+      const pad = size - Buffer.byteLength(`${JSON.stringify(user("", 1000))}\n`);
+      if (pad < 0) return t.skip(`这个卷上空目录的 size 是 ${String(size)}，写不出一样长的日志`);
+      await writeLog(dir, ID, [user("x".repeat(pad), 1000)]);
+    }
+    assert.equal((await stat(log)).size, size);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const first = (await store.outputDigests([ID]))[ID];
+    assert.ok(first !== null && first !== undefined && first !== "unknown");
+    await store.flush();
+    await rm(log);
+    await mkdir(log);
+    assert.equal((await stat(log)).size, size, "the directory reports the same size as the log had");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await rm(log, { recursive: true });
+    await writeLog(dir, ID, [user("回来了", 1000)]);
+    await store.flush();
+  });
+
+  const noFifo = process.platform === "win32" ? "Windows 的盘上没有 FIFO" : missingTool("mkfifo");
+  test("stat 时还是普通文件、读的时候成了 FIFO（真的 mkfifo；stat 注入成那一刻看到的样子）：两秒内回 unknown，不等写的那一头", { skip: noFifo }, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-fifo-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000)]);
+    const seen = await stat(log);
+    await rm(log);
+    execFileSync("mkfifo", [log]);
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const realStat = fsp.stat;
+    fsp.stat = (async (...args: Parameters<typeof realStat>) => (String(args[0]) === log ? seen : realStat(...args))) as typeof realStat;
+    syncBuiltinESMExports();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+      const bound = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("the digest is still waiting on the FIFO after 2 s")), 2000);
+      });
+      const got = await Promise.race([store.outputDigests([ID]), bound]);
+      assert.equal(got[ID], "unknown");
+    } finally {
+      clearTimeout(timer);
+      fsp.stat = realStat;
+      syncBuiltinESMExports();
+      await open(log, fsConstants.O_WRONLY | (fsConstants.O_NONBLOCK ?? 0)).then((handle) => handle.close(), () => undefined);
+    }
+  });
+});
+
+describe("StatusDigestStore：status.json 与指纹那两小段也不等 FIFO", () => {
+  let dir = "";
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  /** 写一份日志、取一次摘要、落盘：status.json 记着与日志相符的偏移与指纹 */
+  async function recorded(): Promise<string> {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-fifo-"));
+    await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    await store.outputDigests([ID]);
+    await store.flush();
+    return join(dir, `${ID}.jsonl`);
+  }
+
+  test("status.json 的位置上是 FIFO（真的 mkfifo）：两秒内照日志重算出真的摘要，不等写的那一头", { skip: NO_FIFO }, async () => {
+    await recorded();
+    const statusPath = join(dir, `${ID}.status.json`);
+    await rm(statusPath);
+    makeFifo(statusPath);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    try {
+      const got = (await within(2000, "status.json is a FIFO", store.outputDigests([ID])))[ID];
+      assert.ok(got !== null && got !== undefined && got !== "unknown");
+      assertSameDigest(got, await expectedState(dir, ID), "recomputed from the log");
+    } finally {
+      await releaseFifo(statusPath);
+      await store.flush();
+    }
+  });
+
+  test("认指纹时日志成了 FIFO（stat 注入成那一刻看到的普通文件；status.json 记着与它相符的指纹）：两秒内回 unknown", { skip: NO_FIFO }, async () => {
+    const log = await recorded();
+    const seen = await stat(log);
+    await rm(log);
+    makeFifo(log);
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const realStat = fsp.stat;
+    fsp.stat = (async (...args: Parameters<typeof realStat>) => (String(args[0]) === log ? seen : realStat(...args))) as typeof realStat;
+    syncBuiltinESMExports();
+    try {
+      const got = await within(2000, "the fingerprint read meets a FIFO", new StatusDigestStore(dir, { persistDelayMs: 0 }).outputDigests([ID]));
+      assert.equal(got[ID], "unknown");
+    } finally {
+      fsp.stat = realStat;
+      syncBuiltinESMExports();
+      await releaseFifo(log);
+    }
+  });
+
+  test("（注入的 open，各平台都跑）新开的 store 读 status.json、认指纹：都经 openRegularFile 打开、带「不等」、都关上", async () => {
+    const log = await recorded();
+    const statusPath = join(dir, `${ID}.status.json`);
+    for (const [path, least] of [[statusPath, 1], [log, 2]] as const) {
+      const watched = watchOpens(path);
+      try {
+        const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+        const got = (await store.outputDigests([ID]))[ID];
+        assert.ok(got !== null && got !== undefined && got !== "unknown");
+        await store.flush();
+        assert.ok(watched.flags.length >= least, `${path}: opened through openRegularFile (${String(watched.flags.length)})`);
+        assert.ok(watched.flags.every((flags) => flags === READ_FLAGS), `${path}: ${JSON.stringify(watched.flags)}`);
+        assert.equal(await watched.open(), 0, `${path}: every handle closed`);
+      } finally {
+        watched.restore();
+      }
+    }
   });
 });
 

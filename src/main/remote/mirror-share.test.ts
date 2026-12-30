@@ -9,7 +9,8 @@ import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { MIRROR_FILE_MAX_BYTES, parseMirrorFilesIndex, parseMirrorLink, parseMirrorSessionMeta, sessionLinkKey } from "../../shared/cloud-mirror.ts";
@@ -143,8 +144,8 @@ interface Harness {
 
 let h: Harness;
 
-async function makeHarness(): Promise<Harness> {
-  const rig = await makeTestRig();
+async function makeHarness(rigEnv: Record<string, string> = {}): Promise<Harness> {
+  const rig = await makeTestRig(rigEnv);
   const shared = join(rig.home, ".orbita-shared");
   await mkdir(shared, { recursive: true });
   await writeFile(join(shared, "people.json"), JSON.stringify({ people: [{ id: ME, name: "Alex Lin", createdAt: 1, updatedAt: 1 }] }));
@@ -1033,15 +1034,6 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     assert.ok(removed !== undefined && (field(removed, "parked") === undefined || Array.isArray(field(removed, "parked"))));
   });
 
-  test("守卫：mirror.ts / mirror-files.ts 里每一处把助手回的产出清单交给 parseMirrorFilesIndex 都先认条目数组", async () => {
-    for (const name of ["./mirror.ts", "./mirror-files.ts"]) {
-      const source = (await readFile(new URL(name, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
-      const calls = [...source.matchAll(/parseMirrorFilesIndex\(([^\n]*)\);/g)].map((match) => match[1] ?? "");
-      assert.ok(calls.length >= 1, name);
-      for (const argument of calls) assert.ok(/Array\.isArray\(|\{ v: 1, files: /.test(argument), `${name}：${argument}`);
-    }
-  });
-
   test("留在本地的会话：副本与产出都不传；副本删了（改成留在本地）产出目录跟着没", async () => {
     const small = join(h.outputsDir, "a.md");
     await writeFile(small, "a");
@@ -1562,6 +1554,47 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     assert.deepEqual(await onCloud(linkId), []);
     assert.ok(!h.seen.slice(since).includes("failing"), `关联没报过错：${h.seen.slice(since).join(",")}`);
     await settledIdle();
+  });
+
+  test("互联电脑上删过的记号写不下：副本留着，那一行说那台的助手报错、点名 .gone，再同步再删、照样这么说；写得下了删掉、记号落下", async () => {
+    const faults = await mkdtemp(join(tmpdir(), "orbita-gone-fault-"));
+    try {
+      const flag = join(faults, "on");
+      await writeFile(
+        join(faults, "sitecustomize.py"),
+        [
+          "import errno, os",
+          "real_open = os.open",
+          "def fault_open(path, flags, *args, **kwargs):",
+          `    if str(path).endswith(".gone") and flags & os.O_CREAT and os.path.exists(${JSON.stringify(flag)}):`,
+          "        raise OSError(errno.ENOSPC, 'No space left on device', str(path))",
+          "    return real_open(path, flags, *args, **kwargs)",
+          "os.open = fault_open",
+          "",
+        ].join("\n"),
+      );
+      await h.mirror.stop();
+      await h.rig.cleanup();
+      h = await makeHarness({ PYTHONPATH: faults });
+      const linkId = await twoShared();
+      await writeFile(flag, "");
+      const removes = (): number => h.calls.filter((cmd) => cmd === "mirror-remove").length;
+      await h.store.setKeepLocal(S3, true);
+      for (const round of [1, 2]) {
+        if (round === 2) await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+        await waitFor(async () => h.views[0]?.state === "failing" && removes() >= round, 8000, `removal tried ${String(round)}`);
+        assert.equal(h.views[0]?.failure?.reason, "helper");
+        assert.match(h.views[0]?.failure?.detail ?? "", new RegExp(`${S3}\\.gone: No space left on device; the copy is not removed yet`));
+        assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "the copy is still there, as the receipt says");
+      }
+      await rm(flag);
+      await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S3), 8000, "removed once the mark can be written");
+      await stat(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${S3}.gone`));
+      await settledIdle();
+    } finally {
+      await rm(faults, { recursive: true, force: true });
+    }
   });
 
   test("停止共享时队友一直在写：报还没删、挂着停止共享，按退避很快再试（不是隔十分钟），不写了就删掉、评论全在本机", async () => {

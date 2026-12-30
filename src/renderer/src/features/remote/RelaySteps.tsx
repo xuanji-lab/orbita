@@ -15,6 +15,7 @@ import { ErrorActions } from "./ErrorActions.tsx";
 import { TerminalButton } from "./JoinCloudComputer.tsx";
 import { OwnLoginField } from "./TeamAccountStep.tsx";
 import { useTeams } from "./team-source.ts";
+import { configUnreadableLine } from "./config-unreadable.ts";
 import { lineEditText, type RelayTrial } from "./lines-panel.ts";
 import {
   passwordOffTerminal,
@@ -27,6 +28,7 @@ import {
   relaySideOf,
   relayTunnelFact,
   sudoLoginOf,
+  sudoRefusalOf,
   type RelayNeed,
   type RelaySetupPlan,
   type RelayStepId,
@@ -355,9 +357,7 @@ export function RelaySteps(props: {
       return null;
     }
     if (need.kind === "password-off") {
-      const refused = sudoLogin.state === "ask" ? sudoLogin.refused : null;
-      const account = sudoLogin.state === "ask" ? (sudoLogin.account ?? "") : "";
-      const refusal = refused === null ? null : refused === "team" ? w.say.teamLogin(account) : t.cloud.teamAccount.refused[refused];
+      const refusal = sudoRefusalOf(sudoLogin, computer.name, t.cloud);
       return (
         <>
           <StepSay>{w.say.passwordOn(computer.name)}</StepSay>
@@ -631,7 +631,7 @@ function CommandActions(props: { command: string; build: (shell: ShellKind) => s
 function trialText(result: RelayTrial, computer: string, host: string, t: Messages): string {
   const r = t.cloud.route;
   if (result.outcome === "match") return "";
-  if (result.outcome === "line") return lineEditText(result.failure, computer, r, t.cloud.lines);
+  if (result.outcome === "line") return lineEditText(result.failure, computer, r, t.cloud.lines, configUnreadableLine(t));
   if (result.outcome === "mismatch") return r.result.mismatch(computer);
   if (result.outcome === "not-found") return r.result["not-found"](host);
   if (result.outcome === "no-fingerprints") return r.result["no-fingerprints"](computer);

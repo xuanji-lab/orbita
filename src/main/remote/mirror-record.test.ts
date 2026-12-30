@@ -32,21 +32,30 @@ describe("unreadable 与 unreadable-file 同一个意思，只在一处认", () 
   const message = (name: string): string => `~/.orbita-shared/${name} exists but could not be read; it was left as it is`;
 
   test("两个码都认成那边的一份记录读不出来，说得出是哪份", () => {
-    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", message("notes.jsonl"))), { file: "notes.jsonl" });
-    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable", message("parked-comments.json"))), { file: "parked-comments.json" });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", message("notes.jsonl"))), { file: "notes.jsonl", shown: "~/.orbita-shared/notes.jsonl" });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable", message("parked-comments.json"))), { file: "parked-comments.json", shown: "~/.orbita-shared/parked-comments.json" });
     assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", message("agent/11111111-1111-4111-8111-111111111111/subs.json"))), {
       file: "agent/11111111-1111-4111-8111-111111111111/subs.json",
+      shown: "~/.orbita-shared/agent/11111111-1111-4111-8111-111111111111/subs.json",
     });
     assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable", "~/.orbita-shared/mirrors/lk-0123456789abcdef could not be read; it was left as it is")), {
       file: "mirrors/lk-0123456789abcdef",
+      shown: "~/.orbita-shared/mirrors/lk-0123456789abcdef",
     });
-    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", message("agent/"))), { file: "agent/" });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", message("agent/"))), { file: "agent/", shown: "~/.orbita-shared/agent/" });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", "~/.claude/projects exists but could not be read; it was left as it is")), { file: null, shown: "~/.claude/projects" });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", `~/.claude/projects/-srv-ws/${S1}.jsonl exists but could not be read; it was left as it is`)), {
+      file: null,
+      shown: `~/.claude/projects/-srv-ws/${S1}.jsonl`,
+    });
   });
 
   test("说不出是哪份（老助手的原话）、路径里有 .. 或别的字：只认码，不点名", () => {
-    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable", "link unreadable")), { file: null });
-    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", message("../.ssh/id_ed25519"))), { file: null });
-    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", "~/.orbita-shared/a\u202eb exists but could not be read")), { file: null });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable", "link unreadable")), { file: null, shown: null });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", message("../.ssh/id_ed25519"))), { file: null, shown: null });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", "~/.orbita-shared/a\u202eb exists but could not be read")), { file: null, shown: null });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", "~/.claude/../.ssh/id exists but could not be read")), { file: null, shown: null });
+    assert.deepEqual(unreadableRecordOf(new HelperCallError("unreadable-file", "~/.claude/a\u202eb exists but could not be read")), { file: null, shown: null });
     assert.equal(unreadableRecordOf(new HelperCallError("helper", message("notes.jsonl"))), null);
     assert.equal(unreadableRecordOf(new Error(message("notes.jsonl"))), null);
   });
@@ -55,7 +64,7 @@ describe("unreadable 与 unreadable-file 同一个意思，只在一处认", () 
     for (const code of ["unreadable", "unreadable-file"]) {
       const failure = sessionEditFailure(new HelperCallError(code, message("agent/11111111-1111-4111-8111-111111111111/subs.json")));
       assert.equal(failure.failure, "unreadable", code);
-      assert.equal(failure.file, "agent/11111111-1111-4111-8111-111111111111/subs.json", code);
+      assert.equal(failure.file, "~/.orbita-shared/agent/11111111-1111-4111-8111-111111111111/subs.json", code);
     }
     assert.equal(sessionEditFailure(new HelperCallError("unreadable-file", "something else")).file, undefined);
   });

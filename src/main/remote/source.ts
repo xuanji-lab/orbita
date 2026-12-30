@@ -472,9 +472,9 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
     }
     input.onHostFailure?.(host, synced.failure);
     const previousHere = previous?.workspaces.filter((workspace) => workspace.host === host.name || host.formerNames?.includes(workspace.host) === true) ?? [];
-    const record = unreadableRecordOf(synced.failure)?.file ?? null;
+    const record = unreadableRecordOf(synced.failure)?.shown ?? null;
     if (record !== null) {
-      for (const old of previousHere) workspaces.push(unreadableWorkspace(withHostName(old, host.name), now, [`~/.orbita-shared/${record}`]));
+      for (const old of previousHere) workspaces.push(unreadableWorkspace(withHostName(old, host.name), now, [record]));
       continue;
     }
     const reason = synced.failure instanceof HelperTransportError ? synced.failure.reason : "unknown";

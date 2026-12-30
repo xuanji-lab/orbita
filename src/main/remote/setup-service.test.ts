@@ -1229,6 +1229,91 @@ describe("remote.json 读不出来：起名、认领、起名添加在发给互�
     }
   });
 
+  test("起名添加（addNamed）：坏着两次都拒、什么都没发、那边名册不多人（不先在那边起好名字）；修好就加上、起上", async () => {
+    const rig = await countingRig();
+    try {
+      await rig.setup.add({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null });
+      const good = await readFile(rig.configPath, "utf8");
+      await writeFile(rig.configPath, SPOILED);
+      const draft = { name: "本地", ssh: "local", claudeConfigDir: null };
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        await refusedTwice(rig, () => rig.setup.addNamed({ draft, identity: { name: "Alex" } }), "addNamed");
+      } finally {
+        warned.mock.restore();
+      }
+      await writeFile(rig.configPath, good);
+      const added = await rig.setup.addNamed({ draft, identity: { name: "Alex" } });
+      assert.ok(added.ok, JSON.stringify(added));
+      assert.deepEqual(await rig.people(), ["Alex"]);
+      assert.deepEqual((await loadRemoteConfig(rig.configPath))?.hosts.map((host) => [host.name, host.me?.name ?? null]), [
+        ["gpubox", null],
+        ["本地", "Alex"],
+      ]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  /** 探测要跟着写本机的两种：那边改了我的名字、那边把我移除了 */
+  for (const [elsewhere, change, settled] of [
+    ["renamed", (rig: TestRig, me: { id: string }) => nameOnRig(rig, me.id, "Alex from B"), (me: unknown) => (me as { name?: string } | null)?.name === "Alex from B"],
+    [
+      "removed",
+      async (rig: TestRig, me: { id: string }) => {
+        await writeFile(join(rig.home, ".orbita-shared", "people.json"), JSON.stringify({ people: [{ id: testPersonId("e"), name: "Boss", manager: true }] }));
+        await writeFile(join(rig.home, ".orbita-shared", "removed.json"), JSON.stringify({ removed: [{ id: me.id, name: "Alex", removedAt: 1 }] }));
+      },
+      (me: unknown) => me === null,
+    ],
+  ] as const) {
+    test(`探测发现那边${elsewhere === "renamed" ? "改了我的名字" : "把我移除了"}、本机跟着记的那一刻 remote.json 打不开：探测照常回结果，不抛、没有没接住的拒绝，本机不写；放开后再探测就跟上`, async () => {
+      const rig = await countingRig();
+      const realReadFile = fsp.readFile;
+      let held = false;
+      mock.method(fsp, "readFile", (async (path: unknown, ...rest: unknown[]) => {
+        if (held && path === rig.configPath) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${rig.configPath}'`), { code: "EBUSY" });
+        return (realReadFile as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+      }) as typeof fsp.readFile);
+      syncBuiltinESMExports();
+      const warned = mock.method(console, "warn", () => undefined);
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const id = (await rig.setup.add({ name: "gpubox", ssh: "local", claudeConfigDir: null })).computers[0]?.id ?? "";
+        const named = await rig.setup.setName({ computerId: id, name: "Alex" });
+        assert.ok(named.ok, JSON.stringify(named));
+        const me = named.settings.computers[0]?.me;
+        assert.ok(me !== null && me !== undefined);
+        await change(rig.rig, me);
+        const before = await readFile(rig.configPath, "utf8");
+        const probing = new CloudSetupService({
+          configPath: rig.configPath,
+          exec: (request) => {
+            held = true;
+            return rig.rig.exec(request);
+          },
+          requestSidebarSync: () => undefined,
+        });
+        const probe = await probing.probe({ id });
+        assert.ok(probe.reachable, JSON.stringify(probe));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.deepEqual(unhandled, []);
+        held = false;
+        assert.equal(await readFile(rig.configPath, "utf8"), before, "nothing written while the file was held");
+        await rig.setup.probe({ id });
+        assert.ok(settled((await rig.setup.get()).computers[0]?.me ?? null), JSON.stringify((await rig.setup.get()).computers[0]?.me));
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        warned.mock.restore();
+        mock.restoreAll();
+        syncBuiltinESMExports();
+        await rig.rig.cleanup();
+      }
+    });
+  }
+
   test("名字在那边起好了、本机这一笔一直写不进（每次重试的 rename 都被拒，NTFS 上一直有人读着的样子）：回 invalid 不抛，remote.json 原样；放开后同名回 taken，认领就接上，名册里还是那一个人", async () => {
     const rig = await countingRig();
     const realRename = fsp.rename;
