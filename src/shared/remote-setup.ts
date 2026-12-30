@@ -108,6 +108,11 @@ export interface CloudPerson {
 
 export interface CloudSettings {
   computers: CloudComputer[];
+  /**
+   * 本机 remote.json 在却读不出来（不是 JSON、有读不出来的条目、打不开）：computers 只是读得出来的那部分；
+   * 加、改、删电脑在这时什么都没写，回的也是带它的这一份。旧版主进程不带它
+   */
+  configUnreadable?: true;
 }
 
 /** id 由主进程生成 */
@@ -1267,7 +1272,7 @@ export interface CloudRouteSetArgs {
 
 export type CloudRouteSetResult =
   | { ok: true; settings: CloudSettings; route: CloudRoute }
-  | { ok: false; failure: "offline" | "no-name" | "not-manager" | "not-found" | "invalid"; detail: string };
+  | { ok: false; failure: "offline" | "no-name" | "not-manager" | "not-found" | "config-damaged" | "invalid"; detail: string };
 
 export function isCloudRouteSetArgs(value: unknown): value is CloudRouteSetArgs {
   if (typeof value !== "object" || value === null) return false;

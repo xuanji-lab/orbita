@@ -279,7 +279,8 @@ describe("remote.json 读不出来：谁都不写，用户亲手加电脑也一�
         exec: () => Promise.reject(new Error("no ssh in this test")),
         requestSidebarSync: () => undefined,
       });
-      await assert.rejects(setup.add({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null }), /does not parse/);
+      const refused = await setup.add({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null });
+      assert.deepEqual(refused, { configUnreadable: true, computers: [] }, "refused with the unreadable flag, not thrown");
       assert.equal(await readFile(path, "utf8"), "{ 坏的");
       await rm(path);
       const settings = await setup.add({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null });
@@ -315,7 +316,7 @@ describe("remote.json 读不出来：谁都不写，用户亲手加电脑也一�
       const path = join(dir, "remote.json");
       await writeFile(path, "{ 坏的", "utf8");
       const setup = new CloudSetupService({ configPath: path, exec: () => Promise.reject(new Error("no ssh in this test")), requestSidebarSync: () => undefined });
-      await assert.rejects(setup.remove("h-gpubox"), /does not parse/);
+      assert.deepEqual(await setup.remove("h-gpubox"), { configUnreadable: true, computers: [] }, "refused with the unreadable flag, not thrown");
       assert.equal(await readFile(path, "utf8"), "{ 坏的");
     });
   });

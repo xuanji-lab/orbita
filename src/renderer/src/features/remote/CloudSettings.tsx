@@ -21,7 +21,7 @@ import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
-import { nameFailedLine, RemoteConfigUnreadableContext, remoteEmptyLine } from "./config-unreadable.ts";
+import { nameFailedLine, RemoteConfigUnreadableContext, remoteEmptyLine, settingsUnreadable } from "./config-unreadable.ts";
 import { recheckRemoteConfig } from "./config-recheck.ts";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
@@ -204,6 +204,13 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
     api.remoteSetup.pendingList().then(setPending).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // 侧栏的轮询读到 remote.json 能读 / 不能读了：电脑列表跟着重取（读不出来时它只是读得出来的那部分）
+  const unreadableSeen = useRef(configUnreadable);
+  useEffect(() => {
+    if (unreadableSeen.current === configUnreadable) return;
+    unreadableSeen.current = configUnreadable;
+    api.remoteSetup.get().then(setSettings).catch(() => undefined);
+  }, [configUnreadable]);
 
   // 名册被清过的那台起名是必需的：探测一说没有我、又没有别的开着，那一张就自己点开
   const needing = settings === null ? [] : finishedComputers(settings.computers).filter((c) => needsName(probes.get(c.id)));
@@ -285,6 +292,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
       </div>
     );
   }
+  const unreadable = settingsUnreadable(configUnreadable, settings);
   const teamDone = (done: TeamDone): void => {
     focusBack.current = `${ADD_KEY}:${done.teamId}`;
     setAdding(null);
@@ -471,7 +479,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
             {t.cloud.ownKey}
           </p>
         )}
-        {(configUnreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(configUnreadable, t.team.none, t)}</p>}
+        {(unreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(unreadable, t.team.none, t)}</p>}
         {creating && (
           <section className="pv-wall-group cl-start" data-team="start">
             <WallGroupHead title={t.team.create} />

@@ -111,9 +111,9 @@ function rig(path: string, interconnect: InterconnectSwitchControl) {
   });
   const stopTeam = team.startSchedule(20, 30);
   const counts = () => ({ connections: ssh.connections(), reads, pushes, keyReads, broadcasts });
-  const stop = (): void => {
-    stopTeam();
+  const stop = async (): Promise<void> => {
     sidebar.stop();
+    await stopTeam();
   };
   return { sidebar, team, counts, stop };
 }
@@ -130,7 +130,7 @@ describe("互联关着、配了电脑：零连接、侧栏零读、零广播", (
       await sidebar.retry({ host: HOST.name, dir: "/srv/game" });
       assert.deepEqual(counts(), { connections: 0, reads: 0, pushes: 0, keyReads: 0, broadcasts: 0 });
     } finally {
-      stop();
+      await stop();
     }
   });
 
@@ -149,7 +149,7 @@ describe("互联关着、配了电脑：零连接、侧栏零读、零广播", (
       await sleep(400);
       assert.deepEqual(counts(), settled);
     } finally {
-      stop();
+      await stop();
     }
   });
 });
@@ -229,7 +229,7 @@ describe("同步到一半关了：不留下定时器", () => {
     interconnect.set(false);
     await sleep(300);
     assert.equal(syncs, 0);
-    stop();
+    await stop();
   });
 });
 
@@ -447,7 +447,7 @@ describe("全都配着（电脑、团队、共享工作区、等着删的停止�
       handoff.stop();
       chat.stopAll();
       await mirror.stop();
-      stopTeam();
+      await stopTeam();
       sidebar.stop();
     }
   });

@@ -202,7 +202,7 @@ import { linkedSubAgentsOf } from "./remote/linked-sub-agents.ts";
 import { fallbackModelsOf, type AgentModels } from "../shared/remote-cli-agents.ts";
 import { TeamService } from "./remote/team-service.ts";
 import { broadcastTeams } from "./remote/team-ipc.ts";
-import { loadRemoteConfig, readRemoteConfigState } from "./remote/config.ts";
+import { loadRemoteConfig, readRemoteConfigState, RemoteConfigDamaged } from "./remote/config.ts";
 import { CliAgentsService } from "./remote/cli-agents.ts";
 import { CliAgentsFixture } from "./remote/cli-agents-fixture.ts";
 import { cliAgentsBroadcast, registerCliAgentsIpc } from "./remote/cli-agents-ipc.ts";
@@ -911,7 +911,9 @@ void app.whenReady().then(async () => {
           localKeys: async () => (await personPublicKeys()).map((key) => key.line),
           rosters: () => cloudSetup.rosterPeople(),
           requestSidebarSync: () => void remoteService.sync(),
-          removeHost: async (id) => void (await cloudSetup.remove(id)),
+          removeHost: async (id) => {
+            if ((await cloudSetup.remove(id)).configUnreadable === true) throw new RemoteConfigDamaged(null);
+          },
           onChanged: broadcastTeams,
           interconnect,
         })

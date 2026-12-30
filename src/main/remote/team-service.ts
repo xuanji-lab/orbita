@@ -26,7 +26,7 @@ import {
   type TeamRole,
 } from "../../shared/remote-team.ts";
 import { isCanonicalPublicKey, isPersonId, sameSshAddress, type CloudComputerDraft, type CloudInviteRedeemResult, type CloudMember, type CloudPerson } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, readWritableConfig, RemoteConfigDamaged, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { mutateRemoteConfig, onRemoteConfigWritten, readRemoteConfigView, readWritableConfig, RemoteConfigDamaged, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { parseShownPaths } from "./shown-paths.ts";
@@ -133,6 +133,7 @@ function failureOf(error: unknown): { failure: TeamFailure; detail: string } {
     }
     if (code === "name-taken") return { failure: "taken", detail: error.message };
   }
+  if (error instanceof RemoteConfigDamaged) return { failure: "config-damaged", detail: error.message };
   return { failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }
 
@@ -156,6 +157,8 @@ function uniqueName(base: string, taken: ReadonlySet<string>): string {
 function newHostId(): string {
   return `cloud-${randomBytes(6).toString("hex")}`;
 }
+
+type Unfinished = { ok: false; failure: "offline" | "config-damaged"; detail: string };
 
 /** 那台上已经改了、本机这一笔记不下（关了互联照旧抛 SwitchedOff，由 action 回 offline）：remote.json 这会儿又坏了回 config-damaged，写不进（重试过仍被占着、盘满）回 invalid；不把系统原话抛到界面上 */
 async function recordedLocally(write: () => Promise<unknown>): Promise<{ ok: false; failure: "config-damaged" | "invalid"; detail: string } | null> {
@@ -197,20 +200,30 @@ export class TeamService {
     return next;
   }
 
-  /** 人点的那几样：半路关了互联（下一笔写之前抛 SwitchedOff）就停在那，照已有的 offline 失败回，detail 说互联关了 */
-  private action<T>(task: () => Promise<T | { ok: false; failure: "offline"; detail: string }>): Promise<T | { ok: false; failure: "offline"; detail: string }> {
+  /**
+   * 人点的那几样：半路关了互联（下一笔写之前抛 SwitchedOff）就停在那，照已有的 offline 失败回，detail 说互联关了；
+   * 要写 remote.json 时它读不出来（RemoteConfigDamaged）回 config-damaged，不抛到界面上
+   */
+  private action<T>(task: () => Promise<T | Unfinished>): Promise<T | Unfinished> {
     return this.serial(async () => {
       try {
         return await task();
       } catch (error) {
         if (error instanceof SwitchedOff) return { ok: false, failure: "offline", detail: INTERCONNECT_OFF_DETAIL };
+        if (error instanceof RemoteConfigDamaged) return { ok: false, failure: "config-damaged", detail: error.message };
         throw error;
       }
     });
   }
 
+  /** 界面能叫到的每一次读 remote.json 都经这里（readRemoteConfigView）：读不出来不抛，回读得出来的那部分与 unreadable */
+  private async read(): Promise<{ config: RemoteConfig; unreadable: boolean }> {
+    const view = await readRemoteConfigView(this.deps.configPath);
+    return { config: view.config ?? { hosts: [], links: [] }, unreadable: view.unreadable };
+  }
+
   private async config(): Promise<RemoteConfig> {
-    return (await loadRemoteConfig(this.deps.configPath)) ?? { hosts: [], links: [] };
+    return (await this.read()).config;
   }
 
   private async keys(): Promise<string[]> {
@@ -272,8 +285,9 @@ export class TeamService {
   /**
    * 定时同步只在本机有互联电脑或团队时排：没配互联的人不读公钥、不广播。
    * remote.json 被本进程写过、团队记录变过，都重新看一眼要不要排 / 停。
+   * 回的 stop 不再排新的一轮；它的承诺在已经开始的那一轮（及排在它前面的改动）落定之后才兑现，之后这个服务不再写盘。
    */
-  startSchedule(firstMs: number, everyMs: number): () => void {
+  startSchedule(firstMs: number, everyMs: number): () => Promise<void> {
     this.schedule = { firstMs, everyMs, ticked: false, timer: null };
     const unwatch = onRemoteConfigWritten(this.deps.configPath, () => void this.reschedule());
     const unwatchSwitch = this.interconnect().onChange((on) => {
@@ -288,6 +302,10 @@ export class TeamService {
       const timer = this.schedule?.timer ?? null;
       if (timer !== null) clearTimeout(timer);
       this.schedule = null;
+      return this.running.then(
+        () => undefined,
+        () => undefined,
+      );
     };
   }
 
@@ -307,10 +325,10 @@ export class TeamService {
     if (this.schedule === null) return;
     if (!this.interconnect().on()) return this.unschedule();
     // 读不出不等于没配：照有配置排下一轮，只有确实读到「没有电脑也没有团队」才停
-    const [config, store] = await Promise.all([this.config(), this.store.read()]).catch(() => [null, null] as const);
+    const [read, store] = await Promise.all([this.read(), this.store.read()]).catch(() => [null, null] as const);
     const schedule = this.schedule;
     if (schedule === null) return;
-    const configured = config === null || store === null || config.hosts.length > 0 || store.teams.length > 0;
+    const configured = read === null || store === null || read.unreadable || read.config.hosts.length > 0 || store.teams.length > 0;
     if (!interconnectActive(this.interconnect().on(), configured)) return this.unschedule();
     if (schedule.timer !== null) {
       if (!soon) return;
@@ -396,7 +414,14 @@ export class TeamService {
 
   /** 全部：先把还没连上过的旧互联电脑迁过来，再同步每个团队 */
   sync(teamId?: string): Promise<TeamResult> {
-    return this.serial(async () => {
+    return this.serial(() => this.syncAll(teamId)).catch(async (error: unknown): Promise<TeamResult> => {
+      if (error instanceof RemoteConfigDamaged) return { ok: false, failure: "config-damaged", detail: error.message };
+      throw error;
+    });
+  }
+
+  private syncAll(teamId: string | undefined): Promise<TeamResult> {
+    return (async () => {
       const off = async (): Promise<TeamResult> => ({ ok: true, teams: await this.list() });
       if (!this.interconnect().on()) return off();
       try {
@@ -412,7 +437,7 @@ export class TeamService {
         if (!(await this.syncTeamUnlessOff(team.record.id))) return off();
       }
       return { ok: true, teams: await this.changed() };
-    });
+    })();
   }
 
   /** 升级前加的、还没归到任何团队的本机电脑：team-get 让那边（第一次）定下团队，本机记下 */
@@ -599,9 +624,11 @@ export class TeamService {
     const stored = await this.teamOf(teamId);
     if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
     if (stored.me === null) return { ok: false, failure: "removed", detail: "you are not a member of this team" };
-    const config = await this.config();
+    const { config, unreadable } = await this.read();
+    const mapped = this.mappedHosts(stored, config);
+    if (unreadable && mapped.length === 0) return { ok: false, failure: "config-damaged", detail: "remote.json can't be read; nothing was sent" };
     let last: { failure: TeamFailure; detail: string } = { failure: "offline", detail: "no computer of this team could be reached" };
-    for (const { computerId, host } of this.mappedHosts(stored, config)) {
+    for (const { computerId, host } of mapped) {
       if (computerId === avoid) continue;
       try {
         const reply = parseReply(await this.call(host, "team-edit", { identityId: stored.me, edit, keys: await this.keys() }));
@@ -660,6 +687,10 @@ export class TeamService {
       if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
       const others = recordView(stored.record).computers.filter((computer) => computer.id !== computerId);
       if (others.length === 0) return { ok: false, failure: "invalid", detail: "a team keeps at least one computer" };
+      if (stored.hosts[computerId] !== undefined) {
+        const read = await this.writable();
+        if (!read.ok) return read;
+      }
       const result = await this.edit(teamId, { kind: "drop", computerId }, computerId);
       if (!result.ok) return result;
       const hostId = stored.hosts[computerId];

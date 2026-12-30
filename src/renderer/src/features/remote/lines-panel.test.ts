@@ -272,11 +272,12 @@ describe("加一个地址：从地址认种类", () => {
 
 describe("加 / 删没成时的话", () => {
   it("上限带数字；读主机钥匙那几种照以前试连中转站的说法；其余按加线路的说法", () => {
-    strictEqual(lineEditText("too-many", "gpubox", zh.cloud.route, zh.cloud.lines), `最多 ${String(LINES_MAX)} 条。`);
-    strictEqual(lineEditText("mismatch", "gpubox", zh.cloud.route, zh.cloud.lines), zh.cloud.route.result.mismatch("gpubox"));
-    strictEqual(lineEditText("password-on", "gpubox", zh.cloud.route, zh.cloud.lines), zh.cloud.route.tryBlocked);
-    strictEqual(lineEditText("timeout", "gpubox", en.cloud.route, en.cloud.lines), en.cloud.route.result.timeout);
-    strictEqual(lineEditText("last-line", "gpubox", zh.cloud.route, zh.cloud.lines), "只剩这一条了。");
+    strictEqual(lineEditText("too-many", "gpubox", zh.cloud.route, zh.cloud.lines, zh.remote.configUnreadable), `最多 ${String(LINES_MAX)} 条。`);
+    strictEqual(lineEditText("mismatch", "gpubox", zh.cloud.route, zh.cloud.lines, zh.remote.configUnreadable), zh.cloud.route.result.mismatch("gpubox"));
+    strictEqual(lineEditText("password-on", "gpubox", zh.cloud.route, zh.cloud.lines, zh.remote.configUnreadable), zh.cloud.route.tryBlocked);
+    strictEqual(lineEditText("timeout", "gpubox", en.cloud.route, en.cloud.lines, en.remote.configUnreadable), en.cloud.route.result.timeout);
+    strictEqual(lineEditText("last-line", "gpubox", zh.cloud.route, zh.cloud.lines, zh.remote.configUnreadable), "只剩这一条了。");
+    strictEqual(lineEditText("config-damaged", "gpubox", en.cloud.route, en.cloud.lines, en.remote.configUnreadable), en.remote.configUnreadable);
   });
 
   it("加中转站：成了说加上的是互联电脑上记着的最后一条；没对上主机钥匙照以前说；其余按加线路说", () => {

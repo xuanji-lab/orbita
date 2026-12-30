@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { findRemoteHost, loadRemoteConfig, onRemoteConfigWritten, readRemoteConfigState, renamedOf, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
+import { configViewOf, findRemoteHost, onRemoteConfigWritten, readRemoteConfigState, renamedOf, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
@@ -69,11 +69,6 @@ function okState(config: RemoteConfig | null): RemoteConfigState {
   return config === null ? { state: "missing" } : { state: "ok", config };
 }
 
-function readOf(read: RemoteConfigState): { config: RemoteConfig | null; unreadable: boolean } {
-  if (read.state === "missing") return { config: null, unreadable: false };
-  return read.state === "ok" ? { config: read.config, unreadable: false } : { config: read.partial, unreadable: true };
-}
-
 export class RemoteService {
   private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "readConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "probeIds" | "interconnect">> & {
     exec: SshExecutor;
@@ -81,7 +76,6 @@ export class RemoteService {
     onHostsListed: (listed: readonly HostListed[], at: number, failed: readonly string[]) => void;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     onHostReached: (host: RemoteHostConfig) => void;
-    loadConfig: () => Promise<RemoteConfig | null>;
     readConfig: () => Promise<RemoteConfigState>;
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
@@ -127,7 +121,6 @@ export class RemoteService {
       intervalMs: deps.intervalMs ?? 5000,
       heartbeatMs: deps.heartbeatMs ?? 60_000,
       configPath: deps.configPath,
-      loadConfig: deps.loadConfig ?? (() => loadRemoteConfig(deps.configPath)),
       readConfig:
         deps.readConfig ??
         (injected !== undefined ? async () => okState(await injected()) : () => readRemoteConfigState(deps.configPath)),
@@ -151,7 +144,7 @@ export class RemoteService {
 
   async list(): Promise<RemoteSnapshot | null> {
     if (!this.deps.interconnect.on()) return this.snapshot;
-    const { config, unreadable } = readOf(await this.deps.readConfig());
+    const { config, unreadable } = configViewOf(await this.deps.readConfig());
     if (config === null) {
       this.snapshot = null;
       this.synced = true;
@@ -165,8 +158,7 @@ export class RemoteService {
   /** ref 不影响：同步本来就是全量的 */
   async retry(_ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> {
     if (!this.deps.interconnect.on()) return this.snapshot;
-    const config = await this.deps.loadConfig();
-    if (config === null) return null;
+    if (configViewOf(await this.deps.readConfig()).config === null) return null;
     return this.sync();
   }
 
@@ -270,7 +262,7 @@ export class RemoteService {
     const snapshot = this.currentSnapshot;
     const workspace = snapshot?.workspaces.find((candidate) => sameHostIn(snapshot, candidate.host, args.host) && candidate.id === args.workspaceId);
     if (snapshot === null || workspace === undefined || workspace.me === null) return;
-    const config = await this.deps.loadConfig();
+    const { config } = configViewOf(await this.deps.readConfig());
     const host = findRemoteHost(config, workspace.host);
     if (config === null || host === undefined) return;
     const known = new Set(workspace.notes.items.map((note) => note.id));
@@ -339,7 +331,7 @@ export class RemoteService {
     let config: RemoteConfig | null;
     let unreadable: boolean;
     try {
-      ({ config, unreadable } = readOf(await this.deps.readConfig()));
+      ({ config, unreadable } = configViewOf(await this.deps.readConfig()));
     } catch (error) {
       // 读配置本身失败（磁盘错误、杀毒软件一时占着等）：保留现状，本轮不推；读不出不等于没配，轮询照旧
       const message = error instanceof Error ? error.message : String(error);

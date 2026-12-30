@@ -318,12 +318,24 @@ export async function readRemoteConfigState(filePath: string, warn: (message: st
   return { state: "ok", config: read.config };
 }
 
-/** 每次同步都重读：手改 remote.json 不用重启。 */
+/** 界面能叫到的读都按它说：damaged 时 config 是读得出来的那部分（打不开时是空的），unreadable 为 true */
+export function configViewOf(read: RemoteConfigState): { config: RemoteConfig | null; unreadable: boolean } {
+  if (read.state === "missing") return { config: null, unreadable: false };
+  return read.state === "ok" ? { config: read.config, unreadable: false } : { config: read.partial, unreadable: true };
+}
+
+export async function readRemoteConfigView(filePath: string, warn: (message: string) => void = console.warn): Promise<{ config: RemoteConfig | null; unreadable: boolean }> {
+  return configViewOf(await readRemoteConfigState(filePath, warn));
+}
+
+/** 每次同步都重读：手改 remote.json 不用重启。打不开抛 RemoteConfigDamaged（不带系统原话） */
 export async function loadRemoteConfig(
   filePath: string,
   warn: (message: string) => void = console.warn,
 ): Promise<RemoteConfig | null> {
-  return (await readRemoteConfig(filePath, warn)).config;
+  const read = await readRemoteConfigOnce(filePath, warn);
+  if ("unopened" in read) throw new RemoteConfigDamaged(null, read.unopened);
+  return read.config;
 }
 
 export function serializeRemoteConfig(config: RemoteConfig): string {
@@ -364,13 +376,18 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
 /** remote.json 读不出来（或有读不出来的条目）：谁都不往上写，修好或移走它之后才写 */
 export class RemoteConfigDamaged extends Error {
   readonly keptAs: string | null;
-  constructor(keptAs: string | null) {
+  /** 在却打不开时系统报的码（只进日志与测试，不进 message） */
+  readonly unopened: string | null;
+  constructor(keptAs: string | null, unopened: string | null = null) {
     super(
-      keptAs === null
-        ? "remote.json has entries that do not parse; not writing over it until it is fixed or moved away"
-        : `remote.json does not parse; not writing over it until it is fixed or moved away (a copy is kept at ${keptAs})`,
+      unopened !== null
+        ? "remote.json is there but can't be opened; not writing over it until it can be read"
+        : keptAs === null
+          ? "remote.json has entries that do not parse; not writing over it until it is fixed or moved away"
+          : `remote.json does not parse; not writing over it until it is fixed or moved away (a copy is kept at ${keptAs})`,
     );
     this.keptAs = keptAs;
+    this.unopened = unopened;
   }
 }
 
@@ -383,7 +400,7 @@ export type ConfigRefused = { ok: false; failure: "config-damaged"; detail: stri
  */
 export async function readWritableConfig(filePath: string): Promise<{ ok: true; config: RemoteConfig } | ConfigRefused> {
   const current = await readRemoteConfigOnce(filePath, console.warn);
-  if ("unopened" in current) return { ok: false, failure: "config-damaged", detail: `remote.json can't be opened (${current.unopened}); not writing over it` };
+  if ("unopened" in current) return { ok: false, failure: "config-damaged", detail: new RemoteConfigDamaged(null, current.unopened).message };
   if (current.damaged !== null || current.unparsed > 0) return { ok: false, failure: "config-damaged", detail: new RemoteConfigDamaged(current.damaged).message };
   return { ok: true, config: current.config ?? { hosts: [], links: [] } };
 }
@@ -435,12 +452,13 @@ export function updateRemoteLinkWhere(
 
 /**
  * 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置，missing 为 true）；抛错 = 不写。
- * 文件在却读不出来（不是 JSON，或有读不出来的条目）谁都不写，抛 RemoteConfigDamaged：读不出来不等于空，修好或移走它才能再写
+ * 文件在却读不出来（不是 JSON、有读不出来的条目，或打不开）谁都不写，抛 RemoteConfigDamaged：读不出来不等于空，修好或移走它才能再写
  */
 export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig, read: { missing: boolean }) => RemoteConfig): Promise<RemoteConfig> {
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {
-    const current = await readRemoteConfig(filePath, console.warn);
+    const current = await readRemoteConfigOnce(filePath, console.warn);
+    if ("unopened" in current) throw new RemoteConfigDamaged(null, current.unopened);
     if (current.damaged !== null || current.unparsed > 0) throw new RemoteConfigDamaged(current.damaged);
     const next = change(current.config ?? { hosts: [], links: [] }, { missing: current.config === null });
     await saveRemoteConfig(filePath, next);

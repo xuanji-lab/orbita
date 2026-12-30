@@ -16,13 +16,13 @@ interface HeldRead {
 const held: HeldRead[] = [];
 let holding = false;
 
-function loadRemoteConfig(): Promise<RemoteConfig> {
-  const config: RemoteConfig = { hosts: HOSTS, links: [] };
-  if (!holding) return Promise.resolve(config);
-  return new Promise((resolve) => held.push({ release: () => resolve(config) }));
+function readRemoteConfigView(): Promise<{ config: RemoteConfig; unreadable: boolean }> {
+  const view = { config: { hosts: HOSTS, links: [] }, unreadable: false };
+  if (!holding) return Promise.resolve(view);
+  return new Promise((resolve) => held.push({ release: () => resolve(view) }));
 }
 
-mock.module("./config.ts", { namedExports: { ...realConfig, loadRemoteConfig } });
+mock.module("./config.ts", { namedExports: { ...realConfig, readRemoteConfigView } });
 
 const { TeamService } = await import("./team-service.ts");
 const { createInterconnectSwitch } = await import("./interconnect-switch.ts");

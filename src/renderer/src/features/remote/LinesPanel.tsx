@@ -8,6 +8,7 @@ import { Icon } from "../../shell/Icon";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import type { CloudViewer } from "./cloud-view.ts";
 import { addButtonsOf, addKindOf, lastResultsOf, lineActionBlocked, lineEditText, lineNameOf, lineRowsOf, measureOnOpen, redrawOf, remeasureEnabled, switchedViewOf, switchLineOf } from "./lines-panel.ts";
+import { configUnreadableLine } from "./config-unreadable.ts";
 import { followRun } from "./progress-run.ts";
 import { RelaySteps } from "./RelaySteps.tsx";
 import { removeAskOf } from "./relay-steps.ts";
@@ -146,7 +147,7 @@ export function LinesPanel(props: {
           const redraw = redrawOf(result.view, computer.ssh);
           if (redraw.measure) measure();
           else show(redraw.results, result.view);
-        } else setNote(lineEditText(result.failure, computer.name, t.cloud.route, words));
+        } else setNote(lineEditText(result.failure, computer.name, t.cloud.route, words, configUnreadableLine(t)));
       })
       .catch(() => setNote(words.failed.offline))
       .finally(() => {
@@ -304,7 +305,7 @@ function AddAddress(props: { computer: CloudComputer; onAdded: (view: LinesView)
       .lineAdd({ computerId: computer.id, line: { kind, address: address.trim() } })
       .then((result) => {
         if (result.ok) props.onAdded(result.view);
-        else setFailed(lineEditText(result.failure, computer.name, t.cloud.route, words));
+        else setFailed(lineEditText(result.failure, computer.name, t.cloud.route, words, configUnreadableLine(t)));
       })
       .catch(() => setFailed(words.failed.offline))
       .finally(() => setSaving(false));

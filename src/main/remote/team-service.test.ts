@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { decodeInviteCode } from "../../shared/invite-code.ts";
 import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type CloudTeams, type TeamResult } from "../../shared/remote-team.ts";
-import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, RemoteConfigDamaged, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { createInterconnectSwitch, gateExecutor, INTERCONNECT_OFF_DETAIL, type InterconnectSwitchControl } from "./interconnect-switch.ts";
 import { TeamService } from "./team-service.ts";
@@ -758,6 +759,108 @@ describe("本机 remote.json 读不出来：加入团队、往团队里加电脑
       warned.mock.restore();
     }
   });
+});
+
+/** 读 remote.json 时系统报 EBUSY（别的程序独占着）；hold(false) 照常读 */
+function holdRead(configPath: string): { hold: (held: boolean) => void; restore: () => void } {
+  let held = false;
+  const real = fsp.readFile;
+  mock.method(fsp, "readFile", (async (path: unknown, ...rest: unknown[]) => {
+    if (held && path === configPath) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${configPath}'`), { code: "EBUSY" });
+    return (real as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+  }) as typeof fsp.readFile);
+  syncBuiltinESMExports();
+  return {
+    hold: (next) => void (held = next),
+    restore: () => {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+describe("本机 remote.json 读不出来：从团队里去掉一台电脑", { skip: POSIX_ONLY }, () => {
+  /** 跟 index.ts 接的一样：本机不再用这台交给设置页去删，设置页说 remote.json 读不出来就抛 RemoteConfigDamaged */
+  function alexAgain(alex: Device, computers: Computer[], hold: (held: boolean) => void, holdAtRemove: number | null): { service: TeamService; edits: () => number; removedLocally: string[] } {
+    let edits = 0;
+    let removes = 0;
+    const removedLocally: string[] = [];
+    const exec = executor(computers, ALEX_KEY);
+    const setup = new CloudSetupService({ configPath: alex.configPath, requestSidebarSync: () => undefined, onComputerRemoved: (id) => void removedLocally.push(id) });
+    const service = new TeamService({
+      configPath: alex.configPath,
+      exec: (request) => {
+        if (helperRequestOf(request)?.cmd === "team-edit") edits += 1;
+        return exec(request);
+      },
+      storePath: join(dirname(alex.configPath), "remote-teams.json"),
+      localKeys: async () => [ALEX_KEY],
+      removeHost: async (id) => {
+        removes += 1;
+        if (removes === holdAtRemove) hold(true);
+        if ((await setup.remove(id)).configUnreadable === true) throw new RemoteConfigDamaged(null);
+      },
+    });
+    return { service, edits: () => edits, removedLocally };
+  }
+
+  test("一开始就读不出（有一条读不懂、或整个打不开）：拒 config-damaged，一次 team-edit 都没发，原件不动、团队里两台都在", async () => {
+    const { alex, teamId, computers } = await alexTeam();
+    const labId = only(await alex.service.list()).computers.find((c) => c.name === "labbox")?.id ?? "";
+    const good = await readFile(alex.configPath, "utf8");
+    const raw = JSON.parse(good) as { hosts: Record<string, unknown>[]; links: unknown[] };
+    raw.links = [{ linkId: "lk-0123456789abcdef", ownerId: 7 }];
+    const spoiled = JSON.stringify(raw);
+    const lock = holdRead(alex.configPath);
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      for (const way of ["one entry unreadable", "EBUSY"] as const) {
+        const again = alexAgain(alex, computers, lock.hold, null);
+        if (way === "one entry unreadable") await writeFile(alex.configPath, spoiled);
+        else lock.hold(true);
+        const refused = await again.service.removeComputer(teamId, labId);
+        assert.equal(refused.ok ? null : refused.failure, "config-damaged", `${way}: ${JSON.stringify(refused)}`);
+        assert.doesNotMatch(JSON.stringify(refused), /EBUSY/, way);
+        assert.equal(again.edits(), 0, `${way}: no team-edit was sent`);
+        assert.deepEqual(again.removedLocally, [], way);
+        lock.hold(false);
+        assert.equal(await readFile(alex.configPath, "utf8"), way === "EBUSY" ? good : spoiled, way);
+        await writeFile(alex.configPath, good);
+        assert.deepEqual(only(await again.service.list()).computers.map((c) => c.name), ["gpubox", "labbox"], way);
+      }
+    } finally {
+      warned.mock.restore();
+      lock.restore();
+    }
+  });
+
+  /** 本机删这台有两处：team-edit 之后那一轮同步（它已不在团队里），之后 removeComputer 自己再删一次 */
+  for (const [at, moment] of [
+    [1, "the sync right after team-edit"],
+    [2, "removeComputer's own removal"],
+  ] as const) {
+    test(`那台上已经去掉、本机删它时 remote.json 打不开（${moment}）：回 config-damaged 不抛，说的不是系统原话`, async () => {
+      const { alex, teamId, computers } = await alexTeam();
+      const labId = only(await alex.service.list()).computers.find((c) => c.name === "labbox")?.id ?? "";
+      const lock = holdRead(alex.configPath);
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        const again = alexAgain(alex, computers, lock.hold, at);
+        let result: TeamResult | null = null;
+        await assert.doesNotReject(async () => {
+          result = await again.service.removeComputer(teamId, labId);
+        });
+        const refused = result as TeamResult | null;
+        assert.equal(refused?.ok === false ? refused.failure : null, "config-damaged", JSON.stringify(refused));
+        assert.doesNotMatch(JSON.stringify(refused), /EBUSY/);
+        assert.equal(again.edits(), 1, "the team-edit went out before the file was held");
+        assert.equal(again.removedLocally.length, at === 1 ? 0 : 1, "only the removal made before the file was held went through");
+      } finally {
+        warned.mock.restore();
+        lock.restore();
+      }
+    });
+  }
 });
 
 describe("本机 remote.json 读不出来：加入团队不用连任何电脑就拒（Windows 上也跑）", () => {

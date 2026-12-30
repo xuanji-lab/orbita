@@ -592,7 +592,8 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
     const warned = mock.method(console, "warn", () => undefined);
     try {
       const setup = new CloudSetupService({ configPath, exec: rig.exec, requestSidebarSync: () => undefined });
-      await assert.rejects(setup.add({ name: "Second box", ssh: "dev@example.org", claudeConfigDir: null }), /parse/);
+      const refused = await setup.add({ name: "Second box", ssh: "dev@example.org", claudeConfigDir: null });
+      assert.equal(refused.configUnreadable, true, "refused with the unreadable flag, not thrown");
       assert.equal(await readFile(configPath, "utf8"), spoiled);
       await writeFile(configPath, good);
       await setup.add({ name: "Second box", ssh: "dev@example.org", claudeConfigDir: null });

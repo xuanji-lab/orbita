@@ -128,7 +128,7 @@ describe("关着启动：不读互联的记录，开回来才读", () => {
       interconnect.set(true);
       await waitFor(() => readsUnder(dir).includes(configPath), "开回来读 remote.json");
     } finally {
-      stop();
+      await stop();
     }
   });
 
