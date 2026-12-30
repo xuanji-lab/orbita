@@ -811,3 +811,25 @@ describe("删过的副本：删过的记号（.gone）是悬空软链也算删�
     ok(await run("comment-post", post));
   });
 });
+
+describe("副本的 sessions 是个普通文件：算在却读不出", { skip: SKIP }, () => {
+  test("mirror-remove 与 mirror-state 两次都拒（unreadable、点名 sessions），评论一条不少；换回文件夹后删掉、评论挪开回给主人", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    const sessions = join(directory, "sessions");
+    const saved = join(home, "saved-sessions");
+    await rename(sessions, saved);
+    await writeFile(sessions, "not a folder");
+    const named = new RegExp(`mirrors/${LINK}/sessions exists but could not be read`);
+    for (const _round of [1, 2]) {
+      failed(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }), "unreadable", named);
+      failed(await run("mirror-state", { linkId: LINK }), "unreadable", named);
+    }
+    await rm(sessions);
+    await rename(saved, sessions);
+    assert.deepEqual(await noteIds(), ids);
+    const removed = ok(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }));
+    assert.deepEqual(removed["removed"], [COPY]);
+    assert.deepEqual((removed["parked"] as { id: string }[]).map((each) => each.id), ids);
+  });
+});

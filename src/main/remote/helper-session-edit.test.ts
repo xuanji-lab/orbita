@@ -5,12 +5,12 @@
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
-import { childEnv } from "../../shared/test-env.test-util.ts";
+import { childEnv, NO_PERMISSION_BITS } from "../../shared/test-env.test-util.ts";
 
 const ME = "aa".repeat(16);
 const SAM = "bb".repeat(16);
@@ -361,3 +361,75 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
   });
 });
 
+
+describe("该是文件夹的地方是个普通文件 / 往下看不了：算在却读不出，不当成没有", { skip: POSIX_ONLY }, () => {
+  /** agent/ 换成一个普通文件（原来的挪到 ~/.orbita-shared 外面）；回「放回去」 */
+  async function agentIsAFile(): Promise<() => Promise<void>> {
+    const agent = join(shared(), "agent");
+    const saved = join(home, "saved-agent");
+    await rename(agent, saved);
+    await writeFile(agent, "not a folder");
+    return async () => {
+      await rm(agent);
+      await rename(saved, agent);
+    };
+  }
+
+  test("agent 是个普通文件：两次 list 都说 Orbita 的会话没列全、问那条回 unreadable；两次改名、删我开的 Claude Code 会话都拒（点名 agent/），不进 deleted/；放回后照常", async () => {
+    const repair = await agentIsAFile();
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [AGENT] }));
+      assert.equal((listed["probed"] as Record<string, string>)[AGENT], "unreadable", `call ${String(round)}`);
+      assert.equal(listed["unreadableMore"], true);
+      for (const cmd of ["session-rename", "session-delete"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" });
+        failed(reply, "unreadable-file");
+        assert.match(reply.error?.message ?? "", /~\/\.orbita-shared\/agent\/ exists but could not be read/, `${cmd} call ${String(round)}`);
+      }
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+    }
+    await repair();
+    assert.equal((ok(await run("list", { identityId: ME, probe: [AGENT] }))["probed"] as Record<string, string>)[AGENT], "present");
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "新名字" }));
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+  });
+
+  test("满三十天时 agent 是个普通文件：两次调用都不删那一份、改过的名字留着；放回后下一次照常删", async () => {
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "要被删的" }));
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+    const [folder] = await readdir(join(shared(), "deleted"));
+    const path = join(shared(), "deleted", folder ?? "", "deleted.json");
+    const manifest = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    await writeJson(path, { ...manifest, deletedAt: Date.now() - 30.01 * DAY });
+    const named = async (): Promise<boolean> => {
+      const file = JSON.parse(await readFile(join(shared(), "titles.json"), "utf8")) as { titles: { sessionId: string }[] };
+      return file.titles.some((entry) => entry.sessionId === MINE);
+    };
+    const repair = await agentIsAFile();
+    for (const round of [1, 2]) {
+      ok(await run("whoami", { identityId: ME }));
+      assert.equal((await readdir(join(shared(), "deleted"))).length, 1, `call ${String(round)}`);
+      assert.equal(await named(), true);
+    }
+    await repair();
+    ok(await run("whoami", { identityId: ME }));
+    assert.deepEqual(await readdir(join(shared(), "deleted")), []);
+    assert.equal(await named(), false);
+  });
+
+  test("~/.claude/projects 下那个目录能列不能往下看（0600，助手不改那里的权限）：两次删都拒（点名那份会话文件），不回 not-found；改回 0700 后照常删", { skip: NO_PERMISSION_BITS }, async () => {
+    const folder = projectDir();
+    await chmod(folder, 0o600);
+    try {
+      for (const round of [1, 2]) {
+        const reply = await run("session-delete", { identityId: ME, sessionId: MINE });
+        failed(reply, "unreadable-file");
+        assert.match(reply.error?.message ?? "", new RegExp(`~/\\.claude/projects/-srv-ws/${MINE}\\.jsonl exists but could not be read`), `call ${String(round)}`);
+        assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+      }
+    } finally {
+      await chmod(folder, 0o700);
+    }
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+  });
+});
