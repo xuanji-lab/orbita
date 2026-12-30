@@ -792,3 +792,74 @@ describe("本机 remote.json 读不出来：加入团队不用连任何电脑就
     }
   });
 });
+
+/** 只给下面这一格：team-put 在写 team.json 之前停下（写 paused、等 go），写 team.json 失败 */
+const PAUSING_WRAPPER = String.raw`import os, sys, time, errno
+helper = sys.argv[1]
+pause_dir = os.environ["PAUSE_DIR"]
+held = []
+real_replace = os.replace
+def replace(src, dst, *args, **kwargs):
+    if os.path.basename(str(dst)) == "team.json":
+        if not held:
+            held.append(1)
+            with open(os.path.join(pause_dir, "paused"), "w") as handle:
+                handle.write("1")
+            deadline = time.time() + 120
+            while not os.path.exists(os.path.join(pause_dir, "go")) and time.time() < deadline:
+                time.sleep(0.01)
+        raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+    return real_replace(src, dst, *args, **kwargs)
+os.replace = replace
+sys.argv = [helper] + sys.argv[2:]
+with open(helper, "r", encoding="utf-8") as handle:
+    source = handle.read()
+exec(compile(source, helper, "exec"), {"__name__": "__main__", "__file__": helper})
+`;
+
+describe("团队同步：那台的 team-put 回了错，不默默吞掉", { skip: POSIX_ONLY }, () => {
+  test("labbox 上 team-put 补回 Alex 那一行之后写 team.json 失败、这期间 invites.json 坏了：日志里有一条带 labbox、invites.json 与 authorized_keys 的警告，那一行撤掉", async () => {
+    const { alex, lab, gpu } = await alexTeam();
+    const labKeys = join(lab.rig.home, ".ssh", "authorized_keys");
+    await writeFile(labKeys, (await authorized(lab)).split("\n").filter((line) => !line.startsWith(ALEX_KEY)).join("\n"));
+    const pauseDir = await mkdtemp(join(lab.rig.root, "pause-"));
+    const wrapper = join(lab.rig.root, "pausing-wrapper.py");
+    await writeFile(wrapper, PAUSING_WRAPPER, "utf8");
+    const armed = join(pauseDir, "armed");
+    // labbox 上的 python3 换成一层：armed 在时（只给它收到的那一次 team-put）经包装跑助手，否则照常
+    const shim = join(lab.rig.fakeBin, "python3");
+    await writeFile(shim, `#!/bin/sh\nPATH="\${PATH#*:}"\nif [ -f '${armed}' ]; then rm -f '${armed}'; PAUSE_DIR='${pauseDir}' exec python3 '${wrapper}' "$@"; fi\nexec python3 "$@"\n`, { mode: 0o755 });
+    let once = true;
+    const exec: SshExecutor = async (request) => {
+      const at = [gpu, lab].find((each) => each.ssh === request.target);
+      if (at === undefined) return { code: 255, stdout: "", stderr: "unknown host", timedOut: false, spawnError: null };
+      if (at === lab && once && (request.stdin ?? "").startsWith('{"cmd":"team-put"')) {
+        once = false;
+        await writeFile(armed, "1");
+      }
+      return at.rig.exec(request);
+    };
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY] });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const syncing = svc.sync();
+      const deadline = Date.now() + 60_000;
+      while (!(await fsp.stat(join(pauseDir, "paused")).then(() => true, () => false))) {
+        assert.ok(Date.now() < deadline, "team-put on labbox never reached the team.json write");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok((await authorized(lab)).includes(ALEX_KEY), "team-put put Alex's line back before it stopped");
+      await writeFile(join(lab.rig.home, ".orbita-shared", "invites.json"), '{"invites": [', "utf8");
+      await writeFile(join(pauseDir, "go"), "1");
+      await syncing;
+      const lines = warned.mock.calls.map((call) => String(call.arguments[0]));
+      const said = lines.find((line) => line.includes("labbox") && line.includes("left half-changed"));
+      assert.ok(said !== undefined, JSON.stringify(lines));
+      assert.match(said, /invites\.json/);
+      assert.match(said, /authorized_keys/);
+      assert.equal((await authorized(lab)).includes(ALEX_KEY), false, "the line it added is gone again");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+});

@@ -1,7 +1,7 @@
 /** 断言都落在互联电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。 */
 import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports, createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -9,6 +9,7 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { linkedReferenceVerdict, referenceVerdict, referredByLink, sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import { NO_PERMISSION_BITS } from "../../shared/test-env.test-util.ts";
 import { SessionStore } from "../session/store.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
@@ -3186,5 +3187,33 @@ describe("停止共享写不进 remote.json 时只有一条退路", () => {
       const name = /^(?:private )?(?:async )?(\w+)\(/.exec(body)?.[1];
       if (name !== "applyUnlinkIntents") assert.match(body, /catch \([\s\S]*recordUnlinkIntent\(/, `${name} 记不下 remote.json 时没记进 remote-unlinks.json`);
     }
+  });
+});
+
+describe("共享上传：删了的会话那边删不成", { skip: POSIX_ONLY || NO_PERMISSION_BITS }, () => {
+  test("互联电脑上那份 meta 删不掉：关联报错（点名那份 meta）、副本照旧在、隔一会儿再删；修好后删掉、回到已同步", async () => {
+    await h.restart({ ...FAST, slowRetryMs: 300 });
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await settled(linkId, S2);
+    const sessions = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+    const since = h.sent.length;
+    await chmod(sessions, 0o500);
+    try {
+      await h.store.remove(S2);
+      await waitFor(async () => h.sent.slice(since).filter((cmd) => cmd === "mirror-remove").length >= 2 && h.views[0]?.state === "failing", 5000, "remove tried twice and still failing");
+      const failure = h.views[0]?.failure;
+      assert.equal(failure?.reason, "helper", JSON.stringify(failure));
+      assert.match(failure?.reason === "helper" ? failure.detail : "", new RegExp(`mirrors/${linkId}/sessions/${S2}\\.meta\\.json`));
+      assert.deepEqual(await cloudIds(linkId), [S1, S2], "the copy is still there, and the view does not say it is gone");
+    } finally {
+      await chmod(sessions, 0o700);
+    }
+    await waitFor(async () => (await cloudIds(linkId)).length === 1 && h.views[0]?.state === "synced", 5000, "removed once it can be");
+    assert.deepEqual(await cloudIds(linkId), [S1]);
   });
 });

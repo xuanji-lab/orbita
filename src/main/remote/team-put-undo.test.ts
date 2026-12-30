@@ -408,6 +408,22 @@ describe("助手：撤回 team-put 加的登录行时 invites.json 读不出", {
   };
 
   for (const [form, breakIt] of BROKEN_INVITES) {
+    test(`前提：invites.json 读不出（${form}）时谁也登记不了，authorized_keys 不动；修好后照常登记`, async () => {
+      const { inviteId } = await teamWithInvite();
+      const invitesJson = join(shared(), "invites.json");
+      const saved = await readFile(invitesJson, "utf8");
+      const before = await authorized();
+      await breakIt(invitesJson);
+      const reply = await enrol(inviteId, NEWCOMER_KEY);
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.equal(reply.error?.code, "unreadable-file", JSON.stringify(reply));
+      assert.equal(await authorized(), before);
+      await rm(invitesJson);
+      await writeFile(invitesJson, saved, "utf8");
+      assert.equal(ok(await enrol(inviteId, NEWCOMER_KEY))["enrolled"], true);
+      assert.ok((await authorized()).includes(NEWCOMER_KEY.split(" ")[1] ?? NEWCOMER_KEY), "a repaired invites.json lets the invite enrol");
+    });
+
     test(`一开始就读不出（${form}）：写 team.json 失败，这一次补上的 Sam 那一行撤掉，不报半截；再来一次（不弄坏）照常补上`, async () => {
       const { record } = await teamWithInvite();
       await dropSamLine();

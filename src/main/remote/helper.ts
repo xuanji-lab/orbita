@@ -3302,18 +3302,29 @@ def cmd_mirror_remove(args):
             park = referred_sids(directory, sids)
             check_known(home, link_id, set(sids), park, known)
             parked = drop_link_comments(home, link_id, set(sids), park, owner)
+            stuck = []
             for sid in sids:
+                meta = session_path(directory, sid, ".meta.json")
                 try:
-                    os.unlink(session_path(directory, sid, ".meta.json"))
-                except OSError:
+                    os.unlink(meta)
+                except FileNotFoundError:
                     pass
+                except OSError as error:
+                    # meta 删不掉：这条副本读者照样看得见，日志与产出也留着（不留一份只剩 meta 的残缺副本）
+                    stuck.append(("delete", meta, error))
+                    continue
                 remove_session_files(directory, sid)
                 shutil.rmtree(files_dir(directory, sid), ignore_errors=True)
                 # 删过的记号：主人之后再往这条上写评论也拒（不然没人收得回）；再传上来时 remove_session_files 顺手清掉
+                gone = session_path(directory, sid, ".gone")
                 try:
-                    os.close(os.open(session_path(directory, sid, ".gone"), os.O_WRONLY | os.O_CREAT, 0o600))
-                except OSError:
-                    pass
+                    os.close(os.open(gone, os.O_WRONLY | os.O_CREAT, 0o600))
+                except OSError as error:
+                    stuck.append(("write", gone, error))
+            if stuck:
+                verb, path, error = stuck[0]
+                more = "" if len(stuck) == 1 else " (and " + str(len(stuck) - 1) + " more)"
+                raise HelperError("failed", "could not " + verb + " ~/.orbita-shared/" + mirror_shown(directory, path) + more + ": " + (error.strerror or error.__class__.__name__) + "; the copy is not removed yet")
     return {"removed": sids, "linkMissing": False, "parked": parked}
 
 

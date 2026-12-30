@@ -108,6 +108,12 @@ function parseReply(data: unknown): Reply | null {
   return { team, self, removed: data["removed"] === true };
 }
 
+/** 界面不显示团队同步里某台的 team-put 失败，日志里留那台与助手原话；连不上与总开关关着的由电脑那一行显示 */
+function warnTeamPut(host: Pick<RemoteHostConfig, "name">, computerId: string, error: unknown): void {
+  if (error instanceof HelperTransportError) return;
+  console.warn(`[remote] 团队同步：${host.name}（${computerId}）的 team-put 没成：${error instanceof Error ? error.message : String(error)}`);
+}
+
 function failureOf(error: unknown): { failure: TeamFailure; detail: string } {
   if (error instanceof HelperTransportError) return { failure: "offline", detail: error.detail };
   if (error instanceof HelperCallError) {
@@ -393,13 +399,17 @@ export class TeamService {
       try {
         const data = await this.call(host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, address: host.ssh, closedInvites: facts });
         const reply = parseReply(data);
-        if (reply === null) continue;
+        if (reply === null) {
+          console.warn(`[remote] 团队同步：${host.name}（${computerId}）的 team-put 回的形状不对，这一台这一轮跳过`);
+          continue;
+        }
         facts = mergeInviteFacts([...facts, ...parseInviteFacts(isObject(data) ? data["closedInvites"] : null)], this.now());
         current = reply.team;
         reached.push({ computerId, host, got: reply.team, facts: JSON.stringify(facts) });
       } catch (error) {
         if (error instanceof HelperCallError && error.code === "dropped") gone.push(computerId);
         else if (error instanceof HelperCallError && error.code === "removed") removed = true;
+        else warnTeamPut(host, computerId, error);
       }
     }
     for (const each of reached) {
@@ -407,8 +417,9 @@ export class TeamService {
       if (sameRecord(each.got, current) && each.facts === JSON.stringify(facts)) continue;
       try {
         await this.call(each.host, "team-put", { ...(stored.me === null ? {} : { identityId: stored.me, keys }), team: current, closedInvites: facts });
-      } catch {
+      } catch (error) {
         // 下一次同步再交
+        warnTeamPut(each.host, each.computerId, error);
       }
     }
     this.stopIfOff();
