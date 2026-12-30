@@ -6440,6 +6440,7 @@ export const zh: Messages = {
     hostOnline: (host, synced) => `${host} · 在线 · ${synced}同步`,
     hostStale: (synced) => `${synced}同步`,
     hostOffline: "连不上",
+    recordsUnreadable: (host, files) => `${lead(`${host}`)}上的 ${files} 读不出来，这台的会话可能没列全。`,
     offline: (host, reason, synced) =>
       `连不上${latinGap(host, "before")}${host}：${reason}。${synced === null ? "还没同步过。" : `下面是上次同步到的名单，同步于${latinGap(synced, "before")}${synced}。`}`,
     reason: {

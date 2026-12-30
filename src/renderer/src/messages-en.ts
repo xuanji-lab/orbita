@@ -6812,6 +6812,7 @@ export const en = {
     hostOnline: (host: string, synced: string) => `${host} · online · synced ${synced}`,
     hostStale: (synced: string) => `synced ${synced}`,
     hostOffline: "unreachable",
+    recordsUnreadable: (host: string, files: string) => `${files} on ${host} can't be read. Its sessions may not all be listed.`,
     offline: (host: string, reason: string, synced: string | null) =>
       `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `This is the list as last synced ${synced}.`}`,
     reason: {

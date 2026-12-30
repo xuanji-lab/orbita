@@ -136,6 +136,24 @@ export function staleNoticeWorkspaces(workspaces: readonly RemoteWorkspace[]): S
   return first;
 }
 
+/** 那台上有在却读不出的记录：每台只说一次，说在快照里它第一个带着这一项的工作区 */
+export function recordsNoticeWorkspaces(workspaces: readonly RemoteWorkspace[]): Set<RemoteWorkspace> {
+  const hosts = new Set<string>();
+  const first = new Set<RemoteWorkspace>();
+  for (const workspace of workspaces) {
+    if ((workspace.recordsUnreadable ?? []).length === 0 || hosts.has(workspace.host)) continue;
+    hosts.add(workspace.host);
+    first.add(workspace);
+  }
+  return first;
+}
+
+/** 没有读不出的记录回 null */
+export function recordsLine(workspace: RemoteWorkspace, t: Messages): string | null {
+  const records = workspace.recordsUnreadable ?? [];
+  return records.length === 0 ? null : t.remote.recordsUnreadable(workspace.host, records.join(t.common.listSeparator));
+}
+
 /** 在线或从没同步过回 null；侧栏与留言视图共用，两处说的一样 */
 export function staleAge(workspace: RemoteWorkspace, t: Messages): string | null {
   const connection = workspace.connection;
