@@ -133,6 +133,8 @@ interface Harness {
   realOutputs: boolean;
   /** 不是 null = 上传服务看的钟（测试拨）；null = 真的钟 */
   clock: number | null;
+  /** 上传服务的节奏（restart 之后生效） */
+  tuning: typeof FAST;
   /** 等同重启应用：停掉上传服务，新的 SessionStore（重新扫 meta）与新的上传服务，从对账开始 */
   restart: () => Promise<void>;
 }
@@ -177,6 +179,7 @@ async function makeHarness(): Promise<Harness> {
     replies: [],
     realOutputs: false,
     clock: null,
+    tuning: FAST,
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
@@ -271,7 +274,7 @@ async function makeHarness(): Promise<Harness> {
       const kept = await keepTakenBack(harness.localComments, notes, link, null);
       return harness.keepUnconfirmed ? new Set<string>() : kept;
     },
-    tuning: FAST,
+    tuning: harness.tuning,
     now: () => harness.clock ?? Date.now(),
   });
   harness.store = newStore();
@@ -787,6 +790,53 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
         h.calls.length = 0;
         h.clock += wait * 3;
         await ordinaryRun();
+        assert.ok(!h.calls.includes("mirror-file-put") && !h.calls.includes("mirror-files-set"), "传上去以后不再试");
+      } finally {
+        warned.mock.restore();
+      }
+    });
+
+    test("这条会话做完了、别处也没动（没有新记录、不到对账、只有钟走过再试的时候）：心跳那一轮自己把它传上去；一直读不出来就每档一次，中间的心跳不碰它、关联一直是已同步", async () => {
+      h.tuning = { ...FAST, heartbeatMs: 60 };
+      await h.restart();
+      h.clock = 1_000_000;
+      const first = join(h.outputsDir, "first.md");
+      const second = join(h.outputsDir, "second.md");
+      await writeFile(first, "第一份");
+      await writeFile(second, "第二份");
+      h.outputs.set(S1, [first, second]);
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      breakFile(second, "hash");
+      const warned = mock.method(console, "warn", () => undefined);
+      /** 等心跳真跑过 n 轮（每轮心跳推一次空的 mirror-push），不睡固定的时间 */
+      const heartbeats = async (n: number): Promise<void> => {
+        const pushes = (): number => h.calls.filter((cmd) => cmd === "mirror-push").length;
+        const start = pushes();
+        await waitFor(async () => pushes() >= start + n, 8000, `${String(n)} heartbeats`);
+      };
+      try {
+        const linkId = await linkShared();
+        await h.store.record(S1, userItem("做两份"));
+        await waitFor(async () => (await names(linkId)).includes("first.md"), 8000, "first.md uploaded");
+        await settledIdle();
+        const base = tries.count;
+        assert.ok(base >= 1);
+        await heartbeats(2);
+        assert.equal(tries.count, base, "没到点：心跳不碰它");
+        for (const period of [1, 2, 3]) {
+          h.clock += wait;
+          await waitFor(async () => tries.count === base + period, 8000, `tried by a heartbeat in period ${String(period)}`);
+          await heartbeats(2);
+          assert.equal(tries.count, base + period, `第 ${String(period)} 档只试一次`);
+          assert.equal(h.views[0]?.state, "synced", `第 ${String(period)} 档：关联是已同步`);
+        }
+        assert.deepEqual(await names(linkId), ["first.md"]);
+        mendFile();
+        h.clock += wait;
+        await waitFor(async () => (await names(linkId)).includes("second.md"), 8000, "second.md uploaded by a heartbeat once readable");
+        h.calls.length = 0;
+        h.clock += wait * 3;
+        await heartbeats(2);
         assert.ok(!h.calls.includes("mirror-file-put") && !h.calls.includes("mirror-files-set"), "传上去以后不再试");
       } finally {
         warned.mock.restore();

@@ -1842,6 +1842,44 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     await waitFor(async () => inSync(linkId, S1), 5000, "caught up once it opens again");
   });
 
+  test("这条会话做完了、别处也没动，只有钟走过再试的时候：心跳那一轮自己去试读不出来的日志；每档一次、中间的心跳不碰它、关联一直是已同步；读得出来以后心跳把它传上去", async () => {
+    let clock = 1_000_000;
+    const wait = FAST.backoffMs?.at(-1) ?? 0;
+    assert.ok(wait > 0);
+    await h.restart({ ...FAST, heartbeatMs: 60 }, undefined, { now: () => clock });
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    breakLog(log, "open", () => ioError("EBUSY", "open", log));
+    const warned = mock.method(console, "warn", () => undefined);
+    await h.store.record(S1, userItem("读不出来之后写的"));
+    await waitFor(async () => fault.opens >= 1, 5000, "the first try");
+    await waitFor(idle, 5000, "idle");
+    /** 等心跳真跑过 n 轮（心跳推一次空的 mirror-push），不睡固定的时间 */
+    const heartbeats = async (count: number): Promise<void> => {
+      const empty = (): number => h.pushes.filter((ids) => ids.length === 0).length;
+      const start = empty();
+      await waitFor(async () => empty() >= start + count, 5000, `${String(count)} heartbeats`);
+    };
+    const base = fault.opens;
+    await heartbeats(2);
+    assert.equal(fault.opens, base, "没到点：心跳不碰它");
+    for (const period of [1, 2, 3]) {
+      clock += wait;
+      await waitFor(async () => fault.opens === base + period, 5000, `tried by a heartbeat in period ${String(period)}`);
+      await heartbeats(2);
+      assert.equal(fault.opens, base + period, `第 ${String(period)} 档只试一次`);
+      assert.equal(h.views[0]?.state, "synced", `第 ${String(period)} 档：关联是已同步`);
+    }
+    assert.equal(await inSync(linkId, S1), false);
+    mendLog();
+    clock += wait;
+    await waitFor(async () => inSync(linkId, S1), 5000, "uploaded by a heartbeat once it opens again");
+    warned.mock.restore();
+  });
+
   test("staging 登记着、这条的判定变成 keep（留在本地是猜的）：撤掉 staging、关上句柄、关联不停在同步中；又要共享时换一代传上去", async () => {
     let keep = false;
     const store = h.store;
