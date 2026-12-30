@@ -65,6 +65,6 @@ export function shareLocalLines(link: CloudLinkView, t: Messages): string[] {
 
 /** 改名 / 删掉互联会话没做成的那一句：那边一份记录读不出来、又说得出是哪份时点名它 */
 export function sessionFailedLine(result: Extract<RemoteSessionEditResult, { ok: false }>, computer: string, t: Messages): string {
-  if (result.failure === "unreadable" && result.file !== undefined) return t.linkedEdit.sessionFailed.unreadableFile(computer, sharedRecordPath(result.file));
+  if (result.failure === "unreadable" && result.file !== undefined) return t.linkedEdit.sessionFailed.unreadableFile(computer, result.file);
   return t.linkedEdit.sessionFailed[result.failure](computer);
 }
