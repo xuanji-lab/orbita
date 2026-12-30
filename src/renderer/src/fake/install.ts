@@ -7,7 +7,7 @@
  * 场景 = scenarios/ 下的一个文件，文件名就是 id。
  */
 import { createFakeBridge, type FakeBridgeDebug } from "./bridge.ts";
-import { parseFakeParams, shiftTimes, type FakeScenario } from "./scenario.ts";
+import { parseFakeParams, pickSessions, shiftTimes, type FakeScenario } from "./scenario.ts";
 
 declare global {
   interface Window {
@@ -19,10 +19,11 @@ const modules = import.meta.glob("./scenarios/*.ts", { eager: true, import: "def
 const scenarios = new Map(Object.entries(modules).map(([file, scenario]) => [file.replace(/^.*\/(.+)\.ts$/, "$1"), scenario]));
 
 const params = parseFakeParams(window.location.search);
-const picked = scenarios.get(params.scenario);
-if (picked === undefined) {
+const found = scenarios.get(params.scenario);
+if (found === undefined) {
   throw new Error(`[fake-bridge] 没有场景「${params.scenario}」；有：${[...scenarios.keys()].join(", ")}`);
 }
+const picked: FakeScenario = { ...found, sessions: pickSessions(found, params.count) };
 
 // 时钟：缺省把数据平移到「此刻」——录像里两分钟前的事，打开时仍是两分钟前
 const offset = params.clock === "now" ? Date.now() - picked.recordedAt : 0;

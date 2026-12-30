@@ -9,10 +9,12 @@
  */
 import type { OrbitaApi } from "../../../preload/index.ts";
 import type { AgentEvent, SubmitAgentInput } from "@shared/agent-ipc";
-import type { SessionMeta } from "@shared/session";
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { SessionMeta, SessionRecord } from "@shared/session";
 import type { AppSettings, SettingsPatch } from "@shared/settings";
 import type { RightPanelMemoryFile } from "@shared/right-panel-memory";
 import { emptyStatusDigestState, foldStatusRecord, type StatusDigestState } from "@shared/status-digest";
+import { planAwaitingIn } from "../features/context/plan-timeline.ts";
 import { LiveClock, replyTimeline } from "./live.ts";
 import { matchCall, type FakeScenario, type FakeSession } from "./scenario.ts";
 
@@ -36,6 +38,29 @@ export interface FakeBridgeDebug {
 }
 
 const ON = /^on[A-Z]/;
+
+function isTranscriptItem(record: SessionRecord): record is TranscriptItem {
+  return record.role === "user" || record.role === "assistant" || record.role === "tool";
+}
+
+/**
+ * 停在「计划等你确认」上的会话：真实例里这个状态只活在亲历过那一轮的窗口（engine 的槽里有那一轮），
+ * 新开的窗口要点开会话才知道——侧栏、书脊在点开之前不亮橙色。假后端启动时把这一轮的条目按事件
+ * 推一遍，槽里就有了，与「窗口一直开着看过那一轮」一样。在跑的会话不走这里（它们有 live 重放）。
+ */
+function awaitingTurnEvents(session: FakeSession): AgentEvent[] {
+  if (session.phase !== undefined) return [];
+  const items = session.transcript.filter(isTranscriptItem);
+  if (!planAwaitingIn(items)) return [];
+  const lastUser = items.map((item) => item.role).lastIndexOf("user");
+  const sessionId = session.meta.id;
+  return items.slice(Math.max(0, lastUser)).map((item): AgentEvent => ({
+    type: "progress",
+    sessionId,
+    // 盘上的条目已是终态；item_started 原样收进槽（item_finished 的类型只认带 stopReason 的终态形状）
+    progress: { type: "item_started", item },
+  }));
+}
 const clone = <T>(value: T): T => (value === undefined ? value : structuredClone(value));
 
 function digestOf(session: FakeSession): StatusDigestState {
@@ -81,7 +106,10 @@ export function createFakeBridge(scenario: FakeScenario, options: FakeBridgeOpti
     if (bootPlayed) return;
     bootPlayed = true;
     setTimeout(() => {
-      for (const session of sessions) if (session.live !== undefined) clock.play(`boot:${session.meta.id}`, session.live);
+      for (const session of sessions) {
+        if (session.live !== undefined) clock.play(`boot:${session.meta.id}`, session.live);
+        for (const event of awaitingTurnEvents(session)) emitAgent(event);
+      }
     }, 0);
   };
 
