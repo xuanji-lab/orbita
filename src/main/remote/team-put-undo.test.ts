@@ -57,6 +57,17 @@ def os_opener(path, flags, *args, **kwargs):
             hold()
     return real_os_open(path, flags, *args, **kwargs)
 os.open = os_opener
+same_ino = os.environ.get("SAME_INO", "")
+class SameIno:
+    def __init__(self, info):
+        self.info = info
+    def __getattr__(self, name):
+        return 1 if name == "st_ino" else getattr(self.info, name)
+real_lstat = os.lstat
+def lstat(path, *args, **kwargs):
+    info = real_lstat(path, *args, **kwargs)
+    return SameIno(info) if same_ino and os.path.basename(str(path)) == same_ino else info
+os.lstat = lstat
 sys.argv = [helper] + sys.argv[2:]
 with real_open(helper, "r", encoding="utf-8") as handle:
     source = handle.read()
@@ -174,10 +185,10 @@ async function teamWithInvite(): Promise<{ record: Record<string, unknown>; invi
 }
 
 /** 起一条在 pauseAt 停下的 team-put；回它的结果与「接着走」 */
-async function pausedTeamPut(args: Record<string, unknown>, pauseAt: string, failAt: string): Promise<{ done: Promise<Reply>; go: () => Promise<void> }> {
+async function pausedTeamPut(args: Record<string, unknown>, pauseAt: string, failAt: string, env: Record<string, string> = {}): Promise<{ done: Promise<Reply>; go: () => Promise<void> }> {
   const pauseDir = join(root, `pause-${String(Date.now())}-${String(Math.random()).slice(2)}`);
   await mkdir(pauseDir);
-  const done = run("team-put", args, { PAUSE_AT: pauseAt, PAUSE_DIR: pauseDir, FAIL_REPLACE: failAt });
+  const done = run("team-put", args, { ...env, PAUSE_AT: pauseAt, PAUSE_DIR: pauseDir, FAIL_REPLACE: failAt });
   const deadline = Date.now() + 30_000;
   let settled = false;
   void done.finally(() => (settled = true));
@@ -525,6 +536,23 @@ describe("助手：撤回 team-put 加的登录行与登记命令交错，撤掉
       assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*authorized_keys/, JSON.stringify(reply));
     });
   }
+
+  test("同上，坏了又好、又坏的那份恰好拿回原来的 inode 号（原件删了号空出来）：只凭 ctime 也认得出换过，照样报半截", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    await dropSamLine();
+    const invitesJson = join(shared(), "invites.json");
+    const saved = await readFile(invitesJson, "utf8");
+    await writeFile(invitesJson, '{"invites": [', "utf8");
+    const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record }, "replace:team.json", "team.json", { SAME_INO: "invites.json" });
+    await rm(invitesJson);
+    await writeFile(invitesJson, saved, "utf8");
+    assert.equal(ok(await enrol(inviteId, SAM_KEY))["added"], false);
+    await writeFile(invitesJson, '{"invites": [', "utf8");
+    await put.go();
+    const reply = await put.done;
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*invites\.json[^(]*authorized_keys/, JSON.stringify(reply));
+  });
 });
 
 describe("助手：撤回时 invites.lock 拿不到", { skip: POSIX_ONLY }, () => {

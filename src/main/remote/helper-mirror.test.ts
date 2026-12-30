@@ -2,7 +2,7 @@ import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseMirrorLink, parseMirrorSessionMeta } from "../../shared/cloud-mirror.ts";
@@ -52,13 +52,26 @@ function runHelper(cmd: string, args: Record<string, unknown>, stdin = ""): Prom
   });
 }
 
-/** 包着真的助手跑：FAIL_CREATE 结尾的路径带 O_CREAT 打开、FAIL_UNLINK 结尾的路径删，都报盘满 / 不让删 */
-const WRAPPER = String.raw`import errno, os, sys
+/**
+ * 包着真的助手跑：FAIL_CREATE 结尾的路径带 O_CREAT 打开、FAIL_UNLINK 结尾的路径删，都报盘满 / 不让删；
+ * PAUSE_AT 结尾的路径第一次打开之前写 PAUSE_DIR/paused，等到 PAUSE_DIR/go 再接着走
+ */
+const WRAPPER = String.raw`import errno, os, sys, time
 helper = sys.argv[1]
 create = os.environ.get("FAIL_CREATE", "")
 unlink = os.environ.get("FAIL_UNLINK", "")
+pause = os.environ.get("PAUSE_AT", "")
+pause_dir = os.environ.get("PAUSE_DIR", "")
+held = []
 real_open = os.open
 def fault_open(path, flags, *args, **kwargs):
+    if pause and not held and str(path).endswith(pause):
+        held.append(1)
+        with open(os.path.join(pause_dir, "paused"), "w") as handle:
+            handle.write("1")
+        deadline = time.time() + 30
+        while not os.path.exists(os.path.join(pause_dir, "go")) and time.time() < deadline:
+            time.sleep(0.01)
     if create and str(path).endswith(create) and flags & os.O_CREAT:
         raise OSError(errno.ENOSPC, "No space left on device", str(path))
     return real_open(path, flags, *args, **kwargs)
@@ -75,7 +88,7 @@ with open(helper, "r", encoding="utf-8") as handle:
 exec(compile(source, helper, "exec"), {"__name__": "__main__", "__file__": helper})
 `;
 
-function runWrapped(cmd: string, args: Record<string, unknown>, faults: { FAIL_CREATE?: string; FAIL_UNLINK?: string }): Promise<Reply & { message: string }> {
+function runWrapped(cmd: string, args: Record<string, unknown>, faults: { FAIL_CREATE?: string; FAIL_UNLINK?: string; PAUSE_AT?: string; PAUSE_DIR?: string }): Promise<Reply & { message: string }> {
   return new Promise((resolve, reject) => {
     const wrapper = join(root, "wrapper.py");
     void writeFile(wrapper, WRAPPER, "utf8").then(() => {
@@ -365,6 +378,28 @@ describe("helper mirror-remove / mirror-unlink", { skip: POSIX_ONLY }, () => {
     assert.equal(refused.error, "failed");
     assert.match(refused.message, new RegExp(`could not delete ~/\\.orbita-shared/mirrors/${LINK}/sessions/${SID}\\.meta\\.json`));
     assert.deepEqual((await readdir(sessionsDir())).sort(), before);
+  });
+
+  test("看过记号不在、建它之前那里冒出一条指到别处的软链：不经它在别处建文件，回 failed 点名 .gone、副本照旧", async () => {
+    const pauseDir = join(root, "pause-gone");
+    await rm(pauseDir, { recursive: true, force: true });
+    await mkdir(pauseDir);
+    const outside = join(home, "outside");
+    await mkdir(outside, { recursive: true });
+    const before = (await readdir(sessionsDir())).sort();
+    const pending = runWrapped("mirror-remove", { linkId: LINK, identityId: ID_ME, sessionIds: [SID] }, { PAUSE_AT: `${SID}.gone`, PAUSE_DIR: pauseDir });
+    const deadline = Date.now() + 30_000;
+    while (!(await stat(join(pauseDir, "paused")).then(() => true, () => false))) {
+      if (Date.now() > deadline) assert.fail("mirror-remove never reached the mark");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await symlink(join(outside, "gone"), join(sessionsDir(), `${SID}.gone`));
+    await writeFile(join(pauseDir, "go"), "1");
+    const refused = await pending;
+    assert.equal(refused.error, "failed", JSON.stringify(refused));
+    assert.match(refused.message, new RegExp(`${SID}\\.gone: File exists; the copy is not removed yet`));
+    assert.deepEqual(await readdir(outside), [], "nothing was created through the link");
+    assert.deepEqual((await readdir(sessionsDir())).sort(), [...before, `${SID}.gone`].sort(), "the copy is still there");
   });
 
   test("上一次删到一半留下的记号（meta 还在）：照常删，记号留着", async () => {
