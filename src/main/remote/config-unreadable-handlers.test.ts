@@ -127,6 +127,32 @@ function flagged(settings: CloudSettings, what: string): void {
 
 const DRAFT = { name: "labbox", ssh: "dev@labbox", claudeConfigDir: null };
 
+describe("删电脑：先查时读得出、真正写的那一刻打不开", () => {
+  for (const code of CODES) {
+    test(`${code}：回带标记的设置不抛，不叫「已删」，原件不动`, async () => {
+      await within(code, async (w, lock) => {
+        lock.set(false);
+        const before = await readFile(w.configPath, "utf8");
+        const events: string[] = [];
+        const setup = new CloudSetupService({
+          configPath: w.configPath,
+          exec: w.exec,
+          requestSidebarSync: () => events.push("sidebar-sync"),
+          beforeComputerRemoved: async (id) => {
+            events.push(`before-removed ${id}`);
+            lock.set(true);
+          },
+          onComputerRemoved: (id) => events.push(`removed ${id}`),
+        });
+        flagged(await answered(() => setup.remove(HOST.id), "remove"), "remove");
+        assert.deepEqual(events, [`before-removed ${HOST.id}`]);
+        lock.set(false);
+        assert.equal(await readFile(w.configPath, "utf8"), before);
+      });
+    });
+  }
+});
+
 describe("remote.json 在却打不开：设置页第一次打开、重试、第二次都说那一句，不抛原话；放开之后自己换回", () => {
   for (const code of CODES) {
     test(`${code}：setup.get 第一次、第二次带标记不抛；放开后不带标记、列出电脑`, async () => {

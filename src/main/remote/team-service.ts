@@ -133,6 +133,7 @@ function failureOf(error: unknown): { failure: TeamFailure; detail: string } {
     }
     if (code === "name-taken") return { failure: "taken", detail: error.message };
   }
+  if (error instanceof RemoteConfigDamaged) return { failure: "config-damaged", detail: error.message };
   return { failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }
 
@@ -157,9 +158,9 @@ function newHostId(): string {
   return `cloud-${randomBytes(6).toString("hex")}`;
 }
 
-/** 那台上已经改了、本机这一笔记不下（关了互联照旧抛 SwitchedOff，由 action 回 offline）：remote.json 这会儿又坏了回 config-damaged，写不进（重试过仍被占着、盘满）回 invalid；不把系统原话抛到界面上 */
 type Unfinished = { ok: false; failure: "offline" | "config-damaged"; detail: string };
 
+/** 那台上已经改了、本机这一笔记不下（关了互联照旧抛 SwitchedOff，由 action 回 offline）：remote.json 这会儿又坏了回 config-damaged，写不进（重试过仍被占着、盘满）回 invalid；不把系统原话抛到界面上 */
 async function recordedLocally(write: () => Promise<unknown>): Promise<{ ok: false; failure: "config-damaged" | "invalid"; detail: string } | null> {
   try {
     await write();
