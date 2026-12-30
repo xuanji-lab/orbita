@@ -20,6 +20,7 @@ import { RemoteChatService } from "../remote/chat-service.ts";
 import type { RemoteConfig } from "../remote/config.ts";
 import { NO_NOTES } from "../remote/notes.ts";
 import type { SshExecRequest, SshExecResult } from "../remote/ssh-exec.ts";
+import { HELPER_WAIT_MS } from "../remote/scenario-rig.test-util.ts";
 import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor } from "../remote/test-rig.ts";
 import { addRemoteWorkspace } from "../remote/workspaces.ts";
 import { realHandoffCloud } from "./cloud.ts";
@@ -96,7 +97,7 @@ async function settleWrappers(home: string): Promise<void> {
     return out;
   };
   try {
-    await waitFor(async () => (await wrappers()).every((entry) => !alive(entry.pid)), 10_000, "every wrapper this test started has exited");
+    await waitFor(async () => (await wrappers()).every((entry) => !alive(entry.pid)), HELPER_WAIT_MS, "every wrapper this test started has exited");
   } catch (cause) {
     for (const entry of await wrappers()) if (alive(entry.pid)) process.kill(-entry.pgid, "SIGKILL");
     throw cause;
@@ -152,7 +153,7 @@ describe("S6b · 我的服务上的交接，续一轮撞上读不出来的 sessi
             await service.checkAll(true);
             return done().length >= count;
           },
-          30_000,
+          HELPER_WAIT_MS,
           what,
         );
 
@@ -185,6 +186,7 @@ describe("S6b · 我的服务上的交接，续一轮撞上读不出来的 sessi
           assert.doesNotMatch(refused.error, /Not confirmed|could not confirm/i, `${call}: not left unconfirmed`);
         }
         const stored = JSON.parse(await readFile(join(local, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; failure?: { code: string } }[] };
+        assert.equal(stored.handoffs.length, 1, `${call}: the hand-off is still recorded`);
         assert.equal(stored.handoffs[0]?.sending, undefined, `${call}: no unconfirmed send is kept`);
         assert.deepEqual(await starts(), startsBefore, `${call}: no new start line`);
         assert.deepEqual(await payloads(), payloadsBefore, `${call}: no new run payload`);
