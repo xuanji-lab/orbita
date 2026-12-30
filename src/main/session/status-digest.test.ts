@@ -578,7 +578,9 @@ describe("StatusDigestStore：记下的摘要只在属于这份日志（到它�
       assert.equal(hidden, 0, "第一次 stat 报了不在");
       assert.ok(first !== null && first !== undefined && !outputsOf(first).includes("bbbb"), "那一次只显示记下的，不拿新日志的后半截叠上去");
       await fresh.flush();
-      const restarted = (await new StatusDigestStore(dir, { persistDelayMs: 5 }).digests([ID]))[ID];
+      const second = new StatusDigestStore(dir, { persistDelayMs: 5 });
+      const restarted = (await second.digests([ID]))[ID];
+      await second.flush();
       assert.ok(restarted !== null && restarted !== undefined);
       assertSameDigest(restarted, await expectedState(dir, ID), "紧接着重启：盘上没有拿新日志的指纹配旧摘要");
       const got = (await fresh.digests([ID]))[ID];
@@ -655,7 +657,9 @@ describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍�
     await store.flush();
     fsc.createReadStream = realCreateReadStream;
     syncBuiltinESMExports();
-    const reopened = (await new StatusDigestStore(dir, { persistDelayMs: 5 }).digests([ID]))[ID];
+    const second = new StatusDigestStore(dir, { persistDelayMs: 5 });
+    const reopened = (await second.digests([ID]))[ID];
+    await second.flush();
     assert.ok(reopened !== null && reopened !== undefined);
     assertSameDigest(reopened, expected, "新开的 store");
     assert.equal(reopened.meta.records, expected.meta.records, "记录数一条不少");
