@@ -14,18 +14,20 @@ export function shellKindOf(shell: string, platform: string): ShellKind {
 }
 
 const POSIX_BARE = /^[A-Za-z0-9_@%+=:,./-]+$/;
-const POWERSHELL_BARE = /^[A-Za-z0-9_+=:,./-][A-Za-z0-9_@+=:,./-]*$/;
+/** 逗号在 PowerShell 里拼成数组；-- 是「参数到此为止」，交不交给外部程序各版本不一：这两样都引起来 */
+const POWERSHELL_BARE = /^(?:-[A-Za-z]+|[A-Za-z0-9_+=:./][A-Za-z0-9_@+=:./-]*)$/;
 const CMD_BARE = /^[A-Za-z0-9_@+=:,./-]+$/;
 
 function posixQuoted(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** PowerShell 把 ‘ ’ ‚ ‛ 也当单引号：哪一个都重一遍 */
 function powershellQuoted(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
 }
 
-/** PowerShell 的单引号里只有 '' 一种转义；cmd 的命令行上双引号、成对的 % 与换行都转义不了，只能不出命令 */
+/** PowerShell 的单引号里只有重一遍这一种转义；cmd 的命令行上双引号、成对的 % 与换行都转义不了，只能不出命令 */
 export function quoteArg(value: string, shell: ShellKind): string | null {
   if (shell === "posix") return POSIX_BARE.test(value) ? value : posixQuoted(value);
   if (shell === "powershell") return POWERSHELL_BARE.test(value) ? value : powershellQuoted(value);
@@ -53,11 +55,21 @@ function piecesOf(value: string, quote: (piece: string) => string): string[] {
 }
 
 /**
+ * Windows 上 ssh.exe 的参数要经 PowerShell（5.1 与 7 的几种传参各不相同）或 cmd 拼成一行命令行、再由 C 运行库拆开：
+ * 双引号、控制字符、末尾的反斜杠、空参数，几种拼法拆回来不一样。哪个参数带了这几样就不出命令
+ */
+function portableArg(value: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return value !== "" && !/["\u0000-\u001f\u007f]/.test(value) && !value.endsWith("\\");
+}
+
+/**
  * 一行放得下就是一行。放不下时把最后一个参数（总是交给那边跑的那一段）切成几段、各自引起来，一段一行：
  * POSIX 用行尾的 \ 接行，相邻的引号段拼成同一个参数；PowerShell 用括号里的 + 接行。ssh 收到的参数一字不差。
- * cmd 没有能接行的写法，放不下就不出命令。哪一行超过 TERMINAL_LINE_MAX 都不出命令
+ * cmd 没有能接行的写法，放不下就不出命令。哪一行超过 TERMINAL_LINE_MAX、哪个参数不是 portableArg 都不出命令
  */
 function commandOf(args: readonly string[], shell: ShellKind): string | null {
+  if (!args.every(portableArg)) return null;
   const quoted = args.map((arg) => quoteArg(arg, shell));
   if (!quoted.every((arg): arg is string => arg !== null)) return null;
   const line = quoted.join(" ");

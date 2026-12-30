@@ -14,6 +14,7 @@ import type { TerminalRuntimeMessage, TerminalRuntimeRequest } from "../shared/t
 import { resolveTerminalCwd, resolveTerminalEnv } from "./env.ts";
 import { OutputPipeline } from "./output-batcher.ts";
 import { resolveTerminalShell } from "./shell.ts";
+import { WriteQueue } from "./write-queue.ts";
 
 /** Electron 的 utility 进程 parentPort 的结构面（agent runtime 的 ParentPortLike 同款） */
 type ParentPortLike = {
@@ -37,6 +38,8 @@ type RuntimePort = {
 
 interface ManagedPty {
   pty: IPty;
+  /** 往这个 PTY 写字的唯一入口 */
+  writes: WriteQueue;
   shell: string;
   cwd: string;
 }
@@ -83,7 +86,7 @@ function handleRequest(request: TerminalRuntimeRequest): void {
       createTerminal(request);
       return;
     case "input":
-      terminals.get(request.terminalId)?.pty.write(request.data);
+      terminals.get(request.terminalId)?.writes.input(request.data);
       return;
     case "resize": {
       const terminal = terminals.get(request.terminalId);
@@ -128,11 +131,16 @@ function createTerminal(request: Extract<TerminalRuntimeRequest, { type: "create
       cwd,
       env,
     });
-    terminals.set(request.terminalId, { pty, shell: shell.label, cwd });
+    const writes = new WriteQueue((data) => pty.write(data));
+    terminals.set(request.terminalId, { pty, writes, shell: shell.label, cwd });
     pipeline.track(request.terminalId);
     post({ type: "created", terminalId: request.terminalId, shell: shell.label, cwd, pid: pty.pid });
-    pty.onData((data) => pipeline.enqueue(request.terminalId, data));
+    pty.onData((data) => {
+      writes.output();
+      pipeline.enqueue(request.terminalId, data);
+    });
     pty.onExit(({ exitCode }) => {
+      writes.drop();
       // exit 攒到输出排空才发（OutputPipeline 保证顺序），发出时顺带清掉终端登记
       pipeline.exit(request.terminalId, exitCode);
     });
@@ -153,6 +161,7 @@ function createTerminal(request: Extract<TerminalRuntimeRequest, { type: "create
 function destroyTerminal(terminalId: string): void {
   const terminal = terminals.get(terminalId);
   if (terminal === undefined) return;
+  terminal.writes.drop();
   pipeline.drop(terminalId);
   terminals.delete(terminalId);
   if (process.platform === "win32") {

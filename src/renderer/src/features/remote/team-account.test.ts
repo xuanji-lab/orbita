@@ -30,7 +30,7 @@ import {
 } from "./team-account.ts";
 import { configUnreadableLine } from "./config-unreadable.ts";
 import { relayPrepareRemote } from "./relay-prepare.ts";
-import { childEnv, NO_SYMLINKS } from "../../../../shared/test-env.test-util.ts";
+import { childEnv, NO_SYMLINKS, noPosixShell } from "../../../../shared/test-env.test-util.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-device";
 const BLOB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
@@ -251,7 +251,7 @@ describe("账号给了别的团队", () => {
 });
 
 describe("建账号的那一段：拼出来的样子", () => {
-  it("bash 读得通；中英两份；不合格的团队 id、公钥一律不出；公钥只用校验后重拼的那一行", { skip: process.platform === "win32" }, () => {
+  it("bash 读得通；中英两份；不合格的团队 id、公钥一律不出；公钥只用校验后重拼的那一行", { skip: noPosixShell() }, () => {
     for (const words of [en.cloud.teamAccount.script, zh.cloud.teamAccount.script]) strictEqual(spawnSync("bash", ["-n", "-c", script(TEAM, words)], { env: childEnv() }).status, 0);
     const text = script();
     ok(text.includes(`ACCOUNT=${ACCOUNT}`));
@@ -264,7 +264,7 @@ describe("建账号的那一段：拼出来的样子", () => {
     for (const forbidden of ["usermod", "gpasswd", "sudoers", "visudo", "sshd_config", "ufw", "iptables", "passwd -", "userdel", "rm -rf"]) ok(!text.includes(forbidden), forbidden);
   });
 
-  it("第一件事是清屏（连同回滚）并说一句在给哪个账号做什么，再轮到 sudo 问密码", { skip: process.platform === "win32" }, () => {
+  it("第一件事是清屏（连同回滚）并说一句在给哪个账号做什么，再轮到 sudo 问密码", { skip: noPosixShell() }, () => {
     const first = script().split("\n")[0] ?? "";
     strictEqual(first, `[ "\${1:-}" = again ] || printf '\\033[H\\033[2J\\033[3J%s\\n' '${W.start(ACCOUNT)}'`);
     const out = spawnSync("bash", ["-c", `${first}`], { encoding: "utf8", env: childEnv() }).stdout;
@@ -445,7 +445,7 @@ function ours(b: Bench, homeMode = 0o700): string {
   return home;
 }
 
-describe("建账号的那一段：真跑一遍（替身、临时目录）", { skip: process.platform === "win32" }, () => {
+describe("建账号的那一段：真跑一遍（替身、临时目录）", { skip: noPosixShell() }, () => {
   it("第一次：建账号（备注是团队标记、能登录的 shell、没有密码、带家目录），家目录 700、.ssh 700、钥匙 600 都归它；倒数第二行一句话，最后一行认得", () => {
     const b = bench();
     const first = b.run(script());

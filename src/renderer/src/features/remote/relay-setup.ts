@@ -78,9 +78,10 @@ export type RelayLineFact = { state: "idle" } | { state: "busy" } | { state: "do
  * 关密码要 root，经哪个登录去：
  * - known：computer.ssh 本身，或者人自己在那台电脑上的登录（本机另一台记着的、或人填的）；
  * - ask：computer.ssh 是团队的账号，人自己的登录还不知道。没有这一条的人（凭邀请码加入的）也停在这里，不给按钮。
- *   account 是那一句里说的团队账号：填进来被拒时是填的那个，否则是 computer.ssh 的
+ *   account 是那一句里说的团队账号：填进来被拒时是填的那个，否则是 computer.ssh 的。
+ *   填的登录要是这台电脑的地址（sameMachine，与找本机另一台记着的登录同一个比法）；不是就是 elsewhere
  */
-export type SudoLoginFact = { state: "known"; ssh: string } | { state: "ask"; account: string | null; refused: SshAddressProblem | "no-account" | "team" | null };
+export type SudoLoginFact = { state: "known"; ssh: string } | { state: "ask"; account: string | null; refused: SshAddressProblem | "no-account" | "team" | "elsewhere" | null };
 
 function addressOf(ssh: string): SshAddress | null {
   const parsed = parseSshAddress(ssh);
@@ -122,7 +123,25 @@ export function sudoLoginOf(input: {
   if (!typed.ok) return { state: "ask", account, refused: typed.problem };
   if (typed.address.user === null) return { state: "ask", account, refused: "no-account" };
   if (isTeamMadeAccount(typed.address.user)) return { state: "ask", account: typed.address.user, refused: "team" };
+  if (at === null || !sameMachine(typed.address, at)) return { state: "ask", account, refused: "elsewhere" };
   return { state: "known", ssh: text };
+}
+
+export type SudoLoginRefusal = NonNullable<Extract<SudoLoginFact, { state: "ask" }>["refused"]>;
+
+/** 框下那一句：refused 的每一种都有一句，新加一种不配一句就编译不过 */
+export function sudoRefusalOf(fact: SudoLoginFact, computer: string, m: Messages["cloud"]): string | null {
+  if (fact.state === "known" || fact.refused === null) return null;
+  const account = fact.account ?? "";
+  const sentences: { [K in SudoLoginRefusal]: () => string } = {
+    invalid: () => m.teamAccount.refused.invalid,
+    port: () => m.teamAccount.refused.port,
+    "ipv6-port": () => m.teamAccount.refused["ipv6-port"],
+    "no-account": () => m.teamAccount.refused["no-account"],
+    team: () => m.relaySteps.say.teamLogin(account),
+    elsewhere: () => m.relaySteps.say.loginElsewhere(computer),
+  };
+  return sentences[fact.refused]();
 }
 
 export interface RelaySetupFacts {

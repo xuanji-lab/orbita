@@ -8,7 +8,7 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { passwordOffRemote, passwordOffScript, relayPrepareCommand, relayPrepareRemote, relayPrepareScript } from "./relay-prepare.ts";
 import { PASSWORD_OFF_FILE, relayKeyOptions, relaySshdSnippet } from "./route-guide.ts";
-import { childEnv } from "../../../../shared/test-env.test-util.ts";
+import { childEnv, noPosixShell, toolPath } from "../../../../shared/test-env.test-util.ts";
 import { fitsTerminalLines, longestLineBytes } from "../terminal/terminal-input.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
@@ -19,10 +19,6 @@ function script(account = "orbita", port = 2222, words = W): string {
   const text = relayPrepareScript({ account, port, sshPort: 22, publicKey: KEY }, words);
   ok(text !== null);
   return text;
-}
-
-function which(name: string): string {
-  return spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8", env: childEnv() }).stdout.trim();
 }
 
 function bashParses(text: string): boolean {
@@ -182,7 +178,7 @@ function snapshot(dir: string): Record<string, string> {
 
 const KEYLINE = `${relayKeyOptions("2222")} ${KEY}`;
 
-describe("在中转站上配转发的那一段：拼出来的样子", { skip: process.platform === "win32" }, () => {
+describe("在中转站上配转发的那一段：拼出来的样子", { skip: noPosixShell() }, () => {
   it("bash 读得通；每个值都在单引号里；不合格的账号、端口、公钥一律不出", () => {
     for (const words of [en.cloud.relayPrepare, zh.cloud.relayPrepare]) ok(bashParses(script("orbita", 2222, words)));
     const text = script();
@@ -208,7 +204,7 @@ describe("在中转站上配转发的那一段：拼出来的样子", { skip: pr
   });
 });
 
-describe("在中转站上配转发的那一段：真跑一遍（替身、临时目录）", { skip: process.platform === "win32" }, () => {
+describe("在中转站上配转发的那一段：真跑一遍（替身、临时目录）", { skip: noPosixShell() }, () => {
   it("第一次：建账号（不能登录、没有密码）、放钥匙、写 drop-in、sshd -t 过了才重载、ufw 开着就放行；最后一行说配好了", () => {
     const b = bench();
     const first = b.run(script());
@@ -491,7 +487,7 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
   });
 });
 
-describe("终端里那一行", { skip: process.platform === "win32" }, () => {
+describe("终端里那一行", { skip: noPosixShell() }, () => {
   it("用人自己的账号登录中转站；ssh 端口不是 22 时带 -p；一行放不下就折成几行，sh 读出来的参数就是那段，解出来就是那段脚本", () => {
     const text = script();
     const posix = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 2200, text, "posix");
@@ -517,7 +513,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
   const dropOf = (b: Bench): string => join(b.etc, "sshd_config.d", "00-orbita-no-password.conf");
   const reloaded = (b: Bench): boolean => b.calls().some((call) => call.startsWith("systemctl reload") || call.startsWith("service"));
 
-  it("写下那份文件、sshd -t、外面来的看到的前后一样、本机来的不收密码，才重载；最后一行说好了", { skip: process.platform === "win32" }, () => {
+  it("写下那份文件、sshd -t、外面来的看到的前后一样、本机来的不收密码，才重载；最后一行说好了", { skip: noPosixShell() }, () => {
     const b = bench();
     const done = b.run(passwordOffScript(P));
     strictEqual(done.status, 0, done.out);
@@ -532,7 +528,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(bashParses(passwordOffScript(zh.cloud.passwordOff)));
   });
 
-  it("外面来的看到的变了（Match 没收住）：文件删掉、不重载；最后一行说这台电脑做不到、什么都没改", { skip: process.platform === "win32" }, () => {
+  it("外面来的看到的变了（Match 没收住）：文件删掉、不重载；最后一行说这台电脑做不到、什么都没改", { skip: noPosixShell() }, () => {
     const b = bench();
     writeFileSync(join(b.state, "leaky"), "");
     const done = b.run(passwordOffScript(P));
@@ -542,7 +538,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(!reloaded(b));
   });
 
-  it("本机来的还收密码（文件没被读进去）：同样退回；原来就有的那份换回原来的字节", { skip: process.platform === "win32" }, () => {
+  it("本机来的还收密码（文件没被读进去）：同样退回；原来就有的那份换回原来的字节", { skip: noPosixShell() }, () => {
     const b = bench();
     writeFileSync(dropOf(b), "PasswordAuthentication no\n");
     writeFileSync(join(b.state, "unread"), "");
@@ -551,7 +547,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(!reloaded(b));
   });
 
-  it("本机来的只关了一样（密码还收、或键盘交互还收）：同样退回、不重载", { skip: process.platform === "win32" }, () => {
+  it("本机来的只关了一样（密码还收、或键盘交互还收）：同样退回、不重载", { skip: noPosixShell() }, () => {
     for (const half of ["half-pw", "half-kbd"]) {
       const b = bench();
       writeFileSync(join(b.state, half), "");
@@ -563,7 +559,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     }
   });
 
-  it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", { skip: process.platform === "win32" }, () => {
+  it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", { skip: noPosixShell() }, () => {
     const b = bench();
     writeFileSync(join(b.state, "sshd-exit"), "1");
     strictEqual(b.run(passwordOffScript(P)).last, P.failed.test);
@@ -575,11 +571,14 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     strictEqual(existsSync(dropOf(c)), false);
   });
 
-  it("以登录的账号起头：sudo 成了以 root 重跑、做完；没有 sudo、sudo 不让：最后一行说这个登录用不了 sudo，什么都没动", () => {
+  it("以登录的账号起头：sudo 成了以 root 重跑、做完；没有 sudo、sudo 不让：最后一行说这个登录用不了 sudo，什么都没动", { skip: noPosixShell() }, () => {
+    const bash = toolPath("bash");
+    const cat = toolPath("cat");
+    ok(bash !== null && cat !== null);
     const asFile = (b: Bench, path = `${join(b.root, "bin")}:/usr/bin:/bin`): { status: number | null; last: string; out: string } => {
       const file = join(b.root, "password-off.sh");
       writeFileSync(file, passwordOffScript(P).replaceAll("/etc/ssh", ETC_IN_SCRIPT));
-      const run = spawnSync(which("bash"), [file], { encoding: "utf8", cwd: b.root, env: { PATH: path, HOME: join(b.root, "me"), STATE: b.state, ROOT: b.root, ETC: b.etc, TMPDIR: b.root } });
+      const run = spawnSync(bash, [file], { encoding: "utf8", cwd: b.root, env: { PATH: path, HOME: join(b.root, "me"), STATE: b.state, ROOT: b.root, ETC: b.etc, TMPDIR: b.root } });
       return { status: run.status, last: run.stdout.trim().split("\n").at(-1) ?? "", out: run.stdout + run.stderr };
     };
     const yes = bench();
@@ -593,7 +592,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
       if (how === "refused") writeFileSync(join(no.state, "sudo-exit"), "1");
       else {
         rmSync(join(no.root, "bin", "sudo"));
-        symlinkSync(which("cat"), join(no.root, "bin", "cat"));
+        symlinkSync(cat, join(no.root, "bin", "cat"));
       }
       const etc = snapshot(join(no.root, "etc"));
       // 没有 sudo 的那一次 PATH 里只有替身：这台机器上真的 sudo 一次也不碰
@@ -612,7 +611,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
   });
 });
 
-describe("sshd -T 的两种大小写：OpenSSH 10.4 起的 GatewayPorts、之前的 gatewayports，两段命令判得一样", { skip: process.platform === "win32" }, () => {
+describe("sshd -T 的两种大小写：OpenSSH 10.4 起的 GatewayPorts、之前的 gatewayports，两段命令判得一样", { skip: noPosixShell() }, () => {
   for (const mixed of [false, true]) {
     const label = mixed ? "新版（GatewayPorts yes）" : "旧版（gatewayports yes）";
     const caseOf = (b: Bench): void => {
