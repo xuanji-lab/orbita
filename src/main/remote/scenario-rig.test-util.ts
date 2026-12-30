@@ -14,6 +14,7 @@ import { parseMirrorFilesIndex, type MirrorFilesIndex } from "../../shared/cloud
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
+import { digestOutputs, type StatusDigestState } from "../../shared/status-digest.ts";
 import { keepTakenBack } from "../comments/carry.ts";
 import { LocalCommentStore } from "../comments/local-store.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
@@ -44,6 +45,21 @@ export const S4 = "44444444-4444-4444-8444-444444444444";
 
 const TRACE = process.env["ORBITA_SCENARIO_TRACE"] === "1";
 
+function traceArgs(sent: SentRequest): string {
+  const { cmd, args } = sent;
+  if (cmd === "mirror-file-put") return ` ${String(args["sessionId"]).slice(0, 4)} sha=${String(args["sha256"]).slice(0, 8)} size=${String(args["size"])} at=${String(args["offset"])}`;
+  if (cmd === "mirror-files-set") {
+    const files = Array.isArray(args["files"]) ? (args["files"] as { name?: unknown; sha256?: unknown }[]) : [];
+    return ` ${String(args["sessionId"]).slice(0, 4)} [${files.map((file) => `${String(file.name)}:${String(file.sha256).slice(0, 8)}`).join(" ")}]`;
+  }
+  return "";
+}
+
+function traceDigest(digest: StatusDigestState | null | "unknown" | undefined): string {
+  if (digest === null || digest === undefined || digest === "unknown") return String(digest);
+  return `r${String(digest.meta.records)}[${digestOutputs(digest).map((output) => output.path.split("/").pop() ?? "").join(",")}]`;
+}
+
 /**
  * 等真的助手做完一件事（上传、收回、一轮跑完）的唯一一处预算。时间几乎全花在一次次起 python 上：机器闲时一次几十毫秒，
  * 24 份并跑（负载一百多）时一次 0.6–3 s，头一次同步要连着五六次；这里按后者留足，测试里不另写数字
@@ -67,7 +83,7 @@ after(async () => {
   for (const app of [...openApps]) await app.cleanup();
 });
 
-export const FAST: Partial<MirrorTuning> = { debounceMs: 20, maxDelayMs: 60, heartbeatMs: 600_000, backoffMs: [80, 160, 320], reconcileMs: 3_600_000 };
+export const FAST: Partial<MirrorTuning> = { debounceMs: 20, maxDelayMs: 60, heartbeatMs: 5_000, backoffMs: [80, 160, 320], reconcileMs: 3_600_000 };
 
 const OFFLINE: SshExecResult = { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
 
@@ -160,17 +176,17 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
   const app = { rig, configPath, sessionsDir, work, views: [], requests: [], offline: false, interconnect: createInterconnectSwitch(true), interpose: {} } as unknown as ScenarioApp;
   const t0 = Date.now();
   const trace: string[] = [];
-  const mark = (what: string): void => {
-    if (TRACE) trace.push(`${String(Date.now() - t0).padStart(6)} ${what}`);
+  const mark = (what: string | (() => string)): void => {
+    if (TRACE) trace.push(`${String(Date.now() - t0).padStart(6)} ${typeof what === "string" ? what : what()}`);
   };
   const exec: SshExecutor = async (request) => {
     const sent = helperRequestOf(request);
     if (sent !== null) app.requests.push(sent);
     if (app.offline) return OFFLINE;
     const cmd = sent?.cmd ?? request.command.slice(0, 40);
-    mark(`> ${cmd}`);
+    mark(() => `> ${cmd}${sent === null ? "" : traceArgs(sent)}`);
     const result = await rig.exec(request);
-    mark(`< ${cmd} ${String(result.code)}`);
+    mark(() => `< ${cmd} ${String(result.code)}${sent?.cmd.startsWith("mirror-file") === true ? ` ${result.stdout.slice(0, 200)}` : ""}`);
     return result;
   };
   const gated = gateExecutor(app.interconnect, exec);
@@ -210,16 +226,32 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
         mark(`view ${views.map((view) => `${view.linkId.slice(3, 9)}:${view.state}${view.syncedAt === null ? "" : "@"}`).join(" ")}`);
       },
       interconnect: app.interconnect,
-      outputs: (owner) =>
-        localOutputs(
-          localOutputsDeps(
-            digests,
-            async (id) => (await store.list()).filter((entry) => entry.parentId === id),
-            async () => [work],
-            async () => (await store.unreadableMetas()).size > 0,
-          ),
+      outputs: async (owner) => {
+        const deps = localOutputsDeps(
+          digests,
+          async (id) => {
+            const kids = (await store.list()).filter((entry) => entry.parentId === id);
+            mark(() => `outputs ${owner.id.slice(0, 4)} kids=${kids.map((kid) => kid.id.slice(0, 4)).join(",")}`);
+            return kids;
+          },
+          async () => [work],
+          async () => (await store.unreadableMetas()).size > 0,
+        );
+        if (!TRACE) return localOutputs(deps, owner);
+        const found = await localOutputs(
+          {
+            ...deps,
+            digests: async (ids) => {
+              const got = await deps.digests(ids);
+              mark(`outputs ${owner.id.slice(0, 4)} digests ${ids.map((id) => `${id.slice(0, 4)}:${traceDigest(got[id])}`).join(" ")}`);
+              return got;
+            },
+          },
           owner,
-        ),
+        );
+        mark(`outputs ${owner.id.slice(0, 4)} = ${found.map((output) => ("name" in output ? `${output.name}:${String(output.size)}` : `${output.id.slice(0, 8)}:${output.missing}`)).join(" ") || "(none)"}`);
+        return found;
+      },
       takeBack: (link, notes) => keepTakenBack(app.localComments, notes, link, null),
       tuning: { ...FAST, ...options.tuning },
     });
