@@ -26,7 +26,7 @@ import {
   type TeamRole,
 } from "../../shared/remote-team.ts";
 import { isCanonicalPublicKey, isPersonId, sameSshAddress, type CloudComputerDraft, type CloudInviteRedeemResult, type CloudMember, type CloudPerson } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, readWritableConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, readWritableConfig, RemoteConfigDamaged, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { parseShownPaths } from "./shown-paths.ts";
@@ -155,6 +155,18 @@ function uniqueName(base: string, taken: ReadonlySet<string>): string {
 
 function newHostId(): string {
   return `cloud-${randomBytes(6).toString("hex")}`;
+}
+
+/** 那台上已经改了、本机这一笔记不下（关了互联照旧抛 SwitchedOff，由 action 回 offline）：remote.json 这会儿又坏了回 config-damaged，写不进（重试过仍被占着、盘满）回 invalid；不把系统原话抛到界面上 */
+async function recordedLocally(write: () => Promise<unknown>): Promise<{ ok: false; failure: "config-damaged" | "invalid"; detail: string } | null> {
+  try {
+    await write();
+    return null;
+  } catch (error) {
+    if (error instanceof SwitchedOff) throw error;
+    const detail = `could not record it on this computer: ${error instanceof Error ? error.message : String(error)}`;
+    return { ok: false, failure: error instanceof RemoteConfigDamaged ? "config-damaged" : "invalid", detail };
+  }
 }
 
 export class TeamService {
@@ -697,11 +709,14 @@ export class TeamService {
       if (reply === null) return { ok: false, failure: "invalid", detail: "team-put returned an unexpected shape" };
       const me = recordView(reply.team).members.find((member) => member.id === stored.me);
       if (me === undefined) return { ok: false, failure: "invalid", detail: "the team record lost me" };
-      await this.writeConfig((now) => {
-        const name = uniqueName(draft.name.trim(), new Set(now.hosts.map((host) => host.name)));
-        const host: RemoteHostConfig = { id: hostId, name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: { id: me.id, name: me.name } };
-        return { ...now, hosts: [...now.hosts, host] };
-      });
+      const recorded = await recordedLocally(() =>
+        this.writeConfig((now) => {
+          const name = uniqueName(draft.name.trim(), new Set(now.hosts.map((host) => host.name)));
+          const host: RemoteHostConfig = { id: hostId, name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: { id: me.id, name: me.name } };
+          return { ...now, hosts: [...now.hosts, host] };
+        }),
+      );
+      if (recorded !== null) return recorded;
       await this.putTeam({ ...stored, record: reply.team, hosts: { ...stored.hosts, [reply.self]: hostId }, seenAt: this.now() });
       await this.syncTeamUnlessOff(teamId);
       this.signal(() => this.deps.requestSidebarSync?.());
@@ -820,17 +835,20 @@ export class TeamService {
     const me = recordView(team).members.find((member) => member.id === identityId);
     if (me === undefined || !isPersonId(me.id)) return { ok: false, failure: "invalid", detail: "the team record does not list me" };
     const firstName = recordView(team).computers.find((computer) => computer.id === reply?.self)?.name ?? draft.name.trim();
-    await this.writeConfig((now) => {
-      const host: RemoteHostConfig = {
-        id: hostId,
-        name: uniqueName(firstName, new Set(now.hosts.map((each) => each.name))),
-        ssh: draft.ssh,
-        claudeConfigDir: draft.claudeConfigDir,
-        claudePath: null,
-        me: { id: me.id, name: me.name },
-      };
-      return { ...now, hosts: [...now.hosts, host] };
-    }, true);
+    const recorded = await recordedLocally(() =>
+      this.writeConfig((now) => {
+        const host: RemoteHostConfig = {
+          id: hostId,
+          name: uniqueName(firstName, new Set(now.hosts.map((each) => each.name))),
+          ssh: draft.ssh,
+          claudeConfigDir: draft.claudeConfigDir,
+          claudePath: null,
+          me: { id: me.id, name: me.name },
+        };
+        return { ...now, hosts: [...now.hosts, host] };
+      }, true),
+    );
+    if (recorded !== null) return recorded;
     const existing = await this.teamOf(team.id);
     await this.putTeam({ record: team, me: identityId, hosts: { ...(existing?.hosts ?? {}), [reply.self]: hostId }, seenAt: this.now(), writer: existing?.writer ?? newTeamComputerId(), invites: existing?.invites ?? [] }, true);
     const saved = await this.teamOf(team.id);

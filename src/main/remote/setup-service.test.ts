@@ -1,7 +1,9 @@
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import fsp, { chmod, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { dirname, join } from "node:path";
+import { RETRY_DELAYS_MS } from "../atomic-write.ts";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import { loadRemoteConfig, parseRemoteConfig, saveRemoteConfig } from "./config.ts";
@@ -1223,6 +1225,44 @@ describe("remote.json 读不出来：起名、认领、起名添加在发给互�
       assert.deepEqual(await rig.people(), ["Alex"]);
       assert.equal((await loadRemoteConfig(rig.configPath))?.hosts[0]?.me?.name, "Alex");
     } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("名字在那边起好了、本机这一笔一直写不进（每次重试的 rename 都被拒，NTFS 上一直有人读着的样子）：回 invalid 不抛，remote.json 原样；放开后同名回 taken，认领就接上，名册里还是那一个人", async () => {
+    const rig = await countingRig();
+    const realRename = fsp.rename;
+    let blocked = false;
+    let refused = 0;
+    mock.method(fsp, "rename", async (from: string, to: string) => {
+      if (blocked && to === rig.configPath) {
+        refused += 1;
+        throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      }
+      return realRename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      const id = (await rig.setup.add({ name: "gpubox", ssh: "local", claudeConfigDir: null })).computers[0]?.id ?? "";
+      const before = await readFile(rig.configPath, "utf8");
+      blocked = true;
+      const named = await rig.setup.setName({ computerId: id, name: "Alex" });
+      assert.equal(named.ok ? null : named.failure, "invalid", JSON.stringify(named));
+      assert.equal(refused, RETRY_DELAYS_MS.length + 1, "every bounded retry was tried");
+      assert.equal(await readFile(rig.configPath, "utf8"), before, "remote.json is the original");
+      assert.deepEqual((await readdir(dirname(rig.configPath))).filter((name) => name.endsWith(".tmp")), [], "no temp file left");
+      blocked = false;
+      const again = await rig.setup.setName({ computerId: id, name: "Alex" });
+      assert.equal(again.ok ? null : again.failure, "taken", "the name is already on that computer");
+      const alex = (JSON.parse(await readFile(join(rig.rig.home, ".orbita-shared", "people.json"), "utf8")) as { people: { id: string; name: string }[] }).people.find((person) => person.name === "Alex");
+      assert.ok(alex !== undefined);
+      const adopted = await rig.setup.adopt({ computerId: id, personId: alex.id });
+      assert.ok(adopted.ok, JSON.stringify(adopted));
+      assert.equal((await loadRemoteConfig(rig.configPath))?.hosts[0]?.me?.id, alex.id);
+      assert.deepEqual(await rig.people(), ["Alex"], "nothing lost, nobody extra");
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
       await rig.rig.cleanup();
     }
   });

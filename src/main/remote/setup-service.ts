@@ -61,7 +61,7 @@ import { AGENT_FIND, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
 import { claudeSignedInOf } from "../../shared/remote-cli-agents.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
-import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, readWritableConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, readWritableConfig, RemoteConfigDamaged, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -199,6 +199,19 @@ const PREFLIGHT = [
   AGENT_FIND,
   RUNNER_LIST,
 ].join("; ");
+
+/**
+ * 互联电脑上已经改了、本机这一笔记不下：remote.json 这会儿又坏了回 config-damaged，写不进（重试过仍被占着、盘满）回 invalid
+ * （「它没能存下这个名字」），不把系统原话抛到界面上；remote.json 原样不动
+ */
+async function recordedLocally(write: () => Promise<CloudSettings>): Promise<CloudNameResult> {
+  try {
+    return { ok: true, settings: await write() };
+  } catch (error) {
+    const detail = `could not record it on this computer: ${error instanceof Error ? error.message : String(error)}`;
+    return { ok: false, failure: error instanceof RemoteConfigDamaged ? "config-damaged" : "invalid", detail };
+  }
+}
 
 export class CloudSetupService {
   private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "beforeComputerRemoved" | "onComputerRemoved" | "onComputerRenamed" | "onWorkspaceRemoved" | "rosterPath" | "localKeys" | "onProbed" | "agentsSeenPath">> & {
@@ -365,7 +378,7 @@ export class CloudSetupService {
     }
     if (person === null || person.id !== identityId) return { ok: false, failure: "invalid", detail: "name-set returned an unexpected shape" };
     await this.roster.seen(host.id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
-    return { ok: true, settings: await this.rememberMe(host.id, person) };
+    return recordedLocally(() => this.rememberMe(host.id, person));
   }
 
   /** 不做核验：能 ssh 上来就是信任边界 */
@@ -385,7 +398,7 @@ export class CloudSetupService {
     }
     if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
     await this.roster.seen(host.id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
-    return { ok: true, settings: await this.rememberMe(host.id, me) };
+    return recordedLocally(() => this.rememberMe(host.id, me));
   }
 
   /**
@@ -421,7 +434,7 @@ export class CloudSetupService {
     }
     const person = me;
     const id = newComputerId();
-    await this.mutate((config) => {
+    const recorded = await recordedLocally(() => this.mutate((config) => {
       const taken = new Set(config.hosts.map((host) => host.name));
       const host: RemoteHostConfig = {
         id,
@@ -432,7 +445,8 @@ export class CloudSetupService {
         me: person,
       };
       return { ...config, hosts: [...config.hosts, host] };
-    });
+    }));
+    if (!recorded.ok) return recorded;
     await this.roster.seen(id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.get() };
   }

@@ -9,6 +9,7 @@ import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import fsp, { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { RETRY_DELAYS_MS } from "../atomic-write.ts";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -295,7 +296,8 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
     const warned = mock.method(console, "warn", () => undefined);
     const started = mock.method(mirror, "start");
     const realRename = fsp.rename;
-    let refuse = 1;
+    // 这一笔的每一次重试都被拒（一直有人读着）
+    let refuse = RETRY_DELAYS_MS.length + 1;
     mock.method(fsp, "rename", async (from: string, to: string) => {
       if (refuse > 0 && to === configPath) {
         refuse -= 1;
@@ -748,7 +750,8 @@ describe("记着的停止共享与 remote.json 里它指着的那条一起变（
     const warned = mock.method(console, "warn", () => undefined);
     const realRename = fsp.rename;
     const realReadFile = fsp.readFile;
-    let refuse = 1;
+    // 这一笔的每一次重试都被拒（一直有人读着）
+    let refuse = RETRY_DELAYS_MS.length + 1;
     let paused: () => void = () => undefined;
     const reachedRemoval = new Promise<void>((resolve) => (paused = resolve));
     let release: () => void = () => undefined;

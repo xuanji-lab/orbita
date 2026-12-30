@@ -9,13 +9,11 @@
  * 写的一侧谁都不写（mutateRemoteConfig 抛 RemoteConfigDamaged），用户亲手加电脑也一样：修好或移走它再来。
  * 远端路径一律由助手用服务器上自己的 $HOME 展开：各台的登录用户、家目录可以不同。
  */
-import { randomBytes } from "node:crypto";
-import { mkdir, open, rename, rm } from "node:fs/promises";
-import { dirname } from "node:path";
 import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { currentHostName, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
 import { ioErrorCode, isUnreadable } from "../fs-errors.ts";
+import { writeTextAtomic } from "../atomic-write.ts";
 import { readStoreFile } from "../store-file.ts";
 import type { MeRename } from "./me-names.ts";
 
@@ -360,21 +358,7 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
   const reparsed = parseRemoteConfig(JSON.parse(text) as unknown, () => undefined);
   if (reparsed.hosts.length !== config.hosts.length) throw new Error("refusing to write a host that would not parse back");
   if (reparsed.links.length !== config.links.length) throw new Error("refusing to write a link that would not parse back");
-  await mkdir(dirname(filePath), { recursive: true });
-  const temp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
-  const handle = await open(temp, "w", 0o600);
-  try {
-    await handle.writeFile(text, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
-    await rename(temp, filePath);
-  } catch (error) {
-    await rm(temp, { force: true });
-    throw error;
-  }
+  await writeTextAtomic(filePath, text, { mode: 0o600, durable: true });
 }
 
 /** remote.json 读不出来（或有读不出来的条目）：谁都不往上写，修好或移走它之后才写 */
