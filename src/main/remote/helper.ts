@@ -7067,10 +7067,13 @@ def drop_link_comments(home, link_id, sids, park=frozenset(), owner=None):
             now = now_ms()
             parked = rewrite_parked(home, set(n["id"] for n in fresh), [dict(n, owner=owner, parkedAt=now) for n in fresh])
     mine = [note_out(n) for n in parked if n["owner"] == owner and n["link"] == link_id and (sids is None or n["about"] in sids)]
-    if not os.path.exists(path):
+    if absent(path):
         return mine
-    with open(path, "rb") as handle:
-        data = handle.read()
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        raise unreadable_file("notes.jsonl")
     doomed = set()
     parsed = []
     for raw in data.split(b"\n"):
@@ -9313,11 +9316,28 @@ def agent_session_file(home, sid, registered_dirs):
     # find_session_file 的第一站：这条是 Orbita 的会话就回它的转录与工作目录
     if not is_uuid(sid):
         return None
+    found = agent_session_seen(home, sid)
+    if found is None:
+        return None
+    info, log = found
+    return log, info["dir"]
+
+
+def agent_session_seen(home, sid):
+    # 是 Orbita 自己的会话：回 (session.json 的内容, 日志路径)；不是（session.json 或日志不在）：None。
+    # session.json 或日志在却读不出（agent/ 是悬空软链）：拒并点名（agent/ 本身列不出就点它），不当成不是
     info = agent_session_info(home, sid)
     log = os.path.join(agent_dir(home, sid), "log.jsonl")
-    if info is None or not os.path.isfile(log):
-        return None
-    return log, info["dir"]
+    if info is None:
+        if absent(os.path.join(agent_dir(home, sid), "session.json")):
+            return None
+        agent_names(home)
+        raise unreadable_file("agent/" + sid + "/session.json")
+    if not os.path.isfile(log):
+        if absent(log):
+            return None
+        raise unreadable_file("agent/" + sid + "/log.jsonl")
+    return info, log
 
 
 def agent_names(home):
@@ -9751,16 +9771,10 @@ def own_session(home, sid, identity_id):
     if not is_uuid(sid):
         raise HelperError("invalid", "sessionId must be a UUID")
     registered = [entry["dir"] for entry in read_workspaces(home)]
-    info = agent_session_info(home, sid)
-    log = os.path.join(agent_dir(home, sid), "log.jsonl")
-    # 是不是 Orbita 自己的会话看不清（session.json 或日志在却读不出、agent/ 是悬空软链）：拒并点名（agent/ 本身列不出就点它），
-    # 不当成没有、也不去别处找
-    if info is None and not absent(os.path.join(agent_dir(home, sid), "session.json")):
-        agent_names(home)
-        raise unreadable_file("agent/" + sid + "/session.json")
-    if info is not None and not os.path.isfile(log) and not absent(log):
-        raise unreadable_file("agent/" + sid + "/log.jsonl")
-    if info is not None and os.path.isfile(log):
+    # 是不是 Orbita 自己的会话看不清：拒并点名，不当成没有、也不去别处找
+    agent = agent_session_seen(home, sid)
+    if agent is not None:
+        info, log = agent
         if workspace_of(info["dir"], registered) is None:
             raise HelperError("not-found", "session is not inside any registered workspace")
         require_owner(home, sid, identity_id, False)
