@@ -270,11 +270,30 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
 
   test("停止共享这一笔没写进 remote.json（一时写不进）、记在旁边：这一轮删了副本，意图跟着就去掉，不等下一次 start", async () => {
     let views: CloudLinkView[] = [];
-    const mirror = service((next) => (views = next));
+    // 写不进之后排的那次重读由测试放：那之前不会有 start
+    const RETRY_MS = 3_600_000;
+    const heldRetries: (() => void)[] = [];
+    const mirror = new MirrorService({
+      configPath,
+      sessions: store,
+      writer: store,
+      hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_OTHER,
+      clientVersion: "0.0.0-test",
+      exec,
+      onChange: (next) => (views = next),
+      tuning: { ...FAST, backoffMs: [80, 160, RETRY_MS] },
+      timers: {
+        set: (run, ms) => (ms === RETRY_MS ? heldRetries.push(run) && { held: run } : setTimeout(run, ms).unref()),
+        clear: (handle) => {
+          if (!(typeof handle === "object" && handle !== null && "held" in handle)) clearTimeout(handle as ReturnType<typeof setTimeout>);
+        },
+      },
+    });
+    services.push(mirror);
     await mirror.start();
     const { shared, other } = await twoLinks(mirror, () => views);
     const warned = mock.method(console, "warn", () => undefined);
-    const started = mock.method(mirror, "start", async () => undefined);
+    const started = mock.method(mirror, "start");
     const realRename = fsp.rename;
     let refuse = 1;
     mock.method(fsp, "rename", async (from: string, to: string) => {
@@ -289,10 +308,15 @@ describe("停止共享只在确知删了、或确知本来没共享时说「停�
       assert.deepEqual(await mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
       assert.equal(refuse, 0, "停止共享那一笔确实没写进 remote.json");
       assert.deepEqual(await sessionsOnCloud(shared), []);
-      assert.ok(!(await pathThere(intentsFile())), "意图在这一轮就去掉了（start 换成了什么都不做的，去掉它的只能是这一轮）");
-      await waitFor(async () => started.mock.calls.length > 0, HELPER_WAIT_MS, "the re-read scheduled when the write failed (stubbed here)");
+      assert.ok(!(await pathThere(intentsFile())), "意图在这一轮就去掉了");
+      assert.equal(started.mock.calls.length, 0, "那之前没有 start");
+      assert.equal(heldRetries.length, 1, "写不进时排了一次重读");
+      heldRetries.shift()?.();
+      await started.mock.calls[0]?.result;
+      assert.equal(started.mock.calls.length, 1, "放了的那次重读就是一次 start");
       assert.ok(!(await pathThere(intentsFile())));
       assert.deepEqual((await loadRemoteConfig(configPath))?.links.map((link) => link.linkId), [other]);
+      assert.deepEqual(await sessionsOnCloud(shared), [], "重读之后也没补回去");
     } finally {
       mock.restoreAll();
       syncBuiltinESMExports();
