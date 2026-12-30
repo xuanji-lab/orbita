@@ -784,10 +784,58 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
   });
 });
 
-describe("StatusDigestStore：日志的位置上不是普通文件", () => {
+describe("StatusDigestStore：日志的位置上不是普通文件、或末尾一行还没写完", () => {
   let dir = "";
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
+  });
+
+  test("补扫到一条整的 JSON、换行还没落：不折它、偏移停在它前面；换行落了之后只折一次（与全量重算的记录数一样）", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-half-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000)]);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    await store.outputDigests([ID]);
+    await appendFile(log, JSON.stringify(assistant([{ type: "text", text: "写了 /w/a.md" }], 1001)), "utf8");
+    store.touch(ID);
+    const half = (await store.outputDigests([ID]))[ID];
+    assert.ok(half !== null && half !== undefined && half !== "unknown");
+    assert.equal(half.meta.records, 1, "the half-written line is not folded yet");
+    await appendFile(log, "\n", "utf8");
+    store.touch(ID);
+    const whole = (await store.outputDigests([ID]))[ID];
+    assert.ok(whole !== null && whole !== undefined && whole !== "unknown");
+    const expected = await expectedState(dir, ID);
+    assertSameDigest(whole, expected, "after the newline");
+    assert.equal(whole.meta.records, expected.meta.records, "folded once");
+    await store.flush();
+  });
+
+  test("日志的位置上成了目录、目录报出的 size 正好等于记下的偏移：是 unknown，不把目录的 size 当日志长度", async (t) => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-dir-"));
+    const probe = join(dir, "probe");
+    await mkdir(probe);
+    const size = (await stat(probe)).size;
+    await rm(probe, { recursive: true });
+    const log = join(dir, `${ID}.jsonl`);
+    if (size === 0) await writeLog(dir, ID, []);
+    else {
+      const pad = size - Buffer.byteLength(`${JSON.stringify(user("", 1000))}\n`);
+      if (pad < 0) return t.skip(`这个卷上空目录的 size 是 ${String(size)}，写不出一样长的日志`);
+      await writeLog(dir, ID, [user("x".repeat(pad), 1000)]);
+    }
+    assert.equal((await stat(log)).size, size);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const first = (await store.outputDigests([ID]))[ID];
+    assert.ok(first !== null && first !== undefined && first !== "unknown");
+    await store.flush();
+    await rm(log);
+    await mkdir(log);
+    assert.equal((await stat(log)).size, size, "the directory reports the same size as the log had");
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await rm(log, { recursive: true });
+    await writeLog(dir, ID, [user("回来了", 1000)]);
+    await store.flush();
   });
 
   const noFifo = process.platform === "win32" ? "Windows 的盘上没有 FIFO" : missingTool("mkfifo");

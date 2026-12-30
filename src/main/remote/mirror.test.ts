@@ -1611,7 +1611,7 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
   const QUICK: MirrorTuning = { ...FAST, heartbeatMs: 300 };
   const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
   const realOpen = fsp.open;
-  const fault = { opens: 0, reads: 0, handles: [] as { closed: boolean }[] };
+  const fault = { opens: 0, reads: 0, handles: [] as { closed: boolean }[], dirSize: "zero" as "zero" | "real" };
   const ioError = (code: string, syscall: string, path: string): Error => Object.assign(new Error(`${code}: cannot ${syscall} '${path}'`), { code, syscall, path });
   /**
    * at = open：打开就报；at = read：打开成功、读的时候才报（换代的 staging 已登记）；none = 不报，只记句柄关没关；
@@ -1647,7 +1647,7 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
       if (at === "dir") {
         const real = await handle.stat();
         Object.assign(handle, {
-          stat: async () => Object.assign(Object.create(Object.getPrototypeOf(real) as object) as typeof real, real, { size: 0, isFile: () => false, isDirectory: () => true }),
+          stat: async () => Object.assign(Object.create(Object.getPrototypeOf(real) as object) as typeof real, real, { size: fault.dirSize === "zero" ? 0 : real.size, isFile: () => false, isDirectory: () => true }),
           read: async (buffer: Buffer) => ({ bytesRead: 0, buffer }),
         });
       }
@@ -1656,6 +1656,7 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     syncBuiltinESMExports();
   }
   function mendLog(): void {
+    fault.dirSize = "zero";
     fsp.open = realOpen;
     syncBuiltinESMExports();
   }
@@ -1710,7 +1711,7 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
   }
 
   const asDirectory = (): Error => new Error("not used: the handle itself says it is a directory");
-  for (const shared of ["已有副本", "第一次共享"] as const) test(`日志的位置上打得开、却是目录（size 0，同 Windows）· ${shared}：这一条不传、点名，什么都不暂存不提交，那边的副本一个字节不动；第一次、第二次；放回日志后普通的一轮传上去`, async () => {
+  for (const [shared, dirSize] of [["已有副本", "zero"], ["第一次共享", "zero"], ["已有副本 · 目录报的 size 不比那边记着的短", "real"]] as const) test(`日志的位置上打得开、却是目录（${dirSize === "zero" ? "size 0，同 Windows" : "size 照报、读出 0 字节，不靠平台自己报 EISDIR"}）· ${shared}：这一条不传、点名，什么都不暂存不提交，那边的副本一个字节不动；第一次、第二次；放回日志后普通的一轮传上去`, async () => {
     await h.restart(QUICK);
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.ensureSession(meta(S2, WS_SHARED));
@@ -1721,11 +1722,12 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     try {
       let linkId: string;
       let before: Record<string, unknown> | null = null;
-      if (shared === "已有副本") {
+      if (shared !== "第一次共享") {
         linkId = await linkShared();
         await settled(linkId, S1);
         before = await cloudMeta(linkId, S1);
         assert.ok(before !== null && Number(before["bytes"]) > 0);
+        fault.dirSize = dirSize;
         breakLog(log, "dir", asDirectory);
         await h.store.record(S1, userItem("那个位置成了目录之后"));
       } else {
