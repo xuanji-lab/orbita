@@ -8,7 +8,10 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import type { CloudLinkResult } from "../../shared/remote-setup.ts";
+import { loadRemoteConfig } from "./config.ts";
 import { readRemoteConfigState } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { RemoteService } from "./service.ts";
@@ -18,7 +21,11 @@ import { POSIX_ONLY, pathThere, sleep, waitFor } from "./test-rig.ts";
 import {
   FsFaults,
   HELPER_WAIT_MS,
+  HOST,
+  CLOUD_WS,
   S1,
+  S2,
+  WS_PRIVATE,
   WS_SHARED,
   configUnreadableLines,
   copiesDir,
@@ -27,6 +34,7 @@ import {
   makeScenarioApp,
   meta,
   renderedShare,
+  rendererModule,
   sessionsOnCloud,
   settingsSnapshot,
   settled,
@@ -117,7 +125,63 @@ async function stopTwice(world: Shared, since: number): Promise<void> {
   }
 }
 
+type ShareFailed = { share: { failed: Record<string, (computer: string) => string> } };
+
+/** 共享菜单在点了共享、没成时显示的那一句（中英，与 WorkspaceShare / 会话菜单同一处取） */
+async function shareFailedLines(result: CloudLinkResult): Promise<string[]> {
+  if (result.ok) return [];
+  const { en } = await rendererModule<{ en: ShareFailed }>("messages-en.ts");
+  const { zh } = await rendererModule<{ zh: ShareFailed }>("messages-zh.ts");
+  return [en, zh].map((t) => t.share.failed[result.failure]?.("Lab box") ?? `no line for ${result.failure}`);
+}
+
+/** remote.json 读不出来的两种样子：坏了的 JSON（盘上的字节就是坏的），在却打开就 EBUSY（盘上的字节是好的） */
+const CONFIG_SPOILS = [
+  { how: "坏了的 JSON", spoil: async (world: Shared, _faults: FsFaults) => writeFile(world.app.configPath, "{坏了"), repair: async (world: Shared, _faults: FsFaults) => writeFile(world.app.configPath, world.good) },
+  { how: "打开就 EBUSY", spoil: async (world: Shared, faults: FsFaults) => faults.refuseOpen(world.app.configPath, "EBUSY"), repair: async (world: Shared, faults: FsFaults) => faults.heal(world.app.configPath) },
+] as const;
+
 describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停止共享", { skip: POSIX_ONLY }, () => {
+  for (const spoiled of CONFIG_SPOILS) {
+    test(`S3 · 运行中 remote.json 读不出来（${spoiled.how}）、这时点共享（另一个工作区、单独一条会话）· 第一次、第二次都回「读不出来、没有共享」，那一句点出 remote.json；一次都没发、原件不动、没多出关联 · 修好之后再点照常共享`, async () => {
+      await within(async (world) => {
+        const { app } = world;
+        const faults = new FsFaults();
+        const warned = mock.method(console, "warn", () => undefined);
+        try {
+          await app.store.ensureSession(meta(S2, WS_PRIVATE, app.work));
+          await app.store.record(S2, userItem("没共享的工作区里的一条"));
+          const targets = [WS_PRIVATE, sessionLinkKey(S2)];
+          await spoiled.spoil(world, faults);
+          const bytes = readFileSync(app.configPath, "utf8");
+          const since = app.requests.length;
+          for (const call of ["click 1", "click 2"]) {
+            for (const localWorkspaceId of targets) {
+              const what = `${call} ${localWorkspaceId === WS_PRIVATE ? "workspace" : "single session"}`;
+              const result = await app.mirror.link({ localWorkspaceId, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+              assert.deepEqual(result.ok ? "ok" : result.failure, "config-damaged", `${what}: not shared, because remote.json can't be read (${JSON.stringify(result)})`);
+              for (const line of await shareFailedLines(result)) assert.match(line, /remote\.json/, `${what}: the line names remote.json: ${line}`);
+              assert.deepEqual(writesIn(app.requests.slice(since)), [], `${what}: nothing was sent to the linked computer`);
+              assert.equal(readFileSync(app.configPath, "utf8"), bytes, `${what}: remote.json is left byte for byte`);
+              assert.ok(!app.views.some((view) => targets.includes(view.localWorkspaceId)), `${what}: no new link is listed`);
+            }
+          }
+          await spoiled.repair(world, faults);
+          for (const localWorkspaceId of [...targets].reverse()) {
+            const result = await app.mirror.link({ localWorkspaceId, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+            assert.ok(result.ok, `readable again: ${localWorkspaceId} is shared (${JSON.stringify(result)})`);
+          }
+          const links = (await loadRemoteConfig(app.configPath))?.links.map((link) => link.localWorkspaceId).sort();
+          assert.deepEqual(links, [WS_SHARED, ...targets].sort(), "readable again: both shares are recorded once");
+          assert.equal(app.requests.slice(since).filter((request) => request.cmd === "mirror-link").length, targets.length, "readable again: one mirror-link per share");
+        } finally {
+          faults.restore();
+          warned.mock.restore();
+        }
+      });
+    });
+  }
+
   test("S3 · 启动时就坏了 · 有一行说配置坏了；不传不删 · 修好之后照常接着传，不重启", async () => {
     await within(async (world) => {
       const { app, linkId } = world;
