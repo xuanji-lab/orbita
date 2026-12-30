@@ -1174,3 +1174,90 @@ describe("起好名字才加上（addNamed，2026-12-24）", { skip: POSIX_ONLY 
     }
   });
 });
+
+describe("remote.json 读不出来：起名、认领、起名添加在发给互联电脑之前就拒（config-damaged）", { skip: POSIX_ONLY }, () => {
+  const SPOILED = '{"hosts": [{"id": "h-1", 写坏';
+
+  /** 每一次经 ssh 发给互联电脑的都记一笔 */
+  async function countingRig(): Promise<Rig & { sent: () => number; people: () => Promise<string[]> }> {
+    const rig = await makeTestRig();
+    const configPath = join(rig.root, "config", "remote.json");
+    let sent = 0;
+    const setup = new CloudSetupService({
+      configPath,
+      exec: async (request) => {
+        sent += 1;
+        return rig.exec(request);
+      },
+      requestSidebarSync: () => undefined,
+    });
+    const people = async (): Promise<string[]> => {
+      const raw = await readFile(join(rig.home, ".orbita-shared", "people.json"), "utf8").catch(() => '{"people": []}');
+      return ((JSON.parse(raw) as { people: { name: string }[] }).people ?? []).map((person) => person.name).sort();
+    };
+    return { rig, configPath, syncs: () => 0, setup, sent: () => sent, people };
+  }
+
+  async function refusedTwice(rig: Awaited<ReturnType<typeof countingRig>>, step: () => Promise<{ ok: boolean; failure?: string }>, what: string): Promise<void> {
+    const peopleBefore = await rig.people();
+    for (const call of ["第一次", "第二次"]) {
+      const before = rig.sent();
+      const result = await step();
+      assert.equal(result.ok ? null : result.failure, "config-damaged", `${what} ${call}：${JSON.stringify(result)}`);
+      assert.equal(rig.sent() - before, 0, `${what} ${call}：一次都没发给互联电脑`);
+      assert.equal(await readFile(rig.configPath, "utf8"), SPOILED, `${what} ${call}：remote.json 一个字节没动`);
+      assert.deepEqual(await rig.people(), peopleBefore, `${what} ${call}：那边的名册里没有多出人`);
+    }
+  }
+
+  test("对已加的电脑起名（setName）：坏着两次都拒、名册不多人；修好就起上", async () => {
+    const rig = await countingRig();
+    try {
+      const id = (await rig.setup.add({ name: "gpubox", ssh: "local", claudeConfigDir: null })).computers[0]?.id ?? "";
+      const good = await readFile(rig.configPath, "utf8");
+      await writeFile(rig.configPath, SPOILED);
+      await refusedTwice(rig, () => rig.setup.setName({ computerId: id, name: "Alex" }), "setName");
+      await writeFile(rig.configPath, good);
+      const named = await rig.setup.setName({ computerId: id, name: "Alex" });
+      assert.ok(named.ok, JSON.stringify(named));
+      assert.deepEqual(await rig.people(), ["Alex"]);
+      assert.equal((await loadRemoteConfig(rig.configPath))?.hosts[0]?.me?.name, "Alex");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("认领名册里已有的人（adopt）：坏着两次都拒；修好就认领上", async () => {
+    const rig = await countingRig();
+    try {
+      const id = (await rig.setup.add({ name: "gpubox", ssh: "local", claudeConfigDir: null })).computers[0]?.id ?? "";
+      const personId = testPersonId("c");
+      await nameOnRig(rig.rig, personId, "Sam Lee");
+      const good = await readFile(rig.configPath, "utf8");
+      await writeFile(rig.configPath, SPOILED);
+      await refusedTwice(rig, () => rig.setup.adopt({ computerId: id, personId }), "adopt");
+      await writeFile(rig.configPath, good);
+      const adopted = await rig.setup.adopt({ computerId: id, personId });
+      assert.ok(adopted.ok, JSON.stringify(adopted));
+      assert.equal((await loadRemoteConfig(rig.configPath))?.hosts[0]?.me?.id, personId);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("起好名字才加上（addNamed）：坏着两次都回 config-damaged（不抛）、名册不多人；修好就加上", async () => {
+    const rig = await countingRig();
+    try {
+      await mkdir(join(rig.rig.root, "config"), { recursive: true });
+      await writeFile(rig.configPath, SPOILED);
+      const draft = { name: "gpubox", ssh: "local", claudeConfigDir: null };
+      await refusedTwice(rig, () => rig.setup.addNamed({ draft, identity: { name: "Alex" } }), "addNamed");
+      await writeFile(rig.configPath, JSON.stringify({ hosts: [] }));
+      const added = await rig.setup.addNamed({ draft, identity: { name: "Alex" } });
+      assert.ok(added.ok, JSON.stringify(added));
+      assert.deepEqual(await rig.people(), ["Alex"]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});

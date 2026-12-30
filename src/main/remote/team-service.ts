@@ -26,7 +26,7 @@ import {
   type TeamRole,
 } from "../../shared/remote-team.ts";
 import { isCanonicalPublicKey, isPersonId, sameSshAddress, type CloudComputerDraft, type CloudInviteRedeemResult, type CloudMember, type CloudPerson } from "../../shared/remote-setup.ts";
-import { assertRemoteConfigWritable, loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, RemoteConfigDamaged, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, refuseUnwritableConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { parseShownPaths } from "./shown-paths.ts";
@@ -670,14 +670,8 @@ export class TeamService {
   }
 
   /** remote.json 在却读不出来：加入、加电脑在发给那台电脑之前就停下，不留半截 */
-  private async unwritable(): Promise<{ ok: false; failure: "config-damaged"; detail: string } | null> {
-    try {
-      await assertRemoteConfigWritable(this.deps.configPath);
-      return null;
-    } catch (error) {
-      if (!(error instanceof RemoteConfigDamaged)) throw error;
-      return { ok: false, failure: "config-damaged", detail: error.message };
-    }
+  private unwritable(): Promise<{ ok: false; failure: "config-damaged"; detail: string } | null> {
+    return refuseUnwritableConfig(this.deps.configPath);
   }
 
   /** 管理员把一个账号加进团队：那边装上团队记录（成员的钥匙随之写进去），本机记下这台、我用团队里的同一个 id */

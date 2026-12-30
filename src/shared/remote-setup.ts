@@ -384,7 +384,7 @@ export interface CloudAdoptArgs {
  */
 export type CloudNameResult =
   | { ok: true; settings: CloudSettings }
-  | { ok: false; failure: "taken" | "not-found" | "offline" | "invalid"; detail: string };
+  | { ok: false; failure: "taken" | "not-found" | "offline" | "invalid" | "config-damaged"; detail: string };
 
 export type CloudMark = "manager" | "invite";
 

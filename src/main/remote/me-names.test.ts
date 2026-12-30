@@ -96,7 +96,7 @@ describe("renameOnChange：改「我」的名字时哪几台跟着", () => {
 describe("renameAfterAttempt：去那台改名回来之后", () => {
   const waiting: MeRename = { name: "小林", state: "waiting" };
   const ok: CloudNameResult = { ok: true, settings: { computers: [] } };
-  const fail = (failure: "taken" | "offline" | "invalid" | "not-found"): CloudNameResult => ({ ok: false, failure, detail: failure });
+  const fail = (failure: "taken" | "offline" | "invalid" | "not-found" | "config-damaged"): CloudNameResult => ({ ok: false, failure, detail: failure });
 
   test("改成了：记录清掉", () => {
     assert.equal(renameAfterAttempt(waiting, "小林", ok), null);
@@ -108,6 +108,10 @@ describe("renameAfterAttempt：去那台改名回来之后", () => {
 
   test("连不上：照旧等着，下次连上再改", () => {
     assert.equal(renameAfterAttempt(waiting, "小林", fail("offline")), undefined);
+  });
+
+  test("本机 remote.json 读不出来（什么都没发）：照旧等着，修好之后下次连上再改", () => {
+    assert.equal(renameAfterAttempt(waiting, "小林", fail("config-damaged")), undefined);
   });
 
   test("别的失败：记 failed，不再每次连上都去试", () => {

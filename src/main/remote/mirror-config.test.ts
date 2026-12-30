@@ -832,14 +832,43 @@ describe("守卫：remote.json 读不出来时谁都写不进去", () => {
     for (const { name, text } of sources) assert.ok(!text.includes("keepStoreFileCopy") && !/deliberate/.test(text), `${name} 不留「留一份再盖」的路`);
   });
 
-  test("加入团队、加电脑：发给互联电脑之前先查 remote.json 写得进去", () => {
+  test("加入团队、加电脑、起名、认领、起名添加：发给互联电脑之前先查 remote.json 写得进去", () => {
     const team = sources.find(({ name }) => name === join("remote", "team-service.ts"))?.text ?? "";
     const join_ = team.slice(team.indexOf("  join(draft"), team.indexOf("  private async joinInner("));
     assert.ok(join_.indexOf("this.unwritable()") >= 0 && join_.indexOf("this.unwritable()") < join_.indexOf("try {"), "join 在 try 之前拒（邀请的钥匙留着）");
     const add = team.slice(team.indexOf("  addComputer(teamId"), team.indexOf("\n  }\n", team.indexOf("  addComputer(teamId")));
     assert.ok(add.indexOf("this.unwritable()") >= 0 && add.indexOf("this.unwritable()") < add.indexOf("this.call("), "addComputer 先拒再连");
     const setup = sources.find(({ name }) => name === join("remote", "setup-service.ts"))?.text ?? "";
-    const named = setup.slice(setup.indexOf("  async addNamed("), setup.indexOf("\n  }\n", setup.indexOf("  async addNamed(")));
-    assert.ok(named.indexOf("await assertRemoteConfigWritable(this.deps.configPath);") >= 0 && named.indexOf("await assertRemoteConfigWritable(this.deps.configPath);") < named.indexOf("ensureHelper("), "addNamed 先拒再连");
+    for (const method of ["  async addNamed(", "  async setName(", "  async adopt("]) {
+      const body = setup.slice(setup.indexOf(method), setup.indexOf("\n  }\n", setup.indexOf(method)));
+      const gate = body.indexOf("await refuseUnwritableConfig(this.deps.configPath);");
+      assert.ok(gate >= 0 && gate < body.indexOf("ensureHelper("), `${method.trim()} 先拒再连`);
+    }
+  });
+
+  test("设置与团队里，同一个方法里先发给互联电脑、再写 remote.json 的，发之前都经 refuseUnwritableConfig（同步那一轮与 join 里头那一段除外）", () => {
+    const exempt: Record<string, string> = {
+      "team-service.ts syncTeam": "同步：交的是合并后的团队记录（再交一次结果一样），去掉一台的那一笔写不进，下一轮同步再去",
+      "team-service.ts joinInner": "只由 join 调，join 在调它之前就拒了",
+    };
+    const found: string[] = [];
+    for (const file of ["setup-service.ts", "team-service.ts"]) {
+      const text = sources.find(({ name }) => name === join("remote", file))?.text ?? "";
+      const heads = [...text.matchAll(/^ {2}(?:private |async |static )*([A-Za-z]\w*)\s*(?:<[^>]*>)?\(/gm)].filter((match) => !["if", "for", "while", "switch", "return"].includes(match[1] ?? ""));
+      heads.forEach((match, index) => {
+        const body = text.slice(match.index, heads[index + 1]?.index ?? text.length);
+        const send = /callHelper[<(]|this\.call\(/.exec(body);
+        const write = /this\.mutate\(|this\.rememberMe\(|mutateRemoteConfig\(|this\.deps\.removeHost|this\.addMissingHosts\(/.exec(body);
+        if (send === null || write === null) return;
+        const key = `${file} ${match[1] ?? ""}`;
+        found.push(key);
+        if (exempt[key] !== undefined) return;
+        const gate = /refuseUnwritableConfig\(|this\.unwritable\(\)/.exec(body);
+        assert.ok(gate !== null && gate.index < send.index, `${key}：先发给互联电脑、再写 remote.json，发之前没经 refuseUnwritableConfig`);
+      });
+    }
+    assert.deepEqual(found.sort(), ["setup-service.ts addNamed", "setup-service.ts adopt", "setup-service.ts setName", "team-service.ts addComputer", "team-service.ts joinInner", "team-service.ts syncTeam"].sort(), "新的一处先发后记：经 refuseUnwritableConfig，并写进这张清单");
+    const team = sources.find(({ name }) => name === join("remote", "team-service.ts"))?.text ?? "";
+    assert.equal((team.match(/this\.joinInner\(/g) ?? []).length, 1, "joinInner 只由 join 调");
   });
 });
