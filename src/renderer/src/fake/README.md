@@ -1,0 +1,65 @@
+# 浏览器假后端
+
+真 renderer 跑在普通 Chrome 里，`window.orbita` 换成按录像回放、按剧本演的假后端。
+用来看界面、截图、对拍，不用起 Electron、不连任何模型。生产构建（`electron-vite build`）不含这里的任何代码。
+
+## 跑起来（Mac）
+
+```sh
+bun run dev:fake
+```
+
+打开 <http://localhost:5390/fake.html?scenario=kettu>。
+
+URL 参数：
+
+| 参数       | 取值                                           | 缺省       |
+| ---------- | ---------------------------------------------- | ---------- |
+| `scenario` | `scenarios/` 下的文件名                         | `kettu`    |
+| `lang`     | `zh` / `en`                                    | 跟录像设置 |
+| `theme`    | `light` / `graphite` / `black` / `system`，`dark` = `graphite` | 跟录像设置 |
+| `clock`    | `now`：时间平移到「刚刚」；`recorded`：原样     | `now`      |
+| `platform` | `darwin` / `win32` / `linux`                   | 录像里的   |
+
+静态包：`bun run build:fake`，产物在 `out-fake/`，任意静态服务器打开 `out-fake/fake.html`。
+
+控制台里 `__fakeBridge.unimplemented` 是这次会话里碰到的没实现的方法（每个只警告一次，调用 reject，
+界面照真实例出错时的样子走），`__fakeBridge.unmatched` 是有录像但参数没录到的调用。
+
+## 文件
+
+- `install.ts`：按 URL 选场景、平移时间、装 `window.orbita`。必须在 `../api.ts` 之前执行，`main.ts` 先引它再引 `../main.tsx`。
+- `bridge.ts`：假 `window.orbita`。手写的：agent、session、settings、工作区、服务商、右栏记忆、窗口；其余按录像回放，都没有就走兜底。
+- `live.ts`：发一句话后的罐头回复编成 agent 事件流（流式思考 / 正文 / 工具调用 / 计划等确认）。
+- `scenario.ts`：场景类型、URL 参数、录像 → 场景、时间平移、按参数配调用。
+- `recordings/*.json`：从真实例录下转出来的数据，可以手改；`common.json` 是与场景无关的服务商目录、插件清单。
+- `scenarios/*.ts`：一个文件一个场景。
+
+## 加一个场景
+
+在 `scenarios/` 放一个 `<id>.ts`，默认导出一个 `FakeScenario`（类型在 `scenario.ts`），打开 `?scenario=<id>`。
+有录像就 `scenarioFromRecording("<id>", recording("<id>"), recording("common"), { reply })`，照 `kettu.ts`；
+手写数据就直接按类型写，工作区可以带 `color`。
+
+## 重录夹具
+
+1. 起一个有数据的开发实例（例如种子层），带 `--remote-debugging-port`。
+2. 录：`node scripts/fake-bridge-record.mjs --cdp <CDP 端口> --dev <dev 端口> --out rec.jsonl`。它会强制刷新页面一次，从头录。
+3. 在实例里把要的状态点出来（在跑的一轮、等确认的计划……），到了就插书签：
+   `node scripts/fake-bridge-record.mjs --cdp … --dev … --mark state:<名字>`。第一个 `state:` 书签就是场景的「此刻」。
+4. 再刷新一次页面，把每条会话点开一遍（让 `session.load` 等都录到），Ctrl+C 停录。
+5. 转：
+
+   ```sh
+   node scripts/fake-bridge-fixtures.mjs rec.jsonl src/renderer/src/fake/recordings/<id>.json \
+     --common src/renderer/src/fake/recordings/common.json \
+     --rewrite "<实例数据目录>=/Users/alex/Library/Application Support/Orbita" \
+     --rewrite "<实例 HOME>=/Users/alex"
+   ```
+
+   `--rewrite` 把本机路径、本地 mock 地址换成看着正常的值；转完 grep 一下没有本机路径再提交。
+
+## 和真实例不一样的地方
+
+- 没有：窗口按钮的真实行为、托盘、终端、内置浏览器、文件拖进来的本地路径、docx 导出、更新、通知声音。点到这些会走兜底（报错或空）。
+- 计划「等你确认」的橙色标记、思考档位条的对齐，真实例里也只存在于亲历过那一轮的窗口；假后端打开时等于一个新窗口，和真实例新开的窗口一样。

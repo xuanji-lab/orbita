@@ -4,6 +4,8 @@ node_modules/
 # 构建产物
 dist/
 out/
+# 浏览器假后端的静态构建（bun run build:fake）
+out-fake/
 coverage/
 *.tsbuildinfo
 *.js.map
