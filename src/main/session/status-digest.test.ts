@@ -24,6 +24,7 @@ import {
 } from "../../shared/status-digest.ts";
 import type { SessionRecord } from "../../shared/session.ts";
 import { missingTool } from "../../shared/test-env.test-util.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
 
 const ID = "a7f3c1d2-4b8e-4f21-9c3a-0d1e2f3a4b5c";
 const CHILD = "b1c2d3e4-5f60-4a71-8b92-0c1d2e3f4a5b";
@@ -863,6 +864,76 @@ describe("StatusDigestStore：日志的位置上不是普通文件、或末尾�
       fsp.stat = realStat;
       syncBuiltinESMExports();
       await open(log, fsConstants.O_WRONLY | (fsConstants.O_NONBLOCK ?? 0)).then((handle) => handle.close(), () => undefined);
+    }
+  });
+});
+
+describe("StatusDigestStore：status.json 与指纹那两小段也不等 FIFO", () => {
+  let dir = "";
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  /** 写一份日志、取一次摘要、落盘：status.json 记着与日志相符的偏移与指纹 */
+  async function recorded(): Promise<string> {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-fifo-"));
+    await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    await store.outputDigests([ID]);
+    await store.flush();
+    return join(dir, `${ID}.jsonl`);
+  }
+
+  test("status.json 的位置上是 FIFO（真的 mkfifo）：两秒内照日志重算出真的摘要，不等写的那一头", { skip: NO_FIFO }, async () => {
+    await recorded();
+    const statusPath = join(dir, `${ID}.status.json`);
+    await rm(statusPath);
+    makeFifo(statusPath);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    try {
+      const got = (await within(2000, "status.json is a FIFO", store.outputDigests([ID])))[ID];
+      assert.ok(got !== null && got !== undefined && got !== "unknown");
+      assertSameDigest(got, await expectedState(dir, ID), "recomputed from the log");
+    } finally {
+      await releaseFifo(statusPath);
+      await store.flush();
+    }
+  });
+
+  test("认指纹时日志成了 FIFO（stat 注入成那一刻看到的普通文件；status.json 记着与它相符的指纹）：两秒内回 unknown", { skip: NO_FIFO }, async () => {
+    const log = await recorded();
+    const seen = await stat(log);
+    await rm(log);
+    makeFifo(log);
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const realStat = fsp.stat;
+    fsp.stat = (async (...args: Parameters<typeof realStat>) => (String(args[0]) === log ? seen : realStat(...args))) as typeof realStat;
+    syncBuiltinESMExports();
+    try {
+      const got = await within(2000, "the fingerprint read meets a FIFO", new StatusDigestStore(dir, { persistDelayMs: 0 }).outputDigests([ID]));
+      assert.equal(got[ID], "unknown");
+    } finally {
+      fsp.stat = realStat;
+      syncBuiltinESMExports();
+      await releaseFifo(log);
+    }
+  });
+
+  test("（注入的 open，各平台都跑）新开的 store 读 status.json、认指纹：都经 openRegularFile 打开、带「不等」、都关上", async () => {
+    const log = await recorded();
+    const statusPath = join(dir, `${ID}.status.json`);
+    for (const [path, least] of [[statusPath, 1], [log, 2]] as const) {
+      const watched = watchOpens(path);
+      try {
+        const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+        const got = (await store.outputDigests([ID]))[ID];
+        assert.ok(got !== null && got !== undefined && got !== "unknown");
+        await store.flush();
+        assert.ok(watched.flags.length >= least, `${path}: opened through openRegularFile (${String(watched.flags.length)})`);
+        assert.ok(watched.flags.every((flags) => flags === READ_FLAGS), `${path}: ${JSON.stringify(watched.flags)}`);
+        assert.equal(await watched.open(), 0, `${path}: every handle closed`);
+      } finally {
+        watched.restore();
+      }
     }
   });
 });

@@ -17,6 +17,7 @@ import { MirrorService } from "./mirror.ts";
 import { localOutputs, localOutputsDeps } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { helperRequestOf } from "./test-rig.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
@@ -543,6 +544,7 @@ describe("这一轮 plan 没轮到它（待传的多过一轮推得完的）：�
     const before = cloud.snapshot(S1);
     await breakIt();
     digests.invalidate(S1);
+    const watched = watchOpens(logOf(S1));
     for (const round of [1, 2, 3]) {
       const since = cloud.requests.length;
       await store.record(S2, said(`这一句够长，一轮推不完：${"长".repeat(200)}`));
@@ -552,7 +554,10 @@ describe("这一轮 plan 没轮到它（待传的多过一轮推得完的）：�
       assert.ok(planned.length > 0 && planned.every((sent) => !JSON.stringify(sent.args).includes(S1)), `round ${String(round)}: S2 was pushed, S1 was never in a push`);
       await untouched(S1, before, since, `round ${String(round)}`);
       assert.ok(await inSync(S2), `round ${String(round)}: the other session is in sync`);
+      assert.equal(await watched.open(), 0, `round ${String(round)}: every handle on its log closed`);
     }
+    watched.restore();
+    assert.ok(watched.handles.length > 0, "its log was opened (and every handle closed)");
     await rm(logOf(S1), { recursive: true });
     const late = join(work, "late.md");
     await writeFile(late, "后来的");
@@ -610,12 +615,19 @@ describe("同一轮里读这份日志的另外两处：被截成 0 字节时也�
     const before = cloud.snapshot(S1);
     await writeFile(logOf(S1), "");
     const since = cloud.requests.length;
-    await boot();
-    for (const round of [1, 2]) {
-      await mirror.syncNow({ localWorkspaceId: WS_SHARED });
-      await settle(`round ${String(round)}`);
-      assert.equal((await loadRemoteConfig(configPath))?.links[0]?.transformRev, undefined, `round ${String(round)}: not recorded as swept`);
-      await untouched(S1, before, since, `round ${String(round)}`);
+    const watched = watchOpens(logOf(S1));
+    try {
+      await boot();
+      for (const round of [1, 2]) {
+        await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+        await settle(`round ${String(round)}`);
+        assert.equal((await loadRemoteConfig(configPath))?.links[0]?.transformRev, undefined, `round ${String(round)}: not recorded as swept`);
+        await untouched(S1, before, since, `round ${String(round)}`);
+        assert.ok(watched.handles.length > 0, `round ${String(round)}: the log was opened`);
+        assert.equal(await watched.open(), 0, `round ${String(round)}: every handle on the emptied log closed`);
+      }
+    } finally {
+      watched.restore();
     }
     await writeFile(logOf(S1), content);
     await mirror.syncNow({ localWorkspaceId: WS_SHARED });
@@ -737,6 +749,52 @@ describe("守卫：不用助手的几条源码守门在 Windows 上也跑", () =
       const calls = [...source.matchAll(/parseMirrorFilesIndex\(([^\n]*)\);/g)].map((match) => match[1] ?? "");
       assert.ok(calls.length >= 1, name);
       for (const argument of calls) assert.ok(/Array\.isArray\(|\{ v: 1, files: /.test(argument), `${name}：${argument}`);
+    }
+  });
+});
+
+describe("好好的一条：这一轮打开过它日志的句柄（上传副本、产出之前那一问、摘要）都关上", () => {
+  test("说了一句、传上去：它的日志一个句柄都不留", async () => {
+    await shared();
+    const watched = watchOpens(logOf(S2));
+    try {
+      await output(S2, "two.md", "二");
+      await settle("uploaded");
+      assert.ok(await inSync(S2));
+      assert.deepEqual(cloud.names(S2), ["two.md"]);
+      assert.ok(watched.handles.length >= 2, `opened by the upload and by the question before the outputs (${String(watched.handles.length)})`);
+      assert.equal(await watched.open(), 0, "every handle closed");
+    } finally {
+      watched.restore();
+    }
+  });
+});
+
+describe("读不出来的那份 meta 的原样字节（看它提没提到谁）：经 openRegularFile，FIFO 前不等", () => {
+  type Peek = { mayMention(id: string, target: string): Promise<boolean> };
+  const metaOf = (id: string): string => join(sessionsDir, `${id}.meta.json`);
+
+  test("那份 meta 的位置上是 FIFO（真的 mkfifo）：两秒内回「说不准，算提到」", { skip: NO_FIFO }, async () => {
+    makeFifo(metaOf(S3));
+    try {
+      assert.equal(await within(2000, "reading a FIFO meta", (mirror as unknown as Peek).mayMention(S3, S1)), true);
+    } finally {
+      await releaseFifo(metaOf(S3));
+      await rm(metaOf(S3), { force: true });
+    }
+  });
+
+  test("（注入的 open，各平台都跑）读那份 meta：经 openRegularFile 打开、带「不等」、关上；提到了是 true、没提到是 false", async () => {
+    await writeFile(metaOf(S3), `{"broken": "${S1}"`);
+    const watched = watchOpens(metaOf(S3));
+    try {
+      assert.equal(await (mirror as unknown as Peek).mayMention(S3, S1), true);
+      assert.equal(await (mirror as unknown as Peek).mayMention(S3, S2), false);
+      assert.deepEqual(watched.flags, [READ_FLAGS, READ_FLAGS]);
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+      await rm(metaOf(S3), { force: true });
     }
   });
 });

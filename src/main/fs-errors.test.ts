@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { errorCode, ioErrorCode, isNotFound, isUnreadable, openRegularFile, readRegularFile, streamRegularFile } from "./fs-errors.ts";
 import { scanJsonlLines } from "./jsonl-scan.ts";
 import { missingTool } from "../shared/test-env.test-util.ts";
+import { watchOpens, type WatchedOpens } from "./fifo.test-util.ts";
 
 describe("isNotFound", () => {
   test("ENOENT 是「查无此物」——目录还没建，返回空是对的", () => {
@@ -139,5 +140,82 @@ describe("该是普通文件的位置上是 FIFO：打开不等，认出它不�
     let lines = 0;
     assert.equal(await scanJsonlLines(file, () => true, () => void (lines += 1)), Buffer.byteLength(text));
     assert.equal(lines, 2000);
+  });
+});
+
+describe("经 openRegularFile 打开的句柄都关上（数注入的 open 打开过、关上过的句柄）", () => {
+  let dir = "";
+  let file = "";
+  let watched: WatchedOpens | null = null;
+  const eio = (): Error => Object.assign(new Error("EIO: i/o error, read"), { code: "EIO", syscall: "read" });
+  afterEach(async () => {
+    watched?.restore();
+    watched = null;
+    if (dir !== "") await rm(dir, { recursive: true, force: true });
+    dir = "";
+  });
+  async function lines(count: number): Promise<void> {
+    dir = await mkdtemp(join(tmpdir(), "orbita-handles-"));
+    file = join(dir, "s.jsonl");
+    await writeFile(file, Array.from({ length: count }, (_, index) => JSON.stringify({ id: `r${String(index)}`, pad: "x".repeat(200) })).join("\n") + "\n");
+  }
+
+  test("readRegularFile 读成了：关上", async () => {
+    await lines(3);
+    watched = watchOpens(file);
+    await readRegularFile(file);
+    assert.equal(watched.handles.length, 1);
+    assert.equal(await watched.open(), 0);
+  });
+
+  test("readRegularFile 读的时候出错：照抛，也关上", async () => {
+    await lines(3);
+    watched = watchOpens(file, { readFile: eio });
+    await assert.rejects(readRegularFile(file), { code: "EIO" });
+    assert.equal(watched.handles.length, 1);
+    assert.equal(await watched.open(), 0);
+  });
+
+  test("openRegularFile 打开的不是普通文件（目录）：抛，也关上", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-handles-"));
+    watched = watchOpens(dir);
+    await assert.rejects(openRegularFile(dir), { code: "EISDIR" });
+    assert.equal(watched.handles.length, 1);
+    assert.equal(await watched.open(), 0);
+  });
+
+  test("流读到一半出错（第二次 read 抛 EIO）：读的人拿到错，句柄关上", async () => {
+    await lines(4000);
+    watched = watchOpens(file, { read: (n) => (n === 2 ? eio() : null) });
+    await assert.rejects(async () => {
+      for await (const chunk of await streamRegularFile(file, { highWaterMark: 64 * 1024 })) assert.ok(chunk !== undefined);
+    }, { code: "EIO" });
+    assert.equal(await watched.open(), 0);
+  });
+
+  test("scanJsonlLines 读到一半出错：照抛，句柄关上", async () => {
+    await lines(4000);
+    watched = watchOpens(file, { read: (n) => (n === 2 ? eio() : null) });
+    await assert.rejects(scanJsonlLines(file, () => true, () => undefined), { code: "EIO" });
+    assert.equal(await watched.open(), 0);
+  });
+
+  test("读的人读了第一块就不读了（跳出 for await）：句柄关上", async () => {
+    await lines(4000);
+    watched = watchOpens(file);
+    for await (const chunk of await streamRegularFile(file, { highWaterMark: 64 * 1024 })) {
+      assert.ok(chunk !== undefined);
+      break;
+    }
+    assert.equal(await watched.open(), 0);
+  });
+
+  test("流一次都没读就被销毁（读的人在第一块之前就出错）：这一版 Node 也关上句柄", async () => {
+    await lines(3);
+    watched = watchOpens(file);
+    const stream = await streamRegularFile(file);
+    stream.destroy(new Error("the consumer gave up before the first chunk"));
+    stream.on("error", () => undefined);
+    assert.equal(await watched.open(), 0, `Node ${process.version}`);
   });
 });

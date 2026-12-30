@@ -1,7 +1,7 @@
 /** 断言都落在互联电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。 */
 import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports, createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -2038,6 +2038,26 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     mendLog();
     await waitFor(foreignGone, 5000, "regenerated once the log reads");
     await waitFor(async () => (await rev()) === 3, 5000, "recorded after the regeneration");
+  });
+
+  test("升级清扫读到一行读别的会话的、就此不往下读（日志比一块长）：清扫与换代打开过这份日志的句柄都关上", async () => {
+    await sessionReading(S1);
+    for (let index = 0; index < 40; index += 1) await h.store.record(S1, userItem(`后面的一句 ${String(index)} ${"长".repeat(1200)}`));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    delete config.links[0]?.["transformRev"];
+    await writeFile(h.configPath, JSON.stringify(config));
+    const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    assert.ok((await stat(log)).size > 128 * 1024, "longer than one read");
+    breakLog(log, "none", () => new Error("not used"));
+    await h.restart(QUICK);
+    await waitFor(async () => (await rev()) === 3, 10_000, "swept and regenerated");
+    await waitFor(idle, 5000, "synced");
+    assert.ok(fault.handles.length > 0, "the log was opened");
+    await waitFor(async () => fault.handles.every((handle) => handle.closed), 3000, "every handle on the log closed");
   });
 
   test("读日志时出的是程序错（没有 errno，TypeError）：不当成读不出来吞掉，关联报错；错没了之后照常补上", async () => {
