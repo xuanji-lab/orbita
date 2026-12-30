@@ -119,7 +119,9 @@ export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): P
   const tail: LocalOutput[] = (await deps.unknownChildren?.()) === true ? [CHILDREN_UNKNOWN] : [];
   const kids = await deps.children(meta.id);
   const digests = await deps.digests([meta.id, ...kids.map((kid) => kid.id)]);
-  if ([meta.id, ...kids.map((kid) => kid.id)].some((id) => digests[id] === "unknown")) return [DIGEST_UNKNOWN];
+  if (digests[meta.id] === "unknown") return [DIGEST_UNKNOWN];
+  // 子会话的摘要读不出来：自己的与读得出来的子会话照列（新的、改了的照传），末尾的 DIGEST_UNKNOWN 让 index 里没列到的一项都不少
+  if (kids.some((kid) => digests[kid.id] === "unknown")) tail.push(DIGEST_UNKNOWN);
   const candidates: { path: string; kind: Exclude<StatusOutputKind, "board">; by: string | null; cwd: string }[] = [];
   const add = (digest: StatusDigestState | null | "unknown" | undefined, by: string | null, cwd: string): void => {
     if (digest === null || digest === undefined || digest === "unknown") return;

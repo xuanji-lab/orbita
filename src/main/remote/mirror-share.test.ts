@@ -131,6 +131,8 @@ interface Harness {
    * false = outputs 里摆的就是它的产出
    */
   realOutputs: boolean;
+  /** realOutputs 下这几条会话的摘要读不出来（"unknown"） */
+  unknownDigests: Set<string>;
   /** 不是 null = 上传服务看的钟（测试拨）；null = 真的钟 */
   clock: number | null;
   /** 上传服务的节奏（restart 之后生效） */
@@ -180,6 +182,7 @@ async function makeHarness(): Promise<Harness> {
     realOutputs: false,
     clock: null,
     tuning: FAST,
+    unknownDigests: new Set<string>(),
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
@@ -230,7 +233,7 @@ async function makeHarness(): Promise<Harness> {
     const base = emptyStatusDigestState();
     return localOutputs(
       {
-        digests: async (ids) => Object.fromEntries(ids.map((id) => [id, { ...base, outputs: { ...base.outputs, docs: [...(harness.outputs.get(id) ?? [])].reverse() } }])),
+        digests: async (ids) => Object.fromEntries(ids.map((id) => [id, harness.unknownDigests.has(id) ? "unknown" : { ...base, outputs: { ...base.outputs, docs: [...(harness.outputs.get(id) ?? [])].reverse() } }])),
         children: async (id) => (await store.list()).filter((entry) => entry.parentId === id),
         roots: async () => [outputsDir],
         unknownChildren: async () => (await store.unreadableMetas()).size > 0,
@@ -838,6 +841,45 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
         h.clock += wait * 3;
         await heartbeats(2);
         assert.ok(!h.calls.includes("mirror-file-put") && !h.calls.includes("mirror-files-set"), "传上去以后不再试");
+      } finally {
+        warned.mock.restore();
+      }
+    });
+
+    test("子会话的摘要读不出来：父会话自己改了的 a.md 照传，子会话的那一项留着；修好后不用父会话再写，心跳那一轮把子会话的新产出补上", async () => {
+      h.tuning = { ...FAST, heartbeatMs: 60 };
+      await h.restart();
+      h.realOutputs = true;
+      h.clock = 1_000_000;
+      const a = join(h.outputsDir, "a.md");
+      const kidFile = join(h.outputsDir, "kid.md");
+      const kidLater = join(h.outputsDir, "kid-later.md");
+      await writeFile(a, "父的第一版");
+      await writeFile(kidFile, "子的");
+      h.outputs.set(S1, [a]);
+      h.outputs.set(S3, [kidFile]);
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      await h.store.ensureSession(meta(S3, WS_SHARED, { parentId: S1 }));
+      const linkId = await linkShared();
+      await h.store.record(S1, userItem("做"));
+      await waitFor(async () => (await names(linkId)).length === 2, 8000, "both outputs listed");
+      await settledIdle();
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        h.unknownDigests.add(S3);
+        await writeFile(a, "父的第二版，长一点");
+        await utimes(a, new Date(), new Date(Date.now() + 5000));
+        await writeFile(kidLater, "子后来的");
+        h.outputs.set(S3, [kidFile, kidLater]);
+        await h.store.record(S1, userItem("父改了 a.md"));
+        await waitFor(async () => (await cloudIndex(linkId, S1))?.files.find((file) => file.name === "a.md")?.size === Buffer.byteLength("父的第二版，长一点"), 8000, "the parent's own change uploaded");
+        await settledIdle();
+        assert.deepEqual(await names(linkId), ["a.md", "kid.md"], "子会话的那一项留着，子会话后来的不知道");
+        assert.equal(h.views[0]?.state, "synced");
+        h.unknownDigests.delete(S3);
+        h.clock += wait;
+        await waitFor(async () => (await names(linkId)).includes("kid-later.md"), 8000, "the child's new output picked up by a heartbeat, no new record");
+        assert.deepEqual(await names(linkId), ["a.md", "kid-later.md", "kid.md"]);
       } finally {
         warned.mock.restore();
       }
