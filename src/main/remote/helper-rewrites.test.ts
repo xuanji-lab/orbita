@@ -590,6 +590,32 @@ describe("追加、新建一份记录时那里是指到不存在处的软链：�
     ok(await run("mirror-push", args, second));
     assert.equal(await readFile(log, "utf8"), first + second);
   });
+
+  test("镜像副本的暂存（.part）：那里是悬空软链，两次 stage 都拒（unreadable、点名那份 .part），软链目标没被建出来；挪开后照常暂存、提交成新的一代", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    const sha = (data: string): string => createHash("sha256").update(data).digest("hex");
+    const source = { bytes: 100, anchor: "0".repeat(64) };
+    const first = '{"type":"user"}\n';
+    const pushed = ok(await run("mirror-push", { identityId: ME, linkId: LINK, running: [], items: [{ sessionId: COPY, op: "append", expect: { generation: 0, bytes: 0 }, length: Buffer.byteLength(first), sha256: sha(first), source, title: "副本", createdAt: 5 }] }, first));
+    const generation = ((pushed["results"] as { meta: { generation: number } }[])[0]?.meta.generation) ?? 0;
+    const part = join(shared(), "mirrors", LINK, "sessions", `${COPY}.part`);
+    const target = join(home, "nowhere", "copy.part");
+    await mkdir(join(home, "nowhere"), { recursive: true });
+    await symlink(target, part);
+    const whole = '{"type":"user"}\n{"type":"assistant"}\n';
+    const stage = { identityId: ME, linkId: LINK, running: [], items: [{ sessionId: COPY, op: "stage", expect: { generation, partBytes: 0 }, length: Buffer.byteLength(whole), sha256: sha(whole) }] };
+    const named = new RegExp(`mirrors/${LINK}/sessions/${COPY}\\.part`);
+    failed(await run("mirror-push", stage, whole), "unreadable", named);
+    failed(await run("mirror-push", stage, whole), "unreadable", named);
+    assert.equal(await exists(target), false, "nothing was written through the link");
+    assert.ok((await lstat(part)).isSymbolicLink());
+    await rm(part);
+    const staged = ok(await run("mirror-push", stage, whole));
+    assert.equal((staged["results"] as { partBytes: number }[])[0]?.partBytes, Buffer.byteLength(whole));
+    const committed = ok(await run("mirror-push", { identityId: ME, linkId: LINK, running: [], items: [{ sessionId: COPY, op: "commit", expect: { generation, partBytes: Buffer.byteLength(whole) }, length: 0, sha256: sha(""), source, title: "副本", createdAt: 5 }] }, ""));
+    const next = ((committed["results"] as { meta: { generation: number } }[])[0]?.meta.generation) ?? 0;
+    assert.equal(await readFile(join(shared(), "mirrors", LINK, "sessions", `${COPY}.g${String(next)}.jsonl`), "utf8"), whole);
+  });
 });
 
 describe("停止共享：副本的 sessions/ 列不出时不当成没有副本", { skip: POSIX_ONLY || NO_PERMISSION_BITS }, () => {

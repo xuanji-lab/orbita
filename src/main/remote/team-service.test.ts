@@ -15,7 +15,8 @@ import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./con
 import type { SshExecutor } from "./ssh-exec.ts";
 import { createInterconnectSwitch, gateExecutor } from "./interconnect-switch.ts";
 import { TeamService } from "./team-service.ts";
-import { makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
+import { callHelper, ensureHelper } from "./helper-client.ts";
+import { helperRequestOf, makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
 
 const rigs: TestRig[] = [];
 after(async () => {
@@ -861,5 +862,66 @@ describe("团队同步：那台的 team-put 回了错，不默默吞掉", { skip
     } finally {
       warned.mock.restore();
     }
+  });
+});
+
+describe("团队同步：两轮里别的 team-put 失败也留日志", { skip: POSIX_ONLY }, () => {
+  type Fake = { code: number; stdout: string; stderr: string; timedOut: boolean; spawnError: null };
+  const helperFailed: Fake = { code: 1, stdout: '{"ok": false, "error": {"code": "unreadable-file", "message": "~/.orbita-shared/team.json exists but could not be read; it was left as it is"}}\n', stderr: "", timedOut: false, spawnError: null };
+  const unreachable: Fake = { code: 255, stdout: "", stderr: "ssh: connect to host gpubox port 22: Connection timed out", timedOut: false, spawnError: null };
+
+  /** 同 alexTeam 的 Alex，只是给 gpubox 的第 n 次 team-put 换成 fake 回的那样（null = 照常） */
+  async function syncWith(fake: (nth: number) => Fake | null, before?: (setup: Awaited<ReturnType<typeof alexTeam>>) => Promise<void>): Promise<{ warns: string[]; gpuPuts: number }> {
+    const setup = await alexTeam();
+    await before?.(setup);
+    const { alex, gpu, computers } = setup;
+    const real = executor(computers, ALEX_KEY);
+    let gpuPuts = 0;
+    const exec: SshExecutor = async (request) => {
+      if (request.target === gpu.ssh && helperRequestOf(request)?.cmd === "team-put") {
+        gpuPuts += 1;
+        const faked = fake(gpuPuts);
+        if (faked !== null) return faked;
+      }
+      return real(request);
+    };
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY] });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      await svc.sync();
+      return { warns: warned.mock.calls.map((call) => String(call.arguments[0])), gpuPuts };
+    } finally {
+      warned.mock.restore();
+    }
+  }
+
+  /** labbox 上直接改了团队名：第一轮 gpubox 拿到的是旧的，第二轮要再交给它 */
+  async function renamedOnLab({ alex, lab }: Awaited<ReturnType<typeof alexTeam>>): Promise<void> {
+    const me = (await loadRemoteConfig(alex.configPath))?.hosts[0]?.me?.id;
+    assert.ok(me !== undefined);
+    const helperPath = await ensureHelper(lab.rig.exec, lab.ssh);
+    await callHelper(lab.rig.exec, lab.ssh, helperPath, { cmd: "team-edit", args: { identityId: me, keys: [ALEX_KEY], edit: { kind: "rename", name: "Lab team 2" } } });
+  }
+
+  test("第一轮 gpubox 交成了、第二轮再交时助手回了错：警告带 gpubox 与助手原话", async () => {
+    const { warns, gpuPuts } = await syncWith((nth) => (nth === 2 ? helperFailed : null), renamedOnLab);
+    assert.equal(gpuPuts, 2, "the second round went to gpubox");
+    const said = warns.find((line) => line.includes("gpubox"));
+    assert.ok(said !== undefined, JSON.stringify(warns));
+    assert.match(said, /unreadable-file/);
+    assert.match(said, /team\.json exists but could not be read/);
+  });
+
+  test("第二轮再交时 gpubox 连不上：不记警告（电脑那一行显示离线）", async () => {
+    const { warns, gpuPuts } = await syncWith((nth) => (nth === 2 ? unreachable : null), renamedOnLab);
+    assert.equal(gpuPuts, 2);
+    assert.deepEqual(warns.filter((line) => line.includes("team-put")), []);
+  });
+
+  test("第一轮 gpubox 的 team-put 回的形状不对：警告带 gpubox，这一台这一轮跳过", async () => {
+    const { warns } = await syncWith((nth) => (nth === 1 ? { code: 0, stdout: '{"ok": true, "data": {"team": null}}\n', stderr: "", timedOut: false, spawnError: null } : null));
+    const said = warns.find((line) => line.includes("gpubox"));
+    assert.ok(said !== undefined, JSON.stringify(warns));
+    assert.match(said, /形状不对/);
   });
 });
