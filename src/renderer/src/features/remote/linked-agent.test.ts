@@ -221,12 +221,16 @@ describe("经终端装的四家", () => {
     assert.match(agentInstallRemote("claude-code", "/srv/team/.claude", "/home/orbita-1a2b3c4d"), /; then CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude ~\/\.local\/bin\/claude \|\| /);
   });
 
+  test("守门：经 installerRun 拼的安装命令（四家的 agentInstallRemote、CLAUDE_INSTALL_ONLY）都不经管道交给 shell——只看这两处拼出来的；别处手写的命令（技能正文由下面一条比对、界面文案、e2e、scripts 里的说明注释）它看不到", () => {
+    for (const agent of ["claude-code", "codex", "kimi", "antigravity"] as const) assert.doesNotMatch(agentInstallRemote(agent, null, null), /\|\s*(ba|z|da)?sh\b/, `${agent}：下载不经管道交给 shell`);
+    assert.doesNotMatch(CLAUDE_INSTALL_ONLY, /\|\s*(ba|z|da)?sh\b/);
+  });
+
   test("另外三家：各自官方的那一行；Kimi、Antigravity 装好后打开它装到的那个命令，Codex 的安装脚本自己问，不再打开第二次；登录目录与它们无关", () => {
     assert.equal(agentInstallRemote("codex", null, null), `${installerRun("codex")} && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
     assert.match(installerRun("codex"), / -o \$orbita_t && sh \$orbita_t; /);
     assert.equal(agentInstallRemote("kimi", null, null), `if ${installerRun("kimi")}; then ~/.kimi-code/bin/kimi || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
     assert.equal(agentInstallRemote("antigravity", null, null), `if ${installerRun("antigravity")}; then ~/.local/bin/agy || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
-    for (const agent of ["claude-code", "codex", "kimi", "antigravity"] as const) assert.doesNotMatch(agentInstallRemote(agent, null, null), /\| *(ba)?sh\b/, `${agent}：下载不经管道交给 shell`);
     assert.equal(agentInstallRemote("codex", "/srv/team/.claude", "/home/x"), agentInstallRemote("codex", null, null));
     for (const agent of ["kimi", "antigravity"] as const) {
       assert.equal(agentInstallRemote(agent, "/srv/team/.claude", "/home/x"), agentInstallRemote(agent, null, null));

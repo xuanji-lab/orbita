@@ -1,5 +1,5 @@
 import { describe, it } from "node:test";
-import { deepStrictEqual, equal, match, ok } from "node:assert/strict";
+import { deepStrictEqual, doesNotMatch, equal, match, ok } from "node:assert/strict";
 import type { CloudProbe } from "../../../../shared/remote-setup.ts";
 import type { RunnerInstallState, RunnerSupply } from "../../../../shared/remote-agent.ts";
 import { zh } from "../../messages-zh.ts";
@@ -16,6 +16,7 @@ import {
   pickInView,
   type AgentChoiceId,
 } from "./agent-choices.ts";
+import { AGENT_INSTALLS, installerRun } from "./linked-agent.ts";
 import { applyRunnerInstall, runnerInstallOf, watchRunnerInstall } from "./runner-install-store.ts";
 import type { RunnerInstallUpdate } from "../../../../shared/remote-agent.ts";
 
@@ -237,13 +238,13 @@ describe("按「装」时交给终端的", () => {
   it("Orbita 不开终端；其他只连上去；四家各自的安装命令", () => {
     equal(agentTerminalRemote("orbita", null, null), undefined);
     equal(agentTerminalRemote("other", null, null), null);
-    const expected: Record<Exclude<AgentChoiceId, "orbita" | "other">, RegExp> = {
-      "claude-code": /^if curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash; then ~\/\.local\/bin\/claude \|\| /,
-      codex: /^curl -fsSL https:\/\/chatgpt\.com\/codex\/install\.sh \| sh && echo /,
-      kimi: /^if curl -fsSL https:\/\/code\.kimi\.ai\/kimi-code\/install\.sh \| bash; then ~\/\.kimi-code\/bin\/kimi \|\| /,
-      antigravity: /^if curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash; then ~\/\.local\/bin\/agy \|\| /,
-    };
-    for (const [id, pattern] of Object.entries(expected)) match(agentTerminalRemote(id as AgentChoiceId, null, null) ?? "", pattern, id);
+    for (const id of ["claude-code", "codex", "kimi", "antigravity"] as const) {
+      const remote = agentTerminalRemote(id, null, null) ?? "";
+      const { bin } = AGENT_INSTALLS[id];
+      const start = bin === null ? `${installerRun(id)} && echo ` : `if ${installerRun(id)}; then ${bin} || `;
+      ok(remote.startsWith(start), `${id}: ${remote}`);
+      doesNotMatch(remote, /\|\s*(ba|z|da)?sh\b/, id);
+    }
     match(agentTerminalRemote("claude-code", "/srv/team/.claude", "/home/x") ?? "", /CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude ~\/\.local\/bin\/claude /);
   });
 });
