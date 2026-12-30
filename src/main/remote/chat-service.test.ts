@@ -839,7 +839,7 @@ describe("turnStarts 的上限：裁掉了的就不算看全（真的助手、�
   const endLine = (t: number, turnId: string): string => JSON.stringify({ t, sessionId: SID, turnId, kind: "turn", error: null });
   const ask = { first: HANDOFF_SENDING_GRACE_MS / 2, second: HANDOFF_SENDING_GRACE_MS * 2 };
 
-  /** 这条会话：更早的一轮、这一笔起的那一轮（5 分钟前）、之后又起了 later 轮 */
+  /** 这条会话：更早的一轮、这一笔起的那一轮（5 分钟前发出）、之后又起了 later 轮；回发出的时刻。本机那一问的 age 在回答到了之后量，跟真的一样不比那边量的短 */
   async function ledgerWithLater(rig: Awaited<ReturnType<typeof makeChatRig>>, later: number): Promise<number> {
     const shared = join(rig.rig.home, ".orbita-shared");
     await mkdir(shared, { recursive: true, mode: 0o700 });
@@ -847,22 +847,24 @@ describe("turnStarts 的上限：裁掉了的就不算看全（真的助手、�
     const lines = [startLine(sentAt - 60_000, PRIOR), endLine(sentAt - 59_000, PRIOR), startLine(sentAt + 1_000, OURS, MINE), endLine(sentAt + 2_000, OURS)];
     for (let i = 0; i < later; i += 1) lines.push(startLine(sentAt + 10_000 + i * 100, hex(0x100 + i)), endLine(sentAt + 10_050 + i * 100, hex(0x100 + i)));
     await writeFile(join(shared, "ledger.jsonl"), `${lines.join("\n")}\n`, { mode: 0o600 });
-    return Date.now() - sentAt;
+    return sentAt;
   }
 
   for (const later of [201, 200, 199]) {
     test(`这一笔之后同一会话又起了 ${String(later)} 轮：带着请求 id 问，那一轮照样回来、认成起了；不带 id 问，裁掉了就压低 windowAge，凭 id 判也只是说不准`, async () => {
       const rig = await makeChatRig({ fakeClaudeSleep: "0" });
       try {
-        const age = await ledgerWithLater(rig, later);
+        const sentAt = await ledgerWithLater(rig, later);
         const sending = { after: PRIOR, requestId: MINE };
         const asked = await rig.chat.turnStarts(refOf(rig, SID), MINE);
+        let age = Date.now() - sentAt;
         assert.equal(asked.kind, "listed");
         if (asked.kind !== "listed") return;
         assert.equal(asked.windowAge, null, "问的那一笔哪儿都看过了");
         assert.deepEqual(asked.turns.find((turn) => turn.turnId === OURS), { turnId: OURS, notStarted: null, requestId: MINE });
         for (const at of [ask.first, ask.second]) assert.deepEqual(judgeStart(asked, sending, age + at), { kind: "started", turnId: OURS });
         const plain = await rig.chat.turnStarts(refOf(rig, SID));
+        age = Date.now() - sentAt;
         assert.equal(plain.kind, "listed");
         if (plain.kind !== "listed") return;
         assert.equal(plain.turns.length, Math.min(200, later + 2));
@@ -921,7 +923,7 @@ describe("turnStarts 的上限：裁掉了的就不算看全（真的助手、�
   test("老助手的回答（没有 windowAll，200 轮里没有这一笔）：windowAge 当 0，两问都说不准，不判没起来；新助手同样的账本凭 id 认出", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
-      const age = await ledgerWithLater(rig, 200);
+      const sentAt = await ledgerWithLater(rig, 200);
       const stripped = async (request: Parameters<typeof rig.rig.exec>[0]) => {
         if (helperRequestOf(request)?.cmd !== "turn-starts") return rig.rig.exec(request);
         const result = await rig.rig.exec({ ...request, stdin: request.stdin?.replace(`,"requestId":"${MINE}"`, "") });
@@ -932,6 +934,7 @@ describe("turnStarts 的上限：裁掉了的就不算看全（真的助手、�
       };
       const older = new RemoteChatService({ exec: stripped, loadConfig: () => Promise.resolve(rig.config), getSnapshot: () => rig.snapshot, requestSidebarSync: () => undefined });
       const answer = await older.turnStarts(refOf(rig, SID), MINE);
+      const age = Date.now() - sentAt;
       assert.equal(answer.kind, "listed");
       if (answer.kind !== "listed") return;
       assert.equal(answer.windowAge, 0);
@@ -939,6 +942,99 @@ describe("turnStarts 的上限：裁掉了的就不算看全（真的助手、�
       const sending = { after: PRIOR, requestId: MINE };
       for (const at of [ask.first, ask.second]) assert.equal(judgeStart(answer, sending, age + at).kind, "undecided");
       assert.deepEqual(judgeStart(await rig.chat.turnStarts(refOf(rig, SID), MINE), sending, age + ask.second), { kind: "started", turnId: OURS });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  /**
+   * 两道上限一起压窗口：近的那道是 near、远的是 far（都是那边的钟上距今多久），这一笔发在两者之间。
+   * 窗口取近的那道：过了宽限的第一问、第二问都说不准；取远的那道就会判成没起来
+   */
+  const MIN = 60_000;
+  const between = { near: 4 * MIN, sent: 6 * MIN, far: 10 * MIN };
+  const sendingAsk = [between.sent, between.sent + MIN];
+  const sendingOf = { after: PRIOR, requestId: MINE };
+
+  async function failedAttempts(rig: Awaited<ReturnType<typeof makeChatRig>>, youngest: number, oldestAge: number): Promise<void> {
+    const runs = join(rig.rig.home, ".orbita-shared", "runs", SID);
+    await mkdir(runs, { recursive: true, mode: 0o700 });
+    for (let i = 0; i < 21; i += 1) {
+      const turnId = hex(0x300 + i);
+      const at = new Date(youngest - (i === 20 ? oldestAge : MIN + i * 1_000));
+      await writeFile(join(runs, `${turnId}.json`), JSON.stringify({ sessionId: SID, turnId }));
+      await writeFile(join(runs, `${turnId}.err`), "claude not found (tried PATH)");
+      await utimes(join(runs, `${turnId}.json`), at, at);
+    }
+  }
+
+  async function tailFiller(age: number): Promise<string> {
+    const filler = `${JSON.stringify({ t: Date.now() - age, sessionId: SID2, turnId: "000000000001", kind: "start", by: { id: ME_ID }, cwd: "", title: "x".repeat(900) })}\n`;
+    return filler.repeat(Math.ceil((4 * 1024 * 1024 + 4096) / filler.length));
+  }
+
+  function assertBetween(answer: Awaited<ReturnType<RemoteChatService["turnStarts"]>>): void {
+    assert.equal(answer.kind, "listed");
+    if (answer.kind !== "listed") return;
+    assert.equal(answer.turns.some((turn) => turn.requestId === MINE), false);
+    for (const age of sendingAsk) {
+      assert.ok(age > HANDOFF_SENDING_GRACE_MS && age < between.far);
+      assert.equal(judgeStart(answer, sendingOf, age).kind, "undecided", `发出去 ${String(age / MIN)} 分钟的那一问：说不准，不判没起来`);
+    }
+    assert.ok(answer.windowAge !== null && answer.windowAge >= between.near - 5_000 && answer.windowAge < between.sent, `窗口取近的那道：${String(answer.windowAge)}`);
+  }
+
+  test("两道上限（attempts 20 次 + 轮数 200，不带 id 问）：这一笔起的那次在 4～10 分钟之间被裁掉——过了宽限的两问都说不准", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const now = Date.now();
+      const shared = join(rig.rig.home, ".orbita-shared");
+      await mkdir(shared, { recursive: true, mode: 0o700 });
+      const lines = [startLine(now - between.far - 30_000, PRIOR)];
+      for (let i = 0; i < 200; i += 1) lines.push(startLine(now - 2 * MIN + i * 100, hex(0x100 + i)), endLine(now - 2 * MIN + i * 100 + 50, hex(0x100 + i)));
+      await writeFile(join(shared, "ledger.jsonl"), `${lines.join("\n")}\n`, { mode: 0o600 });
+      await failedAttempts(rig, now, between.near);
+      const runs = join(shared, "runs", SID);
+      const oursAt = new Date(now - between.sent + 30_000);
+      await writeFile(join(runs, `${OURS}.json`), JSON.stringify({ sessionId: SID, turnId: OURS, requestId: MINE }));
+      await writeFile(join(runs, `${OURS}.started`), "");
+      await utimes(join(runs, `${OURS}.json`), oursAt, oursAt);
+      const answer = await rig.chat.turnStarts(refOf(rig, SID));
+      assertBetween(answer);
+      if (answer.kind === "listed") {
+        assert.equal(answer.attempts.length, 20);
+        assert.equal(answer.attempts.some((entry) => entry.turnId === OURS), false, "这一笔起的那次被 attempts 上限裁掉了");
+      }
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("两道上限（账本只读尾部 4 MiB + attempts 20 次）：这一笔的 start 在尾窗之前，窗口 4 分钟、attempts 裁到 10 分钟——过了宽限的两问都说不准", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const now = Date.now();
+      const shared = join(rig.rig.home, ".orbita-shared");
+      await mkdir(shared, { recursive: true, mode: 0o700 });
+      const head = `${startLine(now - between.sent + 30_000, OURS, MINE)}\n${endLine(now - between.sent + 31_000, OURS)}\n`;
+      await writeFile(join(shared, "ledger.jsonl"), head + (await tailFiller(between.near)), { mode: 0o600 });
+      await failedAttempts(rig, now, between.far);
+      assertBetween(await rig.chat.turnStarts(refOf(rig, SID), MINE));
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("两道上限（账本只读尾部 4 MiB + 轮数 200，不带 id 问）：尾窗盖到 10 分钟前，这一笔起的那一轮被轮数上限裁掉——过了宽限的两问都说不准", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const now = Date.now();
+      const shared = join(rig.rig.home, ".orbita-shared");
+      await mkdir(shared, { recursive: true, mode: 0o700 });
+      const lines = [startLine(now - between.near - 30_000, OURS, MINE), endLine(now - between.near - 29_000, OURS)];
+      for (let i = 0; i < 200; i += 1) lines.push(startLine(now - 2 * MIN + i * 100, hex(0x100 + i)), endLine(now - 2 * MIN + i * 100 + 50, hex(0x100 + i)));
+      await writeFile(join(shared, "ledger.jsonl"), (await tailFiller(between.far)) + `${lines.join("\n")}\n`, { mode: 0o600 });
+      assertBetween(await rig.chat.turnStarts(refOf(rig, SID)));
     } finally {
       await rig.rig.cleanup();
     }
