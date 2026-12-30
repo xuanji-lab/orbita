@@ -47,6 +47,16 @@ def opener(file, mode="r", *args, **kwargs):
         hold()
     return real_open(file, mode, *args, **kwargs)
 builtins.open = opener
+real_os_open = os.open
+os_pause, _, os_nth = pause[7:].partition("#") if pause.startswith("osopen:") else ("", "", "")
+os_seen = []
+def os_opener(path, flags, *args, **kwargs):
+    if os_pause and not held and os.path.basename(str(path)) == os_pause:
+        os_seen.append(1)
+        if len(os_seen) == int(os_nth or "1"):
+            hold()
+    return real_os_open(path, flags, *args, **kwargs)
+os.open = os_opener
 sys.argv = [helper] + sys.argv[2:]
 with real_open(helper, "r", encoding="utf-8") as handle:
     source = handle.read()
@@ -131,8 +141,8 @@ function run(cmd: string, args: Record<string, unknown>, env: Record<string, str
   return spawnHelper(["--stdin"], `${JSON.stringify({ cmd, args })}\n`, env);
 }
 
-function enrol(inviteId: string, key: string): Promise<Reply> {
-  return spawnHelper(["--enrol", inviteId], `${key}\n`);
+function enrol(inviteId: string, key: string, env: Record<string, string> = {}): Promise<Reply> {
+  return spawnHelper(["--enrol", inviteId], `${key}\n`, env);
 }
 
 function ok(reply: Reply): Record<string, unknown> {
@@ -459,6 +469,60 @@ describe("助手：撤回 team-put 加的登录行时 invites.json 读不出", {
       await writeFile(invitesJson, saved, "utf8");
       ok(await run("team-put", args));
       assert.equal(await samLines(), 1);
+    });
+  }
+});
+
+describe("助手：撤回 team-put 加的登录行与登记命令交错，撤掉的不比回执说的多", { skip: POSIX_ONLY || NO_SYMLINKS }, () => {
+  const samLines = async (): Promise<number> => (await authorized()).split("\n").filter((each) => each.startsWith(SAM_KEY)).length;
+  const dropSamLine = async (): Promise<void> => {
+    await writeFile(join(home, ".ssh", "authorized_keys"), (await authorized()).split("\n").filter((each) => !each.startsWith(SAM_KEY)).join("\n"));
+  };
+
+  test("登记命令已经拿着 invites.lock、还没看 authorized_keys 时 team-put 开始并补上 Sam 那一行，登记见它已在、不再加；team-put 失败后那一行留着", async () => {
+    const { record, inviteId } = await teamWithInvite();
+    await dropSamLine();
+    const pauseDir = join(root, "pause-enrol");
+    await mkdir(pauseDir);
+    // 第一次是启动时收拾邀请（不拿锁）读它，第二次是登记本身持着 invites.lock 改写它
+    const enrolled = enrol(inviteId, SAM_KEY, { PAUSE_AT: "osopen:authorized_keys#2", PAUSE_DIR: pauseDir });
+    const deadline = Date.now() + 30_000;
+    while (!(await exists(join(pauseDir, "paused")))) {
+      if (Date.now() > deadline) assert.fail("enrol never reached authorized_keys");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const put = run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }, { FAIL_REPLACE: "team.json" });
+    while ((await samLines()) === 0) {
+      if (Date.now() > deadline) assert.fail("team-put never added Sam's line");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await writeFile(join(pauseDir, "go"), "1");
+    const done = ok(await enrolled);
+    assert.equal(done["added"], false, "the enrolment found the line team-put had just added");
+    const reply = await put;
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.equal(await samLines(), 1, "the line the enrolment counts on stays");
+    assert.equal((await invites()).find((each) => each.id === inviteId)?.state, "used");
+  });
+
+  for (const [form, breakIt] of BROKEN_INVITES) {
+    test(`invites.json 一开始读不出（${form}），中途好过、有人登记了同一把钥、又坏了：那一行照样撤掉，回执报半截、点名 invites.json 与 authorized_keys`, async () => {
+      const { record, inviteId } = await teamWithInvite();
+      await dropSamLine();
+      const invitesJson = join(shared(), "invites.json");
+      const saved = await readFile(invitesJson, "utf8");
+      await breakIt(invitesJson);
+      const put = await pausedTeamPut({ identityId: ALEX, keys: [ALEX_KEY], team: record }, "replace:team.json", "team.json");
+      assert.equal(await samLines(), 1, "team-put added Sam's line before it stopped");
+      await rm(invitesJson);
+      await writeFile(invitesJson, saved, "utf8");
+      assert.equal(ok(await enrol(inviteId, SAM_KEY))["added"], false);
+      await breakIt(invitesJson);
+      await put.go();
+      const reply = await put.done;
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*invites\.json/, JSON.stringify(reply));
+      assert.match(reply.error?.message ?? "", /^left half-changed: [^(]*authorized_keys/, JSON.stringify(reply));
     });
   }
 });

@@ -7447,8 +7447,10 @@ def cmd_enrol(invite_id, stream):
             raise HelperError("failed", str(error))
         if result is None:
             raise HelperError("failed", "~/.ssh/authorized_keys is missing")
+        # 关上的时刻取在钥写进去之后：撤 team 命令的（Undo）认「它开始之后登记的」，这里见到的它那一行一定早于这一刻
+        closed = now_ms()
         entry["state"] = "used"
-        entry["closedAt"] = now
+        entry["closedAt"] = closed
         entry["by"] = key_type + " " + body
         entry["added"] = result[2]
         entry["uses"] = invite_merge_uses(invite_uses_of(entry), [{"by": entry["by"], "at": now, "added": result[2]}])
@@ -8689,6 +8691,20 @@ def line_text(line):
     return line.rstrip(b"\r\n")
 
 
+def invites_unreadable_as(home):
+    # invites.json 读得出：None。读不出：那一项的 lstat（设备、inode、ctime），好过又坏（换过、写过）就对不上
+    try:
+        read_entries_raw(home, "invites")
+        return None
+    except HelperError:
+        pass
+    try:
+        info = os.lstat(os.path.join(shared_dir(home), "invites.json"))
+    except OSError as error:
+        return ("lstat", error.errno)
+    return (info.st_dev, info.st_ino, info.st_ctime_ns)
+
+
 class Undo:
     # 一次 team_locked 里真改过的：条目文件按条（id）、authorized_keys 按行（team.json 是最后一笔，不记）。
     # 撤回时每一处都核对「现在还是这一次写下的样子」才换回，别人后来改过的留着
@@ -8698,12 +8714,8 @@ class Undo:
         self.later = []
         self.keys_unwritten = False
         self.started = now_ms()
-        # 开始时 invites.json 就读不出：登记命令同样读不出、登记不了，撤回时不用它也知道这期间没人登记
-        try:
-            read_entries_raw(home, "invites")
-            self.invites_unreadable = False
-        except HelperError:
-            self.invites_unreadable = True
+        # 开始时 invites.json 就读不出、撤回时那一项还是原样：登记命令同样读不出、登记不了，撤回时不用它也知道这期间没人登记
+        self.invites_broken = invites_unreadable_as(home)
 
     def commit(self):
         for action in self.later:
@@ -8788,7 +8800,7 @@ class Undo:
             unsure = False
         except HelperError:
             entries = []
-            unsure = not self.invites_unreadable
+            unsure = self.invites_broken is None or invites_unreadable_as(self.home) != self.invites_broken
         now = now_ms()
         live = set(entry["id"] for entry in entries if invite_is_live(entry, now))
         took = set(invite_clean_key(entry["by"]) for entry in entries
