@@ -549,6 +549,15 @@ describe("一次读给一个结论：快照里的内容与「读不读得出来�
     for (let i = 0; i < 400 && !condition(); i += 1) await sleep(10);
     assert.ok(condition(), what);
   }
+  /**
+   * 退订（照常的轮询随之停下）、等还在飞的那一轮落定：之后测试叫的 sync() 一定是它自己开的那一轮，读几次只算这一轮的。
+   * 不这样，sync() 会接上订阅者的定时器刚开的那一轮（它在测试数「之前」就读过了）
+   */
+  async function quiet(service: RemoteService, sub: ReturnType<typeof makeSubscriber>): Promise<void> {
+    service.unsubscribe(sub.key);
+    await service.sync();
+    assert.equal(service.subscriberCount, 0);
+  }
 
   test("修好正好落在读完、用它之前：这一轮照读到的坏的那份说（带标记、接着轮询），不推一份不带标记的空名单；第一次、第二次都这样；照常的下一轮换回真内容", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-remote-one-read-"));
@@ -569,10 +578,11 @@ describe("一次读给一个结论：快照里的内容与「读不读得出来�
         assert.equal(paused.reads() - before, 1, `${round}: one sync reads remote.json once`);
         assert.equal(synced?.configUnreadable, true, `${round}: the read that the sync used was the damaged one (${JSON.stringify(synced)})`);
         assert.deepEqual(synced?.workspaces, []);
-        if (round === "first") service.subscribe(sub.key, sub.sink);
+        service.subscribe(sub.key, sub.sink);
         await until(() => sub.pushed.at(-1)?.configUnreadable !== true && sub.pushed.at(-1)?.workspaces.length === 1, `${round}: the next ordinary round shows the repaired contents`);
         assert.ok(!sub.pushed.some(shownAsEmpty), `${round}: never an empty list without the line (${JSON.stringify(sub.pushed)})`);
         assert.equal((await service.list())?.workspaces.length, 1, `${round}: list() after the repair`);
+        await quiet(service, sub);
         await writeFile(configPath, "{ 又写坏了");
         repairNext = true;
       }
@@ -624,13 +634,16 @@ describe("一次读给一个结论：快照里的内容与「读不读得出来�
     try {
       for (const round of ["first", "second"]) {
         spoilNext = true;
+        const before = paused.reads();
         const synced = await service.sync();
+        assert.equal(paused.reads() - before, 1, `${round}: one sync reads remote.json once`);
         assert.equal(synced?.configUnreadable, undefined, `${round}: the sync used the good read`);
         assert.equal(synced?.workspaces.length, 1);
-        if (round === "first") service.subscribe(sub.key, sub.sink);
+        service.subscribe(sub.key, sub.sink);
         await until(() => sub.pushed.at(-1)?.configUnreadable === true, `${round}: the next ordinary round reads the damaged file and says so`);
         await saveRemoteConfig(configPath, CONFIG);
         await until(() => sub.pushed.at(-1)?.configUnreadable !== true && sub.pushed.at(-1)?.workspaces.length === 1, `${round}: repaired`);
+        await quiet(service, sub);
       }
     } finally {
       service.stop();
