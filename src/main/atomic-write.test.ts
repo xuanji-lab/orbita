@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RETRY_DELAYS_MS, writeTextAtomic } from "./atomic-write.ts";
 import { NO_PERMISSION_BITS } from "../shared/test-env.test-util.ts";
+import { loadRemoteConfig, saveRemoteConfig } from "./remote/config.ts";
 
 let dir = "";
 
@@ -85,5 +86,60 @@ describe("writeTextAtomic", () => {
     const file = join(dir, "secret");
     await writeTextAtomic(file, "k", { mode: 0o600, durable: true });
     assert.equal((await stat(file)).mode & 0o777, 0o600);
+  });
+
+  /** 退避的等待不真等：记下要等多久，立刻接着走 */
+  function instantWaits(): number[] {
+    const waits: number[] = [];
+    const real = globalThis.setTimeout;
+    mock.method(globalThis, "setTimeout", ((run: () => void, ms?: number) => {
+      waits.push(ms ?? 0);
+      return real(run, 0);
+    }) as typeof setTimeout);
+    return waits;
+  }
+
+  test("换上去被拒 3 次、第 4 次放开：新内容落下（次数不从退避表里取）", async () => {
+    const file = join(dir, "a.json");
+    await writeTextAtomic(file, "old\n");
+    try {
+      instantWaits();
+      const refused = refuseRename(file, 3, "EPERM");
+      await writeTextAtomic(file, "new\n");
+      assert.equal(refused.count(), 3);
+      assert.equal(await readFile(file, "utf8"), "new\n");
+    } finally {
+      restore();
+    }
+  });
+
+  test("一直被拒：放弃之前一共等了至少 1 秒（一直有人读着的那种锁要约一秒才放开）", async () => {
+    const file = join(dir, "a.json");
+    await writeTextAtomic(file, "old\n");
+    try {
+      const waits = instantWaits();
+      refuseRename(file, Number.POSITIVE_INFINITY, "EPERM");
+      await assert.rejects(writeTextAtomic(file, "new\n"));
+      const total = waits.reduce((sum, ms) => sum + ms, 0);
+      assert.ok(total >= 1000, `waited ${String(total)} ms in all (${JSON.stringify(waits)})`);
+      assert.equal(await readFile(file, "utf8"), "old\n");
+    } finally {
+      restore();
+    }
+  });
+
+  test("remote.json 经 saveRemoteConfig 写：换上去被拒 3 次、第 4 次放开，写上了（走的是这处重试，不是直接 rename）", async () => {
+    const file = join(dir, "remote.json");
+    const config = { hosts: [{ id: "h-1", name: "gpubox", ssh: "dev@example.com", claudeConfigDir: null, claudePath: null, me: null }], links: [] };
+    await saveRemoteConfig(file, { hosts: [], links: [] });
+    try {
+      instantWaits();
+      const refused = refuseRename(file, 3, "EPERM");
+      await saveRemoteConfig(file, config);
+      assert.equal(refused.count(), 3);
+      assert.deepEqual((await loadRemoteConfig(file, () => undefined))?.hosts.map((host) => host.name), ["gpubox"]);
+    } finally {
+      restore();
+    }
   });
 });
