@@ -17,7 +17,7 @@ import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
 import { localOutputs } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, pathThere, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
 
@@ -218,7 +218,7 @@ describe("产出：本机一时读不出来，互联电脑上的那份不删", {
     assert.deepEqual(await cloudFiles(linkId, S1), { names: ["a.md"], blobs: [sha("甲")] });
     await rm(a);
     await store.record(S1, userItem("都删了"));
-    await waitFor(async () => stat(filesDir(linkId, S1)).then(() => false, () => true), 8000, "files dir removed");
+    await waitFor(async () => !(await pathThere(filesDir(linkId, S1))), 8000, "files dir removed");
   });
 });
 
