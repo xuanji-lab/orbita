@@ -26,7 +26,7 @@ import {
   type TeamRole,
 } from "../../shared/remote-team.ts";
 import { isCanonicalPublicKey, isPersonId, sameSshAddress, type CloudComputerDraft, type CloudInviteRedeemResult, type CloudMember, type CloudPerson } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, refuseUnwritableConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, readWritableConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { parseShownPaths } from "./shown-paths.ts";
@@ -669,9 +669,9 @@ export class TeamService {
     }
   }
 
-  /** remote.json 在却读不出来：加入、加电脑在发给那台电脑之前就停下，不留半截 */
-  private unwritable(): Promise<{ ok: false; failure: "config-damaged"; detail: string } | null> {
-    return refuseUnwritableConfig(this.deps.configPath);
+  /** 加入、加电脑查重用的配置也出自这一次读：remote.json 在却读不出来就在发给那台电脑之前停下，不留半截 */
+  private writable(): ReturnType<typeof readWritableConfig> {
+    return readWritableConfig(this.deps.configPath);
   }
 
   /** 管理员把一个账号加进团队：那边装上团队记录（成员的钥匙随之写进去），本机记下这台、我用团队里的同一个 id */
@@ -681,10 +681,9 @@ export class TeamService {
       const stored = await this.teamOf(teamId);
       if (stored === null) return { ok: false, failure: "not-found", detail: `no team ${teamId}` };
       if (stored.me === null) return { ok: false, failure: "removed", detail: "you are not a member of this team" };
-      const unwritable = await this.unwritable();
-      if (unwritable !== null) return unwritable;
-      const config = await this.config();
-      if (config.hosts.some((host) => sameSshAddress(host.ssh, draft.ssh))) return { ok: false, failure: "duplicate", detail: `${draft.ssh} is already added` };
+      const read = await this.writable();
+      if (!read.ok) return read;
+      if (read.config.hosts.some((host) => sameSshAddress(host.ssh, draft.ssh))) return { ok: false, failure: "duplicate", detail: `${draft.ssh} is already added` };
       const computerId = newTeamComputerId();
       const hostId = newHostId();
       let reply: Reply | null;
@@ -788,18 +787,17 @@ export class TeamService {
   join(draft: CloudComputerDraft, name: string): Promise<TeamJoinResult> {
     return this.action(async () => {
       // 邀请的临时钥匙留着：修好或移走 remote.json 之后、开回互联之后同一份码还能接着用
-      const unwritable = await this.unwritable();
-      if (unwritable !== null) return unwritable;
+      const read = await this.writable();
+      if (!read.ok) return read;
       try {
-        return await this.joinInner(draft, name);
+        return await this.joinInner(read.config, draft, name);
       } finally {
         if (this.interconnect().on()) await this.deps.dropTeamInvite?.();
       }
     });
   }
 
-  private async joinInner(draft: CloudComputerDraft, name: string): Promise<TeamJoinResult> {
-    const config = await this.config();
+  private async joinInner(config: RemoteConfig, draft: CloudComputerDraft, name: string): Promise<TeamJoinResult> {
     if (config.hosts.some((host) => sameSshAddress(host.ssh, draft.ssh))) return { ok: false, failure: "duplicate", detail: `${draft.ssh} is already added` };
     const hostId = newHostId();
     const target = { id: hostId, ssh: draft.ssh };

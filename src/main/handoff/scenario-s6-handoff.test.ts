@@ -124,7 +124,7 @@ async function makeBench(): Promise<Bench> {
   const chat = new RemoteChatService({
     exec,
     loadConfig: () => Promise.resolve(config),
-    configReadable: () => Promise.resolve(true),
+    readConfig: () => Promise.resolve({ state: "ok", config }),
     getSnapshot: () => snapshot,
     requestSidebarSync: () => undefined,
     intervalMs: 30,

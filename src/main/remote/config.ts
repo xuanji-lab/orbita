@@ -368,6 +368,19 @@ export class RemoteConfigDamaged extends Error {
   }
 }
 
+/** remote.json 读不出来，什么都没发 */
+export type ConfigRefused = { ok: false; failure: "config-damaged"; detail: string };
+
+/**
+ * 先改互联电脑上的东西、再记进 remote.json 的每一步，发出第一个请求之前都从这里读：它要用的配置与「能不能写」出自同一次读（文件不在 = 空配置）；
+ * 读不出来就回 config-damaged，什么都不发。之后真写的时候又坏了，mutateRemoteConfig 照样抛 RemoteConfigDamaged
+ */
+export async function readWritableConfig(filePath: string): Promise<{ ok: true; config: RemoteConfig } | ConfigRefused> {
+  const current = await readRemoteConfig(filePath, console.warn);
+  if (current.damaged !== null || current.unparsed > 0) return { ok: false, failure: "config-damaged", detail: new RemoteConfigDamaged(current.damaged).message };
+  return { ok: true, config: current.config ?? { hosts: [], links: [] } };
+}
+
 /** updateRemoteLink：配置里没有这条关联（文件不在、这条读不出来、已经删了）。什么都没写 */
 export class LinkNotInConfig extends Error {}
 
@@ -388,16 +401,6 @@ export function onRemoteConfigWritten(filePath: string, listener: () => void): (
  * 改一条已有的关联（change 回 null = 去掉它）。这条不在配置里（文件不在、这条读不出来、已经删了）就抛 LinkNotInConfig、什么都不写：
  * 不拿一份空配置去建文件，也不把读不出来的那条当成没有。remote.json 坏着照 mutateRemoteConfig 抛 RemoteConfigDamaged
  */
-/**
- * 先改互联电脑上的东西、再记进 remote.json 的每一步，在发出第一个请求之前都经这里问一次：读不出来就回 config-damaged，什么都不发。
- * 之后真写的时候又坏了，mutateRemoteConfig 照样抛 RemoteConfigDamaged
- */
-export async function refuseUnwritableConfig(filePath: string): Promise<{ ok: false; failure: "config-damaged"; detail: string } | null> {
-  const current = await readRemoteConfig(filePath, console.warn);
-  if (current.damaged === null && current.unparsed === 0) return null;
-  return { ok: false, failure: "config-damaged", detail: new RemoteConfigDamaged(current.damaged).message };
-}
-
 export function updateRemoteLink(filePath: string, linkId: string, change: (link: RemoteLinkConfig) => RemoteLinkConfig | null): Promise<RemoteConfig> {
   return mutateRemoteConfig(filePath, (current) => {
     const link = current.links.find((candidate) => candidate.linkId === linkId);

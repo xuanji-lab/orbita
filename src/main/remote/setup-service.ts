@@ -61,7 +61,7 @@ import { AGENT_FIND, agentsFoundOf, RUNNER_LIST } from "./agent-find.ts";
 import { claudeSignedInOf } from "../../shared/remote-cli-agents.ts";
 import { signInsOf, withRosterNames } from "./sign-ins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
-import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, refuseUnwritableConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, loadRemoteConfig, mutateRemoteConfig, readWritableConfig, withRename, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import type { LineReportOutcome } from "./line-report.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -339,10 +339,10 @@ export class CloudSetupService {
 
   /** 名册被清过时按同一个 id 重新登记。查重与写入由助手在互联电脑上一把锁里做完 */
   async setName(args: CloudSetNameArgs): Promise<CloudNameResult> {
-    const refused = await refuseUnwritableConfig(this.deps.configPath);
-    if (refused !== null) return refused;
-    const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
+    const read = await readWritableConfig(this.deps.configPath);
+    if (!read.ok) return read;
+    const host = read.config.hosts.find((each) => each.id === args.computerId);
+    if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let identityId = host.me?.id ?? newPersonId();
     let person: CloudPerson | null;
     let data: unknown;
@@ -370,10 +370,10 @@ export class CloudSetupService {
 
   /** 不做核验：能 ssh 上来就是信任边界 */
   async adopt(args: CloudAdoptArgs): Promise<CloudNameResult> {
-    const refused = await refuseUnwritableConfig(this.deps.configPath);
-    if (refused !== null) return refused;
-    const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
+    const read = await readWritableConfig(this.deps.configPath);
+    if (!read.ok) return read;
+    const host = read.config.hosts.find((each) => each.id === args.computerId);
+    if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let me: CloudPerson | null;
     let data: unknown;
     try {
@@ -394,9 +394,9 @@ export class CloudSetupService {
    */
   async addNamed(args: CloudAddNamedArgs): Promise<CloudNameResult> {
     const ssh = args.draft.ssh;
-    const refused = await refuseUnwritableConfig(this.deps.configPath);
-    if (refused !== null) return refused;
-    if ((await this.config()).hosts.some((host) => sameSshAddress(host.ssh, ssh))) {
+    const read = await readWritableConfig(this.deps.configPath);
+    if (!read.ok) return read;
+    if (read.config.hosts.some((host) => sameSshAddress(host.ssh, ssh))) {
       return { ok: false, failure: "invalid", detail: `${ssh} is already added` };
     }
     let me: CloudPerson | null;

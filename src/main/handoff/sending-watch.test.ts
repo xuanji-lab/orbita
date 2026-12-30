@@ -138,7 +138,7 @@ async function makeBench(claude: "hold" | "missing"): Promise<Bench> {
   const chat = new RemoteChatService({
     exec,
     loadConfig: () => Promise.resolve(config.current),
-    configReadable: () => Promise.resolve(configReadable.current),
+    readConfig: () => Promise.resolve(configReadable.current ? { state: "ok", config: config.current } : { state: "damaged", keptAs: null, partial: config.current }),
     getSnapshot: () => snapshot,
     requestSidebarSync: () => undefined,
     intervalMs: 30,

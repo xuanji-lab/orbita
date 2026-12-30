@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteAuthor, RemoteSessionSummary, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
-import { RemoteChatService, parseTurnFailure, remoteConfigReadable } from "./chat-service.ts";
-import type { RemoteConfig } from "./config.ts";
+import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
+import { loadRemoteConfig, readRemoteConfigState, type RemoteConfig } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { POSIX_ONLY, helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
@@ -1046,27 +1046,66 @@ describe("turnStarts / turnOutcome：设置里没有那台", () => {
   const noExec = () => Promise.reject(new Error("must not connect"));
   test("remote.json 读得清楚、里面没有它 → gone；读不清楚或没给判断办法 → 当问不到，不收尾；互联关着 → 问不到、不连", async () => {
     const empty = () => Promise.resolve({ hosts: [], links: [] });
-    const readable = new RemoteChatService({ exec: noExec, loadConfig: empty, configReadable: () => Promise.resolve(true), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
+    const readable = new RemoteChatService({ exec: noExec, loadConfig: empty, readConfig: () => Promise.resolve({ state: "ok", config: { hosts: [], links: [] } }), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
     assert.equal((await readable.turnStarts(ref)).kind, "gone");
     assert.equal((await readable.turnOutcome(ref, "0123456789ab")).state, "gone");
-    const damaged = new RemoteChatService({ exec: noExec, loadConfig: empty, configReadable: () => Promise.resolve(false), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
+    const damaged = new RemoteChatService({ exec: noExec, loadConfig: empty, readConfig: () => Promise.resolve({ state: "damaged", keptAs: null, partial: { hosts: [], links: [] } }), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
     assert.equal((await damaged.turnStarts(ref)).kind, "unreachable");
     assert.equal((await damaged.turnOutcome(ref, "0123456789ab")).state, "unreachable");
-    const throwing = new RemoteChatService({ exec: noExec, loadConfig: empty, configReadable: () => Promise.reject(new Error("EACCES")), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
+    const throwing = new RemoteChatService({ exec: noExec, loadConfig: empty, readConfig: () => Promise.reject(new Error("EACCES")), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined });
     assert.equal((await throwing.turnStarts(ref)).kind, "unreachable");
     const off = new RemoteChatService({ exec: noExec, loadConfig: () => Promise.resolve(makeConfig(null)), getSnapshot: () => ({ workspaces: [] }), requestSidebarSync: () => undefined, interconnect: createInterconnectSwitch(false) });
     assert.equal((await off.turnStarts(ref)).kind, "unreachable");
   });
 
-  test("remoteConfigReadable：没有文件、好的 JSON 是读得清楚；坏了的不是", async () => {
+  test("找那台与读不读得清楚出自同一次读：没有文件、好的 JSON 里没它是 gone；坏了的、有读不出的条目、读完那一刻正好修好的都不是", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-config-readable-"));
     try {
       const path = join(dir, "remote.json");
-      assert.equal(await remoteConfigReadable(path), true);
+      let reads = 0;
+      let afterRead: (() => Promise<void>) | null = null;
+      // 不论先读的是哪一份：头一次读完就修好
+      const pause = async () => {
+        const once = afterRead;
+        afterRead = null;
+        await once?.();
+      };
+      const service = new RemoteChatService({
+        exec: noExec,
+        loadConfig: async () => {
+          reads += 1;
+          const config = await loadRemoteConfig(path, () => undefined);
+          await pause();
+          return config;
+        },
+        readConfig: async () => {
+          reads += 1;
+          const read = await readRemoteConfigState(path, () => undefined);
+          await pause();
+          return read;
+        },
+        getSnapshot: () => ({ workspaces: [] }),
+        requestSidebarSync: () => undefined,
+      });
+      const kind = async () => (await service.turnStarts(ref)).kind;
+      assert.equal(await kind(), "gone");
       await writeFile(path, JSON.stringify({ hosts: [], links: [] }));
-      assert.equal(await remoteConfigReadable(path), true);
+      assert.equal(await kind(), "gone");
       await writeFile(path, "{ not json");
-      assert.equal(await remoteConfigReadable(path), false);
+      assert.equal(await kind(), "unreachable");
+      await writeFile(path, JSON.stringify({ hosts: [{ id: "h1", ssh: "x" }] }));
+      assert.equal(await kind(), "unreachable", "an entry that does not parse may be that computer");
+      await writeFile(path, "{ not json");
+      afterRead = () => writeFile(path, JSON.stringify({ hosts: [], links: [] }));
+      reads = 0;
+      assert.equal(await kind(), "unreachable", "the read that found nothing was the damaged one");
+      assert.equal(reads, 1);
+      await writeFile(path, "{ not json");
+      afterRead = () => writeFile(path, JSON.stringify({ hosts: [], links: [] }));
+      reads = 0;
+      assert.equal(await kind(), "unreachable", "second call, same interleaving");
+      assert.equal(reads, 1);
+      assert.equal(await kind(), "gone", "after the repair a clean read without it is gone");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

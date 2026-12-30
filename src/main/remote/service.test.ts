@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import { saveRemoteConfig, type RemoteConfig } from "./config.ts";
+import { readRemoteConfigState, saveRemoteConfig, type RemoteConfig, type RemoteConfigState } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { LastSyncStore } from "./last-sync.ts";
@@ -464,6 +464,115 @@ describe("remote.json 在却读不出来：快照带 configUnreadable，修好�
     } finally {
       service.stop();
       warned.mock.restore();
+    }
+  });
+});
+
+describe("一次读给一个结论：快照里的内容与「读不读得出来」出自同一次读 remote.json", () => {
+  /** 读 remote.json 那一步之后、用它之前停一下，让 between 在这时改盘上的文件；reads 数读了几次 */
+  function pausedReads(configPath: string, between: (read: RemoteConfigState) => Promise<void>): { readConfig: () => Promise<RemoteConfigState>; reads: () => number } {
+    let reads = 0;
+    return {
+      readConfig: async () => {
+        reads += 1;
+        const read = await readRemoteConfigState(configPath, () => undefined);
+        await between(read);
+        return read;
+      },
+      reads: () => reads,
+    };
+  }
+  const shownAsEmpty = (snapshot: RemoteSnapshot | null | undefined): boolean => snapshot !== null && snapshot !== undefined && snapshot.configUnreadable !== true && snapshot.workspaces.length === 0;
+  async function until(condition: () => boolean, what: string): Promise<void> {
+    for (let i = 0; i < 400 && !condition(); i += 1) await sleep(10);
+    assert.ok(condition(), what);
+  }
+
+  test("修好正好落在读完、用它之前：这一轮照读到的坏的那份说（带标记、接着轮询），不推一份不带标记的空名单；第一次、第二次都这样；照常的下一轮换回真内容", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-one-read-"));
+    const configPath = join(dir, "remote.json");
+    await writeFile(configPath, "{ 写坏了");
+    let repairNext = true;
+    const paused = pausedReads(configPath, async (read) => {
+      if (!repairNext || read.state !== "damaged") return;
+      repairNext = false;
+      await saveRemoteConfig(configPath, CONFIG);
+    });
+    const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000, readConfig: paused.readConfig });
+    const sub = makeSubscriber();
+    try {
+      for (const round of ["first", "second"]) {
+        const before = paused.reads();
+        const synced = await service.sync();
+        assert.equal(paused.reads() - before, 1, `${round}: one sync reads remote.json once`);
+        assert.equal(synced?.configUnreadable, true, `${round}: the read that the sync used was the damaged one (${JSON.stringify(synced)})`);
+        assert.deepEqual(synced?.workspaces, []);
+        if (round === "first") service.subscribe(sub.key, sub.sink);
+        await until(() => sub.pushed.at(-1)?.configUnreadable !== true && sub.pushed.at(-1)?.workspaces.length === 1, `${round}: the next ordinary round shows the repaired contents`);
+        assert.ok(!sub.pushed.some(shownAsEmpty), `${round}: never an empty list without the line (${JSON.stringify(sub.pushed)})`);
+        assert.equal((await service.list())?.workspaces.length, 1, `${round}: list() after the repair`);
+        await writeFile(configPath, "{ 又写坏了");
+        repairNext = true;
+      }
+    } finally {
+      service.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("点开（list）那一次读到坏的、正好修好：不拿坏的那份当空名单，跟着同步的那一次读到的是修好的真内容；第一次、第二次都这样", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-one-read-"));
+    const configPath = join(dir, "remote.json");
+    await writeFile(configPath, "{ 写坏了");
+    let repairNext = true;
+    const paused = pausedReads(configPath, async (read) => {
+      if (!repairNext || read.state !== "damaged") return;
+      repairNext = false;
+      await saveRemoteConfig(configPath, CONFIG);
+    });
+    const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 60_000, heartbeatMs: 60_000, readConfig: paused.readConfig });
+    try {
+      for (const round of ["first", "second"]) {
+        const listed = await service.list();
+        assert.equal(repairNext, false, `${round}: the repair landed in the pause`);
+        assert.ok(!shownAsEmpty(listed), `${round}: not an empty list without the line (${JSON.stringify(listed)})`);
+        assert.equal(listed?.workspaces.length, 1, `${round}: the contents of the repaired file`);
+        assert.equal((await service.list())?.workspaces.length, 1, `${round}: and the next list() too`);
+        await writeFile(configPath, "{ 又写坏了");
+        repairNext = true;
+      }
+    } finally {
+      service.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("反过来：读完正好写坏，这一轮照读到的好的那份说（真内容、不带标记）；照常的下一轮读到坏的才带标记", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-one-read-"));
+    const configPath = join(dir, "remote.json");
+    await saveRemoteConfig(configPath, CONFIG);
+    let spoilNext = false;
+    const paused = pausedReads(configPath, async (read) => {
+      if (!spoilNext || read.state !== "ok") return;
+      spoilNext = false;
+      await writeFile(configPath, "{ 写坏了");
+    });
+    const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000, readConfig: paused.readConfig });
+    const sub = makeSubscriber();
+    try {
+      for (const round of ["first", "second"]) {
+        spoilNext = true;
+        const synced = await service.sync();
+        assert.equal(synced?.configUnreadable, undefined, `${round}: the sync used the good read`);
+        assert.equal(synced?.workspaces.length, 1);
+        if (round === "first") service.subscribe(sub.key, sub.sink);
+        await until(() => sub.pushed.at(-1)?.configUnreadable === true, `${round}: the next ordinary round reads the damaged file and says so`);
+        await saveRemoteConfig(configPath, CONFIG);
+        await until(() => sub.pushed.at(-1)?.configUnreadable !== true && sub.pushed.at(-1)?.workspaces.length === 1, `${round}: repaired`);
+      }
+    } finally {
+      service.stop();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });
