@@ -1,0 +1,700 @@
+/**
+ * 一条共享会话的本机日志这一轮给不出可信的答案（在 unreadableLogs 里：0 字节而那边的副本有内容、目录、读不了……）：
+ * 这一轮里关于它的任何东西都不发到互联电脑上——不传副本、不换代、不写产出清单、不去掉清单里的项、不做「修好了」的清理。
+ * 每一种开始一轮的方式（启动时对账、立即同步、定时对账、它自己的 meta / 记录变了、心跳到点重试）都走三轮。
+ * 本机这一侧按 index.ts 接（SessionStore、StatusDigestStore、localOutputsDeps、MirrorService）；互联电脑是内存里的一份，
+ * 按真助手的规矩回 mirror-* 命令，不起 sh / python3：Windows 上也跑。定时器由测试拨，钟由测试拨，不靠睡。
+ */
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadRemoteConfig, serializeRemoteConfig } from "./config.ts";
+import { MirrorService } from "./mirror.ts";
+import { localOutputs, localOutputsDeps } from "./mirror-files.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
+import { helperRequestOf } from "./test-rig.ts";
+import { StatusDigestStore } from "../session/status-digest.ts";
+import { SessionStore } from "../session/store.ts";
+import type { CloudLinkView } from "../../shared/remote-setup.ts";
+import { childSessions, type SessionMeta, type SessionRecord } from "../../shared/session.ts";
+
+type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
+type MirrorTuning = NonNullable<MirrorDeps["tuning"]>;
+
+const ME = "ab".repeat(16);
+const LINK_ID = "lk-0000000000000001";
+const CLOUD_WS = "ws-0123456789ab";
+const WS_SHARED = "0a0a0a0a-0000-4000-8000-000000000001";
+const WS_PRIVATE = "0b0b0b0b-0000-4000-8000-000000000002";
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+const S3 = "33333333-3333-4333-8333-333333333333";
+const KID = "44444444-4444-4444-8444-444444444444";
+const UNRELATED = "99999999-9999-4999-8999-999999999999";
+
+const HEARTBEAT_MS = 999_000;
+const RETRY_MS = 60_000;
+const RECONCILE_MS = 600_000;
+const TUNING: Partial<MirrorTuning> = { debounceMs: 7, maxDelayMs: 70, heartbeatMs: HEARTBEAT_MS, backoffMs: [11, 13, RETRY_MS], reconcileMs: RECONCILE_MS };
+
+// ───────────────────────── 互联电脑（内存里，按 helper.ts 的 mirror_apply / mirror-files-set 的规矩） ─────────────────────────
+
+interface CloudSession {
+  meta: Record<string, unknown>;
+  log: Buffer;
+  part: Buffer | null;
+}
+
+interface Sent {
+  cmd: string;
+  args: Record<string, unknown>;
+  body: string;
+}
+
+class FakeCloud {
+  readonly sessions = new Map<string, CloudSession>();
+  readonly files = new Map<string, unknown[]>();
+  readonly blobs = new Map<string, Map<string, Buffer>>();
+  readonly requests: Sent[] = [];
+  private generation = 1000;
+  /** 每次 mirror-push 收到、落盘之前（同步）：测试在那一刻插一件事 */
+  onPush: ((items: readonly Record<string, unknown>[]) => void) | undefined;
+
+  readonly exec: SshExecutor = async (request) => {
+    const payload = helperRequestOf(request);
+    if (payload === null) return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+    const stdin = request.stdin ?? "";
+    const body = stdin.slice(stdin.indexOf("\n") + 1);
+    this.requests.push({ cmd: payload.cmd, args: payload.args, body });
+    try {
+      const data = this.handle(payload.cmd, payload.args, body);
+      return { code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null };
+    } catch (error) {
+      const code = error instanceof CloudError ? error.code : "internal";
+      return { code: 1, stdout: `${JSON.stringify({ ok: false, error: { code, message: String(error) } })}\n`, stderr: "", timedOut: false, spawnError: null };
+    }
+  };
+
+  /** 这条副本在互联电脑上的全部：meta、日志、产出清单、每个 blob 的字节 */
+  snapshot(id: string): string {
+    const session = this.sessions.get(id);
+    const blobs = [...(this.blobs.get(id) ?? new Map<string, Buffer>())].map(([sha, bytes]) => [sha, bytes.toString("base64")]).sort();
+    return JSON.stringify({ meta: session?.meta ?? null, log: session?.log.toString("base64") ?? null, files: this.files.get(id) ?? null, blobs });
+  }
+
+  names(id: string): string[] {
+    return (this.files.get(id) ?? []).map((entry) => String(Reflect.get(entry as object, "name"))).sort();
+  }
+
+  /** 从 since 起发过的请求里，参数或正文里提到 id 的那几条 */
+  mentioning(id: string, since: number): string[] {
+    return this.requests.slice(since).filter((sent) => JSON.stringify(sent.args).includes(id) || sent.body.includes(id)).map((sent) => sent.cmd);
+  }
+
+  private handle(cmd: string, args: Record<string, unknown>, body: string): unknown {
+    if (cmd === "mirror-state") {
+      return {
+        link: { linkId: LINK_ID, cloudWorkspaceId: CLOUD_WS, ownerId: ME, client: { name: "orbita", version: "0.0.0-test" }, createdAt: 1, aliveAt: 1, running: [] },
+        targetMissing: false,
+        sessions: [...this.sessions.values()].map((session) => session.meta),
+        files: Object.fromEntries([...this.files].filter(([id]) => this.sessions.has(id))),
+        now: 1,
+      };
+    }
+    if (cmd === "mirror-push") return { results: this.push(args, Buffer.from(body, "utf8")), now: 1 };
+    if (cmd === "mirror-file-put") return this.filePut(args, body);
+    if (cmd === "mirror-files-set") return this.filesSet(args);
+    if (cmd === "comment-restore") return { restored: 0 };
+    if (cmd === "comment-collect") return { notes: [], referred: [] };
+    if (cmd === "mirror-remove") {
+      const ids = Array.isArray(args["sessionIds"]) ? (args["sessionIds"] as string[]) : [];
+      for (const id of ids) {
+        this.sessions.delete(id);
+        this.files.delete(id);
+        this.blobs.delete(id);
+      }
+      return { removed: ids, linkMissing: false, parked: [] };
+    }
+    throw new CloudError("unknown-command", cmd);
+  }
+
+  private push(args: Record<string, unknown>, data: Buffer): unknown[] {
+    const items = Array.isArray(args["items"]) ? (args["items"] as Record<string, unknown>[]) : [];
+    this.onPush?.(items);
+    let at = 0;
+    return items.map((item) => {
+      const length = Number(item["length"]);
+      const chunk = data.subarray(at, at + length);
+      at += length;
+      return this.apply(item, chunk);
+    });
+  }
+
+  private apply(item: Record<string, unknown>, chunk: Buffer): unknown {
+    const id = String(item["sessionId"]);
+    const expect = item["expect"] as { generation: number; bytes?: number; partBytes?: number };
+    const session = this.sessions.get(id);
+    const generation = session === undefined ? 0 : Number(session.meta["generation"]);
+    const committed = session?.log.length ?? 0;
+    const partBytes = session?.part?.length ?? 0;
+    const conflict = { sessionId: id, ok: false, code: "conflict", meta: session?.meta ?? null, partBytes };
+    if (expect.generation !== generation) return conflict;
+    const op = item["op"];
+    if ((op === "append" || op === "meta") && expect.bytes !== committed) return conflict;
+    if (op === "append") {
+      const meta = this.meta(item, session === undefined ? (this.generation += 1) : generation, committed + chunk.length);
+      this.sessions.set(id, { meta, log: Buffer.concat([session?.log ?? Buffer.alloc(0), chunk]), part: session?.part ?? null });
+      return { sessionId: id, ok: true, meta };
+    }
+    if (session === undefined) return conflict;
+    if (op === "meta") {
+      session.meta = { ...this.marks(session.meta, item), title: item["title"] };
+      return { sessionId: id, ok: true, meta: session.meta };
+    }
+    if (op === "stage") {
+      const offset = expect.partBytes ?? 0;
+      if (offset > partBytes) return conflict;
+      session.part = Buffer.concat([(session.part ?? Buffer.alloc(0)).subarray(0, offset), chunk]);
+      return { sessionId: id, ok: true, meta: session.meta, partBytes: session.part.length };
+    }
+    if (session.part === null || session.part.length !== expect.partBytes) return conflict;
+    const meta = this.meta(item, generation + 1, session.part.length);
+    this.sessions.set(id, { meta, log: session.part, part: null });
+    return { sessionId: id, ok: true, meta, partBytes: 0 };
+  }
+
+  private meta(item: Record<string, unknown>, generation: number, bytes: number): Record<string, unknown> {
+    const source = item["source"] as { bytes: number; anchor: string };
+    return this.marks({ sessionId: item["sessionId"], format: { name: "orbita-jsonl", version: 1 }, title: item["title"], createdAt: item["createdAt"], generation, bytes, source, changedAt: 1, syncedAt: 1 }, item);
+  }
+
+  private marks(meta: Record<string, unknown>, item: Record<string, unknown>): Record<string, unknown> {
+    const { archived: _archived, kind: _kind, referred: _referred, ...rest } = meta;
+    return { ...rest, ...(item["archived"] === true ? { archived: true } : {}), ...(item["kind"] === "chat" ? { kind: "chat" } : {}), ...(item["referred"] === true ? { referred: true } : {}) };
+  }
+
+  private filePut(args: Record<string, unknown>, body: string): unknown {
+    const id = String(args["sessionId"]);
+    if (!this.sessions.has(id)) throw new CloudError("no-copy", id);
+    const chunk = Buffer.from(body, "base64");
+    const blobs = this.blobs.get(id) ?? new Map<string, Buffer>();
+    this.blobs.set(id, blobs);
+    const sha = String(args["sha256"]);
+    const part = `${sha}.part`;
+    const offset = Number(args["offset"]);
+    const joined = Buffer.concat([(blobs.get(part) ?? Buffer.alloc(0)).subarray(0, offset), chunk]);
+    if (joined.length < Number(args["size"])) {
+      blobs.set(part, joined);
+      return { done: false, partBytes: joined.length };
+    }
+    blobs.delete(part);
+    assert.equal(createHash("sha256").update(joined).digest("hex"), sha);
+    blobs.set(sha, joined);
+    return { done: true, partBytes: joined.length };
+  }
+
+  private filesSet(args: Record<string, unknown>): unknown {
+    const id = String(args["sessionId"]);
+    if (!this.sessions.has(id)) throw new CloudError("no-copy", id);
+    const entries = Array.isArray(args["files"]) ? (args["files"] as Record<string, unknown>[]) : [];
+    if (entries.length === 0) {
+      this.files.delete(id);
+      this.blobs.delete(id);
+      return { files: [] };
+    }
+    const blobs = this.blobs.get(id) ?? new Map<string, Buffer>();
+    for (const entry of entries) if (entry["sha256"] !== null && !blobs.has(String(entry["sha256"]))) throw new CloudError("missing-blob", String(entry["id"]));
+    const keep = new Set(entries.map((entry) => String(entry["sha256"])));
+    for (const sha of [...blobs.keys()]) if (!keep.has(sha)) blobs.delete(sha);
+    this.files.set(id, entries);
+    return { files: entries };
+  }
+}
+
+class CloudError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// ───────────────────────── 本机这一侧（接法同 index.ts） ─────────────────────────
+
+interface Timer {
+  run: () => void;
+  ms: number;
+  live: boolean;
+}
+
+let root = "";
+let sessionsDir = "";
+let work = "";
+let configPath = "";
+let cloud: FakeCloud;
+let clock = 1_000_000;
+let timers: Timer[] = [];
+let views: CloudLinkView[] = [];
+let store: SessionStore;
+let digests: StatusDigestStore;
+let mirror: MirrorService;
+
+function meta(id: string, workspaceId: string | null, patch: Partial<SessionMeta> = {}): SessionMeta {
+  return {
+    id,
+    title: `会话 ${id.slice(0, 4)}`,
+    titleSource: "derived",
+    stats: null,
+    cwd: work,
+    providerId: "zai",
+    modelId: "glm-5.3",
+    thinkingLevel: "medium",
+    createdAt: 1000,
+    updatedAt: 1000,
+    workspaceId,
+    piSessionFile: null,
+    pinned: false,
+    archived: false,
+    recentQueries: [],
+    ...patch,
+  };
+}
+
+let counter = 0;
+function said(text: string): SessionRecord {
+  counter += 1;
+  return { id: `u${String(counter)}`, role: "user", content: [{ type: "text", text }], timestamp: 2000 + counter } as unknown as SessionRecord;
+}
+
+/** 一轮写了 path、回答里点了它的名：状态摘要（与上传的产出）把它算作这条会话的产出 */
+function wrote(path: string): SessionRecord[] {
+  counter += 2;
+  return [
+    { id: `a${String(counter)}`, role: "assistant", status: "complete", content: [{ type: "text", text: `写好了 ${path}` }], timestamp: 2000 + counter },
+    { id: `f${String(counter)}`, role: "file-turn", timestamp: 2000 + counter, changes: [{ path, before: { kind: "absent" }, after: { kind: "absent" }, added: 1, removed: 0 }] },
+  ] as unknown as SessionRecord[];
+}
+
+async function output(id: string, name: string, text: string): Promise<void> {
+  const path = join(work, name);
+  await writeFile(path, text);
+  for (const record of wrote(path)) await store.record(id, record);
+}
+
+const live = (): Timer[] => timers.filter((timer) => timer.live);
+
+/** 一轮跑完 = 它之后排了下一个定时器（afterRun 一定会排）；排着的不是心跳就拨它，直到只剩心跳 */
+async function settle(what: string): Promise<void> {
+  for (let fired = 0; ; fired += 1) {
+    const until = Date.now() + 20_000;
+    while (live().length === 0) {
+      if (Date.now() > until) assert.fail(`${what}: a run never finished`);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    const next = live().at(-1);
+    assert.ok(next !== undefined);
+    if (next.ms === HEARTBEAT_MS) return;
+    assert.ok(fired < 40, `${what}: still scheduling runs after ${String(fired)} (${String(next.ms)} ms)`);
+    next.live = false;
+    next.run();
+  }
+}
+
+function heartbeat(): void {
+  const beat = live().find((timer) => timer.ms === HEARTBEAT_MS);
+  assert.ok(beat !== undefined, "a heartbeat is scheduled");
+  beat.live = false;
+  beat.run();
+}
+
+/** 应用（重新）启动：新的 SessionStore、StatusDigestStore、上传服务，同 index.ts 的接法 */
+async function boot(tuning: Partial<MirrorTuning> = TUNING): Promise<void> {
+  let current: MirrorService | null = null;
+  const own = new StatusDigestStore(sessionsDir, { persistDelayMs: 1 });
+  const sessions = new SessionStore(sessionsDir, undefined, undefined, {
+    onRecordAppended: (id) => {
+      own.touch(id);
+      current?.onRecordAppended(id);
+    },
+    onLogReplaced: (id) => {
+      own.invalidate(id);
+      current?.onLogReplaced(id);
+    },
+    onLogSeeded: (id, records, logBytes) => {
+      own.seed(id, records, logBytes);
+      current?.onLogSeeded(id);
+    },
+    onRemoved: (id) => {
+      void own.remove(id);
+      current?.onRemoved(id);
+    },
+    onMetaWritten: (id) => current?.onMetaWritten(id),
+  });
+  timers = [];
+  current = new MirrorService({
+    configPath,
+    sessions,
+    writer: sessions,
+    hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
+    clientVersion: "0.0.0-test",
+    exec: cloud.exec,
+    onChange: (next) => (views = next),
+    now: () => clock,
+    timers: {
+      set: (run, ms) => {
+        const timer = { run, ms, live: true };
+        timers.push(timer);
+        return timer;
+      },
+      clear: (handle) => {
+        (handle as Timer).live = false;
+      },
+    },
+    outputs: (owner) =>
+      localOutputs(
+        localOutputsDeps(
+          own,
+          async (id) => childSessions(await sessions.list(), id),
+          async () => [work],
+          async () => (await sessions.unreadableMetas()).size > 0,
+        ),
+        owner,
+      ),
+    tuning,
+  });
+  store = sessions;
+  digests = own;
+  mirror = current;
+  await mirror.start();
+  await settle("boot");
+}
+
+async function shutdown(): Promise<void> {
+  await mirror.stop();
+  await digests.flush();
+}
+
+async function writeConfig(transformRev: number | undefined): Promise<void> {
+  await writeFile(
+    configPath,
+    serializeRemoteConfig({
+      hosts: [{ id: "cloud-a", name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null, claudePath: null, me: { id: ME, name: "Alex" } }],
+      links: [{ linkId: LINK_ID, localWorkspaceId: WS_SHARED, computerId: "cloud-a", cloudWorkspaceId: CLOUD_WS, cloudWorkspaceName: "game", ownerId: ME, linkedAt: 1, pendingUnlink: false, ...(transformRev === undefined ? {} : { transformRev }) }],
+    }),
+  );
+}
+
+beforeEach(async () => {
+  mock.method(console, "warn", () => undefined);
+  root = await realpath(await mkdtemp(join(tmpdir(), "orbita-log-gate-")));
+  sessionsDir = join(root, "sessions");
+  work = join(root, "work");
+  configPath = join(root, "remote.json");
+  await mkdir(sessionsDir, { recursive: true });
+  await mkdir(work, { recursive: true });
+  await writeConfig(3);
+  cloud = new FakeCloud();
+  clock = 1_000_000;
+  views = [];
+  await boot();
+});
+
+afterEach(async () => {
+  await shutdown();
+  await rm(root, { recursive: true, force: true });
+  mock.restoreAll();
+});
+
+const view = (): CloudLinkView | undefined => views.find((entry) => entry.linkId === LINK_ID);
+const logOf = (id: string): string => join(sessionsDir, `${id}.jsonl`);
+
+async function inSync(id: string): Promise<boolean> {
+  const local = await readFile(logOf(id)).catch(() => null);
+  const copy = cloud.sessions.get(id);
+  return local !== null && copy !== undefined && Reflect.get(copy.meta["source"] as object, "bytes") === local.length;
+}
+
+/** S1 有产出 report.md，S2 是同一工作区里好好的一条；两条都传上去了 */
+async function shared(): Promise<void> {
+  await store.ensureSession(meta(S1, WS_SHARED));
+  await store.record(S1, said("把实验整理成报告"));
+  await output(S1, "report.md", "# 报告\n");
+  await store.ensureSession(meta(S2, WS_SHARED));
+  await store.record(S2, said("二"));
+  await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+  await settle("shared");
+  assert.ok((await inSync(S1)) && (await inSync(S2)), "both copies uploaded");
+  assert.deepEqual(cloud.names(S1), ["report.md"], "the output is on the linked computer");
+  await digests.flush();
+}
+
+/**
+ * 守卫：这一轮里没有一条请求提到这条会话（参数与正文），互联电脑上它的 meta、日志、产出清单、blob 一个字节不变；
+ * 关联照常 synced、不算待同步、那一行点名它。往这一轮里加一样会给这条会话发东西、却不先问 logUntrusted 的，这里就红
+ */
+async function untouched(id: string, before: string, since: number, what: string): Promise<void> {
+  assert.deepEqual(cloud.mentioning(id, since), [], `${what}: nothing about ${id} was sent`);
+  assert.equal(cloud.snapshot(id), before, `${what}: its copy, outputs index and blobs on the linked computer are byte for byte as they were`);
+  assert.equal(view()?.state, "synced", `${what}: the link is synced (${JSON.stringify(view())})`);
+  assert.equal(view()?.pendingSessions, 0, `${what}: not counted as pending`);
+  assert.deepEqual(view()?.unreadableLogs, [id], `${what}: the line names it`);
+}
+
+const triggers: readonly (readonly [string, (round: number) => Promise<void>])[] = [
+  [
+    "启动时对账（重启）",
+    async () => {
+      await shutdown();
+      await boot();
+    },
+  ],
+  ["立即同步", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
+  [
+    "十分钟一次的对账（心跳那一轮到了对账的点）",
+    async () => {
+      clock += RECONCILE_MS;
+      heartbeat();
+    },
+  ],
+  ["它自己的 meta 变了（置顶）", async (round) => store.setPinned(S1, round % 2 === 1)],
+  ["它自己的记录变了（追加回调，日志由别处截空）", async () => mirror.onRecordAppended(S1)],
+  [
+    "心跳到了再试的点",
+    async () => {
+      clock += RETRY_MS;
+      heartbeat();
+    },
+  ],
+];
+
+describe("守卫：本机日志被截成 0 字节、那边的副本与产出都有内容——这条会话这一轮什么都不发，三轮都是；修好之后普通的一轮补上", () => {
+  for (const [how, trigger] of triggers) for (const digestKnows of [true, false]) {
+    const knows = digestKnows ? "摘要记得它有过内容" : "摘要不知道它有过内容（status.json 丢了、这一进程也没读过它：同重启后 status.json 坏了）";
+    test(`${how} · ${knows}：第一、二、三轮不发它的产出清单、不换代、不动那边的一个字节，那一行点名它；内容回来后下一次普通的一轮传上副本与新的产出`, async () => {
+      await shared();
+      const content = await readFile(logOf(S1));
+      const before = cloud.snapshot(S1);
+      await writeFile(logOf(S1), "");
+      if (!digestKnows) digests.invalidate(S1);
+      if (how === "心跳到了再试的点") {
+        const since = cloud.requests.length;
+        mirror.onRecordAppended(S1);
+        await settle("noticed");
+        await untouched(S1, before, since, "noticed");
+      }
+      for (const round of [1, 2, 3]) {
+        const since = cloud.requests.length;
+        await trigger(round);
+        await settle(`round ${String(round)}`);
+        await untouched(S1, before, since, `round ${String(round)}`);
+        assert.ok(await inSync(S2), `round ${String(round)}: the other session is in sync`);
+      }
+      const late = join(work, "late.md");
+      await writeFile(late, "后来的");
+      await writeFile(logOf(S1), Buffer.concat([content, Buffer.from(wrote(late).map((record) => `${JSON.stringify(record)}\n`).join(""))]));
+      clock += RETRY_MS;
+      heartbeat();
+      await settle("after the repair");
+      assert.ok(await inSync(S1), "the copy caught up");
+      assert.deepEqual(cloud.names(S1), ["late.md", "report.md"], "the outputs caught up, the old one kept");
+      assert.equal(view()?.unreadableLogs, undefined, "no longer named");
+    });
+  }
+
+  test("老实的新会话（日志 0 字节、那边什么都没有）：照今天的样子——不点名、不发、不算待同步；说了第一句就传", async () => {
+    await shared();
+    await store.ensureSession(meta(S3, WS_SHARED));
+    await writeFile(logOf(S3), "");
+    for (const round of [1, 2]) {
+      const since = cloud.requests.length;
+      await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await settle(`round ${String(round)}`);
+      assert.deepEqual(cloud.mentioning(S3, since), [], `round ${String(round)}: nothing sent for it`);
+      assert.equal(view()?.unreadableLogs, undefined, `round ${String(round)}: not named`);
+      assert.equal(view()?.state, "synced");
+      assert.equal(view()?.pendingSessions, 0);
+    }
+    await store.record(S3, said("第一句"));
+    await settle("first line");
+    assert.ok(await inSync(S3));
+  });
+});
+
+describe("子会话的日志被截成 0 字节（子会话没有自己的副本，从不进 unreadableLogs）：父会话的产出清单里记在它名下的一项不少", () => {
+  const rounds: readonly (readonly [string, () => Promise<void>])[] = [
+    ["父会话自己的 meta 变了", async () => store.setPinned(S1, true)],
+    ["重启（摘要重新从盘上认）", async () => (await shutdown(), await boot())],
+    ["立即同步", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
+  ];
+  test(`${rounds.map(([how]) => how).join("、")}：一次 mirror-files-set 都不发，kid.md 与它的 blob 还在；子会话的日志回来后照常`, async () => {
+    await store.ensureSession(meta(S1, WS_SHARED));
+    await store.record(S1, said("父"));
+    await output(S1, "own.md", "own");
+    await store.ensureSession(meta(KID, WS_SHARED, { parentId: S1 }));
+    await store.record(KID, said("子"));
+    await output(KID, "kid.md", "kid");
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("shared");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "own.md"]);
+    assert.equal(cloud.sessions.has(KID), false, "a child has no copy of its own: its outputs ride on the parent's index");
+    await digests.flush();
+    const content = await readFile(logOf(KID));
+    const before = cloud.snapshot(S1);
+    await writeFile(logOf(KID), "");
+    for (const [how, round] of rounds) {
+      const since = cloud.requests.length;
+      await round();
+      await settle(how);
+      assert.deepEqual(cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-files-set").map((sent) => sent.args["sessionId"]), [], `${how}: no outputs index written`);
+      assert.equal(cloud.snapshot(S1), before, `${how}: the parent's copy, index and blobs are unchanged`);
+    }
+    await writeFile(logOf(KID), content);
+    await store.setPinned(S1, false);
+    await settle("after the repair");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "own.md"]);
+  });
+});
+
+describe("同一轮里读这份日志的另外两处：被截成 0 字节时也不拿它当答案", () => {
+  test("升级清扫（看旧副本里有没有读别的会话的行）：日志是 0 字节 = 没扫成，不记 transformRev；第二轮照样；内容回来后扫完才记", async () => {
+    await shared();
+    await shutdown();
+    await writeConfig(undefined);
+    const content = await readFile(logOf(S1));
+    const before = cloud.snapshot(S1);
+    await writeFile(logOf(S1), "");
+    const since = cloud.requests.length;
+    await boot();
+    for (const round of [1, 2]) {
+      await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await settle(`round ${String(round)}`);
+      assert.equal((await loadRemoteConfig(configPath))?.links[0]?.transformRev, undefined, `round ${String(round)}: not recorded as swept`);
+      await untouched(S1, before, since, `round ${String(round)}`);
+    }
+    await writeFile(logOf(S1), content);
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("after the repair");
+    assert.equal((await loadRemoteConfig(configPath))?.links[0]?.transformRev, 3, "recorded once it was really scanned");
+    assert.equal(view()?.unreadableLogs, undefined);
+  });
+
+  test("换代暂存到一半，暂存着的那一份被原地截成 0 字节：已读的那一截不提交成新的一代；下一轮照样不换；内容回来后整份换上", async () => {
+    await shutdown();
+    await boot({ ...TUNING, pushBytes: 400 });
+    await shared();
+    const before = cloud.snapshot(S1);
+    const records = (await readFile(logOf(S1), "utf8")).split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as SessionRecord);
+    let replaced: Buffer | null = null;
+    cloud.onPush = (items) => {
+      if (replaced !== null || !items.some((item) => item["sessionId"] === S1 && item["op"] === "stage")) return;
+      replaced = readFileSync(logOf(S1));
+      writeFileSync(logOf(S1), "");
+    };
+    const since = cloud.requests.length;
+    await store.commitImportUpdate(S1, [...records, said("导入更新带来的一句")], { recentQueries: [], stats: null, updatedAt: 3000 });
+    await settle("staging");
+    assert.ok(replaced !== null, "truncated while staging");
+    const commits = (): number => cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-push" && JSON.stringify(sent.args["items"]).includes('"op":"commit"')).length;
+    for (const round of [1, 2]) {
+      if (round === 2) {
+        await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+        await settle("round 2");
+      }
+      assert.equal(commits(), 0, `round ${String(round)}: no new generation committed`);
+      assert.equal(cloud.snapshot(S1), before, `round ${String(round)}: the copy on the linked computer is as it was`);
+      assert.deepEqual(view()?.unreadableLogs, [S1], `round ${String(round)}: named`);
+      assert.equal(view()?.state, "synced");
+    }
+    cloud.onPush = undefined;
+    await writeFile(logOf(S1), replaced);
+    clock += RETRY_MS;
+    heartbeat();
+    await settle("after the repair");
+    assert.ok(await inSync(S1), "the whole replaced log is the new generation");
+    assert.equal(view()?.unreadableLogs, undefined);
+  });
+});
+
+describe("「修好了」的清理只靠修好本身：修好或移走那份读不出来的 meta 之后，心跳那一轮（没有别的改动）就清", () => {
+  test("扣下的产出（filesHeld）：子会话删了、有一份无关的 meta 读不出来 → 它名下的 kid.md 留着；修好那份 meta、只拨心跳 → kid.md 清掉", async () => {
+    await store.ensureSession(meta(UNRELATED, WS_PRIVATE));
+    await store.record(UNRELATED, said("与共享无关"));
+    const good = await readFile(join(sessionsDir, `${UNRELATED}.meta.json`), "utf8");
+    await store.ensureSession(meta(S1, WS_SHARED));
+    await store.record(S1, said("父"));
+    await output(S1, "own.md", "own");
+    await store.ensureSession(meta(KID, WS_SHARED, { parentId: S1 }));
+    await store.record(KID, said("子"));
+    await output(KID, "kid.md", "kid");
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("shared");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "own.md"]);
+    await shutdown();
+    await writeFile(join(sessionsDir, `${UNRELATED}.meta.json`), "{坏了");
+    await boot();
+    await store.remove(KID);
+    await store.setPinned(S1, true);
+    await settle("child removed");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "own.md"], "held while a meta can't be read");
+    assert.deepEqual(view()?.heldBy, [UNRELATED]);
+    await writeFile(join(sessionsDir, `${UNRELATED}.meta.json`), good);
+    const since = cloud.requests.length;
+    heartbeat();
+    await settle("heartbeat after the repair");
+    assert.deepEqual(cloud.names(S1), ["own.md"], "cleaned in the heartbeat round, nothing else changed");
+    assert.ok(cloud.requests.slice(since).some((sent) => sent.cmd === "mirror-files-set"));
+    assert.equal(view()?.heldBy, undefined);
+  });
+
+  test("扣下的收回（heldBy）：引用者自己的 meta 读不出来 → 经引用传的那份留着；移走它（连日志）、只拨心跳 → 两份都收回", async () => {
+    await store.ensureSession(meta(S1, WS_SHARED));
+    await store.record(S1, said("写的这条"));
+    await store.ensureSession(meta(S2, WS_PRIVATE));
+    await store.record(S2, said("被引用的"));
+    await mirror.openOnSend(S1, [S2]);
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("shared");
+    assert.deepEqual([...cloud.sessions.keys()].sort(), [S1, S2]);
+    await shutdown();
+    await writeFile(join(sessionsDir, `${S1}.meta.json`), "{坏了");
+    await boot();
+    for (const round of [1, 2]) {
+      await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await settle(`held ${String(round)}`);
+      assert.deepEqual([...cloud.sessions.keys()].sort(), [S1, S2], `round ${String(round)}: kept`);
+      assert.deepEqual(view()?.heldBy, [S1]);
+    }
+    await rm(join(sessionsDir, `${S1}.meta.json`));
+    await rm(logOf(S1));
+    await assert.rejects(stat(logOf(S1)));
+    heartbeat();
+    await settle("heartbeat after it was moved away");
+    assert.deepEqual([...cloud.sessions.keys()], [], "both taken back in the heartbeat round");
+    assert.equal(view()?.heldBy, undefined);
+  });
+});
+
+describe("守卫：不用助手的几条源码守门在 Windows 上也跑", () => {
+  test("heldBy 与 filesHeld 只有 hold 一处加，hold 加之前先重读读不出来的那几份", async () => {
+    const source = (await readFile(new URL("./mirror.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+    const adds = [...source.matchAll(/\.(?:filesHeld\.add|heldBy\.set)\(/g)].length;
+    assert.equal(adds, 2, "filesHeld.add 与 heldBy.set 各只出现一次");
+    const body = source.slice(source.indexOf("private async hold("), source.indexOf("private refusePaused("));
+    assert.ok(body.includes("rt.filesHeld.add(") && body.includes("rt.heldBy.set("), "两样都在 hold 里加");
+    assert.ok(body.indexOf("await this.refreshUnreadable()") < body.indexOf("rt.filesHeld.add("), "加之前先重读");
+    assert.ok(!/(?<![\w.])filesHeld\s*=|heldBy\s*=\s*new/.test(source.replace("heldBy: new Map()", "").replace("filesHeld: new Set()", "")), "没有别处整个换掉");
+  });
+
+  test("mirror.ts / mirror-files.ts 里每一处把助手回的产出清单交给 parseMirrorFilesIndex 都先认条目数组", async () => {
+    for (const name of ["./mirror.ts", "./mirror-files.ts"]) {
+      const source = (await readFile(new URL(name, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+      const calls = [...source.matchAll(/parseMirrorFilesIndex\(([^\n]*)\);/g)].map((match) => match[1] ?? "");
+      assert.ok(calls.length >= 1, name);
+      for (const argument of calls) assert.ok(/Array\.isArray\(|\{ v: 1, files: /.test(argument), `${name}：${argument}`);
+    }
+  });
+});

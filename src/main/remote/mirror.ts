@@ -43,7 +43,7 @@ import {
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { assertRegularFile, ioErrorCode, isNotFound, isReadableDir, isUnreadable, openRegularFile, type RegularFile } from "../fs-errors.ts";
+import { assertRegularFile, ioErrorCode, isEmptiedLog, isNotFound, isReadableDir, isUnreadable, openRegularFile, type RegularFile } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
 import {
   LinkNotInConfig,
@@ -267,7 +267,9 @@ async function logReadsOtherSession(path: string, bytes: number): Promise<boolea
   if (bytes <= 0) return false;
   let stream: ReturnType<typeof createReadStream>;
   try {
-    assertRegularFile(await stat(path), path);
+    const info = await stat(path);
+    assertRegularFile(info, path);
+    if (isEmptiedLog(info.size, bytes)) return null;
     stream = createReadStream(path, { start: 0, end: bytes - 1, encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of lines) {
@@ -445,6 +447,11 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
 /** 日志是 0 字节、那边的副本却有内容：同读不出来（isUnreadable 认得），这一条先不传、点名、到点再试 */
 function emptiedLog(path: string, copied: number): Error {
   return Object.assign(new Error(`${path} is empty but its copy holds ${String(copied)} bytes`), { code: "EINVAL", syscall: "read", path });
+}
+
+/** 换代暂存着的那一份（同一个句柄）在原地被截短了：同读不出来，已读的那一截不拿去换代 */
+function truncatedWhileStaging(path: string, size: number, staged: number): Error {
+  return Object.assign(new Error(`${path} shrank to ${String(size)} bytes while ${String(staged)} bytes of it were being staged`), { code: "EINVAL", syscall: "read", path });
 }
 
 function sha256(data: Buffer): string {
@@ -1809,6 +1816,14 @@ export class MirrorService {
     if (restored > 0) comments.restored();
   }
 
+  /**
+   * 这条会话的本机日志这一轮给不出可信的答案（读不出来、0 字节而那边的副本有内容……，unreadableLogs 是唯一的来源）：
+   * 关于它的什么都不发——不传副本、不换代、不写它的产出清单
+   */
+  private logUntrusted(rt: LinkRuntime, id: string): boolean {
+    return rt.unreadableLogs.has(id);
+  }
+
   /** 读不出来、这一轮先不传的（会话日志、会话的产出）：最长一档退避之后再试，只在这里定。true = 刚记上（之前不在里面） */
   private retryLater(retry: Map<string, number>, id: string): boolean {
     const fresh = !retry.has(id);
@@ -1934,6 +1949,11 @@ export class MirrorService {
         rt.unreadableOutputs.delete(id);
         continue;
       }
+      // 读得出来之后 upload 把它排进队列时又放回 filesDirty
+      if (this.logUntrusted(rt, id)) {
+        rt.filesDirty.delete(id);
+        continue;
+      }
       const local = await outputs(meta);
       this.ensureLive(rt);
       const call: FilesSyncCall = (cmd: string, args: Record<string, unknown>, body?: string) =>
@@ -1998,8 +2018,7 @@ export class MirrorService {
       if (copy !== undefined) {
         const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
         if (replaced) {
-          // 本机不会把有内容的日志写成 0 字节（只追加；导入更新至少写一个换行）：空的是被别处截断 / 占位，不拿它换掉那边好的一份
-          if (size === 0 && copy.source.bytes > 0) throw emptiedLog(this.deps.sessions.recordPath(id), copy.source.bytes);
+          if (isEmptiedLog(size, copy.source.bytes)) throw emptiedLog(this.deps.sessions.recordPath(id), copy.source.bytes);
           keep = true;
           return await this.startStaging(rt, id, meta, file, copy);
         }
@@ -2088,6 +2107,8 @@ export class MirrorService {
   private async stageStep(rt: LinkRuntime, id: string, meta: SessionMeta, staging: Staging): Promise<Step> {
     const raw = staging.offset < staging.size ? await readLines(staging.handle, staging.offset, staging.size, this.deps.tuning.pushBytes / 2) : Buffer.alloc(0);
     if (raw.length === 0 && staging.started) {
+      const now = (await staging.handle.stat()).size;
+      if (now < staging.size) throw truncatedWhileStaging(this.deps.sessions.recordPath(id), now, staging.size);
       const item: PushItem = {
         sessionId: id,
         op: "commit",

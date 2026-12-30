@@ -681,6 +681,58 @@ describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍�
   });
 });
 
+describe("StatusDigestStore：日志被截成 0 字节、而它有过内容——给上传产出的是 unknown，不是「没有产出」；状态卡照旧是空摘要", () => {
+  let dir = "";
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  for (const known of ["status.json 记着它有过内容", "只有这一进程读过它（status.json 不在了）"] as const) test(`${known}：第一、二、三次都是 unknown，状态卡是空摘要，盘上记着的不改；内容回来后回真的摘要`, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
+    const content = await readFile(log);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    const first = (await store.outputDigests([ID]))[ID];
+    assert.ok(first !== null && first !== undefined && first !== "unknown" && JSON.stringify(digestOutputs(first)).includes("/w/a.md"));
+    await store.flush();
+    const statusPath = join(dir, `${ID}.status.json`);
+    if (known === "只有这一进程读过它（status.json 不在了）") await rm(statusPath);
+    const recorded = await readFile(statusPath, "utf8").catch(() => null);
+    await writeFile(log, "");
+    const stores = known === "status.json 记着它有过内容" ? [store, new StatusDigestStore(dir, { persistDelayMs: 0 })] : [store];
+    for (const reader of stores) {
+      for (const round of [1, 2, 3]) {
+        assert.equal((await reader.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+        const shown = (await reader.digests([ID]))[ID];
+        assert.ok(shown !== null && shown !== undefined);
+        assert.deepEqual(digestOutputs(shown), [], `第 ${String(round)} 次：状态卡是空的日志的空摘要`);
+      }
+      await reader.flush();
+      assert.equal(await readFile(statusPath, "utf8").catch(() => null), recorded, "盘上记着的不被空摘要盖掉");
+    }
+    await writeFile(log, content);
+    for (const reader of stores) {
+      const back = (await reader.outputDigests([ID]))[ID];
+      assert.ok(back !== null && back !== undefined && back !== "unknown", "内容回来了");
+      assertSameDigest(back, await expectedState(dir, ID), "内容回来了");
+      await reader.flush();
+    }
+  });
+
+  test("老实的新会话：日志 0 字节、从没有过内容（没有 status.json）——是空摘要，不是 unknown", async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
+    await writeLog(dir, ID, []);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    for (const round of [1, 2]) {
+      const got = (await store.outputDigests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined && got !== "unknown", `第 ${String(round)} 次`);
+      assert.deepEqual(digestOutputs(got), []);
+    }
+    await store.flush();
+  });
+});
+
 describe("StatusDigestStore 守卫：读盘只经 refresh 一处，读失败的那一次在那里整个忘掉", () => {
   const source = readFileSync(new URL("./status-digest.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   /** 类里每个成员（两格缩进的方法签名起头）到下一个成员之前的源码 */

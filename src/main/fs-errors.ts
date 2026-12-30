@@ -66,6 +66,14 @@ export function assertRegularFile(info: Pick<Stats, "isFile" | "isDirectory">, p
   throw Object.assign(new Error(`${path} is not a regular file`), { code: info.isDirectory() ? "EISDIR" : "EINVAL", syscall: "stat", path });
 }
 
+/**
+ * 会话日志此刻是 0 字节、而知道它有过 knownBytes 字节（那边副本记着的、摘要记着的）：本机只追加、导入更新至少写一个换行，
+ * 不会把有内容的日志写成空的——是被别处截断或占位。同读不出来，不是「空」：不拿它去换掉、删掉别处记着的东西
+ */
+export function isEmptiedLog(size: number, knownBytes: number): boolean {
+  return size === 0 && knownBytes > 0;
+}
+
 declare const regular: unique symbol;
 
 /** 确认过是普通文件的句柄与那一刻的大小：只有 openRegularFile 给得出 */

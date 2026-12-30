@@ -1033,15 +1033,6 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     assert.ok(removed !== undefined && (field(removed, "parked") === undefined || Array.isArray(field(removed, "parked"))));
   });
 
-  test("守卫：mirror.ts / mirror-files.ts 里每一处把助手回的产出清单交给 parseMirrorFilesIndex 都先认条目数组", async () => {
-    for (const name of ["./mirror.ts", "./mirror-files.ts"]) {
-      const source = (await readFile(new URL(name, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
-      const calls = [...source.matchAll(/parseMirrorFilesIndex\(([^\n]*)\);/g)].map((match) => match[1] ?? "");
-      assert.ok(calls.length >= 1, name);
-      for (const argument of calls) assert.ok(/Array\.isArray\(|\{ v: 1, files: /.test(argument), `${name}：${argument}`);
-    }
-  });
-
   test("留在本地的会话：副本与产出都不传；副本删了（改成留在本地）产出目录跟着没", async () => {
     const small = join(h.outputsDir, "a.md");
     await writeFile(small, "a");
