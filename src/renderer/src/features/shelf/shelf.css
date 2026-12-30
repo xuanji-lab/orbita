@@ -1,0 +1,387 @@
+/*
+ * 档案书架原型（design-file-shelf.md，交互 2026-12-30 用户确认，视觉数值待定）：
+ * 一层底 + 浮在底上的卡。侧栏直接在底上；打开的卡等分剩余宽度，每张卡左上角一只标签耳朵；
+ * 卡的附页（状态卡）贴在卡右边；面板卡插在卡与书架之间；书架永远贴着窗口右边。
+ * 卡片沿用原来对话井的面（--color-bg-panel / --radius-xl / --shadow-composer）。没有新的字族、字重、字距。
+ */
+
+/* —— 卡片区：原来的整块井拆成一张张卡，井自己透明（压过 :root .pane 的实色） —— */
+:root .pane[data-desk] {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+  min-height: 0;
+}
+
+.card-unit {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.card {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  background: var(--color-bg-panel);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-composer);
+}
+
+/* 耳朵长在左上角：那只角不再圆，耳朵与卡连成一张 */
+.card[data-eared] {
+  border-top-left-radius: 0;
+}
+
+.card-body {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+.card-body > .pane-main {
+  flex: 1 1 0;
+}
+
+/* 第二张卡（辅助对话）：与主卡之间一道底的缝 */
+.side-card {
+  margin-left: var(--space-3);
+}
+
+.side-card .card-body > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* —— 标签耳朵：骑在卡的上沿，住进工具栏那一行的下半截（原来会话胶囊的位置） —— */
+.card-ear {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  max-width: calc(100% - 2 * var(--titlebar-control) - var(--space-8));
+  height: var(--control-height-md);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-3);
+  background: var(--color-bg-panel);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  /* 顶上一截工作区色（书脊顶上同一种色）；不在工作区里的会话没有 */
+  box-shadow: inset 0 var(--space-0-5) 0 var(--tag, transparent);
+  color: var(--color-text-secondary);
+}
+
+/* 耳朵右侧的斜边（档案标签的样子），与卡同色 */
+.card-ear::after {
+  content: "";
+  position: absolute;
+  left: calc(100% - 1px);
+  bottom: 0;
+  width: var(--space-4);
+  height: 100%;
+  background: var(--color-bg-panel);
+  clip-path: polygon(0 0, 0 100%, 100% 100%);
+}
+
+.card-ear-icon {
+  flex: none;
+}
+
+.card-ear-title {
+  min-width: 0;
+}
+
+/* 没选中的那张卡（开了辅助对话时）：耳朵的字退一档 */
+.card-unit:not([data-focused]) .card-ear-title {
+  color: var(--color-text-secondary);
+}
+
+.card-ear-pop {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  z-index: var(--z-popover);
+  width: max-content;
+  max-width: 420px;
+  height: var(--control-height-md);
+  background: var(--color-bg-panel);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+}
+
+.card-ear-pop .cap-hov {
+  visibility: visible;
+}
+
+/* 右上角「收起」「关闭」：也在卡的上沿之上，和耳朵同一行 */
+.card-acts {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--space-0-5));
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+
+/* —— 附页：夹在卡右边的纸，左缘塞在卡下面一点 —— */
+.card-paper {
+  position: relative;
+  z-index: 0;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-left: calc(-1 * var(--space-2));
+  padding-top: var(--space-3);
+}
+
+.cs-host[data-paper] {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  align-items: stretch;
+}
+
+.cs-host[data-paper="column"] .cs-card {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* 卡太窄放不下附页：附页不占列，开着时浮在卡的右上角（压在卡上） */
+.card-paper:has(> .cs-host[data-paper="float"]) {
+  z-index: 2;
+}
+
+.cs-host[data-paper="float"] {
+  flex: 1 1 auto;
+}
+
+/* 附页列塞在卡下 space-2，再往里 space-1：浮卡离卡右缘 12，同原来浮在对话区里的位置 */
+.cs-host[data-paper="float"] .cs-card {
+  position: absolute;
+  top: 0;
+  right: var(--space-1);
+  max-height: calc(100% - var(--space-3));
+}
+
+/* —— 面板卡：原来与对话井连成一块、隔一条竖线；现在是独立的一张卡 —— */
+.pane[data-desk] .right-panel-slot {
+  border-left: 0;
+  border-radius: var(--radius-xl);
+  background: var(--color-bg-panel);
+  box-shadow: var(--shadow-composer);
+  transition:
+    width 0.2s ease,
+    margin-left 0.2s ease;
+}
+
+.pane[data-desk] .right-panel-slot.open {
+  margin-left: var(--space-3);
+  border-left-width: 0;
+}
+
+/* —— 书架：贴着窗口右边，右图标条在它左边 —— */
+.shelf {
+  position: relative;
+  flex: none;
+  height: 100%;
+  /* 与右图标条之间 12：右图标条的 margin-right（rail-end − space-3）+ .layer 的 gap + 这里 = SHELF_EDGE − .layer 右边距 */
+  margin-left: var(--space-2);
+}
+
+.shelf-row {
+  position: relative;
+  height: 100%;
+}
+
+.spine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  transform: translateX(var(--x));
+  transition:
+    transform var(--duration-enter) var(--ease-out-quint),
+    translate var(--duration-hover) var(--ease-standard);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0 0 var(--space-2);
+  overflow: hidden;
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+/* 指到的那本往左探出 8 px（SPINE_PEEK_PX），其他不动 */
+.spine:hover,
+.spine:focus-visible {
+  translate: calc(-1 * var(--space-2)) 0;
+}
+
+.spine-tag {
+  flex: none;
+  align-self: stretch;
+  height: var(--space-1-5);
+  background: var(--tag, var(--color-border-strong));
+}
+
+.spine-icon {
+  flex: none;
+}
+
+/* 竖排标题：中文直排，英文同样转 90°、从上往下读；写不下截断加省略号 */
+.spine-title {
+  flex: 0 1 auto;
+  min-height: 0;
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+
+.spine-fill {
+  flex: 1 1 auto;
+}
+
+.spine-mark {
+  flex: none;
+}
+
+/* 一条线：灰的档案本体，顶上一截标签色；状态标记压在线上 */
+.shelf[data-tier="line"] .spine {
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--color-border-strong);
+}
+
+.shelf[data-tier="line"] .spine-tag {
+  height: var(--space-8);
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+}
+
+.shelf[data-tier="line"] .spine-mark {
+  position: absolute;
+  bottom: var(--space-2);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--color-bg-panel);
+  border-radius: var(--radius-pill);
+}
+
+.shelf-more {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translateX(var(--x));
+  height: var(--control-height-xs);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-panel);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.shelf-more[aria-expanded="true"] {
+  background: var(--color-bg-active);
+}
+
+.shelf-peek,
+.shelf-list {
+  position: absolute;
+  z-index: var(--z-popover);
+  background: var(--color-bg-panel);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+}
+
+.shelf-peek {
+  width: 240px;
+  padding: var(--space-2-5) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  pointer-events: none;
+  animation: pane-pop-in var(--duration-enter) var(--ease-out-quint);
+}
+
+.shelf-peek-title {
+  font-size: var(--font-size-base);
+  color: var(--color-text-primary);
+}
+
+.shelf-peek-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.shelf-peek-time {
+  color: var(--color-text-tertiary);
+}
+
+.shelf-dot {
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--tag, var(--color-border-strong));
+}
+
+.shelf-list {
+  top: calc(var(--control-height-xs) + var(--space-1));
+  right: 0;
+  width: 300px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: var(--space-1);
+}
+
+.shelf-list-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.shelf-list-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+/* 翻页时插回书架的那张克隆卡：钉在原位，盖在别的卡上 */
+.turn-ghost {
+  z-index: var(--z-float);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spine {
+    transition: none;
+  }
+}

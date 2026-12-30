@@ -821,6 +821,17 @@ export const en = {
     sizeSmall: "Shrink",
   },
 
+  /** 档案书架原型：会话卡的标签耳朵与右上角两键、书架的书脊与「+N」 */
+  shelf: {
+    collapse: "Put back on the shelf",
+    close: "Close",
+    shelfLabel: "Shelf",
+    more: (n: number) => `+${n}`,
+    moreTitle: (n: number) => `${n} more not on the shelf`,
+    lastActive: (when: string) => `Last active ${when}`,
+    noStatus: "Nothing new",
+  },
+
   rowStatus: {
     pinned: "Pinned",
     subRunning: "Sub-session running",

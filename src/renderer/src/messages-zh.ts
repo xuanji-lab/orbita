@@ -740,6 +740,16 @@ export const zh: Messages = {
     sizeSmall: "缩小",
   },
 
+  shelf: {
+    collapse: "收起",
+    close: "关闭",
+    shelfLabel: "书架",
+    more: (n: number) => `+${n}`,
+    moreTitle: (n: number) => `还有 ${n} 条没摆上书架`,
+    lastActive: (when: string) => `最后活动 ${when}`,
+    noStatus: "没有新动静",
+  },
+
   rowStatus: {
     pinned: "已置顶",
     subRunning: "子会话运行中",
