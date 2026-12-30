@@ -5,7 +5,7 @@
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
@@ -270,6 +270,70 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
     assert.ok(left[0]?.startsWith(AGENT));
     const titleFile = JSON.parse(await readFile(join(shared(), "titles.json"), "utf8")) as { titles: { sessionId: string }[] };
     assert.equal(titleFile.titles.some((entry) => entry.sessionId === MINE), false);
+  });
+
+  test("~/.claude/projects 是悬空软链：删、改名两次都拒（点名 ~/.claude/projects），不回 not-found、不进 deleted/，问它在不在回 unreadable；放回后照常删", async () => {
+    const projects = join(home, ".claude", "projects");
+    await rename(projects, `${projects}.saved`);
+    await symlink(join(home, "nowhere", "projects"), projects);
+    for (const round of [1, 2]) {
+      const reply = await run("session-delete", { identityId: ME, sessionId: MINE });
+      failed(reply, "unreadable-file");
+      assert.match(reply.error?.message ?? "", /~\/\.claude\/projects exists but could not be read/, `call ${String(round)}`);
+      failed(await run("session-rename", { identityId: ME, sessionId: MINE, title: "新名字" }), "unreadable-file");
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable");
+      assert.equal(listed["unreadableMore"], true, "the listing says it is not complete");
+    }
+    await rm(projects);
+    await rename(`${projects}.saved`, projects);
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+    assert.equal((await readdir(join(shared(), "deleted"))).length, 1);
+  });
+
+  test("~/.claude/projects 下那个目录是悬空软链：两次 list 都不默默少列（unreadableMore）、问它回 unreadable；放回后列出", async () => {
+    const folder = projectDir();
+    const saved = join(home, "saved-project");
+    await rename(folder, saved);
+    await symlink(join(home, "nowhere", "-srv-ws"), folder);
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+      assert.equal(listed["unreadableMore"], true, `call ${String(round)}`);
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable");
+    }
+    await rm(folder);
+    await rename(saved, folder);
+    const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+    assert.equal("unreadableMore" in listed, false);
+    assert.equal((listed["probed"] as Record<string, string>)[MINE], "present");
+    assert.ok((await titles()).has(MINE));
+  });
+
+  test("满三十天时 ~/.claude/projects 是悬空软链（看不清别处还有没有这条）：两次调用都不删那一份、改过的名字留着；放回后下一次照常删、名字一起清", async () => {
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "要被删的" }));
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+    const [folder] = await readdir(join(shared(), "deleted"));
+    const path = join(shared(), "deleted", folder ?? "", "deleted.json");
+    const manifest = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    await writeJson(path, { ...manifest, deletedAt: Date.now() - 30.01 * DAY });
+    const projects = join(home, ".claude", "projects");
+    await rename(projects, `${projects}.saved`);
+    await symlink(join(home, "nowhere", "projects"), projects);
+    const named = async (): Promise<boolean> => {
+      const file = JSON.parse(await readFile(join(shared(), "titles.json"), "utf8")) as { titles: { sessionId: string }[] };
+      return file.titles.some((entry) => entry.sessionId === MINE);
+    };
+    for (const round of [1, 2]) {
+      ok(await run("whoami", { identityId: ME }));
+      assert.equal((await readdir(join(shared(), "deleted"))).length, 1, `call ${String(round)}: the folder waits`);
+      assert.equal(await named(), true, `call ${String(round)}: the title stays`);
+    }
+    await rm(projects);
+    await rename(`${projects}.saved`, projects);
+    ok(await run("whoami", { identityId: ME }));
+    assert.deepEqual(await readdir(join(shared(), "deleted")), []);
+    assert.equal(await named(), false);
   });
 
   test("挪回来：只有开它的人；原处已经有东西时拒；挪回来之后列表里又有它、改过的名字还在", async () => {

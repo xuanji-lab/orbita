@@ -7,7 +7,7 @@ import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
@@ -493,5 +493,42 @@ describe("助手：撤回只留这一次进行当中别人登记的同一把钥�
     const reply = await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }, { FAIL_REPLACE: "team.json" });
     assert.equal(reply.ok, false, JSON.stringify(reply));
     assert.equal(await authorized(), before, "the line this command added is undone; the old enrolment does not keep it");
+  });
+});
+
+describe("助手：整份写 JSON 时换不上去，不留 .tmp-<pid>", { skip: POSIX_ONLY }, () => {
+  /** 一棵目录下所有名字里带 .tmp- 的 */
+  async function temps(dir: string): Promise<string[]> {
+    const out: string[] = [];
+    const walk = async (at: string): Promise<void> => {
+      for (const entry of await readdir(at, { withFileTypes: true })) {
+        if (entry.name.includes(".tmp-")) out.push(join(at, entry.name));
+        if (entry.isDirectory()) await walk(join(at, entry.name));
+      }
+    };
+    await walk(dir);
+    return out;
+  }
+
+  test("people.json（write_json_file）与 link.json（write_private_json）：两次换不上都失败、原件不动、没有临时文件；不再注入时照常写成", async () => {
+    ok(await run("name-set", { identityId: ALEX, name: "Alex", keys: [ALEX_KEY] }));
+    const people = await readFile(join(shared(), "people.json"), "utf8");
+    for (const _round of [1, 2]) {
+      const reply = await run("name-set", { identityId: SAM, name: "Sam", keys: [SAM_KEY] }, { FAIL_REPLACE: "people.json" });
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.equal(await readFile(join(shared(), "people.json"), "utf8"), people);
+      assert.deepEqual(await temps(shared()), []);
+    }
+    ok(await run("name-set", { identityId: SAM, name: "Sam", keys: [SAM_KEY] }));
+    const dir = join(home, "ws");
+    await mkdir(dir, { recursive: true });
+    const ws = ok(await run("workspace-add", { identityId: ALEX, dir, name: "ws" }))["id"] as string;
+    const link = { identityId: ALEX, linkId: "lk-0123456789abcdef", cloudWorkspaceId: ws };
+    for (const _round of [1, 2]) {
+      const reply = await run("mirror-link", link, { FAIL_REPLACE: "link.json" });
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.deepEqual(await temps(shared()), []);
+    }
+    assert.equal(ok(await run("mirror-link", link))["created"], true);
   });
 });

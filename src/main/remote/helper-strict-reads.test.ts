@@ -5,7 +5,7 @@
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
@@ -381,6 +381,83 @@ describe("删发起会话时 subs.json 读不出：拒（unreadable-file），�
       assert.ok(!(await exists(join(home, ".claude", "projects", "-ws", `${MINE}.jsonl`))), "a session no agent started is deleted as before");
     });
   }
+
+  /** agent/ 换成指到不存在处的软链（原来的挪开）；回「放回去」 */
+  async function danglingAgent(): Promise<() => Promise<void>> {
+    const agent = join(shared(), "agent");
+    await rename(agent, `${agent}.saved`);
+    await symlink(join(home, "nowhere", "agent"), agent);
+    return async () => {
+      await rm(agent);
+      await rename(`${agent}.saved`, agent);
+    };
+  }
+
+  test("agent/ 是悬空软链：两次删那条子会话都拒（点名 agent/），一样都不进 deleted/；放回后按子会话拒（随发起会话一起删）", async () => {
+    const { subFile } = await parentWithSub();
+    const repair = await danglingAgent();
+    for (const round of [1, 2]) {
+      assert.match(failed(await run("session-delete", { identityId: ME, sessionId: SUB }), "unreadable-file"), /~\/\.orbita-shared\/agent\/ exists/, `call ${String(round)}`);
+      assert.ok(await exists(subFile), "the sub-session stays");
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), [], "nothing went into deleted/");
+    }
+    failed(await run("session-rename", { identityId: ME, sessionId: MINE, title: "新名字" }), "unreadable-file");
+    await repair();
+    assert.match(failed(await run("session-delete", { identityId: ME, sessionId: SUB }), "invalid"), /sub-session/);
+    assert.ok(await exists(subFile));
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "新名字" }));
+  });
+
+  test("agent/ 是悬空软链：list 照样成功，两次都说 agent/ 读不出（subsUnreadable、unreadableMore），不默默少列；放回后发起会话列回来、不再带", async () => {
+    await parentWithSub();
+    const repair = await danglingAgent();
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME }));
+      assert.deepEqual(listed["subsUnreadable"], ["agent/"], `call ${String(round)}`);
+      assert.equal(listed["unreadableMore"], true, "the client is told the listing is not complete");
+      const probed = ok(await run("list", { identityId: ME, probe: [PARENT] }))["probed"] as Record<string, string>;
+      assert.equal(probed[PARENT], "unreadable", "the parent is not reported gone");
+    }
+    await repair();
+    const listed = ok(await run("list", { identityId: ME, probe: [PARENT] }));
+    assert.equal("subsUnreadable" in listed, false);
+    assert.equal("unreadableMore" in listed, false);
+    const sessions = (listed["workspaces"] as { sessions: { id: string }[] }[]).flatMap((each) => each.sessions.map((session) => session.id));
+    assert.ok(sessions.includes(PARENT), JSON.stringify(sessions));
+    assert.equal((listed["probed"] as Record<string, string>)[PARENT], "present");
+  });
+
+  test("agent/<发起会话> 是悬空软链：删它点名它的 session.json、删子会话点名它的 subs.json，两次都拒；放回后按子会话拒", async () => {
+    const { subFile } = await parentWithSub();
+    const dir = join(shared(), "agent", PARENT);
+    await rename(dir, `${dir}.saved`);
+    await symlink(join(home, "nowhere", PARENT), dir);
+    for (const round of [1, 2]) {
+      assert.match(failed(await run("session-delete", { identityId: ME, sessionId: PARENT }), "unreadable-file"), new RegExp(`agent/${PARENT}/session\\.json`), `call ${String(round)}`);
+      assert.match(failed(await run("session-delete", { identityId: ME, sessionId: SUB }), "unreadable-file"), new RegExp(`agent/${PARENT}/subs\\.json`), `call ${String(round)}`);
+      assert.ok(await exists(subFile));
+    }
+    await rm(dir);
+    await rename(`${dir}.saved`, dir);
+    assert.match(failed(await run("session-delete", { identityId: ME, sessionId: SUB }), "invalid"), /sub-session/);
+  });
+
+  test("发起会话的 log.jsonl 是悬空软链：两次 list 都把它记进 unreadable、问它回 unreadable，不默默少列；放回后列出", async () => {
+    await parentWithSub();
+    const log = join(shared(), "agent", PARENT, "log.jsonl");
+    await rename(log, `${log}.saved`);
+    await symlink(join(home, "nowhere", "log.jsonl"), log);
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [PARENT] }));
+      assert.ok((listed["unreadable"] as string[] | undefined)?.includes(PARENT), `call ${String(round)}: ${JSON.stringify(listed["unreadable"])}`);
+      assert.equal((listed["probed"] as Record<string, string>)[PARENT], "unreadable");
+    }
+    await rm(log);
+    await rename(`${log}.saved`, log);
+    const listed = ok(await run("list", { identityId: ME, probe: [PARENT] }));
+    assert.equal("unreadable" in listed, false);
+    assert.equal((listed["probed"] as Record<string, string>)[PARENT], "present");
+  });
 
   test("停发起会话、开它的下一轮、列表：读不出就说读不出，不当成一条子会话都没有", async () => {
     const { subsJson } = await parentWithSub();
