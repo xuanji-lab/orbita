@@ -113,6 +113,7 @@ import { Updater } from "./updater/service.ts";
 import { registerUpdaterIpc } from "./updater/ipc.ts";
 import { GitHubClient } from "./updater/github-client.ts";
 import { applyEnvProxy, electronGitHubTransport } from "./updater/github-net.ts";
+import { detectMacSignature } from "./updater/mac-signature.ts";
 import { createRecentReleases } from "./updater/recent-releases.ts";
 import { applyNativeTheme, registerSettingsIpc } from "./settings/ipc.ts";
 import { SettingsStore } from "./settings/store.ts";
@@ -2351,16 +2352,25 @@ void app.whenReady().then(async () => {
   powerMonitor.on("resume", () => void automationScheduler.tick().catch(() => undefined));
 
   /*
-   * 自动更新（Windows NSIS + GitHub Releases，见 main/updater/）：只有打包好的 Windows 应用才接线
-   * （macOS 包未签名公证、装不上，界面说「暂不支持」），
-   * 启动 10s 后首查 + 每 4h 一次 + 设置页的手动检查；autoDownload=false，下载与安装都由
-   * 用户那一下触发。beforeInstall 注入 agentHost.dispose——安装程序要替换应用文件，
-   * agent utility 进程是同一个 electron.exe，压着文件会让 NSIS 静默安装失败；
-   * 下面的 before-quit 里还有同一条 dispose，重入幂等。
+   * 自动更新（Windows 走 NSIS、macOS 走 Squirrel.Mac，更新源都是 GitHub Releases，见 main/updater/）：
+   * 打包好的 Windows 应用，以及**用固定证书签名的 macOS 包**，接线完整的检查 / 下载 / 安装；
+   * ad-hoc 签名的 macOS 包只检查与提醒（它的签名要求每次打包都变，装不上新版本，判定见
+   * main/updater/mac-signature.ts）。启动 10s 后首查 + 每 4h 一次 + 设置页的手动检查；
+   * autoDownload=false，下载与安装都由用户那一下触发。beforeInstall 注入 agentHost.dispose——
+   * 安装程序要替换应用文件，agent utility 进程是同一个 electron.exe，压着文件会让 NSIS 静默
+   * 安装失败；下面的 before-quit 里还有同一条 dispose，重入幂等。
+   *
+   * 签名判定先 await、再构造更新器：第一份快照里的 support 就是定论，不会先按「只提醒」
+   * 广播一次再改口。它只在打包的 macOS 上跑一次 codesign（10–20ms），读不到按 ad-hoc，永不 reject。
    */
   const updater = new Updater({
     packaged: app.isPackaged,
     platform: process.platform,
+    macSignature: await detectMacSignature({
+      packaged: app.isPackaged,
+      platform: process.platform,
+      execPath: process.execPath,
+    }),
     version: app.getVersion(),
     beforeInstall: () => agentHost.dispose(),
     github,

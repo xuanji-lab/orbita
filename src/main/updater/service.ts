@@ -1,9 +1,10 @@
 /**
  * 自动更新（electron-updater + GitHub Releases）。
  *
- * **门控**：Windows 打包应用开放完整自动更新；macOS 打包应用只开放 `notify-only`
- * （检查、提醒、看说明、去 Release 下载，不下载、不安装）。dev 与其他平台不接线，
- * 检查只会往日志里灌网络错误。
+ * **门控**：打包好的 Windows 应用与用固定证书签名的 macOS 包开放完整自动更新；ad-hoc 签名的
+ * macOS 包只开放 `notify-only`（检查、提醒、看说明、去 Release 下载，不下载、不安装——它的
+ * 签名要求每次打包都变，装不上新版本）。dev 与其他平台不接线，检查只会往日志里灌网络错误。
+ * macOS 落在哪一档由启动时的一次签名判定决定（mac-signature.ts），构造时传进来。
  *
  * **更新源**：owner/repo 仍以 `package.json` 的 `build.publish` 为唯一真源；但读取方式
  * 换成了 GitHub REST API + 发布资产端点（`github-api-provider.ts`）。原因是 electron-updater
@@ -44,6 +45,7 @@ import { builtinNotes } from "./builtin-notes.ts";
 import { failureKindOf } from "./failure.ts";
 import { GitHubApiProvider } from "./github-api-provider.ts";
 import type { GitHubClient } from "./github-client.ts";
+import type { MacSignatureStability } from "./mac-signature.ts";
 import { appNotesOf } from "./notes.ts";
 import { publishTarget, releasesUrl } from "./releases-url.ts";
 import { installResilientDownload } from "./resilient-executor.ts";
@@ -57,8 +59,13 @@ const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 export interface UpdaterOptions {
   /** 能不能检查；下载与安装是否可用另由各自的 supported 闸门决定（见 state.ts 的 updateSupport） */
   packaged: boolean;
-  /** process.platform：win32 完整更新，darwin 仅提醒，其余不接线 */
+  /** process.platform：win32 完整更新，darwin 看签名，其余不接线 */
   platform: string;
+  /**
+   * macOS 包的签名要求稳不稳定（mac-signature.ts 的 detectMacSignature，启动时判定一次）：
+   * stable 才走完整的下载与安装，adhoc 只提醒。非 macOS 与 dev 下这个值不参与判定。
+   */
+  macSignature: MacSignatureStability;
   /** 当前应用版本（app.getVersion()），界面「当前版本」那一行用它 */
   version: string;
   /** 安装前的收尾：把 agent utility 进程收掉（见文件头） */
@@ -115,7 +122,7 @@ export class Updater {
   private cancelHandled = false;
 
   constructor(options: UpdaterOptions) {
-    this.support = updateSupport(options.packaged, options.platform);
+    this.support = updateSupport(options.packaged, options.platform, options.macSignature);
     this.version = options.version;
     this.beforeInstall = options.beforeInstall;
     this.github = options.github;
@@ -207,7 +214,7 @@ export class Updater {
     }, CHECK_INTERVAL_MS);
     console.info(
       this.support === "notify-only"
-        ? `[更新] 已接线（仅检查与提醒，当前版本 ${this.version}；不自动下载或安装）`
+        ? `[更新] 已接线（仅检查与提醒，当前版本 ${this.version}；这个包是 ad-hoc 签名，装不上新版本，不自动下载或安装）`
         : `[更新] 自动更新已接线（当前版本 ${this.version}，自动下载关闭）`,
     );
   }
@@ -276,7 +283,10 @@ export class Updater {
   install(): void {
     if (this.support !== "supported" || this.state.kind !== "downloaded") return;
     this.installing = true;
-    // 先收掉 agent utility 进程，再让安装程序动手：NSIS 会等父进程退出后才替换文件
+    // 先收掉 agent utility 进程，再让安装程序动手：NSIS 会等父进程退出后才替换文件，
+    // macOS 上 Squirrel.Mac 同样是退出后才换 .app——两边都先把 utility 进程收干净。
+    // （macOS 上这一步不是立刻退出：electron-updater 先让 Squirrel 从它的本地代理把已下好的
+    // 包再取一遍、校验签名，然后才退出安装；期间窗口还在，agent 已经收掉了。）
     this.beforeInstall();
     console.info("[更新] 退出并安装");
     // 延后一拍：让 install 的 IPC 回执先发回 renderer，再收进程

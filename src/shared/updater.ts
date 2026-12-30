@@ -14,18 +14,19 @@
  *   updater:install   退出并安装已下载的更新（quitAndInstall）
  *   updater:state     主进程 → renderer 的状态广播
  *
- * **完整自动更新只有打包好的 Windows 应用开放**；打包好的 macOS 使用 `notify-only`：
- * 可以检查、提醒新版本、看更新说明并打开 Release 下载，但主进程不下载也不安装。
- * macOS 包目前只是 ad-hoc 签名，不能可靠执行 Squirrel.Mac 的更新安装；但「检查」本身
- * 不需要替换应用文件，不该和「装不上」一起被禁掉。dev 下没有可更新的安装，其他平台
- * 也不接线；这些状态同样把原因说清楚——参考实现（Proma）在 dev 下点「检查更新」会
- * 走进库的失败路径，那不是设计，是漏判。
+ * **完整自动更新对打包好的 Windows 应用和用固定证书签名的 macOS 包开放**；ad-hoc 签名的
+ * macOS 包使用 `notify-only`：可以检查、提醒新版本、看更新说明并打开 Release 下载，但主进程
+ * 不下载也不安装——Squirrel.Mac 只认正在运行的 app 自己的签名要求，ad-hoc 的要求每次打包
+ * 都变，装不上新版本（判定见 main/updater/mac-signature.ts）。「检查」本身不需要替换应用
+ * 文件，不该和「装不上」一起被禁掉。dev 下没有可更新的安装，其他平台也不接线；这些状态
+ * 同样把原因说清楚——参考实现（Proma）在 dev 下点「检查更新」会走进库的失败路径，
+ * 那不是设计，是漏判。
  */
 
 /**
  * 自动更新在这个实例上可不可用，以及不可用的原因（界面按原因出不同的话）：
- * - `supported`：打包好的 Windows 应用，正常检查 / 下载 / 安装
- * - `notify-only`：打包好的 macOS 应用，只检查 / 提醒 / 打开 Release；不下载、不安装
+ * - `supported`：打包好的 Windows 应用，以及用固定证书签名的 macOS 应用，正常检查 / 下载 / 安装
+ * - `notify-only`：ad-hoc 签名的 macOS 应用，只检查 / 提醒 / 打开 Release；不下载、不安装
  * - `unpackaged`：未打包（dev / 从源码跑），没有可更新的安装
  * - `platform`：打包了但本平台暂不支持（不是 Windows / macOS），新版本要用户自己去下载
  */
@@ -99,7 +100,11 @@ export type UpdateState =
 export interface UpdaterSnapshot {
   /** 当前应用版本（主进程的 app.getVersion()），界面「当前版本」那一行用它 */
   currentVersion: string;
-  /** 不是 `supported` 时不检查也不下载，界面按原因把入口说清楚并置灰 */
+  /**
+   * 这个实例的更新能力档位（见 UpdateSupport）：`unpackaged` / `platform` 不检查也不下载，
+   * 界面按原因把入口说清楚并置灰；`notify-only` 只检查不下载；`supported` 检查 / 下载 / 安装。
+   * **启动时就定下、之后不变**：签名判定在更新器构造之前完成（见 main/index.ts）。
+   */
   support: UpdateSupport;
   state: UpdateState;
   /**
