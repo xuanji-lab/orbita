@@ -4,6 +4,7 @@
  */
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,9 +12,11 @@ import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { readRemoteConfigState } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { RemoteService } from "./service.ts";
+import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, pathThere, sleep, waitFor } from "./test-rig.ts";
 import {
+  FsFaults,
   HELPER_WAIT_MS,
   S1,
   WS_SHARED,
@@ -377,4 +380,66 @@ describe("S3 · 启动时 remote.json 就坏了：设置页那一句（不经助
       await rm(dir, { recursive: true, force: true });
     }
   });
+  for (const code of ["EBUSY", "EPERM"]) {
+    test(`S3 · remote.json 在却打不开（open 报 ${code}）· 设置页第一次打开要的（list、setup.get）与重试（retry）第一次、第二次都得到「读不出来」，不抛系统原话；一次都没发、原件不动 · 能打开了照常`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "orbita-s3-locked-"));
+      const faults = new FsFaults();
+      const warned = mock.method(console, "warn", () => undefined);
+      const configPath = join(dir, "remote.json");
+      const good = JSON.stringify({ hosts: [{ id: "cloud-1", name: "Lab box", ssh: "dev@example.com", me: { id: "aa".repeat(16), name: "Alex Lin" } }] });
+      await writeFile(configPath, good);
+      const sent: string[] = [];
+      const exec: SshExecutor = async (request) => {
+        sent.push(request.target);
+        return { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
+      };
+      const service = new RemoteService({ configPath, exec, intervalMs: 60_000, heartbeatMs: 60_000, interconnect: createInterconnectSwitch(true) });
+      const setup = new CloudSetupService({ configPath, exec, requestSidebarSync: () => undefined });
+      const errno = new RegExp(`${code}|errno|syscall|injected at`);
+      /** 一次调用的结局：回了什么，或抛了什么（抛了就是那句系统原话到了页面上） */
+      const outcome = async <T,>(call: () => Promise<T>): Promise<{ value: T } | { thrown: string }> => {
+        try {
+          return { value: await call() };
+        } catch (error) {
+          return { thrown: error instanceof Error ? error.message : String(error) };
+        }
+      };
+      try {
+        faults.refuseOpen(configPath, code);
+        for (const call of ["call 1", "call 2"]) {
+          const listed = await outcome(() => service.list());
+          const settings = await outcome(() => setup.get());
+          const retried = await outcome(() => service.retry({ host: "Lab box", dir: "/srv/game" }));
+          for (const [what, got] of [
+            ["list", listed],
+            ["setup.get", settings],
+            ["retry", retried],
+          ] as const) {
+            assert.ok("value" in got, `${call} ${what}: answers instead of throwing the system's words (${JSON.stringify(got)})`);
+            assert.doesNotMatch(JSON.stringify(got.value) ?? "", errno, `${call} ${what}: no errno text reaches the page`);
+          }
+          assert.ok("value" in listed && listed.value?.configUnreadable === true, `${call} list: "cannot be read" (${JSON.stringify(listed)})`);
+          assert.ok("value" in retried && retried.value?.configUnreadable === true, `${call} retry: "cannot be read" (${JSON.stringify(retried)})`);
+          if ("value" in settings && typeof settings.value === "object" && settings.value !== null && "configUnreadable" in settings.value) {
+            assert.equal(Reflect.get(settings.value, "configUnreadable"), true, `${call} setup.get: if it says, it says "cannot be read"`);
+          }
+          const lines = await configUnreadableLines(true);
+          for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the page's line names remote.json: ${line}`);
+          assert.deepEqual(sent, [], `${call}: nothing was sent`);
+          assert.equal(readFileSync(configPath, "utf8"), good, `${call}: remote.json is left byte for byte`);
+        }
+        faults.heal(configPath);
+        const back = await service.list();
+        assert.equal(back?.configUnreadable, undefined, `readable again: list no longer says it can't be read (${JSON.stringify(back)})`);
+        assert.deepEqual((await setup.get()).computers.map((computer) => computer.name), ["Lab box"], "readable again: the settings page lists the computer");
+        assert.equal((await service.retry({ host: "Lab box", dir: "/srv/game" }))?.configUnreadable, undefined, "readable again: retry no longer says it can't be read");
+        assert.equal(readFileSync(configPath, "utf8"), good, "remote.json was never written");
+      } finally {
+        faults.restore();
+        service.stop();
+        warned.mock.restore();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });
