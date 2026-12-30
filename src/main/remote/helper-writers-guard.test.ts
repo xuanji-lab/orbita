@@ -48,7 +48,7 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
     assert.deepEqual(callers("json.dump("), ["cmd_start", "note_wrapper", "write_json_file", "write_private_json"].sort());
   });
 
-  test("json.dumps( 再写出去的：只有追加一行（台账、评论、回合日志）、锁文件、管道与标准输出，以及整份重写评论日志的 compact_notes", () => {
+  test("json.dumps( 再写出去的：只有追加一行（台账、评论、回合日志）、锁文件、管道与标准输出，以及经 write_bytes_atomic 整份重写评论日志的 compact_notes；没有一处自己换文件", () => {
     const writes = ["os.replace(", "os.rename(", ".write(", "os.write(", "write_all(", "write_bytes_atomic(", "write_to_pipe("];
     const found: string[] = [];
     for (const [name, body] of bodies()) if (body.includes("json.dumps(") && writes.some((token) => body.includes(token))) found.push(name);
@@ -57,7 +57,8 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
       ["append_ledger", "append_locked", "cmd_agent_start", "cmd_claude_models", "cmd_run_agent", "cmd_start", "compact_notes", "follow_emit"].sort(),
     );
     const replacing = [...bodies()].filter(([, body]) => body.includes("json.dumps(") && /os\.(replace|rename)\(/.test(body)).map(([name]) => name);
-    assert.deepEqual(replacing, ["compact_notes"]);
+    assert.deepEqual(replacing, [], "a whole rewrite goes through write_bytes_atomic (temp file + fsync + os.replace, temp removed when the replace fails)");
+    assert.match(bodies().get("compact_notes") ?? "", /write_bytes_atomic\(/);
   });
 
   test("write_json_file：只有 rewrite_entries、write_shared_json 与撤回", () => {

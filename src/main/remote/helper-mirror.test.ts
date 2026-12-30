@@ -70,7 +70,7 @@ def fault_open(path, flags, *args, **kwargs):
         with open(os.path.join(pause_dir, "paused"), "w") as handle:
             handle.write("1")
         deadline = time.time() + 30
-        while not os.path.exists(os.path.join(pause_dir, "go")) and time.time() < deadline:
+        while not os.path.exists(os.path.join(pause_dir, "go")) and os.path.isdir(pause_dir) and time.time() < deadline:
             time.sleep(0.01)
     if create and str(path).endswith(create) and flags & os.O_CREAT:
         raise OSError(errno.ENOSPC, "No space left on device", str(path))
