@@ -1185,7 +1185,7 @@ describe("守卫：remote.json 读不出来时谁都写不进去", () => {
       heads.forEach((match, index) => {
         const body = text.slice(match.index, heads[index + 1]?.index ?? text.length);
         const send = /callHelper[<(]|this\.call\(/.exec(body);
-        const write = /this\.mutate\(|this\.rememberMe\(|mutateRemoteConfig\(|this\.deps\.removeHost|this\.addMissingHosts\(/.exec(body);
+        const write = /this\.mutate\(|this\.rememberMe\(|mutateRemoteConfig\(|this\.writeConfig\(|this\.deps\.removeHost|this\.addMissingHosts\(/.exec(body);
         if (send === null || write === null) return;
         const key = `${file} ${match[1] ?? ""}`;
         found.push(key);
