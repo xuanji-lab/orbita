@@ -2166,7 +2166,8 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
     for (const [name, text] of [["mirror.ts", source], ["mirror-files.ts", read("./mirror-files.ts")]] as const) {
       assert.ok(!/\bawait open\(/.test(text) && !/\bopen,|\{ open\b|, open \}/.test(text.split("\n").filter((line) => line.startsWith("import")).join("\n")), `${name} 不自己 open`);
     }
-    assert.ok(mirror.get("plan")?.includes("openRegularFile("), "plan 经 openRegularFile");
+    assert.ok(mirror.get("plan")?.includes("this.openLog(") && mirror.get("openLog")?.includes("openRegularFile("), "plan 经 openLog → openRegularFile");
+    assert.deepEqual(callers("openLog"), ["logUntrusted", "plan"], "判本机日志此刻可不可信只经 openLog：plan 与产出前的那一问");
     assert.ok(/startStaging\(rt: LinkRuntime, id: string, meta: SessionMeta, file: RegularFile/.test(source), "startStaging 只收确认过的普通文件");
     assert.ok(read("./mirror-files.ts").includes("await openRegularFile(file.path)"), "上传产出经 openRegularFile");
     assert.ok((mirror.get("logReadsOtherSession") ?? "").includes("assertRegularFile("), "清扫先确认是普通文件");
@@ -2193,9 +2194,10 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
       const block = blockAt(queue, match.index);
       if (!/\bcontinue;/.test(block)) continue;
       catches += 1;
-      assert.ok(block.includes("this.dropStaging("), `跳过前没撤 staging：${block.slice(0, 120)}`);
+      assert.ok(block.includes("this.dropStaging(") || block.includes("this.logUnreadable("), `跳过前没撤 staging：${block.slice(0, 120)}`);
     }
     assert.ok(catches >= 1, "认出了跳过的 catch");
+    assert.ok(mirror.get("logUnreadable")?.includes("this.dropStaging("), "记进 unreadableLogs 之前先撤 staging");
     const nullStep = queue.indexOf("if (step === null)");
     assert.ok(nullStep >= 0 && blockAt(queue, nullStep).includes("this.dropStaging("), "plan 回 null 也撤");
     assert.equal(source.split("rt.staging.set(").length - 1, 1);
@@ -2209,7 +2211,8 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
     assert.ok(/verdict === "keep"\) await this\.dropStaging\(rt, id\)/.test(upload), "判成 keep（不删、不传）的也撤掉它的 staging");
     assert.ok(/if \(now < at\) continue;/.test(mirror.get("dueAgain") ?? ""), "没到再试的时候不放回");
     assert.ok(upload.includes("this.dueAgain(rt.unreadableLogs") && (mirror.get("uploadFiles") ?? "").includes("this.dueAgain(rt.unreadableOutputs"), "日志与产出到点再试都经 dueAgain");
-    assert.deepEqual(callers("retryLater"), ["uploadFiles", "uploadQueue"], "什么时候再试只在 retryLater 定");
+    assert.deepEqual(callers("retryLater"), ["logUnreadable", "uploadFiles"], "什么时候再试只在 retryLater 定");
+    assert.deepEqual(callers("logUnreadable"), ["logUntrusted", "uploadQueue"], "日志读不出来只在 logUnreadable 记：plan 看出来的与产出前那一问看出来的同一处");
   });
 });
 

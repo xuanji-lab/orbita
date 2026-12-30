@@ -1817,11 +1817,46 @@ export class MirrorService {
   }
 
   /**
-   * 这条会话的本机日志这一轮给不出可信的答案（读不出来、0 字节而那边的副本有内容……，unreadableLogs 是唯一的来源）：
-   * 关于它的什么都不发——不传副本、不换代、不写它的产出清单
+   * 这条会话的本机日志此刻给不出可信的答案：关于它的什么都不发——不传副本、不换代、不写它的产出清单。
+   * 已记在 unreadableLogs 里的照记着；这一轮 plan 还没看过它的，现在就看（openLog，与 plan 同一处判），
+   * 看出不可信就记进 unreadableLogs，同 plan 看出来的一样点名、到点再试
    */
-  private logUntrusted(rt: LinkRuntime, id: string): boolean {
-    return rt.unreadableLogs.has(id);
+  private async logUntrusted(rt: LinkRuntime, id: string, copy: CloudCopy | undefined): Promise<boolean> {
+    if (rt.unreadableLogs.has(id)) return true;
+    try {
+      await (await this.openLog(id, copy))?.handle.close();
+      return false;
+    } catch (error) {
+      if (!isUnreadable(error)) throw error;
+      await this.logUnreadable(rt, id, error);
+      return true;
+    }
+  }
+
+  /** 本机日志读不出来：丢掉暂存着的那一份、记进 unreadableLogs（点名、到点再试），只在这里记 */
+  private async logUnreadable(rt: LinkRuntime, id: string, error: unknown): Promise<void> {
+    await this.dropStaging(rt, id);
+    if (this.retryLater(rt.unreadableLogs, id)) console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传；过一会儿再试`, error);
+  }
+
+  /**
+   * 打开本机日志并判它此刻可不可信，plan 与 logUntrusted 只经这里。null = 还没有日志（ENOENT）。
+   * 不是普通文件、打不开、0 字节而那边的副本有内容（isEmptiedLog）：照抛，isUnreadable 认得
+   */
+  private async openLog(id: string, copy: CloudCopy | undefined): Promise<RegularFile | null> {
+    const path = this.deps.sessions.recordPath(id);
+    let file: RegularFile;
+    try {
+      file = await openRegularFile(path);
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+    if (copy !== undefined && isEmptiedLog(file.size, copy.source.bytes)) {
+      await file.handle.close();
+      throw emptiedLog(path, copy.source.bytes);
+    }
+    return file;
   }
 
   /** 读不出来、这一轮先不传的（会话日志、会话的产出）：最长一档退避之后再试，只在这里定。true = 刚记上（之前不在里面） */
@@ -1872,8 +1907,7 @@ export class MirrorService {
             step = await this.plan(rt, id, cloud.get(id));
           } catch (error) {
             if (!isUnreadable(error)) throw error;
-            await this.dropStaging(rt, id);
-            if (this.retryLater(rt.unreadableLogs, id)) console.warn(`[mirror] ${id} 的本机日志读不出来，这一条先不传，别的照传；过一会儿再试`, error);
+            await this.logUnreadable(rt, id, error);
             continue;
           }
           rt.unreadableLogs.delete(id);
@@ -1950,7 +1984,7 @@ export class MirrorService {
         continue;
       }
       // 读得出来之后 upload 把它排进队列时又放回 filesDirty
-      if (this.logUntrusted(rt, id)) {
+      if (await this.logUntrusted(rt, id, rt.cloud.get(id))) {
         rt.filesDirty.delete(id);
         continue;
       }
@@ -2004,21 +2038,15 @@ export class MirrorService {
     const referred = !this.ownLinks(meta).has(rt);
     const staging = rt.staging.get(id);
     if (staging !== undefined) return this.stageStep(rt, id, meta, staging);
-    let file: RegularFile;
-    try {
-      file = await openRegularFile(this.deps.sessions.recordPath(id));
-    } catch (error) {
-      // 还没有日志：等它落了再传。绝不替它建文件
-      if (isNotFound(error)) return null;
-      throw error;
-    }
+    const file = await this.openLog(id, copy);
+    // 还没有日志：等它落了再传。绝不替它建文件
+    if (file === null) return null;
     const { handle, size } = file;
     let keep = false;
     try {
       if (copy !== undefined) {
         const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
         if (replaced) {
-          if (isEmptiedLog(size, copy.source.bytes)) throw emptiedLog(this.deps.sessions.recordPath(id), copy.source.bytes);
           keep = true;
           return await this.startStaging(rt, id, meta, file, copy);
         }

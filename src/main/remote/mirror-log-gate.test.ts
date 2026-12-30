@@ -524,6 +524,48 @@ describe("守卫：本机日志被截成 0 字节、那边的副本与产出都�
   });
 });
 
+describe("这一轮 plan 没轮到它（待传的多过一轮推得完的）：产出清单之前照样先看它的日志此刻可不可信", () => {
+  const breakings: readonly (readonly [string, () => Promise<void>])[] = [
+    ["日志被截成 0 字节", async () => writeFile(logOf(S1), "")],
+    [
+      "日志的位置上成了目录",
+      async () => {
+        await rm(logOf(S1));
+        await mkdir(logOf(S1));
+      },
+    ],
+  ];
+  for (const [how, breakIt] of breakings) test(`${how}、摘要不知道它有过内容（没有 status.json）、它排在一轮推不完的后面：第一、二、三轮没有一条请求提到它，那边一个字节不变，那一行点名它；修好后普通的一轮补上`, async () => {
+    await shutdown();
+    await boot({ ...TUNING, maxPushesPerRun: 1, pushBytes: 300 });
+    await shared();
+    const content = await readFile(logOf(S1));
+    const before = cloud.snapshot(S1);
+    await breakIt();
+    digests.invalidate(S1);
+    for (const round of [1, 2, 3]) {
+      const since = cloud.requests.length;
+      await store.record(S2, said(`这一句够长，一轮推不完：${"长".repeat(200)}`));
+      mirror.onRecordAppended(S1);
+      await settle(`round ${String(round)}`);
+      const planned = cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-push");
+      assert.ok(planned.length > 0 && planned.every((sent) => !JSON.stringify(sent.args).includes(S1)), `round ${String(round)}: S2 was pushed, S1 was never in a push`);
+      await untouched(S1, before, since, `round ${String(round)}`);
+      assert.ok(await inSync(S2), `round ${String(round)}: the other session is in sync`);
+    }
+    await rm(logOf(S1), { recursive: true });
+    const late = join(work, "late.md");
+    await writeFile(late, "后来的");
+    await writeFile(logOf(S1), Buffer.concat([content, Buffer.from(wrote(late).map((record) => `${JSON.stringify(record)}\n`).join(""))]));
+    clock += RETRY_MS;
+    heartbeat();
+    await settle("after the repair");
+    assert.ok(await inSync(S1), "the copy caught up");
+    assert.deepEqual(cloud.names(S1), ["late.md", "report.md"], "the outputs caught up, the old one kept");
+    assert.equal(view()?.unreadableLogs, undefined, "no longer named");
+  });
+});
+
 describe("子会话的日志被截成 0 字节（子会话没有自己的副本，从不进 unreadableLogs）：父会话的产出清单里记在它名下的一项不少", () => {
   const rounds: readonly (readonly [string, () => Promise<void>])[] = [
     ["父会话自己的 meta 变了", async () => store.setPinned(S1, true)],
