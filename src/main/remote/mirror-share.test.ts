@@ -801,6 +801,7 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     // comment-collect / mirror-remove（removeTakingBack / handParked）
     await h.store.setKeepLocal(S1, true);
     await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "copy taken back");
+    await waitFor(async () => dataOf("mirror-remove").length > 0 && dataOf("comment-collect").length > 0, 8000, "the helper's replies to the take-back are in");
     const collected = dataOf("comment-collect").at(-1);
     assert.ok(Array.isArray(field(collected, "notes")) && Array.isArray(field(collected, "referred")));
     const removed = dataOf("mirror-remove").at(-1);

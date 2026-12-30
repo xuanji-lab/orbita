@@ -1731,6 +1731,50 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     }
   });
 
+  const leaves: [string, () => Promise<unknown>][] = [
+    ["会话删掉了", () => h.store.remove(S1)],
+    ["改成留在本地", () => h.store.setKeepLocal(S1, true)],
+    ["移出了共享的工作区", () => h.store.relocate(S1, WS_PRIVATE, "/repo/private")],
+  ];
+  for (const [how, leave] of leaves) test(`那一行点名了读不出来的那条之后，它${how}：下一次运行这一项就没了，之后几轮、过了再试的时候也不回来，不再去打开它（钟由测试拨）`, async () => {
+    let clock = 1_000_000;
+    await h.restart(QUICK, undefined, { now: () => clock });
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await waitFor(async () => inSync(linkId, S2), 5000, "S2 in sync");
+    const log = join(h.sessionsDir, `${S1}.jsonl`);
+    breakLog(log, "open", () => ioError("EIO", "open", log));
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      await h.store.record(S1, userItem("读不出来之后写的"));
+      await h.store.record(S2, userItem("二之后"));
+      await waitFor(async () => h.views[0]?.unreadableLogs?.includes(S1) === true, 5000, "the line names it");
+      await waitFor(idle, 5000, "synced with nothing pending");
+      await leave();
+      await waitFor(async () => h.views[0]?.unreadableLogs === undefined, 5000, "the line no longer names it");
+      await waitFor(idle, 5000, "synced after it left");
+      const opens = fault.opens;
+      for (const round of ["一", "二", "三"]) {
+        await h.store.record(S2, userItem(`又一句${round}`));
+        await waitFor(async () => inSync(linkId, S2), 5000, `S2 in sync after round ${round}`);
+        await waitFor(idle, 5000, `idle after round ${round}`);
+        assert.equal(h.views[0]?.unreadableLogs, undefined, `第${round}轮之后也不回来`);
+      }
+      clock += (QUICK.backoffMs?.at(-1) ?? 60_000) * 3;
+      await h.store.record(S2, userItem("过了再试的时候"));
+      await waitFor(async () => inSync(linkId, S2), 5000, "S2 in sync after the retry time");
+      await waitFor(idle, 5000, "idle after the retry time passed");
+      assert.equal(h.views[0]?.unreadableLogs, undefined, "过了再试的时候也不回来");
+      assert.equal(fault.opens, opens, "不再去打开它");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+
   test("日志的位置上是个目录、原来的日志比目录的 size 长（这样换代的 staging 先登记、读的时候才 EISDIR，macOS 上小日志也是这个顺序）：同上，放回日志后照常补上", async () => {
     await h.restart(QUICK);
     await h.store.ensureSession(meta(S1, WS_SHARED));
