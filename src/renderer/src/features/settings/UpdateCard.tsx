@@ -14,8 +14,8 @@ import { formatBytes, progressAmount, progressPercent } from "./update-format.ts
  * 设置 › 通用 › 「软件更新」分组（原型定稿 2026-10-18）。
  *
  * 七态一行：状态用「图标 + 文字」讲，颜色只是第二信号；行右 hem 只放当前唯一的主操作
- * （accent 只给「下载」「查看新版」与「重启以安装」这几步真正推进更新的动作；macOS 的
- * notify-only 只提醒与打开 Release，不下载也不安装）。机器事实（版本号、MB 数）一律等宽字体。
+ * （accent 只给「下载」「查看新版」与「重启以安装」这几步真正推进更新的动作；ad-hoc 签名的
+ * macOS 包是 notify-only，只提醒与打开 Release，不下载也不安装）。机器事实（版本号、MB 数）一律等宽字体。
  *
  * 状态不在这里推导：主进程的 Updater 是唯一真值，每次变化推一份**完整快照**
  * （updater:state），这里整份替换；挂载时先拉一次（updater:get）。
@@ -62,7 +62,7 @@ export function UpdateCard() {
   const currentVersion = snapshot?.currentVersion ?? "";
   // 快照还没到（或桥不在）时不猜：入口置灰、版本号留空，等真值到了再画
   const notifyOnly = snapshot?.support === "notify-only";
-  // supported（Windows 完整更新）与 notify-only（macOS 仅提醒）都能检查更新
+  // supported（Windows 与固定证书签名的 macOS 完整更新）与 notify-only（ad-hoc 签名的 macOS 仅提醒）都能检查更新
   const canCheck = snapshot?.support === "supported" || notifyOnly;
   const state: UpdateState = snapshot?.state ?? { kind: "idle" };
   /** 当前这一版的说明（应用内置的那份，见 snapshot 契约；没写是 null） */
@@ -123,7 +123,7 @@ export function UpdateCard() {
     notes = release.releaseNotes;
     if (notes !== null && notesOpen) below = <ReleaseNotes notes={notes} />;
     if (notifyOnly) {
-      // macOS 仅提醒：主操作打开这一版的 GitHub Release；基址缺失时禁用，不猜地址
+      // ad-hoc 签名的 macOS 包只提醒：主操作打开这一版的 GitHub Release；基址缺失时禁用，不猜地址
       const releaseUrl = releasesUrl === null ? null : releaseTagUrl(releasesUrl, release.version);
       action = {
         label: x.viewRelease,

@@ -21,19 +21,25 @@ import type {
   UpdateState,
   UpdateSupport,
 } from "../../shared/updater.ts";
+import type { MacSignatureStability } from "./mac-signature.ts";
 
 /**
  * 这个实例能使用哪一档更新能力：
- * - Windows 打包应用：完整检查 / 下载 / 安装。
- * - macOS 打包应用：`notify-only`，只检查与提醒；当前 ad-hoc 包不能可靠安装更新，
- *   但检查不需要替换应用文件，不该被连坐禁掉。
- * - dev：没有可更新的安装。
+ * - Windows 打包应用：完整检查 / 下载 / 安装（NSIS 不看签名）。
+ * - macOS 打包应用：看签名要求稳不稳定（mac-signature.ts）。用固定证书签的包，新旧版本
+ *   满足同一条签名要求，Squirrel.Mac 装得上 → 完整更新；ad-hoc 包的要求每次打包都变，
+ *   装不上 → `notify-only`，只检查与提醒——检查不需要替换应用文件，不该被连坐禁掉。
+ * - dev：没有可更新的安装（签名如何无关）。
  * - 其他平台：不接线。
  */
-export function updateSupport(packaged: boolean, platform: string): UpdateSupport {
+export function updateSupport(
+  packaged: boolean,
+  platform: string,
+  macSignature: MacSignatureStability,
+): UpdateSupport {
   if (!packaged) return "unpackaged";
   if (platform === "win32") return "supported";
-  if (platform === "darwin") return "notify-only";
+  if (platform === "darwin") return macSignature === "stable" ? "supported" : "notify-only";
   return "platform";
 }
 

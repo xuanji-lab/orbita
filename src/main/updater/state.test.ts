@@ -232,27 +232,40 @@ describe("checkYieldsToDownload —— 下载中检查让路（provider 资产�
   });
 });
 
-describe("updateSupport / canCheckUpdates —— 按平台拆分检查与安装能力", () => {
-  test("打包 + Windows：supported，可检查也可安装", () => {
-    const support = updateSupport(true, "win32");
+describe("updateSupport / canCheckUpdates —— 按平台与签名拆分检查与安装能力", () => {
+  const signatures = ["stable", "adhoc"] as const;
+
+  test("打包 + Windows：supported（NSIS 不看签名），可检查也可安装", () => {
+    for (const signature of signatures) {
+      const support = updateSupport(true, "win32", signature);
+      assert.equal(support, "supported");
+      assert.equal(canCheckUpdates(support), true);
+    }
+  });
+  test("打包 + macOS + 固定证书签名（stable）：supported，走和 Windows 同一条下载 / 安装链路", () => {
+    const support = updateSupport(true, "darwin", "stable");
     assert.equal(support, "supported");
     assert.equal(canCheckUpdates(support), true);
   });
-  test("打包 + macOS：notify-only，可检查但不自动下载 / 安装", () => {
-    const support = updateSupport(true, "darwin");
+  test("打包 + macOS + ad-hoc 签名（或读不出来）：notify-only，可检查但不自动下载 / 安装", () => {
+    const support = updateSupport(true, "darwin", "adhoc");
     assert.equal(support, "notify-only");
     assert.equal(canCheckUpdates(support), true);
   });
-  test("打包 + 其他平台：platform，不检查", () => {
-    const support = updateSupport(true, "linux");
-    assert.equal(support, "platform");
-    assert.equal(canCheckUpdates(support), false);
-  });
-  test("未打包：不论平台都是 unpackaged，不检查", () => {
-    for (const platform of ["win32", "darwin", "linux"]) {
-      const support = updateSupport(false, platform);
-      assert.equal(support, "unpackaged");
+  test("打包 + 其他平台：platform，不检查（签名如何无关）", () => {
+    for (const signature of signatures) {
+      const support = updateSupport(true, "linux", signature);
+      assert.equal(support, "platform");
       assert.equal(canCheckUpdates(support), false);
+    }
+  });
+  test("未打包：不论平台与签名都是 unpackaged，不检查", () => {
+    for (const platform of ["win32", "darwin", "linux"]) {
+      for (const signature of signatures) {
+        const support = updateSupport(false, platform, signature);
+        assert.equal(support, "unpackaged");
+        assert.equal(canCheckUpdates(support), false);
+      }
     }
   });
 });
