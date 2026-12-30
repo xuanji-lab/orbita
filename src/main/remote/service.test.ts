@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import { readRemoteConfigState, saveRemoteConfig, type RemoteConfig, type RemoteConfigState } from "./config.ts";
+import { mutateRemoteConfig, readRemoteConfigState, readWritableConfig, saveRemoteConfig, type RemoteConfig, type RemoteConfigState } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { LastSyncStore } from "./last-sync.ts";
@@ -466,6 +466,68 @@ describe("remote.json 在却读不出来：快照带 configUnreadable，修好�
       warned.mock.restore();
     }
   });
+});
+
+describe("remote.json 在却打不开（别的程序独占、没权限）：同读不出来，快照带标记、不抛；放开之后照常的下一轮去掉", () => {
+  /** 读 remote.json 时系统报 code（注入，Linux、macOS、Windows 上同一个意思）；held 为 false 时照常读 */
+  function lockRead(configPath: string, code: string): { set: (held: boolean) => void; restore: () => void } {
+    let held = true;
+    const real = fsp.readFile;
+    mock.method(fsp, "readFile", (async (path: unknown, ...rest: unknown[]) => {
+      if (held && path === configPath) throw Object.assign(new Error(`${code}: resource busy or locked, open '${configPath}'`), { code });
+      return (real as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+    }) as typeof fsp.readFile);
+    syncBuiltinESMExports();
+    return {
+      set: (next) => void (held = next),
+      restore: () => {
+        mock.restoreAll();
+        syncBuiltinESMExports();
+      },
+    };
+  }
+
+  for (const code of ["EBUSY", "EPERM", "EACCES"]) {
+    test(`${code}：启动时就打不开 → list() 第一次、第二次都回带标记的快照，不抛；放开 → 照常的下一轮换回真内容；运行中又打不开 → 照常的一轮带标记，list() 也是；remote.json 照样写不进`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "orbita-remote-locked-"));
+      const configPath = join(dir, "remote.json");
+      await saveRemoteConfig(configPath, CONFIG);
+      const before = await readFile(configPath, "utf8");
+      const warned = mock.method(console, "warn", () => undefined);
+      const lock = lockRead(configPath, code);
+      const service = new RemoteService({ configPath, exec: makeExec({ title: "会话" }).exec, intervalMs: 25, heartbeatMs: 60_000 });
+      const sub = makeSubscriber();
+      const latest = (): RemoteSnapshot | null | undefined => sub.pushed.at(-1);
+      try {
+        for (const call of ["first", "second"]) {
+          const listed = await service.list();
+          assert.equal(listed?.configUnreadable, true, `${call}: list() says it can't be read (${JSON.stringify(listed)})`);
+          assert.deepEqual(listed?.workspaces, []);
+        }
+        await assert.rejects(mutateRemoteConfig(configPath, (config) => config), (error: unknown) => (error as { code?: string }).code === code, "writing still refuses");
+        const gate = await readWritableConfig(configPath);
+        assert.equal(gate.ok ? "ok" : gate.failure, "config-damaged", "naming and adding refuse before sending, with the same sentence");
+        service.subscribe(sub.key, sub.sink);
+        lock.set(false);
+        for (let i = 0; i < 400 && !(latest()?.configUnreadable !== true && latest()?.workspaces.length === 1); i += 1) await sleep(10);
+        assert.equal(latest()?.configUnreadable, undefined, "released: the ordinary round clears it");
+        assert.equal(latest()?.workspaces.length, 1);
+        lock.set(true);
+        for (let i = 0; i < 400 && latest()?.configUnreadable !== true; i += 1) await sleep(10);
+        assert.equal(latest()?.configUnreadable, true, "locked while running: the ordinary round flags it");
+        assert.equal((await service.list())?.configUnreadable, true, "and list() too");
+        lock.set(false);
+        for (let i = 0; i < 400 && latest()?.configUnreadable === true; i += 1) await sleep(10);
+        assert.equal(latest()?.configUnreadable, undefined);
+        assert.equal(await readFile(configPath, "utf8"), before, "the file was never written");
+      } finally {
+        service.stop();
+        lock.restore();
+        warned.mock.restore();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 describe("一次读给一个结论：快照里的内容与「读不读得出来」出自同一次读 remote.json", () => {

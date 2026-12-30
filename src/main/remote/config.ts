@@ -15,6 +15,7 @@ import { dirname } from "node:path";
 import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { currentHostName, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
+import { ioErrorCode, isUnreadable } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
 import type { MeRename } from "./me-names.ts";
 
@@ -283,15 +284,36 @@ async function readRemoteConfig(filePath: string, warn: (message: string) => voi
 export type RemoteConfigState =
   | { state: "missing" }
   | { state: "ok"; config: RemoteConfig }
-  /** keptAs：不是 JSON 时旁边留的那份副本（有读不出的条目时没有副本，null），原件都原样不动；partial：读得出来的那几条 */
-  | { state: "damaged"; keptAs: string | null; partial: RemoteConfig };
+  /**
+   * keptAs：不是 JSON 时旁边留的那份副本（有读不出的条目、打不开时没有副本，null），原件都原样不动；partial：读得出来的那几条；
+   * unopened：文件在却打不开、读不了（被别的程序独占、没权限、是个目录……）时系统报的码
+   */
+  | { state: "damaged"; keptAs: string | null; partial: RemoteConfig; unopened?: string };
+
+/** 每份文件上一次打不开时的码：5 秒一轮的重读，同一个码只说一次 */
+const unopenedSaid = new Map<string, string>();
+
+/** 读一次 remote.json：在却打不开、读不了的（ENOENT 之外系统报的每一个错）同坏了一样回 damaged；程序错照抛 */
+async function readRemoteConfigOnce(filePath: string, warn: (message: string) => void): Promise<ConfigRead | { unopened: string }> {
+  try {
+    const read = await readRemoteConfig(filePath, warn);
+    unopenedSaid.delete(filePath);
+    return read;
+  } catch (error) {
+    if (!isUnreadable(error)) throw error;
+    const code = ioErrorCode(error) ?? "EIO";
+    if (unopenedSaid.get(filePath) !== code) warn(`[remote] remote.json 在却打不开（${code}）：按读不出来处理，谁都不往上写，能打开了自动接上`);
+    unopenedSaid.set(filePath, code);
+    return { unopened: code };
+  }
+}
 
 /**
- * 要据此删、传、收摊的调用方用它：damaged（文件在、不是 JSON 对象，或有读不出来的条目）不是「一台都没有」「没有这条」，是不知道。
- * 读不出来（权限、是个目录）照样抛
+ * 要据此删、传、收摊的调用方用它：damaged（文件在、不是 JSON 对象、有读不出来的条目，或打不开）不是「一台都没有」「没有这条」，是不知道
  */
 export async function readRemoteConfigState(filePath: string, warn: (message: string) => void = console.warn): Promise<RemoteConfigState> {
-  const read = await readRemoteConfig(filePath, warn);
+  const read = await readRemoteConfigOnce(filePath, warn);
+  if ("unopened" in read) return { state: "damaged", keptAs: null, partial: { hosts: [], links: [] }, unopened: read.unopened };
   if (read.damaged !== null) return { state: "damaged", keptAs: read.damaged, partial: { hosts: [], links: [] } };
   if (read.config === null) return { state: "missing" };
   if (read.unparsed > 0) return { state: "damaged", keptAs: null, partial: read.config };
@@ -376,7 +398,8 @@ export type ConfigRefused = { ok: false; failure: "config-damaged"; detail: stri
  * 读不出来就回 config-damaged，什么都不发。之后真写的时候又坏了，mutateRemoteConfig 照样抛 RemoteConfigDamaged
  */
 export async function readWritableConfig(filePath: string): Promise<{ ok: true; config: RemoteConfig } | ConfigRefused> {
-  const current = await readRemoteConfig(filePath, console.warn);
+  const current = await readRemoteConfigOnce(filePath, console.warn);
+  if ("unopened" in current) return { ok: false, failure: "config-damaged", detail: `remote.json can't be opened (${current.unopened}); not writing over it` };
   if (current.damaged !== null || current.unparsed > 0) return { ok: false, failure: "config-damaged", detail: new RemoteConfigDamaged(current.damaged).message };
   return { ok: true, config: current.config ?? { hosts: [], links: [] } };
 }

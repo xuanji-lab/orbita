@@ -695,14 +695,16 @@ export class MirrorService {
   private configProblem: string | null = null;
 
   private noteConfigProblem(read: Exclude<RemoteConfigState, { state: "ok" }>): void {
-    const key = read.state === "missing" ? "missing" : (read.keptAs ?? "entries");
+    const key = read.state === "missing" ? "missing" : (read.unopened ?? read.keptAs ?? "entries");
     if (this.configProblem === key) return;
     this.configProblem = key;
     const what =
       read.state === "missing"
         ? "不在了（共享着或记着停止共享的时候）"
-        : read.keptAs === null
-          ? "里有读不出来的条目"
+        : read.unopened !== undefined
+          ? `在却打不开（${read.unopened}）`
+          : read.keptAs === null
+            ? "里有读不出来的条目"
           : `不是一份能读的 JSON（原样留着，副本在 ${read.keptAs}）`;
     console.warn(`[mirror] ${this.deps.configPath} ${what}：共享一律不传不删，修好之后自动接上`);
   }
@@ -1463,7 +1465,7 @@ export class MirrorService {
       const read = await readRemoteConfigState(this.deps.configPath);
       this.ensureLive(rt);
       if (read.state === "damaged") {
-        const kept = read.keptAs === null ? "it has entries that do not parse" : `a copy is kept at ${read.keptAs}`;
+        const kept = read.unopened !== undefined ? `it can't be opened, ${read.unopened}` : read.keptAs === null ? "it has entries that do not parse" : `a copy is kept at ${read.keptAs}`;
         throw new LocalStateError("config-damaged", `remote.json can't be read (${kept}); nothing is uploaded or deleted until it reads again`);
       }
       // 运行着的时候不见了：同坏了，不当成「互联电脑都移除了」
