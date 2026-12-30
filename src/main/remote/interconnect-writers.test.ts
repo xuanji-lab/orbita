@@ -32,7 +32,7 @@ const WRITERS: Record<string, { writes: number; switch: string }> = {
   "src/main/remote/line-store.ts": { writes: 1, switch: "存取层；lines.ts 写之前 live()；建出来不读盘" },
   "src/main/remote/local-keys.ts": { writes: 3, switch: "本机公钥：人在设置里点" },
   "src/main/remote/me-names.ts": { writes: 2, switch: "「我」的名字：ipc.ts 里经 onceOn（不在本轮范围）" },
-  "src/main/remote/mirror.ts": { writes: 7, switch: "共享上传：mirror.ts 自己看开关（不在本轮范围）；只改一条关联的那几处经 updateRemoteLink，数在下面那张表里" },
+  "src/main/remote/mirror.ts": { writes: 5, switch: "共享上传：mirror.ts 自己看开关（不在本轮范围）；只改一条关联的那几处经 updateRemoteLink / updateRemoteLinkWhere，数在下面那张表里" },
   "src/main/remote/notes.ts": { writes: 1, switch: "留言已读（不在本轮范围）" },
   "src/main/remote/outputs.ts": { writes: 2, switch: "产出预览下载（不在本轮范围）" },
   "src/main/remote/pending-additions.ts": { writes: 3, switch: "待加入（不在本轮范围）" },
@@ -54,7 +54,7 @@ const VIA_STORES: Record<string, [RegExp, number]> = {
   "src/main/remote/lines.ts": [/this\.deps\.(?:store\.(?:update|remove)|pins\.(?:write|remove))\(/g, 8],
   "src/main/remote/team-service.ts": [/this\.(?:putTeam|dropTeam|adopt|writeTeams|writeConfig|removeHost|trustHost)\(/g, 23],
   "src/main/remote/service.ts": [/lastSync\.(?:save|retain)\(|cache\.pruneHost\(/g, 2],
-  "src/main/remote/mirror.ts": [/(?<![\w.])updateRemoteLink\(/g, 4],
+  "src/main/remote/mirror.ts": [/(?<![\w.])updateRemoteLink(?:Where)?\(/g, 6],
 };
 
 /** 看开关的那几处：文件 → [式样, 处数] */
