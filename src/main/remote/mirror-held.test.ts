@@ -1,6 +1,7 @@
 /**
  * 一份 <id>.meta.json 一直读不出来（mac §3.2）：保守不删，但只在它可能有关的地方，并且看得见、修好就接着清。
- * - 经引用传的副本：只有这条关联上有自己副本的会话才可能是它的引用者；读不出来的那条不在这上面，副本照常收回（R4-C1）；
+ * - 经引用传的副本：只有这条关联上有自己副本的会话，或副本还没传上来、坏了的 meta 里还提到它（或一个字都看不出）的，才可能是它的引用者；
+ *   读不出来的那条两样都不是，副本照常收回（R4-C1）；
  * - 产出 index：说不出是谁的子会话的，只留记在子会话名下的项，这条会话自己的照常对账（R4-C2）；
  * - 因此留着的，关联那一行带 heldBy（读不出来的会话 id）；修好或移走那份 meta，下一轮（心跳那一轮也算）照常收回、清掉，不用重启。
  * 真的上传服务、真的助手（本地 shell 扮 ssh），产出走真的 localOutputs。
@@ -245,6 +246,44 @@ describe("一份 meta 一直读不出来：只在它可能有关的地方留着�
       warned.mock.restore();
     }
   });
+
+  for (const [what, spoil] of [
+    ["写了一半（坏了的字节里还提到被引用的那条）", (path: string) => readFile(path, "utf8").then((text) => writeFile(path, text.slice(0, text.lastIndexOf("}"))))],
+    ["空了（一个字都看不出）", (path: string) => writeFile(path, "")],
+    ["字节本身读不了（同名的是个目录）", (path: string) => rm(path).then(() => mkdir(path))],
+  ] as const) {
+    test(`引用者的副本还没传上来、它的 meta 就坏了（${what}）：经引用传的那份留着，那一行点名它；移走它 → 下一轮收回`, async () => {
+      await store.ensureSession(meta(S1, WS_SHARED));
+      await store.record(S1, userItem("写的这条"));
+      await store.ensureSession(meta(S2, WS_PRIVATE));
+      await store.record(S2, userItem("被引用的"));
+      const linkId = await linkShared();
+      await mirror.openOnSend(S1, [S2]);
+      await waitFor(async () => (await sessionsOnCloud(linkId)).join() === [S1, S2].sort().join(), 8000, "referred copy uploaded");
+      const referrer = join(sessionsDir, `${S1}.meta.json`);
+      assert.ok((await readFile(referrer, "utf8")).includes(S2), "the referrer's meta names what it opened");
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        await mirror.stop();
+        // 互联电脑上只有被引用的那份、引用者还没有：第一批传完、第二批之前退了的样子
+        const cloudSessions = join(rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+        for (const name of await readdir(cloudSessions)) if (name.startsWith(S1)) await rm(join(cloudSessions, name), { recursive: true, force: true });
+        assert.deepEqual(await sessionsOnCloud(linkId), [S2]);
+        await spoil(referrer);
+        await boot();
+        await waitFor(async () => JSON.stringify(views[0]?.heldBy) === JSON.stringify([S1]), 8000, "the line names the unreadable referrer");
+        assert.deepEqual(await sessionsOnCloud(linkId), [S2], "引用它的可能就是读不出来、还没传上来的那条：留着");
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        assert.deepEqual(await sessionsOnCloud(linkId), [S2], "下一轮也留着");
+        await rm(referrer, { recursive: true });
+        await rm(join(sessionsDir, `${S1}.jsonl`));
+        await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "taken back within the ordinary round after it is moved away");
+        await waitFor(async () => views[0]?.heldBy === undefined, 8000, "the line drops it");
+      } finally {
+        warned.mock.restore();
+      }
+    });
+  }
 
   test("R4-C2：与这条会话无关的 meta 读不出来 → 这条会话自己不再产出的 old.md 照常从 index 里去掉", async () => {
     await writeFile(join(work, "a.md"), "a");

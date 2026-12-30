@@ -24,7 +24,7 @@ import type {
   RemoteTurn,
   RemoteUserAuthor,
 } from "../../shared/remote-sessions.ts";
-import { answersTo, findRemoteHost, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { answersTo, findRemoteHost, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
 import { FollowStream, type FollowEvent, type FollowState } from "./follow.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import {
@@ -46,7 +46,6 @@ import { deleteRemoteSession, renameRemoteSession, sessionEditFailure } from "./
 import { installRunner, singleFlight, type RunnerInstallResult, type RunnerSource } from "./runner-install.ts";
 import { deliverRefs, dropRefCopies, type LinkedRefDeps } from "./linked-refs.ts";
 import { linkedReferrerKey } from "../../shared/session.ts";
-import { readStoreFile } from "../store-file.ts";
 
 /** auth = Claude 登录失效，界面给单独指引；runner = 互联电脑上的执行器死了 */
 export interface TurnFailure {
@@ -178,8 +177,8 @@ export interface RemoteChatDeps {
   subAgentsOf?: (host: RemoteHostConfig) => Promise<LinkedSubAgent[] | null>;
   /** 互联总开关：关了停下所有在看的、不轮询；关着时来的订阅先记着，开回来照常看。缺席 = 一直开着 */
   interconnect?: InterconnectSwitch;
-  /** loadConfig 里没有某台时，凭它分「真移走了」与「remote.json 读不清楚」；缺席 = 一律当读不清楚 */
-  configReadable?: () => Promise<boolean>;
+  /** 找某台、分「真移走了」与「remote.json 读不清楚（坏了、不在）」用同一次读；缺席 = 只看 loadConfig，不在一律当读不清楚 */
+  readConfig?: () => Promise<RemoteConfigState>;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
@@ -236,15 +235,6 @@ function parseTurnStarts(data: unknown): TurnStarts {
     });
   }
   return { kind: "listed", turns, attempts, windowAge: Reflect.get(data, "windowAll") === true ? windowAge : 0, exhaustive: true, requestIds: Reflect.get(data, "requestIds") === true };
-}
-
-/** remote.json 读得清楚（在、是 JSON，或根本没有这个文件）；坏了、读不了是 false */
-export async function remoteConfigReadable(path: string): Promise<boolean> {
-  try {
-    return (await readStoreFile(path, { log: () => undefined })).state !== "damaged";
-  } catch {
-    return false;
-  }
 }
 
 function unresolvedFailure(resolved: Extract<Resolved, { failure: string }>): ReadFailure {
@@ -1430,10 +1420,17 @@ export class RemoteChatService {
 
   /** 设置里没有这台：remote.json 读得清楚才算真移走了；读不清楚（坏了、权限）或没给判断的办法 = 不知道 */
   private async hostFor(ref: RemoteSessionRef): Promise<{ host: RemoteHostConfig } | { failure: "gone" | "unknown"; detail: string }> {
-    const host = findRemoteHost(await this.deps.loadConfig(), ref.host);
+    const unknown = { failure: "unknown", detail: `no host named "${ref.host}" in remote.json, and remote.json could not be read cleanly` } as const;
+    if (this.deps.readConfig === undefined) {
+      const host = findRemoteHost(await this.deps.loadConfig(), ref.host);
+      return host !== undefined ? { host } : unknown;
+    }
+    const read = await this.deps.readConfig().catch(() => null);
+    if (read === null) return unknown;
+    const host = findRemoteHost(read.state === "ok" ? read.config : read.state === "damaged" ? read.partial : null, ref.host);
     if (host !== undefined) return { host };
-    const readable = this.deps.configReadable === undefined ? false : await this.deps.configReadable().catch(() => false);
-    if (!readable) return { failure: "unknown", detail: `no host named "${ref.host}" in remote.json, and remote.json could not be read cleanly` };
+    // 读得出来、里面真没有它才算移走了；文件不在也是不知道（应用自己从不删这份文件）
+    if (read.state !== "ok") return unknown;
     return { failure: "gone", detail: `the linked computer "${ref.host}" is no longer set up in this app` };
   }
 

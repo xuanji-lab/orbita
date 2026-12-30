@@ -9,8 +9,7 @@
  * closedInvites 是团队的码只许全队用一次的那一半：同步时从每台收、交给每台，本机记着，下一次同步再带给这次没连上的。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open, rename, rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { writeTextAtomic } from "../atomic-write.ts";
 import {
   isTeamComputerId,
   isTeamId,
@@ -404,21 +403,7 @@ export function serializeTeamStore(store: TeamStoreFile): string {
 }
 
 async function saveTeamStore(path: string, store: TeamStoreFile): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-  const handle = await open(temp, "w", 0o600);
-  try {
-    await handle.writeFile(serializeTeamStore(store), "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
-    await rename(temp, path);
-  } catch (error) {
-    await rm(temp, { force: true });
-    throw error;
-  }
+  await writeTextAtomic(path, serializeTeamStore(store), { mode: 0o600, durable: true });
 }
 
 /** 按文件串行；path 为 null 只在内存里（测试） */

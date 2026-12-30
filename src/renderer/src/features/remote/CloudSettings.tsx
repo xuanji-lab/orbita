@@ -21,7 +21,7 @@ import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
-import { RemoteConfigUnreadableContext, remoteEmptyLine } from "./config-unreadable.ts";
+import { nameFailedLine, RemoteConfigUnreadableContext, remoteEmptyLine } from "./config-unreadable.ts";
 import { recheckRemoteConfig } from "./config-recheck.ts";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
@@ -1358,7 +1358,7 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
         if (outcome.ok) props.onDone(outcome.settings);
         else if (outcome.failure === "taken") {
           setProblem(view.names.length === 0 ? t.cloud.identityTaken(attempted, computer.name) : `${t.cloud.identityTaken(attempted, computer.name)} ${t.cloud.identityTakenAdopt}`);
-        } else setProblem(t.cloud.identityFailed[outcome.failure](computer.name));
+        } else setProblem(nameFailedLine(outcome.failure, computer.name, t));
       })
       .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));

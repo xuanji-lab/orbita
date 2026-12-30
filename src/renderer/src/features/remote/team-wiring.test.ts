@@ -2,6 +2,9 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { setTeamFolded, teamCardKey } from "../../shell/sidebar-interconnect.ts";
 import { readSource } from "../../../../shared/source-text.test-util.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+import { configUnreadableLine, nameFailedLine } from "./config-unreadable.ts";
 
 const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const block = read("./TeamBlock.tsx");
@@ -169,6 +172,23 @@ describe("remote.json 读不出来的那一句只有一处出（读源码）", (
     ok(connect.indexOf("if (configUnreadable) {") < connect.indexOf("setPastedCode("), "拒在一切动作之前");
     ok(join.includes("configUnreadableLine(t)"));
     ok(block.includes('result.failure === "config-damaged" ? configUnreadableLine(t)'));
+  });
+});
+
+describe("起名、认领、起名添加被 remote.json 读不出来拒了：同一句", () => {
+  it("config-damaged 出 configUnreadableLine（中英），别的照旧是起名失败那一句", () => {
+    for (const t of [zh, en]) {
+      strictEqual(nameFailedLine("config-damaged", "gpubox", t), configUnreadableLine(t));
+      strictEqual(nameFailedLine("offline", "gpubox", t), t.cloud.identityFailed.offline("gpubox"));
+      ok(nameFailedLine("offline", "gpubox", t) !== configUnreadableLine(t));
+    }
+  });
+  it("设置页与加电脑流程的起名那一步都经 nameFailedLine（读源码）", () => {
+    const join = read("./JoinCloudComputer.tsx");
+    for (const source of [page, join]) {
+      ok(source.includes("setProblem(nameFailedLine(outcome.failure, "), "没成的那一句经 nameFailedLine");
+      ok(!source.includes("t.cloud.identityFailed["), "不再直接查 identityFailed");
+    }
   });
 });
 

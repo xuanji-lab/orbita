@@ -303,7 +303,8 @@ describe("remote.json 读不出来：谁都不写，用户亲手加电脑也一�
         },
         requestSidebarSync: () => undefined,
       });
-      await assert.rejects(setup.addNamed({ draft: { name: "本地", ssh: "local", claudeConfigDir: null }, identity: { name: "Alex" } }), /does not parse/);
+      const refused = await setup.addNamed({ draft: { name: "本地", ssh: "local", claudeConfigDir: null }, identity: { name: "Alex" } });
+      assert.ok(!refused.ok && refused.failure === "config-damaged" && /does not parse/.test(refused.detail), JSON.stringify(refused));
       assert.equal(sent, 0);
       assert.equal(await readFile(path, "utf8"), "{ 坏的");
     });

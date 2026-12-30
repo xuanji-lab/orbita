@@ -3179,8 +3179,8 @@ describe("停止共享写不进 remote.json 时只有一条退路", () => {
   test("mirror.ts 里每一处把关联记成停止共享的，记不下都记进 remote-unlinks.json（补记意图的那一处除外）", async () => {
     const text = (await readFile(new URL("./mirror.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
     const methods = text.split(/\n  (?=(?:private )?(?:async )?\w+\([^)]*\)[^{\n]*\{\n)/);
-    // 写 remote.json 的两条路：整份改（mutateRemoteConfig）与只改一条关联（updateRemoteLink）
-    const marking = methods.filter((body) => /(?:mutateRemoteConfig|updateRemoteLink)\([\s\S]*?pendingUnlink: true/.test(body));
+    // 写 remote.json 的两条路：整份改（mutateRemoteConfig）与只改一条关联（updateRemoteLink / updateRemoteLinkWhere）
+    const marking = methods.filter((body) => /(?:mutateRemoteConfig|updateRemoteLink(?:Where)?)\([\s\S]*?pendingUnlink: true/.test(body));
     const names = marking.map((body) => /^(?:private )?(?:async )?(\w+)\(/.exec(body)?.[1]);
     assert.deepEqual(names.sort(), ["abandonLink", "applyUnlinkIntents", "markUnlink", "unlinkWithoutRuntime"].sort(), "新的一处把关联记成停止共享：记不下时要记进 remote-unlinks.json，并写进这张清单");
     for (const body of marking) {

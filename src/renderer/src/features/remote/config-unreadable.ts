@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { CloudNameResult } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
 
 /** 本机 remote.json 在却读不出来（快照的 configUnreadable）：设置页那一支没有快照，由 App 经它递下去 */
@@ -12,4 +13,9 @@ export function configUnreadableLine(t: Messages): string {
 /** 那几处「还没有……」：读不出来时空着不等于没有，换成上面那一句 */
 export function remoteEmptyLine(unreadable: boolean, empty: string, t: Messages): string {
   return unreadable ? configUnreadableLine(t) : empty;
+}
+
+/** 起名、认领、起名添加没成的那一句（名字被占另有一句）：remote.json 读不出来时同上面那一句 */
+export function nameFailedLine(failure: Exclude<Extract<CloudNameResult, { ok: false }>["failure"], "taken">, computer: string, t: Messages): string {
+  return failure === "config-damaged" ? configUnreadableLine(t) : t.cloud.identityFailed[failure](computer);
 }

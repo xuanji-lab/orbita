@@ -20,7 +20,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { rm, stat, type FileHandle } from "node:fs/promises";
+import { readFile, rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -53,6 +53,7 @@ import {
   readRemoteConfigState,
   RemoteConfigDamaged,
   updateRemoteLink,
+  updateRemoteLinkWhere,
   type RemoteConfig,
   type RemoteConfigState,
   type RemoteHostConfig,
@@ -694,14 +695,16 @@ export class MirrorService {
   private configProblem: string | null = null;
 
   private noteConfigProblem(read: Exclude<RemoteConfigState, { state: "ok" }>): void {
-    const key = read.state === "missing" ? "missing" : (read.keptAs ?? "entries");
+    const key = read.state === "missing" ? "missing" : (read.unopened ?? read.keptAs ?? "entries");
     if (this.configProblem === key) return;
     this.configProblem = key;
     const what =
       read.state === "missing"
         ? "不在了（共享着或记着停止共享的时候）"
-        : read.keptAs === null
-          ? "里有读不出来的条目"
+        : read.unopened !== undefined
+          ? `在却打不开（${read.unopened}）`
+          : read.keptAs === null
+            ? "里有读不出来的条目"
           : `不是一份能读的 JSON（原样留着，副本在 ${read.keptAs}）`;
     console.warn(`[mirror] ${this.deps.configPath} ${what}：共享一律不传不删，修好之后自动接上`);
   }
@@ -1024,10 +1027,7 @@ export class MirrorService {
   private async abandonLink(host: RemoteHostConfig, link: RemoteLinkConfig): Promise<void> {
     const next = await this.withIntents(async (): Promise<RemoteConfig | null> => {
       try {
-        return await mutateRemoteConfig(this.deps.configPath, (current) => ({
-          ...current,
-          links: current.links.map((existing) => (existing.linkId === link.linkId ? { ...existing, pendingUnlink: true } : existing)),
-        }));
+        return await updateRemoteLink(this.deps.configPath, link.linkId, (existing) => ({ ...existing, pendingUnlink: true }));
       } catch (error) {
         console.warn(`[mirror] 没共享成的关联 ${link.linkId} 记不成停止共享（${error instanceof Error ? error.message : String(error)}），记在 ${this.intentsPath()}`);
         await this.recordUnlinkIntent(link.localWorkspaceId, { link, computerName: host.name, abandoned: true }).catch((intentError: unknown) =>
@@ -1104,18 +1104,17 @@ export class MirrorService {
   /**
    * 没有运行时（互联关着、remote.json 读不出来、还没接上）：在 remote.json 里记下要删，由运行时去删。remote.json 读不出、
    * 写不进（坏了、没权限、盘满）时记进旁边的 remote-unlinks.json，start 读得出 remote.json 时先把它补记进去；那份也记不下才抛。
-   * 读得出的 remote.json 里没有这条共享 = 本来就没共享
+   * 读得出的 remote.json 里没有这条共享、也没记着它 = 本来就没共享；remote.json 不在同读不出来，记下。
+   * 记下的意图按工作区 id 与此刻：只停这一刻之前共享上的那条（stopsLink），之后再共享的同一个工作区不受它管
    */
   private async unlinkWithoutRuntime(localWorkspaceId: string): Promise<CloudUnlinkResult> {
     const settled = await this.withIntents(async (): Promise<CloudUnlinkResult | null> => {
       try {
-        await mutateRemoteConfig(this.deps.configPath, (current) => {
-          if (!current.links.some((link) => link.localWorkspaceId === localWorkspaceId)) throw new NotLinked();
-          return { ...current, links: current.links.map((link) => (link.localWorkspaceId === localWorkspaceId ? { ...link, pendingUnlink: true } : link)) };
-        });
+        await updateRemoteLinkWhere(this.deps.configPath, (link) => link.localWorkspaceId === localWorkspaceId, `a share of ${localWorkspaceId}`, (link) => ({ ...link, pendingUnlink: true }));
         return null;
       } catch (error) {
-        if (error instanceof NotLinked) {
+        // 读得出来、里面真没有这条才可能是本来就没共享；文件不在是不知道，同读不出来一样记下
+        if (error instanceof LinkNotInConfig && !error.missing) {
           const recorded = await this.readIntents().catch(() => null);
           if (recorded === null || recorded.links.some((lost) => lost.link.localWorkspaceId === localWorkspaceId)) return { ok: true, deleted: false };
           return { ok: true, deleted: true };
@@ -1466,7 +1465,7 @@ export class MirrorService {
       const read = await readRemoteConfigState(this.deps.configPath);
       this.ensureLive(rt);
       if (read.state === "damaged") {
-        const kept = read.keptAs === null ? "it has entries that do not parse" : `a copy is kept at ${read.keptAs}`;
+        const kept = read.unopened !== undefined ? `it can't be opened, ${read.unopened}` : read.keptAs === null ? "it has entries that do not parse" : `a copy is kept at ${read.keptAs}`;
         throw new LocalStateError("config-damaged", `remote.json can't be read (${kept}); nothing is uploaded or deleted until it reads again`);
       }
       // 运行着的时候不见了：同坏了，不当成「互联电脑都移除了」
@@ -2240,7 +2239,7 @@ export class MirrorService {
 
   /**
    * 它的「留在本地」只是 guard 读不出来时猜的；或它是经引用传的、此刻仍可被引用的副本，而有哪条会话的 guard 或 meta 读不出来
-   * （引用它的那条可能就是，openedRefs 看不全；meta 读不出来的那几条只算这条关联上有过副本的）。先重读读不出来的那几份：刚修好的回到索引里，若它又要这份副本就留着
+   * （引用它的那条可能就是，openedRefs 看不全；meta 读不出来的那几条只算这条关联上有过副本的，或坏了的字节里还提到它的）。先重读读不出来的那几份：刚修好的回到索引里，若它又要这份副本就留着
    */
   private async guardUnsure(rt: LinkRuntime, meta: SessionMeta): Promise<boolean> {
     await this.refreshUnreadable();
@@ -2251,21 +2250,35 @@ export class MirrorService {
     if (assumed.has(meta.id)) return true;
     if (rt.cloud?.get(meta.id)?.referred !== true || !isReferableSession(meta, this.referenceLinks())) return false;
     if (unknown.size > 0) return true;
-    // 引用它而让它在这条关联上的，只能是这条关联上有自己副本的会话：读不出来的那几条里不在这上面的，不是它的引用者
-    return this.hold(rt, meta.id, (now) => [...now].filter((id) => id !== meta.id && this.hasCopyOn(rt, id)));
+    // 读不出来的那几条里，可能是它的引用者的：这条关联上有自己副本的，或副本还没传上来、盘上那份坏了的 meta 里还写着它（或一个字都看不出）的
+    return this.hold(rt, meta.id, async (now) => {
+      const out: string[] = [];
+      for (const id of now) if (id !== meta.id && (this.hasCopyOn(rt, id) || (await this.mayMention(id, meta.id)))) out.push(id);
+      return out;
+    });
+  }
+
+  /** 读不出来的那份 meta 的原样字节里有没有提到 target；字节本身读不了、或是空的：说不准，算提到 */
+  private async mayMention(id: string, target: string): Promise<boolean> {
+    try {
+      const text = await readFile(this.deps.sessions.metaPath(id), "utf8");
+      return text.trim() === "" || text.includes(target);
+    } catch (error) {
+      return !isNotFound(error);
+    }
   }
 
   /**
    * heldBy 与 filesHeld 只经这里加：扣下的同一刻重读读不出来的那几份，视图点名用的 lastUnreadable 与这次扣下出自同一次读。
    * outputs = 这条会话的产出 index 里有项因说不出是谁的子会话而留着；否则 by 从这一次读出的那几份里挑引用者可能是谁
    */
-  private async hold(rt: LinkRuntime, id: string, by: "outputs" | ((unreadable: ReadonlySet<string>) => string[])): Promise<boolean> {
+  private async hold(rt: LinkRuntime, id: string, by: "outputs" | ((unreadable: ReadonlySet<string>) => Promise<string[]>)): Promise<boolean> {
     const unreadable = await this.refreshUnreadable();
     if (by === "outputs") {
       rt.filesHeld.add(id);
       return true;
     }
-    const ids = by(unreadable);
+    const ids = await by(unreadable);
     if (ids.length === 0) return false;
     rt.heldBy.set(id, new Set(ids));
     return true;

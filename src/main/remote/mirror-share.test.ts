@@ -1906,8 +1906,8 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       interconnect.set(true);
       await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link record dropped");
-      assert.ok(!(await pathThere(intentsFile())), "意图同 remote.json 里那条一起去掉");
+      // 先去掉 remote.json 里那条、再去掉意图：两样都到了再看
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await pathThere(intentsFile())), 8000, "link record dropped, and the intent with it");
     } finally {
       warned.mock.restore();
       await mirror.stop();

@@ -185,7 +185,7 @@ import { ownKeyPathFor, ownSshKeyPath, personPublicKeys, setOwnSshKey } from "./
 import { MirrorService } from "./remote/mirror.ts";
 import { localOutputs, localOutputsDeps } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
-import { RemoteChatService, remoteConfigReadable } from "./remote/chat-service.ts";
+import { RemoteChatService } from "./remote/chat-service.ts";
 import { readLocalRefSource } from "./remote/linked-refs.ts";
 import { RemoteOutputsService } from "./remote/outputs.ts";
 import { RemoteReviewService } from "./remote/review.ts";
@@ -202,7 +202,7 @@ import { linkedSubAgentsOf } from "./remote/linked-sub-agents.ts";
 import { fallbackModelsOf, type AgentModels } from "../shared/remote-cli-agents.ts";
 import { TeamService } from "./remote/team-service.ts";
 import { broadcastTeams } from "./remote/team-ipc.ts";
-import { loadRemoteConfig } from "./remote/config.ts";
+import { loadRemoteConfig, readRemoteConfigState } from "./remote/config.ts";
 import { CliAgentsService } from "./remote/cli-agents.ts";
 import { CliAgentsFixture } from "./remote/cli-agents-fixture.ts";
 import { cliAgentsBroadcast, registerCliAgentsIpc } from "./remote/cli-agents-ipc.ts";
@@ -791,7 +791,7 @@ void app.whenReady().then(async () => {
   let subAgentModels: ((computerId: string) => Promise<AgentModels>) | null = null;
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
-    configReadable: () => remoteConfigReadable(join(configDir, "remote.json")),
+    readConfig: () => readRemoteConfigState(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
     exec: routedExec,
     streamer: routedStreamer,
