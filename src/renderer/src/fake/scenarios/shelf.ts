@@ -1,7 +1,7 @@
 /**
  * shelf：档案书架原型用的那套数据（habit-tracker / notes-api / 论文第四节 三个工作区，各带一种标签色）。
  * 录自真实例：12 条现场跑出来的会话（等你 / 出错 / 在跑 / 未读 / 普通，中英文标题都有）+ 23 条历史，
- * 种子在 /var/tmp/orbita-wafo/file-shelf/seed（scenarios.mjs / history.mjs）。
+ * 录制用的种子脚本（scenarios.mjs / history.mjs）暂时还不在仓库里。
  * `count=4|8|12|30|35` 挑会话，看三档书脊与「+N」；挑法与种子的 SUBSETS / HISTORY 一致。
  */
 import { recording } from "../recordings.ts";
