@@ -147,8 +147,16 @@ describe("S6b · 我的服务上的交接，续一轮撞上读不出来的 sessi
         providers: () => Promise.resolve([OWN_SERVICE]),
       });
       const done = (): string[] => events.flatMap((event) => (event.type === "message" && event.message.from === "child" && event.message.kind === "done" ? [event.message.text] : []));
-      const handedBack = async (count: number, what: string): Promise<void> =>
-        waitFor(
+      const shared = join(rig.home, ".orbita-shared");
+      const ledger = async (): Promise<{ kind?: string; sessionId?: string; requestId?: string }[]> =>
+        (await orAbsent(readFile(join(shared, "ledger.jsonl"), "utf8"), ""))
+          .split("\n")
+          .filter((line) => line.trim() !== "")
+          .map((line) => JSON.parse(line) as { kind?: string; sessionId?: string; requestId?: string });
+      /** 那边第 count 轮做完了（只读本地盘上的账本）再问交接服务：等的时候不一趟趟起助手去问 */
+      const handedBack = async (sessionId: string, count: number, what: string): Promise<void> => {
+        await waitFor(async () => (await ledger()).filter((entry) => entry.kind === "turn" && entry.sessionId === sessionId).length >= count, HELPER_WAIT_MS, `${what}: the turn ended there`);
+        await waitFor(
           async () => {
             await service.checkAll(true);
             return done().length >= count;
@@ -156,18 +164,13 @@ describe("S6b · 我的服务上的交接，续一轮撞上读不出来的 sessi
           HELPER_WAIT_MS,
           what,
         );
+      };
 
       const outcome = await service.handle(PARENT, { action: "start", workspace: "ddpm", title: "跑消融", brief: "在 proj 里跑三组消融" });
       assert.ok(outcome.ok && outcome.card !== null, JSON.stringify(outcome));
       const { handoffId: id, sessionId } = outcome.card;
-      await handedBack(1, "normal: the first turn is handed back");
+      await handedBack(sessionId, 1, "normal: the first turn is handed back");
 
-      const shared = join(rig.home, ".orbita-shared");
-      const ledger = async (): Promise<{ kind?: string; sessionId?: string; requestId?: string }[]> =>
-        (await readFile(join(shared, "ledger.jsonl"), "utf8"))
-          .split("\n")
-          .filter((line) => line.trim() !== "")
-          .map((line) => JSON.parse(line) as { kind?: string; sessionId?: string; requestId?: string });
       const starts = async (): Promise<{ requestId?: string }[]> => (await ledger()).filter((entry) => entry.kind === "start" && entry.sessionId === sessionId);
       const payloads = async (): Promise<string[]> => (await orAbsent(readdir(join(shared, "runs", sessionId)), [] as string[])).filter((name) => name.endsWith(".json")).sort();
       const sessionFile = join(shared, "agent", sessionId, "session.json");
@@ -200,7 +203,7 @@ describe("S6b · 我的服务上的交接，续一轮撞上读不出来的 sessi
       assert.equal(again.ok, false, "repaired: the reply is lost, so it is unconfirmed until the ledger says which turn");
       const sending = (JSON.parse(await readFile(join(local, "handoffs.json"), "utf8")) as { handoffs: { sending?: { requestId?: string } }[] }).handoffs[0]?.sending;
       assert.ok(sending?.requestId !== undefined, "the send carries its request id");
-      await handedBack(2, "repaired: the turn is recognised by its request id and handed back");
+      await handedBack(sessionId, 2, "repaired: the turn is recognised by its request id and handed back");
       assert.equal((await starts()).at(-1)?.requestId, sending.requestId);
       assert.match(done().at(-1) ?? "", /修好后这一轮跑完了/);
     } finally {
