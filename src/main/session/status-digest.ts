@@ -19,16 +19,19 @@
  * 按 8ms 时间片让步（timeSlicer），不长时间占主进程。
  *
  * ## 指纹与失效（绝不显示错的）
- * 指纹 = { logOffset, lastId, records }。重启后首次摸一条会话：
- * - 日志比 logOffset 小（被截断 / 换过）→ 重算；
- * - 一样大 → 信任（同大小换内容只剩「应用外手改」一种，与任务账本同一套接受口径）；
- * - 大了 → 从 logOffset 增量补（terminatedOnly：半截行留给下一次）。
+ * status.json 记 logOffset 与 logPrint（printOf：日志开头至多 PRINT_BYTES 字节与偏移前至多 PRINT_BYTES 字节一起的
+ * sha256；偏移前一个字节必须是换行）。首次摸一条会话，只有 belongs 认了才用记下的摘要，
+ * 再从 logOffset 增量补（terminatedOnly：半截行留给下一次）；偏移是 0、超过日志、落在一行中间、
+ * 指纹对不上、没有 logPrint（旧版本写的）→ 全量重算。日志不在时记下的摘要只拿来显示，不算装载过：
+ * 日志回来那一次照上面重新认。
  * 回退（revert 记录）fold 不可逆 → 一律全量重算；导入更新（commitImportUpdate 整份换日志）
  * → invalidate；分支 / 导入（commitBranch / commitImported）内存里已有记录 → seed 直接播种；
  * 删会话 → remove 连 status.json 一起删。
  *
  * **纯模块**：不 import electron，可被 `node --test` 直接测。
  */
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
@@ -62,6 +65,8 @@ const FOLD_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const STATUS_VERSION = 1;
+/** 指纹取日志开头与偏移之前各这么多字节（开头一行的行首键是这条会话第一条记录的 id） */
+const PRINT_BYTES = 256;
 /** status.json 节流落盘的间隔（内存每条都推进，落盘不必） */
 const PERSIST_DELAY_MS = 1000;
 
@@ -86,6 +91,8 @@ interface Entry {
 interface StatusFile {
   version: number;
   logOffset: number;
+  /** 见 belongs；没有 = 不认这份摘要 */
+  logPrint?: string;
   state: StatusDigestState;
 }
 
@@ -154,7 +161,7 @@ export class StatusDigestStore {
     return this.enqueue(id, async (entry) => {
       try {
         await this.ensureLoaded(id, entry);
-        await this.catchUp(id, entry);
+        if (entry.loaded) await this.catchUp(id, entry);
       } catch (cause) {
         entry.state = emptyStatusDigestState();
         entry.logOffset = 0;
@@ -293,19 +300,19 @@ export class StatusDigestStore {
     if (entry.loaded) return;
     const logSize = await this.logSize(id);
     if (logSize === null) {
-      // 没有日志（新会话还没说话 / 会话已删——digests 另判 gone / 日志暂时不在）：有上次记下的就先用它
+      // 没有日志（新会话还没说话 / 会话已删——digests 另判 gone / 日志暂时不在）：有上次记下的就先拿来显示，不算装载过
       entry.logMissing = true;
       const kept = await this.readStatusFile(id);
       entry.state = kept?.state ?? emptyStatusDigestState();
       entry.logOffset = kept?.logOffset ?? 0;
-    } else {
-      const parsed = await this.readStatusFile(id);
-      if (parsed === null || parsed.logOffset > logSize) await this.recompute(id, entry);
-      else {
-        entry.state = parsed.state;
-        entry.logOffset = parsed.logOffset;
-        if (logSize > parsed.logOffset) await this.catchUp(id, entry);
-      }
+      return;
+    }
+    const parsed = await this.readStatusFile(id);
+    if (parsed === null || !(await this.belongs(id, parsed.logOffset, parsed.logPrint))) await this.recompute(id, entry);
+    else {
+      entry.state = parsed.state;
+      entry.logOffset = parsed.logOffset;
+      if (logSize > parsed.logOffset) await this.catchUp(id, entry);
     }
     entry.loaded = true;
   }
@@ -322,7 +329,24 @@ export class StatusDigestStore {
     return info.size;
   }
 
-  private async readStatusFile(id: string): Promise<{ logOffset: number; state: StatusDigestState } | null> {
+  /**
+   * 记下的摘要是不是这份日志到 offset 为止的：有指纹、且与此刻日志到 offset 为止的指纹相同（printOf 不给 null）。
+   * 只读两小段（各至多 PRINT_BYTES 字节），不读整份
+   */
+  private async belongs(id: string, offset: number, print: string | undefined): Promise<boolean> {
+    return print !== undefined && (await this.printOf(id, offset)) === print;
+  }
+
+  /** 日志到 offset 为止的指纹：开头与 offset 之前各至多 PRINT_BYTES 字节；offset 前一个字节不是换行（含 offset 是 0、超过日志）= null */
+  private async printOf(id: string, offset: number): Promise<string | null> {
+    const path = this.logPath(id);
+    const tail = await readRange(path, Math.max(0, offset - PRINT_BYTES), offset);
+    if (tail.at(-1) !== 0x0a) return null;
+    const head = await readRange(path, 0, Math.min(PRINT_BYTES, offset));
+    return createHash("sha256").update(head).update(tail).digest("hex");
+  }
+
+  private async readStatusFile(id: string): Promise<{ logOffset: number; logPrint: string | undefined; state: StatusDigestState } | null> {
     let raw: string;
     try {
       raw = await readFile(this.statusPath(id), "utf8");
@@ -341,7 +365,8 @@ export class StatusDigestStore {
     if (typeof file["logOffset"] !== "number" || file["logOffset"] < 0) return null;
     const state = parseStatusDigestState(file["state"]);
     if (state === null) return null;
-    return { logOffset: file["logOffset"], state };
+    const print = file["logPrint"];
+    return { logOffset: file["logOffset"], logPrint: typeof print === "string" ? print : undefined, state };
   }
 
   /**
@@ -352,7 +377,11 @@ export class StatusDigestStore {
     const path = this.logPath(id);
     const size = await this.logSize(id);
     entry.logMissing = size === null;
-    if (size === null) return; // 日志没了（会话刚删、暂时不在）：保持现状，remove 会收
+    if (size === null) {
+      // 日志没了（会话刚删、暂时不在）：摘要留着显示，回来那一次重新认
+      entry.loaded = false;
+      return;
+    }
     if (size < entry.logOffset) {
       await this.recompute(id, entry);
       return;
@@ -493,7 +522,11 @@ export class StatusDigestStore {
   }
 
   private async persist(id: string, entry: Entry): Promise<void> {
-    const file: StatusFile = { version: STATUS_VERSION, logOffset: entry.logOffset, state: entry.state };
+    const print = await this.printOf(id, entry.logOffset).catch((cause: unknown) => {
+      if (ioErrorCode(cause) === null) throw cause;
+      return null;
+    });
+    const file: StatusFile = { version: STATUS_VERSION, logOffset: entry.logOffset, ...(print === null ? {} : { logPrint: print }), state: entry.state };
     await writeJsonAtomic(this.statusPath(id), file);
     entry.dirty = false;
   }
@@ -501,4 +534,12 @@ export class StatusDigestStore {
   private async deleteStatusFile(id: string): Promise<void> {
     await rm(this.statusPath(id), { force: true });
   }
+}
+
+/** [start, end) 的字节；文件比 end 短就只给到文件尾 */
+async function readRange(path: string, start: number, end: number): Promise<Buffer> {
+  if (end <= start) return Buffer.alloc(0);
+  const parts: Buffer[] = [];
+  for await (const chunk of createReadStream(path, { start, end: end - 1 }) as AsyncIterable<Buffer>) parts.push(chunk);
+  return Buffer.concat(parts);
 }

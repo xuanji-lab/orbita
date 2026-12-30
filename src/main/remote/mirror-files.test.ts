@@ -53,6 +53,16 @@ function meta(id: string, title: string, patch: Partial<SessionMeta> = {}): Sess
   };
 }
 
+/** 一份真的日志：回答里点了名、文件账里改过的文档 = 摘要里的 docs（摘要从日志算，不手写 status.json） */
+function outputsLog(id: string, docs: readonly string[]): string {
+  const records = [
+    { role: "user", id: `u-${id}`, timestamp: 1, content: [{ type: "text", text: "做一份报告" }] },
+    { role: "assistant", id: `a-${id}`, timestamp: 2, status: "complete", content: [{ type: "text", text: docs.join("\n") }] },
+    { role: "file-turn", id: `f-${id}`, timestamp: 3, changes: docs.map((path) => ({ path, before: { kind: "absent" }, after: { kind: "absent" }, added: 1, removed: 0 })) },
+  ];
+  return records.map((record) => `${JSON.stringify(record)}\n`).join("");
+}
+
 function digest(patch: Partial<StatusDigestState["outputs"]>): StatusDigestState {
   const state = emptyStatusDigestState();
   return { ...state, outputs: { ...state.outputs, ...patch } };
@@ -103,10 +113,11 @@ describe("localOutputs：与状态卡「产出」同一个口径", () => {
 
 describe("日志此刻读不出来（同步盘改名、备份工具挪走、盘没挂上）：不知道有哪些产出，不是没有产出", () => {
   async function sessionOnDisk(dir: string, id: string, outputs: string[]): Promise<void> {
-    const log = `${JSON.stringify({ role: "user", id: `u-${id}`, timestamp: 1, content: [{ type: "text", text: "做一份报告" }] })}\n`;
     await writeFile(join(dir, `${id}.meta.json`), "{}");
-    await writeFile(join(dir, `${id}.jsonl`), log);
-    await writeFile(join(dir, `${id}.status.json`), JSON.stringify({ version: 1, logOffset: Buffer.byteLength(log), state: digest({ docs: outputs }) }));
+    await writeFile(join(dir, `${id}.jsonl`), outputsLog(id, outputs));
+    const writer = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    await writer.digests([id]);
+    await writer.flush();
   }
 
   test("meta 在、日志不在：摘要回 unknown（重启后第一次读、读过之后才不见的都是）；localOutputs 回 DIGEST_UNKNOWN，对账一条都不发、index 原样", async () => {
@@ -271,10 +282,8 @@ describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在�
     const kidMeta = await readFile(join(dir, `${KID}.meta.json`), "utf8");
     await writeFile(join(work, "mine.md"), "主的");
     await writeFile(join(work, "kid.md"), "子的");
-    await writeFile(join(dir, `${S}.jsonl`), "");
-    await writeFile(join(dir, `${KID}.jsonl`), "");
-    await writeFile(join(dir, `${S}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, "mine.md")] }) }));
-    await writeFile(join(dir, `${KID}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, "kid.md")] }) }));
+    await writeFile(join(dir, `${S}.jsonl`), outputsLog(S, [join(work, "mine.md")]));
+    await writeFile(join(dir, `${KID}.jsonl`), outputsLog(KID, [join(work, "kid.md")]));
     await spoil(join(dir, `${KID}.meta.json`));
     const store = new SessionStore(dir);
     const digests = new StatusDigestStore(dir);
@@ -318,8 +327,7 @@ describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在�
     await writeFile(join(work, "mine.md"), "主的");
     await writeFile(join(work, "kid.md"), "子的");
     for (const [id, name] of [[S, "mine.md"], [KID, "kid.md"]] as const) {
-      await writeFile(join(dir, `${id}.jsonl`), "");
-      await writeFile(join(dir, `${id}.status.json`), JSON.stringify({ version: 1, logOffset: 0, state: digest({ docs: [join(work, name)] }) }));
+      await writeFile(join(dir, `${id}.jsonl`), outputsLog(id, [join(work, name)]));
     }
     const deps = localOutputsDeps(
       new StatusDigestStore(dir),

@@ -58,6 +58,13 @@ async function writeLog(dir: string, id: string, records: readonly SessionRecord
   return Buffer.byteLength(text);
 }
 
+/** 别的日志的摘要（产出 /w/stale.md），连同给定的偏移写成旧 status.json；print 给了才带 logPrint */
+async function writeStale(dir: string, offset: number, print?: string): Promise<void> {
+  const state = foldStatusRecords([assistant([{ type: "text", text: "写了 /w/stale.md" }], 900), fileTurn(["/w/stale.md"], 901)]);
+  assert.ok(digestOutputs(state).some((item) => JSON.stringify(item).includes("stale.md")), "旧摘要里确有旧产出");
+  await writeFile(join(dir, `${ID}.status.json`), JSON.stringify({ version: 1, logOffset: offset, ...(print === undefined ? {} : { logPrint: print }), state }));
+}
+
 /** 期望摘要：SessionStore 的生效视图（回退折叠后）全量折一遍 */
 async function expectedState(dir: string, id: string): Promise<StatusDigestState> {
   const store = new SessionStore(dir);
@@ -293,7 +300,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     assert.equal(back.meta.records, 2);
   });
 
-  test("日志的位置上是个目录（没有 status.json / 有、且记的偏移恰好等于目录的 size，同 Windows 上 size 0）：连着两次 unknown；换回日志后回真的摘要", async () => {
+  for (const offset of [0, 64, 4096]) test(`日志的位置上是个目录，旧 status.json 记着偏移 ${offset}（ext4 / APFS / NTFS 上目录报的 size 各是 4096 / 64 / 0，这里直接写进去，不取平台报的）：连着两次 unknown；换回日志后两次都回真的摘要，记下的旧产出不留`, async () => {
     for (const withStatus of [false, true]) {
       await rm(dir, { recursive: true, force: true });
       await mkdir(dir, { recursive: true });
@@ -301,19 +308,35 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
       await writeLog(dir, ID, []);
       await rm(logOf(ID));
       await mkdir(logOf(ID));
-      const label = withStatus ? "status.json 在" : "status.json 没有";
-      if (withStatus) {
-        const state = foldStatusRecords([fileTurn(["/w/stale.md"], 900)]);
-        await writeFile(join(dir, `${ID}.status.json`), JSON.stringify({ version: 1, logOffset: (await stat(logOf(ID))).size, state }));
-      }
+      const label = `${withStatus ? "status.json 在" : "status.json 没有"}，偏移 ${offset}`;
+      if (withStatus) await writeStale(dir, offset);
       assert.equal((await fresh.outputDigests([ID]))[ID], "unknown", `${label}：第一次`);
       assert.equal((await fresh.outputDigests([ID]))[ID], "unknown", `${label}：第二次`);
       await rm(logOf(ID), { recursive: true });
-      await writeLog(dir, ID, [user("回来了", 1000), fileTurn(["/w/c.md"], 1001)]);
-      const back = (await fresh.outputDigests([ID]))[ID];
-      assert.ok(back !== null && back !== undefined && back !== "unknown");
-      assertSameDigest(back, await expectedState(dir, ID), "换回日志之后");
+      const size = await writeLog(dir, ID, [user("回来了", 1000), assistant([{ type: "text", text: "写了 /w/c.md" }], 1001), fileTurn(["/w/c.md"], 1002)]);
+      assert.ok(size > 64 && size < 4096, "日志比 64 长、比 4096 短：两边都走到");
+      for (const round of ["换回日志之后第一次", "第二次"]) {
+        const back = (await fresh.outputDigests([ID]))[ID];
+        assert.ok(back !== null && back !== undefined && back !== "unknown", `${label}：${round}`);
+        assertSameDigest(back, await expectedState(dir, ID), `${label}：${round}`);
+        assert.ok(!digestOutputs(back).some((item) => JSON.stringify(item).includes("stale.md")), `${label}：${round}：旧产出不留`);
+      }
       await fresh.flush();
+    }
+  });
+
+  test("日志被独占（EBUSY），旧 status.json 记着这份日志中间的偏移：两次 unknown；放开后两次都回真的摘要，旧产出不留", async () => {
+    await writeLog(dir, ID, [user("有内容", 1000), assistant([{ type: "text", text: "写了 /w/d.md" }], 1001), fileTurn(["/w/d.md"], 1002)]);
+    await writeStale(dir, 10);
+    breakRead(logOf(ID), { error: () => ioError("EBUSY", logOf(ID)) });
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+    assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+    mend();
+    for (const round of ["放开之后第一次", "第二次"]) {
+      const back = (await store.outputDigests([ID]))[ID];
+      assert.ok(back !== null && back !== undefined && back !== "unknown", round);
+      assertSameDigest(back, await expectedState(dir, ID), round);
+      assert.ok(!digestOutputs(back).some((item) => JSON.stringify(item).includes("stale.md")), `${round}：旧产出不留`);
     }
   });
 
@@ -340,6 +363,248 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     breakRead(logOf(ID), { error: () => new TypeError("chunk.indexOf is not a function") });
     await assert.rejects(store.outputDigests([ID]), TypeError);
     await assert.rejects(store.outputDigests([ID]), TypeError);
+  });
+});
+
+describe("StatusDigestStore：记下的摘要只在属于这份日志（到它记的偏移为止）时才用，否则全量重算", () => {
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const realCreateReadStream = fsc.createReadStream;
+  /** 每次读日志的起止（end 没有 = 读到文件尾） */
+  const scans: { start: number; end: number | undefined }[] = [];
+  let dir = "";
+  const logOf = (): string => join(dir, `${ID}.jsonl`);
+  /** 同样的行长、不同的内容：tag 换成另一个同样长的就是「另一份日志」，行界一个不差 */
+  const lines = (tag: string): string[] => [
+    JSON.stringify({ role: "user", id: `${tag}-0001`, timestamp: 1000, content: [{ type: "text", text: "做一份报告" }] }),
+    JSON.stringify({ role: "assistant", id: `${tag}-0002`, timestamp: 1001, status: "complete", content: [{ type: "text", text: `写了 /w/${tag}.md` }] }),
+    JSON.stringify({ role: "file-turn", id: `${tag}-0003`, timestamp: 1002, changes: [{ path: `/w/${tag}.md`, before: { kind: "absent" }, after: { kind: "absent" }, added: 1, removed: 0 }] }),
+    JSON.stringify({ role: "user", id: `${tag}-0004`, timestamp: 1003, content: [{ type: "text", text: "再改改" }] }),
+  ];
+  const text = (rows: readonly string[]): string => rows.map((row) => `${row}\n`).join("");
+  const setLog = async (rows: readonly string[]): Promise<number> => {
+    await writeLog(dir, ID, []);
+    await writeFile(logOf(), text(rows), "utf8");
+    return Buffer.byteLength(text(rows));
+  };
+  /** 产品自己写下的 status.json（真的指纹）：只覆盖 rows 这几行 */
+  const persisted = async (rows: readonly string[]): Promise<{ logOffset: number; logPrint?: string }> => {
+    await setLog(rows);
+    const writer = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    await writer.digests([ID]);
+    await writer.flush();
+    return JSON.parse(await readFile(join(dir, `${ID}.status.json`), "utf8")) as { logOffset: number; logPrint?: string };
+  };
+  const outputsOf = (state: StatusDigestState): string => JSON.stringify(digestOutputs(state));
+  /** 新开一个 store（= 重启后第一次摸），连着取两次：两次都等于日志本身，记下的旧产出一个不留 */
+  const twiceTrue = async (label: string): Promise<void> => {
+    const fresh = new StatusDigestStore(dir, { persistDelayMs: 5 });
+    for (const round of ["第一次", "第二次"]) {
+      const got = (await fresh.digests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined, `${label}：${round}`);
+      assertSameDigest(got, await expectedState(dir, ID), `${label}：${round}`);
+      assert.ok(!outputsOf(got).includes("stale.md") && !outputsOf(got).includes("/w/aaaa.md"), `${label}：${round}：旧产出不留`);
+    }
+    await fresh.flush();
+  };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-belongs-"));
+    scans.length = 0;
+    fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
+      if (String(path) === logOf() && typeof options === "object") scans.push({ start: options.start ?? 0, end: options.end });
+      return realCreateReadStream(path, options);
+    }) as typeof realCreateReadStream;
+    syncBuiltinESMExports();
+  });
+  afterEach(async () => {
+    fsc.createReadStream = realCreateReadStream;
+    syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("偏移落在第一条记录中间（没有指纹 / 指纹随便写一个）：重算", async () => {
+    const rows = lines("bbbb");
+    await setLog(rows);
+    const inside = Buffer.byteLength(rows[0]!) - 5;
+    for (const print of [undefined, "0".repeat(64)]) {
+      await writeStale(dir, inside, print);
+      await twiceTrue(`偏移 ${inside}、${print === undefined ? "没有指纹" : "假指纹"}`);
+    }
+  });
+
+  test("偏移落在行界上、却是另一份日志（换了内容，行长一样）：比它长、和它一样长都重算", async () => {
+    const recorded = await persisted(lines("aaaa"));
+    assert.ok(typeof recorded.logPrint === "string" && recorded.logOffset > 0, "产品写下了指纹");
+    for (const rows of [[...lines("bbbb"), JSON.stringify({ role: "user", id: "bbbb-0005", timestamp: 1004, content: [{ type: "text", text: "又一句" }] })], lines("bbbb")]) {
+      const raw = await readFile(join(dir, `${ID}.status.json`), "utf8");
+      await setLog(rows);
+      await writeFile(join(dir, `${ID}.status.json`), raw);
+      const at = Buffer.from(text(rows)).subarray(recorded.logOffset - 1, recorded.logOffset).toString();
+      assert.equal(at, "\n", "记的偏移在新日志里也恰好是行界");
+      await twiceTrue(rows.length > 4 ? "另一份日志、比它长" : "另一份日志、一样长");
+    }
+  });
+
+  test("偏移超过日志：重算", async () => {
+    const size = await setLog(lines("bbbb"));
+    await writeStale(dir, size + 100);
+    await twiceTrue("超过日志");
+  });
+
+  test("偏移恰好等于日志长度、记下的是别的内容（没有指纹）：重算", async () => {
+    const size = await setLog(lines("bbbb"));
+    await writeStale(dir, size);
+    await twiceTrue("等于长度");
+  });
+
+  test("偏移是 0、却记着旧产出：重算，不在旧摘要上从头再折一遍", async () => {
+    await setLog(lines("bbbb"));
+    await writeStale(dir, 0);
+    await twiceTrue("偏移 0");
+  });
+
+  test("旧版本写的 status.json（没有 logPrint），偏移恰在行界上：不信，重算一次，之后写下带指纹的", async () => {
+    const rows = lines("bbbb");
+    await setLog(rows);
+    await writeStale(dir, Buffer.byteLength(text(rows.slice(0, 2))));
+    await twiceTrue("旧格式");
+    const after = JSON.parse(await readFile(join(dir, `${ID}.status.json`), "utf8")) as { version?: number; logPrint?: unknown };
+    assert.equal(after.version, 1, "版本号不变：旧版本的应用照样读得懂");
+    assert.equal(typeof after.logPrint, "string");
+  });
+
+  test("产品自己写下的、属于这份日志的：照用，只从偏移往后补，不全量重读；第二次连补都不用", async () => {
+    const rows = lines("bbbb");
+    const recorded = await persisted(rows.slice(0, 2));
+    await setLog(rows);
+    scans.length = 0;
+    const fresh = new StatusDigestStore(dir, { persistDelayMs: 5 });
+    for (const round of ["第一次", "第二次"]) {
+      const got = (await fresh.digests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined);
+      assertSameDigest(got, await expectedState(dir, ID), round);
+    }
+    assert.ok(scans.length > 0);
+    assert.ok(scans.every((scan) => scan.end !== undefined || scan.start === recorded.logOffset), `没有从头读到尾的那一遍：${JSON.stringify(scans)}`);
+    assert.ok(scans.every((scan) => scan.end === undefined || scan.end - scan.start < 256), "认指纹只读两小段");
+    await fresh.flush();
+  });
+
+  test("播种给的偏移不在行界上：写下的 status.json 不带指纹，重启后重算，不从半行接着折", async () => {
+    const rows = lines("bbbb");
+    await setLog(rows);
+    const seeded = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    seeded.seed(ID, [JSON.parse(rows[0]!) as SessionRecord], Buffer.byteLength(text(rows.slice(0, 1))) + 10);
+    await seeded.flush();
+    const written = JSON.parse(await readFile(join(dir, `${ID}.status.json`), "utf8")) as { logPrint?: unknown };
+    assert.equal(written.logPrint, undefined, "不在行界上不写指纹");
+    await twiceTrue("播种偏移在半行");
+  });
+
+  test("日志长度暂时是 0（正被重写）、旧 status.json 记着别的：两次都是空摘要；写回来之后两次都回真的摘要，旧产出不留", async () => {
+    await setLog([]);
+    await writeStale(dir, 300);
+    const fresh = new StatusDigestStore(dir, { persistDelayMs: 5 });
+    for (const round of ["第一次", "第二次"]) {
+      const got = (await fresh.digests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined, round);
+      assert.equal(outputsOf(got), "[]", `${round}：空的日志就是空摘要，不是旧的`);
+    }
+    await writeFile(logOf(), text(lines("bbbb")), "utf8");
+    for (const round of ["写回来之后第一次", "第二次"]) {
+      const got = (await fresh.digests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined, round);
+      assertSameDigest(got, await expectedState(dir, ID), round);
+      assert.ok(!outputsOf(got).includes("stale.md"), `${round}：旧产出不留`);
+    }
+    await fresh.flush();
+  });
+
+  test("记下的摘要与日志只有开头不同（偏移前那一段一字不差）：重算", async () => {
+    const long = JSON.stringify({ role: "user", id: "same-0003", timestamp: 1002, content: [{ type: "text", text: "长".repeat(200) }] });
+    const rows = (tag: string): string[] => [lines(tag)[1]!, lines(tag)[2]!, long];
+    const recorded = await persisted(rows("aaaa"));
+    assert.ok(Buffer.byteLength(long) + 1 > 256, "偏移前的那一段整个落在相同的最后一行里");
+    const raw = await readFile(join(dir, `${ID}.status.json`), "utf8");
+    await setLog(rows("bbbb"));
+    await writeFile(join(dir, `${ID}.status.json`), raw);
+    assert.equal(Buffer.byteLength(text(rows("bbbb"))), recorded.logOffset);
+    await twiceTrue("只有开头不同");
+  });
+
+  test("记下的摘要与日志只在开头之后、偏移之前不同（开头那一段一字不差）：重算", async () => {
+    const long = JSON.stringify({ role: "user", id: "same-0001", timestamp: 1000, content: [{ type: "text", text: "长".repeat(200) }] });
+    const rows = (tag: string): string[] => [long, lines(tag)[1]!, lines(tag)[2]!];
+    await persisted(rows("aaaa"));
+    const raw = await readFile(join(dir, `${ID}.status.json`), "utf8");
+    await setLog(rows("bbbb"));
+    await writeFile(join(dir, `${ID}.status.json`), raw);
+    await twiceTrue("只在中间不同");
+  });
+
+  test("装载过之后日志不见了、再回来的是另一份：重新认，不从内存里的偏移接着折", async () => {
+    await persisted(lines("aaaa"));
+    const same = new StatusDigestStore(dir, { persistDelayMs: 5 });
+    assert.ok(outputsOf((await same.digests([ID]))[ID]!).includes("/w/aaaa.md"));
+    await rm(logOf());
+    await same.digests([ID]);
+    await writeFile(logOf(), text([...lines("bbbb"), JSON.stringify({ role: "user", id: "bbbb-0005", timestamp: 1004, content: [{ type: "text", text: "又一句" }] })]), "utf8");
+    for (const round of ["回来之后第一次", "第二次"]) {
+      const got = (await same.digests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined, round);
+      assertSameDigest(got, await expectedState(dir, ID), round);
+      assert.ok(!outputsOf(got).includes("/w/aaaa.md"), `${round}：旧产出不留`);
+    }
+    await same.flush();
+  });
+
+  test("第一次看日志时它刚好不在、紧接着被放回的是另一份（同一次取摘要里）：不从记下的偏移接着折", async () => {
+    await persisted(lines("aaaa"));
+    await writeFile(logOf(), text([...lines("bbbb"), JSON.stringify({ role: "user", id: "bbbb-0005", timestamp: 1004, content: [{ type: "text", text: "又一句" }] })]), "utf8");
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const realStat = fsp.stat;
+    let hidden = 1;
+    fsp.stat = (async (path: Parameters<typeof realStat>[0], options?: Parameters<typeof realStat>[1]) => {
+      if (String(path) === logOf() && hidden > 0) {
+        hidden -= 1;
+        throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${logOf()}'`), { code: "ENOENT", syscall: "stat", path: logOf() });
+      }
+      return realStat(path, options);
+    }) as typeof realStat;
+    syncBuiltinESMExports();
+    try {
+      const fresh = new StatusDigestStore(dir, { persistDelayMs: 5 });
+      const first = (await fresh.digests([ID]))[ID];
+      assert.equal(hidden, 0, "第一次 stat 报了不在");
+      assert.ok(first !== null && first !== undefined && !outputsOf(first).includes("bbbb"), "那一次只显示记下的，不拿新日志的后半截叠上去");
+      await fresh.flush();
+      const restarted = (await new StatusDigestStore(dir, { persistDelayMs: 5 }).digests([ID]))[ID];
+      assert.ok(restarted !== null && restarted !== undefined);
+      assertSameDigest(restarted, await expectedState(dir, ID), "紧接着重启：盘上没有拿新日志的指纹配旧摘要");
+      const got = (await fresh.digests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined);
+      assertSameDigest(got, await expectedState(dir, ID), "下一次");
+      assert.ok(!outputsOf(got).includes("/w/aaaa.md"), "旧产出不留");
+      await fresh.flush();
+    } finally {
+      fsp.stat = realStat;
+      syncBuiltinESMExports();
+    }
+  });
+
+  test("日志暂时不在时拿记下的摘要显示；日志换了一份回来：重新认，不从记下的偏移接着折", async () => {
+    await persisted(lines("aaaa"));
+    await rm(logOf());
+    const fresh = new StatusDigestStore(dir, { persistDelayMs: 5 });
+    assert.ok(outputsOf((await fresh.digests([ID]))[ID]!).includes("/w/aaaa.md"), "日志不在时显示记下的那份");
+    await writeFile(logOf(), text([...lines("bbbb"), JSON.stringify({ role: "user", id: "bbbb-0005", timestamp: 1004, content: [{ type: "text", text: "又一句" }] })]), "utf8");
+    for (const round of ["回来之后第一次", "第二次"]) {
+      const got = (await fresh.digests([ID]))[ID];
+      assert.ok(got !== null && got !== undefined, round);
+      assertSameDigest(got, await expectedState(dir, ID), round);
+      assert.ok(!outputsOf(got).includes("/w/aaaa.md"), `${round}：旧产出不留`);
+    }
+    await fresh.flush();
   });
 });
 
