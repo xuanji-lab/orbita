@@ -46,8 +46,8 @@
  */
 .composer-card {
   box-shadow: var(--shadow-composer);
-  /* 输入框是一张白底淡边的大圆角框（2026-11-22 回到框式，与右上角状态卡同一语言）：圆角取 --radius-bubble（14），比别的卡大一档 */
-  border-radius: var(--radius-bubble);
+  /* 输入框与其他纸面卡共用 8px 面圆角，不另造一层更大的气泡语言 */
+  border-radius: var(--radius-xl);
 }
 
 .glass-float {
@@ -576,7 +576,7 @@
 }
 
 /*
- * 「编排」后面的 Beta 阶段标签：安静的事实标签，不抢选中态的 accent 字——muted 底 + 次级墨、xs 字号，
+ * 「编排」后面的 Beta 阶段标签：安静的事实标签，不抢选中态的 accent 字——无底、三级墨、xs 字号，
  * 不加边框 / 阴影 / 图标；选中与否都一样（阶段不随选中变）。高度由字号 + 上下 --space-0-5 决定，
  * 小于 tab 的 --control-height-sm，不撑高 tab；flex: none 让窄侧栏里先挤文字边距而不是把标签压没。
  */
@@ -584,8 +584,7 @@
   flex: none;
   padding: var(--space-0-5) var(--space-1);
   border-radius: var(--radius-xs);
-  background: var(--color-bg-muted);
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
   font-size: var(--font-size-xs);
   font-weight: var(--weight-medium);
   line-height: 1;
@@ -639,8 +638,8 @@
 
 /*
  * 设置页的三种控件（features/settings/SettingControls.tsx，2026-10-30）：分段、开关、下拉各一种长相。
- * 高度只取台阶：外框 28（--control-height-sm），里面的段 24（--control-height-xs）。框用内描边的
- * 发丝（box-shadow inset，不吃版式），所以 2 + 24 + 2 = 28 恰好是两个台阶。
+ * 高度只取台阶：外框 28（--control-height-sm），里面的段 24（--control-height-xs）。外框不画线，
+ * 当前段靠中性选中底识别，避免「灰底 + 描边」两种容器语言叠加。
  * 选中 = 选中底 + 主墨色 + 半粗（与选中行 .option-row 同一套），不用模式色：暗色主题下满页
  * 黄字的「开 / 20% / 中文」会把 accent 变成噪音。
  */
@@ -652,7 +651,6 @@
   height: var(--control-height-sm);
   padding: var(--space-0-5);
   border-radius: var(--radius-md);
-  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
 }
 .seg-control > button {
   display: inline-flex;
@@ -687,7 +685,7 @@
   background: var(--color-bg-muted);
 }
 
-/* 开关：点击区 24 高、轨道 28 × 16；关 = 发丝描边的空槽，开 = accent 底（与勾选框的 accent-color
+/* 开关：点击区 24 高、轨道 28 × 16；关 = 中性实色槽，开 = accent 底（与勾选框的 accent-color
    同一个意思）。圆点开时取 accent 上的前景色：浅色蓝底白点、暗色黄底深点 */
 .switch-control {
   position: relative;
@@ -704,8 +702,7 @@
   position: absolute;
   inset: 4px 0;
   border-radius: var(--radius-pill);
-  background: var(--color-bg-muted);
-  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  background: var(--color-bg-active);
   transition: var(--transition-hover);
 }
 .switch-control::after {
@@ -734,13 +731,12 @@
 }
 .switch-control:disabled::before {
   background: var(--color-bg-muted);
-  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
 }
 .switch-control:disabled::after {
   background: var(--color-border-strong);
 }
 
-/* 下拉的触发键：与分段同一圈发丝、同高 28；字 sm 主墨色，尾巴 12 的 chevron；悬停铺 hover 底、打开铺选中底 */
+/* 下拉的触发键：与分段同高 28，静止不另画框；字 sm 主墨色，尾巴 12 的 chevron；悬停铺 hover 底、打开铺选中底 */
 .select-control {
   display: inline-flex;
   flex: 0 1 auto;
@@ -753,7 +749,6 @@
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
   cursor: pointer;
