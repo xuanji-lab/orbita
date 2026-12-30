@@ -31,7 +31,7 @@ import {
 } from "./service.ts";
 
 const NOTICE_MS = 24 * 60 * 60_000;
-import { HandoffStore } from "./store.ts";
+import { HandoffStore, type HandoffRecord } from "./store.ts";
 
 const PARENT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const OTHER_PARENT = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -168,9 +168,9 @@ let clock: number;
 let ids: number;
 let providerList: ProviderDto[];
 
-function service(): HandoffService {
+function service(store: HandoffStore = new HandoffStore(join(dir, "handoffs.json"))): HandoffService {
   return new HandoffService({
-    store: new HandoffStore(join(dir, "handoffs.json")),
+    store,
     cloud,
     channels,
     sessions: {
@@ -2016,4 +2016,128 @@ describe("刚从账本认出来的一轮：输出文件还没写出来，不当�
     await restarted.checkAll(true);
     assert.equal((await restarted.views(PARENT))[0]?.state, "running");
   });
+});
+
+/** 交接账的 patch 按第几次失败：其余照常写 */
+class FlakyStore extends HandoffStore {
+  calls = 0;
+  private readonly failing: ReadonlySet<number>;
+  constructor(file: string, failing: ReadonlySet<number>) {
+    super(file);
+    this.failing = failing;
+  }
+  override patch(id: string, change: (record: HandoffRecord) => HandoffRecord): Promise<HandoffRecord | null> {
+    this.calls += 1;
+    if (this.failing.has(this.calls)) return Promise.reject(new Error(`EIO: patch #${this.calls} 写不进去`));
+    return super.patch(id, change);
+  }
+}
+
+describe("记着的回合只认同一笔请求：写账间歇失败、续的那笔回话丢了，也不把上一轮的结果交给新的这一笔", () => {
+  type Walk = "stop" | "finish";
+  const REACHED: Record<Walk, number> = { stop: 64, finish: 9 };
+  const STOPPED_REACHED = 24;
+  const lost = { started: false as const, failure: "offline" as const, detail: "ssh: Connection reset by peer" };
+
+  async function fresh(): Promise<void> {
+    await rm(dir, { recursive: true, force: true });
+    dir = await mkdtemp(join(tmpdir(), "orbita-handoff-service-"));
+    channels = new ChannelStore(join(dir, "channels"));
+    cloud = new FakeCloud();
+    channelEvents = [];
+    events = [];
+  }
+
+  /**
+   * stop：起（turn-1）→ 智能体停 → 模型续一笔、回话丢了（那边起了 turn-2）。
+   * finish：起（turn-1）做完 → 续一笔（turn-2）做完 → 再续一笔、回话丢了（turn-3）。
+   * 之后看守两轮、换一个服务实例（重启）再一轮。回：最后那笔发没发出去、发出去之后交回的、账里最后的样子
+   */
+  async function walk(kind: Walk, failing: ReadonlySet<number>): Promise<{ sent: boolean; lastTurn: string; handedAfter: string[]; record: HandoffRecord | null }> {
+    const svc = service(new FlakyStore(join(dir, "handoffs.json"), failing));
+    const id = await startOne(svc);
+    const ignore = (): undefined => undefined;
+    let sends = 2;
+    if (kind === "stop") {
+      await svc.handle(PARENT, { action: "stop", handoffId: id }).catch(ignore);
+      cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "ANSWER-ONE\nORBITA-STATUS: done" });
+    } else {
+      cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "ANSWER-ONE\nORBITA-STATUS: done" });
+      await svc.checkAll(true).catch(ignore);
+      await svc.reply(PARENT, id, "再跑一组", "model").catch(ignore);
+      cloud.outcomes.set("turn-2", { state: "ended", failure: null, finalText: "ANSWER-TWO\nORBITA-STATUS: done" });
+      await svc.checkAll(true).catch(ignore);
+      sends = 3;
+    }
+    const before = reports().length;
+    cloud.nextSend = lost;
+    cloud.startedAnyway = true;
+    await svc.reply(PARENT, id, "最后一组", "model").catch(ignore);
+    cloud.startedAnyway = false;
+    const sent = cloud.sent.length === sends && cloud.ledger.get(cloud.sent[0]?.ref.sessionId ?? "")?.length === sends;
+    await svc.checkAll(true).catch(ignore);
+    await svc.checkAll(true).catch(ignore);
+    await service().checkAll(true);
+    const handedAfter = reports()
+      .slice(before)
+      .map((event) => event.message.text)
+      .filter((text) => /ANSWER-(ONE|TWO)/.test(text));
+    return { sent, lastTurn: `turn-${sends}`, handedAfter, record: await new HandoffStore(join(dir, "handoffs.json")).get(id) };
+  }
+
+  it("评审那一组（stop 走法，patch 第 1、2、4 次失败）：ANSWER-ONE 不交回、不 done", async () => {
+    const { handedAfter, record } = await walk("stop", new Set([1, 2, 4]));
+    assert.deepEqual(handedAfter, []);
+    assert.notEqual(record?.state, "done");
+  });
+
+  it("续的那笔起了之后停下（前 8 次 patch 的每一种失败组合）：停的就是它，之后两轮看守和重启都不把它接回在跑、不交回它的结果", async () => {
+    let reached = 0;
+    for (let mask = 0; mask < 256; mask += 1) {
+      await fresh();
+      const failing = new Set([1, 2, 3, 4, 5, 6, 7, 8].filter((call) => (mask & (1 << (call - 1))) !== 0));
+      const label = `patch 失败于 ${[...failing].join(",") || "（无）"}`;
+      const ignore = (): undefined => undefined;
+      const svc = service(new FlakyStore(join(dir, "handoffs.json"), failing));
+      const id = await startOne(svc);
+      cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "ANSWER-ONE\nORBITA-STATUS: done" });
+      await svc.checkAll(true).catch(ignore);
+      await svc.reply(PARENT, id, "再跑一组", "model").catch(ignore);
+      if (cloud.sent.length !== 2) continue;
+      const stop = await svc.handle(PARENT, { action: "stop", handoffId: id }).catch(ignore);
+      if (stop?.ok !== true || cloud.stopped.length !== 1) continue;
+      reached += 1;
+      assert.equal(cloud.stopped[0]?.turnId, "turn-2", label);
+      const before = reports().length;
+      cloud.outcomes.set("turn-2", { state: "ended", failure: null, finalText: "ANSWER-TWO\nORBITA-STATUS: done" });
+      await svc.checkAll(true).catch(ignore);
+      await svc.checkAll(true).catch(ignore);
+      await service().checkAll(true);
+      assert.deepEqual(reports().slice(before).map((event) => event.message.text), [], label);
+      const record = await new HandoffStore(join(dir, "handoffs.json")).get(id);
+      assert.equal(record?.state, "stopped", label);
+      assert.equal(record?.turnId, "turn-2", label);
+      assert.equal(record?.sending, undefined, label);
+    }
+    assert.equal(reached, STOPPED_REACHED, "走到停下续的那笔的组合数变了：走法本身变了，这张表要重看");
+  });
+
+  for (const kind of ["stop", "finish"] as const) {
+    it(`${kind} 走法、前 8 次 patch 的每一种失败组合（256 种）：最后那笔发出去了的：两轮看守和重启之后交回的没有上一轮的结果，账里是它自己的回合、在跑`, async () => {
+      let reached = 0;
+      for (let mask = 0; mask < 256; mask += 1) {
+        await fresh();
+        const failing = new Set([1, 2, 3, 4, 5, 6, 7, 8].filter((call) => (mask & (1 << (call - 1))) !== 0));
+        const { sent, lastTurn, handedAfter, record } = await walk(kind, failing);
+        const label = `${kind}：patch 失败于 ${[...failing].join(",") || "（无）"}`;
+        if (!sent) continue;
+        reached += 1;
+        assert.deepEqual(handedAfter, [], label);
+        assert.equal(record?.turnId, lastTurn, label);
+        assert.equal(record?.state, "running", label);
+        assert.equal(record?.sending, undefined, label);
+      }
+      assert.equal(reached, REACHED[kind], "走到最后那笔发出去的组合数变了：走法本身变了，这张表要重看");
+    });
+  }
 });
