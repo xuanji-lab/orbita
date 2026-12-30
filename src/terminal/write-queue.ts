@@ -106,7 +106,6 @@ export class WriteQueue {
   /** 终端被杀、退出、整个 runtime 停：排着的不再写 */
   drop(): void {
     this.dropped = true;
-    this.blocks.length = 0;
     this.stopTimers();
     this.waiting = false;
   }
