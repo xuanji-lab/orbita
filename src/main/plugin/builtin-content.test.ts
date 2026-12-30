@@ -392,7 +392,8 @@ describe("内置插件 interconnect（互联）", () => {
     assert.match(text, /Orbita's terminal/);
     assert.match(text, /Do \*\*not\*\* start `claude` or its login through `linked_run`/);
     assert.match(text, /~\/\.orbita-shared/);
-    assert.ok(text.includes("curl -fsSL https://claude.ai/install.sh | bash"));
+    assert.ok(text.includes("curl -fsSL https://claude.ai/install.sh -o $orbita_t && bash $orbita_t;"));
+    assert.doesNotMatch(text, /install\.sh \| bash/);
   });
 });
 

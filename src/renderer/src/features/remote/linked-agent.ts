@@ -73,19 +73,30 @@ export function linkedPickerPlan(input: {
 export type PresetAgent = "claude-code" | "codex" | "kimi" | "antigravity";
 
 /**
- * 各家官方的一行安装（Linux、macOS，不用 sudo）与它装到的位置。
+ * 各家官方的安装脚本（Linux、macOS，不用 sudo）、它要哪个 shell 跑、它装到的位置。
  * 位置写成 ~/ 开头：家目录里有空格也还是一个词（~ 展开的结果不再拆词），又不用双引号——cmd 那一层包不住双引号
  */
-export const AGENT_INSTALLS: Readonly<Record<PresetAgent, { script: string; bin: string | null }>> = {
+export const AGENT_INSTALLS: Readonly<Record<PresetAgent, { url: string; shell: "bash" | "sh"; bin: string | null }>> = {
   // https://code.claude.com/docs/en/setup
-  "claude-code": { script: "curl -fsSL https://claude.ai/install.sh | bash", bin: "~/.local/bin/claude" },
-  // https://chatgpt.com/codex/install.sh：装到 ${CODEX_INSTALL_DIR:-$HOME/.local/bin}/codex，装完自己问「Start Codex now?」，这里不再打开一次
-  codex: { script: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", bin: null },
-  // https://code.kimi.ai/kimi-code/install.sh：装到 ${KIMI_INSTALL_DIR:-$HOME/.kimi-code}/bin/kimi
-  kimi: { script: "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash", bin: "~/.kimi-code/bin/kimi" },
-  // https://antigravity.google/cli/install.sh：装到 $HOME/.local/bin/agy
-  antigravity: { script: "curl -fsSL https://antigravity.google/cli/install.sh | bash", bin: "~/.local/bin/agy" },
+  "claude-code": { url: "https://claude.ai/install.sh", shell: "bash", bin: "~/.local/bin/claude" },
+  // 装到 ${CODEX_INSTALL_DIR:-$HOME/.local/bin}/codex，装完自己问「Start Codex now?」，这里不再打开一次
+  codex: { url: "https://chatgpt.com/codex/install.sh", shell: "sh", bin: null },
+  // 装到 ${KIMI_INSTALL_DIR:-$HOME/.kimi-code}/bin/kimi
+  kimi: { url: "https://code.kimi.ai/kimi-code/install.sh", shell: "bash", bin: "~/.kimi-code/bin/kimi" },
+  // 装到 $HOME/.local/bin/agy
+  antigravity: { url: "https://antigravity.google/cli/install.sh", shell: "bash", bin: "~/.local/bin/agy" },
 };
+
+/**
+ * 跑一家的官方安装脚本，整段只在下载与脚本都成了时才算成：先下载到 /tmp 下的临时文件，下载成了再交给它要的 shell，
+ * 跑完删掉临时文件。不用 `curl … | bash`：管道的退出码只是 bash 的，下载失败（curl 22）时 bash 读到空的输入照样退出 0。
+ * 这一段由互联电脑上那个账号的登录 shell 跑（ssh 交给它；Orbita 建的团队账号是 bash，别的账号可能是 sh / dash / zsh），
+ * 所以只用这几种 shell 都认的写法；不带双引号与 %，Windows 上 cmd 那一层也包得住
+ */
+export function installerRun(agent: PresetAgent): string {
+  const { url, shell } = AGENT_INSTALLS[agent];
+  return `{ orbita_t=$(mktemp /tmp/orbita-install.XXXXXX) && curl -fsSL ${url} -o $orbita_t && ${shell} $orbita_t; orbita_s=$?; [ -z $orbita_t ] || rm -f $orbita_t; [ $orbita_s -eq 0 ]; }`;
+}
 
 /**
  * 跑在团队账号下：先用官方安装脚本装，再把它打开（Codex 的安装脚本自己会问要不要打开），人就在同一个终端里登录。
@@ -114,11 +125,12 @@ function posixWord(value: string): string {
 }
 
 /** 只装、不打开：「问璇玑」的智能体经 linked_run 跑的就是这一段（登录要人在终端里自己来） */
-export const CLAUDE_INSTALL_ONLY = AGENT_INSTALLS["claude-code"].script;
+export const CLAUDE_INSTALL_ONLY = installerRun("claude-code");
 
 /** 登录目录不是默认的那个时，Claude Code 要带着 CLAUDE_CONFIG_DIR 打开，登进去的才是这一份 */
 export function agentInstallRemote(agent: PresetAgent, configDir: string | null, home: string | null): string {
-  const { script, bin } = AGENT_INSTALLS[agent];
+  const { bin } = AGENT_INSTALLS[agent];
+  const script = installerRun(agent);
   const standard = configDir === null || (home !== null && configDir === `${home.replace(/\/+$/, "")}/.claude`);
   const env = agent === "claude-code" && !standard ? `CLAUDE_CONFIG_DIR=${posixWord(configDir)} ` : "";
   if (bin === null) return marked(script);
