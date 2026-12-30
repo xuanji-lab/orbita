@@ -10,6 +10,8 @@
     "postinstall": "node scripts/ensure-node-pty-helper.mjs",
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
+    "dev:fake": "vite --config vite.fake.config.ts",
+    "build:fake": "vite build --config vite.fake.config.ts",
     "build:bridge": "node guest-bridge/build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node --test --experimental-test-module-mocks \"src/**/*.test.ts\" \"scripts/*.test.mjs\" \"guest-bridge/*.test.mjs\"",
