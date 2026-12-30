@@ -620,17 +620,30 @@ describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍�
     await rm(dir, { recursive: true, force: true });
   });
 
-  /** 第 at 次打开日志来扫（全量重算的第二遍）之前，先往日志里追加 extra：恰好落在两遍之间，不靠时机 */
-  function appendBefore(log: string, at: number, extra: readonly SessionRecord[]): void {
-    let opened = 0;
+  /**
+   * 下一次全量重算的两遍之间往日志里追加 extra：第一遍的读扣到它读完，追加，再放第二遍去读。
+   * 全量重算的两遍是带结束位置的整段扫（scanJsonlLines 的 highWaterMark）；落盘时认指纹的那两小段读（readRange）、增量补扫不算，
+   * 落盘的定时器什么时候到都挪不动这一下。回这一下前后发生了什么，测试据此确认确实落在两遍之间
+   */
+  function appendBetweenPasses(log: string, extra: readonly SessionRecord[]): string[] {
+    const events: string[] = [];
+    let passes = 0;
     fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
-      if (String(path) === log) {
-        opened += 1;
-        if (opened === at) appendFileSync(log, extra.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+      const stream = realCreateReadStream(path, options);
+      const pass = String(path) === log && typeof options === "object" && options.highWaterMark !== undefined && typeof options.end === "number";
+      if (!pass) return stream;
+      passes += 1;
+      if (passes === 1) {
+        events.push("pass 1 opened");
+        stream.once("end", () => events.push("pass 1 read to its end"));
+      } else if (passes === 2) {
+        appendFileSync(log, extra.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+        events.push("appended", "pass 2 opened");
       }
-      return realCreateReadStream(path, options);
+      return stream;
     }) as typeof realCreateReadStream;
     syncBuiltinESMExports();
+    return events;
   }
 
   for (const how of ["第一次摸（没有 status.json）", "增量补扫见到回退之后的重算"] as const) test(`${how}：两遍之间追加的回答与文件账都折进来；落盘后新开的 store 读到的也是全的`, async () => {
@@ -639,17 +652,19 @@ describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍�
     const u1 = user("第一句", 1000);
     const late = [assistant([{ type: "text", text: "写了 /w/late.md" }], 1010), fileTurn(["/w/late.md"], 1011)];
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    let events: string[];
     if (how === "第一次摸（没有 status.json）") {
       await writeLog(dir, ID, [u1, assistant([{ type: "text", text: "好" }], 1001)]);
-      appendBefore(log, 2, late);
+      events = appendBetweenPasses(log, late);
     } else {
       await writeLog(dir, ID, [u1, assistant([{ type: "text", text: "好" }], 1001), user("第二句", 1002)]);
       await store.digests([ID]);
       await appendFile(log, `${JSON.stringify(revert(u1.id, 1003))}\n${JSON.stringify(user("回退之后", 1004))}\n`, "utf8");
-      appendBefore(log, 3, late);
+      events = appendBetweenPasses(log, late);
     }
     store.touch(ID);
     const got = (await store.digests([ID]))[ID];
+    assert.deepEqual(events, ["pass 1 opened", "pass 1 read to its end", "appended", "pass 2 opened"], "追加恰好落在两遍之间");
     assert.ok(got !== null && got !== undefined);
     const expected = await expectedState(dir, ID);
     assertSameDigest(got, expected, how);
