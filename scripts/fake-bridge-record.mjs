@@ -189,15 +189,41 @@ await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*/src/api.ts*", reque
 await cdp.send("Page.reload", { ignoreCache: true });
 
 let total = 0;
+// 分块取、取到了再删：一次把整个缓冲 returnByValue 回来，碰上几条大的 session.load 会整批失败，
+// 而缓冲已经 splice 掉了——那一批就丢了（12 条会话的种子上实测，逐条点开时一半没录到）
+let flushing = false;
 const flush = async () => {
-  const batch = await cdp.evaluate(`Array.isArray(window.__orbitaRec) ? window.__orbitaRec.splice(0) : []`).catch(() => []);
-  if (batch.length === 0) return;
-  appendFileSync(out, batch.map((e) => JSON.stringify(e)).join("\n") + "\n");
-  total += batch.length;
+  if (flushing) return;
+  flushing = true;
+  try {
+    for (;;) {
+      const chunk = await cdp.evaluate(`(() => {
+        const rec = Array.isArray(window.__orbitaRec) ? window.__orbitaRec : [];
+        const lines = [];
+        let size = 0;
+        for (const entry of rec) {
+          const line = JSON.stringify(entry);
+          if (lines.length > 0 && size + line.length > 1_000_000) break;
+          lines.push(line);
+          size += line.length;
+        }
+        return { n: lines.length, text: lines.join("\\n") };
+      })()`);
+      if (chunk.n === 0) return;
+      appendFileSync(out, chunk.text + "\n");
+      await cdp.evaluate(`window.__orbitaRec.splice(0, ${chunk.n}).length`);
+      total += chunk.n;
+    }
+  } catch (error) {
+    console.error(`取录像失败（下一秒重试）：${error.message}`);
+  } finally {
+    flushing = false;
+  }
 };
 const timer = setInterval(() => void flush(), 1000);
 const stop = async () => {
   clearInterval(timer);
+  while (flushing) await new Promise((resolve) => setTimeout(resolve, 50));
   await flush();
   console.log(`录完：${total} 条，api.ts 改写 ${rewritten} 次 → ${out}`);
   cdp.close();
