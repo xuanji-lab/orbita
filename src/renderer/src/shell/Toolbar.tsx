@@ -57,6 +57,8 @@ export function Toolbar(props: {
   onPanelSlot: (el: HTMLDivElement | null) => void;
   /** 右栏开关的开关（点亮 = 任意面板开着，见 App 的接线） */
   onToggleDrawer: () => void;
+  /** 右栏开关点亮与否；缺省 = panelOpen（书架原型里辅助对话是一张卡、不占右栏位置，单独给） */
+  toggleOn?: boolean;
   /**
    * 专注键 / 倒计时格（FocusControl 的实例，App 注入）：不开专注时不存在时
    * 退回 planned 占位（显示 + 禁用 + 说明），槽位不塌。
@@ -235,7 +237,7 @@ export function Toolbar(props: {
           className="quiet-control cap-seg solo"
           title={t.rail.sideChat}
           aria-label={t.rail.sideChat}
-          aria-pressed={props.panelOpen || undefined}
+          aria-pressed={(props.toggleOn ?? props.panelOpen) || undefined}
           onClick={props.onToggleDrawer}
         >
           <Icon name="panel-right" size={16} strokeWidth={1.9} />

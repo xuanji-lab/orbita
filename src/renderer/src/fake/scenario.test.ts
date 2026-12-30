@@ -2,34 +2,55 @@ import { deepStrictEqual, ok, throws } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { replyTimeline } from "./live.ts";
-import { canonical, matchCall, parseFakeParams, scenarioFromRecording, shiftTimes } from "./scenario.ts";
+import { canonical, matchCall, parseFakeParams, pickSessions, scenarioFromRecording, shiftTimes } from "./scenario.ts";
 
 const readJson = (name: string): unknown => JSON.parse(readFileSync(new URL(`./recordings/${name}.json`, import.meta.url), "utf8"));
 
 describe("parseFakeParams", () => {
   it("缺省：kettu、语言主题跟设置、时间平移到现在", () => {
-    deepStrictEqual(parseFakeParams(""), { scenario: "kettu", lang: null, theme: null, clock: "now", platform: null });
+    deepStrictEqual(parseFakeParams(""), { scenario: "kettu", lang: null, theme: null, clock: "now", platform: null, count: null });
   });
 
   it("认 scenario / lang / theme / clock / platform", () => {
-    deepStrictEqual(parseFakeParams("?scenario=shelf&lang=en&theme=black&clock=recorded&platform=win32"), {
+    deepStrictEqual(parseFakeParams("?scenario=shelf&lang=en&theme=black&clock=recorded&platform=win32&count=30"), {
       scenario: "shelf",
       lang: "en",
       theme: "black",
       clock: "recorded",
       platform: "win32",
+      count: 30,
     });
   });
 
   it("dark 是 graphite 的别名；不认识的值当没给", () => {
     deepStrictEqual(parseFakeParams("?theme=dark").theme, "graphite");
-    deepStrictEqual(parseFakeParams("?theme=pink&lang=fr&clock=later"), {
+    deepStrictEqual(parseFakeParams("?theme=pink&lang=fr&clock=later&count=many"), {
       scenario: "kettu",
       lang: null,
       theme: null,
       clock: "now",
       platform: null,
+      count: null,
     });
+  });
+});
+
+describe("pickSessions", () => {
+  const shelf = scenarioFromRecording("shelf", readJson("shelf"), readJson("common"), {
+    reply: [],
+    subsets: { "2": ["Weekly habit report", "Soft delete for notes"] },
+  });
+
+  it("有这一档就按标题挑，保持录像里的顺序", () => {
+    deepStrictEqual(
+      pickSessions(shelf, 2).map((s) => s.meta.title),
+      shelf.sessions.map((s) => s.meta.title).filter((t) => t === "Weekly habit report" || t === "Soft delete for notes"),
+    );
+  });
+
+  it("没给 count、或没有这一档：全部", () => {
+    deepStrictEqual(pickSessions(shelf, null).length, shelf.sessions.length);
+    deepStrictEqual(pickSessions(shelf, 7).length, shelf.sessions.length);
   });
 });
 

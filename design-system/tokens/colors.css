@@ -106,6 +106,18 @@
      玄是氢发射品红。 */
   --color-nebula: #2f6bf0;
 
+  /* 工作区标签色（书架原型，design-file-shelf.md）：工作区自己没记颜色时按工作区顺序取。
+     书脊顶上一截、卡的标签耳朵顶上一道；是数据（哪个工作区）不是状态，不借状态色。
+     取法还没定（自动分配还是自己选），各主题先共用这一组。 */
+  --color-workspace-tag-1: #4f7cff;
+  --color-workspace-tag-2: #e8833a;
+  --color-workspace-tag-3: #2fa37b;
+  --color-workspace-tag-4: #9b6bdf;
+  --color-workspace-tag-5: #d9577a;
+  --color-workspace-tag-6: #c9a227;
+  --color-workspace-tag-7: #3fa9c9;
+  --color-workspace-tag-8: #8c7b6b;
+
 }
 
 /*

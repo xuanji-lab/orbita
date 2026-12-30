@@ -39,7 +39,6 @@ import { shouldAutoOpenOnboarding } from "./features/onboarding/onboarding-nav.t
 import { Sidebar, type Overlay } from "./shell/Sidebar";
 import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
-import { SessionCapsule } from "./shell/SessionCapsule";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
@@ -73,7 +72,7 @@ import {
 } from "./shell/right-panel-memory.ts";
 import { dropDraft, putDraft, shouldOpenDraft, draftOf, type PluginDraftTarget, type PluginDrafts } from "./features/plugins/plugin-draft.ts";
 import type { PluginOpenRequest } from "./features/plugins/PluginsView.tsx";
-import { RightPanelSlot } from "./shell/RightPanel";
+import { PanelInlineContext, RightPanelSlot } from "./shell/RightPanel";
 import { archivedEntryLit, toggleArchivedEntry, type RailSubviewState } from "./shell/rail-subview.ts";
 import { FEATURE_ICON } from "./shell/feature-icons.ts";
 import { type TokenPickerControl, type TokenPickResult } from "./shell/panel-token.ts";
@@ -123,7 +122,12 @@ import type { ExcerptJumpRequest } from "./features/chat/ChatView";
 import { APP_MODE_DEFAULT, ORCHESTRA_ENTRY_DEFAULT, ORCHESTRA_VIEW_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type OrchestraEntry } from "@shared/settings";
 import { mainSessionOf } from "./features/chat/orchestra-data.ts";
 import { Drawer, type DockedTab } from "./shell/Drawer";
-import { NEW_TASK_TAB, dockTab } from "./shell/drawer-state";
+import { NEW_TASK_TAB, closeTab, dockTab } from "./shell/drawer-state";
+import { useShelfDesk } from "./features/shelf/useShelfDesk.ts";
+import { CardFrame } from "./features/shelf/CardFrame";
+import { SHELF_EDGE, Shelf } from "./features/shelf/Shelf";
+import { TurnBoundary } from "./features/shelf/TurnBoundary";
+import "./features/shelf/shelf.css";
 import { isWindowInactive } from "./shell/window-activity.ts";
 import {
   noticeTierOf,
@@ -770,8 +774,6 @@ export function App() {
    * 标题口径同旧页头：落盘的 meta 标题，没落盘就是「新任务」。
    */
   const capsuleTitle = mainOpenMeta?.title ?? t.common.newTask;
-  const capsuleShortId = mainOpenId === "" ? null : mainOpenId.slice(0, 6);
-  const capsuleParentId = mainOpenMeta?.parentId;
 
   /** 编排：眼下这座星系（看着哪条会话就是它所在的工作区；New Task 页就是选中的工作区）——右栏编排面板跟它走 */
   const orchestraWsId =
@@ -1442,6 +1444,35 @@ export function App() {
   const mainMeta = mainSessionId === null ? undefined : session.sessions.find((meta) => meta.id === mainSessionId);
 
   /**
+   * 档案书架原型：会话卡（标签耳朵 + 收起 / 关闭）、辅助对话卡、书架。接线全在 useShelfDesk，
+   * 这里只把 App 手上的会话、辅助对话、面板交给它。
+   */
+  const sideChatOpen = rightPanel === "drawer";
+  const desk = useShelfDesk({
+    sessions: session.sessions,
+    workspaces: session.workspaces,
+    // 每次渲染新建：槽变了（在跑 / 等你）书脊跟着变
+    runState: (meta) => runStateOf(session, meta),
+    mainId: mainOpenId === "" ? null : mainOpenId,
+    sideId: drawerOpenId,
+    sideOpen: sideChatOpen,
+    openMain: (id) => {
+      setOverlay(null);
+      void session.openSession(id);
+    },
+    homeMain: () => session.newTask(),
+    openSide: openInSideChat,
+    closeSide: (forget) => {
+      if (forget && drawerOpenId !== null) changeDocked(closeTab(docked, drawerOpenId));
+      setRightPanel(null);
+    },
+    renameSession: (id, title) => session.renameSession(id, title),
+    t,
+  });
+  /** 工具栏的几何按窗口宽算右端（右图标条、右栏胶囊）：书架占了最右一条，右端整体左让 */
+  const shelfReserve = desk.shelfWidth === 0 ? 0 : desk.shelfWidth + SHELF_EDGE;
+
+  /**
    * 右栏底部的应用入口（wafo 2026-09-22：设置、归档拸到右栏底部 stack，
    * 首页常驻——它们是应用入口不是会话动作）。点亮判定与互斥规则沿用侧栏
    * 底部行时代的行为：子视图互斥，设置盖着时谁也不亮。
@@ -1808,20 +1839,9 @@ export function App() {
           />
         );
       })()
-    ) : mainOpenId === "" && session.opened === null ? null : (
-      <SessionCapsule
-        title={capsuleTitle}
-        shortId={capsuleShortId}
-        onRename={mainOpenId === "" ? undefined : (title) => session.renameSession(mainOpenId, title)}
-        crumb={
-          capsuleParentId !== undefined
-            ? {
-                title: session.sessions.find((meta) => meta.id === capsuleParentId)?.title ?? "",
-                onClick: () => void session.openSession(capsuleParentId),
-              }
-            : null
-        }
-      />
+    ) : (
+      // 书架原型：会话的标题、短 id、改名住进卡的标签耳朵（CardFrame），工具栏不再摆会话胶囊
+      null
     );
 
   /**
@@ -1927,8 +1947,9 @@ export function App() {
           sidebarWidth={sidebarWidth}
           onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
           onNewTask={startNewTaskFromTools}
-          windowWidth={windowWidth}
-          panelOpen={rightPanel !== null}
+          windowWidth={windowWidth - shelfReserve}
+          panelOpen={rightPanel !== null && !sideChatOpen}
+          toggleOn={rightPanel !== null}
           panelWidth={panelRenderedWidth}
           narrow={docPanelOpen ? panelOverlay : narrow || panelOverlay}
           paper={paperMode}
@@ -1976,6 +1997,8 @@ export function App() {
           ref={paneRef}
           className="pane"
           data-layout={paperMode ? "paper" : "chat"}
+          data-desk
+          data-flip-zone
           // 布局 B：对话栏宽由设置注入（CSS 只读变量；默认值仍是 paper-layout.ts 的 340）
           style={
             paperMode
@@ -1983,6 +2006,39 @@ export function App() {
               : undefined
           }
         >
+          <TurnBoundary turnKey={mainOpenId} snapshot={desk.snapshot} onTurn={desk.onTurn}>
+          <CardFrame
+            ear={overlay === null ? desk.earOf(mainOpenId === "" ? null : mainOpenId, t.common.newTask) : null}
+            actions={
+              overlay === null && mainOpenId !== ""
+                ? { onCollapse: () => desk.collapse("main"), onClose: () => desk.close("main") }
+                : null
+            }
+            focused={desk.focused === "main"}
+            onFocus={() => desk.focus("main")}
+            paper={
+              // 「状态」卡（原型，设置 › 外观里的开关）：书架原型里是贴在卡右边的附页
+              chatStatusOn && overlay === null && mainSessionId !== null ? (
+                <ChatStatus
+                  key={mainSessionId}
+                  paper
+                  session={session}
+                  engine={engine}
+                  sessionId={mainSessionId}
+                  entry={engine.states.get(mainSessionId) ?? EMPTY_ENTRY}
+                  working={mainMeta !== undefined && (runStateOf(session, mainMeta) === "running" || runStateOf(session, mainMeta) === "waiting")}
+                  onOpenSubSession={openSubSessionInPanel}
+                  onOpenTerminal={(terminalId) => {
+                    setPendingTerminal(terminalId);
+                    setRightPanel("terminal");
+                  }}
+                  onOpenAutomation={openAutomationPanel}
+                  onOpenMemory={openMemoryReview}
+                  onOpenAbilities={() => setRightPanel("plugins")}
+                />
+              ) : null
+            }
+          >
           <div className="pane-main" ref={chatRef}>
             {/* 稿件区 ↔ 对话栏的拆分条：布局 B 才有（对话在右，拖它改对话栏宽）。
                 绝对定位骑在对话卡片左缘的竖线上，不吃对话栏的 7px */}
@@ -2107,29 +2163,47 @@ export function App() {
                 intentOpenableIds={intentOpenableIds}
               />
             )}
-            {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角 */}
-            {chatStatusOn && overlay === null && mainSessionId !== null && (
-              <ChatStatus
-                key={mainSessionId}
-                session={session}
-                engine={engine}
-                sessionId={mainSessionId}
-                entry={engine.states.get(mainSessionId) ?? EMPTY_ENTRY}
-                working={mainMeta !== undefined && (runStateOf(session, mainMeta) === "running" || runStateOf(session, mainMeta) === "waiting")}
-                onOpenSubSession={openSubSessionInPanel}
-                onOpenTerminal={(terminalId) => {
-                  setPendingTerminal(terminalId);
-                  setRightPanel("terminal");
-                }}
-                onOpenAutomation={openAutomationPanel}
-                onOpenMemory={openMemoryReview}
-                onOpenAbilities={() => setRightPanel("plugins")}
-              />
-            )}
           </div>
+          </CardFrame>
+          </TurnBoundary>
+          {/* 辅助对话：书架原型里是第二张卡（与主卡等分），页头画在卡里、标题住标签耳朵 */}
+          {sideChatOpen && (
+            <TurnBoundary turnKey={drawerOpenId ?? ""} snapshot={desk.snapshot} onTurn={desk.onTurn}>
+              <CardFrame
+                className="side-card"
+                ear={desk.earOf(drawerOpenId, t.rail.sideChat)}
+                actions={{ onCollapse: () => desk.collapse("side"), onClose: () => desk.close("side") }}
+                focused={desk.focused === "side"}
+                onFocus={() => desk.focus("side")}
+              >
+                <ToolbarPanelSlotContext.Provider value={null}>
+                  <PanelInlineContext.Provider value={true}>
+                    <Drawer
+                      engine={engine}
+                      view={drawerView}
+                      mainSessionId={mainSessionId}
+                      providersError={providersError}
+                      starredModels={settings.starredModels ?? []}
+                      onToggleStarModel={toggleStarModel}
+                      onOpenProviders={openProvidersTab}
+                      docked={docked}
+                      focus={drawerFocus}
+                      onFocusConsumed={() => setDrawerFocus(null)}
+                      onDockedChange={(list) =>
+                        changeDocked(
+                          // 没发过首条消息的新任务占位不是 task，不落盘——重启后从选择卡重新开
+                          list.filter((tab) => tab !== NEW_TASK_TAB),
+                        )
+                      }
+                    />
+                  </PanelInlineContext.Provider>
+                </ToolbarPanelSlotContext.Provider>
+              </CardFrame>
+            </TurnBoundary>
+          )}
           {/* 右侧面板壳：三菜单共用的常驻分栏。展开/收起/切换只有一条动画路径 */}
           <RightPanelSlot
-            open={rightPanel !== null}
+            open={rightPanel !== null && !sideChatOpen}
             width={isDocPanel ? docPanelWidth : panelWidth}
             {...(isDocPanel ? { resolveLayout: docPanelLayout } : {})}
             narrow={narrow}
@@ -2226,25 +2300,6 @@ export function App() {
                   onActivated={() => setPendingTerminal(null)}
                   pendingInput={pendingTerminalInput}
                   onInputDone={() => setPendingTerminalInput(null)}
-                />
-              ) : shownPanel === "drawer" ? (
-                <Drawer
-                  engine={engine}
-                  view={drawerView}
-                  mainSessionId={mainSessionId}
-                  providersError={providersError}
-                  starredModels={settings.starredModels ?? []}
-                  onToggleStarModel={toggleStarModel}
-                  onOpenProviders={openProvidersTab}
-                  docked={docked}
-                  focus={drawerFocus}
-                  onFocusConsumed={() => setDrawerFocus(null)}
-                  onDockedChange={(list) =>
-                    changeDocked(
-                      // 没发过首条消息的新任务占位不是 task，不落盘——重启后从选择卡重新开
-                      list.filter((tab) => tab !== NEW_TASK_TAB),
-                    )
-                  }
                 />
               ) : shownPanel === "context" ? (
                 <ContextPanel
@@ -2373,6 +2428,7 @@ export function App() {
             onOpened: () => countPanel("bell"),
           }}
         />
+        <Shelf books={desk.books} onOpen={desk.openFromShelf} />
       </div>
       {/* 第一次离电进省电档且在首页：不打扰的轻提示，只出一次（点「设置」去外观页改） */}
       {powerNotice && (

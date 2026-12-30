@@ -97,6 +97,11 @@ export interface FakeScenario {
   calls: Record<string, CallFixture[]>;
   /** 在任意会话里发一句话后的罐头回复 */
   reply: ReplyMessage[];
+  /**
+   * URL 的 `count=<n>` 选哪几条会话（按标题，手改方便）；缺席或没有这一档 = 全部。
+   * 书架场景用它看三档书脊与「+N」：同一份录像，4 / 8 / 12 / 30 / 35 条。
+   */
+  subsets?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** 录像 → 场景：结构检查（手改坏了当场说清楚哪一块），共用调用垫在后面 */
@@ -104,7 +109,7 @@ export function scenarioFromRecording(
   id: string,
   recording: unknown,
   common: unknown,
-  extra: { reply: ReplyMessage[] },
+  extra: { reply: ReplyMessage[]; subsets?: FakeScenario["subsets"] },
 ): FakeScenario {
   const file = recording as Partial<RecordingFile> | null;
   if (file === null || typeof file !== "object" || file.format !== 1) throw new Error(`场景 ${id}：录像格式不对（要 format: 1）`);
@@ -134,7 +139,16 @@ export function scenarioFromRecording(
     sessions,
     calls,
     reply: extra.reply,
+    ...(extra.subsets === undefined ? {} : { subsets: extra.subsets }),
   };
+}
+
+/** 按 `count` 挑会话：场景给了这一档就只留这些标题，否则原样 */
+export function pickSessions(scenario: FakeScenario, count: number | null): FakeSession[] {
+  const titles = count === null ? undefined : scenario.subsets?.[String(count)];
+  if (titles === undefined) return scenario.sessions;
+  const wanted = new Set(titles);
+  return scenario.sessions.filter((session) => wanted.has(session.meta.title));
 }
 
 // —— URL 参数 ——
@@ -146,6 +160,8 @@ export interface FakeParams {
   /** now（缺省）= 数据平移到「刚刚」；recorded = 时间戳原样（与同一时刻的真实例对拍用） */
   clock: "now" | "recorded";
   platform: string | null;
+  /** 会话条数（场景的 subsets 里有这一档才生效） */
+  count: number | null;
 }
 
 const LANGS: readonly Language[] = ["zh", "en"];
@@ -162,6 +178,7 @@ export function parseFakeParams(search: string): FakeParams {
     theme: THEMES.find((t) => t === (theme === "dark" ? "graphite" : theme)) ?? null,
     clock: query.get("clock") === "recorded" ? "recorded" : "now",
     platform: query.get("platform"),
+    count: /^\d+$/.test(query.get("count") ?? "") ? Number(query.get("count")) : null,
   };
 }
 

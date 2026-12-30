@@ -2,12 +2,14 @@
  * 把 fake-bridge-record.mjs 录下的 JSONL 转成浏览器假后端的录像夹具（src/renderer/src/fake/recordings/<id>.json）。
  *
  *   node scripts/fake-bridge-fixtures.mjs <capture.jsonl> <out.json> [--snapshot <书签>] [--common <common.json>]
- *     [--rewrite <旧前缀>=<新前缀> ...]
+ *     [--rewrite <旧前缀>=<新前缀> ...] [--meta-at-snapshot]
  *
  * 取值规则（一份录像里同一个调用会出现多次，取哪一次决定假后端的「此刻」）：
  * - 快照时刻 = `--snapshot` 书签（缺省：第一个 `state:` 开头的书签）。假后端打开时，时钟对齐到这一刻。
  * - 会话列表 / 每条会话的 load / 状态卡摘要 / 在跑的会话：取**最后一次页面加载之后**的第一次结果
  *   （录制流程最后会刷新页面、逐条点开会话，这样每条会话都有一份盘上的样子）。
+ *   `--meta-at-snapshot`：会话的 meta（标题、未读……）改取快照之后的第一次列表——逐条点开会清掉未读，
+ *   分几趟点开的录像里，最后一次加载时的列表已经没有未读了。
  * - 设置、右栏记忆：取快照之前最后一次写入的值。
  * - 在跑的会话：快照时还没落盘的那条流式消息，把它从 item_started 起的事件按相对快照的毫秒存下来，
  *   假后端启动时重放（早于快照的立即发，晚于快照的按时发）。
@@ -43,6 +45,14 @@ const lastBefore = (path) => calls(beforeSnap, path).at(-1);
 // —— 会话 ——
 const list = first("session.list")?.result;
 if (!Array.isArray(list)) throw new Error("最后一次页面加载之后没有 session.list");
+if (argv.includes("--meta-at-snapshot")) {
+  const atSnapshot = rows.find((r) => r.kind === "call" && r.path === "session.list" && r.error === undefined && r.t >= T)?.result;
+  if (!Array.isArray(atSnapshot)) throw new Error("快照之后没有 session.list");
+  const metaOf = new Map(atSnapshot.map((meta) => [meta.id, meta]));
+  list.forEach((meta, index) => {
+    if (metaOf.has(meta.id)) list[index] = metaOf.get(meta.id);
+  });
+}
 const phases = first("agent.livePhases")?.result ?? {};
 const loads = new Map();
 for (const r of calls(afterBoot, "session.load")) if (r.result !== null && !loads.has(r.args[0])) loads.set(r.args[0], r.result);

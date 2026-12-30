@@ -66,6 +66,18 @@ export interface Workspace {
    * 写入只走 pairBinary（一次改两条，同一次原子写），读回再过 consistentBinaries 丢掉单边 / 悬空的。缺席 = 没有伴星
    */
   binaryWith?: string;
+  /**
+   * 工作区的标签色（书架的书脊、卡片的标签耳朵）：`#rgb` / `#rrggbb`。怎么来还没定（自动分配还是自己选）；
+   * 缺席 = 按工作区顺序从固定的一组颜色里取（渲染层 features/chat/file-shelf.ts 的 workspaceTagColor）。没有设置它的界面。
+   */
+  color?: string;
+}
+
+const WORKSPACE_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** 只认 `#rgb` / `#rrggbb`，别的值当没有 */
+export function parseWorkspaceColor(raw: unknown): string | undefined {
+  return typeof raw === "string" && WORKSPACE_COLOR.test(raw) ? raw.toLowerCase() : undefined;
 }
 
 /**
@@ -164,6 +176,7 @@ export function parseWorkspace(raw: unknown): Workspace | null {
   const id = typeof value["id"] === "string" && value["id"] !== "" ? value["id"] : null;
   const path = typeof value["path"] === "string" && value["path"] !== "" ? value["path"] : null;
   if (id === null || path === null) return null;
+  const color = parseWorkspaceColor(value["color"]);
   return {
     id,
     // 纯解析：名字原样过 normalize（trim + 40 上限 + 空回退），一个字不改语义。
@@ -174,6 +187,7 @@ export function parseWorkspace(raw: unknown): Workspace | null {
     createdAt: typeof value["createdAt"] === "number" ? value["createdAt"] : 0,
     attachedDirs: parseAttachedDirs(value["attachedDirs"]),
     ...(typeof value["binaryWith"] === "string" && value["binaryWith"] !== "" ? { binaryWith: value["binaryWith"] } : {}),
+    ...(color === undefined ? {} : { color }),
   };
 }
 
