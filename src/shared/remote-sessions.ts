@@ -121,6 +121,11 @@ export interface RemoteWorkspace {
   /** 这一端的助手能给我开的会话改名、删除。缺席 = 老助手：菜单里没有这两项 */
   sessionEdits?: true;
   /**
+   * 那台上在却读不出的记录（agent/、agent/<id>/subs.json、~/.claude/projects 下的目录、people.json……），已是显示用的
+   * ~/ 打头的路径：这台的会话可能没列全。同一台的各个工作区一样；缺席 = 没什么要说的（老助手、老客户端也是缺席）
+   */
+  recordsUnreadable?: string[];
+  /**
    * 这一端的助手能把拖进输入框的会话交给那边的智能体读（ref-put / ref-locate，main/remote/linked-refs.ts）。
    * 缺席 = 老助手：输入框照旧不收会话
    */

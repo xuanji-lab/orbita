@@ -13,6 +13,7 @@ import { isNoteAnchor, type RemoteNote, type RemoteWorkspaceNotes } from "../../
 import type { RemoteAuthor, RemoteSessionSummary, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
 import { parseHelperAttached } from "./source.ts";
+import { parseShownPaths } from "./shown-paths.ts";
 
 /** 文件格式版本：改了存的东西就加一，旧的一律当坏的删掉 */
 const VERSION = 1;
@@ -180,6 +181,7 @@ function parseWorkspace(raw: unknown, host: string, syncedAt: number): RemoteWor
   const rawSessions: unknown = Reflect.get(raw, "sessions");
   const notes = parseNotes(Reflect.get(raw, "notes"));
   const attached = parseHelperAttached(Reflect.get(raw, "attached"));
+  const records = parseShownPaths(Reflect.get(raw, "recordsUnreadable"));
   if (id === null || dir === null || name === null || (me !== null && typeof me !== "string") || !Array.isArray(rawSessions) || notes === null) return null;
   const sessions: RemoteSessionSummary[] = [];
   for (const entry of rawSessions) {
@@ -200,6 +202,7 @@ function parseWorkspace(raw: unknown, host: string, syncedAt: number): RemoteWor
     ...(attached === null ? {} : { attached }),
     ...(Reflect.get(raw, "sessionEdits") === true ? { sessionEdits: true as const } : {}),
     ...(Reflect.get(raw, "sessionRefs") === true ? { sessionRefs: true as const } : {}),
+    ...(records === null ? {} : { recordsUnreadable: records }),
   };
 }
 
