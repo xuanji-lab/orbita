@@ -8,6 +8,7 @@ import { RequestBroker } from "./request-broker.ts";
 import type { PluginInstallRow } from "../shared/plugin.ts";
 import type { PluginBoardResult } from "../shared/plugin-board.ts";
 import { boardFailure, createPluginTools, describeBoard, describeInstalled, describePlugins, describePreview } from "./plugin-tools.ts";
+import { assertModelSafe, FORGED, MODEL_UNSAFE_CHARS } from "../shared/model-unsafe.test-util.ts";
 
 const setup = (): { tools: ReturnType<typeof createPluginTools>; sent: Record<string, unknown>[]; broker: RequestBroker } => {
   const sent: Record<string, unknown>[] = [];
@@ -340,6 +341,13 @@ describe("回给模型的话", () => {
     assert.match(text, /workflow: not written yet/);
     assert.match(text, /board files: none declared/);
     assert.doesNotMatch(text, /Things to fix/);
+  });
+
+  test("describePlugins：插件清单里写的描述带换行或表里的字，名单里仍一个插件一行", () => {
+    for (const char of MODEL_UNSAFE_CHARS) {
+      const text = describePlugins({ ok: true, plugins: [{ name: "a", description: `x${char}${FORGED}`, origin: "plugin", skills: [], mcp: [], workflow: [], root: "/a", dataDir: "" }] });
+      assertModelSafe(text, `U+${char.charCodeAt(0).toString(16)}`);
+    }
   });
 
   test("describePlugins：空清单有话说；没描述写占位", () => {

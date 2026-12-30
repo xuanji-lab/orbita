@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { findRemoteHost, loadRemoteConfig, onRemoteConfigWritten, readRemoteConfigState, renamedOf, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { findRemoteHost, loadRemoteConfig, onRemoteConfigWritten, readRemoteConfigState, renamedOf, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
@@ -42,8 +42,8 @@ export interface RemoteServiceDeps {
   now?: () => number;
   intervalMs?: number;
   loadConfig?: () => Promise<RemoteConfig | null>;
-  /** remote.json 在却读不出来（快照带 configUnreadable）；给了 loadConfig 而没给它 = 总读得出来 */
-  configUnreadable?: () => Promise<boolean>;
+  /** 同步与 list 的那一次读：内容与读不读得出来（快照带 configUnreadable）出自同一次读；给了 loadConfig 而没给它 = 总读得出来 */
+  readConfig?: () => Promise<RemoteConfigState>;
   /** 内容没变时也推一次的心跳间隔（刷新「上次同步」的显示） */
   heartbeatMs?: number;
   notesSeenPath?: string;
@@ -65,15 +65,24 @@ export interface RemoteServiceDeps {
   interconnect?: InterconnectSwitch;
 }
 
+function okState(config: RemoteConfig | null): RemoteConfigState {
+  return config === null ? { state: "missing" } : { state: "ok", config };
+}
+
+function readOf(read: RemoteConfigState): { config: RemoteConfig | null; unreadable: boolean } {
+  if (read.state === "missing") return { config: null, unreadable: false };
+  return read.state === "ok" ? { config: read.config, unreadable: false } : { config: read.partial, unreadable: true };
+}
+
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "configUnreadable" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "probeIds" | "interconnect">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "readConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "probeIds" | "interconnect">> & {
     exec: SshExecutor;
     probeIds: () => Promise<ReadonlyMap<string, readonly string[]>>;
     onHostsListed: (listed: readonly HostListed[], at: number, failed: readonly string[]) => void;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     onHostReached: (host: RemoteHostConfig) => void;
     loadConfig: () => Promise<RemoteConfig | null>;
-    configUnreadable: () => Promise<boolean>;
+    readConfig: () => Promise<RemoteConfigState>;
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
     pictures: PersonPictureStore | null;
@@ -110,6 +119,7 @@ export class RemoteService {
   private readonly unwatchSwitch: () => void;
 
   constructor(deps: RemoteServiceDeps) {
+    const injected = deps.loadConfig;
     this.seen = new NotesSeenStore(deps.notesSeenPath ?? join(dirname(deps.configPath), "remote-notes-seen.json"));
     this.deps = {
       exec: deps.exec ?? createSystemSshExecutor(),
@@ -118,9 +128,9 @@ export class RemoteService {
       heartbeatMs: deps.heartbeatMs ?? 60_000,
       configPath: deps.configPath,
       loadConfig: deps.loadConfig ?? (() => loadRemoteConfig(deps.configPath)),
-      configUnreadable:
-        deps.configUnreadable ??
-        (deps.loadConfig !== undefined ? async () => false : async () => (await readRemoteConfigState(deps.configPath)).state === "damaged"),
+      readConfig:
+        deps.readConfig ??
+        (injected !== undefined ? async () => okState(await injected()) : () => readRemoteConfigState(deps.configPath)),
       lastSync: deps.lastSync ?? null,
       viewCache: deps.viewCache ?? null,
       pictures: deps.pictures ?? null,
@@ -141,14 +151,14 @@ export class RemoteService {
 
   async list(): Promise<RemoteSnapshot | null> {
     if (!this.deps.interconnect.on()) return this.snapshot;
-    const config = await this.deps.loadConfig();
+    const { config, unreadable } = readOf(await this.deps.readConfig());
     if (config === null) {
       this.snapshot = null;
       this.synced = true;
       return null;
     }
     // 人点开设置 › 互联、侧栏的互联、共享菜单时走这里：本机重读一次 remote.json 读不读得出来，跟快照对不上才同步（不加计时器）
-    if (this.synced && this.snapshot !== null && (await this.deps.configUnreadable()) === (this.snapshot.configUnreadable === true)) return this.snapshot;
+    if (this.synced && this.snapshot !== null && unreadable === (this.snapshot.configUnreadable === true)) return this.snapshot;
     return this.sync();
   }
 
@@ -274,17 +284,19 @@ export class RemoteService {
     this.broadcast(this.snapshot);
   }
 
-  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。读配置那一会儿关了：不清不读，开回来那一轮再来 */
+  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。读到一半关了：删到哪停在哪、这次读的不算，开回来那一轮再读 */
   private async storedSnapshot(config: RemoteConfig): Promise<RemoteSnapshot | null> {
     const store = this.deps.lastSync;
-    if (store === null || this.storedLoaded || !this.deps.interconnect.on()) return null;
-    this.storedLoaded = true;
-    await store.retain(config.hosts.map((host) => host.id)).catch(() => undefined);
+    const live = (): boolean => this.deps.interconnect.on();
+    if (store === null || this.storedLoaded || !live()) return null;
+    await store.retain(config.hosts.map((host) => host.id), live).catch(() => undefined);
     const workspaces: RemoteWorkspace[] = [];
     for (const host of config.hosts) {
-      const stored = await store.load(host.id, host.name);
+      const stored = await store.load(host.id, host.name, live);
       if (stored !== null) workspaces.push(...stored.workspaces);
     }
+    if (!live()) return null;
+    this.storedLoaded = true;
     return { workspaces };
   }
 
@@ -327,8 +339,7 @@ export class RemoteService {
     let config: RemoteConfig | null;
     let unreadable: boolean;
     try {
-      config = await this.deps.loadConfig();
-      unreadable = config !== null && (await this.deps.configUnreadable());
+      ({ config, unreadable } = readOf(await this.deps.readConfig()));
     } catch (error) {
       // 读配置本身失败（磁盘错误、杀毒软件一时占着等）：保留现状，本轮不推；读不出不等于没配，轮询照旧
       const message = error instanceof Error ? error.message : String(error);

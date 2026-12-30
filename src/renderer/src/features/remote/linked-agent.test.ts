@@ -1,13 +1,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderDto } from "@shared/provider";
 import type { CloudOs, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { effectiveEnginePick, orbitaLevelFor, pickerProvidersOf } from "./remote-engine-pick.ts";
-import { accountOfSsh, AGENT_INSTALL_DONE, agentInstallEnded, agentInstallRemote, agentSignInRemote, CLAUDE_INSTALL_ONLY, claudeCodeKnownOf, linkedPickerPlan, linkedProbeStore, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
+import { accountOfSsh, AGENT_INSTALL_DONE, agentInstallEnded, agentInstallRemote, agentSignInRemote, CLAUDE_INSTALL_ONLY, claudeCodeKnownOf, installerRun, linkedPickerPlan, linkedProbeStore, noteClaudeCode, runnerKnownOf } from "./linked-agent.ts";
 import type { MenuItem } from "../../shell/Menu";
 import { filterMenuItems } from "../../shell/menu-items.ts";
 import { devBuildFailure, RUNNER_BUILD_COMMAND, showsInstallLine } from "./runner-install-store.ts";
@@ -211,16 +211,26 @@ describe("团队账号", () => {
 describe("经终端装的四家", () => {
   test("Claude Code：官方安装脚本、不用 sudo，装好后打开 ~/.local/bin/claude，最后打出标记", () => {
     const remote = agentInstallRemote("claude-code", null, "/home/orbita-1a2b3c4d");
-    assert.equal(remote, "if curl -fsSL https://claude.ai/install.sh | bash; then ~/.local/bin/claude || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
+    assert.equal(
+      remote,
+      "if { orbita_t=$(mktemp /tmp/orbita-install.XXXXXX) && curl -fsSL https://claude.ai/install.sh -o $orbita_t && bash $orbita_t; orbita_s=$?; [ -z $orbita_t ] || rm -f $orbita_t; [ $orbita_s -eq 0 ]; }; " +
+        "then ~/.local/bin/claude || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)",
+    );
     assert.doesNotMatch(remote, /sudo/);
     assert.equal(agentInstallRemote("claude-code", "/home/orbita-1a2b3c4d/.claude", "/home/orbita-1a2b3c4d"), remote);
     assert.match(agentInstallRemote("claude-code", "/srv/team/.claude", "/home/orbita-1a2b3c4d"), /; then CLAUDE_CONFIG_DIR=\/srv\/team\/\.claude ~\/\.local\/bin\/claude \|\| /);
   });
 
+  test("守门：经 installerRun 拼的安装命令（四家的 agentInstallRemote、CLAUDE_INSTALL_ONLY）都不经管道交给 shell——只看这两处拼出来的；别处手写的命令（技能正文由下面一条比对、界面文案、e2e、scripts 里的说明注释）它看不到", () => {
+    for (const agent of ["claude-code", "codex", "kimi", "antigravity"] as const) assert.doesNotMatch(agentInstallRemote(agent, null, null), /\|\s*(ba|z|da)?sh\b/, `${agent}：下载不经管道交给 shell`);
+    assert.doesNotMatch(CLAUDE_INSTALL_ONLY, /\|\s*(ba|z|da)?sh\b/);
+  });
+
   test("另外三家：各自官方的那一行；Kimi、Antigravity 装好后打开它装到的那个命令，Codex 的安装脚本自己问，不再打开第二次；登录目录与它们无关", () => {
-    assert.equal(agentInstallRemote("codex", null, null), "curl -fsSL https://chatgpt.com/codex/install.sh | sh && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
-    assert.equal(agentInstallRemote("kimi", null, null), "if curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash; then ~/.kimi-code/bin/kimi || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
-    assert.equal(agentInstallRemote("antigravity", null, null), "if curl -fsSL https://antigravity.google/cli/install.sh | bash; then ~/.local/bin/agy || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
+    assert.equal(agentInstallRemote("codex", null, null), `${installerRun("codex")} && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
+    assert.match(installerRun("codex"), / -o \$orbita_t && sh \$orbita_t; /);
+    assert.equal(agentInstallRemote("kimi", null, null), `if ${installerRun("kimi")}; then ~/.kimi-code/bin/kimi || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
+    assert.equal(agentInstallRemote("antigravity", null, null), `if ${installerRun("antigravity")}; then ~/.local/bin/agy || case $? in 126|127) false ;; esac; else false; fi && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
     assert.equal(agentInstallRemote("codex", "/srv/team/.claude", "/home/x"), agentInstallRemote("codex", null, null));
     for (const agent of ["kimi", "antigravity"] as const) {
       assert.equal(agentInstallRemote(agent, "/srv/team/.claude", "/home/x"), agentInstallRemote(agent, null, null));
@@ -243,8 +253,11 @@ describe("经终端装的四家", () => {
     }
   });
 
-  test("「问璇玑」经 linked_run 跑的只是 Claude Code 那一行安装", () => {
-    assert.equal(CLAUDE_INSTALL_ONLY, "curl -fsSL https://claude.ai/install.sh | bash");
+  test("「问璇玑」经 linked_run 跑的只是 Claude Code 那一段安装；互联技能里写给模型的是同一段", () => {
+    assert.equal(CLAUDE_INSTALL_ONLY, installerRun("claude-code"));
+    const skill = readSource(new URL("../../../../../resources/builtin-plugins/interconnect/skills/interconnect/SKILL.md", import.meta.url));
+    assert.ok(skill.includes(`\n${CLAUDE_INSTALL_ONLY}\n`), "SKILL.md 里的安装那一行与 CLAUDE_INSTALL_ONLY 不一样");
+    assert.doesNotMatch(skill, /install\.sh \| bash/);
   });
 
   test("三种 shell 都拼得出 ssh -t 那一行，以团队账号登进去", () => {
@@ -273,6 +286,16 @@ describe("经终端装的四家", () => {
     assert.equal(agentInstallEnded(`  ${AGENT_INSTALL_DONE}  \n`), true);
   });
 
+  /**
+   * 桩 curl：只认 `curl -fsSL <url> -o <file>`；exitCode 非零时像 curl -f 那样什么都不写、以它退出，
+   * 否则把 installer 写进 <file>
+   */
+  function curlStub(dir: string, url: string, installer: string, exitCode = 0): void {
+    const body = exitCode !== 0 ? `exit ${String(exitCode)}` : `cat > "$4" <<'EOS'\n${installer}\nEOS`;
+    writeFileSync(join(dir, "curl"), `#!/bin/sh\n[ "$1" = -fsSL ] && [ "$2" = "${url}" ] && [ "$3" = -o ] || exit 9\n${body}\n`);
+    chmodSync(join(dir, "curl"), 0o755);
+  }
+
   const STOPPED_LINE = "orbita-agent-install-stopped";
   /** 输出里整行就是标记的那几行 */
   const marksIn = (stdout: string): string[] => stdout.split("\n").map((line) => line.trim()).filter((line) => line === AGENT_INSTALL_DONE || line === STOPPED_LINE);
@@ -298,19 +321,18 @@ describe("经终端装的四家", () => {
           `chmod +x "$HOME/${each.rel}"`,
           "echo installed",
         ].join("\n");
-        writeFileSync(join(stub, "curl"), `#!/bin/sh\n[ "$*" = "-fsSL ${each.url}" ] || exit 9\ncat <<'EOS'\n${installer}\nEOS\n`);
-        chmodSync(join(stub, "curl"), 0o755);
+        curlStub(stub, each.url, installer);
         const run = spawnSync("sh", ["-c", agentInstallRemote(each.agent, null, home)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: home }, encoding: "utf8" });
         assert.equal(run.status, 0, run.stderr);
         assert.deepEqual(run.stdout.trim().split("\n"), each.opens ? ["installed", "opened", AGENT_INSTALL_DONE] : ["installed", AGENT_INSTALL_DONE]);
-        assert.match(agentInstallRemote(each.agent, null, home), new RegExp(`\\| ${each.pipe}${each.opens ? "; then" : " && echo "}`));
+        assert.ok(agentInstallRemote(each.agent, null, home).includes(` && ${each.pipe} $orbita_t; `));
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
     });
   }
 
-  test("下载没成（curl | bash 照样退出 0）：要打开的那个不在，不打完成标记、打「停了」让卡再查；Codex 没有打开那一步，安装脚本退出 0 就算成", { skip: process.platform === "win32" }, () => {
+  test("下载没成（curl 22）：要打开的那个不在，不打完成标记、打「停了」让卡再查；Codex 没有打开那一步，也打「停了」", { skip: process.platform === "win32" }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
     try {
       const stub = join(root, "bin");
@@ -322,7 +344,7 @@ describe("经终端装的四家", () => {
       assert.equal(agentInstallEnded(run.stdout), true);
       assert.doesNotMatch(run.stdout, /opened/);
       const codex = spawnSync("sh", ["-c", agentInstallRemote("codex", null, root)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: root }, encoding: "utf8" });
-      assert.deepEqual(marksIn(codex.stdout), [AGENT_INSTALL_DONE]);
+      assert.deepEqual(marksIn(codex.stdout), [STOPPED_LINE]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -337,12 +359,50 @@ describe("经终端装的四家", () => {
         const stub = join(root, `${each.agent}-bin`);
         mkdirSync(stub, { recursive: true });
         const installer = ["set -e", `mkdir -p "$(dirname "$HOME/${each.rel}")"`, `printf '#!/bin/sh\\necho opened\\n' > "$HOME/${each.rel}"`, `chmod +x "$HOME/${each.rel}"`, "echo broke", "exit 1"].join("\n");
-        writeFileSync(join(stub, "curl"), `#!/bin/sh\n[ "$*" = "-fsSL ${each.url}" ] || exit 9\ncat <<'EOS'\n${installer}\nEOS\n`);
-        chmodSync(join(stub, "curl"), 0o755);
+        curlStub(stub, each.url, installer);
         for (const shell of ["sh", "bash"]) {
           const run = spawnSync(shell, ["-c", agentInstallRemote(each.agent, null, home)], { env: { PATH: `${stub}:/usr/bin:/bin`, HOME: home }, encoding: "utf8" });
           assert.deepEqual(run.stdout.trim().split("\n"), ["broke", STOPPED_LINE], `${each.agent} ${shell}: ${run.stdout}`);
           assert.equal(agentInstallEnded(run.stdout), true, each.agent);
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const SHELLS = ["sh", "dash", "bash", "zsh"].filter((shell) => spawnSync(shell, ["-c", "exit 0"]).status === 0);
+
+  test("每一家、每种 shell：下载失败（curl 22）、下载成了安装脚本退出 1、两步都成——只有最后一种打完成标记；临时文件跑完就删", { skip: process.platform === "win32" }, () => {
+    const root = mkdtempSync(join(tmpdir(), "orbita-agent-install-"));
+    try {
+      const cases = [
+        { name: "curl 22", curl: 22, installerExit: 0, mark: STOPPED_LINE },
+        { name: "installer 1", curl: 0, installerExit: 1, mark: STOPPED_LINE },
+        { name: "both 0", curl: 0, installerExit: 0, mark: AGENT_INSTALL_DONE },
+      ];
+      for (const each of runs) {
+        for (const shape of cases) {
+          for (const shell of SHELLS) {
+            const home = join(root, `${each.agent}-${String(shape.curl)}-${String(shape.installerExit)}-${shell}`);
+            const stub = join(home, "stub");
+            mkdirSync(stub, { recursive: true });
+            const installer = [`echo "$0" > "$HOME/installer-was"`, `mkdir -p "$(dirname "$HOME/${each.rel}")"`, `printf '#!/bin/sh\\necho opened\\n' > "$HOME/${each.rel}"`, `chmod +x "$HOME/${each.rel}"`, `exit ${String(shape.installerExit)}`].join("\n");
+            curlStub(stub, each.url, installer, shape.curl);
+            const env = { PATH: `${stub}:/usr/bin:/bin`, HOME: home };
+            const run = spawnSync(shell, ["-c", agentInstallRemote(each.agent, null, home)], { env, encoding: "utf8" });
+            const what = `${each.agent} ${shape.name} ${shell}: ${run.stdout} ${run.stderr}`;
+            assert.deepEqual(marksIn(run.stdout), [shape.mark], what);
+            if (shape.curl === 0) {
+              const used = spawnSync("cat", [join(home, "installer-was")], { encoding: "utf8" }).stdout.trim();
+              assert.match(used, /^\/tmp\/orbita-install\./, what);
+              assert.equal(existsSync(used), false, `${what}: the downloaded installer was left behind`);
+            }
+            if (each.agent === "claude-code") {
+              const only = spawnSync(shell, ["-c", CLAUDE_INSTALL_ONLY], { env, encoding: "utf8" });
+              assert.equal(only.status === 0, shape.mark === AGENT_INSTALL_DONE, `CLAUDE_INSTALL_ONLY ${what}`);
+            }
+          }
         }
       }
     } finally {
@@ -358,8 +418,7 @@ describe("经终端装的四家", () => {
       options.installs === false
         ? "echo installed"
         : ["set -e", `mkdir -p "$(dirname "$HOME/${rel}")"`, `printf '#!/bin/sh\\necho opened\\nexit ${String(options.exitCode ?? 0)}\\n' > "$HOME/${rel}"`, `chmod +x "$HOME/${rel}"`, "echo installed"].join("\n");
-    writeFileSync(join(stub, "curl"), `#!/bin/sh\n[ "$*" = "-fsSL ${url}" ] || exit 9\ncat <<'EOS'\n${installer}\nEOS\n`);
-    chmodSync(join(stub, "curl"), 0o755);
+    curlStub(stub, url, installer);
     return stub;
   }
 

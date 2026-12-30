@@ -6492,6 +6492,7 @@ export const en = {
         test: "Orbita: stopped, the changed ssh settings failed the check and were put back.",
         scope: "Orbita: this computer's ssh can't turn off passwords for relay logins alone, so nothing was changed.",
         reload: "Orbita: stopped, reloading ssh failed.",
+        root: "Orbita: stopped. This login can't use sudo on this computer. Nothing was changed.",
       },
     },
     relaySetup: {
@@ -6565,6 +6566,8 @@ export const en = {
       say: {
         passwordOn: (computer: string) =>
           `In the terminal, turn off password logins through the relay on ${computer}; logins on the local network and over Tailscale are not affected.`,
+        passwordOwnLogin: (computer: string) => `Turning this off needs your own login on ${computer}, one that can use sudo. If you have none, ask someone who does to do it once.`,
+        teamLogin: (account: string) => `${account} is the team's account and can't use sudo; type your own login.`,
         passwordUnknown: (computer: string) =>
           `Orbita can't tell whether ${computer} takes passwords for logins through the relay. Check on ${computer} in the terminal: if the last brackets list password or keyboard-interactive, it still does.`,
         keyMaking: (computer: string) => `Orbita is making a key on ${computer} that is only used for forwarding. Your other keys are not touched.`,
@@ -6760,6 +6763,7 @@ export const en = {
     removeAsk: (name: string) => `Remove ${name} from the team? Their keys are deleted on every computer of the team. Sessions they started stay.`,
     removeConfirm: "Remove",
     pending: (name: string, computers: string) => `${name} is not yet removed on ${computers}. It finishes by itself once connected.`,
+    halfChanged: (computer: string, files: string) => `${files} on ${computer} were only half changed. Who can sign in there may not match this list.`,
     removedNoKey: (name: string, computers: string) =>
       `${name} is off the roster, but no key of theirs was found on ${computers}, so nothing was deleted there; to cut them off, remove their public key there by hand.`,
     listSeparator: ", ",
@@ -6812,6 +6816,7 @@ export const en = {
     hostOnline: (host: string, synced: string) => `${host} · online · synced ${synced}`,
     hostStale: (synced: string) => `synced ${synced}`,
     hostOffline: "unreachable",
+    recordsUnreadable: (host: string, files: string) => `${files} on ${host} can't be read. Its sessions may not all be listed.`,
     offline: (host: string, reason: string, synced: string | null) =>
       `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `This is the list as last synced ${synced}.`}`,
     reason: {

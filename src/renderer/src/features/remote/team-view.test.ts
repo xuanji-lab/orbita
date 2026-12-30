@@ -94,6 +94,21 @@ describe("团队块上有什么", () => {
   });
 });
 
+describe("团队记录在一台上只改了一半", () => {
+  const half = ["~/.orbita-shared/people.json", "~/.ssh/authorized_keys"];
+  it("一台一句，带那台的名字与那几份文件；别的电脑、不带这一项的（老主进程）都不说", () => {
+    const view = teamBlockOf(team({ computers: [{ ...computer(GPU, "gpubox", "cloud-1"), halfChanged: half }, computer(LAB, "labbox", "cloud-2", OFFLINE)] }));
+    deepStrictEqual(view.halfChanged, [{ computerId: GPU, computer: "gpubox", files: half }]);
+    deepStrictEqual(teamBlockOf(team()).halfChanged, []);
+    deepStrictEqual(teamBlockOf(team({ computers: [{ ...computer(GPU, "gpubox", "cloud-1"), halfChanged: [] }] })).halfChanged, []);
+  });
+
+  it("那一句（中英文）：文件用列表分隔符连起来", () => {
+    strictEqual(zh.team.halfChanged("gpubox", half.join(zh.team.listSeparator)), "gpubox 上的 ~/.orbita-shared/people.json、~/.ssh/authorized_keys 只改了一半，谁能登录这台可能和名单对不上。");
+    strictEqual(en.team.halfChanged("gpubox", half.join(en.team.listSeparator)), "~/.orbita-shared/people.json, ~/.ssh/authorized_keys on gpubox were only half changed. Who can sign in there may not match this list.");
+  });
+});
+
 describe("改团队名", () => {
   it("只有管理员有改名的键；可以邀请的人、成员、升级后还没连上过的都没有", () => {
     strictEqual(teamBlockOf(team()).rename, true);

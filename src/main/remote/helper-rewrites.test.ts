@@ -8,12 +8,12 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
-import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
+import { NO_PERMISSION_BITS, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const ME = "aa".repeat(16);
 const SAM = "bb".repeat(16);
@@ -55,7 +55,10 @@ beforeEach(async () => {
 });
 
 after(async () => {
-  for (const each of roots) await rm(each, { recursive: true, force: true });
+  for (const each of roots) {
+    await chmod(join(each, "home", ".orbita-shared", "mirrors", LINK, "sessions"), 0o700).catch(() => undefined);
+    await rm(each, { recursive: true, force: true });
+  }
 });
 
 const shared = (): string => join(home, ".orbita-shared");
@@ -541,5 +544,294 @@ describe("agent-start：session.json 在却读不出", { skip: POSIX_ONLY }, () 
     assert.equal(await readFile(join(dir, "session.json"), "utf8"), "{");
     await writeJson(join(dir, "session.json"), { sessionId: SID, dir: ws, title: "t", createdAt: 1, by: { id: ME } });
     failed(await start(), "no-runner", /runner/);
+  });
+});
+
+describe("追加、新建一份记录时那里是指到不存在处的软链：拒、点名，不经它在别处另起一份", { skip: SKIP }, () => {
+  test("notes.jsonl：comment-post 拒（unreadable-file、点名），软链目标没被建出来；修好后同一条命令照常、旧评论还在", async () => {
+    await linkWithComment();
+    const notes = join(shared(), "notes.jsonl");
+    const saved = await readFile(notes, "utf8");
+    const target = join(home, "nowhere", "notes.jsonl");
+    await mkdir(join(home, "nowhere"), { recursive: true });
+    await rm(notes);
+    await symlink(target, notes);
+    const args = { identityId: SAM, workspaceId: WS, about: COPY, link: LINK, text: "第二条", anchor: ANCHOR };
+    failed(await run("comment-post", args), "unreadable-file", /notes\.jsonl/);
+    assert.equal(await exists(target), false, "nothing was written through the link");
+    assert.ok((await lstat(notes)).isSymbolicLink());
+    await rm(notes);
+    await writeFile(notes, saved);
+    ok(await run("comment-post", args));
+    assert.equal((await noteIds()).length, 2, "the old comment and the new one are in one log");
+  });
+
+  test("镜像副本的日志：第二次追加时它是悬空软链，mirror-push 拒（unreadable、点名那份日志），软链目标没被建出来；放回后照常追加", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    const sha = (data: string): string => createHash("sha256").update(data).digest("hex");
+    const item = (data: string, expect: { generation: number; bytes: number }): Record<string, unknown> => ({
+      sessionId: COPY, op: "append", expect, length: Buffer.byteLength(data), sha256: sha(data), source: { bytes: 100, anchor: "0".repeat(64) }, title: "副本", createdAt: 5,
+    });
+    const first = '{"type":"user"}\n';
+    const pushed = ok(await run("mirror-push", { identityId: ME, linkId: LINK, running: [], items: [item(first, { generation: 0, bytes: 0 })] }, first));
+    const generation = ((pushed["results"] as { meta: { generation: number } }[])[0]?.meta.generation) ?? 0;
+    const log = join(shared(), "mirrors", LINK, "sessions", `${COPY}.g${String(generation)}.jsonl`);
+    const saved = await readFile(log, "utf8");
+    const target = join(home, "nowhere", "copy.jsonl");
+    await mkdir(join(home, "nowhere"), { recursive: true });
+    await rm(log);
+    await symlink(target, log);
+    const second = '{"type":"assistant"}\n';
+    const args = { identityId: ME, linkId: LINK, running: [], items: [item(second, { generation, bytes: Buffer.byteLength(first) })] };
+    failed(await run("mirror-push", args, second), "unreadable", new RegExp(`mirrors/${LINK}/sessions/${COPY}\\.g${String(generation)}\\.jsonl`));
+    assert.equal(await exists(target), false);
+    await rm(log);
+    await writeFile(log, saved);
+    ok(await run("mirror-push", args, second));
+    assert.equal(await readFile(log, "utf8"), first + second);
+  });
+
+  test("镜像副本的暂存（.part）：那里是悬空软链，两次 stage 都拒（unreadable、点名那份 .part），软链目标没被建出来；挪开后照常暂存、提交成新的一代", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    const sha = (data: string): string => createHash("sha256").update(data).digest("hex");
+    const source = { bytes: 100, anchor: "0".repeat(64) };
+    const first = '{"type":"user"}\n';
+    const pushed = ok(await run("mirror-push", { identityId: ME, linkId: LINK, running: [], items: [{ sessionId: COPY, op: "append", expect: { generation: 0, bytes: 0 }, length: Buffer.byteLength(first), sha256: sha(first), source, title: "副本", createdAt: 5 }] }, first));
+    const generation = ((pushed["results"] as { meta: { generation: number } }[])[0]?.meta.generation) ?? 0;
+    const part = join(shared(), "mirrors", LINK, "sessions", `${COPY}.part`);
+    const target = join(home, "nowhere", "copy.part");
+    await mkdir(join(home, "nowhere"), { recursive: true });
+    await symlink(target, part);
+    const whole = '{"type":"user"}\n{"type":"assistant"}\n';
+    const stage = { identityId: ME, linkId: LINK, running: [], items: [{ sessionId: COPY, op: "stage", expect: { generation, partBytes: 0 }, length: Buffer.byteLength(whole), sha256: sha(whole) }] };
+    const named = new RegExp(`mirrors/${LINK}/sessions/${COPY}\\.part`);
+    failed(await run("mirror-push", stage, whole), "unreadable", named);
+    failed(await run("mirror-push", stage, whole), "unreadable", named);
+    assert.equal(await exists(target), false, "nothing was written through the link");
+    assert.ok((await lstat(part)).isSymbolicLink());
+    await rm(part);
+    const staged = ok(await run("mirror-push", stage, whole));
+    assert.equal((staged["results"] as { partBytes: number }[])[0]?.partBytes, Buffer.byteLength(whole));
+    const committed = ok(await run("mirror-push", { identityId: ME, linkId: LINK, running: [], items: [{ sessionId: COPY, op: "commit", expect: { generation, partBytes: Buffer.byteLength(whole) }, length: 0, sha256: sha(""), source, title: "副本", createdAt: 5 }] }, ""));
+    const next = ((committed["results"] as { meta: { generation: number } }[])[0]?.meta.generation) ?? 0;
+    assert.equal(await readFile(join(shared(), "mirrors", LINK, "sessions", `${COPY}.g${String(next)}.jsonl`), "utf8"), whole);
+  });
+});
+
+describe("停止共享：副本的 sessions/ 列不出时不当成没有副本", { skip: POSIX_ONLY || NO_PERMISSION_BITS }, () => {
+  test("sessions/ 是 0000：mirror-unlink 拒（unreadable、点名 sessions），关联目录与评论都在；改回 0700 后同一条命令照常、被引用副本上的评论挪开回给主人", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    const sessions = join(directory, "sessions");
+    await chmod(sessions, 0o000);
+    failed(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids }), "unreadable", new RegExp(`mirrors/${LINK}/sessions`));
+    assert.ok(await exists(directory));
+    await chmod(sessions, 0o700);
+    assert.deepEqual(await noteIds(), ids, "the comment is still on the copy");
+    const parked = (ok(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids }))["parked"] as { id: string }[]).map((each) => each.id);
+    assert.deepEqual(parked, ids);
+    assert.ok(!(await exists(directory)));
+  });
+});
+
+describe("删一条副本：删不成时不回 removed", { skip: POSIX_ONLY }, () => {
+  const remove = (ids: string[]): Promise<Reply> => run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids });
+
+  test("meta 删不掉（sessions/ 是 0500）：两次都回 failed、点名那份 meta，副本、日志与产出都在；改回 0700 后 removed，留下删过的记号", { skip: NO_PERMISSION_BITS }, async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    const sessions = join(directory, "sessions");
+    const meta = join(sessions, `${COPY}.meta.json`);
+    const log = join(sessions, `${COPY}.jsonl`);
+    const files = join(directory, "files", COPY);
+    await writeFile(log, "{}\n");
+    await mkdir(files, { recursive: true });
+    await writeFile(join(files, "index.json"), "{}\n");
+    await chmod(sessions, 0o500);
+    const named = new RegExp(`~/\\.orbita-shared/mirrors/${LINK}/sessions/${COPY}\\.meta\\.json`);
+    failed(await remove(ids), "failed", named);
+    failed(await remove(ids), "failed", named);
+    assert.ok(await exists(meta), "the copy is still there");
+    assert.ok(await exists(log), "its log is kept with it");
+    assert.ok(await exists(files), "and its produced files");
+    await chmod(sessions, 0o700);
+    assert.deepEqual(ok(await remove(ids))["removed"], [COPY]);
+    assert.ok(!(await exists(meta)));
+    assert.ok(!(await exists(log)));
+    assert.ok(!(await exists(files)));
+    assert.ok(await exists(join(sessions, `${COPY}.gone`)));
+  });
+
+  test("删过的记号写不进（那里是个文件夹）：两次都回 failed、点名 .gone；挪开后 removed，记号是一份文件", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    const gone = join(directory, "sessions", `${COPY}.gone`);
+    await mkdir(join(gone, "inside"), { recursive: true });
+    const named = new RegExp(`~/\\.orbita-shared/mirrors/${LINK}/sessions/${COPY}\\.gone`);
+    failed(await remove(ids), "failed", named);
+    failed(await remove(ids), "failed", named);
+    assert.ok(!(await exists(join(directory, "sessions", `${COPY}.meta.json`))));
+    await rm(gone, { recursive: true });
+    assert.deepEqual(ok(await remove(ids))["removed"], [COPY]);
+    assert.ok((await stat(gone)).isFile());
+  });
+});
+
+describe("副本的 sessions/ 是悬空软链：不当成一条副本都没有", { skip: SKIP }, () => {
+  /** sessions/ 换成指到不存在处的软链（原来的挪开）；回「放回去」 */
+  async function danglingSessions(directory: string): Promise<() => Promise<void>> {
+    const sessions = join(directory, "sessions");
+    await rename(sessions, `${sessions}.saved`);
+    await symlink(join(home, "nowhere", "sessions"), sessions);
+    return async () => {
+      await rm(sessions);
+      await rename(`${sessions}.saved`, sessions);
+    };
+  }
+  const named = new RegExp(`mirrors/${LINK}/sessions exists but could not be read`);
+
+  test("mirror-push 追加：两次都拒（unreadable、点名那份日志），软链目标那边什么都没建；放回后照常", async () => {
+    ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+    const repair = await danglingSessions(join(shared(), "mirrors", LINK));
+    const sha = createHash("sha256").update('{"type":"user"}\n').digest("hex");
+    const first = '{"type":"user"}\n';
+    const args = { identityId: ME, linkId: LINK, running: [], items: [{ sessionId: COPY, op: "append", expect: { generation: 0, bytes: 0 }, length: Buffer.byteLength(first), sha256: sha, source: { bytes: 100, anchor: "0".repeat(64) }, title: "副本", createdAt: 5 }] };
+    for (const round of [1, 2]) {
+      failed(await run("mirror-push", args, first), "unreadable", new RegExp(`mirrors/${LINK}/sessions/${COPY}\\.g\\d+\\.jsonl exists but could not be read`));
+      assert.equal(await exists(join(home, "nowhere")), false, `call ${String(round)}`);
+    }
+    await repair();
+    ok(await run("mirror-push", args, first));
+  });
+
+  test("mirror-state：两次都拒（unreadable、点名 sessions），不回空名单；放回后列出那条副本", async () => {
+    const repair = await danglingSessions(await linkWithComment());
+    failed(await run("mirror-state", { linkId: LINK }), "unreadable", named);
+    failed(await run("mirror-state", { linkId: LINK }), "unreadable", named);
+    await repair();
+    assert.deepEqual((ok(await run("mirror-state", { linkId: LINK }))["sessions"] as { sessionId: string }[]).map((each) => each.sessionId), [COPY]);
+  });
+
+  test("mirror-remove / mirror-unlink：两次都拒，被引用副本上的评论一条不少；放回后删掉、评论挪开回给主人", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    const repair = await danglingSessions(directory);
+    for (const round of [1, 2]) {
+      failed(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }), "unreadable", named);
+      failed(await run("mirror-unlink", { identityId: ME, linkId: LINK, known: ids }), "unreadable", named);
+      assert.ok(await exists(directory), `call ${String(round)}`);
+    }
+    await repair();
+    assert.deepEqual(await noteIds(), ids, "the comment is still on the copy");
+    const removed = ok(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }));
+    assert.deepEqual(removed["removed"], [COPY]);
+    assert.deepEqual((removed["parked"] as { id: string }[]).map((each) => each.id), ids);
+  });
+});
+
+describe("people.json 在却读不出：写命令说读不出、点名 people.json，不说「还没起名」", { skip: SKIP }, () => {
+  const writes = (): [string, Record<string, unknown>][] => [
+    ["workspace-add", { identityId: ME, dir: join(home, "another"), name: "another" }],
+    ["mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }],
+    ["comment-post", { identityId: SAM, workspaceId: WS, about: COPY, text: "看看", anchor: ANCHOR }],
+    ["session-rename", { identityId: ME, sessionId: COPY, title: "新名字" }],
+    ["sign-in-start", { identityId: ME, agent: "claude-code" }],
+    ["route-set", { identityId: ME, route: { kind: "direct", address: "alex@host-a" } }],
+    ["mark-set", { identityId: ME, personId: SAM, mark: "invite" }],
+  ];
+  const forms: [string, (path: string) => Promise<void>][] = [
+    ["坏 JSON", (path) => writeFile(path, '{"people": [')],
+    ["悬空软链", async (path) => {
+      await rm(path);
+      await symlink(join(home, "nowhere", "people.json"), path);
+    }],
+  ];
+
+  for (const [form, breakIt] of forms) {
+    test(`${form}：七条写命令两次都回 unreadable-file 点名 people.json，~/.orbita-shared 里什么都没多；修好后照常`, async () => {
+      await mkdir(join(home, "another"), { recursive: true });
+      const path = join(shared(), "people.json");
+      const saved = await readFile(path, "utf8");
+      await breakIt(path);
+      const before = await snapshot(shared());
+      for (const _round of [1, 2]) {
+        for (const [cmd, args] of writes()) failed(await run(cmd, args), "unreadable-file", /~\/\.orbita-shared\/people\.json exists but could not be read/);
+      }
+      assert.deepEqual(await snapshot(shared()), before, "nothing was written");
+      for (const _round of [1, 2]) failed(await run("list", { identityId: ME }), "unreadable-file", /~\/\.orbita-shared\/people\.json exists but could not be read/);
+      await rm(path);
+      await writeFile(path, saved);
+      ok(await run("workspace-add", { identityId: ME, dir: join(home, "another"), name: "another" }));
+      ok(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }));
+      assert.equal("unreadableRecords" in ok(await run("list", { identityId: ME })), false);
+    });
+  }
+
+  test("名册读得出、里面没有这个 id，或者名册还不存在：照旧 no-identity（真的还没起名）", async () => {
+    const stranger = "cc".repeat(16);
+    failed(await run("mirror-link", { identityId: stranger, linkId: LINK, cloudWorkspaceId: WS }), "no-identity", /no name/);
+    await rm(join(shared(), "people.json"));
+    failed(await run("mirror-link", { identityId: ME, linkId: LINK, cloudWorkspaceId: WS }), "no-identity", /no name/);
+  });
+});
+
+/** 一棵目录下每一项的相对路径与内容（目录记成空串、软链记成它指向哪），比前后是否一样 */
+async function snapshot(dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const walk = async (at: string, rel: string): Promise<void> => {
+    for (const name of (await readdir(at)).sort()) {
+      const path = join(at, name);
+      const info = await lstat(path);
+      const key = rel === "" ? name : `${rel}/${name}`;
+      if (info.isSymbolicLink()) out[key] = `-> ${await readlink(path)}`;
+      else if (info.isDirectory()) {
+        out[key] = "";
+        await walk(path, key);
+      } else out[key] = await readFile(path, "utf8");
+    }
+  };
+  await walk(dir, "");
+  return out;
+}
+
+describe("删过的副本：删过的记号（.gone）是悬空软链也算删过", { skip: SKIP }, () => {
+  test("主人往删过的副本上写评论：.gone 是悬空软链时两次都拒，换成普通文件照样拒；记号拿掉后（没删过）主人可以先写", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    ok(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }));
+    const gone = join(directory, "sessions", `${COPY}.gone`);
+    await rm(gone);
+    await symlink(join(home, "nowhere", "copy.gone"), gone);
+    const post = { identityId: ME, workspaceId: WS, about: COPY, link: LINK, text: "主人写的", anchor: ANCHOR };
+    const first = await run("comment-post", post);
+    assert.equal(first.ok, false, JSON.stringify(first));
+    assert.deepEqual(await run("comment-post", post), first);
+    await rm(gone);
+    await writeFile(gone, "");
+    assert.deepEqual(await run("comment-post", post), first);
+    await rm(gone);
+    ok(await run("comment-post", post));
+  });
+});
+
+describe("副本的 sessions 是个普通文件：算在却读不出", { skip: SKIP }, () => {
+  test("mirror-remove 与 mirror-state 两次都拒（unreadable、点名 sessions），评论一条不少；换回文件夹后删掉、评论挪开回给主人", async () => {
+    const directory = await linkWithComment();
+    const ids = await noteIds();
+    const sessions = join(directory, "sessions");
+    const saved = join(home, "saved-sessions");
+    await rename(sessions, saved);
+    await writeFile(sessions, "not a folder");
+    const named = new RegExp(`mirrors/${LINK}/sessions exists but could not be read`);
+    for (const _round of [1, 2]) {
+      failed(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }), "unreadable", named);
+      failed(await run("mirror-state", { linkId: LINK }), "unreadable", named);
+    }
+    await rm(sessions);
+    await rename(saved, sessions);
+    assert.deepEqual(await noteIds(), ids);
+    const removed = ok(await run("mirror-remove", { identityId: ME, linkId: LINK, sessionIds: [COPY], known: ids }));
+    assert.deepEqual(removed["removed"], [COPY]);
+    assert.deepEqual((removed["parked"] as { id: string }[]).map((each) => each.id), ids);
   });
 });

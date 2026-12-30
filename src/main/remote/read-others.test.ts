@@ -26,6 +26,7 @@ import { RemoteService } from "./service.ts";
 import { applyReadTask } from "../session/read-task.ts";
 import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
+import { assertModelSafe, FORGED, MODEL_UNSAFE_CHARS } from "../../shared/model-unsafe.test-util.ts";
 
 type Request = Extract<AgentEvent, { type: "readOthersRequest" }>;
 
@@ -974,6 +975,20 @@ describe("read_others / read_task：ssh 与读的原话只占一行", () => {
       oneLine(JSON.stringify(read) === "null" ? "" : read !== null && read.ok ? read.text : read?.error ?? "");
       const broken: CloudSessionsReader = { available: () => Promise.resolve(true), listing: () => Promise.reject(new Error(SAID)), read: () => Promise.resolve({ ok: false, failure: "offline", detail: SAID }) };
       oneLine(await createMyCloudSessions(broken, () => NOW).index());
+    }
+  });
+
+  test("表里的每个字：标题、署名、电脑名、连不上的原话都不留原字符、不另起一行（ref 里的电脑名除外，见报告）", () => {
+    for (const char of MODEL_UNSAFE_CHARS) {
+      const bad = `x${char}${FORGED}`;
+      const what = `U+${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
+      const odd = session(1, { title: bad, author: { id: "p", name: bad } });
+      assertModelSafe(buildCloudIndex(listingOf([workspace("gpubox", "ws-000000000001", [odd])]), NOW), `title / author ${what}`);
+      const offline = workspace("gpubox", "ws-000000000001", [odd], { connection: { status: "offline", triedAt: NOW, reason: "refused", syncedAt: NOW - 3_600_000 } });
+      assertModelSafe(buildCloudIndex(listingOf([offline], { failures: new Map([["gpubox", { reason: "refused", detail: bad }]]) }), NOW), `offline detail ${what}`);
+      for (const reason of ["refused", "unknown"] as const) {
+        assertModelSafe(buildCloudIndex(listingOf([], { hosts: [bad], failures: new Map([[bad, { reason, detail: bad }]]) }), NOW), `host ${reason} ${what}`);
+      }
     }
   });
 

@@ -6,6 +6,7 @@
  * - 它的产出文件：≤ 上限的连内容一起传、超过的只列名字与大小；没变的不重传；留在本地的什么都不传；副本删了产出跟着没。
  */
 import { describe, test, beforeEach, afterEach, mock } from "node:test";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
@@ -31,7 +32,7 @@ import { localOutputs, outputIdOf, type LocalOutput } from "./mirror-files.ts";
 import { emptyStatusDigestState } from "../../shared/status-digest.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, waitFor, sleep, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, waitFor, sleep, pathThere, type TestRig } from "./test-rig.ts";
 
 type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
 
@@ -130,6 +131,12 @@ interface Harness {
    * false = outputs 里摆的就是它的产出
    */
   realOutputs: boolean;
+  /** realOutputs 下这几条会话的摘要读不出来（"unknown"） */
+  unknownDigests: Set<string>;
+  /** 不是 null = 上传服务看的钟（测试拨）；null = 真的钟 */
+  clock: number | null;
+  /** 上传服务的节奏（restart 之后生效） */
+  tuning: typeof FAST;
   /** 等同重启应用：停掉上传服务，新的 SessionStore（重新扫 meta）与新的上传服务，从对账开始 */
   restart: () => Promise<void>;
 }
@@ -173,6 +180,9 @@ async function makeHarness(): Promise<Harness> {
     requests: [],
     replies: [],
     realOutputs: false,
+    clock: null,
+    tuning: FAST,
+    unknownDigests: new Set<string>(),
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     const cmd = helperRequestOf(request)?.cmd;
@@ -223,7 +233,7 @@ async function makeHarness(): Promise<Harness> {
     const base = emptyStatusDigestState();
     return localOutputs(
       {
-        digests: async (ids) => Object.fromEntries(ids.map((id) => [id, { ...base, outputs: { ...base.outputs, docs: [...(harness.outputs.get(id) ?? [])].reverse() } }])),
+        digests: async (ids) => Object.fromEntries(ids.map((id) => [id, harness.unknownDigests.has(id) ? "unknown" : { ...base, outputs: { ...base.outputs, docs: [...(harness.outputs.get(id) ?? [])].reverse() } }])),
         children: async (id) => (await store.list()).filter((entry) => entry.parentId === id),
         roots: async () => [outputsDir],
         unknownChildren: async () => (await store.unreadableMetas()).size > 0,
@@ -267,7 +277,8 @@ async function makeHarness(): Promise<Harness> {
       const kept = await keepTakenBack(harness.localComments, notes, link, null);
       return harness.keepUnconfirmed ? new Set<string>() : kept;
     },
-    tuning: FAST,
+    tuning: harness.tuning,
+    now: () => harness.clock ?? Date.now(),
   });
   harness.store = newStore();
   harness.mirror = build(harness.store);
@@ -698,6 +709,220 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     assert.deepEqual(after, [createHash("sha256").update("# 第二版，长一点\n").digest("hex")], "旧的一份删掉");
   });
 
+  describe("一份产出这一轮没传成（读不出来、打不开、被拒）：别的照传；到点在一次普通的运行里再试，不靠新记录、不重启；一直不成就每等一档试一次", () => {
+    const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const realStream = fsc.createReadStream;
+    const realOpen = fsp.open;
+    const tries = { count: 0 };
+    const eio = (path: string): Error => Object.assign(new Error(`EIO: i/o error, read '${path}'`), { code: "EIO", syscall: "read", path });
+    /** hash = 算 sha256 时读不出来；open = 算得出、上传时打不开 */
+    const breakFile = (path: string, at: "hash" | "open"): void => {
+      tries.count = 0;
+      fsc.createReadStream = ((target: Parameters<typeof realStream>[0], options?: Parameters<typeof realStream>[1]) => {
+        if (String(target) !== path) return realStream(target, options);
+        if (at === "open") return realStream(target, options);
+        tries.count += 1;
+        const stream = realStream(target, options);
+        queueMicrotask(() => stream.destroy(eio(path)));
+        return stream;
+      }) as typeof realStream;
+      fsp.open = (async (...args: Parameters<typeof realOpen>) => {
+        if (String(args[0]) === path && at === "open") {
+          tries.count += 1;
+          throw eio(path);
+        }
+        return realOpen(...args);
+      }) as typeof realOpen;
+      syncBuiltinESMExports();
+    };
+    const mendFile = (): void => {
+      fsc.createReadStream = realStream;
+      fsp.open = realOpen;
+      syncBuiltinESMExports();
+    };
+    afterEach(mendFile);
+    const wait = FAST.backoffMs?.at(-1) ?? 0;
+    const names = async (linkId: string): Promise<string[]> => ((await cloudIndex(linkId, S1))?.files ?? []).map((file) => file.name).sort();
+    /** 别的会话记一条 = 一次普通的运行（S1 自己没有新记录、钟不动就不该对它的产出） */
+    let poke = 0;
+    const ordinaryRun = async (): Promise<void> => {
+      poke += 1;
+      await h.store.record(S3, userItem(`别处的一句 ${String(poke)}`));
+      await settledIdle();
+    };
+
+    for (const at of ["hash", "open"] as const) test(`${at === "hash" ? "算 sha256 时读不出来" : "上传时打不开"}：第一轮只传另一份、这一份到点再试；连着三档都不成就试三次、关联每次都回到已同步；好了以后下一档传上去，之后不再试`, async () => {
+      assert.ok(wait > 0);
+      h.clock = 1_000_000;
+      const first = join(h.outputsDir, "first.md");
+      const second = join(h.outputsDir, "second.md");
+      await writeFile(first, "第一份");
+      await writeFile(second, "第二份");
+      h.outputs.set(S1, [first, second]);
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      await h.store.ensureSession(meta(S3, WS_SHARED));
+      breakFile(second, at);
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        const linkId = await linkShared();
+        await h.store.record(S1, userItem("做两份"));
+        await waitFor(async () => (await names(linkId)).includes("first.md"), 8000, "first.md uploaded");
+        await settledIdle();
+        assert.deepEqual(await names(linkId), ["first.md"], "第一轮：读不出来的那份不传，另一份照传");
+        const base = tries.count;
+        assert.ok(base >= 1, "第一轮（副本上去时、记那一条时）试过");
+        await ordinaryRun();
+        await ordinaryRun();
+        assert.equal(tries.count, base, "没到点：普通的运行不碰它");
+        for (const period of [1, 2, 3]) {
+          h.clock += wait;
+          await ordinaryRun();
+          assert.equal(tries.count, base + period, `第 ${String(period)} 档：试了一次`);
+          assert.equal(h.views[0]?.state, "synced", `第 ${String(period)} 档：关联回到已同步`);
+          await ordinaryRun();
+          assert.equal(tries.count, base + period, `第 ${String(period)} 档：这一档里只试一次`);
+        }
+        assert.deepEqual(await names(linkId), ["first.md"]);
+        assert.equal(warned.mock.calls.filter((call) => String(call.arguments[0]).includes("份产出这一轮读不出来")).length, 1, "日志只记一笔");
+        mendFile();
+        h.clock += wait;
+        await ordinaryRun();
+        await waitFor(async () => (await names(linkId)).includes("second.md"), 8000, "second.md uploaded once readable");
+        assert.deepEqual(await names(linkId), ["first.md", "second.md"], "好了以后在普通的运行里传上去");
+        h.calls.length = 0;
+        h.clock += wait * 3;
+        await ordinaryRun();
+        assert.ok(!h.calls.includes("mirror-file-put") && !h.calls.includes("mirror-files-set"), "传上去以后不再试");
+      } finally {
+        warned.mock.restore();
+      }
+    });
+
+    test("这条会话做完了、别处也没动（没有新记录、不到对账、只有钟走过再试的时候）：心跳那一轮自己把它传上去；一直读不出来就每档一次，中间的心跳不碰它、关联一直是已同步", async () => {
+      h.tuning = { ...FAST, heartbeatMs: 60 };
+      await h.restart();
+      h.clock = 1_000_000;
+      const first = join(h.outputsDir, "first.md");
+      const second = join(h.outputsDir, "second.md");
+      await writeFile(first, "第一份");
+      await writeFile(second, "第二份");
+      h.outputs.set(S1, [first, second]);
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      breakFile(second, "hash");
+      const warned = mock.method(console, "warn", () => undefined);
+      /** 等心跳真跑过 n 轮（每轮心跳推一次空的 mirror-push），不睡固定的时间 */
+      const heartbeats = async (n: number): Promise<void> => {
+        const pushes = (): number => h.calls.filter((cmd) => cmd === "mirror-push").length;
+        const start = pushes();
+        await waitFor(async () => pushes() >= start + n, 8000, `${String(n)} heartbeats`);
+      };
+      try {
+        const linkId = await linkShared();
+        await h.store.record(S1, userItem("做两份"));
+        await waitFor(async () => (await names(linkId)).includes("first.md"), 8000, "first.md uploaded");
+        await settledIdle();
+        const base = tries.count;
+        assert.ok(base >= 1);
+        await heartbeats(2);
+        assert.equal(tries.count, base, "没到点：心跳不碰它");
+        for (const period of [1, 2, 3]) {
+          h.clock += wait;
+          await waitFor(async () => tries.count === base + period, 8000, `tried by a heartbeat in period ${String(period)}`);
+          await heartbeats(2);
+          assert.equal(tries.count, base + period, `第 ${String(period)} 档只试一次`);
+          assert.equal(h.views[0]?.state, "synced", `第 ${String(period)} 档：关联是已同步`);
+        }
+        assert.deepEqual(await names(linkId), ["first.md"]);
+        mendFile();
+        h.clock += wait;
+        await waitFor(async () => (await names(linkId)).includes("second.md"), 8000, "second.md uploaded by a heartbeat once readable");
+        h.calls.length = 0;
+        h.clock += wait * 3;
+        await heartbeats(2);
+        assert.ok(!h.calls.includes("mirror-file-put") && !h.calls.includes("mirror-files-set"), "传上去以后不再试");
+      } finally {
+        warned.mock.restore();
+      }
+    });
+
+    test("子会话的摘要读不出来：父会话自己改了的 a.md 照传，子会话的那一项留着；修好后不用父会话再写，心跳那一轮把子会话的新产出补上", async () => {
+      h.tuning = { ...FAST, heartbeatMs: 60 };
+      await h.restart();
+      h.realOutputs = true;
+      h.clock = 1_000_000;
+      const a = join(h.outputsDir, "a.md");
+      const kidFile = join(h.outputsDir, "kid.md");
+      const kidLater = join(h.outputsDir, "kid-later.md");
+      await writeFile(a, "父的第一版");
+      await writeFile(kidFile, "子的");
+      h.outputs.set(S1, [a]);
+      h.outputs.set(S3, [kidFile]);
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      await h.store.ensureSession(meta(S3, WS_SHARED, { parentId: S1 }));
+      const linkId = await linkShared();
+      await h.store.record(S1, userItem("做"));
+      await waitFor(async () => (await names(linkId)).length === 2, 8000, "both outputs listed");
+      await settledIdle();
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        h.unknownDigests.add(S3);
+        await writeFile(a, "父的第二版，长一点");
+        await utimes(a, new Date(), new Date(Date.now() + 5000));
+        await writeFile(kidLater, "子后来的");
+        h.outputs.set(S3, [kidFile, kidLater]);
+        await h.store.record(S1, userItem("父改了 a.md"));
+        await waitFor(async () => (await cloudIndex(linkId, S1))?.files.find((file) => file.name === "a.md")?.size === Buffer.byteLength("父的第二版，长一点"), 8000, "the parent's own change uploaded");
+        await settledIdle();
+        assert.deepEqual(await names(linkId), ["a.md", "kid.md"], "子会话的那一项留着，子会话后来的不知道");
+        assert.equal(h.views[0]?.state, "synced");
+        h.unknownDigests.delete(S3);
+        h.clock += wait;
+        await waitFor(async () => (await names(linkId)).includes("kid-later.md"), 8000, "the child's new output picked up by a heartbeat, no new record");
+        assert.deepEqual(await names(linkId), ["a.md", "kid-later.md", "kid.md"]);
+      } finally {
+        warned.mock.restore();
+      }
+    });
+
+    test("助手拒了这一份的上传：这一条到点再试、每档一次，关联回到已同步；助手好了以后两份都传上去", async () => {
+      h.clock = 1_000_000;
+      const first = join(h.outputsDir, "first.md");
+      await writeFile(first, "第一份");
+      h.outputs.set(S1, [first]);
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      await h.store.ensureSession(meta(S3, WS_SHARED));
+      const warned = mock.method(console, "warn", () => undefined);
+      try {
+        const linkId = await linkShared();
+        h.helperFailure = { cmd: "mirror-file-put", code: "bad-digest" };
+        await h.store.record(S1, userItem("做一份"));
+        await waitFor(async () => h.calls.includes("mirror-file-put"), 8000, "tried the put");
+        await settledIdle();
+        const puts = (): number => h.calls.filter((cmd) => cmd === "mirror-file-put").length;
+        const base = puts();
+        await ordinaryRun();
+        assert.equal(puts(), base, "没到点不再试");
+        for (const period of [1, 2]) {
+          h.clock += wait;
+          await ordinaryRun();
+          assert.equal(puts(), base + period, `第 ${String(period)} 档试一次`);
+          assert.equal(h.views[0]?.state, "synced");
+        }
+        h.helperFailure = null;
+        const second = join(h.outputsDir, "second.md");
+        await writeFile(second, "第二份");
+        h.outputs.set(S1, [first, second]);
+        h.clock += wait;
+        await ordinaryRun();
+        await waitFor(async () => (await names(linkId)).length === 2, 8000, "both uploaded");
+        assert.deepEqual(await names(linkId), ["first.md", "second.md"]);
+      } finally {
+        warned.mock.restore();
+      }
+    });
+  });
+
   test("对账（立即同步、重启）之后什么都没变：下一次照常同步一份产出都不重传、index 不重写", async () => {
     const small = join(h.outputsDir, "report.md");
     await writeFile(small, "# 报告\n");
@@ -801,6 +1026,7 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     // comment-collect / mirror-remove（removeTakingBack / handParked）
     await h.store.setKeepLocal(S1, true);
     await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "copy taken back");
+    await waitFor(async () => dataOf("mirror-remove").length > 0 && dataOf("comment-collect").length > 0, 8000, "the helper's replies to the take-back are in");
     const collected = dataOf("comment-collect").at(-1);
     assert.ok(Array.isArray(field(collected, "notes")) && Array.isArray(field(collected, "referred")));
     const removed = dataOf("mirror-remove").at(-1);
@@ -831,7 +1057,7 @@ describe("产出文件随副本上传", { skip: POSIX_ONLY }, () => {
     await assert.rejects(stat(filesDir(linkId, S2)));
     await h.store.setKeepLocal(S1, true);
     // 助手先删 meta（读者立刻看不到）、再删日志与产出：等它整个删完
-    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0 && (await stat(filesDir(linkId, S1)).then(() => false, () => true)), 8000, "copy and its files removed");
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0 && !(await pathThere(filesDir(linkId, S1))), 8000, "copy and its files removed");
   });
 
   test("副本这一轮刚推上去、还没传产出时会话被改成留在本地 → 这一轮的产出一份都不传", async () => {
@@ -1473,7 +1699,6 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
   }
 
   const intentsFile = (): string => join(dirname(h.configPath), "remote-unlinks.json");
-  const exists = async (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
 
   test("收回的评论第一次没写进本机盘：重试不当成已经收下、不请助手删；盘好了才删，重开读得到", async () => {
     const linkId = await twoShared();
@@ -1669,20 +1894,20 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     try {
       await h.mirror.stop();
       await mirror.onWorkspaceRemoved(WS_SHARED);
-      assert.ok(await exists(intentsFile()));
+      assert.ok(await pathThere(intentsFile()));
       assert.equal(await readFile(h.configPath, "utf8"), "{ not json");
       assert.ok(warned.mock.calls.some((call) => String(call.arguments[0]).includes(intentsFile())), "日志里说记在哪");
       interconnect.set(true);
       await sleep(300);
       assert.deepEqual(await sessionsOnCloud(linkId), [S1, S3].sort(), "remote.json 还坏着：什么都不删，意图留着");
-      assert.ok(await exists(intentsFile()));
+      assert.ok(await pathThere(intentsFile()));
       interconnect.set(false);
       await writeFile(h.configPath, good);
       interconnect.set(true);
       await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "link record dropped");
-      assert.ok(!(await exists(intentsFile())), "意图同 remote.json 里那条一起去掉");
+      // 先去掉 remote.json 里那条、再去掉意图：两样都到了再看
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await pathThere(intentsFile())), 8000, "link record dropped, and the intent with it");
     } finally {
       warned.mock.restore();
       await mirror.stop();
@@ -1707,10 +1932,10 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       h.muted = true;
       await h.store.remove(S1);
       mirror.onRemoved(S1);
-      await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
+      await waitFor(async () => pathThere(intentsFile()), 4000, "intent recorded");
       await writeFile(h.configPath, good);
       interconnect.set(true);
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await exists(intentsFile())), 8000, "link removed, and the intent with it");
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await pathThere(intentsFile())), 8000, "link removed, and the intent with it");
       assert.deepEqual(await sessionsOnCloud(linkId), []);
       await h.store.ensureSession(meta(S2, WS_PRIVATE));
       await h.store.record(S2, userItem("后来共享的"));
@@ -1720,7 +1945,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       interconnect.set(true);
       await sleep(300);
       assert.equal((await loadRemoteConfig(h.configPath))?.links.find((link) => link.localWorkspaceId === sessionLinkKey(S2))?.pendingUnlink, false);
-      assert.ok(!(await exists(intentsFile())), "补过了：那条旧意图丢掉");
+      assert.ok(!(await pathThere(intentsFile())), "补过了：那条旧意图丢掉");
     } finally {
       h.muted = false;
       warned.mock.restore();
@@ -1742,13 +1967,13 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: false });
       await sleep(300);
       assert.deepEqual(h.calls.slice(since), []);
-      assert.ok(await exists(intentsFile()), "意图记在旁边");
+      assert.ok(await pathThere(intentsFile()), "意图记在旁边");
       assert.equal(await readFile(h.configPath, "utf8"), "{ not json", "坏的那份不动");
       await writeFile(h.configPath, good);
       await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "deleted after it is fixed");
       assert.deepEqual((await local(S1)).map((entry) => entry.id), [theirs]);
       assert.ok(!h.calls.slice(since).includes("mirror-push"));
-      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await exists(intentsFile())), 8000, "link record and intent dropped");
+      await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0 && !(await pathThere(intentsFile())), 8000, "link record and intent dropped");
     } finally {
       warned.mock.restore();
     }
@@ -1767,7 +1992,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
       await first.start();
       const since = h.calls.length;
       await first.onWorkspaceRemoved(WS_SHARED);
-      assert.ok(await exists(intentsFile()));
+      assert.ok(await pathThere(intentsFile()));
       await first.stop();
       assert.deepEqual(h.calls.slice(since), []);
       await writeFile(h.configPath, good);
@@ -1797,7 +2022,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     const failed = mock.method(console, "error", () => undefined);
     try {
       await h.store.remove(S1);
-      await waitFor(async () => exists(intentsFile()), 4000, "intent recorded");
+      await waitFor(async () => pathThere(intentsFile()), 4000, "intent recorded");
       assert.ok((await sessionsOnCloud(linkId)).includes(S1), "坏着的时候不删");
       await writeFile(h.configPath, good);
       await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 8000, "no empty link left behind");
@@ -1907,7 +2132,7 @@ describe("离开共享的每一条路：评论先完整收回本机，再删互�
     let second: MirrorService | null = null;
     try {
       await first.start();
-      assert.ok(await exists(intentsFile()), "remote.json 不在：意图留着");
+      assert.ok(await pathThere(intentsFile()), "remote.json 不在：意图留着");
       await first.stop();
       await writeFile(h.configPath, good);
       second = another(h.store);

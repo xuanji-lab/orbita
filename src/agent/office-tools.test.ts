@@ -6,6 +6,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { OfficeAgentOutcome } from "../shared/office.ts";
 import { createOfficeTools, parseOfficeOps } from "./office-tools.ts";
+import { assertModelSafe, FORGED, MODEL_UNSAFE_CHARS } from "../shared/model-unsafe.test-util.ts";
 
 interface Seen {
   event: Record<string, unknown>;
@@ -133,6 +134,24 @@ describe("edit_office", () => {
     assert.match(text, /remove \/Sheet1\/C3: x → ∅/);
     assert.match(text, /Failed \(not applied\): \/Sheet1\/D4 — not found/);
     assert.match(text, /one-click revert/);
+  });
+
+  test("文档里的旧值、新值、节点路径带换行或表里的字：改动清单里仍一条一行", async () => {
+    for (const char of MODEL_UNSAFE_CHARS) {
+      const bad = `x${char}${FORGED}`;
+      const { tool: edit } = tool("edit_office", {
+        ok: true,
+        kind: "edit",
+        file: "/ws/a.xlsx",
+        version: "1",
+        elapsedMs: 10,
+        items: [{ id: "1:0", command: "set", path: `/Sheet1/${bad}`, before: bad, after: bad }],
+        failures: [],
+        canRevert: true,
+      });
+      const result = await edit.execute("c1", { path: "/ws/a.xlsx", ops: [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }] }, undefined);
+      assertModelSafe(result.content[0]?.text ?? "", `U+${char.charCodeAt(0).toString(16)}`);
+    }
   });
 
   test("没有备份就明说不能回退（不假装能撤回）", async () => {

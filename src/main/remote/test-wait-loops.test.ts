@@ -15,6 +15,7 @@ const SELF = "src/main/remote/test-wait-loops.test.ts";
 const WAITS: readonly { kind: string; loop: RegExp; exit: RegExp }[] = [
   { kind: "sh", loop: /\b(while\s+\[\s*!\s*-[efs]\s|while\s+!\s*(test|\[)\s|until\s+\[\s*-[efs]\s|until\s+test\s)/, exit: /\[\s*-d\s|test\s+-d\s/ },
   { kind: "python", loop: /\bwhile\s+not\s+os\.path\.(exists|isfile)\(/, exit: /os\.path\.isdir\(/ },
+  { kind: "js", loop: /\bwhile\s*\(\s*!\s*(?:fs\.)?existsSync\(/, exit: /\bwhile\s*\(\s*!\s*(?:fs\.)?existsSync\([^)]*\)\s*&&\s*(?:fs\.)?existsSync\(/ },
 ];
 
 async function testSources(dir: string): Promise<string[]> {
@@ -47,10 +48,10 @@ describe("测试里生成的脚本：等文件的循环在临时目录没了时�
       if (repoPath(path) === SELF) continue;
       for (const hit of waitsWithoutDirExit(await readSourceAsync(path))) strays.push(`${repoPath(path)}:${hit}`);
     }
-    assert.deepEqual(strays, [], "加上 `&& [ -d \"$HOME\" ]`（sh）或 `and os.path.isdir(dir)`（python）");
+    assert.deepEqual(strays, [], "加上 `&& [ -d \"$HOME\" ]`（sh）、`and os.path.isdir(dir)`（python）或 `&& existsSync(dir)`（js）");
   });
 
-  test("自检：认得出缺退出的循环，认得出带退出的", () => {
+  test("自检：认得出缺退出的循环，认得出带退出的（sh、python、js 三种一行写完的等法）", () => {
     const dollar = "$";
     assert.equal(waitsWithoutDirExit(`'while [ ! -f "${dollar}HOME/release" ]; do sleep 0.05; done',`).length, 1);
     assert.equal(waitsWithoutDirExit(`until [ -e "${dollar}HOME/go" ]; do sleep 1; done`).length, 1);
@@ -58,5 +59,16 @@ describe("测试里生成的脚本：等文件的循环在临时目录没了时�
     assert.deepEqual(waitsWithoutDirExit(`'while [ ! -f "${dollar}HOME/release" ] && [ -d "${dollar}HOME" ]; do sleep 0.05; done',`), []);
     assert.deepEqual(waitsWithoutDirExit("    while not os.path.exists(go) and os.path.isdir(os.path.dirname(go)) and time.time() < deadline:"), []);
     assert.deepEqual(waitsWithoutDirExit('while [ "$#" -gt 1 ]; do'), [], "an argument loop is not a wait");
+    assert.equal(waitsWithoutDirExit('"while (!existsSync(stop)) await new Promise((done) => setTimeout(done, 10));",').length, 1);
+    assert.equal(waitsWithoutDirExit("  while (!fs.existsSync(go)) {").length, 1);
+    assert.deepEqual(waitsWithoutDirExit('"while (!existsSync(stop) && existsSync(dir)) await new Promise((done) => setTimeout(done, 10));",'), []);
+  });
+
+  test("看不到的（只认一行写完的上面三种）：条件拆到下一行的；fs.watch、setInterval、递归 setTimeout、statSync / access 轮询；`while true` 里再 break 的 sh；js 里第二个 existsSync 问的是不是目录；PowerShell 与 cmd 脚本；src 以外的测试", () => {
+    assert.deepEqual(waitsWithoutDirExit(["while (", "  !existsSync(stop)", ") await sleep(10);"].join("\n")), []);
+    assert.deepEqual(waitsWithoutDirExit("const timer = setInterval(() => { if (existsSync(go)) done(); }, 10);"), []);
+    assert.deepEqual(waitsWithoutDirExit('while true; do [ -f "$HOME/go" ] && break; sleep 1; done'), []);
+    assert.deepEqual(waitsWithoutDirExit("while (-not (Test-Path $go)) { Start-Sleep -Milliseconds 50 }"), []);
+    assert.deepEqual(waitsWithoutDirExit("while (!existsSync(stop) && existsSync(lockFile)) await sleep(10);"), [], "any second existsSync passes as the directory check");
   });
 });

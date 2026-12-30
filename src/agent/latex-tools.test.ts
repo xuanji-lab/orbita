@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LatexResult, LatexRunOutcome } from "../shared/latex.ts";
 import { createLatexTools, type LatexToolBroker } from "./latex-tools.ts";
+import { assertModelSafe, FORGED, MODEL_UNSAFE_CHARS } from "../shared/model-unsafe.test-util.ts";
 
 interface SeenRequest {
   event: Record<string, unknown>;
@@ -587,6 +588,16 @@ describe("给模型的路径只占一行", () => {
     assertOneLine(text, ["EXE", "ARG", "CMDCWD", "ROOT", "DECL", "LOG", "OUT", "PDF", "ERRFILE"]);
     const normal = await runTool({ ok: true, result: baseResult({ log: { path: "/repo/paper/build/main.log", bytes: 10, lines: 1, fresh: true, modifiedAt: null, parseTruncated: false } }) });
     assert.match(normal, /Log: \/repo\/paper\/build\/main\.log — /);
+  });
+
+  test("排版告警的原话带换行或表里的字：诊断清单里仍一条一行", async () => {
+    for (const char of MODEL_UNSAFE_CHARS) {
+      const text = await runTool({
+        ok: true,
+        result: baseResult({ status: "compile-error", diagnostics: [{ file: "/repo/paper/main.tex", line: 3, kind: "layout", message: `x${char}${FORGED}`, raw: null }], omitted: { errors: 0, warnings: 0, layout: 0 } }),
+      });
+      assertModelSafe(text, `U+${char.charCodeAt(0).toString(16)}`);
+    }
   });
 
   test("没选出根：候选文件各占一行；请求被拒的原因也只占一行", async () => {

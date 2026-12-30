@@ -6139,6 +6139,7 @@ export const zh: Messages = {
         test: "Orbita：没改成，改过的 ssh 配置没通过检查，已经改回去了。",
         scope: "Orbita：这台电脑的 ssh 没法只对经中转站进来的登录关密码，什么都没改。",
         reload: "Orbita：没改完，重新加载 ssh 没成。",
+        root: "Orbita：没改成，这个登录在这台电脑上用不了 sudo。什么都没改。",
       },
     },
     relaySetup: {
@@ -6212,6 +6213,8 @@ export const zh: Messages = {
       say: {
         passwordOn: (computer) =>
           `要你在终端里关掉${spaced(computer)}经中转站进来的密码登录，局域网和 Tailscale 里的登录不受影响。`,
+        passwordOwnLogin: (computer) => `要用你自己在${spaced(computer)}上能用 sudo 的登录来关。你没有的话，请有的人关一次。`,
+        teamLogin: (account) => `${account} 是团队的账号，用不了 sudo，填你自己的登录。`,
         passwordUnknown: (computer) =>
           `Orbita 查不出${spaced(computer)}对经中转站进来的登录收不收密码。在终端里到${spaced(computer)}上查一次：最后括号里有 password 或 keyboard-interactive，就是还收。`,
         keyMaking: (computer) => `Orbita 正在${spaced(computer)}上生成一把只给转发用的钥匙，不动你已有的钥匙。`,
@@ -6389,6 +6392,7 @@ export const zh: Messages = {
     removeAsk: (name: string) => `把${spaced(`${name}`)}移出团队？团队每台电脑上他的钥匙都会删掉，他开过的会话还在。`,
     removeConfirm: "移除",
     pending: (name: string, computers: string) => `${lead(`${name}`)}在${spaced(`${computers}`)}上还没删干净，连上后会自动删。`,
+    halfChanged: (computer: string, files: string) => `${lead(`${computer}`)}上的 ${files} 只改了一半，谁能登录这台可能和名单对不上。`,
     removedNoKey: (name: string, computers: string) =>
       `${lead(`${name}`)}已从成员里去掉，但${spaced(`${computers}`)}上没找到对方的钥匙，那边什么都没删；要彻底断开，得在那边手动删掉对方的公钥。`,
     listSeparator: "、",
@@ -6440,6 +6444,7 @@ export const zh: Messages = {
     hostOnline: (host, synced) => `${host} · 在线 · ${synced}同步`,
     hostStale: (synced) => `${synced}同步`,
     hostOffline: "连不上",
+    recordsUnreadable: (host, files) => `${lead(`${host}`)}上的 ${files} 读不出来，这台的会话可能没列全。`,
     offline: (host, reason, synced) =>
       `连不上${latinGap(host, "before")}${host}：${reason}。${synced === null ? "还没同步过。" : `下面是上次同步到的名单，同步于${latinGap(synced, "before")}${synced}。`}`,
     reason: {

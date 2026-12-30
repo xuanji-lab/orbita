@@ -2,6 +2,9 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { setTeamFolded, teamCardKey } from "../../shell/sidebar-interconnect.ts";
 import { readSource } from "../../../../shared/source-text.test-util.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+import { configUnreadableLine, nameFailedLine } from "./config-unreadable.ts";
 
 const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const block = read("./TeamBlock.tsx");
@@ -46,6 +49,14 @@ describe("团队块（读源码）", () => {
   it("没删干净：一人一句，跟着 view.pending", () => {
     ok(block.includes("view.pending.map((line) =>"));
     ok(block.includes("{w.pending(line.name, line.computers.join(w.listSeparator))}"));
+  });
+
+  it("只改了一半：一台一句，跟着 view.halfChanged，紧挨着没删干净那几句、同一个样式，没有按钮", () => {
+    const lines = between(block, "view.halfChanged.map((line) =>", "</p>");
+    ok(lines.includes('className="cl-team-say"'));
+    ok(lines.includes("{w.halfChanged(line.computer, line.files.join(w.listSeparator))}"));
+    ok(!lines.includes("button") && !lines.includes("Button"));
+    ok(block.indexOf("view.pending.map((line) =>") < block.indexOf("view.halfChanged.map((line) =>"));
   });
 
   it("升级后还没连上过的团队不单独成块，电脑并在一处；本机没有的那台只有名字和一句话", () => {
@@ -161,6 +172,23 @@ describe("remote.json 读不出来的那一句只有一处出（读源码）", (
     ok(connect.indexOf("if (configUnreadable) {") < connect.indexOf("setPastedCode("), "拒在一切动作之前");
     ok(join.includes("configUnreadableLine(t)"));
     ok(block.includes('result.failure === "config-damaged" ? configUnreadableLine(t)'));
+  });
+});
+
+describe("起名、认领、起名添加被 remote.json 读不出来拒了：同一句", () => {
+  it("config-damaged 出 configUnreadableLine（中英），别的照旧是起名失败那一句", () => {
+    for (const t of [zh, en]) {
+      strictEqual(nameFailedLine("config-damaged", "gpubox", t), configUnreadableLine(t));
+      strictEqual(nameFailedLine("offline", "gpubox", t), t.cloud.identityFailed.offline("gpubox"));
+      ok(nameFailedLine("offline", "gpubox", t) !== configUnreadableLine(t));
+    }
+  });
+  it("设置页与加电脑流程的起名那一步都经 nameFailedLine（读源码）", () => {
+    const join = read("./JoinCloudComputer.tsx");
+    for (const source of [page, join]) {
+      ok(source.includes("setProblem(nameFailedLine(outcome.failure, "), "没成的那一句经 nameFailedLine");
+      ok(!source.includes("t.cloud.identityFailed["), "不再直接查 identityFailed");
+    }
   });
 });
 

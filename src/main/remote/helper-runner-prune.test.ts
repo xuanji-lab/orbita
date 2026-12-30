@@ -5,7 +5,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdir, readdir, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { RUNNER_VERSION } from "../../shared/remote-agent.ts";
 import { runnerPackage } from "./agent-test-rig.ts";
@@ -94,6 +94,27 @@ describe("助手：装好执行器之后的收尾", { skip: POSIX_ONLY }, () => 
       const mine = await install(rig, "mine");
       assert.deepEqual(await runners(rig), [olderInUse, newer, mine].sort());
       assert.ok(!(await runners(rig)).includes(older));
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("runs/ 下一条是悬空软链（看不清哪个执行器在用）：两次装都不删更老的那份；软链拿掉后再装照常删", async () => {
+    const rig = await makeTestRig();
+    try {
+      const older = await placeRunner(rig, RUNNER_VERSION - 1, "4", 30 * DAY);
+      const runs = join(rig.home, ".orbita-shared", "runs");
+      await mkdir(runs, { recursive: true, mode: 0o700 });
+      const dangling = join(runs, "dddddddd-4444-4444-8444-dddddddddddd");
+      await symlink(join(rig.home, "nowhere", "run"), dangling);
+      const first = await install(rig, "first");
+      assert.ok((await runners(rig)).includes(older), "call 1 keeps it");
+      const second = await install(rig, "second");
+      assert.ok((await runners(rig)).includes(older), "call 2 keeps it");
+      await rm(dangling);
+      const third = await install(rig, "third");
+      assert.ok(!(await runners(rig)).includes(older), "deleted once the runs can be read");
+      assert.ok([first, second, third].every((name) => name.length > 0));
     } finally {
       await rig.cleanup();
     }

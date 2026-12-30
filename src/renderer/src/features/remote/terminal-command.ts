@@ -1,5 +1,6 @@
 import { parsePublicKey, parseSshAddress, sshLogin } from "../../../../shared/remote-setup.ts";
 import { sshIdentityArgs } from "../../../../shared/remote-ssh-identity.ts";
+import { fitsTerminalLines } from "../terminal/terminal-input.ts";
 import { authorizeKeyCommand } from "./setup-guide.ts";
 
 export type ShellKind = "posix" | "powershell" | "cmd";
@@ -16,17 +17,57 @@ const POSIX_BARE = /^[A-Za-z0-9_@%+=:,./-]+$/;
 const POWERSHELL_BARE = /^[A-Za-z0-9_+=:,./-][A-Za-z0-9_@+=:,./-]*$/;
 const CMD_BARE = /^[A-Za-z0-9_@+=:,./-]+$/;
 
-/** PowerShell 的单引号里只有 '' 一种转义；cmd 的命令行上双引号和成对的 % 转义不了，只能不出命令 */
+function posixQuoted(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function powershellQuoted(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** PowerShell 的单引号里只有 '' 一种转义；cmd 的命令行上双引号、成对的 % 与换行都转义不了，只能不出命令 */
 export function quoteArg(value: string, shell: ShellKind): string | null {
-  if (shell === "posix") return POSIX_BARE.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-  if (shell === "powershell") return POWERSHELL_BARE.test(value) ? value : `'${value.replace(/'/g, "''")}'`;
-  if (value.includes('"') || (value.match(/%/g) ?? []).length > 1) return null;
+  if (shell === "posix") return POSIX_BARE.test(value) ? value : posixQuoted(value);
+  if (shell === "powershell") return POWERSHELL_BARE.test(value) ? value : powershellQuoted(value);
+  if (value.includes('"') || /[\r\n]/.test(value) || (value.match(/%/g) ?? []).length > 1) return null;
   return CMD_BARE.test(value) ? value : `"${value}"`;
 }
 
+/** 折行时每一段引起来之后的字节数，远在 TERMINAL_LINE_MAX 之下：前面那一行（ssh 与目标）也放得下 */
+const PIECE_BYTES = 160;
+
+const encoder = new TextEncoder();
+
+function piecesOf(value: string, quote: (piece: string) => string): string[] {
+  const pieces: string[] = [];
+  let piece = "";
+  for (const char of value) {
+    if (piece !== "" && encoder.encode(quote(piece + char)).length > PIECE_BYTES) {
+      pieces.push(quote(piece));
+      piece = "";
+    }
+    piece += char;
+  }
+  pieces.push(quote(piece));
+  return pieces;
+}
+
+/**
+ * 一行放得下就是一行。放不下时把最后一个参数（总是交给那边跑的那一段）切成几段、各自引起来，一段一行：
+ * POSIX 用行尾的 \ 接行，相邻的引号段拼成同一个参数；PowerShell 用括号里的 + 接行。ssh 收到的参数一字不差。
+ * cmd 没有能接行的写法，放不下就不出命令。哪一行超过 TERMINAL_LINE_MAX 都不出命令
+ */
 function commandOf(args: readonly string[], shell: ShellKind): string | null {
   const quoted = args.map((arg) => quoteArg(arg, shell));
-  return quoted.every((arg): arg is string => arg !== null) ? quoted.join(" ") : null;
+  if (!quoted.every((arg): arg is string => arg !== null)) return null;
+  const line = quoted.join(" ");
+  if (fitsTerminalLines(line)) return line;
+  if (shell === "cmd") return null;
+  const head = quoted.slice(0, -1).join(" ");
+  const last = args[args.length - 1] ?? "";
+  const folded =
+    shell === "posix" ? `${head} \\\n${piecesOf(last, posixQuoted).join("\\\n")}` : `${head} (${piecesOf(last, powershellQuoted).join(" +\n")})`;
+  return fitsTerminalLines(folded) ? folded : null;
 }
 
 let ownKey: string | null = null;

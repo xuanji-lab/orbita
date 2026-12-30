@@ -57,7 +57,7 @@ import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
 import { forgetPendingTeam, setPendingTeam } from "./pending-team.ts";
-import { configUnreadableLine, RemoteConfigUnreadableContext } from "./config-unreadable.ts";
+import { configUnreadableLine, nameFailedLine, RemoteConfigUnreadableContext } from "./config-unreadable.ts";
 import { addPathOf, refusedLinksOf, resumedPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinFailureSentenceOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
 import type { TeamAccountCheckResult, TeamAddComputerResult } from "@shared/remote-team";
 
@@ -1288,7 +1288,7 @@ function NameStep(props: {
         setSaving(false);
         if (outcome.failure === "taken") {
           setProblem(view.names.length === 0 ? t.cloud.identityTaken(attempted, target.name) : `${t.cloud.identityTaken(attempted, target.name)} ${t.cloud.identityTakenAdopt}`);
-        } else setProblem(t.cloud.identityFailed[outcome.failure](target.name));
+        } else setProblem(nameFailedLine(outcome.failure, target.name, t));
       })
       .catch((cause: unknown) => {
         setSaving(false);

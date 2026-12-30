@@ -21,6 +21,7 @@ import {
 import { createAskReporter } from "./ask-orbita-report.ts";
 import { computerLinks } from "../../../../shared/remote-links.ts";
 import { startProgress, type JoinProgress } from "./join-flow.ts";
+import { CLAUDE_INSTALL_ONLY } from "./linked-agent.ts";
 import type { InvitationRead } from "../../../../shared/invitation.ts";
 
 const CODE = "1ABCD-EFGH2-JKMNP-QRST3-VWXYZ-45678-9ABCD-EFGH0";
@@ -446,7 +447,7 @@ describe("问璇玑的卡：点在哪一台上，就带上那一台卡上看得�
   it("缺 Claude Code：可以经 linked_run 跑官方安装命令（不登录），装好后让人按卡上的按钮或在终端里 /login", () => {
     for (const t of [zh, en]) {
       const text = cardOf(noClaude, false, t);
-      const install = t.cloud.ask.mayInstall("gpu-lab", "orbita-1a2b3c4d", "curl -fsSL https://claude.ai/install.sh | bash", t.cloud.cards.action.install, "linked_run");
+      const install = t.cloud.ask.mayInstall("gpu-lab", "orbita-1a2b3c4d", CLAUDE_INSTALL_ONLY, t.cloud.cards.action.install, "linked_run");
       ok(text.includes(`- ${install}`), text);
       ok(/\/login/.test(install));
     }

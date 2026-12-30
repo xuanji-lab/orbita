@@ -15,22 +15,13 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner } from "./runner-install.ts";
 import { stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, waitFor, pathThere, type TestRig } from "./test-rig.ts";
 
 const ME = { identityId: testPersonId("a") };
 const SID = "cccccccc-3333-4333-8333-cccccccccccc";
 
 const sha = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
 const runnerName = (hex: string): string => `orbita-runner-v${String(RUNNER_VERSION)}-linux-x64-${hex.slice(0, 16)}`;
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function runnerFiles(rig: TestRig): Promise<string[]> {
   const dir = join(rig.home, ".orbita-shared", "runner");
@@ -114,7 +105,7 @@ describe("助手：执行器上传与核对", { skip: POSIX_ONLY }, () => {
       const name = runnerName("c".repeat(64));
       await put(rig, helper, name, 0, gz.length, gz);
       await assert.rejects(commit(rig, helper, { name, sha256: sha(binary), gzSha256: sha(gz), total: gz.length }), codeIs("invalid"));
-      assert.equal(await exists(join(rig.home, ".orbita-shared", "runner", name)), false);
+      assert.equal(await pathThere(join(rig.home, ".orbita-shared", "runner", name)), false);
     } finally {
       await rig.cleanup();
     }
@@ -202,7 +193,7 @@ describe("助手：开回合与收尾", { skip: POSIX_ONLY }, () => {
       const installed = await installRunner({ exec: rig.exec, target: "local", source: async () => runnerPackage(runnerScript()), onState: () => undefined });
       assert.ok(installed.ok);
       await assert.rejects(start(rig, installed.name, outside), codeIs("unknown-workspace"));
-      assert.equal(await exists(join(rig.home, ".orbita-shared", "agent", SID)), false);
+      assert.equal(await pathThere(join(rig.home, ".orbita-shared", "agent", SID)), false);
     } finally {
       await rig.cleanup();
     }
@@ -240,10 +231,10 @@ describe("助手：开回合与收尾", { skip: POSIX_ONLY }, () => {
       const started = await start(rig, installed.name, workDir);
       assert.ok(started.started);
       const runs = join(rig.home, ".orbita-shared", "runs", SID);
-      await waitFor(async () => exists(join(runs, `${started.turnId}.pid`)), 20_000, "turn running");
+      await waitFor(async () => pathThere(join(runs, `${started.turnId}.pid`)), 20_000, "turn running");
       const stopped = await stopTurn(rig.exec, "local", { sessionId: SID, turnId: started.turnId, ...ME });
       assert.equal(stopped.stopped, true);
-      await waitFor(async () => !(await exists(join(runs, `${started.turnId}.pid`))), 20_000, "turn ended");
+      await waitFor(async () => !(await pathThere(join(runs, `${started.turnId}.pid`))), 20_000, "turn ended");
       const events = (await readFile(join(runs, `${started.turnId}.ndjson`), "utf8")).trim().split("\n");
       const last = JSON.parse(events.at(-1) ?? "{}") as { type?: string; is_error?: boolean; result?: string };
       assert.deepEqual([last.type, last.is_error, last.result], ["result", false, ""]);

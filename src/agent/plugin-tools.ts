@@ -289,7 +289,7 @@ export function describePlugins(outcome: Extract<PluginAgentListOutcome, { ok: t
   if (outcome.plugins.length === 0) return "No plugins are enabled in this workspace.";
   return outcome.plugins
     .map((plugin) => {
-      const lines = [`- ${oneLineName(plugin.name)}${plugin.origin === "builtin" ? " (built into Orbita)" : ""}: ${plugin.description || "(no description)"}`];
+      const lines = [`- ${oneLineName(plugin.name)}${plugin.origin === "builtin" ? " (built into Orbita)" : ""}: ${oneLineName(plugin.description) || "(no description)"}`];
       if (plugin.skills.length > 0) lines.push(`  skills: ${plugin.skills.join(", ")}`);
       if (plugin.mcp.length > 0) lines.push(`  MCP servers: ${plugin.mcp.join(", ")}`);
       if (plugin.workflow.length > 0) lines.push(`  workflow: ${plugin.workflow.map((title, index) => `${index + 1}. ${title}`).join(" → ")}`);

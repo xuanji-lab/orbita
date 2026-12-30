@@ -41,7 +41,7 @@ import {
   type RemoteStopResult,
   type RemoteWorkspace,
 } from "../../shared/remote-sessions.ts";
-import { oneLineName } from "../../shared/name-chars.ts";
+import { oneRow } from "../../shared/name-chars.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import type { ChannelStore } from "../channel/store.ts";
 import { isNotFound } from "../fs-errors.ts";
@@ -72,8 +72,8 @@ export interface HandoffCloud {
   stop(ref: RemoteSessionRef, turnId: string): Promise<RemoteStopResult>;
   /** gone = 那台互联电脑已经从设置里移走，再也问不到 */
   outcome(ref: RemoteSessionRef, turnId: string): Promise<HandoffTurnOutcome>;
-  /** 这条会话在互联电脑账本里起过的回合（旧 → 新）与还没记下 start 的那几次；见 TurnStarts */
-  startedTurns(ref: RemoteSessionRef): Promise<TurnStarts>;
+  /** 这条会话在互联电脑账本里起过的回合（旧 → 新）与还没记下 start 的那几次；带 requestId 时带着它的那一轮必在其中。见 TurnStarts */
+  startedTurns(ref: RemoteSessionRef, requestId?: string): Promise<TurnStarts>;
 }
 
 export interface HandoffDeps {
@@ -147,8 +147,6 @@ function parseWorkerStatus(text: string): { status: "done" } | { status: "blocke
   return { status: "blocked", question: (match[2] ?? "").trim() };
 }
 
-/** 那边、ssh 或助手的原话交回给模型前先收成一行再截断；这个文件里交出去的原话都从这里出 */
-const said = (text: string, max: number): string => oneLineName(text).slice(0, max);
 
 function iso(at: number): string {
   return new Date(at).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -177,7 +175,7 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
   if ("busy" in result) {
     return `The cloud session is busy: a turn is already running there${result.busy === null ? "" : ` (started by ${quoted(result.busy.name)})`}. Nothing was sent.`;
   }
-  const detail = said(result.detail, 200);
+  const detail = oneRow(result.detail, 200);
   switch (result.failure) {
     case "offline":
       return `The linked computer ${quoted(host)} can't be reached right now (${detail}). Nothing was started — try again later, or tell the user.`;
@@ -190,7 +188,7 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
     case "read-only":
       return `This cloud session is not the user's, so nothing can be sent to it (${detail}).`;
     case "spawn":
-      return `The linked computer ${quoted(host)} could not start Claude Code (${detail}). Nothing is running.`;
+      return `The turn could not be started on the linked computer ${quoted(host)}: ${detail}. Nothing is running.`;
     case "runner":
       return `The Orbita runner could not be put on the linked computer ${quoted(host)} (${detail}). Nothing was started.`;
     case "provider":
@@ -219,7 +217,7 @@ const SWITCHED_OFF_REFUSAL = `${INTERCONNECT_OFF_DETAIL}, so nothing can be sent
 
 function unconfirmedStart(result: Extract<RemoteSendResult, { failure: string }>, host: string, handoffId: string, sessionId: string): string {
   return (
-    `The brief was handed to the linked computer ${quoted(host)}, but this app could not confirm whether a turn started there (${said(result.detail, 200)}). ` +
+    `The brief was handed to the linked computer ${quoted(host)}, but this app could not confirm whether a turn started there (${oneRow(result.detail, 200)}). ` +
     `Do not hand it off again. Hand-off id: ${handoffId}. This app keeps checking on its own; if it confirms the start within ${HANDOFF_UNCONFIRMED_MS / 60_000} minutes, the result arrives later as a <channel from="child"> block from this id. ` +
     `If it cannot confirm by then, it stops waiting and the result never comes back here, even if the turn ran: it can only be read in cloud session ${sessionId} on ${quoted(host)}. check_handoff with this id says whether it started.`
   );
@@ -244,8 +242,22 @@ export class HandoffService {
   /** 问到了、那边也说不准的那几笔：每笔单独退避，不拖慢同一台上别的交接 */
   private readonly sendingBackoff = new Map<string, { failures: number; nextAt: number }>();
   private picks: readonly HandoffEnginePick[] = [];
-  /** 起来了、回合 id 还没记进账的（写账失败）：本进程里按它接上，不用去问账本 */
-  private readonly sentTurns = new Map<string, string>();
+  /** 起来了、回合 id 还没记进账的（写账失败）：按起它的那一笔的请求 id 记，只经 knownTurn 读 */
+  private readonly sentTurns = new Map<string, { requestId: string; turnId: string }>();
+
+  /** 这一笔（sending.requestId）起的回合；记着的是别的请求起的就作废，回 undefined 去问账本 */
+  private knownTurn(id: string, sending: NonNullable<HandoffRecord["sending"]>): string | undefined {
+    const known = this.sentTurns.get(id);
+    if (known === undefined) return undefined;
+    if (known.requestId === sending.requestId) return known.turnId;
+    this.sentTurns.delete(id);
+    return undefined;
+  }
+
+  private noteTurn(id: string, requestId: string | undefined, turnId: string): void {
+    if (requestId === undefined) this.sentTurns.delete(id);
+    else this.sentTurns.set(id, { requestId, turnId });
+  }
 
   constructor(deps: HandoffDeps) {
     this.deps = deps;
@@ -441,7 +453,7 @@ export class HandoffService {
     }
     const { sending: _sending, ...started } = intent;
     const record: HandoffRecord = { ...started, turnId: sent.turnId };
-    this.sentTurns.set(record.id, sent.turnId);
+    this.noteTurn(record.id, requestId, sent.turnId);
     this.deps.onRunning?.();
     // 起来了就是起来了：后面这几步写失败也回成功（回失败会让模型再起一条），记不下的回合 id 由看守接上
     try {
@@ -502,9 +514,9 @@ export class HandoffService {
       const result = await this.deps.cloud.stop(refOf(record), record.turnId);
       if (!result.stopped) {
         if (result.reason === "offline") {
-          return { ok: false, error: `Could not stop it: the linked computer ${quoted(record.host)} can't be reached (${said(result.detail, 200)}). It may still be running there.` };
+          return { ok: false, error: `Could not stop it: the linked computer ${quoted(record.host)} can't be reached (${oneRow(result.detail, 200)}). It may still be running there.` };
         }
-        if (result.reason === "read-only") return { ok: false, error: `Could not stop it: ${said(result.detail, 200)}` };
+        if (result.reason === "read-only") return { ok: false, error: `Could not stop it: ${oneRow(result.detail, 200)}` };
         // not-running：这一轮刚好已经结束了——先把结局收下来（交回照常），不改成停
         await this.checkRecords([record], true);
         const settled = (await this.deps.store.get(record.id)) ?? record;
@@ -514,8 +526,10 @@ export class HandoffService {
       }
     }
     const now = this.now();
+    // 停的是 record.turnId：认出它时没写进账的 sending 一并收掉，免得之后再认一遍、把停了的又接成在跑
     const stopped = await this.deps.store.patch(record.id, (current) => ({
-      ...current,
+      ...withoutSending(current),
+      turnId: record.turnId,
       state: "stopped",
       stoppedBy: by,
       // 停了就不再交回：还没送到的那条一并作废（用户 / 智能体都已经知道它停了）
@@ -605,13 +619,13 @@ export class HandoffService {
     if (!sent.started && mayHaveStarted(sent)) {
       this.deps.onRunning?.();
       await this.announce(parentId);
-      return { ok: false, error: `Not confirmed (${said(sent.detail, 200)}): ${UNCONFIRMED_SENTENCE} Do not send the message again.` };
+      return { ok: false, error: `Not confirmed (${oneRow(sent.detail, 200)}): ${UNCONFIRMED_SENTENCE} Do not send the message again.` };
     }
     if (!sent.started) {
       await this.deps.store.patch(record.id, withoutSending).catch(logWriteFailure);
       return { ok: false, error: sendRefusal(sent, record.host, record.dir) };
     }
-    this.sentTurns.set(record.id, sent.turnId);
+    this.noteTurn(record.id, requestId, sent.turnId);
     const now = this.now();
     const message: ChannelMessage = {
       id: this.newId(),
@@ -735,7 +749,7 @@ export class HandoffService {
       message = {
         ...base,
         kind: "failed",
-        text: [`${where} failed: ${reason}.`, `Detail: ${said(failure.detail, 300)}`, "Nothing is retried automatically. Tell the user; reply_subsession with this id would start a new turn in the same cloud session once the cause is fixed."].join("\n"),
+        text: [`${where} failed: ${reason}.`, `Detail: ${oneRow(failure.detail, 300)}`, "Nothing is retried automatically. Tell the user; reply_subsession with this id would start a new turn in the same cloud session once the cause is fixed."].join("\n"),
       };
     } else {
       const status = parseWorkerStatus(finalText);
@@ -815,7 +829,7 @@ export class HandoffService {
 
   /**
    * 带着 sending 的：先认出那一轮起没起来，返回这一刻的样子（写账失败时是内存里的那份，下一轮再写）。三种回答不折在一起：
-   * - 起了：本进程里 sentTurns 记着回合 id，或账本里 after 之后（after 不在账本尾窗里 = 列出来的都在它之后）还有 start，最新那一轮就是；
+   * - 起了：本进程里 sentTurns 记着同一请求 id 起的回合 id，或账本里 after 之后（after 不在账本尾窗里 = 列出来的都在它之后）还有 start，最新那一轮就是；
    * - 没起来：那边确知（记了 start 却没起来、起不来留了原因、读全了的账本过了宽限还没有它）——以 not-started 失败收尾，原因交回给模型；
    * - 说不准：问不到（退避再问）、或问到了而那边也说不准（每条单独退避，HANDOFF_UNCONFIRMED_MS 到了以 unconfirmed 收尾）。
    * 那台电脑从设置里移走了：以 gone 收尾。问的那一会儿总开关关了（回来的是什么都一样）：原样留着，不退避、不记、不收尾
@@ -828,7 +842,7 @@ export class HandoffService {
         out.push(record);
         continue;
       }
-      const known = this.sentTurns.get(record.id);
+      const known = this.knownTurn(record.id, sending);
       if (known !== undefined) {
         out.push(await this.adopt(record, sending, known));
         continue;
@@ -841,7 +855,7 @@ export class HandoffService {
       }
       let answer: TurnStarts;
       try {
-        answer = await this.deps.cloud.startedTurns(refOf(record));
+        answer = await this.deps.cloud.startedTurns(refOf(record), sending.requestId);
       } catch (cause) {
         answer = { kind: "unknown", detail: cause instanceof Error ? cause.message : String(cause) };
       }
@@ -911,7 +925,7 @@ export class HandoffService {
       await this.deps.store.patch(record.id, adopt);
       this.sentTurns.delete(record.id);
     } catch (cause) {
-      this.sentTurns.set(record.id, found);
+      this.noteTurn(record.id, sending.requestId, found);
       logWriteFailure(cause);
     }
     await this.announce(record.parentId);
@@ -935,7 +949,7 @@ export class HandoffService {
       kind: "failed",
       delivery: "followUp",
       createdAt: at,
-      text: failureReport(current, code, said(detail, 300), isNew),
+      text: failureReport(current, code, oneRow(detail, 300), isNew),
     };
     const { sending: _sending, noticed: _noticed, finalText: _finalText, stoppedBy: _stoppedBy, report: _report, ...rest } = current;
     const saved: HandoffRecord = { ...rest, state: "failed", failure: { code, detail: detail.slice(0, 300) }, unreachableSince: null, report: { message, consumed: false } };
@@ -1047,6 +1061,7 @@ export function judgeStart(answer: TurnStarts, sending: { after: string | null; 
   }
   if (sending.after === null) {
     const first = answer.turns[0];
+    if (first !== undefined && answer.windowAge !== null && answer.windowAge < age) return SHORT_WINDOW;
     if (first !== undefined) return first.notStarted === null ? { kind: "started", turnId: first.turnId } : { kind: "not-started", detail: first.notStarted };
   } else {
     const after = answer.turns.findLastIndex((entry) => entry.turnId === sending.after);
@@ -1067,12 +1082,16 @@ export function judgeStart(answer: TurnStarts, sending: { after: string | null; 
   return judgeAbsent(answer, age);
 }
 
+const SHORT_WINDOW: StartVerdict = {
+  kind: "undecided",
+  detail: "the linked computer's answer does not reach back to when this was sent (its ledger or its list of turns was cut)",
+  backoff: true,
+};
+
 /** 列出来的里没有这一笔：读全了、过了宽限才算没起来 */
 function judgeAbsent(answer: ListedStarts, age: number): StartVerdict {
   if (!answer.exhaustive) return { kind: "undecided", detail: "the helper on the linked computer is older and lists no turn for this session yet", backoff: true };
-  if (answer.windowAge !== null && answer.windowAge < age) {
-    return { kind: "undecided", detail: "the linked computer's ledger is too large to read back to when this was sent", backoff: true };
-  }
+  if (answer.windowAge !== null && answer.windowAge < age) return SHORT_WINDOW;
   if (age < HANDOFF_SENDING_GRACE_MS) return { kind: "undecided", detail: "no turn recorded yet", backoff: false };
   return { kind: "not-started", detail: "the linked computer has no record of this turn starting (the request may never have reached it)" };
 }
@@ -1217,7 +1236,7 @@ function stateSentence(record: HandoffRecord): string {
     case "blocked":
       return "blocked, waiting for an answer (continue it with reply_subsession).";
     case "failed":
-      return `failed (${failureReason(record)}${record.failure === undefined ? "" : `: ${said(record.failure.detail, 300)}`}).`;
+      return `failed (${failureReason(record)}${record.failure === undefined ? "" : `: ${oneRow(record.failure.detail, 300)}`}).`;
     case "stopped":
       return `stopped by ${record.stoppedBy === "user" ? "the user" : "you"}.`;
   }

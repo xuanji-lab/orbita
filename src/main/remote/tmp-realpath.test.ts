@@ -12,13 +12,20 @@ import { readSource } from "../../shared/source-text.test-util.ts";
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const TMP = String.raw`(?:os\.)?tmpdir\(\)`;
-const RAW_TMP_COMPARISONS: readonly RegExp[] = [
-  new RegExp(String.raw`\b(?:startsWith|endsWith|includes|indexOf|lastIndexOf)\(\s*${TMP}\s*\)`),
-  new RegExp(String.raw`\b(?:startsWith|includes)\(\s*(?:path\.)?(?:join|resolve)\(\s*${TMP}`),
-  new RegExp(String.raw`(?:===|!==)\s*${TMP}|${TMP}\s*(?:===|!==)`),
-  new RegExp(String.raw`\.(?:equal|strictEqual|deepEqual|deepStrictEqual|notEqual)\([^;]*,\s*${TMP}\s*[,)]`),
-  new RegExp(String.raw`\brelative\(\s*${TMP}`),
-];
+
+function comparisonsWith(tmp: string): RegExp[] {
+  return [
+    new RegExp(String.raw`\b(?:startsWith|endsWith|includes|indexOf|lastIndexOf)\(\s*${tmp}\s*\)`),
+    new RegExp(String.raw`\b(?:startsWith|includes)\(\s*(?:path\.)?(?:join|resolve)\(\s*${tmp}`),
+    new RegExp(String.raw`(?:===|!==)\s*${tmp}|${tmp}\s*(?:===|!==)`),
+    new RegExp(String.raw`\.(?:equal|strictEqual|deepEqual|deepStrictEqual|notEqual)\([^;]*,\s*${tmp}\s*[,)]`),
+    new RegExp(String.raw`\brelative\(\s*${tmp}`),
+  ];
+}
+
+const RAW_TMP_COMPARISONS = comparisonsWith(TMP);
+/** `const tmp = tmpdir();` 这样先存进一个名字的：同一个文件里拿这个名字去比也算 */
+const RAW_TMP_NAME = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*${TMP}\s*;`, "g");
 
 function testFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -31,7 +38,9 @@ function testFiles(dir: string, out: string[] = []): string[] {
 }
 
 function rawTmpComparisons(source: string): string[] {
-  return source.split("\n").filter((line) => RAW_TMP_COMPARISONS.some((pattern) => pattern.test(line)));
+  const named = [...source.matchAll(RAW_TMP_NAME)].flatMap((match) => comparisonsWith(String.raw`(?<![\w$.])${(match[1] ?? "").replace(/\$/g, "\\$")}(?![\w$])`));
+  const patterns = [...RAW_TMP_COMPARISONS, ...named];
+  return source.split("\n").filter((line) => patterns.some((pattern) => pattern.test(line)));
 }
 
 describe("测试里的临时目录比较", () => {
@@ -54,6 +63,22 @@ describe("测试里的临时目录比较", () => {
     ]) {
       assert.deepEqual(rawTmpComparisons(line), [], line);
     }
+  });
+
+  test("先存进一个名字的 tmpdir()：同一个文件里拿这个名字去比也算；解过软链再存的、别的名字不算", () => {
+    const tmp = ["tmp", "dir()"].join("");
+    const compare = "assert.ok(rig.home.startsWith(base));";
+    assert.deepEqual(rawTmpComparisons([`const base = ${tmp};`, compare].join("\n")), [compare]);
+    assert.deepEqual(rawTmpComparisons([`const $tmp = os.${tmp};`, "const rel = relative($tmp, home);"].join("\n")), ["const rel = relative($tmp, home);"]);
+    assert.deepEqual(rawTmpComparisons([`const base = realpathSync(${tmp});`, compare].join("\n")), []);
+    assert.deepEqual(rawTmpComparisons([`const base = ${tmp};`, "assert.ok(rig.home.startsWith(database));", "assert.ok(rig.home.startsWith(x.base));"].join("\n")), []);
+  });
+
+  test("看不到的：存进对象字段或经函数参数传过去的 tmpdir()、跨文件的名字、存了之后再改过的名字、比较拆在多行里的、环境变量 TMPDIR 直接拿来比的", () => {
+    const tmp = ["tmp", "dir()"].join("");
+    assert.deepEqual(rawTmpComparisons([`const dirs = { base: ${tmp} };`, "assert.ok(rig.home.startsWith(dirs.base));"].join("\n")), []);
+    assert.deepEqual(rawTmpComparisons(["assert.ok(", "  rig.home.startsWith(", `    ${tmp},`, "  ),", ");"].join("\n")), []);
+    assert.deepEqual(rawTmpComparisons('assert.ok(rig.home.startsWith(process.env["TMPDIR"] ?? ""));'), []);
   });
 
   test("仓里没有一个测试文件拿没解软链的 tmpdir() 去比路径（要比就用 realpathSync(tmpdir())）", () => {

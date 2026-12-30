@@ -16,7 +16,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner } from "./runner-install.ts";
 import { stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, waitTurnEnded, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, waitTurnEnded, pathThere, type TestRig } from "./test-rig.ts";
 import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const ME = { identityId: testPersonId("a") };
@@ -115,13 +115,6 @@ async function holdSubsLock(rig: TestRig): Promise<() => Promise<void>> {
   };
 }
 
-async function exists(path: string): Promise<boolean> {
-  return readFile(path).then(
-    () => true,
-    () => false,
-  );
-}
-
 describe("子会话记录：上限不裁在跑的；发起这一轮半路被停不留下已开始的子会话", { skip: POSIX_ONLY }, () => {
   test(`记满 ${String(CAP)} 条时再起一条：裁的是最早一条已经结束的，最早那条还在跑的留着、照样查得到状态`, async () => {
     const rig = await makeTestRig();
@@ -187,7 +180,7 @@ describe("子会话记录：上限不裁在跑的；发起这一轮半路被停�
       let stopDone = false;
       const stop = stopTurn(rig.exec, "local", { sessionId: PARENT, turnId: parentTurn, ...ME }).finally(() => (stopDone = true));
       const marker = join(shared(rig), "runs", PARENT, `${parentTurn}.stopping`);
-      await waitFor(async () => stopDone || (await exists(marker)), 20_000, "the stop is under way");
+      await waitFor(async () => stopDone || (await pathThere(marker)), 20_000, "the stop is under way");
       await new Promise((resolve) => setTimeout(resolve, 2000));
       assert.equal(stopDone, false, "the stop reads the record under subs.lock: it waits for the sub-start that holds it");
       await unlock();
@@ -196,7 +189,7 @@ describe("子会话记录：上限不裁在跑的；发起这一轮半路被停�
       assert.equal(stopped.stopped, true);
       assert.ok(!outcome.ok, `sub-start must not report a sub-session started behind a stopped turn: ${JSON.stringify(outcome)}`);
       assert.ok(outcome.error instanceof HelperCallError && outcome.error.code === "parent-stopped", String(outcome.error));
-      const subs = await exists(join(shared(rig), "agent", PARENT, "subs.json")) ? await readSubs(rig) : [];
+      const subs = await pathThere(join(shared(rig), "agent", PARENT, "subs.json")) ? await readSubs(rig) : [];
       for (const entry of subs) {
         assert.equal(entry.stopped, entry.turnId, `recorded as stopped: ${JSON.stringify(entry)}`);
         await waitTurnEnded(rig.home, entry.sessionId, entry.turnId, 20_000, "the sub-session's turn is gone");
@@ -239,7 +232,7 @@ describe("子会话记录：上限不裁在跑的；发起这一轮半路被停�
       const secondTurn = await liveParent(rig, ctx, model.url);
       assert.notEqual(secondTurn, firstTurn);
       await waitFor(async () => model.requests() >= 2, 20_000, "second parent turn is live");
-      assert.equal(await exists(join(shared(rig), "runs", PARENT, `${firstTurn}.stopping`)), false, "nobody stopped the first turn");
+      assert.equal(await pathThere(join(shared(rig), "runs", PARENT, `${firstTurn}.stopping`)), false, "nobody stopped the first turn");
       await unlock();
       const outcome = await subStart;
       if (outcome.ok) started = outcome.value;

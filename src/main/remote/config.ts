@@ -9,12 +9,11 @@
  * 写的一侧谁都不写（mutateRemoteConfig 抛 RemoteConfigDamaged），用户亲手加电脑也一样：修好或移走它再来。
  * 远端路径一律由助手用服务器上自己的 $HOME 展开：各台的登录用户、家目录可以不同。
  */
-import { randomBytes } from "node:crypto";
-import { mkdir, open, rename, rm } from "node:fs/promises";
-import { dirname } from "node:path";
 import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { currentHostName, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
+import { ioErrorCode, isUnreadable } from "../fs-errors.ts";
+import { writeTextAtomic } from "../atomic-write.ts";
 import { readStoreFile } from "../store-file.ts";
 import type { MeRename } from "./me-names.ts";
 
@@ -283,15 +282,36 @@ async function readRemoteConfig(filePath: string, warn: (message: string) => voi
 export type RemoteConfigState =
   | { state: "missing" }
   | { state: "ok"; config: RemoteConfig }
-  /** keptAs：不是 JSON 时旁边留的那份副本（有读不出的条目时没有副本，null），原件都原样不动；partial：读得出来的那几条 */
-  | { state: "damaged"; keptAs: string | null; partial: RemoteConfig };
+  /**
+   * keptAs：不是 JSON 时旁边留的那份副本（有读不出的条目、打不开时没有副本，null），原件都原样不动；partial：读得出来的那几条；
+   * unopened：文件在却打不开、读不了（被别的程序独占、没权限、是个目录……）时系统报的码
+   */
+  | { state: "damaged"; keptAs: string | null; partial: RemoteConfig; unopened?: string };
+
+/** 每份文件上一次打不开时的码：5 秒一轮的重读，同一个码只说一次 */
+const unopenedSaid = new Map<string, string>();
+
+/** 读一次 remote.json：在却打不开、读不了的（ENOENT 之外系统报的每一个错）同坏了一样回 damaged；程序错照抛 */
+async function readRemoteConfigOnce(filePath: string, warn: (message: string) => void): Promise<ConfigRead | { unopened: string }> {
+  try {
+    const read = await readRemoteConfig(filePath, warn);
+    unopenedSaid.delete(filePath);
+    return read;
+  } catch (error) {
+    if (!isUnreadable(error)) throw error;
+    const code = ioErrorCode(error) ?? "EIO";
+    if (unopenedSaid.get(filePath) !== code) warn(`[remote] remote.json 在却打不开（${code}）：按读不出来处理，谁都不往上写，能打开了自动接上`);
+    unopenedSaid.set(filePath, code);
+    return { unopened: code };
+  }
+}
 
 /**
- * 要据此删、传、收摊的调用方用它：damaged（文件在、不是 JSON 对象，或有读不出来的条目）不是「一台都没有」「没有这条」，是不知道。
- * 读不出来（权限、是个目录）照样抛
+ * 要据此删、传、收摊的调用方用它：damaged（文件在、不是 JSON 对象、有读不出来的条目，或打不开）不是「一台都没有」「没有这条」，是不知道
  */
 export async function readRemoteConfigState(filePath: string, warn: (message: string) => void = console.warn): Promise<RemoteConfigState> {
-  const read = await readRemoteConfig(filePath, warn);
+  const read = await readRemoteConfigOnce(filePath, warn);
+  if ("unopened" in read) return { state: "damaged", keptAs: null, partial: { hosts: [], links: [] }, unopened: read.unopened };
   if (read.damaged !== null) return { state: "damaged", keptAs: read.damaged, partial: { hosts: [], links: [] } };
   if (read.config === null) return { state: "missing" };
   if (read.unparsed > 0) return { state: "damaged", keptAs: null, partial: read.config };
@@ -338,21 +358,7 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
   const reparsed = parseRemoteConfig(JSON.parse(text) as unknown, () => undefined);
   if (reparsed.hosts.length !== config.hosts.length) throw new Error("refusing to write a host that would not parse back");
   if (reparsed.links.length !== config.links.length) throw new Error("refusing to write a link that would not parse back");
-  await mkdir(dirname(filePath), { recursive: true });
-  const temp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
-  const handle = await open(temp, "w", 0o600);
-  try {
-    await handle.writeFile(text, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
-    await rename(temp, filePath);
-  } catch (error) {
-    await rm(temp, { force: true });
-    throw error;
-  }
+  await writeTextAtomic(filePath, text, { mode: 0o600, durable: true });
 }
 
 /** remote.json 读不出来（或有读不出来的条目）：谁都不往上写，修好或移走它之后才写 */
@@ -368,8 +374,28 @@ export class RemoteConfigDamaged extends Error {
   }
 }
 
-/** updateRemoteLink：配置里没有这条关联（文件不在、这条读不出来、已经删了）。什么都没写 */
-export class LinkNotInConfig extends Error {}
+/** remote.json 读不出来，什么都没发 */
+export type ConfigRefused = { ok: false; failure: "config-damaged"; detail: string };
+
+/**
+ * 先改互联电脑上的东西、再记进 remote.json 的每一步，发出第一个请求之前都从这里读：它要用的配置与「能不能写」出自同一次读（文件不在 = 空配置）；
+ * 读不出来就回 config-damaged，什么都不发。之后真写的时候又坏了，mutateRemoteConfig 照样抛 RemoteConfigDamaged
+ */
+export async function readWritableConfig(filePath: string): Promise<{ ok: true; config: RemoteConfig } | ConfigRefused> {
+  const current = await readRemoteConfigOnce(filePath, console.warn);
+  if ("unopened" in current) return { ok: false, failure: "config-damaged", detail: `remote.json can't be opened (${current.unopened}); not writing over it` };
+  if (current.damaged !== null || current.unparsed > 0) return { ok: false, failure: "config-damaged", detail: new RemoteConfigDamaged(current.damaged).message };
+  return { ok: true, config: current.config ?? { hosts: [], links: [] } };
+}
+
+/** updateRemoteLink：配置里没有这条关联（文件不在、这条读不出来、已经删了）。什么都没写；missing = 文件不在，不是「读得出来、里面没有」 */
+export class LinkNotInConfig extends Error {
+  readonly missing: boolean;
+  constructor(message: string, missing: boolean) {
+    super(message);
+    this.missing = missing;
+  }
+}
 
 /** 每个配置文件一条写入链：设置页（setup-service）与共享上传（mirror）都写 remote.json，读改写不能交错 */
 const writeChains = new Map<string, Promise<unknown>>();
@@ -388,31 +414,35 @@ export function onRemoteConfigWritten(filePath: string, listener: () => void): (
  * 改一条已有的关联（change 回 null = 去掉它）。这条不在配置里（文件不在、这条读不出来、已经删了）就抛 LinkNotInConfig、什么都不写：
  * 不拿一份空配置去建文件，也不把读不出来的那条当成没有。remote.json 坏着照 mutateRemoteConfig 抛 RemoteConfigDamaged
  */
-/** 要先发给互联电脑、再写 remote.json 的那几步（加入团队、往团队里加电脑、起名添加）在发之前问一次：读不出来就抛，什么都不发 */
-export async function assertRemoteConfigWritable(filePath: string): Promise<void> {
-  const current = await readRemoteConfig(filePath, console.warn);
-  if (current.damaged !== null || current.unparsed > 0) throw new RemoteConfigDamaged(current.damaged);
+export function updateRemoteLink(filePath: string, linkId: string, change: (link: RemoteLinkConfig) => RemoteLinkConfig | null): Promise<RemoteConfig> {
+  return updateRemoteLinkWhere(filePath, (candidate) => candidate.linkId === linkId, `link ${linkId}`, change);
 }
 
-export function updateRemoteLink(filePath: string, linkId: string, change: (link: RemoteLinkConfig) => RemoteLinkConfig | null): Promise<RemoteConfig> {
-  return mutateRemoteConfig(filePath, (current) => {
-    const link = current.links.find((candidate) => candidate.linkId === linkId);
-    if (link === undefined) throw new LinkNotInConfig(`link ${linkId} is not in remote.json`);
+/** 同 updateRemoteLink，按别的认这一条（如工作区 id） */
+export function updateRemoteLinkWhere(
+  filePath: string,
+  pick: (link: RemoteLinkConfig) => boolean,
+  what: string,
+  change: (link: RemoteLinkConfig) => RemoteLinkConfig | null,
+): Promise<RemoteConfig> {
+  return mutateRemoteConfig(filePath, (current, { missing }) => {
+    const link = missing ? undefined : current.links.find(pick);
+    if (link === undefined) throw new LinkNotInConfig(missing ? "remote.json is not there" : `${what} is not in remote.json`, missing);
     const next = change(link);
     return { ...current, links: next === null ? current.links.filter((candidate) => candidate !== link) : current.links.map((candidate) => (candidate === link ? next : candidate)) };
   });
 }
 
 /**
- * 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置）；抛错 = 不写。
+ * 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置，missing 为 true）；抛错 = 不写。
  * 文件在却读不出来（不是 JSON，或有读不出来的条目）谁都不写，抛 RemoteConfigDamaged：读不出来不等于空，修好或移走它才能再写
  */
-export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig) => RemoteConfig): Promise<RemoteConfig> {
+export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig, read: { missing: boolean }) => RemoteConfig): Promise<RemoteConfig> {
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {
     const current = await readRemoteConfig(filePath, console.warn);
     if (current.damaged !== null || current.unparsed > 0) throw new RemoteConfigDamaged(current.damaged);
-    const next = change(current.config ?? { hosts: [], links: [] });
+    const next = change(current.config ?? { hosts: [], links: [] }, { missing: current.config === null });
     await saveRemoteConfig(filePath, next);
     for (const listener of [...(writeListeners.get(filePath) ?? [])]) {
       try {

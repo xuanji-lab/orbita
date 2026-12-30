@@ -8,11 +8,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import { readRemoteConfigState } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { POSIX_ONLY, sleep, waitFor } from "./test-rig.ts";
+import { POSIX_ONLY, pathThere, sleep, waitFor } from "./test-rig.ts";
 import {
+  HELPER_WAIT_MS,
   S1,
   WS_SHARED,
   configUnreadableLines,
@@ -46,7 +48,7 @@ async function shared(): Promise<Shared> {
   await app.store.ensureSession(meta(S1, WS_SHARED, app.work));
   await app.store.record(S1, userItem("共享着的一条"));
   const linkId = await linkWorkspace(app, WS_SHARED);
-  await waitFor(async () => inSync(app, linkId, S1), 10_000, "uploaded");
+  await waitFor(async () => inSync(app, linkId, S1), HELPER_WAIT_MS, "uploaded");
   await settled(app, linkId, "normal");
   return { app, linkId, good: await readFile(app.configPath, "utf8") };
 }
@@ -65,10 +67,7 @@ async function copyStillThere(world: Shared): Promise<boolean> {
 }
 
 async function copyGone(world: Shared): Promise<boolean> {
-  return readFile(join(copiesDir(world.app, world.linkId), "link.json"), "utf8").then(
-    () => false,
-    () => true,
-  );
+  return !(await pathThere(join(copiesDir(world.app, world.linkId), "link.json")));
 }
 
 const intentsPath = (app: ScenarioApp): string => join(dirname(app.configPath), "remote-unlinks.json");
@@ -127,8 +126,10 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       assert.deepEqual(writesIn(app.requests.slice(since)), [], "nothing uploaded or deleted");
       await settingsSayDamaged(app, "at start-up");
       await writeFile(app.configPath, world.good);
-      await waitFor(async () => inSync(app, linkId, S1), 10_000, "the share resumes within the ordinary retry");
-      assert.equal((await settingsSnapshot(app))?.configUnreadable, undefined, "the line goes once it reads again");
+      await waitFor(async () => inSync(app, linkId, S1), HELPER_WAIT_MS, "the share resumes within the ordinary retry");
+      const back = await settingsSnapshot(app);
+      assert.ok(back !== null, "a snapshot is pushed once it reads again");
+      assert.equal(back.configUnreadable, undefined, "the line goes once it reads again");
     });
   });
 
@@ -142,7 +143,7 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await stopTwice(world, since);
       await settingsSayDamaged(app, "after stop sharing at start-up");
       await writeFile(app.configPath, world.good);
-      await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry");
+      await waitFor(async () => copyGone(world), HELPER_WAIT_MS, "the withdrawal completes within the ordinary retry");
     });
   });
 
@@ -152,14 +153,14 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await writeFile(app.configPath, "{坏了");
       const since = app.requests.length;
       await app.store.record(S1, userItem("坏着的时候说的"));
-      await waitFor(async () => viewOf(app, linkId)?.state === "failing", 10_000, "the link says it is failing");
+      await waitFor(async () => viewOf(app, linkId)?.state === "failing", HELPER_WAIT_MS, "the link says it is failing");
       const failure = viewOf(app, linkId)?.failure;
       assert.ok(failure?.reason === "local" && failure.cause === "config-damaged", JSON.stringify(failure));
       await lineSaysConfigDamaged(world, "while running", false);
       await stopTwice(world, since);
       await lineSaysConfigDamaged(world, "after stop sharing", true);
       await writeFile(app.configPath, world.good);
-      await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry");
+      await waitFor(async () => copyGone(world), HELPER_WAIT_MS, "the withdrawal completes within the ordinary retry");
     });
   });
 
@@ -170,10 +171,10 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       const pushed: (RemoteSnapshot | null)[] = [];
       try {
         service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
-        await waitFor(async () => pushed.length > 0, 10_000, "first settings snapshot");
+        await waitFor(async () => pushed.length > 0, HELPER_WAIT_MS, "first settings snapshot");
         assert.equal(pushed.at(-1)?.configUnreadable, undefined, "reads fine before");
         await writeFile(app.configPath, "{坏了");
-        await waitFor(async () => pushed.at(-1)?.configUnreadable === true, 10_000, "the ordinary polling round pushes the flag");
+        await waitFor(async () => pushed.at(-1)?.configUnreadable === true, HELPER_WAIT_MS, "the ordinary polling round pushes the flag");
         for (const call of ["open 1", "open 2"]) {
           assert.equal((await service.list())?.configUnreadable, true, `${call}: list() re-reads once`);
           assert.equal(pushed.at(-1)?.configUnreadable, true, `${call}: the page got the flag`);
@@ -181,13 +182,67 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
           for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the line names remote.json: ${line}`);
         }
         await writeFile(app.configPath, world.good);
-        await waitFor(async () => pushed.at(-1) !== null && pushed.at(-1)?.configUnreadable === undefined, 10_000, "repaired: the ordinary round clears the flag");
-        assert.equal(pushed.at(-1)?.workspaces.length, 2, "the linked computer's workspaces are listed again");
+        await waitFor(
+          async () => {
+            const last = pushed.at(-1);
+            return last !== null && last !== undefined && last.configUnreadable === undefined && last.workspaces.length === 2;
+          },
+          HELPER_WAIT_MS,
+          "repaired: an ordinary round clears the flag and lists the linked computer's workspaces again",
+        );
       } finally {
         service.stop();
       }
     });
   });
+
+  for (const direction of ["repaired", "damaged"] as const) {
+    test(`S3 · ${direction === "repaired" ? "修好" : "写坏"}的那一刻正好落在一轮同步读完 remote.json 之后 · 推出去的每一份要么带 configUnreadable、要么列着那台电脑的工作区，不出一份「什么都没有」；照常轮询，下一轮就是${direction === "repaired" ? "修好" : "写坏"}之后的样子`, async () => {
+      await within(async (world) => {
+        const { app } = world;
+        const afterRead = { change: null as string | null };
+        const service = new RemoteService({
+          configPath: app.configPath,
+          exec: app.exec,
+          intervalMs: 25,
+          heartbeatMs: 60_000,
+          interconnect: app.interconnect,
+          readConfig: async () => {
+            const read = await readRemoteConfigState(app.configPath, () => undefined);
+            const change = afterRead.change;
+            if (change !== null) {
+              afterRead.change = null;
+              await writeFile(app.configPath, change);
+            }
+            return read;
+          },
+        });
+        const pushed: (RemoteSnapshot | null)[] = [];
+        const warned = mock.method(console, "warn", () => undefined);
+        const flagged = (snapshot: RemoteSnapshot | null | undefined): boolean => snapshot?.configUnreadable === true;
+        const listed = (snapshot: RemoteSnapshot | null | undefined): boolean => snapshot !== null && snapshot !== undefined && snapshot.configUnreadable === undefined && snapshot.workspaces.length === 2;
+        try {
+          service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
+          await waitFor(async () => listed(pushed.at(-1)), HELPER_WAIT_MS, "first settings snapshot lists the workspaces");
+          if (direction === "repaired") {
+            await writeFile(app.configPath, "{坏了");
+            await waitFor(async () => flagged(pushed.at(-1)), HELPER_WAIT_MS, "the flag is pushed");
+          }
+          const since = pushed.length;
+          afterRead.change = direction === "repaired" ? world.good : "{坏了";
+          await waitFor(async () => afterRead.change === null, HELPER_WAIT_MS, "a round read remote.json just before it changed");
+          const end = direction === "repaired" ? listed : flagged;
+          const nothing = (): (RemoteSnapshot | null)[] => pushed.slice(since).filter((snapshot) => !flagged(snapshot) && !listed(snapshot));
+          await waitFor(async () => end(pushed.at(-1)) || nothing().length > 0, HELPER_WAIT_MS, `a later round shows remote.json as it is now (${direction})`);
+          assert.deepEqual(nothing(), [], "every snapshot pushed is either flagged or lists the linked computer's workspaces");
+          assert.ok(end(pushed.at(-1)), `polling goes on: the last snapshot shows remote.json as it is now (${direction})`);
+        } finally {
+          service.stop();
+          warned.mock.restore();
+        }
+      });
+    });
+  }
 
   test("S3 · 运行中 remote.json 不见了、停止共享 · 第一次、第二次都不说停了、意图留着 · 放回去之后在普通重试里删掉", async () => {
     await within(async (world) => {
@@ -195,11 +250,11 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await rm(app.configPath);
       const since = app.requests.length;
       await stopTwice(world, since);
-      await waitFor(async () => viewOf(app, world.linkId)?.failure !== null && viewOf(app, world.linkId)?.failure !== undefined, 10_000, "the stop has run once");
+      await waitFor(async () => viewOf(app, world.linkId)?.failure !== null && viewOf(app, world.linkId)?.failure !== undefined, HELPER_WAIT_MS, "the stop has run once");
       await lineSaysConfigDamaged(world, "after stop sharing", true);
       await mkdir(dirname(app.configPath), { recursive: true });
       await writeFile(app.configPath, world.good);
-      await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry once the file is back");
+      await waitFor(async () => copyGone(world), HELPER_WAIT_MS, "the withdrawal completes within the ordinary retry once the file is back");
     });
   });
 
@@ -211,12 +266,12 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       await writeFile(app.configPath, JSON.stringify(broken));
       const since = app.requests.length;
       await app.store.record(S1, userItem("关联坏了之后说的"));
-      await waitFor(async () => viewOf(app, linkId)?.state === "failing", 10_000, "one run with the broken entry");
+      await waitFor(async () => viewOf(app, linkId)?.state === "failing", HELPER_WAIT_MS, "one run with the broken entry");
       await lineSaysConfigDamaged(world, "with the broken entry", false);
       await stopTwice(world, since);
       await lineSaysConfigDamaged(world, "after stop sharing", true);
       await writeFile(app.configPath, world.good);
-      await waitFor(async () => copyGone(world), 10_000, "the withdrawal completes within the ordinary retry");
+      await waitFor(async () => copyGone(world), HELPER_WAIT_MS, "the withdrawal completes within the ordinary retry");
     });
   });
 
@@ -225,7 +280,7 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
       const { app, linkId } = world;
       await writeFile(app.configPath, "{坏了");
       await app.store.record(S1, userItem("坏着的时候说的"));
-      await waitFor(async () => viewOf(app, linkId)?.state === "failing", 10_000, "failing while damaged");
+      await waitFor(async () => viewOf(app, linkId)?.state === "failing", HELPER_WAIT_MS, "failing while damaged");
       await mkdir(intentsPath(app));
       const since = app.requests.length;
       await writeFile(app.configPath, world.good);
@@ -234,7 +289,7 @@ describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停�
           const failure = viewOf(app, linkId)?.failure;
           return (failure?.reason === "local" && failure.cause === "intents-unreadable") || app.requests.slice(since).some((request) => request.cmd === "mirror-push");
         },
-        10_000,
+        HELPER_WAIT_MS,
         "the runtime either pauses or uploads",
       );
       assert.deepEqual(app.requests.slice(since).filter((request) => request.cmd === "mirror-push"), [], "an existing runtime picks up the pause: nothing is pushed");
@@ -268,7 +323,7 @@ describe("S3 · 启动时 remote.json 就坏了：设置页那一句（不经助
         const pushed: (RemoteSnapshot | null)[] = [];
         try {
           service.subscribe(pushed, (snapshot) => pushed.push(snapshot));
-          await waitFor(async () => pushed.length > 0, 10_000, `${call}: the settings snapshot is pushed`);
+          await waitFor(async () => pushed.length > 0, HELPER_WAIT_MS, `${call}: the settings snapshot is pushed`);
         } finally {
           service.stop();
         }
@@ -312,7 +367,7 @@ describe("S3 · 启动时 remote.json 就坏了：设置页那一句（不经助
           for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the line names remote.json: ${line}`);
         }
         await writeFile(configPath, good);
-        await waitFor(async () => pushed.at(-1)?.configUnreadable !== true, 10_000, "repaired: the ordinary round clears the flag");
+        await waitFor(async () => pushed.at(-1)?.configUnreadable !== true, HELPER_WAIT_MS, "repaired: the ordinary round clears the flag");
         assert.deepEqual(sent, [], "nothing was sent");
       } finally {
         service.stop();

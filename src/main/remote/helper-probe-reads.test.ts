@@ -195,3 +195,25 @@ describe("助手 probe：列不出的项目目录", { skip: POSIX_ONLY || NO_PER
     assert.deepEqual(counted.out, { [sid(9)]: "present", [sid(10)]: "gone" });
   });
 });
+
+describe("助手 probe：头部窗口（65536 字节）的边上", { skip: POSIX_ONLY }, () => {
+  /** 恰好 bytes 字节的一行填充 */
+  const fillerOf = (bytes: number): string => filler(bytes - Buffer.byteLength(filler(0)));
+
+  test("带 cwd 的那一行的换行恰好是第 65536 个字节：present；整份恰好 65536 字节、最后一行不带换行：present；65537 字节、那一行跨出窗口：unreadable", async () => {
+    const project = join(home, ".claude", "projects", "-ws");
+    await mkdir(project, { recursive: true });
+    const cwdLine = line({ type: "user", cwd: ws });
+    const ending = fillerOf(65536 - Buffer.byteLength(cwdLine)) + cwdLine;
+    const over = fillerOf(65537 - Buffer.byteLength(cwdLine) + 1) + cwdLine.slice(0, -1);
+    assert.equal(Buffer.byteLength(ending), 65536);
+    const exactFull = fillerOf(65536 - Buffer.byteLength(cwdLine) + 1) + cwdLine.slice(0, -1);
+    assert.equal(Buffer.byteLength(exactFull), 65536);
+    assert.equal(Buffer.byteLength(over), 65537);
+    await writeFile(join(project, `${sid(20)}.jsonl`), ending + filler(1000), "utf8");
+    await writeFile(join(project, `${sid(21)}.jsonl`), exactFull, "utf8");
+    await writeFile(join(project, `${sid(22)}.jsonl`), over, "utf8");
+    const counted = await probe([sid(20), sid(21), sid(22)]);
+    assert.deepEqual(counted.out, { [sid(20)]: "present", [sid(21)]: "present", [sid(22)]: "unreadable" });
+  });
+});

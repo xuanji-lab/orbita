@@ -11,9 +11,29 @@ export function inputTextOf(input: Pick<TerminalInput, "text">, shell: string): 
   return typeof input.text === "function" ? input.text(shell) : input.text;
 }
 
-/** 回车单独送：bracketed paste 里的换行不会被 shell 当成执行 */
-export function inputBytesOf(input: Pick<TerminalInput, "text" | "run">, shell: string): { paste: string; enter: boolean } {
-  return { paste: inputTextOf(input, shell), enter: input.run === true };
+/**
+ * Orbita 交给终端、或给人复制去终端里贴的字，每一行（不含换行）至多这么多字节。
+ * shell 的行编辑器起来之前 tty 在规范模式，一行有硬上限：macOS 1024 字节、Linux 4096，超出的部分直接丢掉，
+ * 单引号没合上就停在 quote> 那里。800 取在最小的 1024 之下，给同一行上 Orbita 管不着的字留出余量
+ * （人已经敲了一半的、bracketed paste 前后的标记）。整段可以比它长：每一行都以换行收住，tty 收满了就让写的一方等着，不丢
+ */
+export const TERMINAL_LINE_MAX = 800;
+
+const encoder = new TextEncoder();
+
+export function longestLineBytes(text: string): number {
+  return Math.max(0, ...text.split(/\r\n|\r|\n/).map((line) => encoder.encode(line).length));
+}
+
+export function fitsTerminalLines(text: string): boolean {
+  return longestLineBytes(text) <= TERMINAL_LINE_MAX;
+}
+
+/** 回车单独送：bracketed paste 里的换行不会被 shell 当成执行。空的、有一行超长的不贴也不回车：贴进去也只到得了半截 */
+export function inputBytesOf(input: Pick<TerminalInput, "text" | "run">, shell: string): { paste: string; enter: boolean } | null {
+  const paste = inputTextOf(input, shell);
+  if (paste === "" || !fitsTerminalLines(paste)) return null;
+  return { paste, enter: input.run === true };
 }
 
 /** 一直不出声的 shell 也不能让命令永远贴不进去 */

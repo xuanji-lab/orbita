@@ -19,10 +19,11 @@ import type {
   RemoteWorkspace,
 } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
-import { callHelper, ensureHelper, HelperTransportError } from "./helper-client.ts";
+import { callHelper, ensureHelper, HelperTransportError, unreadableRecordOf } from "./helper-client.ts";
 import { cloudSkew, ownerOnline } from "./mirror-read.ts";
 import { parseHelperNotes, parseHelperPeople, workspaceNotes, type HostNotes } from "./notes.ts";
 import type { PersonPictureStore } from "./pictures.ts";
+import { parseShownPaths } from "./shown-paths.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
 import { parseLinkedSubInfo, type LinkedSubInfo } from "../../shared/linked-sub.ts";
@@ -280,15 +281,21 @@ function withHostName(workspace: RemoteWorkspace, name: string): RemoteWorkspace
   return { ...workspace, host: name, sessions: workspace.sessions.map((session) => ({ ...session, host: name })) };
 }
 
+function idleSessions(sessions: readonly RemoteSessionSummary[]): RemoteSessionSummary[] {
+  return sessions.map((session) => {
+    if (session.origin !== undefined) return { ...session, state: "idle", origin: { ...session.origin, ownerOnline: false } };
+    return session.state === "running" || session.state === "waiting" ? { ...session, state: "idle" } : session;
+  });
+}
+
 export function offlineWorkspace(old: RemoteWorkspace, triedAt: number, reason: RemoteOfflineReason): RemoteWorkspace {
-  return {
-    ...old,
-    connection: { status: "offline", triedAt, reason, syncedAt: old.connection.syncedAt },
-    sessions: old.sessions.map((session) => {
-      if (session.origin !== undefined) return { ...session, state: "idle", origin: { ...session.origin, ownerOnline: false } };
-      return session.state === "running" || session.state === "waiting" ? { ...session, state: "idle" } : session;
-    }),
-  };
+  const { recordsUnreadable: _said, ...rest } = old;
+  return { ...rest, connection: { status: "offline", triedAt, reason, syncedAt: old.connection.syncedAt }, sessions: idleSessions(old.sessions) };
+}
+
+/** 连上了、list 却因为一份记录读不出整条拒：不说连不上，留着上一次列到的、点名那份记录 */
+function unreadableWorkspace(old: RemoteWorkspace, now: number, records: string[]): RemoteWorkspace {
+  return { ...old, connection: { status: "online", syncedAt: old.connection.syncedAt ?? now }, sessions: idleSessions(old.sessions), recordsUnreadable: records };
 }
 
 interface HostResult {
@@ -305,11 +312,12 @@ interface HostResult {
   sessionEdits: boolean;
   unlisted: HostUnlisted;
   probed: HostProbed | null;
+  /** 那台上在却读不出的记录（显示用路径）；null = 没什么要说的 */
+  records: string[] | null;
 }
 
 /** 每台上次说过的 workspacesSkipped：变了才记一行日志，不每 5 秒一行 */
 const skippedWarned = new Map<string, number>();
-const subsWarned = new Set<string>();
 
 async function syncHost(
   exec: SshExecutor,
@@ -348,17 +356,13 @@ async function syncHost(
   };
   const probed = asked.length === 0 ? null : parseProbed(typeof data === "object" && data !== null ? Reflect.get(data, "probed") : null, asked);
   const skipped = typeof data === "object" && data !== null ? Reflect.get(data, "workspacesSkipped") : null;
-  const subsUnreadable = typeof data === "object" && data !== null ? Reflect.get(data, "subsUnreadable") : null;
-  if (Array.isArray(subsUnreadable) && subsUnreadable.length > 0 && !subsWarned.has(host.id)) {
-    subsWarned.add(host.id);
-    console.warn(`[remote] ${host.name} 上有 ${String(subsUnreadable.length)} 条会话的子会话名单（subs.json）读不出，它们的子会话列成了普通会话`);
-  }
+  const records = parseShownPaths(typeof data === "object" && data !== null ? Reflect.get(data, "unreadableRecords") : null);
   const count = typeof skipped === "number" && Number.isSafeInteger(skipped) && skipped > 0 ? skipped : 0;
   if (count !== (skippedWarned.get(host.id) ?? 0)) {
     skippedWarned.set(host.id, count);
     if (count > 0) console.warn(`[remote] ${host.name} 的 workspaces.json 里有 ${String(count)} 条认不出的条目，没列出来（原样留在那台上）`);
   }
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted, probed };
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted, probed, records };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -457,6 +461,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
             : { attached: workspace.attached.map((entry) => (entry.addedAt === 0 ? entry : { ...entry, addedAt: entry.addedAt - clock.skew })) }),
           ...(synced.result.sessionEdits ? { sessionEdits: true as const } : {}),
           ...(workspace.sessionRefs ? { sessionRefs: true as const } : {}),
+          ...(synced.result.records === null ? {} : { recordsUnreadable: synced.result.records }),
           me,
           connection: { status: "online", syncedAt: now },
           sessions,
@@ -466,12 +471,18 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
       continue;
     }
     input.onHostFailure?.(host, synced.failure);
+    const previousHere = previous?.workspaces.filter((workspace) => workspace.host === host.name || host.formerNames?.includes(workspace.host) === true) ?? [];
+    const record = unreadableRecordOf(synced.failure)?.file ?? null;
+    if (record !== null) {
+      for (const old of previousHere) workspaces.push(unreadableWorkspace(withHostName(old, host.name), now, [`~/.orbita-shared/${record}`]));
+      continue;
+    }
     const reason = synced.failure instanceof HelperTransportError ? synced.failure.reason : "unknown";
     console.warn(
       `[remote] ${host.name}（${host.ssh}）同步失败：${synced.failure instanceof Error ? synced.failure.message : String(synced.failure)}`,
     );
     // 刚改过名、还没连上：上一份快照里还是旧名字，照样留着，换成现在的名字
-    for (const old of previous?.workspaces.filter((workspace) => workspace.host === host.name || host.formerNames?.includes(workspace.host) === true) ?? []) {
+    for (const old of previousHere) {
       workspaces.push(offlineWorkspace(withHostName(old, host.name), now, reason));
     }
   }

@@ -45,7 +45,7 @@ function callers(token: string): string[] {
 
 describe("助手源码：写 JSON 文件的地方只有登记过的这些", () => {
   test("json.dump(：共用的写法两处，外加两份整份新建、O_EXCL / 只此一回的回合文件", () => {
-    assert.deepEqual(callers("json.dump("), ["cmd_run", "cmd_start", "write_json_file", "write_private_json"].sort());
+    assert.deepEqual(callers("json.dump("), ["cmd_start", "note_wrapper", "write_json_file", "write_private_json"].sort());
   });
 
   test("json.dumps( 再写出去的：只有追加一行（台账、评论、回合日志）、锁文件、管道与标准输出，以及整份重写评论日志的 compact_notes", () => {
@@ -78,6 +78,7 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
         "cmd_mirror_files_set",
         "cmd_mirror_link",
         "cmd_mirror_push",
+        "cmd_run",
         "cmd_run_agent",
         "cmd_run_agent",
         "cmd_session_delete",
@@ -106,7 +107,15 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
     for (const name of ["load_subs", "read_parked", "read_entries_file"]) assert.match(all.get(name) ?? "", /read_entries_at\(/, name);
     assert.doesNotMatch(all.get("read_parked") ?? "", /read_json_object\(/, "read_parked has no lenient branch");
     assert.doesNotMatch(HELPER_SOURCE, /read_json_object\([^\n]*"link\.json"/, "link.json is read through read_link_strict (or read_small_json for list / follow)");
-    assert.match(all.get("fold_notes") ?? "", /except FileNotFoundError:\n\s+#[^\n]*\n\s+if whole and os\.path\.lexists/);
+    assert.match(all.get("fold_notes") ?? "", /except FileNotFoundError:\n\s+#[^\n]*\n\s+if whole and not absent\(/);
+  });
+
+  test("「不在」只认 absent 一处；列目录的不在 / 列不出经 names_in", () => {
+    const all = bodies();
+    for (const name of ["read_json_strict", "open_record", "names_in"]) assert.match(all.get(name) ?? "", /absent\(/, name);
+    for (const name of ["read_json_strict", "open_record"]) assert.doesNotMatch(all.get(name) ?? "", /lexists/, name);
+    for (const name of ["agent_names", "all_session_ids", "cmd_mirror_state", "claude_session_paths"]) assert.match(all.get(name) ?? "", /names_in\(/, name);
+    for (const name of ["agent_list", "agent_unreadable", "sub_index"]) assert.match(all.get(name) ?? "", /agent_names\(/, name);
   });
 });
 

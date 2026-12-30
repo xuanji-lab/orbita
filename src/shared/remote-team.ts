@@ -78,6 +78,11 @@ export interface TeamComputer {
   /** 本机 remote.json 里对应的那台的 id；本机还没有它是 null */
   localId: string | null;
   contact: TeamContact;
+  /**
+   * 本机这次运行里最近一次交团队记录给它时，助手说改了一半、没撤干净的文件（显示用的 ~/ 打头的路径）。
+   * 之后交给它成了就清掉；缺席 = 没什么要说的
+   */
+  halfChanged?: string[];
 }
 
 /** 移除一个人：每台电脑上删他的钥匙与名册条目。pending = 还没删干净的电脑（连不上），下次有管理员的 Orbita 连上就删 */

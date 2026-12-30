@@ -64,7 +64,7 @@ export function renameOnChange(host: MeHost, from: string | null, to: string): M
 export function renameAfterAttempt(current: MeRename | null, target: string, result: CloudNameResult): MeRename | null | undefined {
   if (current === null || current.state !== "waiting" || current.name !== target) return undefined;
   if (result.ok) return null;
-  if (result.failure === "offline") return undefined;
+  if (result.failure === "offline" || result.failure === "config-damaged") return undefined;
   return { name: target, state: result.failure === "taken" ? "taken" : "failed" };
 }
 

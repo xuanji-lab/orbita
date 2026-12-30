@@ -30,6 +30,20 @@ const OUTSIDE_ADDR = "203.0.113.1";
 const RELAY_ACCOUNT_MARK = "Orbita relay";
 
 /**
+ * 要 root 的每一段都以人的账号起头（bash 文件），自己再经 sudo 以 root 重跑一遍：
+ * 没有 sudo、不在 sudoers 里、密码不对，都停在这里，最后一行是 failLine 打出来的那一句，不只是 ssh 的「连接关了」
+ */
+export function sudoSelf(failLine: string): string[] {
+  return [
+    'if [ "$(id -u)" != 0 ]; then',
+    `  [ "\${1:-}" != again ] || ${failLine}`,
+    `  command -v sudo >/dev/null 2>&1 && sudo true || ${failLine}`,
+    '  exec sudo bash "$0" again',
+    "fi",
+  ];
+}
+
+/**
  * 以人的账号跑（bash 文件），自己再经 sudo 以 root 跑一遍：sudo 不成时还能说一句人看得懂的。
  * 写 ssh 配置前后各取一次别的账号看到的 sshd -T，不一样就说明 Match 没在文件末尾收住，退回去不重载。
  * 最后一行说做完了，或者卡在哪一步
@@ -46,11 +60,7 @@ export function relayPrepareScript(input: RelayPrepareInput, words: PrepareWords
     "set -u",
     "export LC_ALL=C",
     "fail() { printf '%s\\n' \"$1\"; exit 1; }",
-    'if [ "$(id -u)" != 0 ]; then',
-    `  [ "\${1:-}" != again ] || ${fail(words.failed.root)}`,
-    `  command -v sudo >/dev/null 2>&1 && sudo true || ${fail(words.failed.root)}`,
-    '  exec sudo bash "$0" again',
-    "fi",
+    ...sudoSelf(fail(words.failed.root)),
     `ACCOUNT=${sh(input.account)}`,
     `OTHER=${sh(`orbita-check-${input.account}`)}`,
     `PORT=${port}`,
@@ -120,7 +130,7 @@ export function relayPrepareScript(input: RelayPrepareInput, words: PrepareWords
 }
 
 /**
- * 互联电脑上第 1 步：以 root 跑（sudo bash 文件）。写之前、写之后各取一次外面来的连接看到的 sshd -T：
+ * 互联电脑上第 1 步：以人自己的登录起头，经 sudo 以 root 跑。写之前、写之后各取一次外面来的连接看到的 sshd -T：
  * 不一样就是 Match 没在文件末尾收住；本机来的还收密码就是文件没被读到。两样都退回去、不重载
  */
 export function passwordOffScript(words: PasswordOffWords): string {
@@ -130,6 +140,7 @@ export function passwordOffScript(words: PasswordOffWords): string {
     "set -u",
     "export LC_ALL=C",
     "fail() { printf '%s\\n' \"$1\"; exit 1; }",
+    ...sudoSelf(fail(words.failed.root)),
     `DROP=${PASSWORD_OFF_PATH}`,
     `FILE=${sh(PASSWORD_OFF_FILE)}`,
     SSHD,
@@ -166,9 +177,8 @@ export function relayPrepareRemote(script: string): string {
   return `f=$(mktemp) && echo ${base64Of(script)} | base64 -d > $f && bash $f; rm -f $f`;
 }
 
-/** 同上，只是整段一开始就交给 sudo：在自己的互联电脑上，sudo 问的就是人自己的密码 */
 export function passwordOffRemote(words: PasswordOffWords): string {
-  return `f=$(mktemp) && echo ${base64Of(passwordOffScript(words))} | base64 -d > $f && sudo bash $f; rm -f $f`;
+  return relayPrepareRemote(passwordOffScript(words));
 }
 
 export function relayPrepareCommand(login: { account: string; host: string }, sshPort: number, script: string, shell: ShellKind): string | null {
