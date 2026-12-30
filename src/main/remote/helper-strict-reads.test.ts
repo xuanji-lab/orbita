@@ -414,6 +414,7 @@ describe("删发起会话时 subs.json 读不出：拒（unreadable-file），�
     for (const round of [1, 2]) {
       const listed = ok(await run("list", { identityId: ME }));
       assert.deepEqual(listed["subsUnreadable"], ["agent/"], `call ${String(round)}`);
+      assert.deepEqual(listed["unreadableRecords"], ["~/.orbita-shared/agent/"]);
       assert.equal(listed["unreadableMore"], true, "the client is told the listing is not complete");
       const probed = ok(await run("list", { identityId: ME, probe: [PARENT] }))["probed"] as Record<string, string>;
       assert.equal(probed[PARENT], "unreadable", "the parent is not reported gone");
@@ -422,6 +423,7 @@ describe("删发起会话时 subs.json 读不出：拒（unreadable-file），�
     const listed = ok(await run("list", { identityId: ME, probe: [PARENT] }));
     assert.equal("subsUnreadable" in listed, false);
     assert.equal("unreadableMore" in listed, false);
+    assert.equal("unreadableRecords" in listed, false);
     const sessions = (listed["workspaces"] as { sessions: { id: string }[] }[]).flatMap((each) => each.sessions.map((session) => session.id));
     assert.ok(sessions.includes(PARENT), JSON.stringify(sessions));
     assert.equal((listed["probed"] as Record<string, string>)[PARENT], "present");
@@ -471,7 +473,9 @@ describe("删发起会话时 subs.json 读不出：拒（unreadable-file），�
     assert.match(String(broken.stop), /subs\.json/, "stopping the parent says its sub-sessions could not be read");
     assert.deepEqual(broken.earlier, []);
     assert.equal(broken.earlierUnreadable, true, "the next turn is told the list could not be read");
-    assert.deepEqual(ok(await run("list", { identityId: ME }))["subsUnreadable"], [PARENT]);
+    const brokenList = ok(await run("list", { identityId: ME }));
+    assert.deepEqual(brokenList["subsUnreadable"], [PARENT]);
+    assert.deepEqual(brokenList["unreadableRecords"], [`~/.orbita-shared/agent/${PARENT}/subs.json`]);
   });
 
   test("停发起会话正在跑的一轮（cmd_stop）：subs.json 读不出时照样停这一轮，回执说子会话没停（subs-unreadable）", async () => {

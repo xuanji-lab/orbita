@@ -167,6 +167,7 @@ function everyField(): RemoteWorkspace {
     attached: [attached],
     sessionEdits: true,
     sessionRefs: true,
+    recordsUnreadable: ["~/.orbita-shared/agent/"],
   };
   return workspace;
 }

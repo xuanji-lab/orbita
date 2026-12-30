@@ -6760,6 +6760,7 @@ export const en = {
     removeAsk: (name: string) => `Remove ${name} from the team? Their keys are deleted on every computer of the team. Sessions they started stay.`,
     removeConfirm: "Remove",
     pending: (name: string, computers: string) => `${name} is not yet removed on ${computers}. It finishes by itself once connected.`,
+    halfChanged: (computer: string, files: string) => `${files} on ${computer} were only half changed. Who can sign in there may not match this list.`,
     removedNoKey: (name: string, computers: string) =>
       `${name} is off the roster, but no key of theirs was found on ${computers}, so nothing was deleted there; to cut them off, remove their public key there by hand.`,
     listSeparator: ", ",
@@ -6812,6 +6813,7 @@ export const en = {
     hostOnline: (host: string, synced: string) => `${host} · online · synced ${synced}`,
     hostStale: (synced: string) => `synced ${synced}`,
     hostOffline: "unreachable",
+    recordsUnreadable: (host: string, files: string) => `${files} on ${host} can't be read. Its sessions may not all be listed.`,
     offline: (host: string, reason: string, synced: string | null) =>
       `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `This is the list as last synced ${synced}.`}`,
     reason: {

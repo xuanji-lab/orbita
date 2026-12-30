@@ -341,7 +341,13 @@ export function provisionalComputerId(hostId: string): string {
  * 页面看到的全部团队：缓存里的 + 还没连上过的旧互联电脑（provisional，成员取本机记着的名册）。
  * 一台本机电脑只进一个团队；缓存里指着已经不在 remote.json 里的本机 id 的，当本机还没有它
  */
-export function teamsView(store: TeamStoreFile, hosts: readonly LocalHost[], rosters: ReadonlyMap<string, readonly CloudMember[]>, contacts: ReadonlyMap<string, ContactNote>): CloudTeams {
+export function teamsView(
+  store: TeamStoreFile,
+  hosts: readonly LocalHost[],
+  rosters: ReadonlyMap<string, readonly CloudMember[]>,
+  contacts: ReadonlyMap<string, ContactNote>,
+  halfChanged: ReadonlyMap<string, readonly string[]> = new Map(),
+): CloudTeams {
   const hostIds = new Set(hosts.map((host) => host.id));
   const claimed = new Set<string>();
   const teams: CloudTeam[] = [];
@@ -351,7 +357,13 @@ export function teamsView(store: TeamStoreFile, hosts: readonly LocalHost[], ros
       const mapped = stored.hosts[computer.id];
       const localId = mapped !== undefined && hostIds.has(mapped) && !claimed.has(mapped) ? mapped : null;
       if (localId !== null) claimed.add(localId);
-      return { ...computer, localId, contact: localId === null ? { state: "not-set-up" } : contactOf(contacts.get(localId)) };
+      const half = localId === null ? undefined : halfChanged.get(localId);
+      return {
+        ...computer,
+        localId,
+        contact: localId === null ? { state: "not-set-up" } : contactOf(contacts.get(localId)),
+        ...(half === undefined || half.length === 0 ? {} : { halfChanged: [...half] }),
+      };
     });
     const me = stored.me !== null && view.members.some((member) => member.id === stored.me) ? stored.me : null;
     const now = Date.now();

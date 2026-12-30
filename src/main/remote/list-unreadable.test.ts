@@ -1,6 +1,6 @@
 /**
  * 互联电脑上的 workspaces.json 坏了：真的助手 list 失败（不回「没有工作区」），应用这一轮当这台没同步上——
- * 上一份名单留着（标 offline），本机的上次同步记录与会话缓存不按空名单清，失败原因说的是那个文件读不出。
+ * 上一份名单留着（不标连不上，点名那份文件），本机的上次同步记录与会话缓存不按空名单清，失败原因说的是那个文件读不出。
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -41,7 +41,7 @@ after(async () => {
 });
 
 describe("workspaces.json 读不出：应用留着上一份名单、不清本机记录", { skip: POSIX_ONLY }, () => {
-  test("先正常同步一次；名单文件坏了再同步：工作区还在（offline），上次同步记录与缓存没被空名单覆盖，原因说读不出", async () => {
+  test("先正常同步一次；名单文件坏了再同步：工作区还在（不说连不上、点名 workspaces.json），上次同步记录与缓存没被空名单覆盖，原因说读不出", async () => {
     const rig = await makeTestRig();
     rigs.push(rig);
     const local = await mkdtemp(join(tmpdir(), "orbita-list-unreadable-"));
@@ -71,7 +71,8 @@ describe("workspaces.json 读不出：应用留着上一份名单、不清本机
       const second = await service.sync();
       assert.equal(second?.workspaces.length, 1, "the last list is kept");
       assert.equal(second?.workspaces[0]?.dir, workDir);
-      assert.equal(second?.workspaces[0]?.connection.status, "offline");
+      assert.equal(second?.workspaces[0]?.connection.status, "online");
+      assert.deepEqual(second?.workspaces[0]?.recordsUnreadable, ["~/.orbita-shared/workspaces.json"]);
       assert.equal(lastSync.saved.length, savedBefore, "the stored last sync is not overwritten");
       assert.equal(viewCache.pruned.length, prunedBefore, "the view cache is not pruned against an empty list");
       const failure = service.hostFailures.get("box");

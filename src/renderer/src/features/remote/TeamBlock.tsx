@@ -186,6 +186,11 @@ export function TeamBlock(props: {
           {w.pending(line.name, line.computers.join(w.listSeparator))}
         </p>
       ))}
+      {view.halfChanged.map((line) => (
+        <p key={line.computerId} className="cl-team-say" role="status" data-half-changed={line.computerId}>
+          {w.halfChanged(line.computer, line.files.join(w.listSeparator))}
+        </p>
+      ))}
       {view.noComputer && !props.adding && <p className="cl-team-say">{w.noComputer}</p>}
       {props.wall}
     </section>

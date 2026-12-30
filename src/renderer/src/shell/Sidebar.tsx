@@ -42,7 +42,7 @@ import { useTeams } from "../features/remote/team-source.ts";
 import { newWorkspaceStepOf } from "../features/remote/team-view.ts";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
-import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
+import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, recordsLine, recordsNoticeWorkspaces, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
 import { moveTargetItems, referredSessionIds, type LinkedShareScope } from "./session-menu-items.ts";
 import { useSessionMenu } from "./use-session-menu.ts";
@@ -1894,6 +1894,7 @@ function SharedSection(props: {
         onNote={setNote}
         onOpenCloudSettings={props.onOpenCloudSettings}
         staleNotice={snapshot !== "loading" && staleNoticeWorkspaces(snapshot.workspaces).has(shared)}
+        recordsNotice={snapshot !== "loading" && recordsNoticeWorkspaces(snapshot.workspaces).has(shared)}
       />
     );
   };
@@ -2172,6 +2173,8 @@ function SharedWorkspaceGroup(props: {
   onOpenCloudSettings: () => void;
   /** 连不上、且是这台互联电脑在快照里的第一个工作区：「连不上 + 上次同步于」写在这一组（每台只说一次） */
   staleNotice: boolean;
+  /** 那台上有在却读不出的记录、且是它在快照里第一个带着这一项的工作区：点名那几份记录（每台只说一次） */
+  recordsNotice: boolean;
 }) {
   const t = useT();
   const { workspace } = props;
@@ -2460,7 +2463,7 @@ function SharedWorkspaceGroup(props: {
       </div>
 
       {/* 没起名的组平时只有组头；连不上、又轮到它说那一句时，那一句照样在（每台互联电脑只说一次，不能因为没起名就没了） */}
-      {!folded && ((me !== null && mine !== null && teammatesText !== null && summary !== null) || props.staleNotice) && (
+      {!folded && ((me !== null && mine !== null && teammatesText !== null && summary !== null) || props.staleNotice || props.recordsNotice) && (
         <div className="tree-children">
           {note !== null && (
             <p className="sidebar-move-note" role="status">
@@ -2479,6 +2482,12 @@ function SharedWorkspaceGroup(props: {
             >
               {retrying ? t.remote.retrying : staleLine(workspace, t)}
             </PanelEmpty>
+          )}
+          {props.recordsNotice && (
+            <p className="sidebar-move-note" role="status">
+              <Icon name="triangle-alert" size={13} strokeWidth={1.8} />
+              {recordsLine(workspace, t)}
+            </p>
           )}
           {me !== null && mine !== null && teammatesText !== null && summary !== null && (
             <>

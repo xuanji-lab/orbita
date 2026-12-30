@@ -29,6 +29,7 @@ import { isCanonicalPublicKey, isPersonId, sameSshAddress, type CloudComputerDra
 import { assertRemoteConfigWritable, loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, RemoteConfigDamaged, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
+import { parseShownPaths } from "./shown-paths.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { ALWAYS_ON, INTERCONNECT_OFF_DETAIL, interconnectActive, type InterconnectSwitch } from "./interconnect-switch.ts";
 import {
@@ -114,6 +115,15 @@ function warnTeamPut(host: Pick<RemoteHostConfig, "name">, computerId: string, e
   console.warn(`[remote] 团队同步：${host.name}（${computerId}）的 team-put 没成：${error instanceof Error ? error.message : String(error)}`);
 }
 
+const HALF_CHANGED = /^left half-changed: (.*?) \(/;
+
+/** 助手说改了一半、没撤干净的那几份文件（显示用的 ~/ 路径）；不是这一句回 null */
+export function halfChangedOf(error: unknown): string[] | null {
+  if (!(error instanceof HelperCallError)) return null;
+  const listed = HALF_CHANGED.exec(error.detail)?.[1];
+  return listed === undefined ? null : parseShownPaths(listed.split(", "));
+}
+
 function failureOf(error: unknown): { failure: TeamFailure; detail: string } {
   if (error instanceof HelperTransportError) return { failure: "offline", detail: error.detail };
   if (error instanceof HelperCallError) {
@@ -122,7 +132,6 @@ function failureOf(error: unknown): { failure: TeamFailure; detail: string } {
       return { failure: code, detail: error.message };
     }
     if (code === "name-taken") return { failure: "taken", detail: error.message };
-    if (code === "no-identity") return { failure: "removed", detail: error.message };
   }
   return { failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
 }
@@ -152,6 +161,8 @@ export class TeamService {
   private deps: TeamServiceDeps;
   private readonly store: TeamStore;
   private readonly contacts = new Map<string, ContactNote>();
+  /** 本机电脑 id → 那台上改了一半的文件：之后交团队记录给它成了就清掉 */
+  private readonly halfChanged = new Map<string, string[]>();
   private readonly now: () => number;
   /** 同步、改动、加入排成一条：两次改动不会各拿着旧的那份交给电脑 */
   private running: Promise<unknown> = Promise.resolve();
@@ -189,7 +200,7 @@ export class TeamService {
 
   async list(): Promise<CloudTeams> {
     const [store, config, rosters] = await Promise.all([this.store.read(), this.config(), this.deps.rosters?.() ?? Promise.resolve(new Map<string, readonly CloudMember[]>())]);
-    return teamsView(store, config.hosts, rosters, this.contacts);
+    return teamsView(store, config.hosts, rosters, this.contacts, this.halfChanged);
   }
 
   private async changed(): Promise<CloudTeams> {
@@ -274,10 +285,13 @@ export class TeamService {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
       const data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd, args });
       this.note(host.id, true);
+      if (cmd === "team-put") this.halfChanged.delete(host.id);
       return data;
     } catch (error) {
       if (error instanceof HelperTransportError && !this.interconnect().on()) throw new SwitchedOff();
       this.note(host.id, !(error instanceof HelperTransportError), error);
+      const half = halfChangedOf(error);
+      if (half !== null) this.halfChanged.set(host.id, half);
       throw error;
     }
   }

@@ -1,4 +1,4 @@
-import { deepStrictEqual, notStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, notStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../messages-en.ts";
@@ -8,6 +8,8 @@ import {
   groupByPerson,
   isArchivedMirror,
   mirrorRowText,
+  recordsLine,
+  recordsNoticeWorkspaces,
   remotePieState,
   remoteStateLabel,
   sectionNavKey,
@@ -17,6 +19,7 @@ import {
   staleLine,
   staleNoticeWorkspaces,
 } from "./remote-groups.ts";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 /** 身份键就用名字本身，显示名另起：证明分组认的是 id 不是名字 */
 const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}` });
@@ -224,6 +227,52 @@ describe("主人归档了的副本（2026-12-19）", () => {
     strictEqual(en.remoteMirror.archivedEntry(3), "Archived · 3");
     strictEqual(zh.remoteMirror.archivedEntry(3), "已归档 · 3 条");
     strictEqual(zh.remoteMirror.archivedEntry(1200), "已归档 · 1,200 条");
+  });
+});
+
+describe("那台上有在却读不出的记录", () => {
+  function ws(host: string, dir: string, records?: string[]): RemoteWorkspace {
+    return {
+      id: `ws-${dir}`,
+      host,
+      dir,
+      name: dir,
+      me: "Me",
+      connection: { status: "online", syncedAt: 1 },
+      sessions: [],
+      notes: { items: [], truncated: false, people: [] },
+      ...(records === undefined ? {} : { recordsUnreadable: records }),
+    };
+  }
+
+  it("每台只说一次：说在它第一个带着这一项的工作区；读得出的（不带、或空）不说", () => {
+    const a1 = ws("gpubox", "a1", ["~/.orbita-shared/agent/"]);
+    const b1 = ws("labbox", "b1");
+    const a2 = ws("gpubox", "a2", ["~/.orbita-shared/agent/"]);
+    const c1 = ws("render", "c1", []);
+    const first = recordsNoticeWorkspaces([a1, b1, a2, c1]);
+    deepStrictEqual([a1, b1, a2, c1].map((w) => first.has(w)), [true, false, false, false]);
+    strictEqual(recordsNoticeWorkspaces([b1, c1]).size, 0);
+  });
+
+  it("那一句：哪台、哪几份（全列，中文用顿号、英文用逗号）；读得出回 null", () => {
+    const two = ws("gpubox", "a1", ["~/.claude/projects", "~/.orbita-shared/agent/"]);
+    strictEqual(recordsLine(two, zh), "gpubox 上的 ~/.claude/projects、~/.orbita-shared/agent/ 读不出来，这台的会话可能没列全。");
+    strictEqual(recordsLine(two, en), "~/.claude/projects, ~/.orbita-shared/agent/ on gpubox can't be read. Its sessions may not all be listed.");
+    strictEqual(recordsLine(ws("主机", "a1", ["~/.orbita-shared/people.json"]), zh), "主机上的 ~/.orbita-shared/people.json 读不出来，这台的会话可能没列全。");
+    strictEqual(recordsLine(ws("gpubox", "a1"), en), null);
+  });
+
+  it("侧栏（读源码）：只给 recordsNoticeWorkspaces 挑出的那个工作区；组头下、提示条的样式，没有按钮；没起名也说", () => {
+    const sidebar = readSource(new URL("Sidebar.tsx", import.meta.url));
+    ok(sidebar.includes("recordsNotice={snapshot !== \"loading\" && recordsNoticeWorkspaces(snapshot.workspaces).has(shared)}"));
+    const at = sidebar.indexOf("{props.recordsNotice && (");
+    ok(at > 0);
+    const line = sidebar.slice(at, sidebar.indexOf("</p>", at));
+    ok(line.includes('<p className="sidebar-move-note" role="status">'));
+    ok(line.includes("{recordsLine(workspace, t)}"));
+    ok(!line.includes("exit=") && !line.includes("Button") && !line.includes("onClick"));
+    ok(sidebar.includes("|| props.staleNotice || props.recordsNotice) && ("), "the line is there even before a name is chosen");
   });
 });
 

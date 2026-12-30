@@ -285,6 +285,7 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
       const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
       assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable");
       assert.equal(listed["unreadableMore"], true, "the listing says it is not complete");
+      assert.deepEqual(listed["unreadableRecords"], ["~/.claude/projects"]);
     }
     await rm(projects);
     await rename(`${projects}.saved`, projects);
@@ -300,6 +301,7 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
     for (const round of [1, 2]) {
       const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
       assert.equal(listed["unreadableMore"], true, `call ${String(round)}`);
+      assert.deepEqual(listed["unreadableRecords"], ["~/.claude/projects/-srv-ws"]);
       assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable");
     }
     await rm(folder);

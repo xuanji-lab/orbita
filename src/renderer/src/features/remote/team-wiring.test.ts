@@ -48,6 +48,14 @@ describe("团队块（读源码）", () => {
     ok(block.includes("{w.pending(line.name, line.computers.join(w.listSeparator))}"));
   });
 
+  it("只改了一半：一台一句，跟着 view.halfChanged，紧挨着没删干净那几句、同一个样式，没有按钮", () => {
+    const lines = between(block, "view.halfChanged.map((line) =>", "</p>");
+    ok(lines.includes('className="cl-team-say"'));
+    ok(lines.includes("{w.halfChanged(line.computer, line.files.join(w.listSeparator))}"));
+    ok(!lines.includes("button") && !lines.includes("Button"));
+    ok(block.indexOf("view.pending.map((line) =>") < block.indexOf("view.halfChanged.map((line) =>"));
+  });
+
   it("升级后还没连上过的团队不单独成块，电脑并在一处；本机没有的那台只有名字和一句话", () => {
     ok(page.includes('teams.teams.filter((team) => team.provisional !== true).map((team) =>'));
     ok(page.includes('data-team="provisional"'));

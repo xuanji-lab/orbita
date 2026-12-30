@@ -925,3 +925,76 @@ describe("团队同步：两轮里别的 team-put 失败也留日志", { skip: P
     assert.match(said, /形状不对/);
   });
 });
+
+describe("团队同步：那台的团队记录只改了一半，界面读的团队列表里那台带着那几份文件", { skip: POSIX_ONLY }, () => {
+  const halfChanged = {
+    code: 1,
+    stdout: '{"ok": false, "error": {"code": "internal", "message": "left half-changed: ~/.orbita-shared/people.json, ~/.ssh/authorized_keys (OSError: [Errno 28] No space left on device)"}}\n',
+    stderr: "",
+    timedOut: false,
+    spawnError: null,
+  };
+
+  test("前两轮 gpubox 的 team-put 都说改了一半：两轮推出去的列表里 gpubox 都带着那两份；第三轮交成了就没了；labbox 一直不带", async () => {
+    const { alex, gpu, computers } = await alexTeam();
+    const real = executor(computers, ALEX_KEY);
+    let failing = true;
+    const exec: SshExecutor = async (request) => {
+      if (failing && request.target === gpu.ssh && helperRequestOf(request)?.cmd === "team-put") return halfChanged;
+      return real(request);
+    };
+    const pushed: CloudTeams[] = [];
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY], onChanged: (teams) => pushed.push(teams) });
+    const warned = mock.method(console, "warn", () => undefined);
+    const half = (teams: CloudTeams): Record<string, string[] | undefined> => Object.fromEntries(only(teams).computers.map((each) => [each.name, each.halfChanged]));
+    try {
+      for (const round of [1, 2]) {
+        ok(await svc.sync());
+        assert.deepEqual(half(pushed.at(-1) ?? { teams: [] }), { gpubox: ["~/.orbita-shared/people.json", "~/.ssh/authorized_keys"], labbox: undefined }, `round ${String(round)}`);
+        assert.deepEqual(half(await svc.list()), half(pushed.at(-1) ?? { teams: [] }));
+      }
+      failing = false;
+      ok(await svc.sync());
+      assert.deepEqual(half(pushed.at(-1) ?? { teams: [] }), { gpubox: undefined, labbox: undefined }, "a later team-put that went through clears it");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+
+  test("老助手的回话、或别的错：不带这一项", async () => {
+    const { alex, gpu, computers } = await alexTeam();
+    const real = executor(computers, ALEX_KEY);
+    const exec: SshExecutor = async (request) => {
+      if (request.target === gpu.ssh && helperRequestOf(request)?.cmd === "team-put") {
+        return { ...halfChanged, stdout: '{"ok": false, "error": {"code": "unreadable-file", "message": "~/.orbita-shared/team.json exists but could not be read; it was left as it is"}}\n' };
+      }
+      return real(request);
+    };
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY] });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const teams = ok(await svc.sync()).teams;
+      assert.deepEqual(only(teams).computers.map((each) => "halfChanged" in each), [false, false]);
+    } finally {
+      warned.mock.restore();
+    }
+  });
+});
+
+describe("团队改动时那台回 no-identity：不说「你已经被移出这个团队」", { skip: POSIX_ONLY }, () => {
+  test("改团队名，gpubox 回 no-identity（名册里没有这个 id）：失败是 invalid，不是 removed", async () => {
+    const { alex, computers } = await alexTeam();
+    const real = executor(computers, ALEX_KEY);
+    const exec: SshExecutor = async (request) => {
+      if (helperRequestOf(request)?.cmd === "team-edit") {
+        return { code: 1, stdout: '{"ok": false, "error": {"code": "no-identity", "message": "no name chosen on this linked computer yet"}}\n', stderr: "", timedOut: false, spawnError: null };
+      }
+      return real(request);
+    };
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY] });
+    const teamId = only(await svc.list()).id;
+    const result = await svc.rename(teamId, "Lab team 2");
+    assert.equal(result.ok, false);
+    assert.equal(result.ok ? null : result.failure, "invalid");
+  });
+});
