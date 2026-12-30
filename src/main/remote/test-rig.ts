@@ -92,12 +92,22 @@ export async function makeTestRig(extraEnv: Record<string, string> = {}): Promis
     assertNoRequestOnCommandLine(original.command);
     const request = relocate(original);
     return new Promise((resolve, reject) => {
-      const child = spawn("sh", ["-c", request.command], { env });
+      // 一组进程：超时掐断时连 sh 起的助手一起掐（同 ssh 断开），不然助手攥着输出的管道，这一问永远等不到 close
+      const group = process.platform !== "win32";
+      const child = spawn("sh", ["-c", request.command], { env, detached: group });
       let stdout = "";
       let stderr = "";
       let timedOut = false;
       const watchdog = setTimeout(() => {
         timedOut = true;
+        if (group && child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+            return;
+          } catch {
+            // 那一组已经没了：照下面只掐 sh
+          }
+        }
         child.kill("SIGKILL");
       }, request.timeoutMs);
       child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));

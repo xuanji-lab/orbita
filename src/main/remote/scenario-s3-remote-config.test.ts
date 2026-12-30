@@ -4,18 +4,28 @@
  */
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import type { CloudLinkResult } from "../../shared/remote-setup.ts";
+import { loadRemoteConfig } from "./config.ts";
 import { readRemoteConfigState } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { RemoteService } from "./service.ts";
+import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { POSIX_ONLY, pathThere, sleep, waitFor } from "./test-rig.ts";
 import {
+  FsFaults,
   HELPER_WAIT_MS,
+  HOST,
+  CLOUD_WS,
   S1,
+  S2,
+  WS_PRIVATE,
   WS_SHARED,
   configUnreadableLines,
   copiesDir,
@@ -24,6 +34,7 @@ import {
   makeScenarioApp,
   meta,
   renderedShare,
+  rendererModule,
   sessionsOnCloud,
   settingsSnapshot,
   settled,
@@ -114,7 +125,63 @@ async function stopTwice(world: Shared, since: number): Promise<void> {
   }
 }
 
+type ShareFailed = { share: { failed: Record<string, (computer: string) => string> } };
+
+/** 共享菜单在点了共享、没成时显示的那一句（中英，与 WorkspaceShare / 会话菜单同一处取） */
+async function shareFailedLines(result: CloudLinkResult): Promise<string[]> {
+  if (result.ok) return [];
+  const { en } = await rendererModule<{ en: ShareFailed }>("messages-en.ts");
+  const { zh } = await rendererModule<{ zh: ShareFailed }>("messages-zh.ts");
+  return [en, zh].map((t) => t.share.failed[result.failure]?.("Lab box") ?? `no line for ${result.failure}`);
+}
+
+/** remote.json 读不出来的两种样子：坏了的 JSON（盘上的字节就是坏的），在却打开就 EBUSY（盘上的字节是好的） */
+const CONFIG_SPOILS = [
+  { how: "坏了的 JSON", spoil: async (world: Shared, _faults: FsFaults) => writeFile(world.app.configPath, "{坏了"), repair: async (world: Shared, _faults: FsFaults) => writeFile(world.app.configPath, world.good) },
+  { how: "打开就 EBUSY", spoil: async (world: Shared, faults: FsFaults) => faults.refuseOpen(world.app.configPath, "EBUSY"), repair: async (world: Shared, faults: FsFaults) => faults.heal(world.app.configPath) },
+] as const;
+
 describe("S3 · remote.json 读不出 / 不见了 / 一条关联坏了，再停止共享", { skip: POSIX_ONLY }, () => {
+  for (const spoiled of CONFIG_SPOILS) {
+    test(`S3 · 运行中 remote.json 读不出来（${spoiled.how}）、这时点共享（另一个工作区、单独一条会话）· 第一次、第二次都回「读不出来、没有共享」，那一句点出 remote.json；一次都没发、原件不动、没多出关联 · 修好之后再点照常共享`, async () => {
+      await within(async (world) => {
+        const { app } = world;
+        const faults = new FsFaults();
+        const warned = mock.method(console, "warn", () => undefined);
+        try {
+          await app.store.ensureSession(meta(S2, WS_PRIVATE, app.work));
+          await app.store.record(S2, userItem("没共享的工作区里的一条"));
+          const targets = [WS_PRIVATE, sessionLinkKey(S2)];
+          await spoiled.spoil(world, faults);
+          const bytes = readFileSync(app.configPath, "utf8");
+          const since = app.requests.length;
+          for (const call of ["click 1", "click 2"]) {
+            for (const localWorkspaceId of targets) {
+              const what = `${call} ${localWorkspaceId === WS_PRIVATE ? "workspace" : "single session"}`;
+              const result = await app.mirror.link({ localWorkspaceId, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+              assert.deepEqual(result.ok ? "ok" : result.failure, "config-damaged", `${what}: not shared, because remote.json can't be read (${JSON.stringify(result)})`);
+              for (const line of await shareFailedLines(result)) assert.match(line, /remote\.json/, `${what}: the line names remote.json: ${line}`);
+              assert.deepEqual(writesIn(app.requests.slice(since)), [], `${what}: nothing was sent to the linked computer`);
+              assert.equal(readFileSync(app.configPath, "utf8"), bytes, `${what}: remote.json is left byte for byte`);
+              assert.ok(!app.views.some((view) => targets.includes(view.localWorkspaceId)), `${what}: no new link is listed`);
+            }
+          }
+          await spoiled.repair(world, faults);
+          for (const localWorkspaceId of [...targets].reverse()) {
+            const result = await app.mirror.link({ localWorkspaceId, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+            assert.ok(result.ok, `readable again: ${localWorkspaceId} is shared (${JSON.stringify(result)})`);
+          }
+          const links = (await loadRemoteConfig(app.configPath))?.links.map((link) => link.localWorkspaceId).sort();
+          assert.deepEqual(links, [WS_SHARED, ...targets].sort(), "readable again: both shares are recorded once");
+          assert.equal(app.requests.slice(since).filter((request) => request.cmd === "mirror-link").length, targets.length, "readable again: one mirror-link per share");
+        } finally {
+          faults.restore();
+          warned.mock.restore();
+        }
+      });
+    });
+  }
+
   test("S3 · 启动时就坏了 · 有一行说配置坏了；不传不删 · 修好之后照常接着传，不重启", async () => {
     await within(async (world) => {
       const { app, linkId } = world;
@@ -377,4 +444,66 @@ describe("S3 · 启动时 remote.json 就坏了：设置页那一句（不经助
       await rm(dir, { recursive: true, force: true });
     }
   });
+  for (const code of ["EBUSY", "EPERM"]) {
+    test(`S3 · remote.json 在却打不开（open 报 ${code}）· 设置页第一次打开要的（list、setup.get）与重试（retry）第一次、第二次都得到「读不出来」，不抛系统原话；一次都没发、原件不动 · 能打开了照常`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "orbita-s3-locked-"));
+      const faults = new FsFaults();
+      const warned = mock.method(console, "warn", () => undefined);
+      const configPath = join(dir, "remote.json");
+      const good = JSON.stringify({ hosts: [{ id: "cloud-1", name: "Lab box", ssh: "dev@example.com", me: { id: "aa".repeat(16), name: "Alex Lin" } }] });
+      await writeFile(configPath, good);
+      const sent: string[] = [];
+      const exec: SshExecutor = async (request) => {
+        sent.push(request.target);
+        return { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
+      };
+      const service = new RemoteService({ configPath, exec, intervalMs: 60_000, heartbeatMs: 60_000, interconnect: createInterconnectSwitch(true) });
+      const setup = new CloudSetupService({ configPath, exec, requestSidebarSync: () => undefined });
+      const errno = new RegExp(`${code}|errno|syscall|injected at`);
+      /** 一次调用的结局：回了什么，或抛了什么（抛了就是那句系统原话到了页面上） */
+      const outcome = async <T,>(call: () => Promise<T>): Promise<{ value: T } | { thrown: string }> => {
+        try {
+          return { value: await call() };
+        } catch (error) {
+          return { thrown: error instanceof Error ? error.message : String(error) };
+        }
+      };
+      try {
+        faults.refuseOpen(configPath, code);
+        for (const call of ["call 1", "call 2"]) {
+          const listed = await outcome(() => service.list());
+          const settings = await outcome(() => setup.get());
+          const retried = await outcome(() => service.retry({ host: "Lab box", dir: "/srv/game" }));
+          for (const [what, got] of [
+            ["list", listed],
+            ["setup.get", settings],
+            ["retry", retried],
+          ] as const) {
+            assert.ok("value" in got, `${call} ${what}: answers instead of throwing the system's words (${JSON.stringify(got)})`);
+            assert.doesNotMatch(JSON.stringify(got.value) ?? "", errno, `${call} ${what}: no errno text reaches the page`);
+          }
+          assert.ok("value" in listed && listed.value?.configUnreadable === true, `${call} list: "cannot be read" (${JSON.stringify(listed)})`);
+          assert.ok("value" in retried && retried.value?.configUnreadable === true, `${call} retry: "cannot be read" (${JSON.stringify(retried)})`);
+          if ("value" in settings && typeof settings.value === "object" && settings.value !== null && "configUnreadable" in settings.value) {
+            assert.equal(Reflect.get(settings.value, "configUnreadable"), true, `${call} setup.get: if it says, it says "cannot be read"`);
+          }
+          const lines = await configUnreadableLines(true);
+          for (const line of [lines.en, lines.zh]) assert.match(line, /remote\.json/, `${call}: the page's line names remote.json: ${line}`);
+          assert.deepEqual(sent, [], `${call}: nothing was sent`);
+          assert.equal(readFileSync(configPath, "utf8"), good, `${call}: remote.json is left byte for byte`);
+        }
+        faults.heal(configPath);
+        const back = await service.list();
+        assert.equal(back?.configUnreadable, undefined, `readable again: list no longer says it can't be read (${JSON.stringify(back)})`);
+        assert.deepEqual((await setup.get()).computers.map((computer) => computer.name), ["Lab box"], "readable again: the settings page lists the computer");
+        assert.equal((await service.retry({ host: "Lab box", dir: "/srv/game" }))?.configUnreadable, undefined, "readable again: retry no longer says it can't be read");
+        assert.equal(readFileSync(configPath, "utf8"), good, "remote.json was never written");
+      } finally {
+        faults.restore();
+        service.stop();
+        warned.mock.restore();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });
