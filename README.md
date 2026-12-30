@@ -129,12 +129,15 @@ LaTeX 编译需要本机 TeX 环境；Word 导出需要 pandoc 3.10.2 或更新�
 
 到 [Releases](../../releases) 下载对应平台的安装包。
 
-**macOS**（只有 Apple Silicon）：安装包是 ad-hoc 签名、未公证。第一次打开被系统拦下时，到「系统设置 › 隐私与安全性」点「仍要打开」，
-或者执行：
+**macOS**（只有 Apple Silicon）：安装包用一张固定的代码签名证书签名、未公证（见「开发」里 `bun run dist` 的说明）。第一次打开被系统拦下时，
+到「系统设置 › 隐私与安全性」点「仍要打开」，或者执行：
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/orbita.app
 ```
+
+签名固定的版本之间可以自动更新（检查、下载、重启安装都在应用里完成）。更早的 ad-hoc 签名版本不在此列：
+它的签名每次打包都变，应用认不出新版本，要像第一次安装那样手动装一次，之后就在自动更新里了。
 
 **Windows**（只有 x64）：NSIS 安装器，可以选「仅为我安装」（不需要管理员）或「为所有用户安装」。安装器没有代码签名，
 第一次运行会被 SmartScreen 拦一次，点「更多信息 › 仍要运行」。
@@ -196,9 +199,14 @@ bun run dev          # 开发（界面固定在 127.0.0.1:5273，端口被占当
 bun run typecheck    # 类型检查
 bun run test         # 测试（node --test）
 bun run build        # 编译到 out/
-bun run dist         # 打包 macOS arm64：dist/ 下出 dmg 与 zip
+bun run dist         # 打包 macOS arm64：先设 ORBITA_MAC_SIGN_IDENTITY=<证书名>；dist/ 下出 dmg 与 zip
 bun run dist:win     # 打包 Windows x64：dist/orbita-<version>-win-x64-setup.exe
 ```
+
+macOS 正式包必须用一张固定的代码签名证书签（自签名的就行，不需要 Apple 开发者账号；创建一次：
+「钥匙串访问 → 证书助理 → 创建证书」，类型选「代码签名」）。没有它 `bun run dist` 会直接失败——ad-hoc 签名的包
+签名要求每次打包都变，装了它的用户永远收不到自动更新。出包后脚本会校验产物的签名。只是本地验收、不打算发出去的
+ad-hoc 包：`ORBITA_MAC_ALLOW_ADHOC=1 bun run dist`。
 
 构建机连 GitHub 慢、Electron 下载超时（`ETIMEDOUT`）时换镜像：
 
