@@ -5,15 +5,16 @@
  */
 import { after, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import fsp, { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { decodeInviteCode } from "../../shared/invite-code.ts";
-import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type CloudTeams } from "../../shared/remote-team.ts";
+import { removalProgress, teamMemberRows, teamPowers, type CloudTeam, type CloudTeams, type TeamResult } from "../../shared/remote-team.ts";
 import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./config.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { createInterconnectSwitch, gateExecutor } from "./interconnect-switch.ts";
+import { createInterconnectSwitch, gateExecutor, INTERCONNECT_OFF_DETAIL, type InterconnectSwitchControl } from "./interconnect-switch.ts";
 import { TeamService } from "./team-service.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import { helperRequestOf, makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
@@ -996,5 +997,291 @@ describe("团队改动时那台回 no-identity：不说「你已经被移出这�
     const result = await svc.rename(teamId, "Lab team 2");
     assert.equal(result.ok, false);
     assert.equal(result.ok ? null : result.failure, "invalid");
+  });
+});
+
+/**
+ * 一个「等」= 本机读一次盘（fsp.readFile）或问一次互联电脑（执行器的回话）。第 k 个等完、交回之前的那一刻关掉互联，
+ * 记下那一刻 remote.json 与团队账的字节；之后数广播、侧栏同步、去掉本机电脑、认主机密钥各叫了几次，数写这两份文件（rename 到它们）几次
+ */
+interface OffAt {
+  exec: SshExecutor;
+  /** 关的那一刻两份文件的样子；没走到第 k 个等 = null */
+  atOff: () => { config: string | null; store: string | null } | null;
+  after: { broadcasts: number; sidebarSyncs: number; removed: number; trusted: number };
+  writes: { config: number; store: number };
+  restore: () => void;
+}
+
+function offAt(k: number, interconnect: InterconnectSwitchControl, exec: SshExecutor, configPath: string, storePath: string): OffAt {
+  let seen = 0;
+  let snapshot: { config: string | null; store: string | null } | null = null;
+  const bytes = (path: string): string | null => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const tick = (): void => {
+    seen += 1;
+    if (seen !== k) return;
+    interconnect.set(false);
+    snapshot = { config: bytes(configPath), store: bytes(storePath) };
+  };
+  const writes = { config: 0, store: 0 };
+  const realReadFile = fsp.readFile;
+  const realRename = fsp.rename;
+  mock.method(fsp, "readFile", async (...args: Parameters<typeof realReadFile>) => {
+    const out = await realReadFile(...args);
+    tick();
+    return out;
+  });
+  mock.method(fsp, "rename", async (...args: Parameters<typeof realRename>) => {
+    await realRename(...args);
+    if (args[1] === configPath) writes.config += 1;
+    if (args[1] === storePath) writes.store += 1;
+  });
+  syncBuiltinESMExports();
+  return {
+    exec: async (request) => {
+      const out = await exec(request);
+      tick();
+      return out;
+    },
+    atOff: () => snapshot,
+    after: { broadcasts: 0, sidebarSyncs: 0, removed: 0, trusted: 0 },
+    writes,
+    restore: () => {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+function offService(at: OffAt, interconnect: InterconnectSwitchControl, configPath: string, storePath: string, key: string): TeamService {
+  const off = (): boolean => !interconnect.on();
+  return new TeamService({
+    configPath,
+    exec: gateExecutor(interconnect, at.exec),
+    storePath,
+    localKeys: async () => [key],
+    interconnect,
+    onChanged: () => void (off() && (at.after.broadcasts += 1)),
+    requestSidebarSync: () => void (off() && (at.after.sidebarSyncs += 1)),
+    removeHost: async () => void (off() && (at.after.removed += 1)),
+    trustHost: async () => void (off() && (at.after.trusted += 1)),
+  });
+}
+
+function assertNothingAfterOff(at: OffAt, configPath: string, storePath: string, label: string): void {
+  const before = at.atOff();
+  assert.ok(before !== null, label);
+  const now = (path: string): string | null => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  assert.equal(now(configPath), before.config, `${label}：关了之后 remote.json 没写`);
+  assert.equal(now(storePath), before.store, `${label}：关了之后团队账没写`);
+  assert.deepEqual(at.after, { broadcasts: 0, sidebarSyncs: 0, removed: 0, trusted: 0 }, `${label}：关了之后不广播、不叫侧栏同步、不去掉电脑、不认主机密钥`);
+}
+
+describe("总开关在每一个等的地方关掉：之后什么都不写、不广播；开回来，下一轮把这件事做一次", { skip: POSIX_ONLY }, () => {
+  test("同步（团队里有一台本机还没有：补进 remote.json、交 team-put、记团队账、广播）：第 1…n 个等关掉都一样；开回来同步一次补齐，再同步不写 remote.json、团队账只写一次", async () => {
+    const { alex, lab, computers } = await alexTeam();
+    const configPath = alex.configPath;
+    const storePath = join(dirname(configPath), "remote-teams.json");
+    const all = (await loadRemoteConfig(configPath))?.hosts ?? [];
+    await saveRemoteConfig(configPath, { hosts: all.filter((host) => host.ssh !== lab.ssh), links: [] });
+    const configStart = await readFile(configPath, "utf8");
+    const storeStart = await readFile(storePath, "utf8");
+    let k = 1;
+    for (; k < 200; k += 1) {
+      await writeFile(configPath, configStart);
+      await writeFile(storePath, storeStart);
+      const interconnect = createInterconnectSwitch(true);
+      const at = offAt(k, interconnect, executor(computers, ALEX_KEY), configPath, storePath);
+      try {
+        await offService(at, interconnect, configPath, storePath, ALEX_KEY).sync();
+      } finally {
+        at.restore();
+      }
+      if (at.atOff() === null) break;
+      assertNothingAfterOff(at, configPath, storePath, `第 ${k} 个等`);
+      interconnect.set(true);
+      const service = offService(at, interconnect, configPath, storePath, ALEX_KEY);
+      const team = only(ok(await service.sync()).teams);
+      const labs = ((await loadRemoteConfig(configPath))?.hosts ?? []).filter((host) => host.ssh === lab.ssh);
+      assert.equal(labs.length, 1, `第 ${k} 个等：开回来那一轮把 labbox 补进来，只一台`);
+      assert.equal(team.computers.find((computer) => computer.name === "labbox")?.localId, labs[0]?.id, `第 ${k} 个等`);
+      const counted = offAt(0, interconnect, executor(computers, ALEX_KEY), configPath, storePath);
+      try {
+        ok(await offService(counted, interconnect, configPath, storePath, ALEX_KEY).sync());
+      } finally {
+        counted.restore();
+      }
+      assert.deepEqual(counted.writes, { config: 0, store: 1 }, `第 ${k} 个等：之后的同步不再写 remote.json，团队账只写收尾那一次`);
+    }
+    assert.ok(k > 10, `只走到第 ${k} 个等`);
+  });
+
+  test("迁移（本机还没归到团队的旧电脑，team-get 让那边定下团队）：第 1…n 个等关掉，之后什么都不写、不广播；开回来同步一次归好", async () => {
+    const { alex, computers } = await alexTeam();
+    const hosts = (await loadRemoteConfig(alex.configPath))?.hosts ?? [];
+    let k = 1;
+    for (; k < 200; k += 1) {
+      const fresh = await device(computers, ALEX_KEY, hosts);
+      const configPath = fresh.configPath;
+      const storePath = join(dirname(configPath), "remote-teams.json");
+      const interconnect = createInterconnectSwitch(true);
+      const at = offAt(k, interconnect, executor(computers, ALEX_KEY), configPath, storePath);
+      try {
+        await offService(at, interconnect, configPath, storePath, ALEX_KEY).sync();
+      } finally {
+        at.restore();
+      }
+      if (at.atOff() === null) break;
+      assertNothingAfterOff(at, configPath, storePath, `第 ${k} 个等`);
+      interconnect.set(true);
+      const team = only(ok(await offService(at, interconnect, configPath, storePath, ALEX_KEY).sync()).teams);
+      assert.deepEqual(team.computers.map((computer) => computer.localId).sort(), hosts.map((host) => host.id).sort(), `第 ${k} 个等`);
+    }
+    assert.ok(k > 5, `只走到第 ${k} 个等`);
+  });
+
+  test("往团队里加一台（B-5，加电脑不算豁免）：第 1…n 个等关掉，之后不写 remote.json、团队账，不叫侧栏同步、不广播，关在收尾之前的回「互联关了」；开回来再加一次（remote.json 已经记下的，同步一轮归队），那台只一台、id 是那边记下的那个", async () => {
+    let k = 1;
+    for (; k < 200; k += 1) {
+      const gpu = await computer("orbita-t1@gpubox", [ALEX_KEY]);
+      const third = await computer("orbita-t1@thirdbox", [ALEX_KEY]);
+      const computers = [gpu, third];
+      const alex = await device(computers, ALEX_KEY);
+      const created = ok(await alex.service.create("Lab team", "Alex"));
+      ok(await alex.service.addComputer(created.teamId, { name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }));
+      const configPath = alex.configPath;
+      const storePath = join(dirname(configPath), "remote-teams.json");
+      const configStart = await readFile(configPath, "utf8");
+      const interconnect = createInterconnectSwitch(true);
+      const at = offAt(k, interconnect, executor(computers, ALEX_KEY), configPath, storePath);
+      let result: Awaited<ReturnType<TeamService["addComputer"]>>;
+      try {
+        result = await offService(at, interconnect, configPath, storePath, ALEX_KEY).addComputer(created.teamId, { name: "thirdbox", ssh: third.ssh, claudeConfigDir: null });
+      } finally {
+        at.restore();
+      }
+      if (at.atOff() === null) break;
+      assertNothingAfterOff(at, configPath, storePath, `第 ${k} 个等`);
+      const settled = (await readFile(configPath, "utf8")) !== configStart;
+      if (!settled) assert.deepEqual(result, { ok: false, failure: "offline", detail: INTERCONNECT_OFF_DETAIL }, `第 ${k} 个等`);
+      interconnect.set(true);
+      const back = offService(at, interconnect, configPath, storePath, ALEX_KEY);
+      const again = await back.addComputer(created.teamId, { name: "thirdbox", ssh: third.ssh, claudeConfigDir: null });
+      if (settled) {
+        assert.equal(again.ok ? null : again.failure, "duplicate", `第 ${k} 个等：remote.json 里已经有它`);
+        ok(await back.sync());
+      } else ok(again);
+      const thirds = ((await loadRemoteConfig(configPath))?.hosts ?? []).filter((host) => host.ssh === third.ssh);
+      assert.equal(thirds.length, 1, `第 ${k} 个等`);
+      const self = (JSON.parse(await readFile(join(third.rig.home, ".orbita-shared", "team.json"), "utf8")) as { self: string }).self;
+      const teams = (await alex.service.list()).teams;
+      assert.deepEqual(teams.map((each) => each.name), ["Lab team"], `第 ${k} 个等：没有多出来的待归队电脑`);
+      assert.equal(teams[0]?.computers.find((each) => each.id === self)?.localId, thirds[0]?.id, `第 ${k} 个等：本机记的是那边自己的那个 id`);
+      assert.equal(teams[0]?.computers.length, 2, `第 ${k} 个等：团队里只有这两台`);
+    }
+    assert.ok(k > 5, `只走到第 ${k} 个等`);
+  });
+
+  test("改角色（在一台上 team-edit、再带到别的电脑）：第 1…n 个等关掉，之后什么都不写、不广播，回「互联关了」或已经做完；开回来再改一次照常", async () => {
+    const { alex, teamId, samId, computers } = await withSam();
+    const configPath = alex.configPath;
+    const storePath = join(dirname(configPath), "remote-teams.json");
+    const configStart = await readFile(configPath, "utf8");
+    const storeStart = await readFile(storePath, "utf8");
+    let k = 1;
+    for (; k < 200; k += 1) {
+      await writeFile(configPath, configStart);
+      await writeFile(storePath, storeStart);
+      const role = k % 2 === 0 ? "inviter" : "member";
+      const interconnect = createInterconnectSwitch(true);
+      const at = offAt(k, interconnect, executor(computers, ALEX_KEY), configPath, storePath);
+      let result: TeamResult;
+      try {
+        result = await offService(at, interconnect, configPath, storePath, ALEX_KEY).setRole(teamId, samId, role);
+      } finally {
+        at.restore();
+      }
+      if (at.atOff() === null) break;
+      assertNothingAfterOff(at, configPath, storePath, `第 ${k} 个等`);
+      if (!result.ok) assert.deepEqual(result, { ok: false, failure: "offline", detail: INTERCONNECT_OFF_DETAIL }, `第 ${k} 个等`);
+      interconnect.set(true);
+      const team = only(ok(await offService(at, interconnect, configPath, storePath, ALEX_KEY).setRole(teamId, samId, role)).teams);
+      assert.equal(team.members.find((member) => member.id === samId)?.role, role, `第 ${k} 个等`);
+    }
+    assert.ok(k > 5, `只走到第 ${k} 个等`);
+  });
+
+  test("补电脑（B-3）：remote.json 已经加上、团队账还没记的那一下关了，开回来时那台连不上：同步按同一个 ssh 地址把它归回团队；之后的同步不写 remote.json、团队账只写收尾那一次", async () => {
+    const { alex, lab, computers } = await alexTeam();
+    const configPath = alex.configPath;
+    const storePath = join(dirname(configPath), "remote-teams.json");
+    const all = (await loadRemoteConfig(configPath))?.hosts ?? [];
+    await saveRemoteConfig(configPath, { hosts: all.filter((host) => host.ssh !== lab.ssh), links: [] });
+    const interconnect = createInterconnectSwitch(true);
+    const first = new TeamService({ configPath, exec: executor(computers, ALEX_KEY), storePath, localKeys: async () => [ALEX_KEY], interconnect, requestSidebarSync: () => interconnect.set(false) });
+    await first.sync();
+    const added = ((await loadRemoteConfig(configPath))?.hosts ?? []).find((host) => host.ssh === lab.ssh);
+    assert.ok(added !== undefined);
+    interconnect.set(true);
+    lab.offline = true;
+    for (const round of [1, 2, 3]) {
+      const counted = offAt(0, interconnect, executor(computers, ALEX_KEY), configPath, storePath);
+      let team: CloudTeam;
+      try {
+        team = only(ok(await offService(counted, interconnect, configPath, storePath, ALEX_KEY).sync()).teams);
+      } finally {
+        counted.restore();
+      }
+      assert.equal(team.computers.find((computer) => computer.name === "labbox")?.localId, added.id, `第 ${round} 轮`);
+      assert.deepEqual(counted.writes, { config: 0, store: round === 1 ? 2 : 1 }, `第 ${round} 轮：归队那一轮多写一次团队账，之后只写收尾那一次`);
+    }
+    assert.deepEqual(((await loadRemoteConfig(configPath))?.hosts ?? []).filter((host) => host.ssh === lab.ssh).map((host) => host.id), [added.id]);
+  });
+
+  test("加入：半路关了，团队邀请的临时钥匙留着（开回来同一份码还能用）；开回来走完才删", async () => {
+    const { alex, teamId, gpu, computers } = await alexTeam();
+    ok(await alex.service.inviteCreate(teamId));
+    await writeFile(join(gpu.rig.home, ".ssh", "authorized_keys"), `${await authorized(gpu)}${SAM_KEY}\n`);
+    const interconnect = createInterconnectSwitch(true);
+    let drops = 0;
+    const sam = await device(computers, SAM_KEY, [], {
+      interconnect,
+      dropTeamInvite: async () => void (drops += 1),
+      redeemTeamInvite: async () => {
+        interconnect.set(false);
+        return { ok: true, added: true };
+      },
+    });
+    await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam");
+    assert.equal(drops, 0);
+    interconnect.set(true);
+    await sam.service.join({ name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }, "Sam");
+    assert.equal(drops, 1);
+  });
+
+  test("豁免只有这几样：建团队、还没有电脑时改名（都不连互联电脑）关着照写、不广播；加入时用码连上的那一台照记（另有测试）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-team-device-"));
+    const configPath = join(dir, "remote.json");
+    const storePath = join(dir, "remote-teams.json");
+    await saveRemoteConfig(configPath, { hosts: [], links: [] });
+    const interconnect = createInterconnectSwitch(false);
+    let broadcasts = 0;
+    const service = new TeamService({ configPath, exec: gateExecutor(interconnect, executor([], ALEX_KEY)), storePath, localKeys: async () => [ALEX_KEY], interconnect, onChanged: () => void (broadcasts += 1) });
+    const created = ok(await service.create("Lab team", "Alex"));
+    ok(await service.rename(created.teamId, "Lab two"));
+    assert.equal(only(await service.list()).name, "Lab two");
+    assert.equal(broadcasts, 0);
   });
 });

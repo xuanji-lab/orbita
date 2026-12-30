@@ -1,8 +1,9 @@
 import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import fsp, { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { saveRemoteConfig, type RemoteConfig } from "./config.ts";
 import { RemoteService, type HostListed } from "./service.ts";
@@ -345,6 +346,76 @@ describe("RemoteService 启动后第一轮读上次同步的那份", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("启动后第一轮读上次同步的那份，读到一半关了（B-4）：删到哪停在哪、这次读的不算；开回来那一轮照读", () => {
+  const offline = (): Promise<SshExecResult> => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host 100.64.0.10 port 22: Connection timed out", timedOut: false, spawnError: null });
+
+  async function seeded(): Promise<{ dir: string; stale: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-last-sync-off-"));
+    const lastSync = new LastSyncStore({ dir });
+    const first = new RemoteService({ configPath: "/nonexistent/remote.json", exec: makeExec({ title: "会话" }).exec, intervalMs: 60_000, interconnect: createInterconnectSwitch(true), lastSync, loadConfig: () => Promise.resolve(CONFIG) });
+    try {
+      await first.sync();
+    } finally {
+      first.stop();
+      await lastSync.flush();
+    }
+    const stale = join(dir, "cloud-gone.json");
+    await writeFile(stale, "{}");
+    return { dir, stale };
+  }
+
+  /** 读那个目录 / 读 gpubox 那一份读完、交回之前关掉 */
+  function offAfter(method: "readdir" | "readFile", matches: (path: string) => boolean, interconnect: ReturnType<typeof createInterconnectSwitch>): () => void {
+    const real = fsp[method] as (...args: unknown[]) => Promise<unknown>;
+    let done = false;
+    mock.method(fsp, method, async (...args: unknown[]) => {
+      const out = await real(...args);
+      if (!done && typeof args[0] === "string" && matches(args[0])) {
+        done = true;
+        interconnect.set(false);
+      }
+      return out;
+    });
+    syncBuiltinESMExports();
+    return () => {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    };
+  }
+
+  for (const [label, method, matches] of [
+    ["列目录（retain 的 readdir）", "readdir", (dir: string) => (path: string) => path === dir],
+    ["读 gpubox 那一份（load 的 readFile）", "readFile", (dir: string) => (path: string) => dirname(path) === dir && path.endsWith(".json") && !path.endsWith("cloud-gone.json")],
+  ] as const) {
+    test(`${label}读完那一刻关了：之后不再删；开回来、那台连不上的那一轮，上次同步的那份照样读进来（显示离线前的内容）`, async () => {
+      const { dir, stale } = await seeded();
+      const files = (await readdir(dir)).sort();
+      assert.equal(files.length, 2);
+      const interconnect = createInterconnectSwitch(true);
+      const lastSync = new LastSyncStore({ dir });
+      const service = new RemoteService({ configPath: "/nonexistent/remote.json", exec: offline, intervalMs: 60_000, interconnect, lastSync, loadConfig: () => Promise.resolve(CONFIG) });
+      const restore = offAfter(method, matches(dir), interconnect);
+      try {
+        await service.sync();
+      } finally {
+        restore();
+      }
+      try {
+        assert.equal(interconnect.on(), false);
+        if (method === "readdir") assert.deepEqual((await readdir(dir)).sort(), files, "关了之后一份都不删");
+        interconnect.set(true);
+        const after = await service.sync();
+        assert.equal((await readdir(dir)).includes(stale.slice(dir.length + 1)), false, "开回来那一轮清掉");
+        assert.deepEqual(after?.workspaces.flatMap((workspace) => workspace.sessions.map((session) => session.title)), ["会话"], "读进来了上次同步的那份");
+      } finally {
+        service.stop();
+        await lastSync.flush();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 describe("remote.json 在却读不出来：快照带 configUnreadable，修好之后照常的下一轮就换回真的内容，不用重启", () => {

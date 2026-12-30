@@ -110,6 +110,8 @@ export interface TailTurnResult {
    */
   done: boolean;
   size: number;
+  /** 包装进程留下的「起不来」原话（.err）；没有是 null */
+  failed: string | null;
 }
 
 export async function tailTurn(
@@ -136,6 +138,7 @@ export async function tailTurn(
     offset,
     done: Reflect.get(data, "done") === true,
     size: typeof Reflect.get(data, "size") === "number" ? (Reflect.get(data, "size") as number) : 0,
+    failed: typeof Reflect.get(data, "failed") === "string" && Reflect.get(data, "failed") !== "" ? String(Reflect.get(data, "failed")).slice(0, 300) : null,
   };
 }
 

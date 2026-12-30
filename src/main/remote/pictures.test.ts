@@ -1,6 +1,7 @@
-import { describe, test, beforeEach, after } from "node:test";
+import { describe, test, beforeEach, after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fsp, { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PersonPictures } from "../../shared/remote-pictures.ts";
@@ -760,6 +761,75 @@ describe("同步的半路关了互联：图的这一步一样都不落盘，开�
     on.value = true;
     await syncLive(b, host(ALEX), rig.exec, on);
     assert.deepEqual(Buffer.from((await b.view()).mine ?? []), png(41));
+  });
+
+  test("拿另一台后设的那张当自己的：原来那张留了底、换本机的图之前关了——本机的图与记录不换，不推、不叫同步；开回来下一轮照换", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const dirB = join(dir, "install-b");
+    const a = new PersonPictureStore({ dir });
+    await a.setMine(png(40));
+    await sync(a, host(ALEX));
+    let pushed = 0;
+    let syncs = 0;
+    const b = new PersonPictureStore({ dir: dirB, onChange: () => void (pushed += 1), requestSync: () => void (syncs += 1) });
+    await sync(b, host(ALEX));
+    const stateBefore = await readFile(join(dirB, "remote-picture-state.json"), "utf8");
+    await a.setMine(png(41));
+    await sync(a, host(ALEX));
+    const on = { value: true };
+    const previous = join(dirB, "remote-picture.previous.bin");
+    const realRename = fsp.rename;
+    mock.method(fsp, "rename", async (...args: Parameters<typeof realRename>) => {
+      await realRename(...args);
+      if (args[1] === previous) on.value = false;
+    });
+    syncBuiltinESMExports();
+    const before = { pushed, syncs };
+    try {
+      await syncLive(b, host(ALEX), rig.exec, on);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(on.value, false, "留底那一笔写了、随后关掉");
+    assert.deepEqual(await readFile(join(dirB, "remote-picture.bin")), png(40), "本机的图没换");
+    assert.equal(await readFile(join(dirB, "remote-picture-state.json"), "utf8"), stateBefore, "记录没改");
+    assert.deepEqual({ pushed, syncs }, before, "不推、不叫同步");
+    on.value = true;
+    await syncLive(b, host(ALEX), rig.exec, on);
+    assert.deepEqual(Buffer.from((await b.view()).mine ?? []), png(41));
+  });
+
+  test("拿另一台后设的那张当自己的：图与记录都写下了、推之前关了——不推、不叫同步（换下的图和记录是一对，不拆开）", { skip: POSIX_ONLY }, async () => {
+    await nameOnRig(rig, ALEX, "Alex Lin");
+    const dirB = join(dir, "install-b");
+    const a = new PersonPictureStore({ dir });
+    await a.setMine(png(40));
+    await sync(a, host(ALEX));
+    let pushed = 0;
+    let syncs = 0;
+    const b = new PersonPictureStore({ dir: dirB, onChange: () => void (pushed += 1), requestSync: () => void (syncs += 1) });
+    await sync(b, host(ALEX));
+    await a.setMine(png(41));
+    await sync(a, host(ALEX));
+    const on = { value: true };
+    const state = join(dirB, "remote-picture-state.json");
+    const realRename = fsp.rename;
+    mock.method(fsp, "rename", async (...args: Parameters<typeof realRename>) => {
+      await realRename(...args);
+      if (args[1] === state) on.value = false;
+    });
+    syncBuiltinESMExports();
+    const before = { pushed, syncs };
+    try {
+      await syncLive(b, host(ALEX), rig.exec, on);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(on.value, false);
+    assert.deepEqual(await readFile(join(dirB, "remote-picture.bin")), png(41));
+    assert.deepEqual({ pushed, syncs }, before, "不推、不叫同步");
   });
 
   test("把我的图传上去、picture-set 回来时已经关了：「和那台对上了」不记，开回来再对一次", { skip: POSIX_ONLY }, async () => {
