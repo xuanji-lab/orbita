@@ -10,10 +10,9 @@
  * 读不出来不等于不在：index 只因确知不在了才少一项（localOutputs 的 missing、syncSessionFiles）。
  */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { lstat, realpath, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { isNotFound, openRegularFile } from "../fs-errors.ts";
+import { isNotFound, openRegularFile, streamRegularFile } from "../fs-errors.ts";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, parseMirrorFilesIndex, type MirrorFileEntry, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
 import { remoteOutputKindOf, REMOTE_OUTPUT_CHUNK_BYTES, type RemoteOutputKind } from "../../shared/remote-outputs.ts";
 import { digestOutputs, type StatusDigestState, type StatusOutputKind } from "../../shared/status-digest.ts";
@@ -174,7 +173,7 @@ export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): P
 
 export async function sha256OfFile(path: string): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  for await (const chunk of await streamRegularFile(path)) hash.update(chunk as Buffer);
   return hash.digest("hex");
 }
 

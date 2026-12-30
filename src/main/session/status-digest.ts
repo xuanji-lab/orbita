@@ -31,12 +31,11 @@
  * **纯模块**：不 import electron，可被 `node --test` 直接测。
  */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { readFile, rm, stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { headStringField, scanJsonlLines, timeSlicer } from "../jsonl-scan.ts";
-import { assertRegularFile, ioErrorCode, isEmptiedLog, isNotFound, isReadableDir } from "../fs-errors.ts";
+import { assertRegularFile, ioErrorCode, isEmptiedLog, isNotFound, isReadableDir, readRegularFile, streamRegularFile } from "../fs-errors.ts";
 import {
   emptyStatusDigestState,
   foldStatusRecord,
@@ -374,7 +373,7 @@ export class StatusDigestStore {
   private async readStatusFile(id: string): Promise<{ logOffset: number; logPrint: string | undefined; state: StatusDigestState } | null> {
     let raw: string;
     try {
-      raw = await readFile(this.statusPath(id), "utf8");
+      raw = (await readRegularFile(this.statusPath(id))).toString("utf8");
     } catch {
       return null;
     }
@@ -576,6 +575,6 @@ export class StatusDigestStore {
 async function readRange(path: string, start: number, end: number): Promise<Buffer> {
   if (end <= start) return Buffer.alloc(0);
   const parts: Buffer[] = [];
-  for await (const chunk of createReadStream(path, { start, end: end - 1 }) as AsyncIterable<Buffer>) parts.push(chunk);
+  for await (const chunk of (await streamRegularFile(path, { start, end: end - 1 })) as AsyncIterable<Buffer>) parts.push(chunk);
   return Buffer.concat(parts);
 }

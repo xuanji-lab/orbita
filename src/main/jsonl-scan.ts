@@ -15,7 +15,7 @@
  *
  * **纯模块**：不 import electron，可被 `node --test` 直接测。
  */
-import { createReadStream } from "node:fs";
+import { streamRegularFile } from "./fs-errors.ts";
 
 /** 行首判定窗口：要判定的键（role / type）都在行首几十字节内，留足余量 */
 export const HEAD_BYTES = 256;
@@ -46,7 +46,7 @@ export async function scanJsonlLines(
 ): Promise<number> {
   const line = new LineState(keep, onLine);
   const from = range?.start ?? 0;
-  const stream = createReadStream(path, {
+  const stream = await streamRegularFile(path, {
     highWaterMark: 256 * 1024,
     start: from,
     ...(range?.endExclusive === undefined ? {} : { end: range.endExclusive - 1 }),

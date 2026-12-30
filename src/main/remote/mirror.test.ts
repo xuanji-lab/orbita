@@ -1617,13 +1617,14 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
    * at = open：打开就报；at = read：打开成功、读的时候才报（换代的 staging 已登记）；none = 不报，只记句柄关没关；
    * dir = 同 Windows 上那个位置是目录：打开成功、stat 说是目录、size 0、读出 0 字节（不靠平台自己报 EISDIR）
    */
-  function breakLog(path: string, at: "open" | "read" | "none" | "dir", error: () => Error): void {
+  function breakLog(path: string, at: "open" | "read" | "none" | "dir", error: () => Error, healthyOpens = 0): void {
     fault.opens = 0;
     fault.reads = 0;
     fault.handles = [];
     fsp.open = (async (...args: Parameters<typeof realOpen>) => {
       if (String(args[0]) !== path) return realOpen(...args);
       fault.opens += 1;
+      if (fault.opens <= healthyOpens) return realOpen(...args);
       if (at === "open") throw error();
       const handle = await realOpen(...args);
       const tracked = { closed: false };
@@ -2024,7 +2025,8 @@ describe("共享上传：一条会话的本地日志在却读不出来——跳�
     await writeFile(h.configPath, JSON.stringify(config));
     const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
     const log = join(h.sessionsDir, `${S1}.jsonl`);
-    breakLog(log, "read", () => ioError("EIO", "read", log));
+    // 重启后第一次打开这份日志的是升级清扫（对账在上传之前）：它读得出来、标了要换代；之后换代的读才出错
+    breakLog(log, "read", () => ioError("EIO", "read", log), 1);
     await h.restart(QUICK);
     await waitFor(idle, 5000, "synced with nothing pending");
     await waitFor(async () => fault.reads >= 2, 5000, "tried twice");
@@ -2162,18 +2164,22 @@ describe("守卫：日志读不出来只有一条判法，跳过的会话不留 
   }
   const callers = (callee: string): string[] => [...mirror].filter(([name, body]) => name !== callee && body.includes(`this.${callee}(`)).map(([name]) => name).sort();
 
-  test("打开本机记录来读只经 openRegularFile（只认普通文件）：mirror.ts / mirror-files.ts 里没有别的 open；换代只收 RegularFile；status-digest 与清扫按 stat 的也经同一个 assertRegularFile", () => {
-    for (const [name, text] of [["mirror.ts", source], ["mirror-files.ts", read("./mirror-files.ts")]] as const) {
-      assert.ok(!/\bawait open\(/.test(text) && !/\bopen,|\{ open\b|, open \}/.test(text.split("\n").filter((line) => line.startsWith("import")).join("\n")), `${name} 不自己 open`);
+  test("打开本机记录来读只经 openRegularFile（只认普通文件、打开不等）：mirror.ts / mirror-files.ts / status-digest.ts / jsonl-scan.ts 里没有别的 open、readFile、createReadStream；换代只收 RegularFile；摘要按 stat 的也经同一个 assertRegularFile", () => {
+    for (const [name, text] of [["mirror.ts", source], ["mirror-files.ts", read("./mirror-files.ts")], ["status-digest.ts", read("../session/status-digest.ts")], ["jsonl-scan.ts", read("../jsonl-scan.ts")]] as const) {
+      const imports = text.split("\n").filter((line) => line.startsWith("import")).join("\n");
+      assert.ok(!/\bawait open\(/.test(text) && !/\bopen,|\{ open\b|, open \}/.test(imports), `${name} 不自己 open`);
+      assert.ok(!/\b(readFile|createReadStream)\b/.test(imports), `${name} 不自己 readFile / createReadStream（经 readRegularFile / streamRegularFile / streamOf）`);
     }
     assert.ok(mirror.get("plan")?.includes("this.openLog(") && mirror.get("openLog")?.includes("openRegularFile("), "plan 经 openLog → openRegularFile");
     assert.deepEqual(callers("openLog"), ["logUntrusted", "plan"], "判本机日志此刻可不可信只经 openLog：plan 与产出前的那一问");
     assert.ok(/startStaging\(rt: LinkRuntime, id: string, meta: SessionMeta, file: RegularFile/.test(source), "startStaging 只收确认过的普通文件");
     assert.ok(read("./mirror-files.ts").includes("await openRegularFile(file.path)"), "上传产出经 openRegularFile");
-    assert.ok((mirror.get("logReadsOtherSession") ?? "").includes("assertRegularFile("), "清扫先确认是普通文件");
+    assert.ok((mirror.get("logReadsOtherSession") ?? "").includes("openRegularFile("), "清扫经 openRegularFile");
     assert.ok(read("../session/status-digest.ts").includes("assertRegularFile(info, path)"), "摘要的 logSize 经同一个检查");
     const fsErrors = read("../fs-errors.ts");
     assert.ok(/async function openRegularFile[\s\S]*?assertRegularFile\(info, path\)/.test(fsErrors), "openRegularFile 用同一个检查");
+    assert.ok(/async function openRegularFile[\s\S]*?await open\(path, READ_WITHOUT_WAITING\)/.test(fsErrors), "openRegularFile 打开不等");
+    assert.equal(fsErrors.split("createReadStream(").length - 1, 1, "fs-errors 里只有 streamOf 一处建流");
   });
 
   test("不列 errno 白名单：mirror.ts / mirror-files.ts / status-digest.ts 里没有 E 码的集合，判「读不出来」都经 fs-errors 的 isUnreadable / ioErrorCode", () => {

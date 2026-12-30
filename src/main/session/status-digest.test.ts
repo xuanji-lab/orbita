@@ -6,8 +6,9 @@
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
-import { appendFileSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
+import { appendFileSync, constants as fsConstants, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +23,7 @@ import {
   type StatusDigestState,
 } from "../../shared/status-digest.ts";
 import type { SessionRecord } from "../../shared/session.ts";
+import { missingTool } from "../../shared/test-env.test-util.ts";
 
 const ID = "a7f3c1d2-4b8e-4f21-9c3a-0d1e2f3a4b5c";
 const CHILD = "b1c2d3e4-5f60-4a71-8b92-0c1d2e3f4a5b";
@@ -779,6 +781,41 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
     await writeFile(join(dir, `${ID}.jsonl`), "");
     for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
     await store.flush();
+  });
+});
+
+describe("StatusDigestStore：日志的位置上不是普通文件", () => {
+  let dir = "";
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const noFifo = process.platform === "win32" ? "Windows 的盘上没有 FIFO" : missingTool("mkfifo");
+  test("stat 时还是普通文件、读的时候成了 FIFO（真的 mkfifo；stat 注入成那一刻看到的样子）：两秒内回 unknown，不等写的那一头", { skip: noFifo }, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-fifo-"));
+    const log = join(dir, `${ID}.jsonl`);
+    await writeLog(dir, ID, [user("做一份报告", 1000)]);
+    const seen = await stat(log);
+    await rm(log);
+    execFileSync("mkfifo", [log]);
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const realStat = fsp.stat;
+    fsp.stat = (async (...args: Parameters<typeof realStat>) => (String(args[0]) === log ? seen : realStat(...args))) as typeof realStat;
+    syncBuiltinESMExports();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+      const bound = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("the digest is still waiting on the FIFO after 2 s")), 2000);
+      });
+      const got = await Promise.race([store.outputDigests([ID]), bound]);
+      assert.equal(got[ID], "unknown");
+    } finally {
+      clearTimeout(timer);
+      fsp.stat = realStat;
+      syncBuiltinESMExports();
+      await open(log, fsConstants.O_WRONLY | (fsConstants.O_NONBLOCK ?? 0)).then((handle) => handle.close(), () => undefined);
+    }
   });
 });
 

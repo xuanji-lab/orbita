@@ -8,7 +8,7 @@
  *
  * 所以 catch 里必须看一眼原因：只有「查无此物」才配返回空。
  */
-import type { Stats } from "node:fs";
+import { constants as fsConstants, createReadStream, type ReadStream, type Stats } from "node:fs";
 import { open, opendir, type FileHandle } from "node:fs/promises";
 
 /** 取 Node 的 errno（ENOENT / EACCES / ...）。不是 errno 错误就返回 null。 */
@@ -83,9 +83,18 @@ export interface RegularFile {
   readonly [regular]: true;
 }
 
-/** 打开一份本地记录来读：只认普通文件（同一个句柄 fstat），别的关掉句柄、照 assertRegularFile 抛；打不开的错原样抛 */
+/**
+ * 只读、不等：该是普通文件的位置上是 FIFO 时，不带 O_NONBLOCK 的打开要一直等到有人来写，占着一个 libuv 文件线程。
+ * 普通文件的读不受它影响。Windows 没有这个常量（盘上也没有 FIFO），就是普通的只读
+ */
+const READ_WITHOUT_WAITING = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+
+/**
+ * 打开一份本地记录来读：只认普通文件（同一个句柄 fstat），别的关掉句柄、照 assertRegularFile 抛；打不开的错原样抛。
+ * 打开不等（READ_WITHOUT_WAITING）：是 FIFO 也立刻回来，由 fstat 认出不是普通文件
+ */
 export async function openRegularFile(path: string): Promise<RegularFile> {
-  const handle = await open(path, "r");
+  const handle = await open(path, READ_WITHOUT_WAITING);
   try {
     const info = await handle.stat();
     assertRegularFile(info, path);
@@ -94,4 +103,31 @@ export async function openRegularFile(path: string): Promise<RegularFile> {
     await handle.close();
     throw error;
   }
+}
+
+/** 整份读一份本地文件：只经 openRegularFile */
+export async function readRegularFile(path: string): Promise<Buffer> {
+  const { handle } = await openRegularFile(path);
+  try {
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+interface StreamRange {
+  start?: number;
+  end?: number;
+  highWaterMark?: number;
+  encoding?: BufferEncoding;
+}
+
+/** 从已确认是普通文件的句柄流式读（读完或销毁时关句柄）；path 只用于报错 */
+export function streamOf(path: string, file: RegularFile, range: StreamRange = {}): ReadStream {
+  return createReadStream(path, { ...range, fd: file.handle });
+}
+
+/** 流式读一份本地文件：只经 openRegularFile */
+export async function streamRegularFile(path: string, range: StreamRange = {}): Promise<ReadStream> {
+  return streamOf(path, await openRegularFile(path), range);
 }

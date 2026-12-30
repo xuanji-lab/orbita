@@ -19,8 +19,7 @@
  * 会按「已不在 runtimes 里」把这个关联的全部副本删光。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { readFile, rm, stat, type FileHandle } from "node:fs/promises";
+import { rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -43,7 +42,7 @@ import {
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudLocalCause, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { assertRegularFile, ioErrorCode, isEmptiedLog, isNotFound, isReadableDir, isUnreadable, openRegularFile, type RegularFile } from "../fs-errors.ts";
+import { ioErrorCode, isEmptiedLog, isNotFound, isReadableDir, isUnreadable, openRegularFile, readRegularFile, streamOf, type RegularFile } from "../fs-errors.ts";
 import { readStoreFile } from "../store-file.ts";
 import {
   LinkNotInConfig,
@@ -265,12 +264,14 @@ const MIRROR_TRANSFORM_REV = 3;
 /** null = 本地日志此刻不在或读不出来（系统报的任何读错），扫不了：这一条留到下一轮再扫。程序错照抛 */
 async function logReadsOtherSession(path: string, bytes: number): Promise<boolean | null> {
   if (bytes <= 0) return false;
-  let stream: ReturnType<typeof createReadStream>;
+  let stream: ReturnType<typeof streamOf>;
   try {
-    const info = await stat(path);
-    assertRegularFile(info, path);
-    if (isEmptiedLog(info.size, bytes)) return null;
-    stream = createReadStream(path, { start: 0, end: bytes - 1, encoding: "utf8" });
+    const file = await openRegularFile(path);
+    if (isEmptiedLog(file.size, bytes)) {
+      await file.handle.close();
+      return null;
+    }
+    stream = streamOf(path, file, { start: 0, end: bytes - 1, encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of lines) {
       if (readsOtherSession(line)) {
@@ -2310,7 +2311,7 @@ export class MirrorService {
   /** 读不出来的那份 meta 的原样字节里有没有提到 target；字节本身读不了、或是空的：说不准，算提到 */
   private async mayMention(id: string, target: string): Promise<boolean> {
     try {
-      const text = await readFile(this.deps.sessions.metaPath(id), "utf8");
+      const text = (await readRegularFile(this.deps.sessions.metaPath(id))).toString("utf8");
       return text.trim() === "" || text.includes(target);
     } catch (error) {
       return !isNotFound(error);
