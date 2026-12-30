@@ -15,7 +15,8 @@ import { loadRemoteConfig, saveRemoteConfig, type RemoteHostConfig } from "./con
 import type { SshExecutor } from "./ssh-exec.ts";
 import { createInterconnectSwitch, gateExecutor } from "./interconnect-switch.ts";
 import { TeamService } from "./team-service.ts";
-import { makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
+import { callHelper, ensureHelper } from "./helper-client.ts";
+import { helperRequestOf, makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
 
 const rigs: TestRig[] = [];
 after(async () => {
@@ -790,5 +791,137 @@ describe("本机 remote.json 读不出来：加入团队不用连任何电脑就
     } finally {
       warned.mock.restore();
     }
+  });
+});
+
+/** 只给下面这一格：team-put 在写 team.json 之前停下（写 paused、等 go），写 team.json 失败 */
+const PAUSING_WRAPPER = String.raw`import os, sys, time, errno
+helper = sys.argv[1]
+pause_dir = os.environ["PAUSE_DIR"]
+held = []
+real_replace = os.replace
+def replace(src, dst, *args, **kwargs):
+    if os.path.basename(str(dst)) == "team.json":
+        if not held:
+            held.append(1)
+            with open(os.path.join(pause_dir, "paused"), "w") as handle:
+                handle.write("1")
+            deadline = time.time() + 120
+            while not os.path.exists(os.path.join(pause_dir, "go")) and os.path.isdir(pause_dir) and time.time() < deadline:
+                time.sleep(0.01)
+        raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+    return real_replace(src, dst, *args, **kwargs)
+os.replace = replace
+sys.argv = [helper] + sys.argv[2:]
+with open(helper, "r", encoding="utf-8") as handle:
+    source = handle.read()
+exec(compile(source, helper, "exec"), {"__name__": "__main__", "__file__": helper})
+`;
+
+describe("团队同步：那台的 team-put 回了错，不默默吞掉", { skip: POSIX_ONLY }, () => {
+  test("labbox 上 team-put 补回 Alex 那一行之后写 team.json 失败、这期间 invites.json 坏了：日志里有一条带 labbox、invites.json 与 authorized_keys 的警告，那一行撤掉", async () => {
+    const { alex, lab, gpu } = await alexTeam();
+    const labKeys = join(lab.rig.home, ".ssh", "authorized_keys");
+    await writeFile(labKeys, (await authorized(lab)).split("\n").filter((line) => !line.startsWith(ALEX_KEY)).join("\n"));
+    const pauseDir = await mkdtemp(join(lab.rig.root, "pause-"));
+    const wrapper = join(lab.rig.root, "pausing-wrapper.py");
+    await writeFile(wrapper, PAUSING_WRAPPER, "utf8");
+    const armed = join(pauseDir, "armed");
+    // labbox 上的 python3 换成一层：armed 在时（只给它收到的那一次 team-put）经包装跑助手，否则照常
+    const shim = join(lab.rig.fakeBin, "python3");
+    await writeFile(shim, `#!/bin/sh\nPATH="\${PATH#*:}"\nif [ -f '${armed}' ]; then rm -f '${armed}'; PAUSE_DIR='${pauseDir}' exec python3 '${wrapper}' "$@"; fi\nexec python3 "$@"\n`, { mode: 0o755 });
+    let once = true;
+    const exec: SshExecutor = async (request) => {
+      const at = [gpu, lab].find((each) => each.ssh === request.target);
+      if (at === undefined) return { code: 255, stdout: "", stderr: "unknown host", timedOut: false, spawnError: null };
+      if (at === lab && once && (request.stdin ?? "").startsWith('{"cmd":"team-put"')) {
+        once = false;
+        await writeFile(armed, "1");
+      }
+      return at.rig.exec(request);
+    };
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY] });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      const syncing = svc.sync();
+      const deadline = Date.now() + 60_000;
+      while (!(await fsp.stat(join(pauseDir, "paused")).then(() => true, () => false))) {
+        assert.ok(Date.now() < deadline, "team-put on labbox never reached the team.json write");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok((await authorized(lab)).includes(ALEX_KEY), "team-put put Alex's line back before it stopped");
+      await writeFile(join(lab.rig.home, ".orbita-shared", "invites.json"), '{"invites": [', "utf8");
+      await writeFile(join(pauseDir, "go"), "1");
+      await syncing;
+      const lines = warned.mock.calls.map((call) => String(call.arguments[0]));
+      const said = lines.find((line) => line.includes("labbox") && line.includes("left half-changed"));
+      assert.ok(said !== undefined, JSON.stringify(lines));
+      assert.match(said, /invites\.json/);
+      assert.match(said, /authorized_keys/);
+      assert.equal((await authorized(lab)).includes(ALEX_KEY), false, "the line it added is gone again");
+    } finally {
+      warned.mock.restore();
+    }
+  });
+});
+
+describe("团队同步：两轮里别的 team-put 失败也留日志", { skip: POSIX_ONLY }, () => {
+  type Fake = { code: number; stdout: string; stderr: string; timedOut: boolean; spawnError: null };
+  const helperFailed: Fake = { code: 1, stdout: '{"ok": false, "error": {"code": "unreadable-file", "message": "~/.orbita-shared/team.json exists but could not be read; it was left as it is"}}\n', stderr: "", timedOut: false, spawnError: null };
+  const unreachable: Fake = { code: 255, stdout: "", stderr: "ssh: connect to host gpubox port 22: Connection timed out", timedOut: false, spawnError: null };
+
+  /** 同 alexTeam 的 Alex，只是给 gpubox 的第 n 次 team-put 换成 fake 回的那样（null = 照常） */
+  async function syncWith(fake: (nth: number) => Fake | null, before?: (setup: Awaited<ReturnType<typeof alexTeam>>) => Promise<void>): Promise<{ warns: string[]; gpuPuts: number }> {
+    const setup = await alexTeam();
+    await before?.(setup);
+    const { alex, gpu, computers } = setup;
+    const real = executor(computers, ALEX_KEY);
+    let gpuPuts = 0;
+    const exec: SshExecutor = async (request) => {
+      if (request.target === gpu.ssh && helperRequestOf(request)?.cmd === "team-put") {
+        gpuPuts += 1;
+        const faked = fake(gpuPuts);
+        if (faked !== null) return faked;
+      }
+      return real(request);
+    };
+    const svc = new TeamService({ configPath: alex.configPath, exec, storePath: join(dirname(alex.configPath), "remote-teams.json"), localKeys: async () => [ALEX_KEY] });
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      await svc.sync();
+      return { warns: warned.mock.calls.map((call) => String(call.arguments[0])), gpuPuts };
+    } finally {
+      warned.mock.restore();
+    }
+  }
+
+  /** labbox 上直接改了团队名：第一轮 gpubox 拿到的是旧的，第二轮要再交给它 */
+  async function renamedOnLab({ alex, lab }: Awaited<ReturnType<typeof alexTeam>>): Promise<void> {
+    const me = (await loadRemoteConfig(alex.configPath))?.hosts[0]?.me?.id;
+    assert.ok(me !== undefined);
+    const helperPath = await ensureHelper(lab.rig.exec, lab.ssh);
+    await callHelper(lab.rig.exec, lab.ssh, helperPath, { cmd: "team-edit", args: { identityId: me, keys: [ALEX_KEY], edit: { kind: "rename", name: "Lab team 2" } } });
+  }
+
+  test("第一轮 gpubox 交成了、第二轮再交时助手回了错：警告带 gpubox 与助手原话", async () => {
+    const { warns, gpuPuts } = await syncWith((nth) => (nth === 2 ? helperFailed : null), renamedOnLab);
+    assert.equal(gpuPuts, 2, "the second round went to gpubox");
+    const said = warns.find((line) => line.includes("gpubox"));
+    assert.ok(said !== undefined, JSON.stringify(warns));
+    assert.match(said, /unreadable-file/);
+    assert.match(said, /team\.json exists but could not be read/);
+  });
+
+  test("第二轮再交时 gpubox 连不上：不记警告（电脑那一行显示离线）", async () => {
+    const { warns, gpuPuts } = await syncWith((nth) => (nth === 2 ? unreachable : null), renamedOnLab);
+    assert.equal(gpuPuts, 2);
+    assert.deepEqual(warns.filter((line) => line.includes("team-put")), []);
+  });
+
+  test("第一轮 gpubox 的 team-put 回的形状不对：警告带 gpubox，这一台这一轮跳过", async () => {
+    const { warns } = await syncWith((nth) => (nth === 1 ? { code: 0, stdout: '{"ok": true, "data": {"team": null}}\n', stderr: "", timedOut: false, spawnError: null } : null));
+    const said = warns.find((line) => line.includes("gpubox"));
+    assert.ok(said !== undefined, JSON.stringify(warns));
+    assert.match(said, /形状不对/);
   });
 });

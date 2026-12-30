@@ -106,7 +106,15 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
     for (const name of ["load_subs", "read_parked", "read_entries_file"]) assert.match(all.get(name) ?? "", /read_entries_at\(/, name);
     assert.doesNotMatch(all.get("read_parked") ?? "", /read_json_object\(/, "read_parked has no lenient branch");
     assert.doesNotMatch(HELPER_SOURCE, /read_json_object\([^\n]*"link\.json"/, "link.json is read through read_link_strict (or read_small_json for list / follow)");
-    assert.match(all.get("fold_notes") ?? "", /except FileNotFoundError:\n\s+#[^\n]*\n\s+if whole and os\.path\.lexists/);
+    assert.match(all.get("fold_notes") ?? "", /except FileNotFoundError:\n\s+#[^\n]*\n\s+if whole and not absent\(/);
+  });
+
+  test("「不在」只认 absent 一处；列目录的不在 / 列不出经 names_in", () => {
+    const all = bodies();
+    for (const name of ["read_json_strict", "open_record", "names_in"]) assert.match(all.get(name) ?? "", /absent\(/, name);
+    for (const name of ["read_json_strict", "open_record"]) assert.doesNotMatch(all.get(name) ?? "", /lexists/, name);
+    for (const name of ["agent_names", "all_session_ids", "cmd_mirror_state", "claude_session_paths"]) assert.match(all.get(name) ?? "", /names_in\(/, name);
+    for (const name of ["agent_list", "agent_unreadable", "sub_index"]) assert.match(all.get(name) ?? "", /agent_names\(/, name);
   });
 });
 
