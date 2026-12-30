@@ -2439,10 +2439,12 @@ def turn_wrapper_alive(runs, turn_id):
 
 
 def cmd_turn_starts(args):
-    # 起了没起是事实：只看账本与 runs/，不要会话文件，也不按名册筛掉起的人。读不了 = unreadable，不当成「没有」
+    # 起了没起是事实：只看账本与 runs/，不要会话文件，也不按名册筛掉起的人。读不了 = unreadable，不当成「没有」。
+    # 带 requestId：带着它的那一轮不论多早都回。windowAge = 比它年轻的都看过了（null = 全看过）：尾部窗口、轮数上限、attempts 上限都把它往下压
     sid = args.get("sessionId")
     if not is_uuid(sid):
         raise HelperError("invalid", "sessionId must be a UUID")
+    asked = turn_request_id(args.get("requestId"))
     home = os.path.expanduser("~")
     now = int(time.time() * 1000)
     path = os.path.join(shared_dir(home), "ledger.jsonl")
@@ -2476,12 +2478,28 @@ def cmd_turn_starts(args):
         if obj.get("sessionId") != sid or not isinstance(turn_id, str) or TURN_ID_RE.match(turn_id) is None:
             continue
         if obj.get("kind") == "start":
-            starts.append((turn_id, turn_request_id(obj.get("requestId"))))
+            started_at = int(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else None
+            starts.append((turn_id, turn_request_id(obj.get("requestId")), started_at))
         elif obj.get("kind") == "turn":
             ended[turn_id] = obj.get("error")
+    window_age = (now - first_t if first_t is not None else 0) if truncated else None
+
+    def unseen_from(age):
+        nonlocal window_age
+        below = max(0, age - 1)
+        window_age = below if window_age is None else min(window_age, below)
+
+    listed = starts[-MAX_TURNS_RETURNED:]
+    if len(starts) > MAX_TURNS_RETURNED:
+        mine = [entry for entry in starts if asked is not None and entry[1] == asked]
+        if mine and mine[-1] not in listed:
+            listed = [mine[-1]] + listed
+        elif asked is None:
+            youngest_cut = starts[-MAX_TURNS_RETURNED - 1][2]
+            unseen_from(now - youngest_cut if youngest_cut is not None else 0)
     runs = os.path.join(shared_dir(home), "runs", sid)
     turns = []
-    for turn_id, request_id in starts[-MAX_TURNS_RETURNED:]:
+    for turn_id, request_id, _started_at in listed:
         entry = {"turnId": turn_id}
         if request_id is not None:
             entry["requestId"] = request_id
@@ -2496,7 +2514,7 @@ def cmd_turn_starts(args):
         names = []
     except OSError as error:
         raise HelperError("unreadable", "runs/" + sid[:8] + "...: " + str(error)[:160])
-    started_ids = set(turn_id for turn_id, _request in starts)
+    started_ids = set(entry[0] for entry in starts)
     attempts = []
     for name in names:
         turn_id = name[:-5] if name.endswith(".json") else ""
@@ -2518,6 +2536,8 @@ def cmd_turn_starts(args):
             failed = "the turn runner never recorded a start" + (": " + last if last else "")
         attempts.append({"turnId": turn_id, "age": age, "failed": failed, "started": started})
     attempts.sort(key=lambda entry: entry["age"])
+    if len(attempts) > TURN_ATTEMPTS_RETURNED:
+        unseen_from(attempts[TURN_ATTEMPTS_RETURNED]["age"])
     attempts = attempts[:TURN_ATTEMPTS_RETURNED]
     for entry in attempts:
         request_id = turn_payload_request_id(runs, entry["turnId"])
@@ -2526,7 +2546,8 @@ def cmd_turn_starts(args):
     return {
         "now": now,
         "turns": turns,
-        "windowAge": (now - first_t if first_t is not None else 0) if truncated else None,
+        "windowAge": window_age,
+        "windowAll": True,
         "attempts": attempts,
         "requestIds": True,
     }

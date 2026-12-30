@@ -72,8 +72,8 @@ export interface HandoffCloud {
   stop(ref: RemoteSessionRef, turnId: string): Promise<RemoteStopResult>;
   /** gone = 那台互联电脑已经从设置里移走，再也问不到 */
   outcome(ref: RemoteSessionRef, turnId: string): Promise<HandoffTurnOutcome>;
-  /** 这条会话在互联电脑账本里起过的回合（旧 → 新）与还没记下 start 的那几次；见 TurnStarts */
-  startedTurns(ref: RemoteSessionRef): Promise<TurnStarts>;
+  /** 这条会话在互联电脑账本里起过的回合（旧 → 新）与还没记下 start 的那几次；带 requestId 时带着它的那一轮必在其中。见 TurnStarts */
+  startedTurns(ref: RemoteSessionRef, requestId?: string): Promise<TurnStarts>;
 }
 
 export interface HandoffDeps {
@@ -839,7 +839,7 @@ export class HandoffService {
       }
       let answer: TurnStarts;
       try {
-        answer = await this.deps.cloud.startedTurns(refOf(record));
+        answer = await this.deps.cloud.startedTurns(refOf(record), sending.requestId);
       } catch (cause) {
         answer = { kind: "unknown", detail: cause instanceof Error ? cause.message : String(cause) };
       }
@@ -1045,6 +1045,7 @@ export function judgeStart(answer: TurnStarts, sending: { after: string | null; 
   }
   if (sending.after === null) {
     const first = answer.turns[0];
+    if (first !== undefined && answer.windowAge !== null && answer.windowAge < age) return SHORT_WINDOW;
     if (first !== undefined) return first.notStarted === null ? { kind: "started", turnId: first.turnId } : { kind: "not-started", detail: first.notStarted };
   } else {
     const after = answer.turns.findLastIndex((entry) => entry.turnId === sending.after);
@@ -1065,12 +1066,16 @@ export function judgeStart(answer: TurnStarts, sending: { after: string | null; 
   return judgeAbsent(answer, age);
 }
 
+const SHORT_WINDOW: StartVerdict = {
+  kind: "undecided",
+  detail: "the linked computer's answer does not reach back to when this was sent (its ledger or its list of turns was cut)",
+  backoff: true,
+};
+
 /** 列出来的里没有这一笔：读全了、过了宽限才算没起来 */
 function judgeAbsent(answer: ListedStarts, age: number): StartVerdict {
   if (!answer.exhaustive) return { kind: "undecided", detail: "the helper on the linked computer is older and lists no turn for this session yet", backoff: true };
-  if (answer.windowAge !== null && answer.windowAge < age) {
-    return { kind: "undecided", detail: "the linked computer's ledger is too large to read back to when this was sent", backoff: true };
-  }
+  if (answer.windowAge !== null && answer.windowAge < age) return SHORT_WINDOW;
   if (age < HANDOFF_SENDING_GRACE_MS) return { kind: "undecided", detail: "no turn recorded yet", backoff: false };
   return { kind: "not-started", detail: "the linked computer has no record of this turn starting (the request may never have reached it)" };
 }

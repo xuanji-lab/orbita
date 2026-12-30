@@ -40,7 +40,7 @@ describe("一笔发送的那一轮只在 judgeStart 里认", () => {
   test("service.ts：账本的回答只进 judgeStart；回合列表只在 judgeStart / judgeAbsent 里读；认领只用 judgeStart 的结论或 start 回话里拿到的 id", async () => {
     const text = await readSourceAsync(join(REPO, "src/main/handoff/service.ts"));
     assert.equal((text.match(/\.startedTurns\(/g) ?? []).length, 1);
-    assert.match(text, /answer = await this\.deps\.cloud\.startedTurns\(refOf\(record\)\);/);
+    assert.match(text, /answer = await this\.deps\.cloud\.startedTurns\(refOf\(record\), sending\.requestId\);/);
     assert.equal((text.match(/\bjudgeStart\(/g) ?? []).length, 2, "定义一处、调用一处");
     assert.match(text, /const verdict = judgeStart\(answer, sending, now - sending\.at\);/);
     const from = text.indexOf("export function judgeStart(");

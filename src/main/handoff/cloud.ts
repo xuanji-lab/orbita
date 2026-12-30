@@ -40,9 +40,9 @@ export function realHandoffCloud(deps: {
       await workspaces();
       return deps.chat.turnOutcome(ref, turnId);
     },
-    startedTurns: async (ref) => {
+    startedTurns: async (ref, requestId) => {
       await workspaces();
-      return deps.chat.turnStarts(ref);
+      return deps.chat.turnStarts(ref, requestId);
     },
   };
 }

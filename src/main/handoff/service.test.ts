@@ -1491,6 +1491,40 @@ describe("发出去了、说不准起没起来：三种回答不折在一起", (
     assert.equal((await svc.views(PARENT))[0]?.failure?.code, "not-started");
   });
 
+  it("回答被上限裁过、窗口没盖到发出的时候、里面没有这一笔：第一问、第二问都说不准，满 10 分钟以 unconfirmed 收尾，一直不判没起来", async () => {
+    const svc = service();
+    await lostStart(svc);
+    const started = clock;
+    const codes: (string | undefined)[] = [];
+    for (const step of [HANDOFF_SENDING_GRACE_MS / 2, HANDOFF_SENDING_GRACE_MS * 2, HANDOFF_UNCONFIRMED_MS]) {
+      clock = started + step;
+      cloud.ledgerAnswer = listed({ windowAge: 1_000 });
+      await svc.checkAll(true);
+      codes.push((await svc.views(PARENT))[0]?.failure?.code);
+    }
+    assert.deepEqual(codes, [undefined, undefined, "unconfirmed"]);
+    assert.match((await svc.views(PARENT))[0]?.failure?.detail ?? "", /does not reach back to when this was sent/);
+  });
+
+  it("新交接、认不出请求 id 的回答：窗口没盖到发出的时候，列出来的第一轮不一定是这条会话的第一轮——两问都说不准、不认它；盖到了照常认", async () => {
+    const svc = service();
+    await lostStart(svc);
+    const someone = { turnId: "0123456789ab", notStarted: null, requestId: null };
+    const stored = async (): Promise<{ sending?: unknown; turnId?: string } | undefined> =>
+      (JSON.parse(await readFile(join(dir, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; turnId?: string }[] }).handoffs[0];
+    for (const step of [HANDOFF_SENDING_GRACE_MS / 2, HANDOFF_SENDING_GRACE_MS * 2]) {
+      clock += step;
+      cloud.ledgerAnswer = listed({ requestIds: false, turns: [someone], windowAge: 30_000 });
+      await svc.checkAll(true);
+      assert.equal((await svc.views(PARENT))[0]?.state, "running");
+      assert.notEqual((await stored())?.sending, undefined, "没把窗口里的第一轮认成这一笔的");
+    }
+    cloud.ledgerAnswer = listed({ requestIds: false, turns: [someone], windowAge: HANDOFF_SENDING_GRACE_MS * 10 });
+    await svc.checkAll(true);
+    assert.equal((await stored())?.sending, undefined);
+    assert.equal((await stored())?.turnId, someone.turnId);
+  });
+
   it("那边说不准（unknown / 老助手）：一直留着、不删，每笔单独退避；发出去满 10 分钟（假钟）以 unconfirmed 收尾，说那边可能跑了", async () => {
     const svc = service();
     await lostStart(svc);

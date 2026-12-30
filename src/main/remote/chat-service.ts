@@ -188,7 +188,8 @@ type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "of
  * turns：账本里这条会话的 start（旧 → 新）；notStarted = 记了 start、却没走到起 claude / 执行器（原因原文）。
  * attempts：发出去了、账本里还没有 start 的那几次，age = 那边的钟上过了多久（毫秒，跟本机的钟不比时刻、只比时长）；
  * failed = 那边确知它起不来了；started = 账本里没有它的 start 行（坏了），可包装进程已经起来了（.started 在、或 pid 还活着），turnId 就是那一轮。
- * windowAge：账本太大、只读了尾部时，尾部最早那一笔距今多久；读全了是 null。
+ * windowAge：比它年轻的都看过了（毫秒，那边的钟）；全看过了是 null。账本只读了尾部、轮数或 attempts 到了上限都把它压低；
+ * 问的时候带了请求 id，带着它的那一轮不受轮数上限。助手没说 windowAll（它的上限不算进 windowAge）：当 0，什么都不算看全。
  * exhaustive = false：列出来的里没有，不等于没起过（老助手）。
  * requestIds = 这个助手把发送带来的请求 id 记进 start 行（turns / attempts 的 requestId）；false = 老助手，哪一轮属于哪一笔认不出
  */
@@ -234,7 +235,7 @@ function parseTurnStarts(data: unknown): TurnStarts {
       started: field(raw, "started") === true,
     });
   }
-  return { kind: "listed", turns, attempts, windowAge, exhaustive: true, requestIds: Reflect.get(data, "requestIds") === true };
+  return { kind: "listed", turns, attempts, windowAge: Reflect.get(data, "windowAll") === true ? windowAge : 0, exhaustive: true, requestIds: Reflect.get(data, "requestIds") === true };
 }
 
 /** remote.json 读得清楚（在、是 JSON，或根本没有这个文件）；坏了、读不了是 false */
@@ -1486,14 +1487,14 @@ export class RemoteChatService {
    * 三种回答不折在一起：listed = 问到了；unknown = 问到了助手、它说不准（账本读不了、回的看不懂、老助手找不到会话文件）；
    * unreachable = 没问到；gone = 那台电脑从设置里移走了，再也问不到
    */
-  async turnStarts(ref: RemoteSessionRef): Promise<TurnStarts> {
+  async turnStarts(ref: RemoteSessionRef, requestId?: string): Promise<TurnStarts> {
     if (!(this.deps.interconnect ?? ALWAYS_ON).on()) return { kind: "unreachable", detail: INTERCONNECT_OFF_DETAIL };
     const found = await this.hostFor(ref);
     if ("failure" in found) return found.failure === "gone" ? { kind: "gone", detail: found.detail } : { kind: "unreachable", detail: found.detail };
     const ssh = found.host.ssh;
     try {
       const helperPath = await ensureHelper(this.deps.exec, ssh);
-      return parseTurnStarts(await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "turn-starts", args: { sessionId: ref.sessionId } }, 60_000));
+      return parseTurnStarts(await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "turn-starts", args: { sessionId: ref.sessionId, ...(requestId !== undefined ? { requestId } : {}) } }, 60_000));
     } catch (error) {
       if (error instanceof HelperTransportError) return { kind: "unreachable", detail: error.message };
       if (error instanceof HelperCallError && error.code === "unknown-command") return this.transcriptTurns(ssh, ref.sessionId);

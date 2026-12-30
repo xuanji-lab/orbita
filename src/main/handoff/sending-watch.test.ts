@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { access, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { access, appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -377,6 +377,36 @@ describe("回话丢了的交接，按看守的真实节拍问真的助手", { sk
     await b.tick();
     assert.equal((await b.view())?.state, "done");
     assert.deepEqual(childReports(b.events).map((message) => message.kind), ["done"]);
+  });
+
+  test("那边起了、回话丢了；之后同一会话又起了 200 轮（别的设备上发的）：第一问就凭请求 id 认出那一轮，跟到做完照常交回，不判没起来", async () => {
+    const b = (bench = await makeBench("hold"));
+    const { sessionId } = await startLost(b);
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).includes("start"), 10_000, "账本里有 start");
+    const ours = (await readFile(LEDGER(b), "utf8"))
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as { sessionId?: string; kind?: string; turnId?: string })
+      .find((entry) => entry.sessionId === sessionId && entry.kind === "start")?.turnId;
+    assert.ok(ours !== undefined);
+    const later: string[] = [];
+    for (let i = 0; i < 200; i += 1) {
+      const turnId = (0xb00 + i).toString(16).padStart(12, "0");
+      const t = Date.now() + i;
+      later.push(JSON.stringify({ t, sessionId, turnId, kind: "start", by: { id: ME_ID }, cwd: "", title: "" }), JSON.stringify({ t: t + 1, sessionId, turnId, kind: "turn", error: null }));
+    }
+    await appendFile(LEDGER(b), `${later.join("\n")}\n`);
+    await b.tick();
+    const stored = JSON.parse(await readFile(join(b.local, "handoffs.json"), "utf8")) as { handoffs: { sending?: unknown; turnId: string; state: string }[] };
+    assert.equal(stored.handoffs[0]?.sending, undefined, "第一问就认出来了");
+    assert.equal(stored.handoffs[0]?.turnId, ours, "认的是这一笔起的那一轮，不是后来的");
+    assert.equal(stored.handoffs[0]?.state, "running");
+    await writeFile(join(b.rig.home, "release"), "");
+    await waitFor(async () => (await ledgerKinds(b, sessionId)).filter((kind) => kind === "turn").length === 201, 10_000, "那一轮做完");
+    await b.tick();
+    assert.equal((await b.view())?.state, "done");
+    assert.deepEqual(childReports(b.events).map((message) => message.kind), ["done"]);
+    assert.match(childReports(b.events)[0]?.text ?? "", /answer-1/);
   });
 
   test("那边记了 start、claude 起不来：第一问就以「没起来」失败收尾，原因是那边的原话，交回给模型", async () => {
