@@ -653,21 +653,20 @@ def rewrite_authorized(home, drop, spared=frozenset(), add_line=None, edit=None)
 
 
 def write_bytes_atomic(path, data, mode):
+    # 临时文件 + fsync + os.replace；没换成（写、换哪一步失败）就不留临时文件
     temp = path + ".tmp-" + str(os.getpid())
-    out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        write_all(out, data)
-        os.fchmod(out, mode)
-        os.fsync(out)
-    except BaseException:
-        os.close(out)
+        out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
+            write_all(out, data)
+            os.fchmod(out, mode)
+            os.fsync(out)
+        finally:
+            os.close(out)
+        os.replace(temp, path)
+    finally:
+        if os.path.lexists(temp):
             os.unlink(temp)
-        except OSError:
-            pass
-        raise
-    os.close(out)
-    os.replace(temp, path)
 
 
 def cmd_person_remove(args):
@@ -6315,12 +6314,7 @@ def relay_report(home):
 def write_unit(home, text):
     path = relay_unit_path(home)
     os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
-    temp = path + ".tmp-" + str(os.getpid())
-    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), "w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, path)
+    write_bytes_atomic(path, text.encode("utf-8"), 0o644)
 
 
 def relay_systemctl(systemctl, *argv):
@@ -6665,14 +6659,7 @@ def compact_notes(home):
     cut = data.find(b"\n")
     keep = data[cut + 1:] if cut >= 0 else b""
     header = (json.dumps({"v": 1, "kind": "compacted", "at": now_ms()}) + "\n").encode("utf-8")
-    temp = path + ".tmp-" + str(os.getpid())
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        write_all(fd, header + keep)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temp, path)
+    write_bytes_atomic(path, header + keep, 0o600)
 
 
 def append_locked(home, records):
@@ -7107,14 +7094,7 @@ def drop_link_comments(home, link_id, sids, park=frozenset(), owner=None):
             continue
         if raw.strip():
             kept.append(raw)
-    temp = path + ".tmp-" + str(os.getpid())
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        write_all(fd, b"".join(line + b"\n" for line in kept))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temp, path)
+    write_bytes_atomic(path, b"".join(line + b"\n" for line in kept), 0o600)
     return mine
 
 

@@ -532,3 +532,61 @@ describe("助手：整份写 JSON 时换不上去，不留 .tmp-<pid>", { skip: 
     assert.equal(ok(await run("mirror-link", link))["created"], true);
   });
 });
+
+describe("助手：临时文件 + 换上的写法，换不上时不留 .tmp-<pid>（一处：write_bytes_atomic）", { skip: POSIX_ONLY }, () => {
+  test("write_bytes_atomic、write_unit、compact_notes、drop_link_comments：os.replace 失败时都抛出、原件不动、没有临时文件", async () => {
+    const script = String.raw`import importlib.util, errno, json, os, sys
+spec = importlib.util.spec_from_file_location("h", sys.argv[1])
+h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+home = os.path.expanduser("~")
+os.makedirs(h.shared_dir(home), exist_ok=True)
+notes = h.notes_path(home)
+with open(notes, "w") as handle:
+    handle.write(json.dumps({"kind": "note", "id": "n1", "link": "lk-0123456789abcdef", "about": "s"}) + "\n")
+plain = os.path.join(home, "plain.txt")
+with open(plain, "w") as handle:
+    handle.write("before")
+real = os.replace
+def failing(src, dst, *args, **kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+os.replace = failing
+out = {}
+for name, call in [("write_bytes_atomic", lambda: h.write_bytes_atomic(plain, b"after", 0o600)),
+                   ("write_unit", lambda: h.write_unit(home, "[Unit]\n")),
+                   ("compact_notes", lambda: h.compact_notes(home)),
+                   ("drop_link_comments", lambda: h.drop_link_comments(home, "lk-0123456789abcdef", None))]:
+    try:
+        call()
+        out[name] = "returned"
+    except OSError:
+        out[name] = "raised"
+os.replace = real
+temps = []
+for root, dirs, files in os.walk(home):
+    temps += [name for name in files if ".tmp-" in name]
+out["temps"] = temps
+out["plain"] = open(plain).read()
+print(json.dumps(out))
+`;
+    const out = await new Promise<string>((resolve, reject) => {
+      const child = spawn("python3", ["-c", script, helperPath], { env: { PATH: "/usr/bin:/bin", HOME: home } });
+      let text = "";
+      child.stdout.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", () => resolve(text.trim()));
+    });
+    assert.deepEqual(JSON.parse(out), { write_bytes_atomic: "raised", write_unit: "raised", compact_notes: "raised", drop_link_comments: "raised", temps: [], plain: "before" });
+  });
+
+  test("守卫：.tmp-<pid> 这种临时文件名只在那几个会清理它的写法里拼", () => {
+    const owners: string[] = [];
+    let current = "";
+    for (const line of HELPER_SOURCE.split("\n")) {
+      const head = /^def ([a-z_0-9]+)\(/.exec(line);
+      if (head !== null) current = head[1] ?? "";
+      if (line.includes('".tmp-" + str(os.getpid())')) owners.push(current);
+    }
+    assert.deepEqual(owners.sort(), ["note_wrapper", "write_bytes_atomic", "write_json_file", "write_private_json"]);
+  });
+});
