@@ -5,11 +5,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { runnerPackage, testProvider } from "./agent-test-rig.ts";
 import { startAgentTurn } from "./agent-turns.ts";
+import { HELPER_SOURCE } from "./helper.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { NO_NOTES } from "./notes.ts";
@@ -261,6 +263,58 @@ describe("包装进程报到晚于起回合那一等（账本锁着）", { skip:
     }
   });
 
+  test("报到了、或留了 .err，包装进程却一直不退、也不换掉早记的 .pid：等到起回合那一等的时候就回（报到了 = 起了、回合 id 照回；.err = start-failed，不说没起来）；交轮次内容失败后那一等同样有时候", async () => {
+    const root = await mkdtemp(join(tmpdir(), "orbita-settle-"));
+    try {
+      const helper = join(root, "helper.py");
+      await writeFile(helper, HELPER_SOURCE);
+      const script = [
+        "import importlib.util, json, os, subprocess, sys, time",
+        "spec = importlib.util.spec_from_file_location('h', sys.argv[1])",
+        "h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)",
+        "runs = sys.argv[2]; os.makedirs(runs, exist_ok=True)",
+        "class Lingering:",
+        "    def __init__(self):",
+        "        done = subprocess.Popen(['true']); done.wait()",
+        "        self.pid = done.pid",
+        "    def poll(self):",
+        "        return None",
+        "def early(turn_id, proc):",
+        "    with open(os.path.join(runs, turn_id + '.pid'), 'w') as handle:",
+        "        json.dump({'pid': proc.pid, 'pgid': proc.pid, 'turnId': turn_id}, handle)",
+        "def answer(turn_id, proc, wait):",
+        "    try:",
+        "        return h.await_turn_start(runs, 'x' * 36, turn_id, proc, wait)",
+        "    except h.HelperError as error:",
+        "        return error.code",
+        "out = {}",
+        "started = Lingering(); early('0000000000a1', started)",
+        "open(os.path.join(runs, '0000000000a1.started'), 'w').close()",
+        "out['started'] = answer('0000000000a1', started, 0)",
+        "failed = Lingering(); early('0000000000a2', failed)",
+        "open(os.path.join(runs, '0000000000a2.err'), 'w').write('claude not found')",
+        "out['err'] = answer('0000000000a2', failed, 0)",
+        "out['wrapperGone'] = h.wrapper_gone_or_started(runs, '0000000000a3', Lingering(), time.time())",
+        "print(json.dumps(out))",
+      ].join("\n");
+      const out = await new Promise<string>((resolve, reject) => {
+        const child = spawn("python3", ["-c", script, helper, join(root, "runs")], { env: { HOME: join(root, "home"), PATH: "/usr/bin:/bin" } });
+        let text = "";
+        const watchdog = setTimeout(() => child.kill("SIGKILL"), 15_000);
+        child.stdout.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", () => {
+          clearTimeout(watchdog);
+          resolve(text.trim());
+        });
+      });
+      assert.ok(out !== "", "the helper answered instead of waiting with no deadline");
+      assert.deepEqual(JSON.parse(out), { started: { started: true, turnId: "0000000000a1" }, err: "start-failed", wrapperGone: false });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("报到之前就停：停得下（包装进程整组停掉），claude 一次都没跑，放开后也不再起来", async () => {
     const bench = await makeBench("fake");
     const lock = await holdLedgerLock(bench.rig.home);
@@ -370,4 +424,37 @@ describe("包装进程报到晚于起回合那一等（账本锁着）", { skip:
       await bench.rig.cleanup();
     }
   });
+});
+
+/** 起回合那一路回话之前的每个等待循环都有时候：时候从 await_turn_start 的那一等（或交轮次内容的那一等）来 */
+const TURN_START_PATH = ["cmd_start", "cmd_agent_start", "await_turn_start", "settle_wrapper_record", "wrapper_gone_or_started", "write_to_pipe", "note_wrapper", "forget_dead_wrapper"];
+
+test("守卫：起回合那一路的 while 循环都看着 deadline", () => {
+  const bodies = new Map<string, string[]>();
+  let current: string[] | null = null;
+  for (const line of HELPER_SOURCE.split("\n")) {
+    const head = /^def ([a-z_0-9]+)\(/.exec(line);
+    if (head !== null) {
+      current = [];
+      bodies.set(head[1] ?? "", current);
+    } else if (/^\S/.test(line)) current = null;
+    else current?.push(line);
+  }
+  const loose: string[] = [];
+  for (const name of TURN_START_PATH) {
+    const body = bodies.get(name);
+    assert.ok(body !== undefined, name);
+    body.forEach((line, index) => {
+      const loop = /^(\s*)while\b/.exec(line);
+      if (loop === null) return;
+      const indent = (loop[1] ?? "").length;
+      const inside = [line];
+      for (const next of body.slice(index + 1)) {
+        if (next.trim() !== "" && next.search(/\S/) <= indent) break;
+        inside.push(next);
+      }
+      if (!/deadline/.test(inside.join("\n"))) loose.push(`${name}: ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(loose, []);
 });
