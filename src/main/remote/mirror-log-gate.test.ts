@@ -35,6 +35,7 @@ const S1 = "11111111-1111-4111-8111-111111111111";
 const S2 = "22222222-2222-4222-8222-222222222222";
 const S3 = "33333333-3333-4333-8333-333333333333";
 const KID = "44444444-4444-4444-8444-444444444444";
+const KID2 = "55555555-5555-4555-8555-555555555555";
 const UNRELATED = "99999999-9999-4999-8999-999999999999";
 
 const HEARTBEAT_MS = 999_000;
@@ -243,6 +244,8 @@ let views: CloudLinkView[] = [];
 let store: SessionStore;
 let digests: StatusDigestStore;
 let mirror: MirrorService;
+/** 算产出之前先跑它（在闸之后、读摘要之前）：把「闸看过之后日志才变」摆在确定的一刻 */
+let beforeOutputs: ((owner: SessionMeta) => Promise<void>) | null = null;
 
 function meta(id: string, workspaceId: string | null, patch: Partial<SessionMeta> = {}): SessionMeta {
   return {
@@ -355,8 +358,9 @@ async function boot(tuning: Partial<MirrorTuning> = TUNING): Promise<void> {
         (handle as Timer).live = false;
       },
     },
-    outputs: (owner) =>
-      localOutputs(
+    outputs: async (owner) => {
+      await beforeOutputs?.(owner);
+      return localOutputs(
         localOutputsDeps(
           own,
           async (id) => childSessions(await sessions.list(), id),
@@ -364,7 +368,8 @@ async function boot(tuning: Partial<MirrorTuning> = TUNING): Promise<void> {
           async () => (await sessions.unreadableMetas()).size > 0,
         ),
         owner,
-      ),
+      );
+    },
     tuning,
   });
   store = sessions;
@@ -401,6 +406,7 @@ beforeEach(async () => {
   cloud = new FakeCloud();
   clock = 1_000_000;
   views = [];
+  beforeOutputs = null;
   await boot();
 });
 
@@ -568,6 +574,144 @@ describe("这一轮 plan 没轮到它（待传的多过一轮推得完的）：�
     assert.ok(await inSync(S1), "the copy caught up");
     assert.deepEqual(cloud.names(S1), ["late.md", "report.md"], "the outputs caught up, the old one kept");
     assert.equal(view()?.unreadableLogs, undefined, "no longer named");
+  });
+});
+
+describe("没有证据说产出没了，那边清单里记着的就一项不少：日志 0 字节 / 不在、过去的长度不知道", () => {
+  /** S1 有 own.md；子会话 KID 有 kid.md、KID2 有 kid2.md；都传上去了，摘要落了盘 */
+  async function family(): Promise<void> {
+    await store.ensureSession(meta(S1, WS_SHARED));
+    await store.record(S1, said("父"));
+    await output(S1, "own.md", "own");
+    await store.ensureSession(meta(KID, WS_SHARED, { parentId: S1, title: "子一" }));
+    await store.record(KID, said("子"));
+    await output(KID, "kid.md", "kid");
+    await store.ensureSession(meta(KID2, WS_SHARED, { parentId: S1, title: "子二" }));
+    await store.record(KID2, said("子二"));
+    await output(KID2, "kid2.md", "kid2");
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("shared");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "kid2.md", "own.md"]);
+    await digests.flush();
+  }
+  const statusOf = (id: string): string => join(sessionsDir, `${id}.status.json`);
+  const statuses: readonly (readonly [string, (id: string) => Promise<void>])[] = [
+    ["status.json 不在", async (id) => rm(statusOf(id), { force: true })],
+    ["status.json 坏了（不是 JSON）", async (id) => writeFile(statusOf(id), "{not json")],
+    ["status.json 记着的偏移是 0", async (id) => writeFile(statusOf(id), JSON.stringify({ ...(JSON.parse(await readFile(statusOf(id), "utf8")) as object), logOffset: 0 }))],
+    ["status.json 记着它有过内容", async () => undefined],
+  ];
+  const breaks: readonly (readonly [string, (id: string) => Promise<void>])[] = [
+    ["日志被截成 0 字节", async (id) => writeFile(logOf(id), "")],
+    ["日志不在了（meta 还在）", async (id) => rm(logOf(id))],
+  ];
+  /** 父会话的 meta 变了、立即同步，各一轮；每一轮都不发少了一项的清单，那边一个字节不变 */
+  async function rounds(before: string, what: string): Promise<void> {
+    const triggers: readonly (readonly [string, () => Promise<void>])[] = [
+      ["父会话的 meta 变了", async () => store.setPinned(S1, true)],
+      ["立即同步", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
+      ["再立即同步一次", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
+    ];
+    for (const [how, trigger] of triggers) {
+      const since = cloud.requests.length;
+      await trigger();
+      await settle(`${what} · ${how}`);
+      const sets = cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-files-set");
+      assert.deepEqual(sets.map((sent) => JSON.stringify(sent.args["files"])), [], `${what} · ${how}: no outputs index written`);
+      assert.equal(cloud.snapshot(S1), before, `${what} · ${how}: the parent's copy, index and blobs are byte for byte as they were`);
+    }
+  }
+  /** 日志放回来、子会话又写了一份：不点、不重启，心跳到了再试的点那一轮就传上去 */
+  async function repaired(id: string, content: Buffer, name: string): Promise<void> {
+    await writeFile(logOf(id), content);
+    const path = join(work, name);
+    await writeFile(path, name);
+    await writeFile(logOf(id), Buffer.concat([content, Buffer.from(wrote(path).map((record) => `${JSON.stringify(record)}\n`).join(""))]));
+    clock += RETRY_MS;
+    heartbeat();
+    await settle("after the repair");
+    assert.ok(cloud.names(S1).includes(name), `the new output is uploaded by the heartbeat's retry (${cloud.names(S1).join(",")})`);
+  }
+
+  for (const [broken, breakLog] of breaks) for (const [status, spoil] of statuses) {
+    if (broken === "日志不在了（meta 还在）" && status !== "status.json 不在") continue;
+    test(`子会话 · ${broken} · ${status} · 重启之后：父会话的清单里记在它名下的一项不少，另一个子会话的照旧；再来一次一样；日志回来后心跳那一轮照常传`, async () => {
+      await family();
+      const content = await readFile(logOf(KID));
+      const before = cloud.snapshot(S1);
+      await shutdown();
+      await spoil(KID);
+      await breakLog(KID);
+      await boot();
+      await rounds(before, `${broken} · ${status}`);
+      await repaired(KID, content, "kid-later.md");
+      assert.deepEqual(cloud.names(S1), ["kid-later.md", "kid.md", "kid2.md", "own.md"]);
+    });
+  }
+
+  test("子会话 · 日志被截成 0 字节 · status.json 不在 · 重启之后，另一个子会话写了新的：新的照传，记在它名下的一项不少、留着的次序不变", async () => {
+    await family();
+    const order = (): string[] => ((cloud.files.get(S1) ?? []) as { name: string }[]).map((entry) => entry.name);
+    const was = order();
+    const content = await readFile(logOf(KID));
+    await shutdown();
+    await rm(statusOf(KID));
+    await writeFile(logOf(KID), "");
+    await boot();
+    await output(KID2, "kid2-new.md", "kid2 new");
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("the other child wrote");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "kid2-new.md", "kid2.md", "own.md"]);
+    assert.deepEqual(order().filter((name) => name !== "kid2-new.md"), was, "the entries that stayed keep their order");
+    await repaired(KID, content, "kid-later.md");
+  });
+
+  test("父会话 · 重启后（status.json 不在）第一轮：闸看过之后、算产出之前它的日志被截成 0 字节，摘要不知道它的过去：不发空清单，那边一个字节不变；下一轮由闸点名；日志回来后照常", async () => {
+    await family();
+    const content = await readFile(logOf(S1));
+    const before = cloud.snapshot(S1);
+    await shutdown();
+    await rm(statusOf(S1));
+    beforeOutputs = async (owner) => {
+      if (owner.id !== S1 || beforeOutputs === null) return;
+      beforeOutputs = null;
+      await writeFile(logOf(S1), "");
+    };
+    const since = cloud.requests.length;
+    await boot();
+    assert.equal(beforeOutputs, null, "the log was truncated between the gate and the outputs");
+    assert.deepEqual(cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-files-set").map((sent) => JSON.stringify(sent.args["files"])), [], "no outputs index written");
+    assert.equal(JSON.stringify(cloud.files.get(S1)), JSON.stringify(JSON.parse(before).files), "the index is as it was");
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("next round");
+    assert.deepEqual(view()?.unreadableLogs, [S1], "the gate names it now");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "kid2.md", "own.md"]);
+    await writeFile(logOf(S1), content);
+    clock += RETRY_MS;
+    heartbeat();
+    await settle("after the repair");
+    assert.equal(view()?.unreadableLogs, undefined);
+    assert.deepEqual(cloud.names(S1), ["kid.md", "kid2.md", "own.md"]);
+  });
+
+  test("老实的新子会话（日志 0 字节、那边清单里没有它名下的）：什么都不多发，父会话删掉的产出照常从清单里去掉，不算读不出来", async () => {
+    await family();
+    const KID3 = "66666666-6666-4666-8666-666666666666";
+    await store.ensureSession(meta(KID3, WS_SHARED, { parentId: S1, title: "子三" }));
+    await writeFile(logOf(KID3), "");
+    await rm(join(work, "own.md"));
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("own.md removed");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "kid2.md"], "the parent's removed output is dropped");
+    const warned = (): number => (console.warn as unknown as ReturnType<typeof mock.fn>).mock.calls.filter((call) => String(call.arguments[0]).includes("产出")).length;
+    const before = warned();
+    const since = cloud.requests.length;
+    clock += RETRY_MS;
+    heartbeat();
+    await settle("a heartbeat later");
+    assert.deepEqual(cloud.requests.slice(since).map((sent) => sent.cmd).filter((cmd) => cmd.startsWith("mirror-file")), [], "nothing retried for it");
+    assert.equal(warned(), before, "not reported as outputs that could not be read");
+    assert.equal(warned(), 0);
   });
 });
 

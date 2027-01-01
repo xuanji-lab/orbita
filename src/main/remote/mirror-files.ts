@@ -17,7 +17,7 @@ import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, parseMirrorFilesIndex, type Mi
 import { remoteOutputKindOf, REMOTE_OUTPUT_CHUNK_BYTES, type RemoteOutputKind } from "../../shared/remote-outputs.ts";
 import { digestOutputs, type StatusDigestState, type StatusOutputKind } from "../../shared/status-digest.ts";
 import type { SessionMeta } from "../../shared/session.ts";
-import type { StatusDigestStore } from "../session/status-digest.ts";
+import type { OutputDigest, StatusDigestStore } from "../session/status-digest.ts";
 
 export interface ReadableOutput {
   id: string;
@@ -40,11 +40,23 @@ export interface MissingOutput {
   missing: "known" | "unknown";
 }
 
-export type LocalOutput = ReadableOutput | MissingOutput;
+/**
+ * 这条会话（by = 子会话标题；null = 这条会话自己）的日志一条完整的记录都没有（outputDigests 的 "blank"）：
+ * 说明不了它记在 index 里的产出没了——那几项原样留着、次序不变；index 里没有它名下的，就什么都不多做
+ */
+export interface BlankLogOutput {
+  id: typeof BLANK_LOG_ID;
+  missing: "blank";
+  by: string | null;
+}
+
+export const BLANK_LOG_ID = "blank-log";
+
+export type LocalOutput = ReadableOutput | MissingOutput | BlankLogOutput;
 
 export interface LocalOutputsDeps {
-  /** null = 会话没了；"unknown" = 此刻读不出它的日志（StatusDigestStore.outputDigests） */
-  digests: (ids: readonly string[]) => Promise<Record<string, StatusDigestState | null | "unknown">>;
+  /** StatusDigestStore.outputDigests 的回答 */
+  digests: (ids: readonly string[]) => Promise<Record<string, OutputDigest>>;
   /** 这条会话的直接子会话 */
   children: (id: string) => Promise<readonly SessionMeta[]>;
   /** 这条会话能读的根（文件面板的白名单） */
@@ -121,9 +133,10 @@ export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): P
   if (digests[meta.id] === "unknown") return [DIGEST_UNKNOWN];
   // 子会话的摘要读不出来：自己的与读得出来的子会话照列（新的、改了的照传），末尾的 DIGEST_UNKNOWN 让 index 里没列到的一项都不少
   if (kids.some((kid) => digests[kid.id] === "unknown")) tail.push(DIGEST_UNKNOWN);
-  const candidates: { path: string; kind: Exclude<StatusOutputKind, "board">; by: string | null; cwd: string }[] = [];
-  const add = (digest: StatusDigestState | null | "unknown" | undefined, by: string | null, cwd: string): void => {
-    if (digest === null || digest === undefined || digest === "unknown") return;
+  const candidates: ({ path: string; kind: Exclude<StatusOutputKind, "board">; by: string | null; cwd: string } | BlankLogOutput)[] = [];
+  const add = (digest: OutputDigest | undefined, by: string | null, cwd: string): void => {
+    if (digest === "blank") candidates.push({ id: BLANK_LOG_ID, missing: "blank", by });
+    if (digest === null || digest === undefined || digest === "unknown" || digest === "blank") return;
     for (const output of digestOutputs(digest)) if (output.kind !== "board") candidates.push({ path: output.path, kind: output.kind, by, cwd });
   };
   add(digests[meta.id], null, meta.cwd);
@@ -142,6 +155,10 @@ export async function localOutputs(deps: LocalOutputsDeps, meta: SessionMeta): P
   const seen = new Set<string>();
   let slots = 0;
   for (const candidate of candidates) {
+    if ("missing" in candidate) {
+      out.push(candidate);
+      continue;
+    }
     const absolute = isAbsolute(candidate.path) ? candidate.path : resolve(candidate.cwd, candidate.path);
     let output: LocalOutput;
     try {
@@ -223,7 +240,8 @@ export async function syncSessionFiles(input: {
   const childrenUnsure = local.some((file) => file.id === CHILDREN_UNKNOWN.id);
   const unsure = local.some((file) => file.missing === "unknown" && file.id !== CHILDREN_UNKNOWN.id && !cloudIds.has(file.id));
   const listed = new Set(local.flatMap((file) => (file.missing === "known" || file.id === CHILDREN_UNKNOWN.id ? [] : [file.id])));
-  const staying = (cloud?.files ?? []).filter((entry) => !known.has(entry.id) && (listed.has(entry.id) || unsure || (childrenUnsure && entry.by !== null))).length;
+  const blank = new Set(local.flatMap((file) => (file.missing === "blank" ? [file.by] : [])));
+  const staying = (cloud?.files ?? []).filter((entry) => !known.has(entry.id) && (listed.has(entry.id) || unsure || (childrenUnsure && entry.by !== null) || blank.has(entry.by))).length;
   let room = MIRROR_FILES_MAX - staying;
   let leftOut = 0;
   let skipped = 0;
@@ -238,6 +256,17 @@ export async function syncSessionFiles(input: {
   const present = new Set((cloud?.files ?? []).flatMap((entry) => (entry.sha256 === null ? [] : [entry.sha256])));
   let uploaded = 0;
   for (const file of local) {
+    if (file.missing === "blank") {
+      let held = false;
+      for (const entry of cloud?.files ?? []) {
+        if (entry.by !== file.by || placed.has(entry.id) || known.has(entry.id)) continue;
+        entries.push(entry);
+        placed.add(entry.id);
+        held = true;
+      }
+      if (held) skipped += 1;
+      continue;
+    }
     if (file.missing !== undefined) {
       if (file.missing === "unknown" && file.id !== CHILDREN_UNKNOWN.id) keepPrevious(file.id);
       continue;
