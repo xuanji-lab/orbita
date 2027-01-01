@@ -1,7 +1,8 @@
 /**
  * 跑真的 runtime.ts：node-pty、node:child_process 与 parentPort 换成替身。
  * runtime.ts 里用到 pty.pid 的只有两处：created 里报给主进程（替身的数，只比一比），Windows 上交给 taskkill（替身记下来，不跑）。
- * POSIX 上杀终端只调 pty.kill()（替身），不对 pid 发信号。平台由测试换，不看跑在哪
+ * POSIX 上杀终端只调 pty.kill()（替身），不对 pid 发信号。平台由测试换，不看跑在哪。
+ * 替身同真的 WindowsTerminal 一样带一个 _agent，进程死了它的 exitCode 先有，exit 事件后来
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import * as childProcess from "node:child_process";
@@ -17,6 +18,10 @@ interface FakePty {
   killed: boolean;
   /** pty.kill() 被调了几次 */
   kills: number;
+  /** _agent.exitCode：进程死了、exit 事件还没来时就有 */
+  exitCode: unknown;
+  /** _agent 的样子：同 node-pty 1.1.0 的、没有这个字段的、一读就抛错的 */
+  agent: "node-pty" | "none" | "throws";
   data: (text: string) => void;
   exit: (code: number) => void;
 }
@@ -32,6 +37,8 @@ function fakeSpawn(): unknown {
     dead: [],
     killed: false,
     kills: 0,
+    exitCode: undefined,
+    agent: "node-pty",
     data: (text) => onData(text),
     exit: (code) => {
       fake.killed = true;
@@ -39,7 +46,16 @@ function fakeSpawn(): unknown {
     },
   };
   ptys.push(fake);
+  const agent = {
+    get exitCode(): unknown {
+      if (fake.agent === "throws") throw new Error("agent gone");
+      return fake.exitCode;
+    },
+  };
   return {
+    get _agent() {
+      return fake.agent === "none" ? undefined : agent;
+    },
     pid: fake.pid,
     write: (text: string) => {
       (fake.killed ? fake.dead : fake.writes).push(text);
@@ -164,6 +180,48 @@ describe("runtime：PTY 已经退出、输出还没排空时再杀", () => {
         asPlatform(platform, () => send(how === "kill" ? { type: "kill", terminalId: id } : { type: "shutdown" }));
         deepStrictEqual(spawned, []);
         strictEqual(pty.kills, 0);
+      });
+    }
+  }
+});
+
+describe("runtime：进程已经死了、exit 事件还没来时再杀", () => {
+  for (const platform of ["linux", "darwin", "win32"] as const) {
+    for (const how of ["kill", "shutdown"] as const) {
+      for (const code of [0, 1]) {
+        it(`${platform} · 退出码 ${String(code)} 已经有了、没发 exit，再 ${how}：不起 taskkill，也不调 pty.kill()`, () => {
+          send({ type: "shutdown" });
+          spawned.length = 0;
+          const { id, pty } = open();
+          pty.data("bye");
+          pty.exitCode = code;
+          asPlatform(platform, () => send(how === "kill" ? { type: "kill", terminalId: id } : { type: "shutdown" }));
+          deepStrictEqual(spawned, []);
+          strictEqual(pty.kills, 0);
+        });
+      }
+    }
+  }
+});
+
+describe("runtime：读不到退出码，照活着的杀", () => {
+  const shapes = [
+    ["没有 _agent", (pty: FakePty) => (pty.agent = "none")],
+    ["exitCode 不是数", (pty: FakePty) => (pty.exitCode = null)],
+    ["一读就抛错", (pty: FakePty) => (pty.agent = "throws")],
+  ] as const;
+  for (const [label, shape] of shapes) {
+    for (const how of ["kill", "shutdown"] as const) {
+      it(`win32 · ${label}，${how}：起一次 taskkill、调一次 pty.kill()`, () => {
+        send({ type: "shutdown" });
+        spawned.length = 0;
+        posted.length = 0;
+        const { id, pty } = open();
+        shape(pty);
+        asPlatform("win32", () => send(how === "kill" ? { type: "kill", terminalId: id } : { type: "shutdown" }));
+        deepStrictEqual(spawned, [taskkill(pty.pid)]);
+        strictEqual(pty.kills, 1);
+        if (how === "shutdown") ok(posted.some((message) => (message as { type?: string }).type === "stopped"));
       });
     }
   }
