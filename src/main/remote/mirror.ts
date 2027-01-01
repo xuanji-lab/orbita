@@ -264,14 +264,14 @@ const MIRROR_TRANSFORM_REV = 3;
 /** null = 本地日志此刻不在或读不出来（系统报的任何读错），扫不了：这一条留到下一轮再扫。程序错照抛 */
 async function logReadsOtherSession(path: string, bytes: number): Promise<boolean | null> {
   if (bytes <= 0) return false;
-  let stream: ReturnType<typeof streamOf>;
+  let stream: Awaited<ReturnType<typeof streamOf>>;
   try {
     const file = await openRegularFile(path);
     if (isEmptiedLog(file.size, bytes)) {
       await file.handle.close();
       return null;
     }
-    stream = streamOf(path, file, { start: 0, end: bytes - 1, encoding: "utf8" });
+    stream = await streamOf(path, file, { start: 0, end: bytes - 1, encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of lines) {
       if (readsOtherSession(line)) {

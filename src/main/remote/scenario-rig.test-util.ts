@@ -17,7 +17,7 @@ import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
 import { digestOutputs, type StatusDigestState } from "../../shared/status-digest.ts";
 import { keepTakenBack } from "../comments/carry.ts";
 import { LocalCommentStore } from "../comments/local-store.ts";
-import { StatusDigestStore } from "../session/status-digest.ts";
+import { StatusDigestStore, type OutputDigest } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
 import { loadRemoteConfig } from "./config.ts";
 import { createInterconnectSwitch, gateExecutor, type InterconnectSwitchControl } from "./interconnect-switch.ts";
@@ -55,8 +55,8 @@ function traceArgs(sent: SentRequest): string {
   return "";
 }
 
-function traceDigest(digest: StatusDigestState | null | "unknown" | undefined): string {
-  if (digest === null || digest === undefined || digest === "unknown") return String(digest);
+function traceDigest(digest: OutputDigest | undefined): string {
+  if (digest === null || digest === undefined || digest === "unknown" || digest === "blank") return String(digest);
   return `r${String(digest.meta.records)}[${digestOutputs(digest).map((output) => output.path.split("/").pop() ?? "").join(",")}]`;
 }
 

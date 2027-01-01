@@ -31,7 +31,7 @@
  * **纯模块**：不 import electron，可被 `node --test` 直接测。
  */
 import { createHash } from "node:crypto";
-import { rm, stat } from "node:fs/promises";
+import { lstat, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { headStringField, scanJsonlLines, timeSlicer } from "../jsonl-scan.ts";
@@ -89,6 +89,9 @@ interface Entry {
   /** 这份日志见过的最大字节数（装载、补扫、播种推进到的偏移）：读失败打回没装载过时也不丢；日志整份换掉（invalidate）也不清：换上的至少有一个换行，之后见到 0 字节同样是被截空 */
   knownBytes: number;
 }
+
+/** outputDigests 对一条会话的回答 */
+export type OutputDigest = StatusDigestState | null | "unknown" | "blank";
 
 /** 盘上形状（sessions/<id>.status.json） */
 interface StatusFile {
@@ -209,11 +212,12 @@ export class StatusDigestStore {
   }
 
   /**
-   * 给上传产出用的三态：摘要；null = 会话没了（meta 与日志都不在）；"unknown" = 此刻读不出日志（meta 还在、日志暂时不在，
-   * 或读的时候出错）——不知道它有哪些产出，不是「没有产出」
+   * 给上传产出用的：摘要；null = 会话没了（meta 与日志都不在）；"unknown" = 此刻读不出日志（meta 还在、日志暂时不在，
+   * 或读的时候出错）——不知道它有哪些产出，不是「没有产出」；"blank" = 日志在、读得出，却一条完整的记录都没有——
+   * 新会话是这样，被截空、过去又无从知道的也是这样，说明不了记着的产出没了
    */
-  async outputDigests(ids: readonly string[]): Promise<Record<string, StatusDigestState | null | "unknown">> {
-    const out: Record<string, StatusDigestState | null | "unknown"> = {};
+  async outputDigests(ids: readonly string[]): Promise<Record<string, OutputDigest>> {
+    const out: Record<string, OutputDigest> = {};
     await Promise.all(
       ids.map(async (id) => {
         if (!isSessionId(id)) {
@@ -230,6 +234,7 @@ export class StatusDigestStore {
         const entry = this.entries.get(id);
         if (entry === undefined) out[id] = null;
         else if (entry.logEmptied) out[id] = "unknown";
+        else if (!entry.logMissing && entry.logOffset === 0) out[id] = "blank";
         else if (!entry.logMissing) out[id] = entry.state;
         else out[id] = (await this.gone(id)) ? null : "unknown";
       }),
@@ -289,11 +294,11 @@ export class StatusDigestStore {
     );
   }
 
-  /** 只有会话目录读得了、meta 与日志的 stat 都是 ENOENT 才算没了；别的错（ELOOP、EACCES……）、整个目录不见了都是不知道 */
+  /** 只有会话目录读得了、meta 与日志的 lstat 都是 ENOENT 才算没了（断了的软链是在、只是读不到）；别的错（ELOOP、EACCES……）、整个目录不见了都是不知道 */
   private async gone(id: string): Promise<boolean> {
     if (!(await isReadableDir(this.dir))) return false;
     for (const path of [join(this.dir, `${id}.meta.json`), this.logPath(id)]) {
-      const absent = await stat(path).then(
+      const absent = await lstat(path).then(
         () => false,
         (cause: unknown) => isNotFound(cause),
       );

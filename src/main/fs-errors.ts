@@ -122,9 +122,14 @@ interface StreamRange {
   encoding?: BufferEncoding;
 }
 
-/** 从已确认是普通文件的句柄流式读（读完或销毁时关句柄）；path 只用于报错 */
-export function streamOf(path: string, file: RegularFile, range: StreamRange = {}): ReadStream {
-  return createReadStream(path, { ...range, fd: file.handle });
+/** 从已确认是普通文件的句柄流式读（读完或销毁时关句柄；流建不起来就在这里关上）；path 只用于报错 */
+export async function streamOf(path: string, file: RegularFile, range: StreamRange = {}): Promise<ReadStream> {
+  try {
+    return createReadStream(path, { ...range, fd: file.handle });
+  } catch (error) {
+    await file.handle.close();
+    throw error;
+  }
 }
 
 /** 流式读一份本地文件：只经 openRegularFile */

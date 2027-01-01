@@ -4,8 +4,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { Readable, type ReadableOptions } from "node:stream";
 import { missingTool } from "../shared/test-env.test-util.ts";
 
 /** 建不了 FIFO 时的跳过原因（Node 没有 mkfifo，用同名命令建） */
@@ -15,7 +17,7 @@ export function makeFifo(path: string): void {
   execFileSync("mkfifo", [path]);
 }
 
-const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof FsPromises;
 const realOpen = fsp.open;
 
 /** 卡在 FIFO 上的读要等到有人打开写的那一头：不等地打开一下放开它，测试进程才退得出来 */
@@ -37,6 +39,27 @@ export async function within<T>(ms: number, what: string, work: Promise<T>): Pro
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * 顶替 createReadStream 的假流：交给它的句柄（options.fd）在流收尾时关上——读完、出错、被销毁都算，
+ * 跟真的 createReadStream 一样
+ */
+export function streamClosingFd(options: unknown, readable: ReadableOptions): Readable {
+  const fd: unknown = typeof options === "object" && options !== null && "fd" in options ? options.fd : undefined;
+  return new Readable({
+    ...readable,
+    destroy(error, callback) {
+      if (typeof fd !== "object" || fd === null || !("close" in fd) || typeof fd.close !== "function") {
+        callback(error);
+        return;
+      }
+      (fd as FileHandle).close().then(
+        () => callback(error),
+        (cause: unknown) => callback(error ?? (cause instanceof Error ? cause : new Error(String(cause)))),
+      );
+    },
+  });
 }
 
 /** openRegularFile 打开本地记录时该带的标志 */
