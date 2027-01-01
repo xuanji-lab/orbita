@@ -785,6 +785,54 @@ describe("日志一条完整的记录都没有的会话（blank）：index 里�
     dir = "";
   });
 
+  /** 父会话的日志 0 字节、没有 status.json（blank）；子会话的日志点了名 kidDocs */
+  async function blankParent(kidDocs: readonly string[]): Promise<LocalOutput[]> {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    const sessions = new SessionStore(dir);
+    await sessions.ensureSession(meta(S, "主"));
+    await sessions.ensureSession(meta(KID, "子", { parentId: S }));
+    await writeFile(join(dir, `${S}.jsonl`), "");
+    await writeFile(join(dir, `${KID}.jsonl`), outputsLog(KID, kidDocs));
+    const deps = localOutputsDeps(new StatusDigestStore(dir), async (id) => (await sessions.list()).filter((entry) => entry.parentId === id), async () => [work]);
+    const local = await localOutputs(deps, meta(S, "主"));
+    assert.deepEqual(local[0], { id: BLANK_LOG_ID, missing: "blank", by: null }, "父会话排在前面，是 blank");
+    return local;
+  }
+  const entryOf = (name: string, by: string | null, size: number): MirrorFilesIndex["files"][number] => ({ id: outputIdOf(join(work, name)), name, kind: "doc", size, mtime: 1, sha256: "a".repeat(64), by });
+  const callRecording = (sets: unknown[][]): FilesSyncCall =>
+    (async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "mirror-files-set") sets.push(args["files"] as unknown[]);
+      return cmd === "mirror-file-put" ? { done: true } : { files: args["files"] };
+    }) as FilesSyncCall;
+
+  test("index 里记在它名下的一份，这一轮子会话在本机写了同一个路径：只出现一次，是本机这一份（子会话名下、新的大小），不是记着的旧样子；它名下别的照留", async () => {
+    await writeFile(join(work, "shared.md"), "子会话重写了这一份");
+    const local = await blankParent([join(work, "shared.md")]);
+    const cloud: MirrorFilesIndex = { v: 1, files: [entryOf("other.md", null, 5), entryOf("shared.md", null, 3)] };
+    for (const round of [1, 2]) {
+      const sets: unknown[][] = [];
+      const result = await syncSessionFiles({ sessionId: S, local, cloud, call: callRecording(sets), budget: 1e9 });
+      const files = result.index?.files ?? [];
+      const shared = files.filter((entry) => entry.name === "shared.md");
+      assert.equal(shared.length, 1, `第 ${String(round)} 次：只一次`);
+      assert.equal(shared[0]?.by, "子", `第 ${String(round)} 次：本机这一份`);
+      assert.equal(shared[0]?.size, Buffer.byteLength("子会话重写了这一份"));
+      assert.notEqual(shared[0]?.sha256, "a".repeat(64));
+      assert.deepEqual(files.map((entry) => entry.name), ["other.md", "shared.md"], `第 ${String(round)} 次`);
+      assert.equal(new Set(files.map((entry) => entry.id)).size, files.length, "id 不重");
+    }
+  });
+
+  test("index 里记在它名下的一份，本机确知不在了（子会话点了名、根里已经没有）：这一份不留，它名下别的照留", async () => {
+    const local = await blankParent([join(work, "gone.md")]);
+    assert.ok(local.some((file) => file.missing === "known" && file.id === outputIdOf(join(work, "gone.md"))), "本机确知不在");
+    const cloud: MirrorFilesIndex = { v: 1, files: [entryOf("other.md", null, 5), entryOf("gone.md", null, 3)] };
+    const sets: unknown[][] = [];
+    const result = await syncSessionFiles({ sessionId: S, local, cloud, call: callRecording(sets), budget: 1e9 });
+    assert.deepEqual(result.index?.files.map((entry) => entry.name), ["other.md"]);
+  });
+
   test(`index 已满 ${String(MIRROR_FILES_MAX)} 项、其中有它名下的：它的那几项占着位置，新的一份这一轮挤不进来（leftOut），index 一项不多一项不少`, async () => {
     dir = await mkdtemp(join(tmpdir(), "orbita-blank-full-"));
     const path = join(dir, "new.md");

@@ -259,7 +259,7 @@ export async function syncSessionFiles(input: {
     if (file.missing === "blank") {
       let held = false;
       for (const entry of cloud?.files ?? []) {
-        if (entry.by !== file.by || placed.has(entry.id) || known.has(entry.id)) continue;
+        if (entry.by !== file.by || placed.has(entry.id) || known.has(entry.id) || listed.has(entry.id)) continue;
         entries.push(entry);
         placed.add(entry.id);
         held = true;
