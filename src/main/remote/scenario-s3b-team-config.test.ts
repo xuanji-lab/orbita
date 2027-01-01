@@ -5,15 +5,17 @@
  */
 import { after, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadRemoteConfig, saveRemoteConfig } from "./config.ts";
+import { MeNames, remoteConfigMeBackend } from "./me-names.ts";
+import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
 import { TeamService } from "./team-service.ts";
-import { POSIX_ONLY, makeTestRig, type TestRig } from "./test-rig.ts";
-import { configUnreadableLines } from "./scenario-rig.test-util.ts";
+import { POSIX_ONLY, makeTestRig, waitFor, type TestRig } from "./test-rig.ts";
+import { FsFaults, HELPER_WAIT_MS, configUnreadableLines } from "./scenario-rig.test-util.ts";
 
 const rigs: TestRig[] = [];
 const dirs: string[] = [];
@@ -194,4 +196,190 @@ describe("S3b · remote.json 读不出来：拒在发出去之前（不经助手
       warned.mock.restore();
     }
   });
+});
+
+/** 一个目录里的每一样：文件的字节（读不了记它的权限位）、软链指向哪、子目录接着往下。用同步的 fs：注入的「打不开」只在 fs/promises 上 */
+function stateOf(root: string, prefix = ""): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of readdirSync(join(root, prefix))) {
+    const rel = prefix === "" ? name : `${prefix}/${name}`;
+    const path = join(root, rel);
+    const info = lstatSync(path);
+    if (info.isSymbolicLink()) out[rel] = `link → ${readlinkSync(path)}`;
+    else if (info.isDirectory()) Object.assign(out, { [rel]: "dir" }, stateOf(root, rel));
+    else {
+      try {
+        out[rel] = readFileSync(path).toString("base64");
+      } catch {
+        out[rel] = `unreadable, mode ${(info.mode & 0o777).toString(8)}`;
+      }
+    }
+  }
+  return out;
+}
+
+const SYSTEM_WORDS = /EBUSY|EACCES|EISDIR|ENOENT|ELOOP|EPERM|errno|syscall|injected at/;
+
+/** 回答说「读不出来」：团队、设置那几样回 config-damaged，快照一类的带 configUnreadable */
+function saysUnreadable(answer: unknown): boolean {
+  if (typeof answer !== "object" || answer === null) return false;
+  const get = (key: string): unknown => Reflect.get(answer, key);
+  return get("failure") === "config-damaged" || get("reason") === "config-damaged" || get("cause") === "config-damaged" || get("configUnreadable") === true;
+}
+
+interface Spoil {
+  how: string;
+  skip?: string | false;
+  spoil: (configPath: string, faults: FsFaults) => Promise<void>;
+  repair: (configPath: string, faults: FsFaults) => Promise<void>;
+  dangling?: (configPath: string) => string;
+}
+
+const ROOT_READS_ALL = process.getuid?.() === 0 ? "root 读得了 000 的文件" : false;
+const nowhere = (configPath: string): string => join(dirname(configPath), "nowhere.json");
+
+const SPOILS: readonly Spoil[] = [
+  { how: "打开就 EBUSY（注入）", spoil: async (path, faults) => faults.refuseOpen(path, "EBUSY"), repair: async (path, faults) => faults.heal(path) },
+  { how: "权限 000", skip: ROOT_READS_ALL, spoil: (path) => chmod(path, 0o000), repair: (path) => chmod(path, 0o600) },
+  {
+    how: "它的位置上是个目录",
+    spoil: async (path) => {
+      await rename(path, `${path}.aside`);
+      await mkdir(path);
+    },
+    repair: async (path) => {
+      await rm(path, { recursive: true });
+      await rename(`${path}.aside`, path);
+    },
+  },
+  {
+    how: "它的位置上是个悬空的软链",
+    spoil: async (path) => {
+      await rename(path, `${path}.aside`);
+      await symlink(nowhere(path), path);
+    },
+    repair: async (path) => {
+      await rm(path);
+      await rename(`${path}.aside`, path);
+    },
+    dangling: nowhere,
+  },
+];
+
+interface Everything {
+  alex: Device;
+  dir: string;
+  entries: readonly Entry[];
+}
+
+interface Entry {
+  what: string;
+  call: () => Promise<unknown>;
+  /** 修好之后再做一次：做成了 */
+  works: () => Promise<void>;
+}
+
+/** 一台已在团队里的电脑、一张没用过的邀请、一台还没加的电脑（草稿），「我」的名字记在 settings.json */
+async function everything(): Promise<Everything> {
+  const gpu = await computer("orbita-t1@gpubox", [ALEX_KEY]);
+  const third = await computer("orbita-t1@thirdbox", [ALEX_KEY]);
+  const alex = await device([gpu, third], ALEX_KEY);
+  const dir = dirname(alex.configPath);
+  const setup = new CloudSetupService({ configPath: alex.configPath, exec: executor([gpu, third], ALEX_KEY, alex.sent), requestSidebarSync: () => undefined, rosterPath: join(dir, "remote-roster.json") });
+  const settingsPath = join(dir, "settings.json");
+  await writeFile(settingsPath, JSON.stringify({ myName: "Alex" }));
+  const me = new MeNames(
+    remoteConfigMeBackend({
+      configPath: alex.configPath,
+      readName: async () => (JSON.parse(await readFile(settingsPath, "utf8")) as { myName?: string }).myName ?? null,
+      writeName: (name) => writeFile(settingsPath, JSON.stringify({ myName: name })),
+      rename: (computerId, name) => setup.setName({ computerId, name }),
+    }),
+    () => undefined,
+  );
+  const created = ok(await alex.service.create("Lab team", "Alex"));
+  ok(await alex.service.addComputer(created.teamId, { name: "gpubox", ssh: gpu.ssh, claudeConfigDir: null }));
+  const invite = ok(await alex.service.inviteCreate(created.teamId)).invite;
+  const draft = { name: "thirdbox", ssh: third.ssh, claudeConfigDir: null };
+  const entries: Entry[] = [
+    {
+      what: "the account check when adding a computer",
+      call: () => alex.service.accountCheck(created.teamId, draft),
+      works: async () => void ok(await alex.service.accountCheck(created.teamId, draft)),
+    },
+    {
+      what: "the probe of a computer not added yet",
+      call: () => setup.probe({ draft }),
+      works: async () => {
+        const probed = await setup.probe({ draft });
+        assert.equal(probed.reachable, true, `the draft probe reaches the computer (${JSON.stringify(probed)})`);
+      },
+    },
+    {
+      what: "withdrawing an invite",
+      call: () => alex.service.inviteWithdraw(created.teamId, invite.id),
+      works: async () => {
+        const withdrawn = ok(await alex.service.inviteWithdraw(created.teamId, invite.id));
+        assert.ok(!withdrawn.invites.some((each) => each.id === invite.id), "the invite is withdrawn");
+      },
+    },
+    {
+      what: "changing my name in Settings › Me",
+      call: () => me.setName("Alex Lin"),
+      works: async () => assert.equal(ok(await me.setName("Alex Lin")).profile.name, "Alex Lin", "my name is changed"),
+    },
+  ];
+  alex.sent.length = 0;
+  return { alex, dir, entries };
+}
+
+const ENTRY_NAMES = ["the account check when adding a computer", "the probe of a computer not added yet", "withdrawing an invite", "changing my name in Settings › Me"] as const;
+
+describe("S3b · remote.json 打不开：加电脑时的账号检查、新电脑的探测、收回邀请、设置 › 我 改名字", { skip: POSIX_ONLY }, () => {
+  for (const spoiled of SPOILS) {
+    for (const name of ENTRY_NAMES) {
+      test(`S3b · remote.json ${spoiled.how} · ${name} · 点两次：一次都没发、remote.json 与别的记录逐字节不动、回答说读不出来不带系统原话 · 修好之后做成一次`, { skip: spoiled.skip ?? false }, async () => {
+        const { alex, dir, entries } = await everything();
+        const entry = entries.find((each) => each.what === name);
+        assert.ok(entry !== undefined);
+        const faults = new FsFaults();
+        const warned = mock.method(console, "warn", () => undefined);
+        let broken = false;
+        try {
+          await spoiled.spoil(alex.configPath, faults);
+          broken = true;
+          const before = stateOf(dir);
+          for (const call of ["call 1", "call 2"]) {
+            const answer = await entry.call().catch((error: unknown) => ({ thrown: error instanceof Error ? error.message : String(error) }));
+            assert.doesNotMatch(JSON.stringify(answer) ?? "", SYSTEM_WORDS, `${call}: no system words reach the page (${JSON.stringify(answer)})`);
+            assert.deepEqual(alex.sent, [], `${call}: nothing was sent to any computer`);
+            assert.deepEqual(stateOf(dir), before, `${call}: remote.json and the other records on this computer byte for byte`);
+            assert.ok(saysUnreadable(answer), `${call}: the answer says remote.json can't be read (${JSON.stringify(answer)})`);
+            await refusedLineNamesConfig(call);
+          }
+          if (spoiled.dangling !== undefined) {
+            let rounds = 0;
+            const sync = alex.service.sync.bind(alex.service);
+            alex.service.sync = (teamId?: string) => sync(teamId).finally(() => (rounds += 1));
+            const stop = alex.service.startSchedule(10, 10);
+            try {
+              await waitFor(async () => rounds >= 2, HELPER_WAIT_MS, "the team schedule has run twice");
+            } finally {
+              await stop();
+            }
+            assert.deepEqual(alex.sent, [], "after two scheduled team rounds: nothing was sent");
+            assert.deepEqual(stateOf(dir), before, "after two scheduled team rounds: the link is still there and nothing else changed");
+            assert.ok(!existsSync(spoiled.dangling(alex.configPath)), "after two scheduled team rounds: the link's target is still missing");
+          }
+          await spoiled.repair(alex.configPath, faults);
+          broken = false;
+          await entry.works();
+        } finally {
+          faults.restore();
+          warned.mock.restore();
+          if (broken) await spoiled.repair(alex.configPath, faults);
+        }
+      });
+    }
+  }
 });
