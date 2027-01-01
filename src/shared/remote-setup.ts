@@ -215,7 +215,8 @@ export interface CloudSignInFacts {
 }
 
 export type CloudProbe =
-  | { reachable: false; reason: CloudUnreachable; detail: string }
+  /** configUnreadable：本机 remote.json 在却读不出来，这一次什么都没发（reason 是 unknown）；旧版主进程不带它 */
+  | { reachable: false; reason: CloudUnreachable; detail: string; configUnreadable?: true }
   | {
       reachable: true;
       /** null = 没起名、名册里没有我的 id，或没有 python3（查不了）。草稿恒为 null */
