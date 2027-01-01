@@ -17,5 +17,5 @@
     "composite": true,
     "paths": { "@shared/*": ["./src/shared/*"] }
   },
-  "include": ["src/renderer/src/**/*", "src/preload/**/*", "src/shared/**/*", "src/terminal/write-queue.ts"]
+  "include": ["src/renderer/src/**/*", "src/preload/**/*", "src/shared/**/*"]
 }

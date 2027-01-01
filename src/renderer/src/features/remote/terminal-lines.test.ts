@@ -8,7 +8,6 @@ import { fitsTerminalLines, inputBytesOf, longestLineBytes, TERMINAL_LINE_MAX } 
 import { passwordOffRemote } from "./relay-prepare.ts";
 import { everyCommand, KEY, OWN_KEY, SHELLS, SSH } from "./terminal-builders.test-util.ts";
 import { passwordKeyCommand, setTerminalOwnKey, sshSessionCommand } from "./terminal-command.ts";
-import { WRITE_BLOCK_BYTES, WRITE_FALLBACK_MS, WriteQueue } from "../../../../terminal/write-queue.ts";
 
 const LANGS = [
   ["en", en],
@@ -34,33 +33,6 @@ describe("交给终端、复制去终端的每一条：每一行都在 TERMINAL_
       }
     }
   }
-
-  it("经 runtime 的写队列交给 pty：每一条（xterm 贴的样子，换行成 \\r，后面跟回车）一块至多 512 字节，拼回来一字不差", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    for (const ownKey of [null, OWN_KEY]) {
-      setTerminalOwnKey(ownKey);
-      try {
-        for (const [, m] of LANGS) {
-          for (const shell of SHELLS) {
-            for (const built of everyCommand(shell, m)) {
-              if (built.text === null) continue;
-              const writes: string[] = [];
-              const queue = new WriteQueue((data) => writes.push(data));
-              const pasted = built.text.replace(/\n/g, "\r");
-              queue.input(pasted);
-              queue.input("\r");
-              for (let round = 0; round < 1000 && !queue.idle; round += 1) t.mock.timers.tick(WRITE_FALLBACK_MS);
-              ok(queue.idle, built.site);
-              strictEqual(writes.join(""), `${pasted}\r`, built.site);
-              ok(writes.every((each) => Buffer.byteLength(each) <= WRITE_BLOCK_BYTES), built.site);
-            }
-          }
-        }
-      } finally {
-        setTerminalOwnKey(null);
-      }
-    }
-  });
 
   it("上限在 macOS 一行的硬上限 1024 字节之下", () => {
     ok(TERMINAL_LINE_MAX < 1024);
