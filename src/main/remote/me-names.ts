@@ -6,7 +6,7 @@
  */
 import type { MeProfile, MeRenameState, MeSetNameResult } from "../../shared/me-profile.ts";
 import { personNameKey, personNameProblem, type CloudNameResult, type CloudPerson } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, readWritableConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 
 export interface MeRename {
   name: string;
@@ -86,6 +86,8 @@ export interface MeNamesBackend {
   /** 一次读改写：change 拿到这一刻的每台，回 undefined 的不动 */
   updateRenames(change: (host: MeHost) => MeRename | null | undefined): Promise<void>;
   rename(computerId: string, name: string): Promise<CloudNameResult>;
+  /** 记录所在的地方在却读不出来：回为什么（这一刻什么都不写），读得出来或还没有是 null */
+  refused?(): Promise<string | null>;
 }
 
 export class MeNames {
@@ -129,7 +131,10 @@ export class MeNames {
     const problem = personNameProblem(raw);
     if (problem !== null) return Promise.resolve({ ok: false, failure: "invalid", detail: `name is ${problem}` });
     const to = raw.trim();
-    return this.serial(async () => {
+    return this.serial(async (): Promise<MeSetNameResult> => {
+      // 名字与跟着改的那几台的记录一起落：记录写不进就连名字也不存
+      const refused = (await this.backend.refused?.()) ?? null;
+      if (refused !== null) return { ok: false, failure: "config-damaged", detail: refused };
       const from = await this.backend.readName();
       if (from === to) return { ok: true, profile: await this.view() };
       await this.backend.writeName(to);
@@ -190,6 +195,10 @@ export function remoteConfigMeBackend(deps: {
     readName: deps.readName,
     writeName: deps.writeName,
     rename: deps.rename,
+    refused: async () => {
+      const read = await readWritableConfig(deps.configPath);
+      return read.ok ? null : read.detail;
+    },
     hosts: async () => hostsOf(await loadRemoteConfig(deps.configPath)),
     updateRenames: async (change) => {
       const current = await loadRemoteConfig(deps.configPath);
