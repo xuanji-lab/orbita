@@ -31,7 +31,7 @@
  * **纯模块**：不 import electron，可被 `node --test` 直接测。
  */
 import { createHash } from "node:crypto";
-import { rm, stat } from "node:fs/promises";
+import { lstat, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { headStringField, scanJsonlLines, timeSlicer } from "../jsonl-scan.ts";
@@ -294,11 +294,11 @@ export class StatusDigestStore {
     );
   }
 
-  /** 只有会话目录读得了、meta 与日志的 stat 都是 ENOENT 才算没了；别的错（ELOOP、EACCES……）、整个目录不见了都是不知道 */
+  /** 只有会话目录读得了、meta 与日志的 lstat 都是 ENOENT 才算没了（断了的软链是在、只是读不到）；别的错（ELOOP、EACCES……）、整个目录不见了都是不知道 */
   private async gone(id: string): Promise<boolean> {
     if (!(await isReadableDir(this.dir))) return false;
     for (const path of [join(this.dir, `${id}.meta.json`), this.logPath(id)]) {
-      const absent = await stat(path).then(
+      const absent = await lstat(path).then(
         () => false,
         (cause: unknown) => isNotFound(cause),
       );

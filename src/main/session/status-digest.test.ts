@@ -6,7 +6,7 @@
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile, appendFile, stat, symlink } from "node:fs/promises";
 import { appendFileSync, constants as fsConstants, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -22,7 +22,7 @@ import {
   type StatusDigestState,
 } from "../../shared/status-digest.ts";
 import type { SessionRecord } from "../../shared/session.ts";
-import { missingTool } from "../../shared/test-env.test-util.ts";
+import { missingTool, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, streamClosingFd, watchOpens, within } from "../fifo.test-util.ts";
 import type * as Fs from "node:fs";
 import type * as FsPromises from "node:fs/promises";
@@ -312,6 +312,19 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     } finally {
       watched.restore();
     }
+  });
+
+  test("meta 与日志都确实不在：null（这条会话没了）", async () => {
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], null, `第 ${String(round)} 次`);
+  });
+
+  for (const [how, dangling] of [
+    ["日志是一条断了的软链、meta 不在", ["jsonl"]],
+    ["meta 是一条断了的软链、日志不在", ["meta.json"]],
+    ["两份都是断了的软链", ["jsonl", "meta.json"]],
+  ] as const) test(`${how}：那里有东西、只是读不到，回 unknown，不是 null`, { skip: NO_SYMLINKS }, async () => {
+    for (const suffix of dangling) await symlink(join(dir, `gone-away.${suffix}`), join(dir, `${ID}.${suffix}`));
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
   });
 
   test("非空日志被独占：两次都是 unknown；放开后回真的摘要", async () => {
