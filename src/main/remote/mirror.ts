@@ -19,7 +19,7 @@
  * 会按「已不在 runtimes 里」把这个关联的全部副本删光。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { rm, stat, type FileHandle } from "node:fs/promises";
+import { lstat, rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -1764,18 +1764,18 @@ export class MirrorService {
     }
   }
 
-  /** present = 本机有它；gone = meta 与日志的 stat 都是 ENOENT（删了）；unreadable = 别的（在却读不出来、看不出在不在） */
+  /** present = 本机有它；gone = meta 与日志的 lstat 都是 ENOENT（删了）；unreadable = 别的（在却读不出来、看不出在不在） */
   private async sessionPresence(id: string): Promise<"present" | "gone" | "unreadable"> {
     if ((this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id))) !== null) return "present";
     return (await this.filesGone(id)) ? "gone" : "unreadable";
   }
 
-  /** 会话目录本身在、读得了，而 meta 与日志的 stat 都是 ENOENT：整个目录不见了（盘没挂上）时谁都不算删了 */
+  /** 会话目录本身在、读得了，而 meta 与日志的 lstat 都是 ENOENT（断了的软链是在、只是读不到）：整个目录不见了（盘没挂上）时谁都不算删了 */
   private async filesGone(id: string): Promise<boolean> {
     if (!(await isReadableDir(dirname(this.deps.sessions.metaPath(id))))) return false;
     for (const path of [this.deps.sessions.metaPath(id), this.deps.sessions.recordPath(id)]) {
       try {
-        await stat(path);
+        await lstat(path);
         return false;
       } catch (error) {
         if (!isNotFound(error)) return false;

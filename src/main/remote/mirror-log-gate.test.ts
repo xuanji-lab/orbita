@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { loadRemoteConfig, serializeRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
 import { blankLogOf, localOutputs, localOutputsDeps } from "./mirror-files.ts";
@@ -22,6 +22,7 @@ import { StatusDigestStore } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import { childSessions, type SessionMeta, type SessionRecord } from "../../shared/session.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
 type MirrorTuning = NonNullable<MirrorDeps["tuning"]>;
@@ -1076,5 +1077,36 @@ describe("读不出来的那份 meta 的原样字节（看它提没提到谁）�
       watched.restore();
       await rm(metaOf(S3), { force: true });
     }
+  });
+});
+
+describe("本机的 meta 与日志各成了一条断了的软链：那里有东西、只是读不到，不算这条会话删了", () => {
+  const dangle = async (path: string): Promise<void> => {
+    await rm(path, { force: true });
+    await symlink(join(root, "unmounted", basename(path)), path);
+  };
+  const triggers: readonly (readonly [string, () => Promise<void>])[] = [
+    ["重启（启动时对账）", async () => (await shutdown(), await boot())],
+    ["立即同步", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
+    ["定时对账", async () => ((clock += RECONCILE_MS), heartbeat())],
+  ];
+  test("三轮都不发 mirror-remove，副本、清单、blob 一个字节不变；真删了的那一条照常删", { skip: NO_SYMLINKS }, async () => {
+    await shared();
+    const before = cloud.snapshot(S1);
+    await shutdown();
+    await dangle(join(sessionsDir, `${S1}.meta.json`));
+    await dangle(logOf(S1));
+    await rm(join(sessionsDir, `${S2}.meta.json`));
+    await rm(logOf(S2));
+    await rm(join(sessionsDir, `${S2}.status.json`), { force: true });
+    const since = cloud.requests.length;
+    await boot();
+    for (const [how, trigger] of triggers) {
+      await trigger();
+      await settle(how);
+      assert.deepEqual(cloud.mentioning(S1, since).filter((cmd) => cmd === "mirror-remove"), [], `${how}: no mirror-remove for the dangling one`);
+      assert.equal(cloud.snapshot(S1), before, `${how}: its copy, index and blobs are byte for byte as they were`);
+    }
+    assert.equal(cloud.sessions.has(S2), false, "the session deleted for real is removed over there");
   });
 });
