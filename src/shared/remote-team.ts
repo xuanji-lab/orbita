@@ -229,7 +229,8 @@ export interface TeamAccountCheckArgs {
 
 export type TeamAccountCheckResult =
   | { ok: true; holding: TeamAccountHolding; fit: "fits" | "same" | "other-team" }
-  | { ok: false; failure: "offline" | "not-found" | "invalid"; detail: string };
+  /** config-damaged：本机 remote.json 在却读不出来，什么都没发给那台电脑 */
+  | { ok: false; failure: "offline" | "not-found" | "invalid" | "config-damaged"; detail: string };
 
 export interface TeamAddComputerArgs {
   teamId: string;
@@ -294,7 +295,8 @@ export type TeamFailure =
 
 export type TeamResult = { ok: true; teams: CloudTeams } | { ok: false; failure: TeamFailure; detail: string };
 
-export type TeamCreateResult = { ok: true; teams: CloudTeams; teamId: string } | { ok: false; failure: "invalid"; detail: string };
+/** config-damaged：本机 remote.json 在却读不出来，团队账一个字节没写 */
+export type TeamCreateResult = { ok: true; teams: CloudTeams; teamId: string } | { ok: false; failure: "invalid" | "config-damaged"; detail: string };
 
 export type TeamAddComputerResult =
   | { ok: true; teams: CloudTeams; computerId: string; localId: string }

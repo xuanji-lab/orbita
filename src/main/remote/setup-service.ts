@@ -72,10 +72,12 @@ import { hasRefusedNameChar } from "../../shared/name-chars.ts";
 export type LoginResolution =
   /** claudeConfigDir = null：用互联电脑上 claude 的默认登录（~/.claude），不设 CLAUDE_CONFIG_DIR */
   | { ok: true; claudeConfigDir: string | null }
-  | { ok: false; failure: "offline" | "no-login"; detail: string };
+  /** config-damaged：本机 remote.json 在却读不出来，这台又不在读得出来的那部分里：什么都没发 */
+  | { ok: false; failure: "offline" | "no-login" | "config-damaged"; detail: string };
 
 const LINE_REPORT_TIMEOUT_MS = 15_000;
 const CONFIG_UNREADABLE = "remote.json can't be read; nothing was sent";
+const PROBE_REFUSED: CloudProbe = { reachable: false, reason: "unknown", detail: CONFIG_UNREADABLE, configUnreadable: true };
 const PATH_REFUSED = "the folder path carries a line break, control or text-direction character";
 
 export interface CloudSetupDeps {
@@ -537,10 +539,13 @@ export class CloudSetupService {
   /** 人手点的走 patientExecutor（人在等着看结论）；automatic 那一次 8 秒等连上、不重试，关着机的那台很快就说连不上 */
   async probe(args: CloudProbeArgs): Promise<CloudProbe> {
     const exec = args.automatic === true ? this.deps.exec : patientExecutor(this.deps.exec, this.deps.now);
-    if ("draft" in args) return (await this.probeTarget(exec, args.draft.ssh, args.draft.claudeConfigDir, null, null)).result;
-    const config = await this.config();
+    if ("draft" in args) {
+      if (!(await readWritableConfig(this.deps.configPath)).ok) return PROBE_REFUSED;
+      return (await this.probeTarget(exec, args.draft.ssh, args.draft.claudeConfigDir, null, null)).result;
+    }
+    const { config, unreadable } = await this.read();
     const host = config.hosts.find((candidate) => candidate.id === args.id);
-    if (host === undefined) return { reachable: false, reason: "unknown", detail: `no linked computer with id ${args.id}` };
+    if (host === undefined) return unreadable ? PROBE_REFUSED : { reachable: false, reason: "unknown", detail: `no linked computer with id ${args.id}` };
     const probed = await this.probeTarget(exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
     const result = await this.withInstalledAt(host.id, probed.result);
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
@@ -667,6 +672,8 @@ export class CloudSetupService {
   /** 互联电脑默认目录（家目录下 .claude）回 null：不设 CLAUDE_CONFIG_DIR，设了会改变 .claude.json 的位置。 */
   async resolveLoginDir(host: RemoteHostConfig): Promise<LoginResolution> {
     if (host.claudeConfigDir !== null) return { ok: true, claudeConfigDir: host.claudeConfigDir };
+    const { config, unreadable } = await this.read();
+    if (unreadable && !config.hosts.some((known) => known.id === host.id)) return { ok: false, failure: "config-damaged", detail: CONFIG_UNREADABLE };
     const result = await this.freshProbe(host);
     if (!result.reachable) return { ok: false, failure: "offline", detail: `${result.reason}: ${result.detail}` };
     // 只有「候选都明确过期」才拒；一个候选都没有 = 看不出，用 claude 的默认登录照样起回合

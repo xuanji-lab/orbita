@@ -1,17 +1,9 @@
 import { parsePublicKey, parseSshAddress, sshLogin } from "../../../../shared/remote-setup.ts";
 import { sshIdentityArgs } from "../../../../shared/remote-ssh-identity.ts";
-import { fitsTerminalLines } from "../terminal/terminal-input.ts";
+import { fitsTerminalLines, stagedPathOf, type ShellKind } from "../terminal/terminal-input.ts";
 import { authorizeKeyCommand } from "./setup-guide.ts";
 
-export type ShellKind = "posix" | "powershell" | "cmd";
-
-export function shellKindOf(shell: string, platform: string): ShellKind {
-  const name = shell.trim().toLowerCase().replace(/\.exe$/, "");
-  if (name === "pwsh" || name === "powershell") return "powershell";
-  if (name === "cmd") return "cmd";
-  if (name === "") return platform === "win32" ? "powershell" : "posix";
-  return "posix";
-}
+export { shellKindOf, type ShellKind } from "../terminal/terminal-input.ts";
 
 const POSIX_BARE = /^[A-Za-z0-9_@%+=:,./-]+$/;
 /** 逗号在 PowerShell 里拼成数组；-- 是「参数到此为止」，交不交给外部程序各版本不一：这两样都引起来 */
@@ -64,9 +56,17 @@ function portableArg(value: string): boolean {
 }
 
 /**
- * 一行放得下就是一行。放不下时把最后一个参数（总是交给那边跑的那一段）切成几段、各自引起来，一段一行：
- * POSIX 用行尾的 \ 接行，相邻的引号段拼成同一个参数；PowerShell 用括号里的 + 接行。ssh 收到的参数一字不差。
- * cmd 没有能接行的写法，放不下就不出命令。哪一行超过 TERMINAL_LINE_MAX、哪个参数不是 portableArg 都不出命令
+ * 放不进一行时、交给 POSIX 终端的那一行：最后一个参数在 $1 那个文件里，sh 读出来、删掉文件，再带着它 exec 原来那条命令。
+ * 由 sh 来读，本机的交互 shell 只要认单引号（fish、tcsh 也行）
+ */
+const STAGED_RUN = 'a=$(cat -- "$1") || exit; rm -f -- "$1"; shift; exec "$@" "$a"';
+
+/**
+ * 一行放得下就是一行。放不下时：
+ * - 正在交给 POSIX 终端：最后一个参数（总是交给那边跑的那一段）写进文件，这一行是 sh -c STAGED_RUN 文件 原来的命令；
+ * - 其余（PowerShell；POSIX 上画按钮、给人复制）：把最后一个参数切成几段、各自引起来，一段一行：
+ *   POSIX 用行尾的 \ 接行，相邻的引号段拼成同一个参数；PowerShell 用括号里的 + 接行。ssh 收到的参数一字不差。
+ * cmd 没有能接行的写法，放不下就不出命令。哪一行超过 TERMINAL_LINE_MAX、哪个参数或路径不是 portableArg、文件写不成，都不出命令
  */
 function commandOf(args: readonly string[], shell: ShellKind): string | null {
   if (!args.every(portableArg)) return null;
@@ -75,6 +75,13 @@ function commandOf(args: readonly string[], shell: ShellKind): string | null {
   const line = quoted.join(" ");
   if (fitsTerminalLines(line)) return line;
   if (shell === "cmd") return null;
+  const staging = shell === "posix" ? stagedPathOf() : null;
+  if (staging !== null) {
+    const path = staging(args[args.length - 1] ?? "");
+    if (path === null || !portableArg(path)) return null;
+    const staged = ["sh", "-c", posixQuoted(STAGED_RUN), "sh", quoteArg(path, "posix"), ...quoted.slice(0, -1)].join(" ");
+    return fitsTerminalLines(staged) ? staged : null;
+  }
   const head = quoted.slice(0, -1).join(" ");
   const last = args[args.length - 1] ?? "";
   const folded =

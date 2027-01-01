@@ -22,7 +22,12 @@ function readRemoteConfigView(): Promise<{ config: RemoteConfig; unreadable: boo
   return new Promise((resolve) => held.push({ release: () => resolve(view) }));
 }
 
-mock.module("./config.ts", { namedExports: { ...realConfig, readRemoteConfigView } });
+/** 每一轮同步先问一次写得下不写得下（readWritableConfig）：这里读得出来，当场回，不碰盘 */
+function readWritableConfig(): Promise<{ ok: true; config: RemoteConfig }> {
+  return Promise.resolve({ ok: true, config: { hosts: HOSTS, links: [] } });
+}
+
+mock.module("./config.ts", { namedExports: { ...realConfig, readRemoteConfigView, readWritableConfig } });
 
 const { TeamService } = await import("./team-service.ts");
 const { createInterconnectSwitch } = await import("./interconnect-switch.ts");

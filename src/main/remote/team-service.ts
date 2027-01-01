@@ -201,12 +201,15 @@ export class TeamService {
   }
 
   /**
-   * 人点的那几样：半路关了互联（下一笔写之前抛 SwitchedOff）就停在那，照已有的 offline 失败回，detail 说互联关了；
-   * 要写 remote.json 时它读不出来（RemoteConfigDamaged）回 config-damaged，不抛到界面上
+   * 人点的那几样：remote.json 在却读不出来，在连任何一台、写任何一笔之前就回 config-damaged；
+   * 半路关了互联（下一笔写之前抛 SwitchedOff）就停在那，照已有的 offline 失败回，detail 说互联关了；
+   * 半路 remote.json 又读不出来了（RemoteConfigDamaged）也回 config-damaged，不抛到界面上
    */
   private action<T>(task: () => Promise<T | Unfinished>): Promise<T | Unfinished> {
     return this.serial(async () => {
       try {
+        const read = await this.writable();
+        if (!read.ok) return read;
         return await task();
       } catch (error) {
         if (error instanceof SwitchedOff) return { ok: false, failure: "offline", detail: INTERCONNECT_OFF_DETAIL };
@@ -414,7 +417,10 @@ export class TeamService {
 
   /** 全部：先把还没连上过的旧互联电脑迁过来，再同步每个团队 */
   sync(teamId?: string): Promise<TeamResult> {
-    return this.serial(() => this.syncAll(teamId)).catch(async (error: unknown): Promise<TeamResult> => {
+    return this.serial(async (): Promise<TeamResult> => {
+      const read = await this.writable();
+      return read.ok ? this.syncAll(teamId) : read;
+    }).catch(async (error: unknown): Promise<TeamResult> => {
       if (error instanceof RemoteConfigDamaged) return { ok: false, failure: "config-damaged", detail: error.message };
       throw error;
     });
@@ -611,6 +617,8 @@ export class TeamService {
   }
 
   async create(name: string, myName: string): Promise<TeamCreateResult> {
+    const read = await this.writable();
+    if (!read.ok) return read;
     const writer = newTeamComputerId();
     const me: CloudPerson = { id: newPersonId(), name: myName.trim() };
     const record = localTeamRecord({ name: name.trim(), me, keys: await this.keys(), writer, now: this.now() });
@@ -702,6 +710,8 @@ export class TeamService {
   }
 
   async accountCheck(teamId: string, draft: CloudComputerDraft): Promise<TeamAccountCheckResult> {
+    const read = await this.writable();
+    if (!read.ok) return read;
     try {
       const helperPath = await ensureHelper(this.deps.exec, draft.ssh);
       const data = await callHelper<unknown>(this.deps.exec, draft.ssh, helperPath, { cmd: "team-get", args: {} });

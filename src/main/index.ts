@@ -2584,7 +2584,7 @@ void app.whenReady().then(async () => {
 
   // 终端面板：PTY 全部住在独立的 terminal utility 进程，主进程只存现状与快照缓冲
   const terminals = new TerminalService();
-  registerTerminalIpc(terminals);
+  registerTerminalIpc(terminals, join(app.getPath("userData"), "terminal-staged"));
   // LaTeX 编译：latexmk 进程、.log 解析、并发记账都在主进程（agent 工具与文件面板
   // 的编译条共用同一个 runner——两边看到的是同一次编译）
   const latex = new LatexRunner(undefined, {

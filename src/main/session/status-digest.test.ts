@@ -6,14 +6,13 @@
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile, appendFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile, appendFile, stat, symlink } from "node:fs/promises";
 import { appendFileSync, constants as fsConstants, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { StatusDigestStore } from "./status-digest.ts";
+import { StatusDigestStore, type OutputDigest } from "./status-digest.ts";
 import { SessionStore } from "./store.ts";
 import {
   digestChildActivity,
@@ -23,8 +22,13 @@ import {
   type StatusDigestState,
 } from "../../shared/status-digest.ts";
 import type { SessionRecord } from "../../shared/session.ts";
-import { missingTool } from "../../shared/test-env.test-util.ts";
-import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
+import { missingTool, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, streamClosingFd, watchOpens, within } from "../fifo.test-util.ts";
+import type * as Fs from "node:fs";
+import type * as FsPromises from "node:fs/promises";
+
+/** 上传产出要的回答是一份摘要（不是 null / undefined / unknown / blank） */
+const isState = (digest: OutputDigest | undefined): digest is StatusDigestState => digest !== null && digest !== undefined && digest !== "unknown" && digest !== "blank";
 
 const ID = "a7f3c1d2-4b8e-4f21-9c3a-0d1e2f3a4b5c";
 const CHILD = "b1c2d3e4-5f60-4a71-8b92-0c1d2e3f4a5b";
@@ -216,15 +220,19 @@ describe("StatusDigestStore", () => {
     assertSameDigest(map[ID]!, await expectedState(dir, ID), "母");
     assertSameDigest(map[CHILD]!, await expectedState(dir, CHILD), "子");
     assert.deepEqual(digestChildActivity(map[CHILD]!), { toolName: "bash", input: { command: "sleep 1" }, since: 1001 });
-    // 节流落盘：等定时器过去后 status.json 在盘上
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const onDisk = JSON.parse(await readFile(join(dir, `${CHILD}.status.json`), "utf8")) as { state: StatusDigestState };
+    const persisted = join(dir, `${CHILD}.status.json`);
+    const until = Date.now() + 5000;
+    while (!(await stat(persisted).then(() => true, () => false))) {
+      assert.ok(Date.now() < until, "节流的定时器到了之后 status.json 在盘上");
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const onDisk = JSON.parse(await readFile(persisted, "utf8")) as { state: StatusDigestState };
     assertSameDigest(onDisk.state, await expectedState(dir, CHILD), "落盘");
   });
 });
 
 describe("StatusDigestStore：读不出来的那一次不记下，之后每一次都还是不知道，直到读得出来", () => {
-  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof Fs;
   const realCreateReadStream = fsc.createReadStream;
   /** 日志路径 → 读它时报的错；afterBytes = 先照实给出这么多字节再报（读到一半坏了） */
   const failing = new Map<string, { error: () => Error; afterBytes?: number }>();
@@ -240,7 +248,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
       const start = typeof options === "object" && typeof options.start === "number" ? options.start : 0;
       const head = fault.afterBytes === undefined ? Buffer.alloc(0) : readFileSync(key).subarray(start, start + fault.afterBytes);
       let given = head.length === 0;
-      return new Readable({
+      return streamClosingFd(options, {
         read() {
           if (!given) {
             given = true;
@@ -287,8 +295,36 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     const records = [user("放开之后", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)];
     await writeLog(dir, ID, records);
     const back = (await store.outputDigests([ID]))[ID];
-    assert.ok(back !== null && back !== undefined && back !== "unknown");
+    assert.ok(isState(back));
     assertSameDigest(back, await expectedState(dir, ID), "放开之后");
+  });
+
+  test("顶替的读错（一开始就错、读到一半错）也把交给它的句柄关上", async () => {
+    await writeLog(dir, ID, [user("有内容", 1000), fileTurn(["/w/b.md"], 1001)]);
+    const watched = watchOpens(logOf(ID));
+    try {
+      breakRead(logOf(ID), { error: () => ioError("EBUSY", logOf(ID)) });
+      assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+      breakRead(logOf(ID), { error: () => ioError("EIO", logOf(ID)), afterBytes: 10 });
+      assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+      assert.ok(watched.handles.length >= 2, "两次都经 open 拿了句柄");
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+    }
+  });
+
+  test("meta 与日志都确实不在：null（这条会话没了）", async () => {
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], null, `第 ${String(round)} 次`);
+  });
+
+  for (const [how, dangling] of [
+    ["日志是一条断了的软链、meta 不在", ["jsonl"]],
+    ["meta 是一条断了的软链、日志不在", ["meta.json"]],
+    ["两份都是断了的软链", ["jsonl", "meta.json"]],
+  ] as const) test(`${how}：那里有东西、只是读不到，回 unknown，不是 null`, { skip: NO_SYMLINKS }, async () => {
+    for (const suffix of dangling) await symlink(join(dir, `gone-away.${suffix}`), join(dir, `${ID}.${suffix}`));
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
   });
 
   test("非空日志被独占：两次都是 unknown；放开后回真的摘要", async () => {
@@ -298,7 +334,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     assert.equal((await store.outputDigests([ID]))[ID], "unknown");
     mend();
     const back = (await store.outputDigests([ID]))[ID];
-    assert.ok(back !== null && back !== undefined && back !== "unknown");
+    assert.ok(isState(back));
     assertSameDigest(back, await expectedState(dir, ID), "放开之后");
     assert.equal(back.meta.records, 2);
   });
@@ -320,7 +356,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
       assert.ok(size > 64 && size < 4096, "日志比 64 长、比 4096 短：两边都走到");
       for (const round of ["换回日志之后第一次", "第二次"]) {
         const back = (await fresh.outputDigests([ID]))[ID];
-        assert.ok(back !== null && back !== undefined && back !== "unknown", `${label}：${round}`);
+        assert.ok(isState(back), `${label}：${round}`);
         assertSameDigest(back, await expectedState(dir, ID), `${label}：${round}`);
         assert.ok(!digestOutputs(back).some((item) => JSON.stringify(item).includes("stale.md")), `${label}：${round}：旧产出不留`);
       }
@@ -337,7 +373,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     mend();
     for (const round of ["放开之后第一次", "第二次"]) {
       const back = (await store.outputDigests([ID]))[ID];
-      assert.ok(back !== null && back !== undefined && back !== "unknown", round);
+      assert.ok(isState(back), round);
       assertSameDigest(back, await expectedState(dir, ID), round);
       assert.ok(!digestOutputs(back).some((item) => JSON.stringify(item).includes("stale.md")), `${round}：旧产出不留`);
     }
@@ -354,7 +390,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     assert.equal((await store.outputDigests([ID]))[ID], "unknown");
     mend();
     const back = (await store.outputDigests([ID]))[ID];
-    assert.ok(back !== null && back !== undefined && back !== "unknown");
+    assert.ok(isState(back));
     const expected = await expectedState(dir, ID);
     assertSameDigest(back, expected, "坏了一半之后");
     assert.equal(back.meta.records, expected.meta.records, "记录数不重复");
@@ -370,7 +406,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
 });
 
 describe("StatusDigestStore：记下的摘要只在属于这份日志（到它记的偏移为止）时才用，否则全量重算", () => {
-  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof Fs;
   const realCreateReadStream = fsc.createReadStream;
   /** 每次读日志的起止（end 没有 = 读到文件尾） */
   const scans: { start: number; end: number | undefined }[] = [];
@@ -564,7 +600,7 @@ describe("StatusDigestStore：记下的摘要只在属于这份日志（到它�
   test("第一次看日志时它刚好不在、紧接着被放回的是另一份（同一次取摘要里）：不从记下的偏移接着折", async () => {
     await persisted(lines("aaaa"));
     await writeFile(logOf(), text([...lines("bbbb"), JSON.stringify({ role: "user", id: "bbbb-0005", timestamp: 1004, content: [{ type: "text", text: "又一句" }] })]), "utf8");
-    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof FsPromises;
     const realStat = fsp.stat;
     let hidden = 1;
     fsp.stat = (async (path: Parameters<typeof realStat>[0], options?: Parameters<typeof realStat>[1]) => {
@@ -614,7 +650,7 @@ describe("StatusDigestStore：记下的摘要只在属于这份日志（到它�
 });
 
 describe("StatusDigestStore：全量重算途中追加的记录不丢（两遍都只扫开头那一刻的长度，后面的留给增量补扫）", () => {
-  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof Fs;
   const realCreateReadStream = fsc.createReadStream;
   let dir = "";
   afterEach(async () => {
@@ -697,7 +733,7 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
     const content = await readFile(log);
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
     const first = (await store.outputDigests([ID]))[ID];
-    assert.ok(first !== null && first !== undefined && first !== "unknown" && JSON.stringify(digestOutputs(first)).includes("/w/a.md"));
+    assert.ok(isState(first) && JSON.stringify(digestOutputs(first)).includes("/w/a.md"));
     await store.flush();
     const statusPath = join(dir, `${ID}.status.json`);
     if (known === "只有这一进程读过它（status.json 不在了）") await rm(statusPath);
@@ -717,20 +753,21 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
     await writeFile(log, content);
     for (const reader of stores) {
       const back = (await reader.outputDigests([ID]))[ID];
-      assert.ok(back !== null && back !== undefined && back !== "unknown", "内容回来了");
+      assert.ok(isState(back), "内容回来了");
       assertSameDigest(back, await expectedState(dir, ID), "内容回来了");
       await reader.flush();
     }
   });
 
-  test("老实的新会话：日志 0 字节、从没有过内容（没有 status.json）——是空摘要，不是 unknown", async () => {
+  test("老实的新会话：日志 0 字节、从没有过内容（没有 status.json）——给上传产出的是 blank（不是 unknown），状态卡是空摘要", async () => {
     dir = await mkdtemp(join(tmpdir(), "orbita-status-emptied-"));
     await writeLog(dir, ID, []);
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
     for (const round of [1, 2]) {
-      const got = (await store.outputDigests([ID]))[ID];
-      assert.ok(got !== null && got !== undefined && got !== "unknown", `第 ${String(round)} 次`);
-      assert.deepEqual(digestOutputs(got), []);
+      assert.equal((await store.outputDigests([ID]))[ID], "blank", `第 ${String(round)} 次`);
+      const shown = (await store.digests([ID]))[ID];
+      assert.ok(shown !== null && shown !== undefined);
+      assert.deepEqual(digestOutputs(shown), [], "the status card shows an empty digest");
     }
     await store.flush();
   });
@@ -741,7 +778,7 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
     await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
     const first = (await store.outputDigests([ID]))[ID];
-    assert.ok(first !== null && first !== undefined && first !== "unknown");
+    assert.ok(isState(first));
     await store.flush();
     await rm(join(dir, `${ID}.status.json`));
     await rm(log);
@@ -758,12 +795,11 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
     const log = join(dir, `${ID}.jsonl`);
     await writeLog(dir, ID, []);
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
-    const empty = (await store.outputDigests([ID]))[ID];
-    assert.ok(empty !== null && empty !== undefined && empty !== "unknown");
+    assert.equal((await store.outputDigests([ID]))[ID], "blank");
     await appendFile(log, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)].map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
     store.touch(ID);
     const caught = (await store.outputDigests([ID]))[ID];
-    assert.ok(caught !== null && caught !== undefined && caught !== "unknown" && JSON.stringify(digestOutputs(caught)).includes("/w/a.md"), "caught up");
+    assert.ok(isState(caught) && JSON.stringify(digestOutputs(caught)).includes("/w/a.md"), "caught up");
     await store.flush();
     await rm(join(dir, `${ID}.status.json`));
     await writeFile(log, "");
@@ -778,7 +814,7 @@ describe("StatusDigestStore：日志被截成 0 字节、而它有过内容—�
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
     store.seed(ID, records, bytes);
     const seeded = (await store.outputDigests([ID]))[ID];
-    assert.ok(seeded !== null && seeded !== undefined && seeded !== "unknown" && JSON.stringify(digestOutputs(seeded)).includes("/w/a.md"));
+    assert.ok(isState(seeded) && JSON.stringify(digestOutputs(seeded)).includes("/w/a.md"));
     await writeFile(join(dir, `${ID}.jsonl`), "");
     for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
     await store.flush();
@@ -800,12 +836,12 @@ describe("StatusDigestStore：日志的位置上不是普通文件、或末尾�
     await appendFile(log, JSON.stringify(assistant([{ type: "text", text: "写了 /w/a.md" }], 1001)), "utf8");
     store.touch(ID);
     const half = (await store.outputDigests([ID]))[ID];
-    assert.ok(half !== null && half !== undefined && half !== "unknown");
+    assert.ok(isState(half));
     assert.equal(half.meta.records, 1, "the half-written line is not folded yet");
     await appendFile(log, "\n", "utf8");
     store.touch(ID);
     const whole = (await store.outputDigests([ID]))[ID];
-    assert.ok(whole !== null && whole !== undefined && whole !== "unknown");
+    assert.ok(isState(whole));
     const expected = await expectedState(dir, ID);
     assertSameDigest(whole, expected, "after the newline");
     assert.equal(whole.meta.records, expected.meta.records, "folded once");
@@ -828,7 +864,7 @@ describe("StatusDigestStore：日志的位置上不是普通文件、或末尾�
     assert.equal((await stat(log)).size, size);
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
     const first = (await store.outputDigests([ID]))[ID];
-    assert.ok(first !== null && first !== undefined && first !== "unknown");
+    assert.ok(isState(first));
     await store.flush();
     await rm(log);
     await mkdir(log);
@@ -847,7 +883,7 @@ describe("StatusDigestStore：日志的位置上不是普通文件、或末尾�
     const seen = await stat(log);
     await rm(log);
     execFileSync("mkfifo", [log]);
-    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof FsPromises;
     const realStat = fsp.stat;
     fsp.stat = (async (...args: Parameters<typeof realStat>) => (String(args[0]) === log ? seen : realStat(...args))) as typeof realStat;
     syncBuiltinESMExports();
@@ -891,7 +927,7 @@ describe("StatusDigestStore：status.json 与指纹那两小段也不等 FIFO", 
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
     try {
       const got = (await within(2000, "status.json is a FIFO", store.outputDigests([ID])))[ID];
-      assert.ok(got !== null && got !== undefined && got !== "unknown");
+      assert.ok(isState(got));
       assertSameDigest(got, await expectedState(dir, ID), "recomputed from the log");
     } finally {
       await releaseFifo(statusPath);
@@ -904,7 +940,7 @@ describe("StatusDigestStore：status.json 与指纹那两小段也不等 FIFO", 
     const seen = await stat(log);
     await rm(log);
     makeFifo(log);
-    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof FsPromises;
     const realStat = fsp.stat;
     fsp.stat = (async (...args: Parameters<typeof realStat>) => (String(args[0]) === log ? seen : realStat(...args))) as typeof realStat;
     syncBuiltinESMExports();
@@ -926,7 +962,7 @@ describe("StatusDigestStore：status.json 与指纹那两小段也不等 FIFO", 
       try {
         const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
         const got = (await store.outputDigests([ID]))[ID];
-        assert.ok(got !== null && got !== undefined && got !== "unknown");
+        assert.ok(isState(got));
         await store.flush();
         assert.ok(watched.flags.length >= least, `${path}: opened through openRegularFile (${String(watched.flags.length)})`);
         assert.ok(watched.flags.every((flags) => flags === READ_FLAGS), `${path}: ${JSON.stringify(watched.flags)}`);

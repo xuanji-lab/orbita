@@ -1,7 +1,9 @@
 import { test, describe, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import type * as Fs from "node:fs";
 import { constants as fsConstants } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -106,7 +108,7 @@ describe("该是普通文件的位置上是 FIFO：打开不等，认出它不�
     dir = await mkdtemp(join(tmpdir(), "orbita-fifo-"));
     const file = join(dir, "s.jsonl");
     await writeFile(file, '{"id":"a"}\n');
-    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+    const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof FsPromises;
     const realOpen = fsp.open;
     const flags: unknown[] = [];
     fsp.open = (async (...args: Parameters<typeof realOpen>) => {
@@ -190,6 +192,26 @@ describe("经 openRegularFile 打开的句柄都关上（数注入的 open 打�
     await assert.rejects(async () => {
       for await (const chunk of await streamRegularFile(file, { highWaterMark: 64 * 1024 })) assert.ok(chunk !== undefined);
     }, { code: "EIO" });
+    assert.equal(await watched.open(), 0);
+  });
+
+  test("流建不起来（createReadStream 当场抛）：照抛，句柄关上", async () => {
+    await lines(3);
+    const fsc = createRequire(import.meta.url)("node:fs") as typeof Fs;
+    const realStream = fsc.createReadStream;
+    fsc.createReadStream = ((...args: Parameters<typeof realStream>) => {
+      if (String(args[0]) === file) throw new TypeError("options.start is not a number");
+      return realStream(...args);
+    }) as typeof realStream;
+    syncBuiltinESMExports();
+    watched = watchOpens(file);
+    try {
+      await assert.rejects(streamRegularFile(file), { name: "TypeError", message: "options.start is not a number" });
+    } finally {
+      fsc.createReadStream = realStream;
+      syncBuiltinESMExports();
+    }
+    assert.equal(watched.handles.length, 1);
     assert.equal(await watched.open(), 0);
   });
 

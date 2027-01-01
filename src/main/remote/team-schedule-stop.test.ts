@@ -8,6 +8,7 @@ import fsp, { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { within } from "../fifo.test-util.ts";
 import { serializeRemoteConfig } from "./config.ts";
 import { createInterconnectSwitch } from "./interconnect-switch.ts";
 import { TeamService } from "./team-service.ts";
@@ -29,14 +30,15 @@ test("排期那一轮正等着回答时 stop：等 stop 兑现之后，这个服
   await writeFile(teamsPath, serializeTeamStore({ teams: [{ record, me: ME, hosts: { "pc-000000000000": "cloud-a" }, seenAt: 1, writer: WRITER, invites: [] }] }));
   let release = (): void => undefined;
   const held = new Promise<void>((resolve) => (release = resolve));
-  let calls = 0;
+  let reached = (): void => undefined;
+  const firstCall = new Promise<void>((resolve) => (reached = resolve));
   const team = new TeamService({
     configPath,
     storePath: teamsPath,
     interconnect: createInterconnectSwitch(true),
     localKeys: () => Promise.resolve([]),
     exec: async () => {
-      calls += 1;
+      reached();
       await held;
       return { code: 255, stdout: "", stderr: "ssh: connect to host gpubox port 22: Connection timed out", timedOut: false, spawnError: null };
     },
@@ -51,12 +53,13 @@ test("排期那一轮正等着回答时 stop：等 stop 兑现之后，这个服
   syncBuiltinESMExports();
   try {
     const stop = team.startSchedule(10, 600_000);
-    while (calls === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    await within(10_000, "the scheduled round reaches the first computer", firstCall);
     const stopping = stop();
     release();
     await stopping;
     stopped = true;
-    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    // 不计时：让已经排上的（那一轮之后的重排读配置）都跑完再看
+    for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(writesAfterStop, [], "nothing writes into the test folder once the test has stopped the schedule");
   } finally {
     mock.restoreAll();

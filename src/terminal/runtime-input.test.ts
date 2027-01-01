@@ -1,14 +1,13 @@
 /**
- * runtime 的 input / 输出 / 退出 / kill / shutdown 经 WriteQueue 走：node-pty、node:child_process 与 parentPort 换成替身，跑真的 runtime.ts。
+ * 跑真的 runtime.ts：node-pty、node:child_process 与 parentPort 换成替身。
  * runtime.ts 里用到 pty.pid 的只有两处：created 里报给主进程（替身的数，只比一比），Windows 上交给 taskkill（替身记下来，不跑）。
- * POSIX 上杀终端只调 pty.kill()（替身），不对 pid 发信号。两条路都在这里跑：平台由测试换，不看跑在哪
+ * POSIX 上杀终端只调 pty.kill()（替身），不对 pid 发信号。平台由测试换，不看跑在哪
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import * as childProcess from "node:child_process";
 import { tmpdir } from "node:os";
-import { before, describe, it, mock } from "node:test";
+import { describe, it, mock } from "node:test";
 import type { TerminalRuntimeRequest } from "../shared/terminal-runtime.ts";
-import { WRITE_BLOCK_BYTES, WRITE_FALLBACK_MS, WRITE_QUIET_MS } from "./write-queue.ts";
 
 interface FakePty {
   pid: number;
@@ -16,6 +15,8 @@ interface FakePty {
   /** 杀掉、退出之后还往里写的 */
   dead: string[];
   killed: boolean;
+  /** pty.kill() 被调了几次 */
+  kills: number;
   data: (text: string) => void;
   exit: (code: number) => void;
 }
@@ -30,6 +31,7 @@ function fakeSpawn(): unknown {
     writes: [],
     dead: [],
     killed: false,
+    kills: 0,
     data: (text) => onData(text),
     exit: (code) => {
       fake.killed = true;
@@ -44,6 +46,7 @@ function fakeSpawn(): unknown {
     },
     resize: () => undefined,
     kill: () => {
+      fake.kills += 1;
       fake.killed = true;
     },
     onData: (listener: (text: string) => void) => {
@@ -55,10 +58,10 @@ function fakeSpawn(): unknown {
   };
 }
 
-mock.module("node-pty", { namedExports: { spawn: fakeSpawn } });
-
 /** runtime 想起的子进程：只记下来 */
 const spawned: { file: string; args: readonly string[]; options: unknown }[] = [];
+
+mock.module("node-pty", { namedExports: { spawn: fakeSpawn } });
 mock.module("node:child_process", {
   namedExports: {
     ...childProcess,
@@ -68,6 +71,33 @@ mock.module("node:child_process", {
     },
   },
 });
+
+let parentListener: (event: unknown) => void = () => undefined;
+(process as unknown as { parentPort: unknown }).parentPort = {
+  on: (_event: string, listener: (event: unknown) => void) => {
+    parentListener = listener;
+  },
+  postMessage: () => undefined,
+  start: () => undefined,
+};
+
+await import("./runtime.ts");
+
+const posted: unknown[] = [];
+let portListener: (event: { data: unknown }) => void = () => undefined;
+parentListener({
+  data: { type: "orbita-terminal-port" },
+  ports: [
+    {
+      on: (_event: string, listener: (event: { data: unknown }) => void) => {
+        portListener = listener;
+      },
+      postMessage: (message: unknown) => posted.push(message),
+      start: () => undefined,
+    },
+  ],
+});
+const send = (request: TerminalRuntimeRequest): void => portListener({ data: request });
 
 const PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
 
@@ -82,35 +112,6 @@ function asPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
 
 const taskkill = (pid: number) => ({ file: "taskkill", args: ["/pid", String(pid), "/T", "/F"], options: { stdio: "ignore", windowsHide: true } });
 
-let send: (request: TerminalRuntimeRequest) => void = () => undefined;
-const posted: unknown[] = [];
-
-before(async () => {
-  let parentListener: (event: unknown) => void = () => undefined;
-  (process as unknown as { parentPort: unknown }).parentPort = {
-    on: (_event: string, listener: (event: unknown) => void) => {
-      parentListener = listener;
-    },
-    postMessage: () => undefined,
-    start: () => undefined,
-  };
-  await import("./runtime.ts");
-  let portListener: (event: { data: unknown }) => void = () => undefined;
-  parentListener({
-    data: { type: "orbita-terminal-port" },
-    ports: [
-      {
-        on: (_event: string, listener: (event: { data: unknown }) => void) => {
-          portListener = listener;
-        },
-        postMessage: (message: unknown) => posted.push(message),
-        start: () => undefined,
-      },
-    ],
-  });
-  send = (request) => portListener({ data: request });
-});
-
 let next = 0;
 function open(): { id: string; pty: FakePty } {
   next += 1;
@@ -121,54 +122,49 @@ function open(): { id: string; pty: FakePty } {
   return { id, pty };
 }
 
-const LONG = "p".repeat(WRITE_BLOCK_BYTES * 3 + 5);
-
-describe("runtime：input 经写队列", () => {
-  it("敲键当场写；长的一段先写一块，输出静下来再写下一块；之后的回车排在后面", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
+describe("runtime：input 原样写进 PTY", () => {
+  it("敲的、贴的，来一条写一条，不切、不等", () => {
     const { id, pty } = open();
+    const long = "p".repeat(20_000);
     send({ type: "input", terminalId: id, data: "l" });
-    deepStrictEqual(pty.writes, ["l"]);
-    send({ type: "input", terminalId: id, data: LONG });
+    send({ type: "input", terminalId: id, data: long });
     send({ type: "input", terminalId: id, data: "\r" });
-    strictEqual(pty.writes.length, 2);
-    pty.data("echo");
-    t.mock.timers.tick(WRITE_QUIET_MS);
-    strictEqual(pty.writes.length, 3);
-    for (let round = 0; round < 20; round += 1) t.mock.timers.tick(WRITE_FALLBACK_MS);
-    strictEqual(pty.writes.join(""), `l${LONG}\r`);
-    ok(pty.writes.every((each) => Buffer.byteLength(each) <= WRITE_BLOCK_BYTES));
+    deepStrictEqual(pty.writes, ["l", long, "\r"]);
   });
+});
 
-  it("pty 退出：排着的不再写", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const { id, pty } = open();
-    send({ type: "input", terminalId: id, data: LONG });
-    pty.exit(0);
-    for (let round = 0; round < 20; round += 1) t.mock.timers.tick(WRITE_FALLBACK_MS);
-    strictEqual(pty.writes.length, 1);
-    deepStrictEqual(pty.dead, []);
-  });
-
+describe("runtime：kill 与 shutdown", () => {
   for (const platform of ["linux", "darwin", "win32"] as const) {
-    it(`${platform}：kill 与 shutdown 时排着的不再写，也不往死掉的 pty 写；Windows 上要起的 taskkill 只记下、指的是替身的 pid`, (t) => {
-      t.mock.timers.enable({ apis: ["setTimeout"] });
+    it(`${platform}：还活着的 PTY 被杀；Windows 上要起的 taskkill 只记下、指的是替身的 pid`, () => {
       send({ type: "shutdown" });
       spawned.length = 0;
       const killed = open();
-      send({ type: "input", terminalId: killed.id, data: LONG });
       asPlatform(platform, () => send({ type: "kill", terminalId: killed.id }));
       const stopped = open();
-      send({ type: "input", terminalId: stopped.id, data: LONG });
       asPlatform(platform, () => send({ type: "shutdown" }));
-      for (let round = 0; round < 20; round += 1) t.mock.timers.tick(WRITE_FALLBACK_MS);
-      strictEqual(killed.pty.writes.length, 1);
-      strictEqual(stopped.pty.writes.length, 1);
+      send({ type: "input", terminalId: killed.id, data: "x" });
       deepStrictEqual([...killed.pty.dead, ...stopped.pty.dead], []);
       ok(killed.pty.killed && stopped.pty.killed);
       deepStrictEqual(spawned, platform === "win32" ? [taskkill(killed.pty.pid), taskkill(stopped.pty.pid)] : []);
       ok(posted.some((message) => (message as { type?: string }).type === "stopped"));
       ok(posted.some((message) => (message as { type?: string; pid?: number }).type === "created" && (message as { pid?: number }).pid === killed.pty.pid));
     });
+  }
+});
+
+describe("runtime：PTY 已经退出、输出还没排空时再杀", () => {
+  for (const platform of ["linux", "darwin", "win32"] as const) {
+    for (const how of ["kill", "shutdown"] as const) {
+      it(`${platform} · 出了输出、退出了，再 ${how}：不起 taskkill，也不调 pty.kill()`, () => {
+        send({ type: "shutdown" });
+        spawned.length = 0;
+        const { id, pty } = open();
+        pty.data("bye");
+        pty.exit(0);
+        asPlatform(platform, () => send(how === "kill" ? { type: "kill", terminalId: id } : { type: "shutdown" }));
+        deepStrictEqual(spawned, []);
+        strictEqual(pty.kills, 0);
+      });
+    }
   }
 });

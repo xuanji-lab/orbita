@@ -24,7 +24,7 @@ import type {
   RemoteTurn,
   RemoteUserAuthor,
 } from "../../shared/remote-sessions.ts";
-import { answersTo, findRemoteHost, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
+import { answersTo, findRemoteHost, RemoteConfigDamaged, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
 import { FollowStream, type FollowEvent, type FollowState } from "./follow.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import {
@@ -237,7 +237,8 @@ function parseTurnStarts(data: unknown): TurnStarts {
   return { kind: "listed", turns, attempts, windowAge: Reflect.get(data, "windowAll") === true ? windowAge : 0, exhaustive: true, requestIds: Reflect.get(data, "requestIds") === true };
 }
 
-function unresolvedFailure(resolved: Extract<Resolved, { failure: string }>): ReadFailure {
+function unresolvedFailure(resolved: Extract<Resolved, { failure: string }> | ReadFailure): ReadFailure {
+  if ("ok" in resolved) return resolved;
   return { ok: false, failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure, detail: resolved.detail };
 }
 
@@ -364,6 +365,16 @@ export class RemoteChatService {
     if (workspace === undefined || session === undefined) return null;
     if (session.origin !== undefined) return "mirror";
     return session.author !== null && session.author.id === workspace.me ? null : "not-mine";
+  }
+
+  /** 订阅者对快照：remote.json 读不出来回 unreadable（照推给界面、记成待定，读得出来了轮询再对），不抛到没人接的地方 */
+  private async resolveWatched(ref: RemoteSessionRef): Promise<Resolved | ReadFailure> {
+    try {
+      return await this.resolve(ref);
+    } catch (error) {
+      if (error instanceof RemoteConfigDamaged) return { ok: false, failure: "unreadable", detail: error.message };
+      throw error;
+    }
   }
 
   /** 快照还没有 = 没法校验 = 当连不上处理 */
@@ -633,7 +644,8 @@ export class RemoteChatService {
     // 先推本机缓存（不碰网络）；视图本身不从缓存起步，照旧从头向互联电脑读，第一推是整份 reset
     const cache = this.deps.cache ?? null;
     if (cache !== null) {
-      const config = await this.deps.loadConfig();
+      // remote.json 读不出来就不先推缓存：找不到这台，照下面的轮询回
+      const config = await this.deps.loadConfig().catch(() => null);
       const host = findRemoteHost(config, ref.host);
       if (this.watchers.get(key) !== watcher) return;
       if (host !== undefined) {
@@ -643,7 +655,7 @@ export class RemoteChatService {
         if (cached !== null) this.pushResultTo(watcher, cached, true);
       }
     }
-    const resolved = await this.resolve(ref);
+    const resolved = await this.resolveWatched(ref);
     if (this.watchers.get(key) !== watcher) return;
     if ("failure" in resolved) {
       this.pushResultTo(watcher, unresolvedFailure(resolved), true);
@@ -732,7 +744,7 @@ export class RemoteChatService {
         this.unresolved.delete(key);
         continue;
       }
-      const resolved = await this.resolve(watcher.ref);
+      const resolved = await this.resolveWatched(watcher.ref);
       if (this.watchers.get(key) !== watcher || !this.unresolved.has(key)) continue;
       if ("failure" in resolved) {
         this.pushResultTo(watcher, unresolvedFailure(resolved), false);
@@ -1242,7 +1254,10 @@ export class RemoteChatService {
     let claudeConfigDir = resolved.host.claudeConfigDir;
     if (claudeConfigDir === null && this.deps.resolveLoginDir !== undefined) {
       const login = await this.deps.resolveLoginDir(resolved.host);
-      if (!login.ok) return { started: false, failure: login.failure, detail: login.detail };
+      if (!login.ok) {
+        if (login.failure === "config-damaged") throw new RemoteConfigDamaged(null);
+        return { started: false, failure: login.failure, detail: login.detail };
+      }
       claudeConfigDir = login.claudeConfigDir;
     }
     try {

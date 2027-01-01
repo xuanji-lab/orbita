@@ -9,12 +9,16 @@ import {
   type TerminalCreateRequest,
 } from "../../shared/terminal.ts";
 import type { TerminalService } from "./service.ts";
+import { stageTerminalText, sweepStagedTerminalText } from "./staged-input.ts";
 
 /** 创建时行列夹取的兜底值：renderer 量不到尺寸时的 80×24 经典值 */
 const FALLBACK_COLS = 80;
 const FALLBACK_ROWS = 24;
 
-export function registerTerminalIpc(service: TerminalService): void {
+/** stagedDir：放不进一行的参数写在这里（数据目录底下，Orbita 自己的） */
+export function registerTerminalIpc(service: TerminalService, stagedDir: string): void {
+  const swept = sweepStagedTerminalText(stagedDir);
+
   ipcMain.handle(terminalChannels.create, (_event, request: TerminalCreateRequest) =>
     service.create({
       terminalId: request.terminalId,
@@ -30,6 +34,11 @@ export function registerTerminalIpc(service: TerminalService): void {
 
   ipcMain.handle(terminalChannels.input, (_event, terminalId: string, data: string) => {
     service.input(terminalId, data);
+  });
+
+  ipcMain.handle(terminalChannels.stage, async (_event, text: unknown) => {
+    await swept;
+    return stageTerminalText(stagedDir, text);
   });
 
   ipcMain.handle(

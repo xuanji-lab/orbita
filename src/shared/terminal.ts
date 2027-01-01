@@ -25,6 +25,8 @@ export const terminalChannels = {
   list: "terminal:list",
   /** 键入（用户敲的字符与粘贴，含控制字符，原样透传） */
   input: "terminal:input",
+  /** 交给终端的命令里放不进一行的那个参数：主进程写进自己数据目录里的文件（0600），回路径；写不成回 null */
+  stage: "terminal:stage",
   /** 行列变化（xterm fit 之后同步给 PTY） */
   resize: "terminal:resize",
   /** 关 tab：杀 PTY（Windows 杀整棵进程树）并丢弃快照缓冲 */
@@ -64,6 +66,9 @@ export function clampTerminalDimension(value: unknown, fallback: number): number
  * 粘贴超长文本拦在主进程：整段塞给 PTY 会把输出管线顶穿。
  */
 export const TERMINAL_INPUT_LIMIT = 64 * 1024;
+
+/** `terminal:stage` 一次收的字符数上限（UTF-16 code unit）：最长的是配中转站、建团队账号那一段，带上 16 KB 的公钥也在 64 KB 以内 */
+export const TERMINAL_STAGE_LIMIT = 128 * 1024;
 
 /**
  * `terminal:create` 的载荷。cwd 缺席或失效时主进程回退 homedir（人工终端不报错）。

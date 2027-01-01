@@ -134,6 +134,7 @@ import {
   type CloudInviteHoldResult,
   type CloudInviteRedeemResult,
   type CloudInviteWithdrawResult,
+  sameSshAddress,
 } from "../../shared/remote-setup.ts";
 import type { CloudTeams } from "../../shared/remote-team.ts";
 import { copyLinkOfView } from "../../shared/cloud-mirror.ts";
@@ -181,7 +182,7 @@ import { TeamFixture } from "./team-fixture.ts";
 import { broadcastTeams, registerRemoteTeamIpc } from "./team-ipc.ts";
 import type { TeamService } from "./team-service.ts";
 import { askTakenWithKey, HeldInvites, redeemWithKey } from "./invite-redeem.ts";
-import { loadRemoteConfig } from "./config.ts";
+import { loadRemoteConfig, readRemoteConfigView, readWritableConfig } from "./config.ts";
 import { ALWAYS_ON, onceOn, type InterconnectSwitch } from "./interconnect-switch.ts";
 import type { MirrorService } from "./mirror.ts";
 import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
@@ -217,6 +218,22 @@ export interface LinkedSource {
   teams: () => Promise<CloudTeams | null>;
   snapshot: () => RemoteSnapshot | null;
   fixture: boolean;
+}
+
+/**
+ * 连一台 remote.json 里还没记下的电脑（地址是刚输入或邀请里带的）之前问它：remote.json 在却读不出来（整份或其中几条）
+ * 就回那一句、什么都不发；读得出来或还没有是 null
+ */
+async function draftRefusal(configPath: string): Promise<string | null> {
+  const read = await readWritableConfig(configPath);
+  return read.ok ? null : read.detail;
+}
+
+/** 按地址连一台之前问它：读得出来的那部分里有这台就照连，没有而 remote.json 又读不出来就回那一句 */
+async function unknownHostRefusal(configPath: string, ssh: string): Promise<string | null> {
+  const view = await readRemoteConfigView(configPath);
+  if (!view.unreadable || (view.config?.hosts ?? []).some((host) => sameSshAddress(host.ssh, ssh))) return null;
+  return "remote.json can't be read; nothing was sent";
 }
 
 export function registerRemoteIpc(
@@ -317,7 +334,7 @@ export function registerRemoteIpc(
     }
     console.log(`[remote] fixture：gpubox ${offlineWindow.from - now} 毫秒后断开${offlineWindow.until === null ? "" : `，${offlineWindow.until - now} 毫秒后连回来`}`);
   }
-  registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
+  registerRemoteChatIpc(scene, chat, chatFixture, viewCache, configPath);
   // fixture 用另一个文件：合成的地址不混进真的名单
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
   const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
@@ -363,7 +380,7 @@ export function registerRemoteIpc(
   }
   // 启动时按 remote.json 补「我」的名字、按 remote-lines.json 重写线路公钥：互联关着就等打开时再做（关着不读互联的记录、不写）
   onceOn(interconnect, () => void me.refresh().catch((error: unknown) => console.warn(`[remote] 「我」的名字没读出来：${error instanceof Error ? error.message : String(error)}`)));
-  const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, dirname(configPath), carry, onLineSwitched, me, interconnect);
+  const { links: cloudLinks, lines } = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, configPath, carry, onLineSwitched, me, interconnect);
   if (setupFixture === null && team !== null) {
     const hostKeys = new HostKeyService({ home: homedir() });
     team.attach({
@@ -596,13 +613,15 @@ function registerRemoteSetupIpc(
   mirror: MirrorService | null,
   pending: PendingAdditionsStore,
   inviteKeys: InviteKeyStore,
-  configDir: string,
+  configPath: string,
   carry: () => CommentCarry | null,
   onLineSwitched: () => void,
   me: MeNames,
   interconnect: InterconnectSwitch,
 ): { links: () => Promise<CloudLinkView[]>; lines: LinesService | null } {
+  const configDir = dirname(configPath);
   const relayDraftsPath = join(configDir, "remote-relay-drafts.json");
+  const refused = (): Promise<string | null> => (fixture !== null ? Promise.resolve(null) : draftRefusal(configPath));
   let lines: LinesService | null = null;
   const real = (): CloudSetupService => {
     if (setup === null) throw new Error(SETUP_OFF);
@@ -708,8 +727,10 @@ function registerRemoteSetupIpc(
     if (!isCloudInviteHoldArgs(raw)) throw new Error("invalid invite-hold args");
     return held.hold(raw.ssh, raw.code);
   });
-  ipcMain.handle(remoteSetupChannels.inviteRedeem, (_e, raw: unknown): Promise<CloudInviteRedeemResult> => {
+  ipcMain.handle(remoteSetupChannels.inviteRedeem, async (_e, raw: unknown): Promise<CloudInviteRedeemResult> => {
     if (!isCloudInviteRedeemArgs(raw)) throw new Error("invalid invite-redeem args");
+    const refusal = await refused();
+    if (refusal !== null) return { ok: false, failure: "failed", detail: refusal };
     return held.redeem(raw.ssh);
   });
   ipcMain.handle(remoteSetupChannels.inviteCreate, async (_e, raw: unknown): Promise<CloudInviteCreateResult> => {
@@ -803,6 +824,8 @@ function registerRemoteSetupIpc(
   });
   ipcMain.handle(remoteSetupChannels.hostKeyScan, async (_e, raw: unknown): Promise<CloudHostKeyScan> => {
     if (!isCloudHostKeyScanArgs(raw)) throw new Error("invalid host-key-scan args");
+    const refusal = await refused();
+    if (refusal !== null) return { ok: false, failure: "failed", detail: refusal };
     if (hostKeys !== null) return hostKeys.scan(raw.ssh);
     await new Promise((resolve) => setTimeout(resolve, 500));
     return fixture === null ? { ok: false, failure: "unsupported", detail: SETUP_OFF } : fixture.hostKeyScan(raw.ssh);
@@ -815,6 +838,10 @@ function registerRemoteSetupIpc(
   ipcMain.handle(remoteLinesChannels.join, async (event, raw: unknown): Promise<JoinLineResult> => {
     if (!isJoinLineArgs(raw)) throw new Error("invalid lines-join args");
     const args = { lines: raw.lines.map((line) => ({ kind: line.kind, ssh: line.ssh })), fingerprints: [...raw.fingerprints] };
+    if ((await refused()) !== null) {
+      progressSinkOf(raw.run, progressTo(event.sender))?.({ type: "end", cancelled: false });
+      return { ssh: args.lines[0]?.ssh ?? "", line: 0, tries: [] };
+    }
     const offered = hostKeys !== null ? (ssh: string) => hostKeys.offered(ssh) : async (ssh: string) => {
       await new Promise((resolve) => setTimeout(resolve, 500));
       return fixtureOfferedHostKey(ssh);
@@ -867,6 +894,8 @@ function registerRemoteSetupIpc(
   });
   ipcMain.handle(remoteSetupChannels.authMethodsAt, async (_e, raw: unknown): Promise<CloudAuthMethods> => {
     if (!isCloudAuthMethodsAtArgs(raw)) throw new Error("invalid auth-methods-at args");
+    const refusal = await refused();
+    if (refusal !== null) return { state: "unknown", detail: refusal };
     if (fixture === null) return route === null ? { state: "unknown", detail: SETUP_OFF } : route.authMethodsAt(raw.ssh);
     await new Promise((resolve) => setTimeout(resolve, 600));
     return fixture.authMethodsAt(raw.ssh);
@@ -878,7 +907,7 @@ function registerRemoteSetupIpc(
     return fixture.relayTest(raw.computerId, raw.relay);
   });
   const checks = lineChecks(fixture, setup, () => lines);
-  registerLineCheckIpc(checks);
+  registerLineCheckIpc(checks, refused);
   const broadcastSwitched = (event: LineSwitchedEvent): void => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(remoteLinesPushChannels.switched, event);
@@ -944,7 +973,7 @@ function registerRemoteSetupIpc(
     const started = lines;
     onceOn(interconnect, () => void started.init().catch((error: unknown) => console.warn(`[remote] 线路初始化失败：${error instanceof Error ? error.message : String(error)}`)));
   }
-  registerLinesIpc(lines);
+  registerLinesIpc(lines, refused);
   ipcMain.handle(remoteSetupChannels.relayKey, async (_e, raw: unknown): Promise<RelayKeyResult> => {
     if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.relayKey(raw);
@@ -992,7 +1021,7 @@ function relayFailure(checked: Exclude<CloudRelayTestResult, { outcome: "match" 
 
 const LINES_OFF = "linked computer lines not available";
 
-function registerLinesIpc(lines: LinesService | null): void {
+function registerLinesIpc(lines: LinesService | null, refused: () => Promise<string | null>): void {
   ipcMain.handle(remoteLinesChannels.list, (_e, raw: unknown): Promise<LinesView | null> => {
     if (!isLinesArgs(raw)) throw new Error("invalid lines args");
     return lines === null ? Promise.resolve(null) : lines.list(raw.computerId);
@@ -1014,7 +1043,7 @@ function registerLinesIpc(lines: LinesService | null): void {
     if (!isLinesArgs(raw)) throw new Error("invalid lines-back args");
     return lines === null ? Promise.resolve({ ok: false, failure: "not-found", detail: LINES_OFF }) : lines.back(raw.computerId);
   });
-  ipcMain.handle(remoteLinesChannels.invitation, (event, raw: unknown): Promise<LineInvitationResult> => {
+  ipcMain.handle(remoteLinesChannels.invitation, async (event, raw: unknown): Promise<LineInvitationResult> => {
     if (!isLineInvitationArgs(raw)) throw new Error("invalid lines-invitation args");
     const args = {
       lines: raw.lines.map((line) => ({ kind: line.kind, ssh: line.ssh })),
@@ -1022,9 +1051,10 @@ function registerLinesIpc(lines: LinesService | null): void {
       ...(raw.joinedOver === undefined ? {} : { joinedOver: raw.joinedOver }),
     };
     const sink = progressSinkOf(raw.run, progressTo(event.sender));
-    if (lines !== null) return lines.invitation(args, sink);
+    const refusal = await refused();
+    if (lines !== null && refusal === null) return lines.invitation(args, sink);
     sink?.({ type: "end", cancelled: false });
-    return Promise.resolve({ outcome: "invalid", detail: LINES_OFF });
+    return { outcome: "invalid", detail: refusal ?? LINES_OFF };
   });
 }
 
@@ -1064,9 +1094,14 @@ function progressTo(sender: WebContents): (event: LineProgressEvent) => void {
   };
 }
 
-function registerLineCheckIpc(service: LineCheckService): void {
+function registerLineCheckIpc(service: LineCheckService, refused: () => Promise<string | null>): void {
   const handlers = lineCheckHandlers(service);
-  ipcMain.handle(remoteLineChannels.check, (event, raw: unknown): Promise<LineCheckResult> => handlers.check(raw, progressTo(event.sender)));
+  ipcMain.handle(remoteLineChannels.check, async (event, raw: unknown): Promise<LineCheckResult> => {
+    // 还没加的那台（按地址量）：同探测，remote.json 读不出来就不连；已加的那台按 id 找，读不出来时找不到它
+    const refusal = typeof raw === "object" && raw !== null && "ssh" in raw ? await refused() : null;
+    if (refusal !== null) return { outcome: "invalid", detail: refusal };
+    return handlers.check(raw, progressTo(event.sender));
+  });
   ipcMain.handle(remoteLineChannels.compare, (event, raw: unknown): Promise<LineCompareResult> => handlers.compare(raw, progressTo(event.sender)));
   ipcMain.handle(remoteLineChannels.cancel, (_e, raw: unknown): Promise<boolean> => handlers.cancel(raw));
   ipcMain.handle(remoteLineChannels.last, (_e, raw: unknown): Promise<LineLast> => handlers.last(raw));
@@ -1115,7 +1150,7 @@ const NOT_MINE = "this session was not started by you; only the person who start
 const CHAT_OFF = "remote chat not available (no remote.json)";
 
 /** 入参一律当不可信。「工作区必须在当前快照里」：fixture 查它的快照、真实服务查侧栏快照。 */
-function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null, fixture: RemoteChatFixture | null, viewCache: ViewCache | null): void {
+function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null, fixture: RemoteChatFixture | null, viewCache: ViewCache | null, configPath: string): void {
   if (fixture !== null) console.log(`[remote] 对话区用 fixture 合成数据（ORBITA_REMOTE_FIXTURE=${scene}），发话 / 停都是假响应`);
   const watching = new Map<WebContents, () => void>();
   const known = (ref: { host: string; dir: string }): boolean => fixture !== null && fixture.knowsWorkspace(ref);
@@ -1150,6 +1185,8 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     const { ssh, name } = raw;
     if (fixture !== null) return fixture.prepareRunner(name, (state) => broadcastRunnerInstall({ host: name, state }));
     if (chat === null) return { ok: false, failure: "offline", detail: CHAT_OFF };
+    const refusal = await unknownHostRefusal(configPath, ssh);
+    if (refusal !== null) return { ok: false, failure: "offline", detail: refusal };
     const result = await chat.prepareRunner({ ssh, name });
     return result.ok ? { ok: true } : { ok: false, failure: result.failure, detail: result.detail };
   });

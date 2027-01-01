@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
@@ -12,9 +11,11 @@ import { emptyStatusDigestState, type StatusDigestState } from "../../shared/sta
 import type { SessionMeta } from "../../shared/session.ts";
 import { StatusDigestStore } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
-import { CHILDREN_UNKNOWN, DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, sha256OfFile, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
+import { BLANK_LOG_ID, CHILDREN_UNKNOWN, DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, sha256OfFile, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
 import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
-import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, streamClosingFd, watchOpens, within } from "../fifo.test-util.ts";
+import type * as Fs from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 
 const S = "11111111-1111-4111-8111-111111111111";
 const KID = "22222222-2222-4222-8222-222222222222";
@@ -198,7 +199,7 @@ describe("日志此刻读不出来（同步盘改名、备份工具挪走、盘�
 });
 
 describe("日志读不出来的那一次不被记成「没有产出」：第二次、第三次对账也一项不删", () => {
-  const fsc = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+  const fsc = createRequire(import.meta.url)("node:fs") as typeof Fs;
   const realCreateReadStream = fsc.createReadStream;
   const lockedLogs = new Set<string>();
   const lock = (path: string): void => {
@@ -206,7 +207,7 @@ describe("日志读不出来的那一次不被记成「没有产出」：第二�
     fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
       const key = String(path);
       if (!lockedLogs.has(key)) return realCreateReadStream(path, options);
-      return new Readable({
+      return streamClosingFd(options, {
         read() {
           this.destroy(Object.assign(new Error(`EBUSY: resource busy or locked, open '${key}'`), { code: "EBUSY", syscall: "open", path: key }));
         },
@@ -226,6 +227,24 @@ describe("日志读不出来的那一次不被记成「没有产出」：第二�
     ["非空日志被独占（EBUSY）", `${JSON.stringify({ role: "user", id: "u-1", timestamp: 1, content: [{ type: "text", text: "做一份报告" }] })}\n`, async (log) => lock(log), async () => unlock()],
     ["日志的位置上是个目录", "", async (log) => (await rm(log), await mkdir(log)), async (log) => (await rm(log, { recursive: true }), await writeFile(log, ""))],
   ];
+  test("顶替的独占读错也把交给它的句柄关上", async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    const log = join(dir, `${S}.jsonl`);
+    await writeFile(join(dir, `${S}.meta.json`), "{}");
+    await writeFile(log, "");
+    const watched = watchOpens(log);
+    try {
+      lock(log);
+      const deps = localOutputsDeps(new StatusDigestStore(dir), async () => [], async () => [work]);
+      assert.deepEqual(await localOutputs(deps, meta(S, "主")), [DIGEST_UNKNOWN]);
+      assert.ok(watched.handles.length >= 1, "经 open 拿了句柄");
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+    }
+  });
+
   for (const [how, text, spoil, repair] of spoils) test(`${how}、没有 status.json：同一个摘要 store 连着三轮都回 DIGEST_UNKNOWN，一次 mirror-files-set 都不发、index 原样；修好不重启就照常`, async () => {
     const dir = join(root, "sessions");
     await mkdir(dir);
@@ -251,7 +270,7 @@ describe("日志读不出来的那一次不被记成「没有产出」：第二�
 });
 
 describe("子会话的 meta 读不出来（坏 JSON、读不了）：它不在列表里，但不是没有", () => {
-  const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const fsp = createRequire(import.meta.url)("node:fs/promises") as typeof FsPromises;
   const realReadFile = fsp.readFile;
   const failing = new Map<string, string>();
   const injectReadError = (path: string, code: string): void => {
@@ -756,6 +775,81 @@ describe("读不出来不等于不在了：index 只因确知不在了才少一�
     const third = await syncSessionFiles({ sessionId: S, local: freed, cloud: again.index ?? undefined, call, budget: 1e12 });
     assert.ok(third.index?.files.some((entry) => entry.id === second.id), "位置空出来之后下一轮补上");
     assert.equal(third.leftOut, 0);
+  });
+});
+
+describe("日志一条完整的记录都没有的会话（blank）：index 里记在它名下的原样留着", () => {
+  let dir = "";
+  afterEach(async () => {
+    if (dir !== "") await rm(dir, { recursive: true, force: true });
+    dir = "";
+  });
+
+  /** 父会话的日志 0 字节、没有 status.json（blank）；子会话的日志点了名 kidDocs */
+  async function blankParent(kidDocs: readonly string[]): Promise<LocalOutput[]> {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    const sessions = new SessionStore(dir);
+    await sessions.ensureSession(meta(S, "主"));
+    await sessions.ensureSession(meta(KID, "子", { parentId: S }));
+    await writeFile(join(dir, `${S}.jsonl`), "");
+    await writeFile(join(dir, `${KID}.jsonl`), outputsLog(KID, kidDocs));
+    const deps = localOutputsDeps(new StatusDigestStore(dir), async (id) => (await sessions.list()).filter((entry) => entry.parentId === id), async () => [work]);
+    const local = await localOutputs(deps, meta(S, "主"));
+    assert.deepEqual(local[0], { id: BLANK_LOG_ID, missing: "blank", by: null }, "父会话排在前面，是 blank");
+    return local;
+  }
+  const entryOf = (name: string, by: string | null, size: number): MirrorFilesIndex["files"][number] => ({ id: outputIdOf(join(work, name)), name, kind: "doc", size, mtime: 1, sha256: "a".repeat(64), by });
+  const callRecording = (sets: unknown[][]): FilesSyncCall =>
+    (async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "mirror-files-set") sets.push(args["files"] as unknown[]);
+      return cmd === "mirror-file-put" ? { done: true } : { files: args["files"] };
+    }) as FilesSyncCall;
+
+  test("index 里记在它名下的一份，这一轮子会话在本机写了同一个路径：只出现一次，是本机这一份（子会话名下、新的大小），不是记着的旧样子；它名下别的照留", async () => {
+    await writeFile(join(work, "shared.md"), "子会话重写了这一份");
+    const local = await blankParent([join(work, "shared.md")]);
+    const cloud: MirrorFilesIndex = { v: 1, files: [entryOf("other.md", null, 5), entryOf("shared.md", null, 3)] };
+    for (const round of [1, 2]) {
+      const sets: unknown[][] = [];
+      const result = await syncSessionFiles({ sessionId: S, local, cloud, call: callRecording(sets), budget: 1e9 });
+      const files = result.index?.files ?? [];
+      const shared = files.filter((entry) => entry.name === "shared.md");
+      assert.equal(shared.length, 1, `第 ${String(round)} 次：只一次`);
+      assert.equal(shared[0]?.by, "子", `第 ${String(round)} 次：本机这一份`);
+      assert.equal(shared[0]?.size, Buffer.byteLength("子会话重写了这一份"));
+      assert.notEqual(shared[0]?.sha256, "a".repeat(64));
+      assert.deepEqual(files.map((entry) => entry.name), ["other.md", "shared.md"], `第 ${String(round)} 次`);
+      assert.equal(new Set(files.map((entry) => entry.id)).size, files.length, "id 不重");
+    }
+  });
+
+  test("index 里记在它名下的一份，本机确知不在了（子会话点了名、根里已经没有）：这一份不留，它名下别的照留", async () => {
+    const local = await blankParent([join(work, "gone.md")]);
+    assert.ok(local.some((file) => file.missing === "known" && file.id === outputIdOf(join(work, "gone.md"))), "本机确知不在");
+    const cloud: MirrorFilesIndex = { v: 1, files: [entryOf("other.md", null, 5), entryOf("gone.md", null, 3)] };
+    const sets: unknown[][] = [];
+    const result = await syncSessionFiles({ sessionId: S, local, cloud, call: callRecording(sets), budget: 1e9 });
+    assert.deepEqual(result.index?.files.map((entry) => entry.name), ["other.md"]);
+  });
+
+  test(`index 已满 ${String(MIRROR_FILES_MAX)} 项、其中有它名下的：它的那几项占着位置，新的一份这一轮挤不进来（leftOut），index 一项不多一项不少`, async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-blank-full-"));
+    const path = join(dir, "new.md");
+    await writeFile(path, "new");
+    const files = Array.from({ length: MIRROR_FILES_MAX }, (_, index) => ({ id: `id${String(index)}`, name: `${String(index)}.md`, kind: "file" as const, size: 1, mtime: 1, sha256: "a".repeat(64), by: index < 3 ? "子一" : null }));
+    const cloud: MirrorFilesIndex = { v: 1, files };
+    const local: LocalOutput[] = [
+      { id: BLANK_LOG_ID, missing: "blank", by: "子一" },
+      ...files.slice(3).map((entry) => ({ id: entry.id, name: entry.name, kind: entry.kind, size: 1, mtime: 1, by: null, path })),
+      { id: "fresh", name: "new.md", kind: "file", size: 3, mtime: 2, by: null, path },
+    ];
+    const calls: string[] = [];
+    const call = (async (cmd: string, args: Record<string, unknown>) => (calls.push(cmd), cmd === "mirror-file-put" ? { done: true } : { files: args["files"] })) as FilesSyncCall;
+    const result = await syncSessionFiles({ sessionId: S, local, cloud, call, budget: 1e9 });
+    assert.equal(result.leftOut, 1, "the new one waits for room");
+    assert.deepEqual(calls, [], "nothing sent: the index is as it was");
+    assert.equal(result.index?.files.length, MIRROR_FILES_MAX);
   });
 });
 
