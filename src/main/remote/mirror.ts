@@ -150,7 +150,7 @@ interface MirrorServiceDeps {
   /** 一条会话的产出文件（mirror-files.ts 的 localOutputs）；不给 = 不传产出 */
   outputs?: ((meta: SessionMeta) => Promise<LocalOutput[]>) | null;
   /** 这条会话的日志读得出、却一条完整的记录都没有（mirror-files.ts 的 blankLogOf）；不给 = 不问 */
-  logBlank?: ((id: string, rewritten: boolean) => Promise<boolean>) | null;
+  logBlank?: ((id: string) => Promise<boolean>) | null;
   /** 不给 = openOnSend 什么都不记 */
   writer?: MirrorSessionWriter | null;
   /** 不给 = 不收挪开的评论、不请助手放回 */
@@ -189,7 +189,7 @@ interface Staging {
   head: Buffer;
   tail: Buffer;
   generation: number;
-  /** 换代开始时那边的副本记着的本机字节数 */
+  /** 换代开始时那边的副本有几个字节 */
   copied: number;
   /** 空日志也要先 stage 一个空的暂存文件，commit 才有东西可改名 */
   started: boolean;
@@ -1870,9 +1870,9 @@ export class MirrorService {
     return file;
   }
 
-  /** 那边的副本有内容（copied 字节），本机这份日志却一条完整的记录都没有：不拿它换掉那边的副本（换代开始前、提交前各问一次）；rewritten 见 MirrorServiceDeps.logBlank */
-  private async copyBlank(id: string, copied: number, rewritten: boolean): Promise<boolean> {
-    return copied > 0 && this.deps.logBlank !== null && (await this.deps.logBlank(id, rewritten));
+  /** 那边的副本有内容（copied 字节），本机这份日志却一条完整的记录都没有：不拿它换掉那边的副本（换代开始前、提交前各问一次） */
+  private async copyBlank(id: string, copied: number): Promise<boolean> {
+    return copied > 0 && this.deps.logBlank !== null && (await this.deps.logBlank(id));
   }
 
   /** 读不出来、这一轮先不传的（会话日志、会话的产出）：最长一档退避之后再试，只在这里定。true = 刚记上（之前不在里面） */
@@ -2061,9 +2061,9 @@ export class MirrorService {
     let keep = false;
     try {
       if (copy !== undefined) {
-        const rewritten = size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
-        if (rt.regenerate.has(id) || rewritten) {
-          if (await this.copyBlank(id, copy.source.bytes, rewritten)) throw blankLog(this.deps.sessions.recordPath(id), copy.source.bytes);
+        const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
+        if (replaced) {
+          if (await this.copyBlank(id, copy.bytes)) throw blankLog(this.deps.sessions.recordPath(id), copy.bytes);
           keep = true;
           return await this.startStaging(rt, id, meta, file, copy);
         }
@@ -2133,7 +2133,7 @@ export class MirrorService {
       head: Buffer.alloc(0),
       tail: Buffer.alloc(0),
       generation: copy.generation,
-      copied: copy.source.bytes,
+      copied: copy.bytes,
       started: false,
     };
     rt.staging.set(id, staging);
@@ -2155,7 +2155,7 @@ export class MirrorService {
     if (raw.length === 0 && staging.started) {
       const now = (await staging.handle.stat()).size;
       if (now < staging.size) throw truncatedWhileStaging(this.deps.sessions.recordPath(id), now, staging.size);
-      if (await this.copyBlank(id, staging.copied, true)) throw blankLog(this.deps.sessions.recordPath(id), staging.copied);
+      if (await this.copyBlank(id, staging.copied)) throw blankLog(this.deps.sessions.recordPath(id), staging.copied);
       const item: PushItem = {
         sessionId: id,
         op: "commit",

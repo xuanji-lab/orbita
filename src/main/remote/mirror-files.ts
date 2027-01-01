@@ -76,12 +76,12 @@ export function localOutputsDeps(
 }
 
 /**
- * 上传副本那一侧问的：这条会话的日志读得出、却一条完整的记录都没有（outputDigests 的 blank）。
- * rewritten = 上传那一侧看出日志不是接着原来的写的（比锚点对不上）：摘要先丢掉从头算，不当它是追加
+ * 上传副本那一侧换代前问的：这条会话的日志读得出、却一条完整的记录都没有（outputDigests 的 blank）。
+ * 要换代时日志可能已不是接着原来写的：摘要先丢掉从头算，不当它是追加
  */
-export function blankLogOf(store: StatusDigestStore): (id: string, rewritten: boolean) => Promise<boolean> {
-  return async (id, rewritten) => {
-    if (rewritten) store.invalidate(id);
+export function blankLogOf(store: StatusDigestStore): (id: string) => Promise<boolean> {
+  return async (id) => {
+    store.invalidate(id);
     return (await store.outputDigests([id]))[id] === "blank";
   };
 }
