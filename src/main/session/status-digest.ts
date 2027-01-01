@@ -213,8 +213,8 @@ export class StatusDigestStore {
 
   /**
    * 给上传产出用的：摘要；null = 会话没了（meta 与日志都不在）；"unknown" = 此刻读不出日志（meta 还在、日志暂时不在，
-   * 或读的时候出错）——不知道它有哪些产出，不是「没有产出」；"blank" = 日志在、读得出，却一条完整的记录都没有——
-   * 新会话是这样，被截空、过去又无从知道的也是这样，说明不了记着的产出没了
+   * 或读的时候出错）——不知道它有哪些产出，不是「没有产出」；"blank" = 日志在、读得出，却一条完整的记录都没有（不论有几个字节：空行、坏行、半行）——
+   * 新会话是这样，被截空或换成了这样、过去又无从知道的也是这样，说明不了记着的产出没了
    */
   async outputDigests(ids: readonly string[]): Promise<Record<string, OutputDigest>> {
     const out: Record<string, OutputDigest> = {};
@@ -234,7 +234,7 @@ export class StatusDigestStore {
         const entry = this.entries.get(id);
         if (entry === undefined) out[id] = null;
         else if (entry.logEmptied) out[id] = "unknown";
-        else if (!entry.logMissing && entry.logOffset === 0) out[id] = "blank";
+        else if (!entry.logMissing && entry.state.meta.records === 0) out[id] = "blank";
         else if (!entry.logMissing) out[id] = entry.state;
         else out[id] = (await this.gone(id)) ? null : "unknown";
       }),
@@ -412,11 +412,12 @@ export class StatusDigestStore {
       return;
     }
     if (this.emptied(entry, size)) return;
-    if (size < entry.logOffset) {
+    if (size === entry.logOffset) return;
+    // 短了，或读过的那一截一条记录都没有（换回了原来的日志时，它不是接在那一截后面写的）：从头算
+    if (size < entry.logOffset || entry.state.meta.records === 0) {
       await this.recompute(id, entry);
       return;
     }
-    if (size === entry.logOffset) return;
     const slice = timeSlicer();
     let sawRevert = false;
     const consumed = await scanJsonlLines(

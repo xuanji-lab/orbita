@@ -864,7 +864,8 @@ describe("StatusDigestStore：日志的位置上不是普通文件、或末尾�
     assert.equal((await stat(log)).size, size);
     const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
     const first = (await store.outputDigests([ID]))[ID];
-    assert.ok(isState(first));
+    if (size === 0) assert.equal(first, "blank", "a 0-byte log holds no record");
+    else assert.ok(isState(first) && first.meta.records === 1, "the padded log is one record");
     await store.flush();
     await rm(log);
     await mkdir(log);
@@ -1007,5 +1008,94 @@ describe("StatusDigestStore 守卫：读盘只经 refresh 一处，读失败的�
     const body = members.get("outputDigests") ?? "";
     assert.ok(body.includes("ioErrorCode("));
     assert.ok(!/catch\s*\{/.test(body), "没有不看原因的 catch");
+  });
+});
+
+describe("StatusDigestStore：日志读得出、却一条完整的记录都没有（不论有几个字节）——给上传产出的是 blank", () => {
+  let dir = "";
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "orbita-status-blank-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const statusPath = (): string => join(dir, `${ID}.status.json`);
+  /** 先有一份真的日志、它的 status.json 落了盘；再按 how 改 status.json */
+  async function persisted(how: string): Promise<void> {
+    await writeLog(dir, ID, [user("做一份报告", 1000), assistant([{ type: "text", text: "写了 /w/a.md" }], 1001), fileTurn(["/w/a.md"], 1002)]);
+    const first = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    assert.ok(isState((await first.outputDigests([ID]))[ID]));
+    await first.flush();
+    await stat(statusPath());
+    if (how === "missing") await rm(statusPath());
+    else if (how === "damaged") await writeFile(statusPath(), "{not json");
+    else if (how === "offset 0") await writeFile(statusPath(), JSON.stringify({ ...(JSON.parse(await readFile(statusPath(), "utf8")) as object), logOffset: 0 }));
+  }
+  const contents: readonly (readonly [string, string, readonly string[]])[] = [
+    ["0 字节", "", ["missing", "damaged", "offset 0"]],
+    ["一个换行", "\n", ["missing", "damaged", "offset 0", "present"]],
+    ["几个空格加换行", "   \n", ["missing", "damaged", "offset 0", "present"]],
+    ["一行坏 JSON", "{bad json}\n", ["missing", "damaged", "offset 0", "present"]],
+    ["半行、没有换行", '{"id":', ["missing"]],
+  ];
+  for (const [what, content, hows] of contents) for (const how of hows) {
+    test(`${what} · status.json ${how === "present" ? "在、指纹对不上了" : how}：连着两次都是 blank`, async () => {
+      await persisted(how);
+      await writeFile(join(dir, `${ID}.jsonl`), content);
+      const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+      for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "blank", `第 ${String(round)} 次`);
+      await store.flush();
+    });
+  }
+
+  test("同一个 store 里日志被换成一个换行（它记得日志有过内容，可长度不是 0）：blank", async () => {
+    await writeLog(dir, ID, [user("做一份报告", 1000), fileTurn(["/w/a.md"], 1001)]);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    assert.ok(isState((await store.outputDigests([ID]))[ID]));
+    await writeFile(join(dir, `${ID}.jsonl`), "\n");
+    store.touch(ID);
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "blank", `第 ${String(round)} 次`);
+    await store.flush();
+  });
+
+  test("同一个 store 里日志被换成一个换行、又换回原来的那份（更长）：摘要从头算，同原来的一样，不当是接着那个换行写的", async () => {
+    await writeLog(dir, ID, [assistant([{ type: "text", text: "写了 /w/a.md" }], 1000), fileTurn(["/w/a.md"], 1001), user("好", 1002)]);
+    const original = await readFile(join(dir, `${ID}.jsonl`));
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    assert.ok(isState((await store.outputDigests([ID]))[ID]));
+    await writeFile(join(dir, `${ID}.jsonl`), "\n");
+    store.touch(ID);
+    assert.equal((await store.outputDigests([ID]))[ID], "blank");
+    await writeFile(join(dir, `${ID}.jsonl`), original);
+    store.touch(ID);
+    for (const round of [1, 2]) {
+      const back = (await store.outputDigests([ID]))[ID];
+      assert.ok(isState(back), `第 ${String(round)} 次`);
+      assertSameDigest(back, await expectedState(dir, ID), `第 ${String(round)} 次`);
+      assert.equal(back.meta.records, 3);
+    }
+    await store.flush();
+  });
+
+  test("0 字节、status.json 记着它有过内容：是 unknown（被截空优先），不是 blank", async () => {
+    await persisted("present");
+    await writeFile(join(dir, `${ID}.jsonl`), "");
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    for (const round of [1, 2]) assert.equal((await store.outputDigests([ID]))[ID], "unknown", `第 ${String(round)} 次`);
+    await store.flush();
+  });
+
+  for (const how of ["missing", "present"]) test(`有完整的记录、前后夹着坏行 · status.json ${how}：是摘要，不是 blank`, async () => {
+    await persisted(how);
+    const records = [assistant([{ type: "text", text: "写了 /w/b.md" }], 2000), fileTurn(["/w/b.md"], 2001)];
+    await writeFile(join(dir, `${ID}.jsonl`), `{bad json}\n   \n${JSON.stringify(records[0])}\n\n${JSON.stringify(records[1])}\n{"id":`);
+    const store = new StatusDigestStore(dir, { persistDelayMs: 0 });
+    for (const round of [1, 2]) {
+      const got = (await store.outputDigests([ID]))[ID];
+      assert.ok(isState(got), `第 ${String(round)} 次`);
+      assert.equal(got.meta.records, 2);
+      assert.ok(digestOutputs(got).some((item) => JSON.stringify(item).includes("/w/b.md")));
+    }
+    await store.flush();
   });
 });
