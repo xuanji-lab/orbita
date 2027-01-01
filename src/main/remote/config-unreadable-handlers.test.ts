@@ -432,12 +432,21 @@ describe("守门：设置、团队、侧栏三个服务的每一个方法都归�
     });
   }
 
-  test("锁着时逐个叫：一个都不抛、回的里没有系统原话（第一次、第二次）", async () => {
+  test("锁着时逐个叫：一个都不抛、回的里没有系统原话、一个请求都没发（第一次、第二次）", async () => {
     await within("EBUSY", async (w) => {
       for (const call of ["first", "second"]) {
-        for (const [name, run] of Object.entries(SETUP_CALLS)) await answered(() => run(w.setup, w), `setup.${name} ${call}`);
-        for (const [name, run] of Object.entries(TEAM_CALLS)) await answered(() => run(w.team, w), `team.${name} ${call}`);
-        for (const [name, run] of Object.entries(SERVICE_CALLS)) await answered(() => run(w.service, w), `service.${name} ${call}`);
+        for (const [name, run] of Object.entries(SETUP_CALLS)) {
+          await answered(() => run(w.setup, w), `setup.${name} ${call}`);
+          assert.equal(w.sent(), 0, `setup.${name} ${call} sent nothing`);
+        }
+        for (const [name, run] of Object.entries(TEAM_CALLS)) {
+          await answered(() => run(w.team, w), `team.${name} ${call}`);
+          assert.equal(w.sent(), 0, `team.${name} ${call} sent nothing`);
+        }
+        for (const [name, run] of Object.entries(SERVICE_CALLS)) {
+          await answered(() => run(w.service, w), `service.${name} ${call}`);
+          assert.equal(w.sent(), 0, `service.${name} ${call} sent nothing`);
+        }
       }
     });
   });
