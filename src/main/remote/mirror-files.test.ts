@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MIRROR_FILE_MAX_BYTES, MIRROR_FILES_MAX, type MirrorFilesIndex } from "../../shared/cloud-mirror.ts";
@@ -14,7 +13,7 @@ import { StatusDigestStore } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
 import { BLANK_LOG_ID, CHILDREN_UNKNOWN, DIGEST_UNKNOWN, localOutputs, localOutputsDeps, outputIdOf, sha256OfFile, syncSessionFiles, type FilesSyncCall, type LocalOutput, type ReadableOutput } from "./mirror-files.ts";
 import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
-import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, streamClosingFd, watchOpens, within } from "../fifo.test-util.ts";
 import type * as Fs from "node:fs";
 import type * as FsPromises from "node:fs/promises";
 
@@ -208,7 +207,7 @@ describe("日志读不出来的那一次不被记成「没有产出」：第二�
     fsc.createReadStream = ((path: Parameters<typeof realCreateReadStream>[0], options?: Parameters<typeof realCreateReadStream>[1]) => {
       const key = String(path);
       if (!lockedLogs.has(key)) return realCreateReadStream(path, options);
-      return new Readable({
+      return streamClosingFd(options, {
         read() {
           this.destroy(Object.assign(new Error(`EBUSY: resource busy or locked, open '${key}'`), { code: "EBUSY", syscall: "open", path: key }));
         },
@@ -228,6 +227,24 @@ describe("日志读不出来的那一次不被记成「没有产出」：第二�
     ["非空日志被独占（EBUSY）", `${JSON.stringify({ role: "user", id: "u-1", timestamp: 1, content: [{ type: "text", text: "做一份报告" }] })}\n`, async (log) => lock(log), async () => unlock()],
     ["日志的位置上是个目录", "", async (log) => (await rm(log), await mkdir(log)), async (log) => (await rm(log, { recursive: true }), await writeFile(log, ""))],
   ];
+  test("顶替的独占读错也把交给它的句柄关上", async () => {
+    const dir = join(root, "sessions");
+    await mkdir(dir);
+    const log = join(dir, `${S}.jsonl`);
+    await writeFile(join(dir, `${S}.meta.json`), "{}");
+    await writeFile(log, "");
+    const watched = watchOpens(log);
+    try {
+      lock(log);
+      const deps = localOutputsDeps(new StatusDigestStore(dir), async () => [], async () => [work]);
+      assert.deepEqual(await localOutputs(deps, meta(S, "主")), [DIGEST_UNKNOWN]);
+      assert.ok(watched.handles.length >= 1, "经 open 拿了句柄");
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+    }
+  });
+
   for (const [how, text, spoil, repair] of spoils) test(`${how}、没有 status.json：同一个摘要 store 连着三轮都回 DIGEST_UNKNOWN，一次 mirror-files-set 都不发、index 原样；修好不重启就照常`, async () => {
     const dir = join(root, "sessions");
     await mkdir(dir);

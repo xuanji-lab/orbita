@@ -12,7 +12,6 @@ import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
 import { StatusDigestStore, type OutputDigest } from "./status-digest.ts";
 import { SessionStore } from "./store.ts";
 import {
@@ -24,7 +23,7 @@ import {
 } from "../../shared/status-digest.ts";
 import type { SessionRecord } from "../../shared/session.ts";
 import { missingTool } from "../../shared/test-env.test-util.ts";
-import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
+import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, streamClosingFd, watchOpens, within } from "../fifo.test-util.ts";
 import type * as Fs from "node:fs";
 import type * as FsPromises from "node:fs/promises";
 
@@ -221,9 +220,13 @@ describe("StatusDigestStore", () => {
     assertSameDigest(map[ID]!, await expectedState(dir, ID), "母");
     assertSameDigest(map[CHILD]!, await expectedState(dir, CHILD), "子");
     assert.deepEqual(digestChildActivity(map[CHILD]!), { toolName: "bash", input: { command: "sleep 1" }, since: 1001 });
-    // 节流落盘：等定时器过去后 status.json 在盘上
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const onDisk = JSON.parse(await readFile(join(dir, `${CHILD}.status.json`), "utf8")) as { state: StatusDigestState };
+    const persisted = join(dir, `${CHILD}.status.json`);
+    const until = Date.now() + 5000;
+    while (!(await stat(persisted).then(() => true, () => false))) {
+      assert.ok(Date.now() < until, "节流的定时器到了之后 status.json 在盘上");
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const onDisk = JSON.parse(await readFile(persisted, "utf8")) as { state: StatusDigestState };
     assertSameDigest(onDisk.state, await expectedState(dir, CHILD), "落盘");
   });
 });
@@ -245,7 +248,7 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
       const start = typeof options === "object" && typeof options.start === "number" ? options.start : 0;
       const head = fault.afterBytes === undefined ? Buffer.alloc(0) : readFileSync(key).subarray(start, start + fault.afterBytes);
       let given = head.length === 0;
-      return new Readable({
+      return streamClosingFd(options, {
         read() {
           if (!given) {
             given = true;
@@ -294,6 +297,21 @@ describe("StatusDigestStore：读不出来的那一次不记下，之后每一�
     const back = (await store.outputDigests([ID]))[ID];
     assert.ok(isState(back));
     assertSameDigest(back, await expectedState(dir, ID), "放开之后");
+  });
+
+  test("顶替的读错（一开始就错、读到一半错）也把交给它的句柄关上", async () => {
+    await writeLog(dir, ID, [user("有内容", 1000), fileTurn(["/w/b.md"], 1001)]);
+    const watched = watchOpens(logOf(ID));
+    try {
+      breakRead(logOf(ID), { error: () => ioError("EBUSY", logOf(ID)) });
+      assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+      breakRead(logOf(ID), { error: () => ioError("EIO", logOf(ID)), afterBytes: 10 });
+      assert.equal((await store.outputDigests([ID]))[ID], "unknown");
+      assert.ok(watched.handles.length >= 2, "两次都经 open 拿了句柄");
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+    }
   });
 
   test("非空日志被独占：两次都是 unknown；放开后回真的摘要", async () => {
