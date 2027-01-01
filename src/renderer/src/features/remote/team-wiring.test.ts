@@ -4,7 +4,7 @@ import { setTeamFolded, teamCardKey } from "../../shell/sidebar-interconnect.ts"
 import { readSource } from "../../../../shared/source-text.test-util.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { configUnreadableLine, nameFailedLine, settingsUnreadable } from "./config-unreadable.ts";
+import { configUnreadableLine, nameFailedLine, probeRefused, settingsUnreadable } from "./config-unreadable.ts";
 
 const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const block = read("./TeamBlock.tsx");
@@ -197,6 +197,23 @@ describe("起名、认领、起名添加被 remote.json 读不出来拒了：同
       ok(source.includes("setProblem(nameFailedLine(outcome.failure, "), "没成的那一句经 nameFailedLine");
       ok(!source.includes("t.cloud.identityFailed["), "不再直接查 identityFailed");
     }
+  });
+});
+
+describe("主进程因为 remote.json 读不出来拒了探测、改「我」的名字：同一句", () => {
+  it("只有带 configUnreadable 的那一种探测算被拒；连不上照旧是连不上", () => {
+    strictEqual(probeRefused({ reachable: false, reason: "unknown", detail: "x", configUnreadable: true }), true);
+    strictEqual(probeRefused({ reachable: false, reason: "timeout", detail: "x" }), false);
+  });
+  it("加电脑：点了测试、等着那边放行的重探，被拒都说那一句、不往下走（读源码）", () => {
+    const join = read("./JoinCloudComputer.tsx");
+    strictEqual(join.split("if (probeRefused(probe)").length - 1, 2);
+    ok(join.includes("if (probeRefused(probe)) {\n          setRefused(configUnreadableLine(t));\n          return;\n        }"));
+    ok(join.includes("if (probeRefused(probe)) setRefused(configUnreadableLine(t));\n          else update(applyProbe("));
+  });
+  it("设置 › 我：config-damaged 说那一句（读源码）", () => {
+    const me = read("../settings/MeGroup.tsx");
+    ok(me.includes('setFailure(result.failure === "config-damaged" ? configUnreadableLine(t) : result.detail)'));
   });
 });
 
