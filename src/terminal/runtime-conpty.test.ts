@@ -6,6 +6,12 @@
  * taskkill 是 PATH 最前面的替身：node.exe 的一份拷贝改名 taskkill.exe，NODE_OPTIONS 预载的脚本把参数记进文件就退出；
  * 只有活终端那一格，把本测试起的那个 shell 的 pid 交给真的 taskkill。开头先查 PATH 上解析到的确实是替身。
  * runtime 起的子进程经 node:child_process 的包装记下来，等它们退出再读记录，不靠睡。
+ *
+ * 收尾：shell 自己死了、我们照规矩没调 pty.kill() 的那些，node-pty 的 conout Worker（里面一直 listen 着一个 server）
+ * 与 in/out socket 不会自己关，进程就退不掉。after 里经 node-pty 自己的对象把它们放掉（读法同 runtime 的 exitCodeOf，
+ * 字段不在就跳过），绝不对它们调 pty.kill()——那是按 pid 杀。万一对 node-pty 内部猜错了还有东西吊着进程，
+ * 最后有一个 unref 的定时器：它自己不吊着进程，只在别的东西吊着时才到点，到点 process.exit()（不带参数，runner 记下的退出码不变），
+ * 免得 CI 上这份文件永远不结束。
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import * as childProcess from "node:child_process";
@@ -20,6 +26,9 @@ const WINDOWS = process.platform === "win32";
 
 /** 一格里等 shell 起来、死掉、进程没了的上限：CI 上冷启动 PowerShell 也够，只在出错时等满 */
 const BUDGET_MS = 30_000;
+
+/** 收尾之后进程还在就退出：node-pty 自己放 Worker 要等 1 秒排空，这里留足 */
+const LAST_RESORT_EXIT_MS = 10_000;
 
 const RECORDER = `
 const path = require("node:path");
@@ -41,7 +50,7 @@ interface Watched {
 }
 
 const watched: Watched[] = [];
-const started: { file: string; args: readonly string[]; exited: Promise<void> }[] = [];
+const started: { file: string; args: readonly string[]; closed: boolean }[] = [];
 
 const realPty = WINDOWS ? await import("node-pty") : null;
 if (realPty !== null) {
@@ -68,7 +77,11 @@ if (realPty !== null) {
       ...childProcess,
       spawn: (file: string, args: readonly string[], options: childProcess.SpawnOptions) => {
         const child = childProcess.spawn(file, args, options);
-        started.push({ file, args, exited: new Promise((resolve) => child.once("close", () => resolve())) });
+        const entry = { file, args, closed: false };
+        child.once("close", () => {
+          entry.closed = true;
+        });
+        started.push(entry);
         return child;
       },
     },
@@ -157,10 +170,37 @@ if (WINDOWS) {
   fresh();
 }
 
+/** 调 owner 上名为 name 的方法；不在、不是函数就跳过 */
+function callIfThere(owner: unknown, name: string): void {
+  const method: unknown = Reflect.get(Object(owner), name);
+  if (typeof method === "function") Reflect.apply(method, owner, []);
+}
+
+/** shell 已经死了、没被 kill 的 PTY：放掉 node-pty 的 conout Worker 与两个 socket，不碰 pid */
+function release(pty: IPty): void {
+  const agent: unknown = Reflect.get(pty, "_agent");
+  callIfThere(Reflect.get(Object(agent), "_conoutSocketWorker"), "dispose");
+  callIfThere(Reflect.get(Object(agent), "_inSocket"), "destroy");
+  callIfThere(Reflect.get(Object(agent), "_outSocket"), "destroy");
+}
+
 after(() => {
   if (!WINDOWS) return;
   send({ type: "shutdown" });
-  rmSync(root, { recursive: true, force: true });
+  for (const entry of watched) {
+    if (entry.kills > 0) continue;
+    try {
+      release(entry.pty);
+    } catch (error) {
+      console.log(`放不掉 node-pty 的对象（不算失败，靠最后的定时器退出）：${String(error)}`);
+    }
+  }
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    console.log(`临时目录没删掉（不算失败）：${root}：${String(error)}`);
+  }
+  setTimeout(() => process.exit(), LAST_RESORT_EXIT_MS).unref();
 });
 
 let next = 0;
@@ -194,7 +234,7 @@ if (!WINDOWS) {
   describe("真 ConPTY：shell 死了以后关终端", () => {
     it("前提：PATH 上解析到的 taskkill 是替身", () => {
       fresh();
-      const probe = childProcess.spawnSync("taskkill", ["/pid", "0", "/T", "/F"], { windowsHide: true, encoding: "utf8" });
+      const probe = childProcess.spawnSync("taskkill", ["/pid", "0", "/T", "/F"], { windowsHide: true, encoding: "utf8", timeout: BUDGET_MS });
       deepStrictEqual(recorded(), [["0", "/T", "/F"]], `解析到的不是替身：${probe.stdout}${probe.stderr}`);
     });
 
@@ -244,7 +284,7 @@ if (!WINDOWS) {
           [{ file: "taskkill", args: ["/pid", String(terminal.pid), "/T", "/F"] }],
         );
         strictEqual(terminal.entry.kills, 1);
-        await Promise.all(started.map((child) => child.exited));
+        await until("taskkill 替身退出", () => started.every((child) => child.closed));
         deepStrictEqual(recorded(), [[String(terminal.pid), "/T", "/F"]]);
         await until(`${terminal.id} 的 shell 进程没了`, () => !alive(terminal.pid));
       });
