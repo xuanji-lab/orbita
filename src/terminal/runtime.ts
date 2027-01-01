@@ -150,6 +150,22 @@ function createTerminal(request: Extract<TerminalRuntimeRequest, { type: "create
 }
 
 /**
+ * 进程已经死了、exit 事件还没来时的退出码。Windows 上 node-pty 1.1.0 要等输出的管道关了才发 exit
+ * （进程死后至少约 1 秒），这段时间里 pid 已经可能归了别人；它的 agent（WindowsTerminal._agent）
+ * 在进程一死就记下了 exitCode，但 IPty 没有公开这一项，所以这里读私有字段。
+ * 字段不在、不是数、读的时候抛错（别的平台、别的 node-pty 版本）都当没有，照只看 onExit 时那样处理。
+ * 它还在不在、是不是这个意思，由 runtime-conpty.test.ts 在真 ConPTY 上守着
+ */
+export function exitCodeOf(pty: IPty): number | undefined {
+  try {
+    const code: unknown = Reflect.get(Object(Reflect.get(pty, "_agent")), "exitCode");
+    return typeof code === "number" ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * 杀终端。Windows 用 `taskkill /T /F` 杀**整棵进程树**：PTY 里跑着的 dev server
  * 会再 fork 子进程，只 kill ConPTY 的话 npm 的孙进程会留下来占着端口。taskkill
  * 是异步的火力覆盖，pty.kill() 同步兜底（进程已退出时可能抛，吞掉即可）。
@@ -159,7 +175,7 @@ function destroyTerminal(terminalId: string): void {
   if (terminal === undefined) return;
   pipeline.drop(terminalId);
   terminals.delete(terminalId);
-  if (terminal.exited) return;
+  if (terminal.exited || exitCodeOf(terminal.pty) !== undefined) return;
   if (process.platform === "win32") {
     const taskkill = spawnProcess("taskkill", ["/pid", String(terminal.pty.pid), "/T", "/F"], {
       stdio: "ignore",
