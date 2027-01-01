@@ -156,15 +156,20 @@ def names_in(path, shown, code="unreadable-file"):
 
 
 def open_record(path, flags, shown, code="unreadable-file"):
-    # 写一份之后要读回来的记录（不带 O_CREAT 的 flags）：在就照常打开；不在才新建，只建在这条路径上（O_EXCL | O_NOFOLLOW）。
-    # 指到不存在处的软链同严格的读：在却读不出，拒并点名，不经它在别处另起一份
+    # 这个助手写的文件（不带 O_CREAT 的 flags）：在就照常打开；不在才新建，只建在这条路径上（O_EXCL | O_NOFOLLOW）。
+    # 这条路径上是软链（指到不存在处、或指到一份在的文件）：拒并点名，不经它在别处另起、截掉或追加
+    flags |= os.O_NOFOLLOW
     try:
         return os.open(path, flags, 0o600)
     except FileNotFoundError:
         if not absent(path):
             raise HelperError(code, unreadable_file(shown).message)
+    except OSError:
+        if os.path.islink(path):
+            raise HelperError(code, unreadable_file(shown).message)
+        raise
     try:
-        return os.open(path, flags | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         return os.open(path, flags, 0o600)
 
@@ -5708,7 +5713,13 @@ def append_authorized(home, key_type, body, line):
             fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL, 0o600)
             created = True
         except FileExistsError:
-            fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            except PermissionError:
+                # 只读的 authorized_keys（0400）是正当的设置：钥已经在就没什么要写，不在才算写不进去
+                if authorized_has(read_authorized_keys(home).decode("utf-8", "replace"), key_type, body):
+                    return False
+                raise
         if created:
             os.fchmod(fd, 0o600)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -9298,7 +9309,7 @@ def cmd_runner_commit(args):
                 raise HelperError("checksum", "the uploaded file does not match its sha256; it was removed")
             temp = final + ".tmp"
             import gzip
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+            fd = open_record(temp, os.O_WRONLY | os.O_TRUNC, "runner/" + name + ".tmp")
             try:
                 with gzip.open(part, "rb") as source, os.fdopen(fd, "wb") as target:
                     shutil.copyfileobj(source, target, 1048576)

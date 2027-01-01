@@ -120,6 +120,58 @@ describe("助手源码：写 JSON 文件的地方只有登记过的这些", () =
   });
 });
 
+/**
+ * 助手里新建文件的每一处（带 O_CREAT 的 os.open、open_private）：登记在这里，各说清为什么不经 open_record。
+ * 固定名、或别人猜得到的名字上新建或截掉一份要经 open_record（这条路径上是软链就拒并点名）；新加一处直接建，这里就红
+ */
+const BARE_CREATES: Readonly<Record<string, string>> = {
+  open_record: "规矩本身：不在才 O_EXCL 建",
+  open_private: "底层写法，各调用方登记在下面",
+  write_bytes_atomic: "临时名带本进程 pid，换上前只有这一个进程写",
+  write_json_file: "同上，临时名带 pid",
+  write_private_json: "同上，临时名带 pid",
+  note_wrapper: "同上，临时名带 pid",
+  locked_file: "锁文件：只拿来加锁，不写内容",
+  LinkLock: "锁文件",
+  NotesLock: "锁文件",
+  sign_in_lock: "锁文件",
+  route_lock: "锁文件",
+  relay_lock: "锁文件",
+  runner_lock: "锁文件",
+  subs_lock: "锁文件",
+  lock_subs_for_delete: "锁文件",
+  cmd_session_delete: "锁文件",
+  cmd_start: "回合锁；payload 是 O_EXCL；回合日志名带新的回合 id",
+  cmd_agent_start: "回合锁；会话日志先核对不在 / 在却读不出才写；回合日志名带新的回合 id",
+  cmd_run: "名字带新的回合 id",
+  cmd_run_agent: "名字带新的回合 id",
+  cmd_stop: "名字带回合 id，只建一个空的记号",
+  append_ledger: "台账只追加",
+  cmd_mirror_remove: "删过的记号：O_EXCL",
+  cmd_mirror_file_put: "O_NOFOLLOW",
+  cmd_agent_write: "临时名随机，O_EXCL",
+  append_authorized: "不在时 O_EXCL 建",
+};
+
+describe("助手源码：新建文件的地方只有登记过的这些", () => {
+  test("带 O_CREAT 的 os.open 与 open_private( 只出现在登记过的函数里", () => {
+    const found = new Set<string>();
+    for (const [name, body] of bodies()) {
+      const code = body.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
+      if (/O_CREAT|open_private\(/.test(code)) found.add(name);
+    }
+    assert.deepEqual([...found].sort(), Object.keys(BARE_CREATES).sort(), "a new create goes through open_record, or is registered here with its reason");
+  });
+
+  test("固定名上解包、上传的几处经 open_record：runner/<名字>.tmp、.gz.part，引用的 .part，镜像日志与暂存，评论日志", () => {
+    const all = bodies();
+    for (const name of ["cmd_runner_commit", "cmd_runner_put", "cmd_ref_put", "mirror_apply", "append_locked"]) {
+      assert.match(all.get(name) ?? "", /open_record\(/, name);
+    }
+    assert.match(all.get("open_record") ?? "", /O_NOFOLLOW/);
+  });
+});
+
 describe("助手源码：team_locked 里会走到的函数不自己写文件", () => {
   test("team_* / invite_* 与 cmd_team_* 里没有 os.replace、os.unlink、write_bytes_atomic、write_private_json、json.dump", () => {
     for (const [name, body] of bodies()) {
