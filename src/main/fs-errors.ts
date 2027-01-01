@@ -9,7 +9,7 @@
  * 所以 catch 里必须看一眼原因：只有「查无此物」才配返回空。
  */
 import { constants as fsConstants, createReadStream, type ReadStream, type Stats } from "node:fs";
-import { open, opendir, type FileHandle } from "node:fs/promises";
+import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 
 /** 取 Node 的 errno（ENOENT / EACCES / ...）。不是 errno 错误就返回 null。 */
 export function errorCode(error: unknown): string | null {
@@ -41,6 +41,24 @@ export function isUnreadable(error: unknown): boolean {
  */
 export function isNotFound(error: unknown): boolean {
   return errorCode(error) === "ENOENT";
+}
+
+/** 悬空软链的码：不是系统报的，是 Orbita 自己认出来的（软链在、它指向的不在）；isUnreadable 认得它 */
+export const DANGLING_LINK = "EDANGLING";
+
+/**
+ * 读的时候报 ENOENT，再看一眼这个位置本身（lstat，不跟软链）：什么都没有才是「没有」，回 true；
+ * 位置上有东西（悬空软链）是「在、却读不出来」，抛 DANGLING_LINK。别的错原样抛
+ */
+export async function nothingAt(path: string, error: unknown): Promise<boolean> {
+  if (!isNotFound(error)) throw error;
+  try {
+    await lstat(path);
+  } catch (missing) {
+    if (isNotFound(missing)) return true;
+    throw missing;
+  }
+  throw Object.assign(new Error(`${path} is a link to something that is not there`), { code: DANGLING_LINK, syscall: "open", path });
 }
 
 /**

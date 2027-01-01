@@ -31,8 +31,8 @@ export interface MeSetNameArgs {
   name: string;
 }
 
-/** 本机存下就是成功；各台互联电脑在后台改，结果经 changed 推来 */
-export type MeSetNameResult = { ok: true; profile: MeProfile } | { ok: false; failure: "invalid"; detail: string };
+/** 本机存下就是成功；各台互联电脑在后台改，结果经 changed 推来。config-damaged：本机 remote.json 在却读不出来，名字与跟着改的那几台都没记 */
+export type MeSetNameResult = { ok: true; profile: MeProfile } | { ok: false; failure: "invalid" | "config-damaged"; detail: string };
 
 export const meProfileChannels = {
   get: "me-profile:get",
