@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NoteAnchor, RemoteNote } from "../shared/remote-notes.ts";
@@ -8,10 +8,11 @@ import type { CloudPendingAddition } from "../shared/remote-setup.ts";
 import { KeptCommentStore } from "./comments/kept-store.ts";
 import { LocalCommentStore } from "./comments/local-store.ts";
 import { HandoffStore } from "./handoff/store.ts";
-import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten } from "./remote/config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, onRemoteConfigWritten, readRemoteConfigView, RemoteConfigDamaged } from "./remote/config.ts";
 import { PendingAdditionsStore } from "./remote/pending-additions.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
 import { TeamStore } from "./remote/team-store.ts";
+import { DANGLING_LINK } from "./fs-errors.ts";
 import { readStoreFile } from "./store-file.ts";
 
 const SESSION = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -349,6 +350,52 @@ describe("remote.json 读不出来：谁都不写，用户亲手加电脑也一�
       await writeFile(path, JSON.stringify({ hosts: [{ id: "bad id?" }] }), "utf8");
       await loadRemoteConfig(path, warn);
       assert.equal(warns.length, 4);
+    });
+  });
+});
+
+/** 做不出软链（Windows 没开开发者模式）就跳过这一格：回 false */
+async function danglingAt(path: string, target: string): Promise<boolean> {
+  try {
+    await symlink(target, path);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EPERM") return false;
+    throw error;
+  }
+}
+
+describe("悬空软链不是「没有」", () => {
+  test("读：在却读不出来（EDANGLING），不当成空的；位置上什么都没有才是 missing", async (t) => {
+    await withDir(async (dir) => {
+      const path = join(dir, "remote-teams.json");
+      if (!(await danglingAt(path, join(dir, "gone.json")))) return t.skip("this system does not let a test make a symlink");
+      await assert.rejects(readStoreFile(path), (error: unknown) => error instanceof Error && "code" in error && error.code === DANGLING_LINK);
+      assert.deepEqual(await readStoreFile(join(dir, "never-written.json")), { state: "missing" });
+      assert.deepEqual(await readStoreFile(join(dir, "no-such-folder", "x.json")), { state: "missing" });
+    });
+  });
+
+  test("remote.json 与团队账是一条悬空软链：读的一侧说读不出来，写的一侧不写、软链原样留着；指向的文件出现了就接着读", async (t) => {
+    await withDir(async (dir) => {
+      const configPath = join(dir, "remote.json");
+      const teamsPath = join(dir, "remote-teams.json");
+      const target = join(dir, "elsewhere.json");
+      if (!(await danglingAt(configPath, target))) return t.skip("this system does not let a test make a symlink");
+      await symlink(join(dir, "teams-elsewhere.json"), teamsPath);
+      assert.deepEqual(await readRemoteConfigView(configPath, () => undefined), { config: { hosts: [], links: [] }, unreadable: true });
+      await assert.rejects(loadRemoteConfig(configPath, () => undefined), RemoteConfigDamaged);
+      await assert.rejects(mutateRemoteConfig(configPath, (config) => config), RemoteConfigDamaged);
+      await assert.rejects(new TeamStore(teamsPath).mutate((file) => ({ store: file, result: null })));
+      for (const [link, to] of [
+        [configPath, target],
+        [teamsPath, join(dir, "teams-elsewhere.json")],
+      ] as const) {
+        assert.ok((await lstat(link)).isSymbolicLink(), `${link} is still the link`);
+        assert.equal(await readlink(link), to);
+      }
+      await writeFile(target, '{"hosts":[],"links":[]}\n');
+      assert.deepEqual(await readRemoteConfigView(configPath, () => undefined), { config: { hosts: [], links: [] }, unreadable: false });
     });
   });
 });
