@@ -19,6 +19,8 @@ export const terminalApi = {
   /** 键入 */
   input: (terminalId: string, data: string): Promise<void> =>
     ipcRenderer.invoke(terminalChannels.input, terminalId, data),
+  /** 交给终端的命令里放不进一行的参数：写进主进程数据目录里的文件，回路径；写不成回 null */
+  stage: (text: string): Promise<string | null> => ipcRenderer.invoke(terminalChannels.stage, text),
   /** 行列变化（xterm fit 之后同步给 PTY） */
   resize: (terminalId: string, cols: number, rows: number): Promise<void> =>
     ipcRenderer.invoke(terminalChannels.resize, terminalId, cols, rows),

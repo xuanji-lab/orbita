@@ -1,6 +1,6 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createPasteGate, inputBytesOf, inputTextOf, type PasteTimers, type TerminalInput } from "./terminal-input.ts";
+import { createPasteGate, inputBytesOf, inputTextOf, stagedInputBytesOf, stagedPathOf, type PasteTimers, type TerminalInput } from "./terminal-input.ts";
 
 describe("交给终端的命令", () => {
   it("写好的字原样贴；按 shell 写的问跑起来的那个 shell", () => {
@@ -9,9 +9,66 @@ describe("交给终端的命令", () => {
   });
 
   it("只有带 run 的才回车，回车不混在贴进去的字里", () => {
-    deepStrictEqual(inputBytesOf({ text: "ssh host" }, "zsh"), { paste: "ssh host", enter: false });
-    deepStrictEqual(inputBytesOf({ text: "ssh host", run: true }, "zsh"), { paste: "ssh host", enter: true });
-    deepStrictEqual(inputBytesOf({ text: () => "ssh host", run: false }, "zsh"), { paste: "ssh host", enter: false });
+    deepStrictEqual(inputBytesOf({ text: "ssh host" }, "zsh", "linux"), { paste: "ssh host", enter: false });
+    deepStrictEqual(inputBytesOf({ text: "ssh host", run: true }, "zsh", "linux"), { paste: "ssh host", enter: true });
+    deepStrictEqual(inputBytesOf({ text: () => "ssh host", run: false }, "zsh", "linux"), { paste: "ssh host", enter: false });
+  });
+
+  it("POSIX shell 上不止一行的不贴；PowerShell、cmd 上照旧", () => {
+    for (const shell of ["zsh", "bash", "sh", "fish", ""]) strictEqual(inputBytesOf({ text: "a \\\nb", run: true }, shell, "darwin"), null, shell);
+    strictEqual(inputBytesOf({ text: "a\rb" }, "bash", "linux"), null);
+    deepStrictEqual(inputBytesOf({ text: "a +\nb" }, "pwsh", "win32"), { paste: "a +\nb", enter: false });
+    deepStrictEqual(inputBytesOf({ text: "a +\nb" }, "", "win32"), { paste: "a +\nb", enter: false });
+  });
+});
+
+describe("交给终端的那一刻：放不进一行的参数写进文件", () => {
+  const build = (shell: string): string => {
+    const pathOf = stagedPathOf();
+    if (pathOf === null) return `copy:${shell}`;
+    const path = pathOf("LONG");
+    return path === null ? "" : `run ${path}`;
+  };
+
+  it("拼的人要的参数交给 stage 写一次，这一行用拿回的路径；不在交给终端时拿不到路径", async () => {
+    const staged: string[] = [];
+    const bytes = await stagedInputBytesOf({ text: build, run: true }, "bash", "darwin", async (text) => {
+      staged.push(text);
+      return "/data/terminal-staged/f1";
+    });
+    deepStrictEqual(staged, ["LONG"]);
+    deepStrictEqual(bytes, { paste: "run /data/terminal-staged/f1", enter: true });
+    strictEqual(stagedPathOf(), null);
+    strictEqual(build("bash"), "copy:bash");
+  });
+
+  it("写不成：不出命令、不回车", async () => {
+    strictEqual(await stagedInputBytesOf({ text: build, run: true }, "bash", "darwin", async () => null), null);
+    strictEqual(stagedPathOf(), null);
+  });
+
+  it("两个参数、第一个写不成：第二个不再写", async () => {
+    const two = (): string => {
+      const pathOf = stagedPathOf();
+      return pathOf === null ? "copy" : `run ${pathOf("A") ?? ""} ${pathOf("B") ?? ""}`;
+    };
+    const staged: string[] = [];
+    const bytes = await stagedInputBytesOf({ text: two, run: true }, "bash", "darwin", async (text) => {
+      staged.push(text);
+      return null;
+    });
+    strictEqual(bytes, null);
+    deepStrictEqual(staged, ["A"]);
+  });
+
+  it("用不着文件的：一次也不调 stage", async () => {
+    let calls = 0;
+    const bytes = await stagedInputBytesOf({ text: "ssh -t -- host", run: true }, "zsh", "linux", async () => {
+      calls += 1;
+      return null;
+    });
+    deepStrictEqual(bytes, { paste: "ssh -t -- host", enter: true });
+    strictEqual(calls, 0);
   });
 });
 
