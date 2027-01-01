@@ -19,7 +19,7 @@
  * 会按「已不在 runtimes 里」把这个关联的全部副本删光。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { rm, stat, type FileHandle } from "node:fs/promises";
+import { lstat, rm, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -149,6 +149,8 @@ interface MirrorServiceDeps {
   running?: () => readonly string[];
   /** 一条会话的产出文件（mirror-files.ts 的 localOutputs）；不给 = 不传产出 */
   outputs?: ((meta: SessionMeta) => Promise<LocalOutput[]>) | null;
+  /** 这条会话的日志读得出、却一条完整的记录都没有（mirror-files.ts 的 blankLogOf）；不给 = 不问 */
+  logBlank?: ((id: string) => Promise<boolean>) | null;
   /** 不给 = openOnSend 什么都不记 */
   writer?: MirrorSessionWriter | null;
   /** 不给 = 不收挪开的评论、不请助手放回 */
@@ -187,6 +189,8 @@ interface Staging {
   head: Buffer;
   tail: Buffer;
   generation: number;
+  /** 换代开始时那边的副本有几个字节 */
+  copied: number;
   /** 空日志也要先 stage 一个空的暂存文件，commit 才有东西可改名 */
   started: boolean;
 }
@@ -450,6 +454,11 @@ function emptiedLog(path: string, copied: number): Error {
   return Object.assign(new Error(`${path} is empty but its copy holds ${String(copied)} bytes`), { code: "EINVAL", syscall: "read", path });
 }
 
+/** 日志读得出、有字节，却一条完整的记录都没有，而那边的副本有内容：同读不出来 */
+function blankLog(path: string, copied: number): Error {
+  return Object.assign(new Error(`${path} holds no complete record but its copy holds ${String(copied)} bytes`), { code: "EINVAL", syscall: "read", path });
+}
+
 /** 换代暂存着的那一份（同一个句柄）在原地被截短了：同读不出来，已读的那一截不拿去换代 */
 function truncatedWhileStaging(path: string, size: number, staged: number): Error {
   return Object.assign(new Error(`${path} shrank to ${String(size)} bytes while ${String(staged)} bytes of it were being staged`), { code: "EINVAL", syscall: "read", path });
@@ -611,6 +620,7 @@ export class MirrorService {
       exec: deps.exec ?? createSystemSshExecutor(),
       running: deps.running ?? (() => []),
       outputs: deps.outputs ?? null,
+      logBlank: deps.logBlank ?? null,
       writer: deps.writer ?? null,
       comments: deps.comments ?? null,
       takeBack: deps.takeBack ?? null,
@@ -1754,18 +1764,18 @@ export class MirrorService {
     }
   }
 
-  /** present = 本机有它；gone = meta 与日志的 stat 都是 ENOENT（删了）；unreadable = 别的（在却读不出来、看不出在不在） */
+  /** present = 本机有它；gone = meta 与日志的 lstat 都是 ENOENT（删了）；unreadable = 别的（在却读不出来、看不出在不在） */
   private async sessionPresence(id: string): Promise<"present" | "gone" | "unreadable"> {
     if ((this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id))) !== null) return "present";
     return (await this.filesGone(id)) ? "gone" : "unreadable";
   }
 
-  /** 会话目录本身在、读得了，而 meta 与日志的 stat 都是 ENOENT：整个目录不见了（盘没挂上）时谁都不算删了 */
+  /** 会话目录本身在、读得了，而 meta 与日志的 lstat 都是 ENOENT（断了的软链是在、只是读不到）：整个目录不见了（盘没挂上）时谁都不算删了 */
   private async filesGone(id: string): Promise<boolean> {
     if (!(await isReadableDir(dirname(this.deps.sessions.metaPath(id))))) return false;
     for (const path of [this.deps.sessions.metaPath(id), this.deps.sessions.recordPath(id)]) {
       try {
-        await stat(path);
+        await lstat(path);
         return false;
       } catch (error) {
         if (!isNotFound(error)) return false;
@@ -1858,6 +1868,11 @@ export class MirrorService {
       throw emptiedLog(path, copy.source.bytes);
     }
     return file;
+  }
+
+  /** 那边的副本有内容（copied 字节），本机这份日志却一条完整的记录都没有：不拿它换掉那边的副本（换代开始前、提交前各问一次） */
+  private async copyBlank(id: string, copied: number): Promise<boolean> {
+    return copied > 0 && this.deps.logBlank !== null && (await this.deps.logBlank(id));
   }
 
   /** 读不出来、这一轮先不传的（会话日志、会话的产出）：最长一档退避之后再试，只在这里定。true = 刚记上（之前不在里面） */
@@ -2048,6 +2063,7 @@ export class MirrorService {
       if (copy !== undefined) {
         const replaced = rt.regenerate.has(id) || size < copy.source.bytes || !(await this.anchorMatches(handle, copy.source));
         if (replaced) {
+          if (await this.copyBlank(id, copy.bytes)) throw blankLog(this.deps.sessions.recordPath(id), copy.bytes);
           keep = true;
           return await this.startStaging(rt, id, meta, file, copy);
         }
@@ -2117,6 +2133,7 @@ export class MirrorService {
       head: Buffer.alloc(0),
       tail: Buffer.alloc(0),
       generation: copy.generation,
+      copied: copy.bytes,
       started: false,
     };
     rt.staging.set(id, staging);
@@ -2138,6 +2155,7 @@ export class MirrorService {
     if (raw.length === 0 && staging.started) {
       const now = (await staging.handle.stat()).size;
       if (now < staging.size) throw truncatedWhileStaging(this.deps.sessions.recordPath(id), now, staging.size);
+      if (await this.copyBlank(id, staging.copied)) throw blankLog(this.deps.sessions.recordPath(id), staging.copied);
       const item: PushItem = {
         sessionId: id,
         op: "commit",
