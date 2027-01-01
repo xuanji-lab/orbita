@@ -363,6 +363,17 @@ function changedBetween(before: Map<string, string>, after: Map<string, string>)
   return [...new Set([...before.keys(), ...after.keys()])].filter((key) => before.get(key) !== after.get(key)).sort();
 }
 
+/** 路径比较用的同一种写法：tree() 的键来自 relative()（Windows 上是反斜杠），表里的 writes 写的是正斜杠 */
+function pathKey(path: string): string {
+  return path.split(/[\\/]/).join("/");
+}
+
+/** 变了的里面，不是这一项写明照写的那几样 */
+function unexpectedWrites(entry: Pick<Entry, "writes">, changed: readonly string[]): string[] {
+  const allowed = new Set((entry.writes ?? []).map(pathKey));
+  return changed.filter((key) => !allowed.has(pathKey(key)));
+}
+
 const sender = { isDestroyed: () => false, send: () => undefined, once: () => undefined, on: () => undefined, removeListener: () => undefined, off: () => undefined, id: 1 };
 
 async function call(entry: Entry): Promise<Settled> {
@@ -385,6 +396,40 @@ interface Fault {
 
 const aside = `${configPath}.aside`;
 const gone = join(configDir, "gone.json");
+const goneFolder = join(configDir, "gone-folder");
+
+/**
+ * 悬空的那一条怎么造：能造软链就用软链；Windows 上没有造软链的权限（EPERM）时用指向不在的目录的 junction——
+ * 读它同样是 ENOENT、lstat 同样看得见它，nothingAt 走的是同一条路；两样都造不出来就回为什么
+ */
+async function linkKind(): Promise<{ kind: "symlink" | "junction" } | { refused: string }> {
+  const probe = join(ROOT, "link-probe");
+  try {
+    await symlink(join(ROOT, "nothing-here"), probe);
+    await rm(probe);
+    return { kind: "symlink" };
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error;
+  }
+  try {
+    await symlink(join(ROOT, "no-folder-here"), probe, "junction");
+    await rm(probe);
+    return { kind: "junction" };
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EPERM") return { refused: "this system lets the test make neither a symlink nor a junction (EPERM)" };
+    throw error;
+  }
+}
+const LINK_KIND = await linkKind();
+
+/** remote.json 的位置上放一条悬空的（软链或 junction）；回它的指向，之后拿来比「原样留着」 */
+async function danglingAtConfig(): Promise<string> {
+  if ("refused" in LINK_KIND) throw new Error(LINK_KIND.refused);
+  if (LINK_KIND.kind === "symlink") await symlink(gone, configPath);
+  else await symlink(goneFolder, configPath, "junction");
+  return readlink(configPath);
+}
+const LINK_NAME = "refused" in LINK_KIND ? "link" : LINK_KIND.kind;
 
 function injected(code: "EBUSY" | "EPERM" | "EACCES"): Fault {
   let restore: (() => void) | null = null;
@@ -424,7 +469,8 @@ const FAULTS: readonly Fault[] = [
         () => false,
       );
       await chmod(configPath, 0o600);
-      return readable ? "this process can read a mode-000 file (running as root?)" : null;
+      if (!readable) return null;
+      return process.platform === "win32" ? "on Windows chmod does not take read access away" : "this process can read a mode-000 file (running as root)";
     },
   },
   {
@@ -439,17 +485,20 @@ const FAULTS: readonly Fault[] = [
     },
   },
   {
-    name: "real dangling symlink",
+    name: `real dangling ${LINK_NAME}`,
     apply: async () => {
       await rename(configPath, aside);
-      await symlink(gone, configPath);
+      danglingTarget = await danglingAtConfig();
     },
     heal: async () => {
       await rm(configPath);
       await rename(aside, configPath);
     },
+    unavailable: async () => ("refused" in LINK_KIND ? LINK_KIND.refused : null),
   },
 ];
+
+let danglingTarget: string | null = null;
 
 const mainProcessChannels = (): string[] => [...handlers.keys()].sort();
 
@@ -488,16 +537,16 @@ for (const fault of FAULTS) {
           const got = await call(entry);
           await settle();
           const sent = spawned.slice(at).filter((line) => entry.spawns === undefined || !entry.spawns.test(line));
-          const wrote = changedBetween(before, await everything()).filter((key) => !(entry.writes ?? []).includes(key));
+          const wrote = unexpectedWrites(entry, changedBetween(before, await everything()));
           if (sent.length > 0) problems.push(`${entry.name}: sent ${sent.join(" | ")}`);
           if (wrote.length > 0) problems.push(`${entry.name}: changed ${wrote.join(", ")}`);
           if (!answered(entry.answer, got)) problems.push(`${entry.name}: answered ${JSON.stringify(got).slice(0, 200)} (expected ${entry.answer})`);
         }
       }
       assert.deepEqual(problems, []);
-      if (fault.name === "real dangling symlink") {
+      if (fault.name === `real dangling ${LINK_NAME}`) {
         assert.ok((await lstat(configPath)).isSymbolicLink(), "the link is still the link");
-        assert.equal(await readlink(configPath), gone);
+        assert.equal(await readlink(configPath), danglingTarget);
       }
     } finally {
       await fault.heal();
@@ -511,29 +560,52 @@ for (const fault of FAULTS) {
   });
 }
 
-test("a dangling symlink recovers by itself: once its target appears the settings read through it; once it is removed there are none", async () => {
+test(`a dangling ${LINK_NAME} at remote.json recovers by itself once it is removed: there are no settings then`, { skip: "refused" in LINK_KIND ? LINK_KIND.refused : false }, async () => {
   await rename(configPath, aside);
-  await symlink(gone, configPath);
+  await danglingAtConfig();
   try {
     assert.equal((await setup.get()).configUnreadable, true);
-    await writeFile(gone, SETTINGS);
-    const through = await setup.get();
-    assert.equal(through.configUnreadable, undefined);
-    assert.deepEqual(
-      through.computers.map((computer) => computer.id),
-      [HOST.id],
-    );
-    assert.ok((await lstat(configPath)).isSymbolicLink());
-    await rm(gone);
     await rm(configPath);
     const none = await setup.get();
     assert.equal(none.configUnreadable, undefined);
     assert.deepEqual(none.computers, []);
   } finally {
     await rm(configPath, { force: true });
-    await rm(gone, { force: true });
     await rename(aside, configPath);
   }
+});
+
+test(
+  "a dangling symlink at remote.json recovers by itself once its target appears: the settings read through it and the link stays",
+  { skip: "refused" in LINK_KIND ? LINK_KIND.refused : LINK_KIND.kind === "junction" ? "no symlink privilege here; a junction points at a folder, so no settings file can appear behind it" : false },
+  async () => {
+    await rename(configPath, aside);
+    await danglingAtConfig();
+    try {
+      assert.equal((await setup.get()).configUnreadable, true);
+      await writeFile(gone, SETTINGS);
+      const through = await setup.get();
+      assert.equal(through.configUnreadable, undefined);
+      assert.deepEqual(
+        through.computers.map((computer) => computer.id),
+        [HOST.id],
+      );
+      assert.ok((await lstat(configPath)).isSymbolicLink());
+    } finally {
+      await rm(configPath, { force: true });
+      await rm(gone, { force: true });
+      await rename(aside, configPath);
+    }
+  },
+);
+
+test("a changed path and a declared write compare in the same form, whichever separator the platform uses", () => {
+  const preview = ENTRIES.find((entry) => entry.name === "remote:file-preview");
+  const key = ENTRIES.find((entry) => entry.name === "remote-setup:generate-key");
+  assert.ok(preview !== undefined && key !== undefined);
+  assert.deepEqual(unexpectedWrites(preview, ["remote-file-cache", "remote-file-cache\\stage", "remote-file-cache/view", "remote.json"]), ["remote.json"]);
+  assert.deepEqual(unexpectedWrites(key, ["..\\home\\.ssh", "../home/.ssh", "..\\home\\.ssh\\id_ed25519"]), ["..\\home\\.ssh\\id_ed25519"]);
+  assert.deepEqual(unexpectedWrites({}, ["remote-file-cache\\stage"]), ["remote-file-cache\\stage"]);
 });
 
 test("one entry of remote.json does not parse: the team round and the team actions send nothing and write nothing; the readable computer still lists", async () => {
