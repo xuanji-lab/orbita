@@ -57,7 +57,7 @@ import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
 import { forgetPendingTeam, setPendingTeam } from "./pending-team.ts";
-import { configUnreadableLine, nameFailedLine, probeRefused, RemoteConfigUnreadableContext } from "./config-unreadable.ts";
+import { configUnreadableLine, nameFailedLine, probeRefusedLine, RemoteConfigUnreadableContext } from "./config-unreadable.ts";
 import { addPathOf, refusedLinksOf, resumedPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinFailureSentenceOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
 import type { TeamAccountCheckResult, TeamAddComputerResult } from "@shared/remote-team";
 
@@ -184,8 +184,9 @@ export function JoinRow(props: {
     setAttempted(target.ssh);
     probeOnce(target, false)
       .then(async (probe) => {
-        if (probeRefused(probe)) {
-          setRefused(configUnreadableLine(t));
+        const refusal = probeRefusedLine(probe, t);
+        if (refusal !== null) {
+          setRefused(refusal);
           return;
         }
         if (fallBack && joinable(target) && !probe.reachable && (probe.reason === "timeout" || probe.reason === "refused" || probe.reason === "not-found")) {
@@ -434,7 +435,8 @@ export function JoinRow(props: {
       probeOnce(waitingTarget, true)
         .then((probe) => {
           if (!live) return;
-          if (probeRefused(probe)) setRefused(configUnreadableLine(t));
+          const refusal = probeRefusedLine(probe, t);
+          if (refusal !== null) setRefused(refusal);
           else update(applyProbe(progressRef.current, probe, { quiet: true }));
         })
         .catch(() => undefined)

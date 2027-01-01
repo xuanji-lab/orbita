@@ -11,7 +11,10 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CloudSettings } from "../../shared/remote-setup.ts";
-import { serializeRemoteConfig, type RemoteHostConfig } from "./config.ts";
+import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import { loadRemoteConfig, RemoteConfigDamaged, serializeRemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { RemoteChatService } from "./chat-service.ts";
+import { NO_NOTES } from "./notes.ts";
 import { RemoteService } from "./service.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
@@ -449,5 +452,32 @@ describe("守门：设置、团队、侧栏三个服务的每一个方法都归�
         }
       }
     });
+  });
+});
+
+describe("发话：读出这台之后、找它的登录目录之前 remote.json 坏了（这一行只有这样才走得到）", () => {
+  test("以读不出来拒（RemoteConfigDamaged），不回别的失败，一个请求都没发", async () => {
+    const w = await world();
+    try {
+      const snapshot: RemoteSnapshot = {
+        workspaces: [{ id: "ws-000000000001", host: HOST.name, dir: "/w", name: "w", me: ME, connection: { status: "online", syncedAt: 1 }, sessions: [], notes: NO_NOTES }],
+      };
+      const damaged = `${JSON.stringify({ hosts: [{ id: 7 }], links: [] })}\n`;
+      const chat = new RemoteChatService({
+        exec: w.exec,
+        loadConfig: () => loadRemoteConfig(w.configPath, () => undefined),
+        getSnapshot: () => snapshot,
+        requestSidebarSync: () => undefined,
+        resolveLoginDir: async (host) => {
+          await writeFile(w.configPath, damaged);
+          return w.setup.resolveLoginDir(host);
+        },
+      });
+      await assert.rejects(chat.send({ host: HOST.name, dir: "/w", sessionId: "aaaaaaaa-5555-4555-8555-aaaaaaaaaaaa", isNew: true, text: "hi" }), RemoteConfigDamaged);
+      assert.equal(w.sent(), 0);
+      assert.equal(await readFile(w.configPath, "utf8"), damaged);
+    } finally {
+      await rm(w.dir, { recursive: true, force: true });
+    }
   });
 });

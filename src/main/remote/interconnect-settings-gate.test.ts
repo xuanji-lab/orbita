@@ -149,10 +149,10 @@ type Settled = { ok: true; value: unknown } | { ok: false; error: string };
 /**
  * 回的是哪一种「读不出来」：
  * damaged = failure 是 config-damaged；flagged = 带 configUnreadable；said = 答复里就是那一句（没有 config-damaged 可用的旧答复型）；
- * rejects = 以那一句拒绝（调用方本来就把拒绝当失败）；quiet = 这个入口本来就不回数据（取消、退订、只读本机内存）；
+ * probe-refused = 连不上的那一种探测带 configUnreadable（加电脑那一步只认这个标记说那一句）；rejects = 以那一句拒绝（调用方本来就把拒绝当失败）；quiet = 这个入口本来就不回数据（取消、退订、只读本机内存）；
  * stay = 选线路：不量、留在邀请里的第一条；not-found = 按 id 找那台，读出来的部分里没有它（见报告「另外的问题」）
  */
-type Answer = "damaged" | "flagged" | "said" | "rejects" | "quiet" | "stay" | "not-found";
+type Answer = "damaged" | "flagged" | "said" | "probe-refused" | "rejects" | "quiet" | "stay" | "not-found";
 
 function answered(kind: Answer, got: Settled): boolean {
   if (kind === "rejects") return !got.ok && UNREADABLE.test(got.error);
@@ -162,6 +162,7 @@ function answered(kind: Answer, got: Settled): boolean {
   const field = (name: string): unknown => (typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined);
   if (kind === "damaged") return field("failure") === "config-damaged";
   if (kind === "flagged") return field("configUnreadable") === true;
+  if (kind === "probe-refused") return field("reachable") === false && field("configUnreadable") === true && UNREADABLE.test(text);
   if (kind === "said") return UNREADABLE.test(text);
   if (kind === "stay") return field("line") === 0 && Array.isArray(field("tries")) && (field("tries") as unknown[]).length === 0;
   if (kind === "not-found") return field("failure") === "not-found" || field("failure") === "missing";
@@ -234,8 +235,8 @@ const ENTRIES: readonly Entry[] = [
   { name: "remote-setup:pending-forget", status: "left", answer: "quiet", args: { ssh: "dev@labbox" }, writes: ["remote-pending.json"], why: `what the person typed in the add-computer steps: ${OWN_DATA}` },
   { name: "remote-setup:pending-list", status: "gated", answer: "quiet" },
   { name: "remote-setup:pending-save", status: "left", answer: "quiet", args: { ssh: "dev@labbox", name: "labbox", fingerprints: [], verified: null }, writes: ["remote-pending.json"], why: `what the person typed in the add-computer steps: ${OWN_DATA}` },
-  { name: "remote-setup:probe", status: "fixed", answer: "said", args: { draft: DRAFT, automatic: true } },
-  { name: "remote-setup:probe#by-id", status: "fixed", answer: "said", args: { id: HOST.id, automatic: false } },
+  { name: "remote-setup:probe", status: "fixed", answer: "probe-refused", args: { draft: DRAFT, automatic: true } },
+  { name: "remote-setup:probe#by-id", status: "fixed", answer: "probe-refused", args: { id: HOST.id, automatic: false } },
   { name: "remote-setup:relay-draft-save", status: "left", answer: "quiet", args: { computerId: HOST.id, draft: { host: "relay.example", port: "22", account: "relay" } }, writes: ["remote-relay-drafts.json"], why: `what the person typed in the relay form: ${OWN_DATA}` },
   { name: "remote-setup:relay-drafts", status: "gated", answer: "quiet" },
   { name: "remote-setup:relay-key", status: "gated", answer: "not-found", args: HOST.id },

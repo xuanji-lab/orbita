@@ -4,7 +4,7 @@ import { setTeamFolded, teamCardKey } from "../../shell/sidebar-interconnect.ts"
 import { readSource } from "../../../../shared/source-text.test-util.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { configUnreadableLine, nameFailedLine, probeRefused, settingsUnreadable } from "./config-unreadable.ts";
+import { configUnreadableLine, nameFailedLine, probeRefused, probeRefusedLine, settingsUnreadable } from "./config-unreadable.ts";
 
 const read = (path: string): string => readSource(new URL(path, import.meta.url));
 const block = read("./TeamBlock.tsx");
@@ -205,11 +205,18 @@ describe("主进程因为 remote.json 读不出来拒了探测、改「我」的
     strictEqual(probeRefused({ reachable: false, reason: "unknown", detail: "x", configUnreadable: true }), true);
     strictEqual(probeRefused({ reachable: false, reason: "timeout", detail: "x" }), false);
   });
+  it("被拒的探测（带标记）说读不出来那一句；一样连不上、不带标记的不说（中英）", () => {
+    for (const t of [zh, en]) {
+      strictEqual(probeRefusedLine({ reachable: false, reason: "unknown", detail: "remote.json can't be read; nothing was sent", configUnreadable: true }, t), configUnreadableLine(t));
+      strictEqual(probeRefusedLine({ reachable: false, reason: "unknown", detail: "remote.json can't be read; nothing was sent" }, t), null);
+      strictEqual(probeRefusedLine({ reachable: false, reason: "timeout", detail: "timed out" }, t), null);
+    }
+  });
   it("加电脑：点了测试、等着那边放行的重探，被拒都说那一句、不往下走（读源码）", () => {
     const join = read("./JoinCloudComputer.tsx");
-    strictEqual(join.split("if (probeRefused(probe)").length - 1, 2);
-    ok(join.includes("if (probeRefused(probe)) {\n          setRefused(configUnreadableLine(t));\n          return;\n        }"));
-    ok(join.includes("if (probeRefused(probe)) setRefused(configUnreadableLine(t));\n          else update(applyProbe("));
+    strictEqual(join.split("const refusal = probeRefusedLine(probe, t);").length - 1, 2);
+    ok(join.includes("if (refusal !== null) {\n          setRefused(refusal);\n          return;\n        }"));
+    ok(join.includes("if (refusal !== null) setRefused(refusal);\n          else update(applyProbe("));
   });
   it("设置 › 我：config-damaged 说那一句（读源码）", () => {
     const me = read("../settings/MeGroup.tsx");

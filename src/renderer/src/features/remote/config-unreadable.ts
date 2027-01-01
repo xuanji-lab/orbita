@@ -15,6 +15,11 @@ export function probeRefused(probe: CloudProbe): boolean {
   return !probe.reachable && probe.configUnreadable === true;
 }
 
+/** 被拒的探测说的那一句；别的探测（连得上、连不上）照各自的说法：null */
+export function probeRefusedLine(probe: CloudProbe, t: Messages): string | null {
+  return probeRefused(probe) ? configUnreadableLine(t) : null;
+}
+
 /** 那几处「还没有……」：读不出来时空着不等于没有，换成上面那一句 */
 export function remoteEmptyLine(unreadable: boolean, empty: string, t: Messages): string {
   return unreadable ? configUnreadableLine(t) : empty;
