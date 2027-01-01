@@ -3,7 +3,7 @@
  * runtime.ts 里用到 pty.pid 的只有两处：created 里报给主进程（替身的数，只比一比），Windows 上交给 taskkill（替身记下来，不跑）。
  * POSIX 上杀终端只调 pty.kill()（替身），不对 pid 发信号。平台由测试换，不看跑在哪
  */
-import { deepStrictEqual, ok } from "node:assert/strict";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import * as childProcess from "node:child_process";
 import { tmpdir } from "node:os";
 import { describe, it, mock } from "node:test";
@@ -15,6 +15,8 @@ interface FakePty {
   /** 杀掉、退出之后还往里写的 */
   dead: string[];
   killed: boolean;
+  /** pty.kill() 被调了几次 */
+  kills: number;
   data: (text: string) => void;
   exit: (code: number) => void;
 }
@@ -29,6 +31,7 @@ function fakeSpawn(): unknown {
     writes: [],
     dead: [],
     killed: false,
+    kills: 0,
     data: (text) => onData(text),
     exit: (code) => {
       fake.killed = true;
@@ -43,6 +46,7 @@ function fakeSpawn(): unknown {
     },
     resize: () => undefined,
     kill: () => {
+      fake.kills += 1;
       fake.killed = true;
     },
     onData: (listener: (text: string) => void) => {
@@ -145,5 +149,22 @@ describe("runtime：kill 与 shutdown", () => {
       ok(posted.some((message) => (message as { type?: string }).type === "stopped"));
       ok(posted.some((message) => (message as { type?: string; pid?: number }).type === "created" && (message as { pid?: number }).pid === killed.pty.pid));
     });
+  }
+});
+
+describe("runtime：PTY 已经退出、输出还没排空时再杀", () => {
+  for (const platform of ["linux", "darwin", "win32"] as const) {
+    for (const how of ["kill", "shutdown"] as const) {
+      it(`${platform} · 出了输出、退出了，再 ${how}：不起 taskkill，也不调 pty.kill()`, () => {
+        send({ type: "shutdown" });
+        spawned.length = 0;
+        const { id, pty } = open();
+        pty.data("bye");
+        pty.exit(0);
+        asPlatform(platform, () => send(how === "kill" ? { type: "kill", terminalId: id } : { type: "shutdown" }));
+        deepStrictEqual(spawned, []);
+        strictEqual(pty.kills, 0);
+      });
+    }
   }
 });
