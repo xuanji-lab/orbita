@@ -23,7 +23,7 @@ import { loadRemoteConfig } from "./config.ts";
 import { createInterconnectSwitch, gateExecutor, type InterconnectSwitchControl } from "./interconnect-switch.ts";
 import { MirrorService } from "./mirror.ts";
 import { RemoteService } from "./service.ts";
-import { localOutputs, localOutputsDeps, outputIdOf } from "./mirror-files.ts";
+import { blankLogOf, localOutputs, localOutputsDeps, outputIdOf } from "./mirror-files.ts";
 import { mirrorLine } from "./mirror-transform.ts";
 import type { SshExecResult, SshExecutor } from "./ssh-exec.ts";
 import { helperRequestOf, makeTestRig, readMirrorCopy, waitFor, type TestRig } from "./test-rig.ts";
@@ -254,6 +254,7 @@ export async function makeScenarioApp(options: { tuning?: Partial<MirrorTuning> 
         mark(`outputs ${owner.id.slice(0, 4)} = ${found.map((output) => ("name" in output ? `${output.name}:${String(output.size)}` : `${output.id.slice(0, 8)}:${output.missing}`)).join(" ") || "(none)"}`);
         return found;
       },
+      logBlank: blankLogOf(digests),
       takeBack: (link, notes) => keepTakenBack(app.localComments, notes, link, null),
       now: () => Date.now() + app.clock.ahead,
       tuning: { ...FAST, ...options.tuning },

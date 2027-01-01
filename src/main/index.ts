@@ -183,7 +183,7 @@ import type { MeNames } from "./remote/me-names.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { ownKeyPathFor, ownSshKeyPath, personPublicKeys, setOwnSshKey } from "./remote/ssh-identity.ts";
 import { MirrorService } from "./remote/mirror.ts";
-import { localOutputs, localOutputsDeps } from "./remote/mirror-files.ts";
+import { blankLogOf, localOutputs, localOutputsDeps } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
 import { readLocalRefSource } from "./remote/linked-refs.ts";
@@ -860,6 +860,7 @@ void app.whenReady().then(async () => {
           ),
           meta,
         ),
+      logBlank: blankLogOf(statusDigests),
     });
     app.on("before-quit", () => void mirror?.stop());
   }
