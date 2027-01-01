@@ -5708,7 +5708,13 @@ def append_authorized(home, key_type, body, line):
             fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL, 0o600)
             created = True
         except FileExistsError:
-            fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            except PermissionError:
+                # 只读的 authorized_keys（0400）是正当的设置：钥已经在就没什么要写，不在才算写不进去
+                if authorized_has(read_authorized_keys(home).decode("utf-8", "replace"), key_type, body):
+                    return False
+                raise
         if created:
             os.fchmod(fd, 0o600)
         if not stat.S_ISREG(os.fstat(fd).st_mode):

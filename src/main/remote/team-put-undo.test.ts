@@ -7,12 +7,12 @@ import { after, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
-import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
+import { NO_PERMISSION_BITS, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const WRAPPER = String.raw`import builtins, errno, os, sys, time
 helper = sys.argv[1]
@@ -679,6 +679,55 @@ describe("助手：移除一个人时 authorized_keys 写不进去，不当成�
     const healed = ok(await run("team-put", args));
     assert.equal("halfChanged" in healed, false);
     assert.ok(!(await authorized()).includes(NEWCOMER_KEY));
+  });
+
+  test(".ssh 是 0500（换不上新的那份）：移除 Sam 与随后的 team-put 都回 halfChanged，Sam 那一行照实还在；改回 0700 后普通的一次 team-put 删掉那一行、不再带", { skip: NO_PERMISSION_BITS }, async () => {
+    await teamWithInvite();
+    const ssh = join(home, ".ssh");
+    await chmod(ssh, 0o500);
+    let team: unknown;
+    try {
+      const edited = ok(await run("team-edit", { identityId: ALEX, keys: [ALEX_KEY], edit: { kind: "remove", personId: SAM } }));
+      assert.deepEqual(edited["halfChanged"], ["~/.ssh/authorized_keys"], "the removal");
+      const again = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: edited["team"] }));
+      assert.deepEqual(again["halfChanged"], ["~/.ssh/authorized_keys"], "the second call");
+      assert.ok((await authorized()).includes(SAM_KEY), "Sam's line is still there, as the receipt says");
+      team = again["team"];
+    } finally {
+      await chmod(ssh, 0o700);
+    }
+    const healed = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team }));
+    assert.equal("halfChanged" in healed, false);
+    assert.ok(!(await authorized()).includes(SAM_KEY));
+  });
+
+  test("authorized_keys 是 0400（只读是正当的设置，.ssh 可写）：移除 Sam 换上新的那份、那一行删掉，两次都不带 halfChanged；文件仍是 0400", { skip: NO_PERMISSION_BITS }, async () => {
+    await teamWithInvite();
+    const path = join(home, ".ssh", "authorized_keys");
+    await chmod(path, 0o400);
+    const edited = ok(await run("team-edit", { identityId: ALEX, keys: [ALEX_KEY], edit: { kind: "remove", personId: SAM } }));
+    assert.equal("halfChanged" in edited, false, JSON.stringify(edited["halfChanged"]));
+    assert.ok(!(await authorized()).includes(SAM_KEY), "the line is gone");
+    const again = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: edited["team"] }));
+    assert.equal("halfChanged" in again, false, "the second call");
+    assert.ok((await authorized()).includes(ALEX_KEY));
+    assert.equal((await stat(path)).mode & 0o777, 0o400);
+  });
+
+  test("authorized_keys 是 0400、团队里有人的钥这里还没有（加不进去）：回 halfChanged；改回 0600 后普通的一次 team-put 加上、不再带", { skip: NO_PERMISSION_BITS }, async () => {
+    const { record } = await teamWithInvite();
+    const path = join(home, ".ssh", "authorized_keys");
+    await writeFile(path, `${ALEX_KEY} alex\n`, { mode: 0o600 });
+    await chmod(path, 0o400);
+    for (const round of [1, 2]) {
+      const out = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }));
+      assert.deepEqual(out["halfChanged"], ["~/.ssh/authorized_keys"], `call ${String(round)}`);
+      assert.ok(!(await authorized()).includes(SAM_KEY), "Sam's key is not there, as the receipt says");
+    }
+    await chmod(path, 0o600);
+    const healed = ok(await run("team-put", { identityId: ALEX, keys: [ALEX_KEY], team: record }));
+    assert.equal("halfChanged" in healed, false);
+    assert.ok((await authorized()).includes(SAM_KEY));
   });
 
   test("对照：写得进去时移除 Sam 不带 halfChanged，那一行删掉", async () => {
