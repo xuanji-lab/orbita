@@ -3,6 +3,7 @@
  * 子会话的 status.json 不在 / 坏了 / 记着 logOffset 0，它的日志又成了 0 字节：重启（启动时对账）、立即同步、到点对账、
  * 父会话的 meta 变了，再到第二、第三轮——都没有一次产出清单漏掉子会话那一项，那边的 index 与每一份内容逐字节原样。
  * 子会话的日志回来之后不点什么、不重启，照常的一轮（要等十分钟对账的就拨钟）就对上。
+ * 子会话的日志换成了有字节、却一条完整的记录都没有的（一个换行、几个空格、一行坏 JSON）× status.json 四种：同样一项不动。
  * 对照：子会话日志不在（ENOENT）、status.json 记着 logOffset > 0、新建的空子会话（它名下本来什么都没有）照常是空的。
  */
 import { describe, test } from "node:test";
@@ -198,6 +199,36 @@ describe("S1 · 子会话的日志成了 0 字节、它的 status.json 帮不上
       return emptied(world);
     });
   });
+});
+
+/** 子会话的日志换成了读得出、却一条完整的记录都没有的 content；修好 = 原样写回 */
+function replacedWith(content: string): (world: World) => Promise<() => Promise<void>> {
+  return async (world) => {
+    const original = await readFile(world.kidLog, "utf8");
+    await writeFile(world.kidLog, content);
+    return async () => writeFile(world.kidLog, original);
+  };
+}
+
+describe("S1 · 子会话的日志换成了有字节、却一条完整的记录都没有的（空行、空白、坏 JSON）：父会话名下子会话的产出一样都不动", { skip: POSIX_ONLY }, () => {
+  const statuses: readonly (readonly [string, (world: World) => Promise<void>])[] = [
+    ["status.json 不在", async (world) => rm(world.kidStatus)],
+    ["status.json 坏了", async (world) => writeFile(world.kidStatus, "{坏了")],
+    ["status.json 记着 logOffset 0", async (world) => writeFile(world.kidStatus, JSON.stringify({ ...(JSON.parse(await readFile(world.kidStatus, "utf8")) as object), logOffset: 0 }))],
+    ["status.json 在、指纹对不上了", async () => undefined],
+  ];
+  for (const [what, content] of [
+    ["一个换行", "\n"],
+    ["几个空格加换行", "   \n"],
+    ["一行坏 JSON", "{bad json}\n"],
+  ] as const) for (const [status, spoil] of statuses) {
+    test(`S1 · 子会话的日志换成了${what} · ${status} · 每一轮都不漏 kid.md · 日志回来之后照常的一轮对上`, async () => {
+      await walk(async (world) => {
+        await spoil(world);
+        return replacedWith(content)(world);
+      });
+    });
+  }
 });
 
 describe("S1 · 子会话产出的对照格", { skip: POSIX_ONLY }, () => {

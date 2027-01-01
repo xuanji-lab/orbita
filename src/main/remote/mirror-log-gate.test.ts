@@ -9,12 +9,12 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { loadRemoteConfig, serializeRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
-import { localOutputs, localOutputsDeps } from "./mirror-files.ts";
+import { blankLogOf, localOutputs, localOutputsDeps } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { helperRequestOf } from "./test-rig.ts";
 import { NO_FIFO, READ_FLAGS, makeFifo, releaseFifo, watchOpens, within } from "../fifo.test-util.ts";
@@ -22,6 +22,7 @@ import { StatusDigestStore } from "../session/status-digest.ts";
 import { SessionStore } from "../session/store.ts";
 import type { CloudLinkView } from "../../shared/remote-setup.ts";
 import { childSessions, type SessionMeta, type SessionRecord } from "../../shared/session.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
 type MirrorTuning = NonNullable<MirrorDeps["tuning"]>;
@@ -246,6 +247,8 @@ let digests: StatusDigestStore;
 let mirror: MirrorService;
 /** 算产出之前先跑它（在闸之后、读摘要之前）：把「闸看过之后日志才变」摆在确定的一刻 */
 let beforeOutputs: ((owner: SessionMeta) => Promise<void>) | null = null;
+/** 上传副本那一侧问过「一条记录都没有吗」、拿到回答之后跑它：把「问过之后日志才变」摆在确定的一刻 */
+let afterBlankCheck: ((id: string) => Promise<void>) | null = null;
 
 function meta(id: string, workspaceId: string | null, patch: Partial<SessionMeta> = {}): SessionMeta {
   return {
@@ -370,6 +373,11 @@ async function boot(tuning: Partial<MirrorTuning> = TUNING): Promise<void> {
         owner,
       );
     },
+    logBlank: async (id) => {
+      const blank = await blankLogOf(own)(id);
+      await afterBlankCheck?.(id);
+      return blank;
+    },
     tuning,
   });
   store = sessions;
@@ -407,6 +415,7 @@ beforeEach(async () => {
   clock = 1_000_000;
   views = [];
   beforeOutputs = null;
+  afterBlankCheck = null;
   await boot();
 });
 
@@ -601,24 +610,33 @@ describe("没有证据说产出没了，那边清单里记着的就一项不少�
     ["status.json 记着的偏移是 0", async (id) => writeFile(statusOf(id), JSON.stringify({ ...(JSON.parse(await readFile(statusOf(id), "utf8")) as object), logOffset: 0 }))],
     ["status.json 记着它有过内容", async () => undefined],
   ];
+  const HALF_LINE = "日志换成了没写完的半行";
   const breaks: readonly (readonly [string, (id: string) => Promise<void>])[] = [
     ["日志被截成 0 字节", async (id) => writeFile(logOf(id), "")],
+    ["日志换成了一个换行", async (id) => writeFile(logOf(id), "\n")],
+    ["日志换成了几个空格加换行", async (id) => writeFile(logOf(id), "   \n")],
+    ["日志换成了一行坏 JSON", async (id) => writeFile(logOf(id), "{bad json}\n")],
+    [HALF_LINE, async (id) => writeFile(logOf(id), '{"id":')],
     ["日志不在了（meta 还在）", async (id) => rm(logOf(id))],
   ];
-  /** 父会话的 meta 变了、立即同步，各一轮；每一轮都不发少了一项的清单，那边一个字节不变 */
-  async function rounds(before: string, what: string): Promise<void> {
+  /** 这几种说不上「一条都没有」之外的事：只配 status.json 不在 */
+  const onlyWithoutStatus = new Set(["日志不在了（meta 还在）", HALF_LINE]);
+  /** 从 since 起（含重启那一轮）与父会话的 meta 变了、立即同步各一轮：每一轮都不写清单、不传产出，那边一个字节不变（副本没换代） */
+  async function rounds(before: string, what: string, since: number): Promise<void> {
     const triggers: readonly (readonly [string, () => Promise<void>])[] = [
+      ["重启（启动时对账）", async () => undefined],
       ["父会话的 meta 变了", async () => store.setPinned(S1, true)],
       ["立即同步", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
       ["再立即同步一次", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
     ];
+    let from = since;
     for (const [how, trigger] of triggers) {
-      const since = cloud.requests.length;
       await trigger();
       await settle(`${what} · ${how}`);
-      const sets = cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-files-set");
-      assert.deepEqual(sets.map((sent) => JSON.stringify(sent.args["files"])), [], `${what} · ${how}: no outputs index written`);
+      const sent = cloud.requests.slice(from).map((request) => request.cmd).filter((cmd) => cmd === "mirror-files-set" || cmd === "mirror-file-put");
+      assert.deepEqual(sent, [], `${what} · ${how}: no outputs index written, no output uploaded`);
       assert.equal(cloud.snapshot(S1), before, `${what} · ${how}: the parent's copy, index and blobs are byte for byte as they were`);
+      from = cloud.requests.length;
     }
   }
   /** 日志放回来、子会话又写了一份：不点、不重启，心跳到了再试的点那一轮就传上去 */
@@ -634,7 +652,7 @@ describe("没有证据说产出没了，那边清单里记着的就一项不少�
   }
 
   for (const [broken, breakLog] of breaks) for (const [status, spoil] of statuses) {
-    if (broken === "日志不在了（meta 还在）" && status !== "status.json 不在") continue;
+    if (onlyWithoutStatus.has(broken) && status !== "status.json 不在") continue;
     test(`子会话 · ${broken} · ${status} · 重启之后：父会话的清单里记在它名下的一项不少，另一个子会话的照旧；再来一次一样；日志回来后心跳那一轮照常传`, async () => {
       await family();
       const content = await readFile(logOf(KID));
@@ -642,12 +660,131 @@ describe("没有证据说产出没了，那边清单里记着的就一项不少�
       await shutdown();
       await spoil(KID);
       await breakLog(KID);
+      const since = cloud.requests.length;
       await boot();
-      await rounds(before, `${broken} · ${status}`);
+      await rounds(before, `${broken} · ${status}`, since);
       await repaired(KID, content, "kid-later.md");
       assert.deepEqual(cloud.names(S1), ["kid-later.md", "kid.md", "kid2.md", "own.md"]);
     });
   }
+
+  for (const [broken, breakLog] of breaks) for (const [status, spoil] of statuses) {
+    if (onlyWithoutStatus.has(broken) && status !== "status.json 不在") continue;
+    if (broken === "日志不在了（meta 还在）") continue;
+    test(`父会话 · ${broken} · ${status} · 重启之后：副本不被换掉、清单一项不少，由闸点名；日志回来后心跳那一轮对上，新的产出照传`, async () => {
+      await family();
+      const content = await readFile(logOf(S1));
+      const before = cloud.snapshot(S1);
+      await shutdown();
+      await spoil(S1);
+      await breakLog(S1);
+      const since = cloud.requests.length;
+      await boot();
+      await rounds(before, `父会话 · ${broken} · ${status}`, since);
+      assert.deepEqual(view()?.unreadableLogs, [S1], "the gate names it");
+      await writeFile(logOf(S1), content);
+      clock += RETRY_MS;
+      heartbeat();
+      await settle("after the repair");
+      assert.equal(view()?.unreadableLogs, undefined, "no longer named once the log is back");
+      assert.equal(cloud.snapshot(S1), before, "the log that came back is the one over there");
+      await output(S1, "own-later.md", "later");
+      await settle("a new output");
+      assert.deepEqual(cloud.names(S1), ["kid.md", "kid2.md", "own-later.md", "own.md"]);
+    });
+  }
+
+  test("父会话 · 日志换成了一个换行：被闸挡下的那一轮，打开过它的句柄都关上", async () => {
+    await family();
+    await writeFile(logOf(S1), "\n");
+    const watched = watchOpens(logOf(S1));
+    try {
+      await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+      await settle("blank parent");
+      assert.deepEqual(view()?.unreadableLogs, [S1]);
+      assert.ok(watched.handles.length >= 1, "the log was opened");
+      assert.equal(await watched.open(), 0);
+    } finally {
+      watched.restore();
+    }
+  });
+
+  for (const [what, replacement] of [
+    ["截成一个换行", (size: number) => "\n".repeat(Math.max(1, Math.floor(size / 2)))],
+    ["换成同样长、更长的空行", (size: number) => "\n".repeat(size + 64)],
+  ] as const) test(`父会话 · 日志换了一份（换代），换代前问过「一条记录都没有吗」之后、提交之前，日志在原处被${what}：不提交，副本、清单一个字节不变；日志回来后照常`, async () => {
+    await family();
+    const original = await readFile(logOf(S1));
+    const before = cloud.snapshot(S1);
+    const rewritten = Buffer.from(original.toString("utf8").replace("父", "母"), "utf8");
+    let replaced = false;
+    afterBlankCheck = async (id) => {
+      if (id !== S1 || replaced) return;
+      replaced = true;
+      writeFileSync(logOf(S1), replacement(rewritten.length));
+    };
+    writeFileSync(logOf(S1), rewritten);
+    const since = cloud.requests.length;
+    await store.setPinned(S1, true);
+    await settle("replaced after the check");
+    afterBlankCheck = null;
+    assert.ok(replaced, "the log was replaced right after the check before the regeneration");
+    const ops = cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-push").flatMap((sent) => (sent.args["items"] as { op: string; sessionId: string }[]).filter((item) => item.sessionId === S1).map((item) => item.op));
+    assert.ok(ops.includes("stage"), `the regeneration started (${ops.join(",")})`);
+    assert.equal(ops.includes("commit"), false, "and was never committed");
+    assert.deepEqual(cloud.requests.slice(since).map((sent) => sent.cmd).filter((cmd) => cmd === "mirror-files-set" || cmd === "mirror-file-put"), []);
+    assert.equal(cloud.snapshot(S1), before, "the parent's copy, index and blobs are byte for byte as they were");
+    assert.deepEqual(view()?.unreadableLogs, [S1]);
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("next round");
+    assert.equal(cloud.snapshot(S1), before);
+    writeFileSync(logOf(S1), original);
+    clock += RETRY_MS;
+    heartbeat();
+    await settle("after the repair");
+    assert.equal(view()?.unreadableLogs, undefined);
+    await output(S1, "own-later.md", "later");
+    await settle("a new output");
+    assert.deepEqual(cloud.names(S1), ["kid.md", "kid2.md", "own-later.md", "own.md"]);
+  });
+
+  test("父会话 · 换代途中（已经 stage 了一截、还没提交），日志在原处被换成更长的空行：不提交，副本、清单一个字节不变；日志回来后照常", async () => {
+    await shutdown();
+    await boot({ ...TUNING, pushBytes: 64 });
+    await family();
+    const before = cloud.snapshot(S1);
+    const original = await readFile(logOf(S1));
+    const rewritten = Buffer.from(original.toString("utf8").replace("父", "母"), "utf8");
+    assert.notEqual(rewritten.toString("utf8"), original.toString("utf8"));
+    let replaced = false;
+    cloud.onPush = (items) => {
+      if (replaced || !items.some((item) => item["sessionId"] === S1 && item["op"] === "stage")) return;
+      replaced = true;
+      writeFileSync(logOf(S1), "\n".repeat(rewritten.length + 64));
+    };
+    writeFileSync(logOf(S1), rewritten);
+    const since = cloud.requests.length;
+    await store.setPinned(S1, true);
+    await settle("rewritten while staging");
+    cloud.onPush = undefined;
+    assert.ok(replaced, "the log was replaced after the first stage");
+    const ops = cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-push").flatMap((sent) => (sent.args["items"] as { op: string; sessionId: string }[]).filter((item) => item.sessionId === S1).map((item) => item.op));
+    assert.ok(ops.filter((op) => op === "stage").length >= 2, `several stages (${ops.join(",")})`);
+    assert.equal(ops.includes("commit"), false, "never committed");
+    assert.deepEqual(cloud.requests.slice(since).map((sent) => sent.cmd).filter((cmd) => cmd === "mirror-files-set" || cmd === "mirror-file-put"), []);
+    assert.equal(cloud.snapshot(S1), before, "the parent's copy, index and blobs are byte for byte as they were");
+    assert.deepEqual(view()?.unreadableLogs, [S1]);
+    writeFileSync(logOf(S1), original);
+    clock += RETRY_MS;
+    heartbeat();
+    await settle("after the repair");
+    assert.equal(view()?.unreadableLogs, undefined);
+    const contentOf = (snapshot: string): unknown => {
+      const { log, files, blobs } = JSON.parse(snapshot) as { log: string; files: unknown; blobs: unknown };
+      return { log, files, blobs };
+    };
+    assert.deepEqual(contentOf(cloud.snapshot(S1)), contentOf(before), "the interrupted regeneration is redone from the log that came back: same bytes over there");
+  });
 
   test("子会话 · 日志被截成 0 字节 · status.json 不在 · 重启之后，另一个子会话写了新的：新的照传，记在它名下的一项不少、留着的次序不变", async () => {
     await family();
@@ -941,4 +1078,91 @@ describe("读不出来的那份 meta 的原样字节（看它提没提到谁）�
       await rm(metaOf(S3), { force: true });
     }
   });
+});
+
+describe("本机的 meta 与日志各成了一条断了的软链：那里有东西、只是读不到，不算这条会话删了", () => {
+  const dangle = async (path: string): Promise<void> => {
+    await rm(path, { force: true });
+    await symlink(join(root, "unmounted", basename(path)), path);
+  };
+  const triggers: readonly (readonly [string, () => Promise<void>])[] = [
+    ["重启（启动时对账）", async () => (await shutdown(), await boot())],
+    ["立即同步", async () => mirror.syncNow({ localWorkspaceId: WS_SHARED })],
+    ["定时对账", async () => ((clock += RECONCILE_MS), heartbeat())],
+  ];
+  test("三轮都不发 mirror-remove，副本、清单、blob 一个字节不变；真删了的那一条照常删", { skip: NO_SYMLINKS }, async () => {
+    await shared();
+    const before = cloud.snapshot(S1);
+    await shutdown();
+    await dangle(join(sessionsDir, `${S1}.meta.json`));
+    await dangle(logOf(S1));
+    await rm(join(sessionsDir, `${S2}.meta.json`));
+    await rm(logOf(S2));
+    await rm(join(sessionsDir, `${S2}.status.json`), { force: true });
+    const since = cloud.requests.length;
+    await boot();
+    for (const [how, trigger] of triggers) {
+      await trigger();
+      await settle(how);
+      assert.deepEqual(cloud.mentioning(S1, since).filter((cmd) => cmd === "mirror-remove"), [], `${how}: no mirror-remove for the dangling one`);
+      assert.equal(cloud.snapshot(S1), before, `${how}: its copy, index and blobs are byte for byte as they were`);
+    }
+    assert.equal(cloud.sessions.has(S2), false, "the session deleted for real is removed over there");
+  });
+});
+
+describe("一条完整的记录都没有、那边的副本也是空的会话：要换代时照常换，不算读不出来", () => {
+  /** S3 的日志只有一个换行：传上去的副本是空的（一个字节都没有），只记着本机读过的那一个字节 */
+  async function blankCopy(): Promise<void> {
+    await store.ensureSession(meta(S3, WS_SHARED));
+    await writeFile(logOf(S3), "\n");
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("the blank session shared");
+    const copy = cloud.sessions.get(S3);
+    assert.ok(copy !== undefined, "a copy exists over there");
+    assert.equal(copy.log.length, 0, "the copy holds no byte");
+    assert.equal((copy.meta["source"] as { bytes: number }).bytes, 1, "it records the one local byte it covered");
+  }
+  /** 换代提交了、不点名、到点也不再试 */
+  async function regenerated(since: number, what: string): Promise<void> {
+    const ops = cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-push").flatMap((sent) => (sent.args["items"] as { op: string; sessionId: string }[]).filter((item) => item.sessionId === S3).map((item) => item.op));
+    assert.ok(ops.includes("commit"), `${what}: the regeneration is committed (${ops.join(",")})`);
+    assert.equal(view()?.unreadableLogs, undefined, `${what}: not named as unreadable`);
+    const after = cloud.requests.length;
+    clock += RETRY_MS;
+    heartbeat();
+    await settle(`${what} · a retry later`);
+    assert.deepEqual(cloud.mentioning(S3, after).filter((cmd) => cmd === "mirror-push"), [], `${what}: nothing is retried for it`);
+    assert.equal(view()?.unreadableLogs, undefined);
+  }
+
+  test("日志中段那一条记录在原处被换成了等长的坏行（首尾没变，锚点对得上），又要换代：换代开始之前就不换，一截都不 stage，由闸点名", async () => {
+    const junk = (bytes: number): string => `${"#".repeat(bytes - 1)}\n`;
+    const record = `${JSON.stringify(said("中间那一条"))}\n`;
+    const head = junk(6000);
+    const tail = junk(6000);
+    await store.ensureSession(meta(S3, WS_SHARED));
+    await writeFile(logOf(S3), head + record + tail);
+    await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await settle("shared");
+    const before = cloud.snapshot(S3);
+    assert.ok((cloud.sessions.get(S3)?.log.length ?? 0) > 0, "the copy holds the one record");
+    writeFileSync(logOf(S3), head + junk(Buffer.byteLength(record)) + tail);
+    const since = cloud.requests.length;
+    mirror.onLogReplaced(S3);
+    await settle("regeneration asked");
+    const ops = cloud.requests.slice(since).filter((sent) => sent.cmd === "mirror-push").flatMap((sent) => (sent.args["items"] as { op: string; sessionId: string }[]).filter((item) => item.sessionId === S3).map((item) => item.op));
+    assert.deepEqual(ops, [], "nothing of it is staged or committed");
+    assert.equal(cloud.snapshot(S3), before, "its copy is byte for byte as it was");
+    assert.deepEqual(view()?.unreadableLogs, [S3]);
+  });
+
+  test("日志被整份换过（onLogReplaced，换上的还是一个换行）：换代提交，不点名、不重试", async () => {
+    await blankCopy();
+    const since = cloud.requests.length;
+    mirror.onLogReplaced(S3);
+    await settle("log replaced");
+    await regenerated(since, "log replaced");
+  });
+
 });
