@@ -2,7 +2,7 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
 import { createSlidesTools } from "./slides-tools.ts";
@@ -143,8 +143,9 @@ describe("slides tools", () => {
     const path = "花园城市新加坡.slides.json";
     await writeFile(join(outside, "secret.png"), PNG);
     // ../ 越界：outside 与 dir 同在 tmpdir 下，是 dir 的兄弟
-    const parentRelative = `../${join(outside, "secret.png").split("/").slice(-2).join("/")}`;
+    const parentRelative = `../${basename(outside)}/secret.png`;
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: parentRelative }), /outside the workspace/);
+    await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: join("..", basename(outside), "secret.png") }), /outside the workspace/);
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: join(outside, "secret.png") }), /outside the workspace/);
     await symlink(join(outside, "secret.png"), join(dir, "link.png"));
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: "link.png" }), /outside the workspace/);

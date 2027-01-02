@@ -1,6 +1,8 @@
-import { describe, it } from "node:test";
+import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import JSZip from "jszip";
 import { eastAsianFont, firstFont, fontSegments, pptxColor, buildPptx, type PptxAsset } from "./pptx.ts";
 import { applyEdit, applyWrite, createDeck } from "../../shared/slides-ops.ts";
@@ -78,10 +80,18 @@ describe("pptxColor", () => {
 });
 
 describe("buildPptx", () => {
+  let out: string;
+  before(() => {
+    out = mkdtempSync(join(tmpdir(), "orbita-slides-pptx-"));
+  });
+  after(() => {
+    rmSync(out, { recursive: true, force: true });
+  });
+
   it("保留字体：页数、图、线箭头、表格、备注都在，字体保留", async () => {
     const deck = fixtureDeck();
     const buffer = await buildPptx(deck, { basicFonts: false, assets });
-    writeFileSync(process.env["ORBITA_PPTX_OUT"] ?? "/tmp/orbita-slides-keep.pptx", buffer);
+    writeFileSync(process.env["ORBITA_PPTX_OUT"] ?? join(out, "orbita-slides-keep.pptx"), buffer);
     const zip = await unzip(buffer);
     const slides = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
     assert.equal(slides.length, 4);
@@ -103,7 +113,7 @@ describe("buildPptx", () => {
 
   it("通用字体：所有 run 的 typeface 都在保底集合里", async () => {
     const buffer = await buildPptx(fixtureDeck(), { basicFonts: true, assets });
-    writeFileSync(process.env["ORBITA_PPTX_OUT_BASIC"] ?? "/tmp/orbita-slides-basic.pptx", buffer);
+    writeFileSync(process.env["ORBITA_PPTX_OUT_BASIC"] ?? join(out, "orbita-slides-basic.pptx"), buffer);
     const zip = await unzip(buffer);
     const faces = new Set<string>();
     for (const name of Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n))) {
