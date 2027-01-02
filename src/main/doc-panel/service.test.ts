@@ -1,11 +1,12 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileRoot } from "../../shared/files.ts";
 import { DocWatchers, createDoc, hashText, listDocs, readDoc, resolveDocPath, writeDoc } from "./service.ts";
-import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
+import { NO_PERMISSION_BITS, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let dir: string;
 let outside: string;
@@ -109,7 +110,18 @@ describe("只读 / 权限位 / 换行风格（M4）", () => {
     assert.equal((await stat(path)).mode & 0o777, 0o444);
   });
 
-  it("可写文件覆盖后保留原权限位（600 不变 644）", async () => {
+  it("可写文件覆盖：写成功，盘上是新内容，之后仍可写", async () => {
+    const path = join(dir, "writable.md");
+    await writeFile(path, "旧");
+    await chmod(path, 0o600);
+    const file = await readDoc(roots, path);
+    const result = await writeDoc(roots, { ...target(path), text: "新", expectedHash: file.hash });
+    assert.equal(result.ok, true);
+    assert.equal(await readFile(path, "utf8"), "新");
+    await access(path, constants.W_OK);
+  });
+
+  it("可写文件覆盖后保留原权限位（600 不变 644）", { skip: NO_PERMISSION_BITS }, async () => {
     const path = join(dir, "private.md");
     await writeFile(path, "私");
     await chmod(path, 0o600);
