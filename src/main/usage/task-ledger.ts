@@ -140,6 +140,7 @@ interface LedgerOnDisk {
 export class TaskLedger {
   private readonly file: string;
   private readonly timeZone: string | undefined;
+  private readonly now: () => number;
   private book: TaskBook = emptyTaskBook();
   private intent = new Map<string, TokenCounts>();
   private readonly listeners: (() => void)[] = [];
@@ -156,9 +157,10 @@ export class TaskLedger {
    */
   private readonly dateFormat: Intl.DateTimeFormat;
 
-  constructor(file: string, options?: { timeZone?: string }) {
+  constructor(file: string, options?: { timeZone?: string; now?: () => number }) {
     this.file = file;
     this.timeZone = options?.timeZone;
+    this.now = options?.now ?? Date.now;
     this.dateFormat = new Intl.DateTimeFormat("en-CA", {
       year: "numeric",
       month: "2-digit",
@@ -336,7 +338,7 @@ export class TaskLedger {
 
   private pruneSeen(): void {
     // 每条 record 都跑：今天用构造时建好的 dateFormat（与 todayKey 同一格式），平移用模块级的 UTC 格式化器
-    const floor = shiftDateKey(this.dateKey(Date.now()), -SEEN_WINDOW_DAYS);
+    const floor = shiftDateKey(this.dateKey(this.now()), -SEEN_WINDOW_DAYS);
     for (const [id, date] of this.seen) {
       if (date < floor) this.seen.delete(id);
     }

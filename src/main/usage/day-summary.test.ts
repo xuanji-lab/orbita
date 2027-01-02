@@ -20,6 +20,8 @@ const TZ = "Asia/Singapore";
 const D1 = Date.UTC(2026, 9, 20, 15, 50); // 2026-10-20 23:50 SGT
 const D2 = Date.UTC(2026, 9, 20, 16, 10); // 2026-10-21 00:10 SGT（跨午夜）
 const D3 = Date.UTC(2026, 9, 22, 4);
+/** 账本的「今天」钉在夹具之后几天：去重窗口按它算，测试不随跑的日子过期 */
+const CLOCK = { timeZone: TZ, now: () => Date.UTC(2026, 9, 25, 4) };
 
 function reply(
   id: string,
@@ -190,14 +192,14 @@ describe("用量格：新账本按「天 × 型号」汇总", () => {
     const old = oldDailyTotals(logs, metas);
     assert.deepEqual(Object.fromEntries(old), { "2026-10-20": 1110, "2026-10-21": 895, "2026-10-22": 195 });
 
-    const full = new TaskLedger(join(dir, "full.json"), { timeZone: TZ });
+    const full = new TaskLedger(join(dir, "full.json"), CLOCK);
     await full.load();
     await full.backfill(source);
     const viaBackfill = usageDays({ dates, tasks: full.tasks(), intent: full.intentByDay(), models: modelGroups(providers, catalog, index) });
     for (const day of viaBackfill) assert.equal(day.tokens, old.get(day.date) ?? 0, day.date);
 
     // 增量：与 recorder 落盘同样逐条喂（只喂会真的落盘的：空 error 回答 recorder 不收，导入会话的旧记录不重放）
-    const live = new TaskLedger(join(dir, "live.json"), { timeZone: TZ });
+    const live = new TaskLedger(join(dir, "live.json"), CLOCK);
     await live.load();
     await live.backfill({ list: async () => [], readUsageLog: async () => [], readPiTimeline: async () => [] });
     for (const m of metas.filter((x) => x.importedFrom === undefined)) {
@@ -215,7 +217,7 @@ describe("用量格：新账本按「天 × 型号」汇总", () => {
   });
 
   test("按型号分布：别名合成一行、token 多的在前；意图召回单列", async () => {
-    const ledger = new TaskLedger(join(dir, "t.json"), { timeZone: TZ });
+    const ledger = new TaskLedger(join(dir, "t.json"), CLOCK);
     await ledger.load();
     await ledger.backfill(source);
     const [, d21, d22] = usageDays({ dates, tasks: ledger.tasks(), intent: ledger.intentByDay(), models: modelGroups(providers, catalog, index) });
@@ -227,7 +229,7 @@ describe("用量格：新账本按「天 × 型号」汇总", () => {
   });
 
   test("折算花费：自带的照用，零价按官方单价折算；缺单价或有意图召回标 partial；没用量为 null", async () => {
-    const ledger = new TaskLedger(join(dir, "t.json"), { timeZone: TZ });
+    const ledger = new TaskLedger(join(dir, "t.json"), CLOCK);
     await ledger.load();
     await ledger.backfill(source);
     const [d20, d21, d22] = usageDays({

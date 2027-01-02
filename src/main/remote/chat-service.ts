@@ -120,7 +120,8 @@ interface WatchView extends ViewData {
   partial: PartialState | null;
   /** 回合结束却没有 result（被停 / 进程被杀）时写出来的：Claude Code 不落盘半截回复，留着给界面画成「已停止」 */
   stopped: Partial | null;
-  partialTimer: ReturnType<typeof setTimeout> | null;
+  /** 挂着的节流推送的取消口 */
+  partialTimer: (() => void) | null;
   stream: FollowStream | null;
   /** 同一视图不并发拉 */
   polling: Promise<void> | null;
@@ -155,6 +156,8 @@ export interface RemoteChatDeps {
   /** follow 不在线时的轮询间隔，默认 2000 */
   intervalMs?: number;
   partialThrottleMs?: number;
+  /** 节流推送用的定时器，回取消函数；默认 setTimeout（unref） */
+  partialTimer?: (callback: () => void, ms: number) => () => void;
   /** 主机配置里 claudeConfigDir 为 null（自动）时，发话前问它用哪个登录目录 */
   resolveLoginDir?: (host: RemoteHostConfig) => Promise<LoginResolution>;
   cache?: ViewCache | null;
@@ -298,17 +301,24 @@ function cursorOf(view: ViewData): string {
   return `g${String(view.mirror.generation ?? 0)}:${String(view.offset)}`;
 }
 
+function unrefTimer(callback: () => void, ms: number): () => void {
+  const timer = setTimeout(callback, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
 function haltsMirror(failure: ReadFailure): boolean {
   return failure.failure === "missing" || failure.failure === "unsupported-format";
 }
 
 export class RemoteChatService {
-  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs" | "mirrorRecheckMs" | "interconnect"> & {
+  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs" | "partialTimer" | "mirrorRecheckMs" | "interconnect"> & {
     exec: SshExecutor;
     streamer: SshStreamer | null;
     now: () => number;
     intervalMs: number;
     partialThrottleMs: number;
+    partialTimer: (callback: () => void, ms: number) => () => void;
     mirrorRecheckMs: number;
     interconnect: InterconnectSwitch;
   };
@@ -331,6 +341,7 @@ export class RemoteChatService {
       now: deps.now ?? (() => Date.now()),
       intervalMs: deps.intervalMs ?? 2000,
       partialThrottleMs: deps.partialThrottleMs ?? 100,
+      partialTimer: deps.partialTimer ?? unrefTimer,
       mirrorRecheckMs: deps.mirrorRecheckMs ?? 30_000,
       interconnect: deps.interconnect ?? ALWAYS_ON,
     };
@@ -727,7 +738,7 @@ export class RemoteChatService {
     if (view.cacheKey !== null) this.deps.cache?.release(view.cacheKey);
     view.stream?.stop();
     view.stream = null;
-    if (view.partialTimer !== null) clearTimeout(view.partialTimer);
+    view.partialTimer?.();
     view.partialTimer = null;
   }
 
@@ -1101,17 +1112,16 @@ export class RemoteChatService {
 
   private schedulePartialPush(view: WatchView): void {
     if (view.partialTimer !== null) return;
-    view.partialTimer = setTimeout(() => {
+    view.partialTimer = this.deps.partialTimer(() => {
       view.partialTimer = null;
       if (this.watchViews.get(view.key) === view) this.pushView(view);
     }, this.deps.partialThrottleMs);
-    view.partialTimer.unref();
   }
 
   private pushView(view: WatchView): void {
     // 立刻推的这次已经带上最新的 partial：挂着的节流推送作废
     if (view.partialTimer !== null) {
-      clearTimeout(view.partialTimer);
+      view.partialTimer();
       view.partialTimer = null;
     }
     this.reportTurn(view);

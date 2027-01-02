@@ -262,11 +262,13 @@ describe("IsolationSessionController", () => {
   });
 
   it("工作区落点：exe / launcher / out / bridge.json 都在工作区下面", () => {
-    const layout = workspaceLayout("C:\\Users\\A-1\\Shared");
-    assert.equal(layout.exe, "C:\\Users\\A-1\\Shared\\bridge.exe");
-    assert.equal(layout.launcher, "C:\\Users\\A-1\\Shared\\start-bridge.cmd");
-    assert.equal(layout.outDir, "C:\\Users\\A-1\\Shared\\out");
-    assert.equal(layout.bridgeInfo, "C:\\Users\\A-1\\Shared\\out\\bridge.json");
+    // 工作区是宿主路径（宿主与会话看到同一个绝对路径），落点按宿主的 join 拼（Windows 上即 C:\Users\A-1\Shared\bridge.exe）
+    const workspace = "C:\\Users\\A-1\\Shared";
+    const layout = workspaceLayout(workspace);
+    assert.equal(layout.exe, join(workspace, "bridge.exe"));
+    assert.equal(layout.launcher, join(workspace, "start-bridge.cmd"));
+    assert.equal(layout.outDir, join(workspace, "out"));
+    assert.equal(layout.bridgeInfo, join(workspace, "out", "bridge.json"));
   });
 
   it("非 Windows 直接拒（先报平台，再谈文件）", async () => {
