@@ -14,8 +14,8 @@ import { formatBytes, progressAmount, progressPercent } from "./update-format.ts
  * 设置 › 通用 › 「软件更新」分组（原型定稿 2026-10-18）。
  *
  * 七态一行：状态用「图标 + 文字」讲，颜色只是第二信号；行右 hem 只放当前唯一的主操作
- * （accent 只给「下载」与「重启以安装」这两步真正推进更新的动作）。机器事实（版本号、
- * MB 数）一律等宽字体。
+ * （accent 只给「下载」「查看新版」与「重启以安装」这几步真正推进更新的动作；macOS 的
+ * notify-only 只提醒与打开 Release，不下载也不安装）。机器事实（版本号、MB 数）一律等宽字体。
  *
  * 状态不在这里推导：主进程的 Updater 是唯一真值，每次变化推一份**完整快照**
  * （updater:state），这里整份替换；挂载时先拉一次（updater:get）。
@@ -26,7 +26,7 @@ import { formatBytes, progressAmount, progressPercent } from "./update-format.ts
  * 「当前版本」**无条件可展开**（2026-10-18 用户验收：「首先你得能展开当前版本」）：
  * 说明是应用内置的（见 CurrentVersionNotesPanel），没写也照旧展开，GitHub 出口仍在。
  * 三角占 12px（= .upd-btn 的右内边距），尾部文字的右缘因此落在同一条线上。
- * 「更新」那一行不动：那里有真操作按钮（accent 只给「下载」与「重启以安装」）。
+ * 「更新」那一行不动：那里有真操作按钮（accent 只给「下载」「查看新版」与「重启以安装」）。
  *
  * 两个 GitHub 地址都由快照里的 `releasesUrl` 拼（owner/repo 的真源在 package.json 的
  * build.publish），最近版本列表走 `updater:recentReleases`（主进程侧 10 分钟缓存），
@@ -61,7 +61,9 @@ export function UpdateCard() {
 
   const currentVersion = snapshot?.currentVersion ?? "";
   // 快照还没到（或桥不在）时不猜：入口置灰、版本号留空，等真值到了再画
-  const supported = snapshot?.support === "supported";
+  const notifyOnly = snapshot?.support === "notify-only";
+  // supported（Windows 完整更新）与 notify-only（macOS 仅提醒）都能检查更新
+  const canCheck = snapshot?.support === "supported" || notifyOnly;
   const state: UpdateState = snapshot?.state ?? { kind: "idle" };
   /** 当前这一版的说明（应用内置的那份，见 snapshot 契约；没写是 null） */
   const currentNotes = snapshot?.currentNotes ?? null;
@@ -88,8 +90,8 @@ export function UpdateCard() {
     onClick: () => undefined,
   };
 
-  if (!supported) {
-    // 原因不同说的话不同：dev 下是「装好的应用才行」，非 Windows 的包是「本平台暂不支持，去 GitHub 下载」
+  if (!canCheck) {
+    // 原因不同说的话不同：dev 下是「装好的应用才行」，非 Windows / macOS 的包是「本平台暂不支持，去 GitHub 下载」
     statusText = snapshot?.support === "platform" ? x.unsupportedPlatform : x.unsupported;
   } else if (state.kind === "idle") {
     // 出厂形态：只说「后台会自己查」，主操作是手动查一次
@@ -120,7 +122,21 @@ export function UpdateCard() {
     );
     notes = release.releaseNotes;
     if (notes !== null && notesOpen) below = <ReleaseNotes notes={notes} />;
-    action = { label: x.download, icon: "download", accent: true, onClick: () => void api.updater.download() };
+    if (notifyOnly) {
+      // macOS 仅提醒：主操作打开这一版的 GitHub Release；基址缺失时禁用，不猜地址
+      const releaseUrl = releasesUrl === null ? null : releaseTagUrl(releasesUrl, release.version);
+      action = {
+        label: x.viewRelease,
+        icon: "external-link",
+        accent: true,
+        disabled: releaseUrl === null,
+        onClick: () => {
+          if (releaseUrl !== null) window.open(releaseUrl);
+        },
+      };
+    } else {
+      action = { label: x.download, icon: "download", accent: true, onClick: () => void api.updater.download() };
+    }
   } else if (state.kind === "downloading") {
     statusIcon = "loader-circle";
     statusSpin = true;
@@ -235,10 +251,11 @@ export function UpdateCard() {
             {below}
             {/*
              * 常驻一句「更新要能访问 GitHub」+ 受限网络的出口（issue #283）。
-             * 只在这一行能更新时出现（装好的应用）；出错时它就在状态行下方，
+             * 只在这一行能检查更新时出现（装好的 Windows / macOS 应用）；出错时它就在状态行下方，
              * 所以错误文案本身不再重复「开代理」那半句（见 messages-*.ts 的 failureNetwork）。
+             * macOS 仅提醒模式换成 notifyOnlyHint：说清只提醒、去 GitHub 下载、暂不自动安装。
              */}
-            {supported && <p className="upd-hint">{x.networkHint}</p>}
+            {canCheck && <p className="upd-hint">{notifyOnly ? x.notifyOnlyHint : x.networkHint}</p>}
           </>
         }
       >

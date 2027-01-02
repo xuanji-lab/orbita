@@ -75,16 +75,54 @@ function stubTransport(
   };
 }
 
-/** provider 的 runtimeOptions：元数据不再走 executor，给个不会用到的空壳 */
-function makeProvider(client: GitHubClient): GitHubApiProvider {
+/** provider 的 runtimeOptions：元数据不再走 executor，给个不会用到的空壳；平台默认按 Windows 测 */
+function makeProvider(client: GitHubClient, platform: "win32" | "darwin" = "win32"): GitHubApiProvider {
   return new GitHubApiProvider(
     { provider: "custom", owner: "xuanji-lab", repo: "orbita", client },
     {},
-    { isUseMultipleRangeRequest: true, platform: "win32", executor: {} as ElectronHttpExecutor },
+    { isUseMultipleRangeRequest: true, platform, executor: {} as ElectronHttpExecutor },
   );
 }
 
 describe("GitHubApiProvider —— 检查更新", () => {
+  test("macOS 读 latest-mac.yml：只检查与提醒，不需要发起下载", async () => {
+    const calls: RecordedRequest[] = [];
+    const client = new GitHubClient({
+      transport: stubTransport(calls, {
+        [LATEST_API]: {
+          body: JSON.stringify({
+            tag_name: "v0.1.21",
+            assets: [
+              { id: 31, name: "latest-mac.yml", size: 200 },
+              { id: 32, name: "orbita-0.1.21-arm64-mac.zip", size: 180_000_000 },
+            ],
+          }),
+        },
+        [assetUrl(31)]: {
+          body: [
+            "version: 0.1.21",
+            "files:",
+            "  - url: orbita-0.1.21-arm64-mac.zip",
+            "    sha512: abc",
+            "    size: 180000000",
+            "path: orbita-0.1.21-arm64-mac.zip",
+            "sha512: abc",
+            "releaseDate: '2026-12-25T00:00:00.000Z'",
+            "releaseNotes: '[icon:download] Mac 更新说明'",
+            "",
+          ].join("\n"),
+        },
+      }),
+    });
+    const provider = makeProvider(client, "darwin");
+
+    const info = await provider.getLatestVersion();
+    assert.equal(info.version, "0.1.21");
+    assert.equal(info.files?.[0]?.url, "orbita-0.1.21-arm64-mac.zip");
+    assert.equal(info.releaseNotes, "[icon:download] Mac 更新说明");
+    assert.deepEqual(calls.map((call) => call.url), [LATEST_API, assetUrl(31)]);
+  });
+
   test("文件名保持资产原名（.exe），资产地址只在 resolveFiles 里解析", async () => {
     const calls: RecordedRequest[] = [];
     const client = new GitHubClient({

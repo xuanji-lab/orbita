@@ -1,9 +1,9 @@
 /**
  * 自动更新（electron-updater + GitHub Releases）。
  *
- * **门控**：只有打包好的 Windows 应用才接线（`updateSupport`，见 state.ts；macOS 包未签名公证、
- * 装不上，本版不接）——dev 实例没有任何可更新的安装，检查只会
- * 往日志里灌网络错误。
+ * **门控**：Windows 打包应用开放完整自动更新；macOS 打包应用只开放 `notify-only`
+ * （检查、提醒、看说明、去 Release 下载，不下载、不安装）。dev 与其他平台不接线，
+ * 检查只会往日志里灌网络错误。
  *
  * **更新源**：owner/repo 仍以 `package.json` 的 `build.publish` 为唯一真源；但读取方式
  * 换成了 GitHub REST API + 发布资产端点（`github-api-provider.ts`）。原因是 electron-updater
@@ -47,7 +47,7 @@ import type { GitHubClient } from "./github-client.ts";
 import { appNotesOf } from "./notes.ts";
 import { publishTarget, releasesUrl } from "./releases-url.ts";
 import { installResilientDownload } from "./resilient-executor.ts";
-import { checkYieldsToDownload, reduceUpdater, updateSupport, type UpdaterAction } from "./state.ts";
+import { checkYieldsToDownload, canCheckUpdates, reduceUpdater, updateSupport, type UpdaterAction } from "./state.ts";
 
 /** 启动后延迟首查：错开启动时那一串磁盘 / 网络活动，别和界面首帧抢 */
 const FIRST_CHECK_DELAY_MS = 10_000;
@@ -55,9 +55,9 @@ const FIRST_CHECK_DELAY_MS = 10_000;
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 export interface UpdaterOptions {
-  /** 是否打包产物（app.isPackaged）；与 platform 一起决定能不能更新（见 state.ts 的 updateSupport） */
+  /** 能不能检查；下载与安装是否可用另由各自的 supported 闸门决定（见 state.ts 的 updateSupport） */
   packaged: boolean;
-  /** process.platform：本版只有 Windows 接线，macOS 说清楚「暂不支持」 */
+  /** process.platform：win32 完整更新，darwin 仅提醒，其余不接线 */
   platform: string;
   /** 当前应用版本（app.getVersion()），界面「当前版本」那一行用它 */
   version: string;
@@ -137,13 +137,13 @@ export class Updater {
     this.listeners.add(listener);
   }
 
-  /** 接线 electron-updater 并排上两次自动检查。dev（未打包）下什么都不做。 */
+  /** 接线 electron-updater 并排上两次自动检查。不能检查的平台与 dev 下什么都不做。 */
   async start(): Promise<void> {
-    if (this.support !== "supported") {
+    if (!canCheckUpdates(this.support)) {
       console.info(
         this.support === "unpackaged"
           ? "[更新] 未打包的实例不接线自动更新（只有安装好的应用才能更新自己）"
-          : "[更新] 本平台暂不接线自动更新（macOS 包未签名公证，装不上；新版本请到 GitHub 下载）",
+          : "[更新] 本平台暂不接线自动更新（新版本请到 GitHub 下载）",
       );
       return;
     }
@@ -205,7 +205,11 @@ export class Updater {
       console.info("[更新] 定期检查");
       void this.check();
     }, CHECK_INTERVAL_MS);
-    console.info(`[更新] 自动更新已接线（当前版本 ${this.version}，自动下载关闭）`);
+    console.info(
+      this.support === "notify-only"
+        ? `[更新] 已接线（仅检查与提醒，当前版本 ${this.version}；不自动下载或安装）`
+        : `[更新] 自动更新已接线（当前版本 ${this.version}，自动下载关闭）`,
+    );
   }
 
   /**
@@ -216,7 +220,7 @@ export class Updater {
    * 而下载正读着它（竞态见 state.ts 里 checkYieldsToDownload 的说明）。
    */
   async check(): Promise<void> {
-    if (this.support !== "supported") return;
+    if (!canCheckUpdates(this.support)) return;
     if (checkYieldsToDownload(this.state, this.activeDownload)) {
       console.info("[更新] 下载进行中，跳过这次检查（避免与下载竞态重写 provider 的资产表）");
       return;
