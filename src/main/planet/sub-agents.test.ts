@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeImageData } from "./fake-image.test-util.ts";
 import { PlanetStore } from "./store.ts";
 import { DELETED_DIR, SubAgentStore } from "./sub-agents.ts";
 import { applySubAgentRequest, type SubAgentRequestDeps } from "./sub-agent-requests.ts";
@@ -17,7 +18,7 @@ async function workspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), "orbita-subagents-"));
 }
 
-const fakeSurface = async (path: string): Promise<string | null> => (/\.(png|jpg|webp)$/.test(path) ? `data:${path.split("/").pop()}` : null);
+const fakeSurface = async (path: string): Promise<string | null> => (/\.(png|jpg|webp)$/.test(path) ? fakeImageData(path) : null);
 
 function counter(): () => string {
   let n = 0;
