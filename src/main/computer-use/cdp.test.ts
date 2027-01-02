@@ -576,7 +576,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       assert.match(guestPath, /report 2026\.pdf$/);
 
       // 宿主侧真的落了盘（映射目录的另一半），内容原样
-      const copied = readFileSync(path.join(outDir, "upload", path.basename(guestPath)), "utf8");
+      const copied = readFileSync(path.join(outDir, "upload", path.win32.basename(guestPath)), "utf8");
       assert.equal(copied, "PDF-ish bytes");
       assert.match(outcome.ok ? outcome.text : "", /report 2026\.pdf/);
     } finally {
