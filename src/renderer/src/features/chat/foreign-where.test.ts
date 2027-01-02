@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
@@ -6,6 +5,7 @@ import assert from "node:assert/strict";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { isUncachedImage, missingImagesText, UNCACHED_IMAGE, type ForeignTranscript, type MissingImagesText } from "./foreign-where.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const NOT_SYNCED = { type: "image", data: "", mimeType: "image/png", omitted: "not-synced" };
 const NOT_CACHED = { type: "image", data: "", mimeType: "image/png", omitted: "not-cached" };
@@ -49,7 +49,7 @@ describe("没有数据的图说什么", () => {
   });
 
   test("缓存不存图时打的标记与这里认的是同一个（view-cache.ts 在主进程，按源码文本对）", () => {
-    const viewCache = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../../main/remote/view-cache.ts"), "utf8");
+    const viewCache = readSource(join(dirname(fileURLToPath(import.meta.url)), "../../../../main/remote/view-cache.ts"));
     assert.match(viewCache, new RegExp(`const IMAGE_NOT_CACHED = "${UNCACHED_IMAGE}";`));
     assert.match(viewCache, /omitted: IMAGE_NOT_CACHED/);
   });
@@ -68,8 +68,8 @@ describe("没有数据的图说什么", () => {
 // 仓里没有 renderer 组件测试设施（没有 jsdom），接线只能按源码文本钉住
 describe("对话里的接线", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  const chatView = readFileSync(join(here, "ChatView.tsx"), "utf8");
-  const foreign = readFileSync(join(here, "foreign-transcript.tsx"), "utf8");
+  const chatView = readSource(join(here, "ChatView.tsx"));
+  const foreign = readSource(join(here, "foreign-transcript.tsx"));
 
   test("用户消息、工具结果、show_image 画廊、截图缩略都用 MissingImages，不再有只写「图片没有同步」的小签", () => {
     assert.equal((chatView.match(/<MissingImages images=\{missing\} \/>/g) ?? []).length, 4);

@@ -1,5 +1,4 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CloudMember, CloudProbe } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
@@ -27,6 +26,7 @@ import {
 import { isCloudComputerName } from "../../../../shared/remote-setup.ts";
 import { rowAvatarOf } from "./os-mark.ts";
 import { LINK_IDS, type ComputerLinks, type LinkState } from "../../../../shared/remote-links.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const rows = zh.cloud.rows;
 
@@ -126,7 +126,7 @@ describe("行头", () => {
 });
 
 describe("加一台那一行接上 V0：每一次量、试都带着 run，失败也收尾", () => {
-  const source = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+  const source = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
 
   it("lineInvitation / lineCheck / addNamed / lineJoin 都带 run；lineInvitation 只量加入走的那条与没试过的几条，joinedOver 是加入走的那条", () => {
     ok(source.includes("const measured = linesToMeasure(invited.lines, joinFailed.current, lineSsh);"));
@@ -166,7 +166,7 @@ describe("没加完的那台换了地址，行的 key 不变", () => {
   });
 
   it("页面按它来定 key、点开的状态与 body id", () => {
-    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     ok(page.includes("const keyOf = (subject: CardSubject): string => keyAfterMove(moved, cardKey(subject));"));
     ok(page.includes("const key = keyOf(subject);"));
     ok(page.includes("open={openOf(open, group) === key}"));
@@ -197,7 +197,7 @@ describe("行按第一次画出来的先后排", () => {
   });
 
   it("页面按它排", () => {
-    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     ok(page.includes("seen.current = withSeen(seen.current, listed.map(keyOf));"));
     ok(page.includes("const subjects = bySeen(listed, keyOf, seen.current);"));
   });
@@ -229,11 +229,11 @@ describe("第五环成立的那一刻：这一行自己换成配好的样子", (
   });
 
   it("接线：JoinRow 走完了告诉行；收起时忘掉走完过；存下的那台带着它自己的格子", () => {
-    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
     ok(join.includes("const done = joinFinishedOf(links, measuring, choosing);"));
     ok(join.includes("const finished = done && props.joined !== null;"));
     ok(/useEffect\(\(\) => \{\s*if \(finished\) onFinished\(\);\s*\}, \[finished, onFinished\]\);/.test(join));
-    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     ok(page.includes("const body = rowBodyOf({ savedRow: subject.kind === \"saved\", stored: savedComputer !== null, joining, finished });"));
     ok(/if \(!props\.open\) \{\s*setJoining\(false\);\s*setFinished\(false\);/.test(page));
     ok(page.includes("links={props.heldLinks ?? props.links}"));
@@ -258,7 +258,7 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
   });
 
   it("详情里只有名字能改：团队账号和地址是只读的字，没有输入框", () => {
-    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     const panel = page.slice(page.indexOf("function DetailsPanel("), page.indexOf("/** 没改过时 Esc 不在这里吞掉"));
     ok(panel.includes("<NameField computer={computer}"));
     ok(!panel.includes("AddressField"));
@@ -278,7 +278,7 @@ describe("详情：在行里改名字与地址，一次只改一行", () => {
   });
 
   it("接线：没有编辑表单、没有「SSH 目标」「高级」「测试连接」；存地址先连一次，连不上不存", () => {
-    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     ok(!page.includes("CloudEditor"));
     ok(!page.includes("sshField") && !page.includes("t.cloud.advanced") && !page.includes("t.cloud.test}"));
     ok(!page.includes("pv-btn accent"));

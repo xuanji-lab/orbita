@@ -2,7 +2,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { getLatestCompactionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import { movePiBook, piBookContextRoles, revertPiBook, undoPiBook } from "./pi-book-edit.ts";
@@ -314,7 +314,8 @@ describe("movePiBook", () => {
       const opened = SessionManager.open(file, undefined, "/tmp/elsewhere");
       movePiBook(opened, "The working directory moved from /tmp/work to /tmp/elsewhere.");
       const reopened = SessionManager.open(file, undefined, "/tmp/elsewhere");
-      assert.equal(reopened.getCwd(), "/tmp/elsewhere");
+      // pi 存的是 path.resolve 过的 cwd：Windows 上会补上当前盘符
+      assert.equal(reopened.getCwd(), resolve("/tmp/elsewhere"));
       const text = JSON.stringify(reopened.buildSessionContext().messages);
       assert.ok(text.includes("moved from /tmp/work to /tmp/elsewhere"));
       // 旧对话原样保留，通知排在末尾（作为 user 侧消息）

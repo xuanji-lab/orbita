@@ -1,9 +1,9 @@
 import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { MemoryScopeSummary } from "@shared/memory";
 import type { Workspace } from "@shared/workspace";
 import { matchesQuery, memoryScopeOptions, panelUsageItems, selectedOption, wallFilterItems, workspaceFilterOptions } from "./wall-toolbar.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 describe("wallFilterItems：筛选选项 → 菜单行", () => {
   it("当前档打勾、条数写右侧、第二行小字走 subLabel，点哪行回哪个 id", () => {
@@ -122,7 +122,7 @@ describe("panelUsageItems：面板打开次数收进只读菜单", () => {
  * 四个页签同一条工具条、同一种组头、同一张卡：排法只在 CSS 与 JSX 里，单测量不到像素，
  * 这里钉住决定几何的那几条规则与四个页签各自的接线（截图量过的数在提交说明里）。
  */
-const here = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const here = (path: string): string => readSource(new URL(path, import.meta.url));
 const wallCss = here("./card-wall.css").replace(/\/\*[\s\S]*?\*\//g, "");
 const memoryCss = here("../memory/memory.css").replace(/\/\*[\s\S]*?\*\//g, "");
 const providersCss = here("./providers-view.css").replace(/\/\*[\s\S]*?\*\//g, "");

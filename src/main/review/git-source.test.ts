@@ -2,7 +2,7 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseNumstatLine, parseUntrackedLine, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import {
   gitReviewDiff,
@@ -699,7 +699,7 @@ describe("gitReviewDiff × 上限", () => {
     };
     const result = await gitReviewDiff(runner, "/w", "unstaged", "big.bin", readUntracked);
     assert.equal(result.tooLarge?.exceeded, "bytes");
-    assert.deepEqual(reads, ["/w/big.bin"]);
+    assert.deepEqual(reads, [resolve("/w", "big.bin")]);
   });
 
   test("未跟踪：超限的文件是二进制（开头有 NUL）→ 如实报 binary，不报「太大」", async () => {

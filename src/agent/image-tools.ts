@@ -2,6 +2,7 @@ import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import * as ncanvas from "@napi-rs/canvas";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLinePath } from "../shared/name-chars.ts";
 
 /**
  * agent 的图片展示工具：show_image。
@@ -178,10 +179,10 @@ export function createImageTools(cwd: string, visibility: ImageVisibility = { ro
       // 回答里怎么放图（renderer 的 MarkdownBlock 认这个写法）：路径用尖括号包，含空格 / 中文也安全
       const embed =
         "Place each one in your final answer with a one-sentence explanation: " +
-        absolutes.map((path, i) => `![${images[i]?.name ?? ""}](<${path}>)`).join(" ") +
+        absolutes.map((path, i) => `![${oneLinePath(images[i]?.name ?? "")}](<${oneLinePath(path)}>)`).join(" ") +
         " — images you do not embed are shown after your answer without explanation.";
       const shown = `Showing ${images.length} image${images.length > 1 ? "s" : ""} to the user: ${images
-        .map((img) => img.name)
+        .map((img) => oneLinePath(img.name))
         .join(", ")}. ${embed}`;
       const modelContent: (
         | { type: "text"; text: string }

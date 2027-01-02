@@ -368,6 +368,18 @@ export interface UsagePetPref {
   hidden?: true;
 }
 
+/** 侧栏里互联的两种排法，见 AppSettings.sidebarInterconnect */
+export const SIDEBAR_INTERCONNECT_LAYOUTS = ["together", "apart"] as const;
+export type SidebarInterconnectLayout = (typeof SIDEBAR_INTERCONNECT_LAYOUTS)[number];
+export const SIDEBAR_INTERCONNECT_DEFAULT: SidebarInterconnectLayout = "apart";
+export const isSidebarInterconnectLayout = (value: unknown): value is SidebarInterconnectLayout =>
+  value === "together" || value === "apart";
+
+/** 缺席与坏值都按默认（分开看） */
+export function sidebarInterconnectOf(settings: Pick<AppSettings, "sidebarInterconnect">): SidebarInterconnectLayout {
+  return settings.sidebarInterconnect ?? SIDEBAR_INTERCONNECT_DEFAULT;
+}
+
 /** 过程显示的三档，见 AppSettings.processView */
 export type ProcessView = "chapters" | "flat" | "steps";
 
@@ -496,6 +508,11 @@ export interface AppSettings {
    * 旧设置读时兼容（parseSettings）：旧 "turn" 配旧 processLayout（缺席 / "chapters" → "chapters"，"flat" → "flat"），旧 "steps" 原样。其余值丢掉。
    */
   processView?: ProcessView;
+  /**
+   * 侧栏里互联的团队卡片怎么和本机的列表放：together = 团队卡片排在本机列表上面；apart = 列表顶上一个两段切换，
+   * 一次只看本机或互联一边。**缺席 = apart**。只认这两个值，别的丢掉。互联关着、或一个团队都没有时两种都不起作用
+   */
+  sidebarInterconnect?: SidebarInterconnectLayout;
   /**
    * 自动化：**有任务在跑时阻止系统睡眠**。缺席 = 关。开着时主进程只在
    * 有自动化运行**正在执行**期间用 Electron 的 powerSaveBlocker（`prevent-app-suspension`）
@@ -1070,6 +1087,7 @@ export function parseSettings(raw: unknown): AppSettings {
     completionSound?: unknown;
     myName?: unknown;
     processView?: unknown;
+    sidebarInterconnect?: unknown;
     /** 只读：旧版「一轮一行」展开后的排法，并进 processView（不再写） */
     processLayout?: unknown;
     automationKeepAwake?: unknown;
@@ -1218,6 +1236,7 @@ export function parseSettings(raw: unknown): AppSettings {
     ...(parseProcessView(record.processView, record.processLayout) === undefined
       ? {}
       : { processView: parseProcessView(record.processView, record.processLayout) }),
+    ...(isSidebarInterconnectLayout(record.sidebarInterconnect) ? { sidebarInterconnect: record.sidebarInterconnect } : {}),
     // 同上：非布尔丢掉，缺席 = 响
     ...(typeof record.completionSound === "boolean"
       ? { completionSound: record.completionSound }

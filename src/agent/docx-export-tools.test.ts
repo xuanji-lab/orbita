@@ -157,3 +157,37 @@ describe("export_docx 工具", () => {
     assert.equal(recorded.length, 0);
   });
 });
+
+describe("export_docx 的模板参数说明：指向设置 › Office 文件", () => {
+  test("缺省模板的去处写成 Settings › Office files", () => {
+    const { broker } = brokerOf({ ok: false, code: "pandoc-failed", error: "x", warnings: [] } as DocxExportOutcome);
+    const [tool] = createDocxExportTools(broker, "s1", { cwd: "/w" });
+    const schema = tool?.parameters as unknown as { properties: { template: { description: string } } };
+    assert.match(schema.properties.template.description, /configured in Settings › Office files /);
+  });
+});
+
+describe("export_docx：给模型的路径只占一行", () => {
+  const odd = (name: string): string => `/w/p\n${name}\u2028x\u202ey`;
+  const shown = (name: string): string => `/w/p\uFFFD${name}\uFFFDx\uFFFDy`;
+
+  test("会话目录带换行：promptGuidelines 每条都只占一行；正常目录照原样", () => {
+    const [tool] = createDocxExportTools(brokerOf(success).broker, "s1", { cwd: odd("CWD") });
+    for (const line of tool?.promptGuidelines ?? []) assert.ok(!/[\n\r\u2028\u2029\u202a-\u202e]/.test(line), line);
+    assert.ok((tool?.promptGuidelines ?? []).some((line) => line.includes(shown("CWD"))));
+    const [plain] = createDocxExportTools(brokerOf(success).broker, "s1", { cwd: "/w" });
+    assert.ok((plain?.promptGuidelines ?? []).includes("Work in /w unless the user points at another file or directory."));
+  });
+
+  test("导出成功的回执：产物路径与模板文件名都只占一行", async () => {
+    const outcome: DocxExportOutcome = { ...success, path: odd("OUT"), template: { ...success.template, path: `/t/${"a\nTPL"}.docx` } };
+    const [tool] = createDocxExportTools(brokerOf(outcome).broker, "s1", { cwd: "/w" });
+    const out = await execute(tool, { source: "paper.md", out: "paper.docx" });
+    const first = (Array.isArray(out.content) ? out.content[0] : undefined) as { text?: string } | undefined;
+    const text = first?.text ?? "";
+    assert.ok(text.includes(shown("OUT")), text);
+    assert.ok(text.includes("a\uFFFDTPL.docx"), text);
+    assert.doesNotMatch(text, /[\u2028\u202e]/);
+    assert.ok(!text.split("\n").some((line) => line.startsWith("OUT") || line.startsWith("TPL")), text);
+  });
+});

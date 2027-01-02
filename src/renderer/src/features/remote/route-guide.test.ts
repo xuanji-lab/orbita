@@ -24,6 +24,7 @@ import {
   tailscalePingCommand,
   tailscaleStepsText,
 } from "./route-guide.ts";
+import { childEnv, noPosixShell } from "../../../../shared/test-env.test-util.ts";
 
 const TAILSCALE: CloudRoute = { kind: "tailscale", address: "dev@studio.example.ts.net" };
 const DIRECT: CloudRoute = { kind: "direct", address: "dev@gpu-lab" };
@@ -32,7 +33,7 @@ const relay: CloudRelay = { host: "relay.example.net", port: 2222, account: "tun
 
 /** 不执行，只让 bash 读一遍语法：复制出去的整段要能原样贴进终端 */
 function bashParses(script: string): boolean {
-  return spawnSync("bash", ["-n", "-c", script]).status === 0;
+  return spawnSync("bash", ["-n", "-c", script], { env: childEnv() }).status === 0;
 }
 
 describe("地址看起来是什么", () => {
@@ -235,7 +236,7 @@ describe("给人复制的命令（整串比对）", () => {
     strictEqual(PASSWORD_OFF_PATH, "/etc/ssh/sshd_config.d/00-orbita-no-password.conf");
   });
 
-  it("查经中转站进来的收不收密码：在互联电脑上问本机，只问不登录，不读用户的 ssh 配置与 known_hosts", { skip: process.platform === "win32" }, () => {
+  it("查经中转站进来的收不收密码：在互联电脑上问本机，只问不登录，不读用户的 ssh 配置与 known_hosts", { skip: noPosixShell() }, () => {
     strictEqual(
       loopbackAuthCommand(2201),
       "ssh -F /dev/null -o PreferredAuthentications=none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=ERROR -p 2201 localhost true",
@@ -243,7 +244,7 @@ describe("给人复制的命令（整串比对）", () => {
     ok(bashParses(loopbackAuthCommand(22)));
   });
 
-  it("转发用的钥匙：单独的文件、已有就不动、打印公钥", { skip: process.platform === "win32" }, () => {
+  it("转发用的钥匙：单独的文件、已有就不动、打印公钥", { skip: noPosixShell() }, () => {
     strictEqual(
       relayKeyCommand(),
       "mkdir -p ~/.ssh && chmod 700 ~/.ssh && { test -e ~/.ssh/orbita_relay || ssh-keygen -q -t ed25519 -N '' -C orbita-relay -f ~/.ssh/orbita_relay; } && cat ~/.ssh/orbita_relay.pub",
@@ -252,7 +253,7 @@ describe("给人复制的命令（整串比对）", () => {
     ok(bashParses(relayKeyCommand()));
   });
 
-  it("常驻转发：核心那一行；Linux 的完整版是 systemd 用户服务；别的系统只有那一行", { skip: process.platform === "win32" }, () => {
+  it("常驻转发：核心那一行；Linux 的完整版是 systemd 用户服务；别的系统只有那一行", { skip: noPosixShell() }, () => {
     const core =
       "ssh -N -R 0.0.0.0:2222:localhost:2201 -i ~/.ssh/orbita_relay -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new tunnel@relay.example.net";
     strictEqual(relayTunnelCommand(relay, 22, 2201), core);
@@ -283,7 +284,7 @@ describe("给人复制的命令（整串比对）", () => {
     ok(bashParses(relayTunnelFull(relay, 22, 22, "linux") ?? ""));
   });
 
-  it("中转站自己的 ssh 端口不是 22：命令与 systemd 服务里都带 -p，就在账号@地址前面", { skip: process.platform === "win32" }, () => {
+  it("中转站自己的 ssh 端口不是 22：命令与 systemd 服务里都带 -p，就在账号@地址前面", { skip: noPosixShell() }, () => {
     strictEqual(
       relayTunnelCommand(relay, 2200, 22),
       "ssh -N -R 0.0.0.0:2222:localhost:22 -i ~/.ssh/orbita_relay -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -p 2200 tunnel@relay.example.net",

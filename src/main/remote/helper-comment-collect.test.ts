@@ -311,14 +311,14 @@ describe("评论文件在却读不出：不当成没有评论，什么都不删"
     assert.equal(await copyThere(SID), true);
   });
 
-  test("parked-comments.json 坏了：挪开经引用副本上的评论时回 unreadable-file，不拿空的盖掉它，副本与评论都在", async () => {
+  test("parked-comments.json 坏了：挪开经引用副本上的评论时回 unreadable（说的是这个文件），不拿空的盖掉它，副本与评论都在", async () => {
     await pushCopy(SID2, true);
     const quoted = noteLine({ about: SID2, at: 7 });
     await writeFile(notesFile(), quoted.line);
     const parked = join(shared(), "parked-comments.json");
     await writeFile(parked, '{"v": 1, "notes": [');
-    assert.equal((await runHelper("mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SID2], known: [] })).error, "unreadable-file");
-    assert.equal((await runHelper("mirror-unlink", { linkId: LINK, identityId: ME, known: [] })).error, "unreadable-file");
+    assert.equal((await runHelper("mirror-remove", { linkId: LINK, identityId: ME, sessionIds: [SID2], known: [] })).error, "unreadable");
+    assert.equal((await runHelper("mirror-unlink", { linkId: LINK, identityId: ME, known: [] })).error, "unreadable");
     assert.equal(await readFile(parked, "utf8"), '{"v": 1, "notes": [');
     assert.deepEqual(await noteIdsOnFile(), [quoted.id]);
     assert.equal(await copyThere(SID2), true);

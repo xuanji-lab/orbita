@@ -1,8 +1,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { OFFICECLI_PATH_ENV, officecliBinPath, resolveOfficecliPath } from "./officecli-bin.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 
@@ -92,7 +92,7 @@ describe("resolveOfficecliPath", () => {
  * invalid, or unsuitable`，整条 mac 打包在签名阶段挂掉；而没有任何测试看着，改落点就会静默跑偏。
  */
 describe("package.json 的打包配置与运行时落点一致", () => {
-  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+  const pkg = JSON.parse(readSource(join(ROOT, "package.json"))) as {
     build?: {
       mac?: { binaries?: string[]; extraResources?: { from: string; to: string }[] };
       win?: { extraResources?: { from: string; to: string }[] };

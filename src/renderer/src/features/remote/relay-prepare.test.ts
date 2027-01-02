@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -8,6 +8,8 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { passwordOffRemote, passwordOffScript, relayPrepareCommand, relayPrepareRemote, relayPrepareScript } from "./relay-prepare.ts";
 import { PASSWORD_OFF_FILE, relayKeyOptions, relaySshdSnippet } from "./route-guide.ts";
+import { childEnv, noPosixShell, toolPath } from "../../../../shared/test-env.test-util.ts";
+import { fitsTerminalLines, longestLineBytes } from "../terminal/terminal-input.ts";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
 const BLOB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
@@ -20,12 +22,13 @@ function script(account = "orbita", port = 2222, words = W): string {
 }
 
 function bashParses(text: string): boolean {
-  return spawnSync("bash", ["-n", "-c", text]).status === 0;
+  return spawnSync("bash", ["-n", "-c", text], { env: childEnv() }).status === 0;
 }
 
 /**
  * 替身：id / getent / useradd / chown / sshd / systemctl / service / ufw 记账，不碰这台机器；
- * /etc/ssh 换成临时目录。PATH 里没有 /usr/sbin，真的 sshd 找不到
+ * /etc/ssh 换成临时目录。PATH 里没有 /usr/sbin，真的 sshd 找不到。
+ * state 里放一个 mixed-case：sshd -T 照 OpenSSH 10.4 起的样子打（GatewayPorts yes），不放是之前的全小写
  */
 interface Bench {
   root: string;
@@ -71,6 +74,10 @@ echo "sshd $*" >> "$STATE/calls"
 if [ "$1" = -T ]; then
   [ -f "$STATE/dump-exit" ] && exit 1
   spec="$3"
+  if [ -f "$STATE/mixed-case" ]; then
+    exec 3>&1
+    exec > "$STATE/dump"
+  fi
   if grep -rqs '^Match User' "$ETC" && [ ! -f "$STATE/unscoped" ] && case "$spec" in user=orbita,*) true ;; *) false ;; esac; then
     printf 'gatewayports yes\\nallowtcpforwarding remote\\n'
   else
@@ -82,6 +89,9 @@ if [ "$1" = -T ]; then
     printf 'passwordauthentication yes\\nkbdinteractiveauthentication yes\\n'
   fi
   if [ -f "$STATE/leaky" ] && grep -rqs '^Match ' "$ETC"; then echo 'subsystem none'; fi
+  if [ -f "$STATE/mixed-case" ]; then
+    sed -e 's/^gatewayports /GatewayPorts /' -e 's/^allowtcpforwarding /AllowTcpForwarding /' -e 's/^passwordauthentication /PasswordAuthentication /' -e 's/^kbdinteractiveauthentication /KbdInteractiveAuthentication /' -e 's/^subsystem /Subsystem /' "$STATE/dump" >&3
+  fi
   exit 0
 fi
 exit "$(cat "$STATE/sshd-exit" 2>/dev/null || echo 0)"
@@ -105,6 +115,12 @@ exit 1
 `,
 };
 
+/**
+ * 脚本里的 /etc/ssh 换成这个相对路径，在 bench 的根目录里跑：临时目录带空格时（macOS 上常见）替进去的绝对路径会把脚本拆坏，
+ * 那是 bench 的事，真机上的 /etc/ssh 没有空格
+ */
+const ETC_IN_SCRIPT = "./etc/ssh";
+
 const UFW = `#!/bin/sh
 echo "ufw $*" >> "$STATE/calls"
 if [ "$1" = status ]; then
@@ -120,23 +136,24 @@ function bench(options: { include?: boolean; ufw?: "active" | "inactive" | "abse
   const bin = join(root, "bin");
   const state = join(root, "state");
   const etc = join(root, "etc", "ssh");
-  for (const dir of [bin, join(state, "users"), join(etc, "sshd_config.d"), join(root, "home")]) mkdirSync(dir, { recursive: true });
+  for (const dir of [bin, join(state, "users"), join(etc, "sshd_config.d"), join(root, "home"), join(root, "me")]) mkdirSync(dir, { recursive: true });
   const stubs = { ...STUBS, ...(options.ufw === "absent" ? {} : { ufw: UFW }) };
   for (const [name, text] of Object.entries(stubs)) {
     writeFileSync(join(bin, name), text);
     chmodSync(join(bin, name), 0o755);
   }
   writeFileSync(join(state, "ufw-status"), options.ufw === "inactive" ? "Status: inactive\n" : "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\n");
-  const include = options.include === false ? [] : [`Include ${etc}/sshd_config.d/*.conf`];
+  const include = options.include === false ? [] : [`Include ${ETC_IN_SCRIPT}/sshd_config.d/*.conf`];
   writeFileSync(join(etc, "sshd_config"), [...include, "PasswordAuthentication yes", "Subsystem sftp internal-sftp", ""].join("\n"));
   return {
     root,
     etc,
     state,
     run: (text, env = {}) => {
-      const done = spawnSync("bash", ["-c", text.replaceAll("/etc/ssh", etc)], {
+      const done = spawnSync("bash", ["-c", text.replaceAll("/etc/ssh", ETC_IN_SCRIPT)], {
         encoding: "utf8",
-        env: { PATH: `${bin}:/usr/bin:/bin`, STATE: state, ROOT: root, ETC: etc, TMPDIR: root, SUDO_USER: "alex", ...env },
+        cwd: root,
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(root, "me"), STATE: state, ROOT: root, ETC: etc, TMPDIR: root, SUDO_USER: "alex", ...env },
       });
       const lines = done.stdout.split("\n").filter((line) => line !== "");
       return { status: done.status, last: lines.at(-1) ?? "", out: done.stdout + done.stderr };
@@ -161,7 +178,7 @@ function snapshot(dir: string): Record<string, string> {
 
 const KEYLINE = `${relayKeyOptions("2222")} ${KEY}`;
 
-describe("在中转站上配转发的那一段：拼出来的样子", { skip: process.platform === "win32" }, () => {
+describe("在中转站上配转发的那一段：拼出来的样子", { skip: noPosixShell() }, () => {
   it("bash 读得通；每个值都在单引号里；不合格的账号、端口、公钥一律不出", () => {
     for (const words of [en.cloud.relayPrepare, zh.cloud.relayPrepare]) ok(bashParses(script("orbita", 2222, words)));
     const text = script();
@@ -187,14 +204,14 @@ describe("在中转站上配转发的那一段：拼出来的样子", { skip: pr
   });
 });
 
-describe("在中转站上配转发的那一段：真跑一遍（替身、临时目录）", { skip: process.platform === "win32" }, () => {
+describe("在中转站上配转发的那一段：真跑一遍（替身、临时目录）", { skip: noPosixShell() }, () => {
   it("第一次：建账号（不能登录、没有密码）、放钥匙、写 drop-in、sshd -t 过了才重载、ufw 开着就放行；最后一行说配好了", () => {
     const b = bench();
     const first = b.run(script());
     strictEqual(first.status, 0, first.out);
     strictEqual(first.last, W.done);
     const calls = b.calls();
-    ok(calls.some((call) => /^useradd -m -s \S*nologin -c Orbita relay -p \* orbita$/.test(call)), calls.join("\n"));
+    ok(calls.some((call) => /^useradd -m -s (\S*|.+\/bin)\/nologin -c Orbita relay -p \* orbita$/.test(call)), calls.join("\n"));
     strictEqual(readFileSync(join(b.home("orbita"), ".ssh", "authorized_keys"), "utf8"), `${KEYLINE}\n`);
     strictEqual(readFileSync(join(b.etc, "sshd_config.d", "orbita-relay-orbita.conf"), "utf8"), `${relaySshdSnippet("orbita")}\n`);
     ok(!readFileSync(join(b.etc, "sshd_config"), "utf8").includes("Match"));
@@ -348,19 +365,19 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
   it("不是 root 跑起来的：先 sudo 一次，成了就以 root 重跑；sudo 不成就说去请主人给密码或免密 sudo", () => {
     const file = (b: Bench, text: string): string => {
       const path = join(b.root, "prepare.sh");
-      writeFileSync(path, text.replaceAll("/etc/ssh", b.etc));
+      writeFileSync(path, text.replaceAll("/etc/ssh", ETC_IN_SCRIPT));
       return path;
     };
     const ok1 = bench();
     writeFileSync(join(ok1.state, "uid"), "1000");
-    const run1 = spawnSync("bash", [file(ok1, script())], { encoding: "utf8", env: { PATH: `${join(ok1.root, "bin")}:/usr/bin:/bin`, STATE: ok1.state, ROOT: ok1.root, ETC: ok1.etc, TMPDIR: ok1.root } });
+    const run1 = spawnSync("bash", [file(ok1, script())], { encoding: "utf8", cwd: ok1.root, env: { PATH: `${join(ok1.root, "bin")}:/usr/bin:/bin`, HOME: join(ok1.root, "me"), STATE: ok1.state, ROOT: ok1.root, ETC: ok1.etc, TMPDIR: ok1.root } });
     strictEqual(run1.stdout.trim().split("\n").at(-1), W.done, run1.stdout + run1.stderr);
     ok(ok1.calls().includes("sudo true") && ok1.calls().some((call) => call.startsWith("sudo bash ")));
     const no = bench();
     writeFileSync(join(no.state, "uid"), "1000");
     writeFileSync(join(no.state, "sudo-exit"), "1");
     const etc = snapshot(join(no.root, "etc"));
-    const run2 = spawnSync("bash", [file(no, script())], { encoding: "utf8", env: { PATH: `${join(no.root, "bin")}:/usr/bin:/bin`, STATE: no.state, ROOT: no.root, ETC: no.etc, TMPDIR: no.root } });
+    const run2 = spawnSync("bash", [file(no, script())], { encoding: "utf8", cwd: no.root, env: { PATH: `${join(no.root, "bin")}:/usr/bin:/bin`, HOME: join(no.root, "me"), STATE: no.state, ROOT: no.root, ETC: no.etc, TMPDIR: no.root } });
     strictEqual(run2.status, 1);
     strictEqual(run2.stdout.trim(), W.failed.root);
     ok(zh.cloud.relayPrepare.failed.root.includes("设一个密码") && zh.cloud.relayPrepare.failed.root.includes("不用输密码"));
@@ -373,9 +390,9 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
     writeFileSync(join(b.state, "uid"), "1000");
     writeFileSync(join(b.state, "uid-sticky"), "");
     const path = join(b.root, "prepare.sh");
-    writeFileSync(path, script().replaceAll("/etc/ssh", b.etc));
+    writeFileSync(path, script().replaceAll("/etc/ssh", ETC_IN_SCRIPT));
     const before = snapshot(join(b.root, "etc"));
-    const done = spawnSync("bash", [path], { encoding: "utf8", timeout: 20_000, env: { PATH: `${join(b.root, "bin")}:/usr/bin:/bin`, STATE: b.state, ROOT: b.root, ETC: b.etc, TMPDIR: b.root } });
+    const done = spawnSync("bash", [path], { encoding: "utf8", timeout: 20_000, cwd: b.root, env: { PATH: `${join(b.root, "bin")}:/usr/bin:/bin`, HOME: join(b.root, "me"), STATE: b.state, ROOT: b.root, ETC: b.etc, TMPDIR: b.root } });
     strictEqual(done.status, 1, done.stdout + done.stderr);
     strictEqual(done.stdout.trim(), W.failed.root);
     deepStrictEqual(b.calls(), ["sudo true", `sudo bash ${path} again`]);
@@ -470,21 +487,23 @@ describe("在中转站上配转发的那一段：真跑一遍（替身、临时�
   });
 });
 
-describe("终端里那一行", { skip: process.platform === "win32" }, () => {
-  it("用人自己的账号登录中转站；ssh 端口不是 22 时带 -p；整段在一行里，解出来就是那段", () => {
+describe("终端里那一行", { skip: noPosixShell() }, () => {
+  it("用人自己的账号登录中转站；ssh 端口不是 22 时带 -p；一行放不下就折成几行，sh 读出来的参数就是那段，解出来就是那段脚本", () => {
     const text = script();
     const posix = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 2200, text, "posix");
-    ok(posix !== null && !posix.includes("\n"));
-    ok(posix.startsWith("ssh -t -p 2200 -- alex@relay.example.net 'f=$(mktemp) && echo "), posix);
-    ok(posix.endsWith(" | base64 -d > $f && bash $f; rm -f $f'"), posix);
+    ok(posix !== null && posix.startsWith("ssh -t -p 2200 -- alex@relay.example.net \\\n"), posix ?? "");
+    ok(fitsTerminalLines(posix), String(longestLineBytes(posix)));
+    const args = spawnSync("sh", ["-c", `set -- ${posix.slice(4)}; printf '%s\\0' "$@"`], { encoding: "utf8", env: childEnv() }).stdout.split("\0").slice(0, -1);
+    deepStrictEqual(args, ["-t", "-p", "2200", "--", "alex@relay.example.net", relayPrepareRemote(text)]);
     strictEqual(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "posix")?.startsWith("ssh -t -- alex@relay.example.net "), true);
     const b64 = /echo (\S+) \|/.exec(relayPrepareRemote(text))?.[1] ?? "";
     strictEqual(Buffer.from(b64, "base64").toString("utf8"), text);
     const zhText = script("orbita", 2222, zh.cloud.relayPrepare);
     const zh64 = /echo (\S+) \|/.exec(relayPrepareRemote(zhText))?.[1] ?? "";
     strictEqual(Buffer.from(zh64, "base64").toString("utf8"), zhText);
-    ok(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "cmd") !== null);
-    ok(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "powershell") !== null);
+    strictEqual(relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "cmd"), null);
+    const powershell = relayPrepareCommand({ account: "alex", host: "relay.example.net" }, 22, text, "powershell");
+    ok(powershell !== null && fitsTerminalLines(powershell));
     ok(bashParses(posix));
   });
 });
@@ -494,7 +513,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
   const dropOf = (b: Bench): string => join(b.etc, "sshd_config.d", "00-orbita-no-password.conf");
   const reloaded = (b: Bench): boolean => b.calls().some((call) => call.startsWith("systemctl reload") || call.startsWith("service"));
 
-  it("写下那份文件、sshd -t、外面来的看到的前后一样、本机来的不收密码，才重载；最后一行说好了", { skip: process.platform === "win32" }, () => {
+  it("写下那份文件、sshd -t、外面来的看到的前后一样、本机来的不收密码，才重载；最后一行说好了", { skip: noPosixShell() }, () => {
     const b = bench();
     const done = b.run(passwordOffScript(P));
     strictEqual(done.status, 0, done.out);
@@ -509,7 +528,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(bashParses(passwordOffScript(zh.cloud.passwordOff)));
   });
 
-  it("外面来的看到的变了（Match 没收住）：文件删掉、不重载；最后一行说这台电脑做不到、什么都没改", { skip: process.platform === "win32" }, () => {
+  it("外面来的看到的变了（Match 没收住）：文件删掉、不重载；最后一行说这台电脑做不到、什么都没改", { skip: noPosixShell() }, () => {
     const b = bench();
     writeFileSync(join(b.state, "leaky"), "");
     const done = b.run(passwordOffScript(P));
@@ -519,7 +538,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(!reloaded(b));
   });
 
-  it("本机来的还收密码（文件没被读进去）：同样退回；原来就有的那份换回原来的字节", { skip: process.platform === "win32" }, () => {
+  it("本机来的还收密码（文件没被读进去）：同样退回；原来就有的那份换回原来的字节", { skip: noPosixShell() }, () => {
     const b = bench();
     writeFileSync(dropOf(b), "PasswordAuthentication no\n");
     writeFileSync(join(b.state, "unread"), "");
@@ -528,7 +547,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     ok(!reloaded(b));
   });
 
-  it("本机来的只关了一样（密码还收、或键盘交互还收）：同样退回、不重载", { skip: process.platform === "win32" }, () => {
+  it("本机来的只关了一样（密码还收、或键盘交互还收）：同样退回、不重载", { skip: noPosixShell() }, () => {
     for (const half of ["half-pw", "half-kbd"]) {
       const b = bench();
       writeFileSync(join(b.state, half), "");
@@ -540,7 +559,7 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     }
   });
 
-  it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", { skip: process.platform === "win32" }, () => {
+  it("sshd -t 没过：退回、不重载；sshd -T 问不出来：一个字不写", { skip: noPosixShell() }, () => {
     const b = bench();
     writeFileSync(join(b.state, "sshd-exit"), "1");
     strictEqual(b.run(passwordOffScript(P)).last, P.failed.test);
@@ -552,10 +571,86 @@ describe("互联电脑上第 1 步那一段：真跑一遍（替身、临时目�
     strictEqual(existsSync(dropOf(c)), false);
   });
 
-  it("终端里那一段：整段交给 sudo bash；解出来就是那段", () => {
+  it("以登录的账号起头：sudo 成了以 root 重跑、做完；没有 sudo、sudo 不让：最后一行说这个登录用不了 sudo，什么都没动", { skip: noPosixShell() }, () => {
+    const bash = toolPath("bash");
+    const cat = toolPath("cat");
+    ok(bash !== null && cat !== null);
+    const asFile = (b: Bench, path = `${join(b.root, "bin")}:/usr/bin:/bin`): { status: number | null; last: string; out: string } => {
+      const file = join(b.root, "password-off.sh");
+      writeFileSync(file, passwordOffScript(P).replaceAll("/etc/ssh", ETC_IN_SCRIPT));
+      const run = spawnSync(bash, [file], { encoding: "utf8", cwd: b.root, env: { PATH: path, HOME: join(b.root, "me"), STATE: b.state, ROOT: b.root, ETC: b.etc, TMPDIR: b.root } });
+      return { status: run.status, last: run.stdout.trim().split("\n").at(-1) ?? "", out: run.stdout + run.stderr };
+    };
+    const yes = bench();
+    writeFileSync(join(yes.state, "uid"), "1000");
+    const done = asFile(yes);
+    strictEqual(done.last, P.done, done.out);
+    ok(yes.calls().includes("sudo true") && yes.calls().some((call) => call.startsWith("sudo bash ")));
+    for (const how of ["refused", "missing"] as const) {
+      const no = bench();
+      writeFileSync(join(no.state, "uid"), "1000");
+      if (how === "refused") writeFileSync(join(no.state, "sudo-exit"), "1");
+      else {
+        rmSync(join(no.root, "bin", "sudo"));
+        symlinkSync(cat, join(no.root, "bin", "cat"));
+      }
+      const etc = snapshot(join(no.root, "etc"));
+      // 没有 sudo 的那一次 PATH 里只有替身：这台机器上真的 sudo 一次也不碰
+      const run = how === "refused" ? asFile(no) : asFile(no, join(no.root, "bin"));
+      strictEqual(run.status, 1, how);
+      strictEqual(run.last, P.failed.root, `${how}: ${run.out}`);
+      deepStrictEqual(snapshot(join(no.root, "etc")), etc, how);
+    }
+  });
+
+  it("终端里那一段：以登录的账号交给 bash，脚本自己去 sudo；解出来就是那段", () => {
     const remote = passwordOffRemote(zh.cloud.passwordOff);
-    ok(remote.startsWith("f=$(mktemp) && echo ") && remote.endsWith(" | base64 -d > $f && sudo bash $f; rm -f $f"), remote);
+    ok(remote.startsWith("f=$(mktemp) && echo ") && remote.endsWith(" | base64 -d > $f && bash $f; rm -f $f"), remote);
     const b64 = /echo (\S+) \|/.exec(remote)?.[1] ?? "";
     strictEqual(Buffer.from(b64, "base64").toString("utf8"), passwordOffScript(zh.cloud.passwordOff));
+  });
+});
+
+describe("sshd -T 的两种大小写：OpenSSH 10.4 起的 GatewayPorts、之前的 gatewayports，两段命令判得一样", { skip: noPosixShell() }, () => {
+  for (const mixed of [false, true]) {
+    const label = mixed ? "新版（GatewayPorts yes）" : "旧版（gatewayports yes）";
+    const caseOf = (b: Bench): void => {
+      if (mixed) writeFileSync(join(b.state, "mixed-case"), "");
+    };
+
+    it(`${label}：中转站那一段配好，重载一次；转发账号看不到那两样时照样退回`, () => {
+      const b = bench();
+      caseOf(b);
+      const done = b.run(script());
+      strictEqual(done.last, W.done, done.out);
+      ok(b.calls().includes("systemctl reload ssh"));
+      const c = bench();
+      caseOf(c);
+      writeFileSync(join(c.state, "unscoped"), "");
+      strictEqual(c.run(script()).last, W.failed.scope);
+      strictEqual(existsSync(join(c.etc, "sshd_config.d", "orbita-relay-orbita.conf")), false);
+    });
+
+    it(`${label}：互联电脑上第 1 步配好；本机来的还收一样密码时照样退回`, () => {
+      const P = en.cloud.passwordOff;
+      const b = bench();
+      caseOf(b);
+      const done = b.run(passwordOffScript(P));
+      strictEqual(done.last, P.done, done.out);
+      for (const half of ["half-pw", "half-kbd"]) {
+        const c = bench();
+        caseOf(c);
+        writeFileSync(join(c.state, half), "");
+        strictEqual(c.run(passwordOffScript(P)).last, P.failed.scope, half);
+        strictEqual(existsSync(join(c.etc, "sshd_config.d", "00-orbita-no-password.conf")), false, half);
+      }
+    });
+  }
+
+  it("替身真打出了新版的大小写（不然上面那几条测不到什么）", () => {
+    const b = bench();
+    writeFileSync(join(b.state, "mixed-case"), "");
+    const dumped = b.run(`PATH="${join(b.root, "bin")}:$PATH" sshd -T -C user=orbita,host=x,addr=127.0.0.1`);
+    ok(dumped.out.includes("GatewayPorts ") && dumped.out.includes("PasswordAuthentication ") && !dumped.out.includes("gatewayports "), dumped.out);
   });
 });

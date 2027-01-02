@@ -23,6 +23,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../src/shared/source-text.test-util.ts";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const buildScript = path.join(scriptDir, "build.mjs");
@@ -825,7 +826,7 @@ test(
 // 真 Edge 只能在沙箱里验（宿主上碰 msedge 是红线），所以这里锁源码里的顺序与文案。
 
 test("超时杀 worker 后的自愈：起 Edge 前清旧端口文件，连不上在 guest 内重试", () => {
-  const src = fs.readFileSync(path.join(scriptDir, "Cdp.cs"), "utf8");
+  const src = readSource(path.join(scriptDir, "Cdp.cs"));
 
   const clearAt = src.indexOf("ClearStalePortFile(_profileDir)");
   const startAt = src.indexOf("Process.Start(new ProcessStartInfo(exe, args))");
@@ -848,7 +849,7 @@ test("超时杀 worker 后的自愈：起 Edge 前清旧端口文件，连不上
 // 所以照约定直接断言源码里的文案常量：它被删掉 / 被改回裸错误码时这条会红。
 
 test("注入失败文案：错误码 5 带人话解释（模型看得到的就这一句）", () => {
-  const src = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const src = readSource(path.join(scriptDir, "Program.cs"));
   assert.match(src, /DescribeSendInputError/);
   assert.match(src, /错误码 5 = 拒绝访问/);
   assert.match(src, /先截图确认沙箱状态/);
@@ -864,7 +865,7 @@ test("注入失败文案：错误码 5 带人话解释（模型看得到的就�
 // 上面的 dryRun 测试里已经真跑过）。
 
 test("像素输入回执：成功=dispatched、失败=failed，且 ok 保留（向后兼容）", () => {
-  const src = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const src = readSource(path.join(scriptDir, "Program.cs"));
 
   // 成功回执只有两处构造（一个无准入、一个带准入）：改它们就同时改了四条命令。
   // 两个都接 `suffix`（让路的 yielded / waitedMs，没让路时是空串）。
@@ -909,7 +910,7 @@ test(
 );
 
 test("partial 的产出路径在源码里真的接上了（SendInput 少送几个 → 补发松开 + partial 回执）", () => {
-  const src = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const src = readSource(path.join(scriptDir, "Program.cs"));
   // 少了几个不再直接抛失败：只有「一个都没插入」才是 refuse
   assert.match(src, /if \(sent == 0\)/, "只有插入数 0 才当失败");
   assert.doesNotMatch(src, /sent != \(uint\)inputs\.Length/, "少送几个不能再直接抛成 failed");
@@ -934,7 +935,7 @@ test("partial 的产出路径在源码里真的接上了（SendInput 少送几�
 });
 
 test("uia-act setValue 的读回证据在源码里真的接上了（两种读回 + 密码框不带值）", () => {
-  const uia = fs.readFileSync(path.join(scriptDir, "Uia.cs"), "utf8");
+  const uia = readSource(path.join(scriptDir, "Uia.cs"));
   // 两条读回通道都在，且有先后（ValuePattern 优先）
   assert.match(uia, /SlotValueCurrentValue/, "ValuePattern.Current.Value 是主路径");
   assert.ok(
@@ -1010,12 +1011,12 @@ stderr: ${r.stderr}`);
 );
 
 test("win-list / win-shot 进命令清单，黑帧自检与最小化恢复不是可选项（源码级，不真截图）", () => {
-  const src = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const src = readSource(path.join(scriptDir, "Program.cs"));
   assert.match(src, /command == "win-list"/, "Execute 里必须分派 win-list");
   assert.match(src, /command == "win-shot"/, "Execute 里必须分派 win-shot");
   assert.match(src, /--selftest-shot/, "纯函数自测要能从命令行跑到");
 
-  const shot = fs.readFileSync(path.join(scriptDir, "WinShot.cs"), "utf8");
+  const shot = readSource(path.join(scriptDir, "WinShot.cs"));
   // 遮挡下拍得到，靠的就是 PW_RENDERFULLCONTENT
   assert.match(shot, /PW_RENDERFULLCONTENT/);
   // 返回值不可信（Chromium flags=0 回 TRUE 但全黑）：必须做黑帧自检 + 重试一次
@@ -1037,7 +1038,7 @@ test("win-list / win-shot 进命令清单，黑帧自检与最小化恢复不是
 //   ② 桥启动时读 out\shutdown.request（「刚起就关」时命令通道还没通，只有文件带得进来）；
 //   ③ 读完删文件 + 只认 10 分钟内的热请求——out 目录跨沙箱复用，旧文件不能关掉新沙箱。
 test("关机请求：命令分派 + 启动时读 shutdown.request + 读完删除且有 10 分钟新鲜度闸（源码级，不执行）", () => {
-  const src = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const src = readSource(path.join(scriptDir, "Program.cs"));
   assert.match(src, /command == "shutdown"/, "Execute 里必须分派 shutdown");
   assert.match(src, /ConsumeShutdownRequest\(\)\) return 0;/, "启动时（进命令循环之前）必须先兑现关机请求");
   assert.match(src, /ShutdownRequestFile = "shutdown\.request"/, "文件名要与宿主 COMPUTER_USE_SHUTDOWN_REQUEST_FILE 一致");
@@ -1120,7 +1121,7 @@ stderr: ${r.stderr}`);
 );
 
 test("遮罩接在两条截图路径上，且出图/缩放之前（源码级，不真截图）", () => {
-  const program = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const program = readSource(path.join(scriptDir, "Program.cs"));
   assert.match(program, /--selftest-mask/, "纯函数自测要能从命令行跑到");
   // 整桌面截图：先涂黑、再缩放。顺序反了就会把黑块放大成错的尺寸（位置也会偏）
   assert.ok(program.indexOf("Mask.Paint(full, mask.Rects)") >= 0, "screenshot 必须涂黑");
@@ -1129,7 +1130,7 @@ test("遮罩接在两条截图路径上，且出图/缩放之前（源码级，�
     "涂黑必须在缩放之前",
   );
 
-  const winShot = fs.readFileSync(path.join(scriptDir, "WinShot.cs"), "utf8");
+  const winShot = readSource(path.join(scriptDir, "WinShot.cs"));
   assert.ok(winShot.indexOf("Mask.Paint(captured, mask.Rects)") >= 0, "win-shot 必须涂黑");
   assert.ok(
     winShot.indexOf("Mask.Paint(captured, mask.Rects)") < winShot.indexOf("EncodeScaled(captured, nativeW, nativeH, outW, outH)"),
@@ -1142,7 +1143,7 @@ test("遮罩接在两条截图路径上，且出图/缩放之前（源码级，�
   assert.ok(program.indexOf("Mask.CaptureFields(mask)") >= 0 && winShot.indexOf("Mask.CaptureFields(mask)") >= 0);
 
 
-  const uia = fs.readFileSync(path.join(scriptDir, "Uia.cs"), "utf8");
+  const uia = readSource(path.join(scriptDir, "Uia.cs"));
   assert.match(uia, /SlotCurrentIsPassword/, "isPassword 走 vtable 槽（与 ReadBool 同一套）");
   assert.match(uia, /PasswordRects\.Record\(key,/, "uia-list 结束时要记账给截图用");
   // 密码框必须在 IsListable **之前**判：Chromium 的密码框常常没有 name/automationId
@@ -1186,7 +1187,7 @@ stderr: ${r.stderr}`);
 // 与「过期 ref 真机被拒」——那要沙箱，纯函数替不了。
 test("感知层源码级纪律：ref token、稳定 id、历史保留上限、diff 的按 id 比对", () => {
 
-  const uia = fs.readFileSync(path.join(scriptDir, "Uia.cs"), "utf8");
+  const uia = readSource(path.join(scriptDir, "Uia.cs"));
   // ref 的对外写法拼在一个地方（模型照抄的就是它）
   assert.match(uia, /return "g" \+ generation\.ToString/, "ref token 只该有一个拼法");
   assert.match(uia, /internal const int Retain = 5/, "每个窗口只留最近 5 代（别把内存当无限）");
@@ -1206,7 +1207,7 @@ test("感知层源码级纪律：ref token、稳定 id、历史保留上限、di
 });
 
 test("UIA 车道的三条硬纪律写进源码：AutoSetFocus 关+读回、STA 看门狗、不支持模式退回像素", () => {
-  const src = fs.readFileSync(path.join(scriptDir, "Uia.cs"), "utf8");
+  const src = readSource(path.join(scriptDir, "Uia.cs"));
   // ① AutoSetFocus：必须真的写下去，并且读回确认（put 成功不等于生效）
   assert.match(src, /SlotPutAutoSetFocus/, "必须调 put_AutoSetFocus");
   assert.match(src, /SlotGetAutoSetFocus/, "必须读回 get_AutoSetFocus 确认");
@@ -1288,14 +1289,11 @@ test(
 // 任何功能报错——只会让「用 Chrome 时每次都判 bypassed」这种日志噪音慢慢变回现实，而且
 // 要等真机才看得出来。所以直接在测试里对两份源码做比较。
 test("准入内置白名单：guest-bridge/Admission.cs 与 shared/computer-use.ts 逐字一致", () => {
-  const csharp = fs.readFileSync(path.join(scriptDir, "Admission.cs"), "utf8");
+  const csharp = readSource(path.join(scriptDir, "Admission.cs"));
   const match = csharp.match(/DefaultAllowExe\s*=\s*new string\[\]\s*\{([\s\S]*?)\};/);
   assert.ok(match, "没在 Admission.cs 里找到 DefaultAllowExe 的初始化");
   const guest = [...match[1].matchAll(/"([a-z0-9._-]+\.exe)"/g)].map((m) => m[1]);
-  const shared = fs.readFileSync(
-    path.join(scriptDir, "..", "src", "shared", "computer-use.ts"),
-    "utf8",
-  );
+  const shared = readSource(path.join(scriptDir, "..", "src", "shared", "computer-use.ts"));
   const sharedMatch = shared.match(/COMPUTER_USE_DEFAULT_ALLOWED_APPS\s*=\s*\[([\s\S]*?)\]\s*as const/);
   assert.ok(sharedMatch, "没在 computer-use.ts 里找到 COMPUTER_USE_DEFAULT_ALLOWED_APPS");
   const host = [...sharedMatch[1].matchAll(/"([a-z0-9._-]+\.exe)"/g)].map((m) => m[1]);
@@ -1509,10 +1507,10 @@ stderr: ${r.stderr}`);
 );
 
 test("截图遮罩接在 cdp-shot 里：注入脚本含三个选择器 + 打标，不用 createIsolatedWorld（源码级，不真截图）", () => {
-  const program = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const program = readSource(path.join(scriptDir, "Program.cs"));
   assert.match(program, /--selftest-shotmask/, "纯函数自测要能从命令行跑到");
 
-  const mask = fs.readFileSync(path.join(scriptDir, "CdpShotMask.cs"), "utf8");
+  const mask = readSource(path.join(scriptDir, "CdpShotMask.cs"));
   // 真正的注入脚本（头部注释里提到 createIsolatedWorld 是为了解释为什么不用它，不算数）
   const scriptMatch = /internal const string MaskScriptTemplate = @"([\s\S]*?)";/.exec(mask);
   assert.ok(scriptMatch !== null, "CdpShotMask.cs 里应有 MaskScriptTemplate 常量");
@@ -1531,7 +1529,7 @@ test("截图遮罩接在 cdp-shot 里：注入脚本含三个选择器 + 打标�
   assert.match(mask, /executionContextCreated/);
   assert.match(mask, /auxData/);
 
-  const cdpSource = fs.readFileSync(path.join(scriptDir, "Cdp.cs"), "utf8");
+  const cdpSource = readSource(path.join(scriptDir, "Cdp.cs"));
   const cdp = cdpSource;
   // 遮罩必须在截图之前、撤除在之后（顺序反了就是「遮罩没进图」或「overlay 留在页面上」）
   const injectAt = cdp.indexOf("MaskForShot(mask, maskLabel)");

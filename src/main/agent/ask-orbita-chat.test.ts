@@ -3,7 +3,6 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { askOrbitaMark, isAskOrbitaChat } from "./ask-orbita-chat.ts";
 import { parseSessionMeta, type SessionMeta } from "../../shared/session.ts";
@@ -11,6 +10,7 @@ import { chatSystemPrompt } from "../../agent/chat-prompt.ts";
 import { chatSessionTools } from "../../agent/chat-tools.ts";
 import { RequestBroker } from "../../agent/request-broker.ts";
 import { LINKED_TOOL_NAMES } from "../../shared/linked-computer.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
 
@@ -82,13 +82,13 @@ describe("标记由应用设，不由谁写的字决定", () => {
   });
 
   test("首轮的标记只从「问璇玑」那条路来：抽屉的新聊天传 askOrbita，发送时带进载荷；主进程建 meta 时落、开轮时按 meta 判", async () => {
-    const drawer = await readFile(join(REPO, "src/renderer/src/shell/Drawer.tsx"), "utf8");
+    const drawer = readSource(join(REPO, "src/renderer/src/shell/Drawer.tsx"));
     assert.match(drawer, /askOrbita=\{activeTab === NEW_TASK_TAB && newChat\}/);
-    const app = await readFile(join(REPO, "src/renderer/src/App.tsx"), "utf8");
+    const app = readSource(join(REPO, "src/renderer/src/App.tsx"));
     // 抽屉的新格只有「问璇玑」把它开成聊天
     assert.equal((app.match(/setDrawerFocus\(\{[^}]*chat: true/g) ?? []).length, 1);
     assert.match(app, /const askOrbita = \(\): void => \{[\s\S]{0,1600}setDrawerFocus\(\{ tab: NEW_TASK_TAB, token: drawerFocusTokenRef\.current, chat: true \}\)/);
-    const ipc = await readFile(join(REPO, "src/main/agent/ipc.ts"), "utf8");
+    const ipc = readSource(join(REPO, "src/main/agent/ipc.ts"));
     assert.match(ipc, /\.\.\.askOrbitaMark\(input\),/);
     assert.match(ipc, /cloudSessions: await readAskOrbitaLinked\(input\),/);
   });

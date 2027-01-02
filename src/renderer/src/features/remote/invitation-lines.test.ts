@@ -9,6 +9,7 @@ import { zh } from "../../messages-zh.ts";
 import { encodeInviteCode } from "../../../../shared/invite-code.ts";
 import { readInvitation } from "../../../../shared/invitation.ts";
 import { inviteOtherLinesOf } from "./route-guide.ts";
+import { childEnv } from "../../../../shared/test-env.test-util.ts";
 
 const FP_A = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
 const FP_B = "SHA256:pq/7Yk1Zr2XvB0TqA8dnTn5JvUeO8H9n4Qk1pLs6rRw";
@@ -138,13 +139,13 @@ describe("旧版 Orbita 读新版的邀请：跑分支起点那一版的读法�
   let missing: string | null = null;
 
   before(() => {
-    const has = spawnSync("git", ["cat-file", "-e", `${BASE}^{commit}`], { timeout: 10_000 });
+    const has = spawnSync("git", ["cat-file", "-e", `${BASE}^{commit}`], { timeout: 10_000, env: childEnv() });
     if (has.status !== 0) {
       missing = `commit ${BASE} is not in this clone`;
       return;
     }
     dir = mkdtempSync(join(tmpdir(), "orbita-old-invitation-"));
-    const archive = execFileSync("git", ["archive", BASE, "src/shared", "src/renderer/src/features/remote/invitation.ts"], { timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    const archive = execFileSync("git", ["archive", BASE, "src/shared", "src/renderer/src/features/remote/invitation.ts"], { env: childEnv(), timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
     execFileSync("tar", ["-x", "-C", dir], { input: archive, timeout: 30_000 });
     script = join(dir, "read.mjs");
     writeFileSync(

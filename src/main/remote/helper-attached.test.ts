@@ -246,12 +246,13 @@ describe("附加文件夹：坏的一行（F5）", { skip: POSIX_ONLY }, () => {
 });
 
 async function argvOf(record: string): Promise<string> {
-  await waitFor(async () => (await readFile(record, "utf8").catch(() => "")).includes("argv:"), 6000, "假 claude 起来");
-  return (await readFile(record, "utf8")).split("\n")[0] ?? "";
+  await waitFor(async () => (await readFile(record, "utf8").catch(() => "")).includes("argtab:"), 6000, "假 claude 起来");
+  return await readFile(record, "utf8");
 }
 
-function addDirsIn(argv: string): string[] {
-  const words = argv.replace(/^argv:\s*/, "").split(" ");
+function addDirsIn(record: string): string[] {
+  const line = record.split("\n").find((each) => each.startsWith("argtab:")) ?? "";
+  const words = line.slice("argtab:".length).split("\t");
   const out: string[] = [];
   words.forEach((word, i) => {
     if (word === "--add-dir") out.push(words[i + 1] ?? "");

@@ -13,10 +13,11 @@ import { api } from "../../api.ts";
 import { useT } from "../../locale.ts";
 import { CONSERVATIVE_CONPTY_BUILD, readTerminalMetrics, readTerminalTheme } from "./terminal-theme.ts";
 import { shouldTerminalTakeFocus } from "./terminal-tabs.ts";
-import { createPasteGate, inputBytesOf, type PasteGate, type TerminalInput } from "./terminal-input.ts";
+import { createPasteGate, stagedInputBytesOf, type PasteGate, type TerminalInput } from "./terminal-input.ts";
 
-function deliverInput(terminal: Terminal, terminalId: string, input: TerminalInput, shell: string): void {
-  const bytes = inputBytesOf(input, shell);
+async function deliverInput(terminal: Terminal, terminalId: string, input: TerminalInput, shell: string, live: () => boolean): Promise<void> {
+  const bytes = await stagedInputBytesOf(input, shell, api.platform, (text) => api.terminal.stage(text).catch(() => null));
+  if (bytes === null || !live()) return;
   terminal.paste(bytes.paste);
   if (bytes.enter) void api.terminal.input(terminalId, "\r").catch(() => undefined);
 }
@@ -87,9 +88,11 @@ export function TerminalView(props: {
     termRef.current = terminal;
     readyRef.current = false;
     pastedTokenRef.current = 0;
+    let delivering = Promise.resolve();
     const gate = createPasteGate((input) => {
       terminal.focus();
-      deliverInput(terminal, props.terminalId, input, shellRef.current);
+      const shell = shellRef.current;
+      delivering = delivering.then(() => deliverInput(terminal, props.terminalId, input, shell, () => !disposed)).catch(() => undefined);
       onPastedRef.current?.();
     });
     gateRef.current = gate;

@@ -14,6 +14,7 @@ import { HeldInvites } from "./invite-redeem.ts";
 import { pickJoinLine } from "./join-line.ts";
 import type { LocalRunResult } from "./local-run.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const roots: string[] = [];
 after(async () => {
@@ -249,7 +250,9 @@ describe("试线路时不接受主机密钥、不用邀请码", () => {
       }
       assert.equal(options.some((option) => option.startsWith("IdentityFile")), false, "no key file of any kind, invitation key included");
       const file = options.find((option) => option.startsWith("UserKnownHostsFile="));
-      assert.ok(file !== undefined && file.includes(root) && !file.includes(known), file);
+      // ssh 配置值里的路径在 Windows 上写成 / 分隔（sshConfigPath），按同样的写法比
+      const slashed = (path: string): string => path.replaceAll("\\", "/");
+      assert.ok(file !== undefined && slashed(file).includes(slashed(root)) && !slashed(file).includes(slashed(known)), file);
     }
     assert.deepEqual((await readdir(root)).sort(), ["known_hosts"]);
   });
@@ -356,7 +359,7 @@ describe("fixture 的那份邀请读得出来", () => {
     const ran = spawnSync(
       process.execPath,
       ["--input-type=module", "-e", `import { readInvitation } from ${JSON.stringify(parser)}; console.log(JSON.stringify(readInvitation(process.argv[1])));`, fixtureJoinInvitationText(Date.UTC(2026, 11, 25))],
-      { encoding: "utf8", timeout: 30_000 },
+      { encoding: "utf8", timeout: 30_000, env: childEnv() },
     );
     assert.equal(ran.status, 0, ran.stderr);
     const read = JSON.parse(ran.stdout.trim().split("\n").at(-1) ?? "null") as { kind: string; name: string; ssh: string; fingerprints: string[]; lines: unknown; code?: string };

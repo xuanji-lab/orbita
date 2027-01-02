@@ -108,6 +108,11 @@ export interface CloudPerson {
 
 export interface CloudSettings {
   computers: CloudComputer[];
+  /**
+   * 本机 remote.json 在却读不出来（不是 JSON、有读不出来的条目、打不开）：computers 只是读得出来的那部分；
+   * 加、改、删电脑在这时什么都没写，回的也是带它的这一份。旧版主进程不带它
+   */
+  configUnreadable?: true;
 }
 
 /** id 由主进程生成 */
@@ -210,7 +215,8 @@ export interface CloudSignInFacts {
 }
 
 export type CloudProbe =
-  | { reachable: false; reason: CloudUnreachable; detail: string }
+  /** configUnreadable：本机 remote.json 在却读不出来，这一次什么都没发（reason 是 unknown）；旧版主进程不带它 */
+  | { reachable: false; reason: CloudUnreachable; detail: string; configUnreadable?: true }
   | {
       reachable: true;
       /** null = 没起名、名册里没有我的 id，或没有 python3（查不了）。草稿恒为 null */
@@ -384,7 +390,7 @@ export interface CloudAdoptArgs {
  */
 export type CloudNameResult =
   | { ok: true; settings: CloudSettings }
-  | { ok: false; failure: "taken" | "not-found" | "offline" | "invalid"; detail: string };
+  | { ok: false; failure: "taken" | "not-found" | "offline" | "invalid" | "config-damaged"; detail: string };
 
 export type CloudMark = "manager" | "invite";
 
@@ -442,19 +448,20 @@ export interface CloudLinkArgs {
  * - offline：没共享上，什么都没记
  * - already-linked：一个本地工作区（或单独共享的一条会话）至多共享到一处
  * - not-found：本机没有这个工作区；单独共享时：没有这条会话，或它不能单独成一份副本（子会话），或它所在的工作区已经共享着
+ * - config-damaged：本机的 remote.json 在却读不出来（或有读不出来的条目），不知道已经共享着哪些，什么都没记
  * - invalid：互联电脑上的助手跑不了或回了意外的东西，detail 是原话
  */
 export type CloudLinkResult =
   | { ok: true }
-  | { ok: false; failure: "offline" | "no-name" | "unknown-workspace" | "already-linked" | "not-found" | "invalid"; detail: string };
+  | { ok: false; failure: "offline" | "no-name" | "unknown-workspace" | "already-linked" | "not-found" | "config-damaged" | "invalid"; detail: string };
 
 export interface CloudUnlinkArgs {
   localWorkspaceId: string;
 }
 
 /**
- * deleted = 互联电脑上的副本已经删了；false = 连不上，记下了，连上之后再删（这期间状态是 pending-unlink）。
- * 本来就没共享时也回 ok（deleted: true），幂等。
+ * deleted = 互联电脑上的副本已经删了；false = 记下了、还没删（连不上、那台回了错、本机的 remote.json 读不出来……），
+ * 之后再删（有运行时的这期间状态是 pending-unlink）。读得出的 remote.json 里本来就没有这条共享时也回 ok（deleted: true），幂等。
  */
 export type CloudUnlinkResult = { ok: true; deleted: boolean };
 
@@ -469,7 +476,20 @@ export type CloudLinkState = "syncing" | "synced" | "failing" | "target-missing"
 export type CloudLinkFailure =
   | { reason: "offline"; unreachable: CloudUnreachable; detail: string }
   | { reason: "no-name"; detail: string }
-  | { reason: "helper"; detail: string };
+  | { reason: "helper"; detail: string }
+  /**
+   * 互联电脑上 Orbita 的一份记录（这份共享的、挪开的评论的……）在却读不出来（助手回 unreadable / unreadable-file）：那边原样留着。
+   * file = 那份文件相对 ~/.orbita-shared 的路径（助手说得出时才有），它不会自己好，要到那台电脑上修好或移走
+   */
+  | { reason: "damaged"; detail: string; file?: string }
+  /** 本机这边：盘满了、没有权限、别的（读写本机的文件、改写内容时出的错） */
+  | { reason: "local"; cause: CloudLocalCause; detail: string };
+
+/**
+ * session-unreadable：有一条会话的记录读不出来；comments-unsaved：收回的评论没能确认存进本机；config-damaged：remote.json 读不出来；
+ * intents-unreadable：本机记着的「停止共享」读不出来，这条先暂停，等用户确认（立即同步）或停止共享
+ */
+export type CloudLocalCause = "no-space" | "no-permission" | "session-unreadable" | "comments-unsaved" | "config-damaged" | "intents-unreadable" | "other";
 
 export interface CloudLinkView {
   localWorkspaceId: string;
@@ -489,8 +509,15 @@ export interface CloudLinkView {
    * 与 state 独立：synced 也可能带着它
    */
   rejectedSessions: number;
-  /** state 为 failing 时才不是 null */
+  /** state 为 failing 时才不是 null；pending-unlink 时连不上不带（那一行说等连上），别的失败照带 */
   failure: CloudLinkFailure | null;
+  /**
+   * 本机 meta 在却读不出来的会话 id：它们可能还用着这条关联上该收回的副本或产出，那些先留在互联电脑上（修好或移走那份 meta 就接着清理）。
+   * 缺席 = 没有在因此留着的
+   */
+  heldBy?: string[];
+  /** 本机日志读不出来、这一轮先不传的会话 id（修好就在下一次重试里接着传）。缺席 = 没有 */
+  unreadableLogs?: string[];
 }
 
 export const remoteSetupChannels = {
@@ -1246,7 +1273,7 @@ export interface CloudRouteSetArgs {
 
 export type CloudRouteSetResult =
   | { ok: true; settings: CloudSettings; route: CloudRoute }
-  | { ok: false; failure: "offline" | "no-name" | "not-manager" | "not-found" | "invalid"; detail: string };
+  | { ok: false; failure: "offline" | "no-name" | "not-manager" | "not-found" | "config-damaged" | "invalid"; detail: string };
 
 export function isCloudRouteSetArgs(value: unknown): value is CloudRouteSetArgs {
   if (typeof value !== "object" || value === null) return false;

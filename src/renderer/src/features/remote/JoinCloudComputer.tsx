@@ -57,6 +57,7 @@ import { joinSuggestion } from "./me-name-view.ts";
 import { useMeProfile } from "./useMeProfile.ts";
 import { NewTeamAccount, TeamAccountQuestion } from "./TeamAccountStep.tsx";
 import { forgetPendingTeam, setPendingTeam } from "./pending-team.ts";
+import { configUnreadableLine, nameFailedLine, probeRefusedLine, RemoteConfigUnreadableContext } from "./config-unreadable.ts";
 import { addPathOf, refusedLinksOf, resumedPathOf, teamAddStageOf, teamFailureActionOf, teamFailureSentenceOf, teamJoinDoneOf, teamJoinFailureSentenceOf, teamJoinSummaryOf, type TeamAccountChoice } from "./team-account.ts";
 import type { TeamAccountCheckResult, TeamAddComputerResult } from "@shared/remote-team";
 
@@ -111,6 +112,12 @@ export function JoinRow(props: {
   const rows = t.cloud.rows;
   const me = useMeProfile();
   const ownModel = useContext(OwnModelContext);
+  // 本机 remote.json 读不出来：贴邀请、加电脑在连那台电脑之前就停下，什么都不发；修好或移走它这一句自己消失
+  const configUnreadable = useContext(RemoteConfigUnreadableContext);
+  const [configRefused, setRefused] = useState<string | null>(null);
+  useEffect(() => {
+    if (!configUnreadable) setRefused(null);
+  }, [configUnreadable]);
   const [text, setText] = useState(props.initialText);
   const read = useMemo(() => readInvitation(text), [text]);
   const [progress, setProgress] = useState<JoinProgress>(() => (props.resume === null ? startProgress() : resumeProgress(props.resume)));
@@ -177,6 +184,11 @@ export function JoinRow(props: {
     setAttempted(target.ssh);
     probeOnce(target, false)
       .then(async (probe) => {
+        const refusal = probeRefusedLine(probe, t);
+        if (refusal !== null) {
+          setRefused(refusal);
+          return;
+        }
         if (fallBack && joinable(target) && !probe.reachable && (probe.reason === "timeout" || probe.reason === "refused" || probe.reason === "not-found")) {
           handedOff.current = true;
           joinOver(target, (next) => {
@@ -303,6 +315,11 @@ export function JoinRow(props: {
   const existing = understood === null ? undefined : existingComputerOf(props.settings.computers, understood.ssh);
   const connectWith = (found: Extract<InvitationRead, { kind: "ok" }>): void => {
     if (busy || redeeming || existingComputerOf(props.settings.computers, found.ssh) !== undefined) return;
+    if (configUnreadable) {
+      setRefused(configUnreadableLine(t));
+      return;
+    }
+    setRefused(null);
     setConfirmed(null);
     setInviteEnd(null);
     setMeasure(null);
@@ -417,7 +434,10 @@ export function JoinRow(props: {
     const timer = setTimeout(() => {
       probeOnce(waitingTarget, true)
         .then((probe) => {
-          if (live) update(applyProbe(progressRef.current, probe, { quiet: true }));
+          if (!live) return;
+          const refusal = probeRefusedLine(probe, t);
+          if (refusal !== null) setRefused(refusal);
+          else update(applyProbe(progressRef.current, probe, { quiet: true }));
         })
         .catch(() => undefined)
         .finally(() => {
@@ -565,7 +585,7 @@ export function JoinRow(props: {
     return api.remoteTeam
       .join({ draft, name })
       .then((result) => {
-        if (!result.ok) return teamJoinFailureSentenceOf(result.failure, draft.name, words.team, words.taken, m.inviteGone.used);
+        if (!result.ok) return teamJoinFailureSentenceOf(result.failure, draft.name, words.team, words.taken, m.inviteGone.used, configUnreadableLine(t));
         const summary = teamJoinSummaryOf(result);
         setTeamNote(words.team.joined(summary.team, summary.joined, summary.waiting));
         finishTeam(teamJoinDoneOf(result), draft.ssh);
@@ -724,7 +744,7 @@ export function JoinRow(props: {
     const next = teamFailureActionOf(teamStage.failure);
     return (
       <>
-        <StepSay bad>{teamFailureSentenceOf(teamStage.failure, target?.name ?? "", ta.team, ta.taken)}</StepSay>
+        <StepSay bad>{teamFailureSentenceOf(teamStage.failure, target?.name ?? "", ta.team, ta.taken, configUnreadableLine(t))}</StepSay>
         <StepActions>
           <button
             type="button"
@@ -772,6 +792,7 @@ export function JoinRow(props: {
           existing={existing?.name ?? null}
           busy={busy}
           failure={action === "connect-again" && outcome !== null && !outcome.reachable && attempted !== null ? { outcome, ssh: attempted } : null}
+          refused={configRefused}
           onText={(next) => {
             setText(next);
             const pasted = readInvitation(next);
@@ -917,6 +938,8 @@ function FindField(props: {
   existing: string | null;
   busy: boolean;
   failure: { outcome: Extract<CloudProbe, { reachable: false }>; ssh: string } | null;
+  /** 连之前就拒了（本机 remote.json 读不出来）：说的就是那一句 */
+  refused: string | null;
   onText: (text: string) => void;
   onConnect: () => void;
   ask: (() => AskPageState) | null;
@@ -954,7 +977,9 @@ function FindField(props: {
   );
   return (
     <div className="cl-find">
-      <StepSay bad={props.failure !== null}>{props.failure === null ? (props.teamLogin === true ? t.cloud.teamAccount.existingLogin : t.cloud.cards.say.address) : failureSentenceOf(props.failure.outcome, props.failure.ssh, t)}</StepSay>
+      <StepSay bad={props.refused !== null || props.failure !== null}>
+        {props.refused ?? (props.failure === null ? (props.teamLogin === true ? t.cloud.teamAccount.existingLogin : t.cloud.cards.say.address) : failureSentenceOf(props.failure.outcome, props.failure.ssh, t))}
+      </StepSay>
       {(ok?.badCode === true || read.kind === "address-problem" || read.kind === "no-address" || read.kind === "two-addresses" || props.existing !== null) && (
         <div className="cl-find-hints" role="status">
           {ok?.badCode === true && <span className="cloud-field-hint">{m.badCode}</span>}
@@ -1128,6 +1153,8 @@ export function AgentTeachStep(props: {
   onRecheck: () => void;
   /** 「装哪种智能体」这个问题已经由外面当标题画了（电脑卡上那一块） */
   asked?: boolean;
+  /** 同一张卡上有 Orbita 自己那一行（电脑卡的「智能体」页） */
+  orbitaRow?: boolean;
 }) {
   const t = useT();
   const w = t.cloud.cards;
@@ -1139,7 +1166,7 @@ export function AgentTeachStep(props: {
   return (
     <>
       {noClaude ? (
-        <AgentPicker ssh={props.ssh} computer={props.computer} probe={probe} configDir={props.configDir} asked={props.asked === true} onRecheck={props.onRecheck} />
+        <AgentPicker ssh={props.ssh} computer={props.computer} probe={probe} configDir={props.configDir} asked={props.asked === true} orbitaRow={props.orbitaRow === true} onRecheck={props.onRecheck} />
       ) : (
         <StepSay bad>{say}</StepSay>
       )}
@@ -1269,7 +1296,7 @@ function NameStep(props: {
         setSaving(false);
         if (outcome.failure === "taken") {
           setProblem(view.names.length === 0 ? t.cloud.identityTaken(attempted, target.name) : `${t.cloud.identityTaken(attempted, target.name)} ${t.cloud.identityTakenAdopt}`);
-        } else setProblem(t.cloud.identityFailed[outcome.failure](target.name));
+        } else setProblem(nameFailedLine(outcome.failure, target.name, t));
       })
       .catch((cause: unknown) => {
         setSaving(false);

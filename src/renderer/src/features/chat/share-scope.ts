@@ -7,7 +7,7 @@
  * 引用卡出自我本机的另一条会话（quote.task）也是对那条会话的引用，与拖进来的胶囊同一行（按会话去重）；
  * 出自同伴的会话、或我在互联电脑上的会话的引用卡不出行：那里没有要上传的东西。
  */
-import { isMirroredSession, referenceVerdict, type ReferenceVerdict } from "../../../../shared/cloud-mirror.ts";
+import { copyLinkOfView, copyLinksOf, referenceVerdict, type ReferenceVerdict } from "../../../../shared/cloud-mirror.ts";
 import type { TextQuote } from "../../../../shared/quote.ts";
 import type { CloudLinkView } from "../../../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../../../shared/session.ts";
@@ -42,11 +42,8 @@ export function writingLink(input: {
   keepLocalNext: boolean;
   links: readonly CloudLinkView[];
 }): CloudLinkView | null {
+  if (input.writing !== null) return copyLinksOf(input.writing, input.links.map(copyLinkOfView))[0] ?? null;
   const live = input.links.filter((link) => link.state !== "pending-unlink");
-  if (input.writing !== null) {
-    const writing = input.writing;
-    return live.find((link) => isMirroredSession(writing, link.localWorkspaceId, link.linkId)) ?? null;
-  }
   if (input.keepLocalNext || input.workspaceId === null) return null;
   return live.find((link) => link.localWorkspaceId === input.workspaceId) ?? null;
 }
@@ -84,12 +81,7 @@ export function shareScope(input: {
 }): ShareScope | null {
   const link = writingLink(input);
   if (link === null) return null;
-  const links = input.links.map((entry) => ({
-    localWorkspaceId: entry.localWorkspaceId,
-    linkId: entry.linkId,
-    computerId: entry.computerId,
-    pendingUnlink: entry.state === "pending-unlink",
-  }));
+  const links = input.links.map(copyLinkOfView);
   const lines: ShareScopeLine[] = [];
   const seen = new Set<string>();
   const localIds = [

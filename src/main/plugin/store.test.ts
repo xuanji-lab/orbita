@@ -9,6 +9,7 @@ import { mergeMcpConfigs, resolveServersForWorkspace } from "../../shared/mcp.ts
 import type { PluginInstallResult, PluginPreview, PluginScope } from "../../shared/plugin.ts";
 import { runGit, type GitRunner } from "./install.ts";
 import { PluginStore } from "./store.ts";
+import { childEnv, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 class FakeSecrets implements SecretsPort {
   readonly map = new Map<string, string>();
@@ -64,6 +65,9 @@ async function makeSource(name = "demo", over: { skill?: string } = {}): Promise
 
 const GLOBAL: PluginScope = { kind: "global" };
 
+/** 展示用命令行里一个参数的样子：含空白、引号或反斜杠就加双引号，里面的引号与反斜杠各垫一个反斜杠（Windows 路径都走这条） */
+const shownArg = (arg: string): string => (/[\s"'\\]/.test(arg) ? `"${arg.replace(/(["\\])/g, "\\$1")}"` : arg);
+
 async function installFolder(source: string, mode: "copy" | "link", scope: PluginScope = GLOBAL): Promise<{ result: PluginInstallResult; preview: PluginPreview }> {
   const previewed = await store.preview({ source: { kind: "folder", path: source }, mode });
   assert.equal(previewed.ok, true, JSON.stringify(previewed));
@@ -102,7 +106,7 @@ describe("预览", () => {
     assert.equal(mcp?.qualified, "plugin_demo_srv");
     // api_key 必填没填：预览如实说配置没填，而不是塞掩码假装有值
     assert.deepEqual(mcp?.problem, { kind: "config-missing", key: "api_key" });
-    assert.equal(mcp?.commandLine.includes(join(configDir, "plugins", "demo", "server.js")), true);
+    assert.equal(mcp?.commandLine.includes(shownArg(`${join(configDir, "plugins", "demo")}/server.js`)), true);
     assert.deepEqual(p.config.map((c) => c.key), ["api_key", "region"]);
     assert.equal((await readdir(join(configDir, "plugins-staging"))).length, 1);
   });
@@ -151,7 +155,7 @@ describe("预览", () => {
 });
 
 describe("复制时的符号链接与大小", () => {
-  test("指到插件根之外的符号链接：拒绝复制并列出路径，不留暂存", async () => {
+  test("指到插件根之外的符号链接：拒绝复制并列出路径，不留暂存", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     const outside = join(base, "outside");
     await mkdir(outside, { recursive: true });
@@ -161,14 +165,14 @@ describe("复制时的符号链接与大小", () => {
     assert.deepEqual(await readdir(join(configDir, "plugins-staging")), []);
   });
 
-  test("绝对路径的符号链接即使指向根内也拒绝（副本里它仍指回源目录）", async () => {
+  test("绝对路径的符号链接即使指向根内也拒绝（副本里它仍指回源目录）", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     await symlink(join(source, "server.js"), join(source, "abs-link"));
     const result = await store.preview({ source: { kind: "folder", path: source }, mode: "copy" });
     assert.equal(!result.ok && result.error.kind, "symlink-escape");
   });
 
-  test("根内的相对符号链接保留为相对链接：副本与源脱钩", async () => {
+  test("根内的相对符号链接保留为相对链接：副本与源脱钩", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     await symlink("server.js", join(source, "alias.js"));
     const { result } = await installFolder(source, "copy");
@@ -179,7 +183,7 @@ describe("复制时的符号链接与大小", () => {
     assert.equal((await readFile(join(copy, "alias.js"), "utf8")), "// server");
   });
 
-  test("相对链接 ../ 逃出根也拒绝", async () => {
+  test("相对链接 ../ 逃出根也拒绝", { skip: NO_SYMLINKS }, async () => {
     const source = await makeSource();
     await symlink("../../outside-file", join(source, "up"));
     const result = await store.preview({ source: { kind: "folder", path: source }, mode: "copy" });
@@ -373,7 +377,7 @@ describe("开轮装配", () => {
     assert.deepEqual(server, {
       transport: "stdio",
       command: "node",
-      args: [join(source, "server.js"), "--key", "s3cr3t", "--region", "cn"],
+      args: [`${source}/server.js`, "--key", "s3cr3t", "--region", "cn"],
       env: { CLAUDE_PLUGIN_ROOT: source, CLAUDE_PLUGIN_DATA: join(configDir, "plugin-data", "demo"), DATA: join(configDir, "plugin-data", "demo") },
     });
     assert.equal((await stat(join(configDir, "plugin-data", "demo"))).isDirectory(), true);
@@ -683,7 +687,7 @@ describe("git 来源", () => {
     assert.deepEqual(await readdir(join(configDir, "plugins-staging")), []);
   });
 
-  test("克隆下来的仓库里有指到根外的符号链接：拒绝", async () => {
+  test("克隆下来的仓库里有指到根外的符号链接：拒绝", { skip: NO_SYMLINKS }, async () => {
     const fake: GitRunner = async (args) => {
       if (args[0] === "clone") {
         const target = args[args.length - 1] ?? "";
@@ -700,7 +704,7 @@ describe("git 来源", () => {
 
   let hasGit = true;
   try {
-    execFileSync("git", ["--version"], { stdio: "ignore" });
+    execFileSync("git", ["--version"], { stdio: "ignore", env: childEnv() });
   } catch {
     hasGit = false;
   }
@@ -708,7 +712,7 @@ describe("git 来源", () => {
     const repo = join(base, "repo");
     await put(repo, "skills/r/SKILL.md", SKILL("r-skill"));
     await put(repo, ".claude-plugin/plugin.json", JSON.stringify({ name: "real-git" }));
-    const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+    const env = { ...childEnv(), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
     execFileSync("git", ["add", "-A"], { cwd: repo, env });
     execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo, env });
@@ -733,7 +737,7 @@ describe("git 来源", () => {
       const rewritten = args.map((arg) => (arg === url ? `file://${repo}` : arg));
       return execFileSync("git", rewritten, {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file:https:ssh" },
+        env: { ...childEnv(), GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file:https:ssh" },
       }).toString();
     };
     const gitStore = new PluginStore({ configDir, secrets, userSkills: async () => [], git: relaxed });
@@ -848,7 +852,7 @@ describe("内置插件（随应用带，默认对所有工作区启用，可停�
     await assert.rejects(withBuiltin.skillFile("ghost", "x"), /No such plugin/);
   });
 
-  test("skillFile：SKILL.md 本身是指到插件之外的符号链接 → 拒绝（renderer 传来的名字不可信）", async () => {
+  test("skillFile：SKILL.md 本身是指到插件之外的符号链接 → 拒绝（renderer 传来的名字不可信）", { skip: NO_SYMLINKS }, async () => {
     const secret = join(base, "secret.txt");
     await writeFile(secret, "---\nname: evil\ndescription: d\n---\nTOP SECRET", "utf8");
     const source = join(base, "sources", "evil");

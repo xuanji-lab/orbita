@@ -6,12 +6,14 @@ import { join } from "node:path";
 import type { LineCheckDone, LineProgressBody, LineSwitchedEvent } from "../../shared/remote-line.ts";
 import type { CloudLineReport, CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
 import { fixtureHostKeyLine, fixtureStrangerKeyLine } from "./fixture.ts";
-import type { OfferedHostKey } from "./host-key.ts";
+import { sshConfigPath, type OfferedHostKey } from "./host-key.ts";
 import type { LineTestResult, MeasureTarget } from "./line-check.ts";
 import { hostKeyFingerprint, LinePins } from "./line-pins.ts";
 import { LineCheckService } from "./line-service.ts";
 import { LineStore } from "./line-store.ts";
 import { LinesService, type LineEditOutcome, type LinesComputer, type LinesDeps } from "./lines.ts";
+import { INTERCONNECT_OFF_DETAIL } from "./interconnect-switch.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const ID = "c1";
 const RELAY: CloudRoute = { kind: "relay", address: "dev@relay.example.net:2223", relay: { host: "relay.example.net", port: 2223, account: "tunnel" } };
@@ -77,12 +79,21 @@ interface World {
   pinFilesDuringMeasure: string[][];
   reports: { computerId: string; inUse: string; line: CloudLineReport }[];
   reportThrows: boolean;
+  /** 互联开着 */
+  on: boolean;
+  /** 连一次 / 读公钥回来之前跑一下：拿来在这一刻关掉互联 */
+  beforeAnswer: (() => void) | null;
+  /** 写完一份公钥文件、读完一次电脑列表之后跑一下：拿来在这两种「等」完的那一刻关掉互联 */
+  afterPinWrite: (() => void) | null;
+  afterComputers: (() => void) | null;
+  /** 量邀请里别的线路时装过几次临时公钥 */
+  temporaries: number;
 }
 
 let world: World | null = null;
 const dirs: string[] = [];
 
-async function makeWorld(options: { storePath?: string; dir?: string; computers?: LinesComputer[] } = {}): Promise<World> {
+async function makeWorld(options: { storePath?: string; dir?: string; computers?: LinesComputer[]; afterPinWrite?: (world: { on: boolean }) => void } = {}): Promise<World> {
   const dir = options.dir ?? (await mkdtemp(join(tmpdir(), "orbita-lines-")));
   if (options.dir === undefined) dirs.push(dir);
   const partial = {
@@ -109,8 +120,25 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
     pinFilesDuringMeasure: [] as string[][],
     reports: [] as { computerId: string; inUse: string; line: CloudLineReport }[],
     reportThrows: false,
+    on: true,
+    beforeAnswer: null as (() => void) | null,
+    afterPinWrite: null as (() => void) | null,
+    afterComputers: null as (() => void) | null,
+    temporaries: 0,
   };
-  const pins = new LinePins({ dir: join(dir, "remote-lines") });
+  const startPinWrite = options.afterPinWrite;
+  if (startPinWrite !== undefined) partial.afterPinWrite = () => startPinWrite(partial);
+  class WatchedPins extends LinePins {
+    override async write(computerId: string, keys: readonly string[]): Promise<void> {
+      await super.write(computerId, keys);
+      partial.afterPinWrite?.();
+    }
+    override withTemporary<T>(alias: string, key: string, run: (options: string[]) => Promise<T>): Promise<T> {
+      partial.temporaries += 1;
+      return super.withTemporary(alias, key, run);
+    }
+  }
+  const pins = new WatchedPins({ dir: join(dir, "remote-lines") });
   const store = new LineStore({ path: options.storePath ?? join(dir, "remote-lines.json") });
   const checks = new LineCheckService({
     computer: async (id) => {
@@ -130,7 +158,12 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
     },
   });
   const deps: LinesDeps = {
-    computers: () => Promise.resolve(partial.computers),
+    computers: async () => {
+      const list = partial.computers;
+      await Promise.resolve();
+      partial.afterComputers?.();
+      return list;
+    },
     checks,
     test: async (target) => {
       partial.tested.push(target);
@@ -138,10 +171,12 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
       partial.inFlight.max = Math.max(partial.inFlight.max, partial.inFlight.now);
       await new Promise((resolve) => setTimeout(resolve, partial.testDelayMs));
       partial.inFlight.now -= 1;
+      partial.beforeAnswer?.();
       return partial.tests.get(target.ssh) ?? { ok: true };
     },
     hostKeys: () => {
       partial.hostKeyReads += 1;
+      partial.beforeAnswer?.();
       return Promise.resolve(partial.hostKeys);
     },
     homeMatches: (home, fingerprints) => {
@@ -172,6 +207,7 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
       partial.reports.push({ computerId, inUse, line });
     },
     now: () => partial.clock.now,
+    live: () => partial.on,
   };
   const lines = new LinesService(deps);
   await lines.init();
@@ -198,7 +234,7 @@ function assertPinned(options: readonly string[] | undefined, dir: string): void
   const values = options.filter((_value, index) => options[index - 1] === "-o");
   assert.ok(values.includes("StrictHostKeyChecking=yes"), values.join(" "));
   assert.ok(values.includes(`HostKeyAlias=orbita-line-${ID}`), values.join(" "));
-  assert.ok(values.includes(`UserKnownHostsFile="${join(dir, "remote-lines", `${ID}.known_hosts`)}"`), values.join(" "));
+  assert.ok(values.includes(`UserKnownHostsFile=${sshConfigPath(join(dir, "remote-lines", `${ID}.known_hosts`)) ?? ""}`), values.join(" "));
   assert.ok(values.includes("UpdateHostKeys=no"), values.join(" "));
   for (const value of values) assert.doesNotMatch(value, /StrictHostKeyChecking=(no|accept-new|off|ask)/i);
 }
@@ -368,7 +404,7 @@ describe("主机公钥：只认这台已经记下的，从不自动接受", () =
   test("写出来的 ssh 选项（新代码里的每一处）都不放松主机密钥检查", async () => {
     const files = ["lines.ts", "line-pins.ts", "line-check.ts", "ssh-exec.ts", "line-fixture.ts", "line-store.ts", "line-service.ts"];
     for (const file of files) {
-      const text = await readFile(join(import.meta.dirname, file), "utf8");
+      const text = readSource(join(import.meta.dirname, file));
       assert.doesNotMatch(text, /StrictHostKeyChecking\s*=\s*(no|off|ask|accept-new)|[="'`]accept-new|UpdateHostKeys\s*=\s*(yes|ask)/i, file);
     }
   });
@@ -447,6 +483,177 @@ describe("正在用的连不上：自动换到别的能用的", () => {
     const lone = await makeWorld({ computers: [{ id: ID, home: HOME, lines: [RELAY], helper: "route-only" }] });
     assert.equal(await lone.lines.failover(ID, { reason: "timeout", detail: "x" }), null);
     assert.deepEqual(lone.tested, []);
+  });
+});
+
+describe("连 / 读回来之前关了互联：这一轮线路、公钥、被拒都不记，开回来照常", () => {
+  const offNow = (): void => {
+    w().beforeAnswer = () => {
+      w().beforeAnswer = null;
+      w().on = false;
+    };
+  };
+  const fileOf = (): Promise<string> => readFile(join(w().dir, "remote-lines.json"), "utf8").catch(() => "");
+
+  test("一开始就关着：自动换线、人选线路、读公钥、记被拒都不写；开回来照常", async () => {
+    w().on = false;
+    const before = await fileOf();
+    assert.equal(await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }), null);
+    assert.equal((await w().lines.choose(ID, TS.address)).ok, false);
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await w().lines.observe(unreachable({ ssh: DIRECT.address, host: "labbox", kind: "direct" }, "host-key-changed"));
+    assert.equal(await fileOf(), before);
+    assert.equal(await w().pins.read(ID), "");
+    assert.equal(w().events.length, 0);
+    assert.equal(w().lines.route(HOME).target, HOME);
+    w().on = true;
+    assert.equal((await w().lines.choose(ID, TS.address)).ok, true);
+    assert.equal(w().lines.route(HOME).target, TS.address);
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${KEY}\n`);
+  });
+
+  test("自动换线：别的那条连上了、回来前关了——不换、不记、不推；开回来再换照常", async () => {
+    await w().lines.choose(ID, HOME);
+    const before = await fileOf();
+    offNow();
+    assert.equal(await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }), null);
+    assert.equal(await fileOf(), before);
+    assert.equal(w().lines.route(HOME).target, HOME);
+    assert.equal(w().events.length, 0);
+    w().on = true;
+    w().clock.now += 120_000;
+    assert.notEqual(await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }), null);
+    assert.notEqual(w().lines.route(HOME).target, HOME);
+  });
+
+  test("人选线路：连上了、回来前关了——不换、回互联关了；开回来照常换", async () => {
+    w().beforeAnswer = () => {
+      if (w().tested.length === 0) return;
+      w().beforeAnswer = null;
+      w().on = false;
+    };
+    const refused = await w().lines.choose(ID, TS.address);
+    assert.equal(refused.ok, false);
+    assert.equal(w().store.get(ID)?.inUse ?? null, null, "没换");
+    assert.equal(w().lines.route(HOME).target, HOME);
+    w().on = true;
+    assert.equal((await w().lines.choose(ID, TS.address)).ok, true);
+    assert.equal(w().lines.route(HOME).target, TS.address);
+  });
+
+  test("读公钥：家地址读回来之前关了——公钥文件与记录都不写；开回来照常记", async () => {
+    offNow();
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await w().pins.read(ID), "");
+    assert.deepEqual(w().store.get(ID)?.hostKeys ?? [], []);
+    w().on = true;
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${KEY}\n`);
+  });
+
+  test("连的时候那条出示了别的主机密钥、回来前关了：不记成被拒", async () => {
+    await w().lines.choose(ID, HOME);
+    w().tests.set(DIRECT.address, { ok: false, reason: "host-key-changed", detail: "REMOTE HOST IDENTIFICATION HAS CHANGED" });
+    offNow();
+    await w().lines.choose(ID, DIRECT.address);
+    assert.equal((await w().lines.list(ID))?.lines.find((line) => line.line.address === DIRECT.address)?.refused, null);
+    w().on = true;
+    await w().lines.choose(ID, DIRECT.address);
+    assert.notEqual((await w().lines.list(ID))?.lines.find((line) => line.line.address === DIRECT.address)?.refused, null);
+  });
+});
+
+describe("写线路记录、公钥文件、发换线通知都在动手的那一刻问开关（B-2）", () => {
+  const fileOf = (): Promise<string> => readFile(join(w().dir, "remote-lines.json"), "utf8").catch(() => "");
+
+  test("人选的就是正在用的那条、只换记的是谁选的：关着不写，回互联关了；开回来照写", async () => {
+    assert.equal((await w().lines.choose(ID, TS.address)).ok, true);
+    const before = await fileOf();
+    w().on = false;
+    const refused = await w().lines.choose(ID, TS.address, "best");
+    assert.deepEqual(refused, { ok: false, failure: "unreachable", reason: "unknown", detail: INTERCONNECT_OFF_DETAIL });
+    assert.equal(await fileOf(), before);
+    w().on = true;
+    assert.equal((await w().lines.choose(ID, TS.address, "best")).ok, true);
+    assert.equal(w().store.get(ID)?.by, "best");
+  });
+
+  test("启动时按记录重写公钥文件：写完第一份那一刻关了，第二份不写；开回来再 init 两份都在", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-lines-"));
+    dirs.push(dir);
+    const two: LinesComputer[] = [
+      { id: "c1", home: HOME, lines: [RELAY, DIRECT], helper: "lines" },
+      { id: "c2", home: "dev@gpubox", lines: [{ kind: "direct", address: "dev@gpubox" }, TS], helper: "lines" },
+    ];
+    const seeded = new LineStore({ path: join(dir, "remote-lines.json") });
+    await seeded.update("c1", HOME, (state) => ({ ...state, hostKeys: [KEY] }));
+    await seeded.update("c2", "dev@gpubox", (state) => ({ ...state, hostKeys: [KEY] }));
+    const started = await makeWorld({ dir, computers: two, afterPinWrite: (state) => (state.on = false) });
+    assert.deepEqual((await readdir(join(dir, "remote-lines"))).sort(), ["c1.known_hosts"]);
+    started.on = true;
+    started.afterPinWrite = null;
+    await started.lines.init();
+    assert.deepEqual((await readdir(join(dir, "remote-lines"))).sort(), ["c1.known_hosts", "c2.known_hosts"]);
+  });
+
+  test("记公钥：公钥文件写完、记录还没写的那一刻关了——记录不写；开回来照常记", async () => {
+    w().afterPinWrite = () => {
+      w().afterPinWrite = null;
+      w().on = false;
+    };
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(w().store.get(ID)?.hostKeys ?? [], []);
+    w().on = true;
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(w().store.get(ID)?.hostKeys, [KEY]);
+  });
+
+  test("自动换线：记下换了之后、重排路由读电脑列表的那一刻关了——不发换线通知、不报正在用哪条", async () => {
+    await w().lines.choose(ID, HOME);
+    w().medians.set(TS.address, 20);
+    const reportsBefore = w().reports.length;
+    let reads = 0;
+    w().afterComputers = () => {
+      reads += 1;
+      if (reads === 2) w().on = false;
+    };
+    const change = await w().lines.failover(ID, { reason: "timeout", detail: "timed out" });
+    assert.notEqual(change, null, "换线那一笔在关之前已经落了");
+    assert.equal(w().events.length, 0);
+    assert.equal(w().reports.length, reportsBefore);
+  });
+
+  test("贴邀请量别的线路：那条出示的公钥读回来的那一刻关了——不装临时公钥、不量", async () => {
+    const FP = hostKeyFingerprint(KEY);
+    w().medians.set(RELAY.address, 150);
+    w().medians.set(DIRECT.address, 30);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    const realOffered = w().offered;
+    const offeredGet = realOffered.get.bind(realOffered);
+    realOffered.get = (target: string) => {
+      w().on = false;
+      return offeredGet(target);
+    };
+    const result = await w().lines.invitation({ lines: [{ kind: "relay", ssh: RELAY.address }, { kind: "direct", ssh: DIRECT.address }], fingerprints: [FP] });
+    assert.equal(w().temporaries, 0);
+    assert.deepEqual(w().measured.map((target) => target.ssh), [RELAY.address]);
+    const direct = result.outcome === "compared" ? result.lines.find((line) => line.ssh === DIRECT.address) : undefined;
+    assert.equal(direct?.outcome === "unreachable" ? direct.detail : null, INTERCONNECT_OFF_DETAIL);
+  });
+
+  test("豁免：人在设置里移除这台（drop）关着也照删记录与公钥文件（团队同步里不再用这台的那一路，team-service 叫之前看开关）", async () => {
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.notEqual(await w().pins.read(ID), "");
+    w().on = false;
+    await w().lines.drop(ID);
+    assert.equal(w().store.get(ID), null);
+    assert.equal(await w().pins.read(ID), "");
   });
 });
 

@@ -1,11 +1,11 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LineCheckDone, LineCompareResult } from "../../shared/remote-line.ts";
 import type { CloudRoute } from "../../shared/remote-setup.ts";
 import type { MeasureTarget } from "./line-check.ts";
 import { LineCheckService, lineCheckHandlers, lineKey, linesOfComputer, type LineComputer } from "./line-service.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 interface Pending {
   target: MeasureTarget;
@@ -273,7 +273,7 @@ describe("比几条线路（L6）", BOUNDED, () => {
 describe("什么都不出本机（L8）", () => {
   test("体检的几个文件不写文件、不发网络请求", async () => {
     for (const file of ["line-check.ts", "line-service.ts", "line-fixture.ts", "tailscale-status.ts"]) {
-      const source = await readFile(join(import.meta.dirname, file), "utf8");
+      const source = readSource(join(import.meta.dirname, file));
       assert.doesNotMatch(source, /writeFile|appendFile|createWriteStream|writeJsonAtomic|fetch\(|node:https?|node:net|node:dgram/, file);
     }
   });

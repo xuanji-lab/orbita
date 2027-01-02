@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isInside, pathUnderRoots, realpathInside } from "./path-boundary.ts";
+import { NO_SYMLINKS } from "../shared/test-env.test-util.ts";
 
 describe("isInside（纯词法）", () => {
   const root = resolve("/ws/root");
@@ -61,7 +62,7 @@ describe("realpathInside（realpath 后再判）", () => {
 });
 
 describe("pathUnderRoots（真实路径 → 用户挂的根下的路径）", () => {
-  test("根是 symlink：真实路径换回根下的原样路径；不在任何根里 / 根读不出来原样返回", async () => {
+  test("根是 symlink：真实路径换回根下的原样路径；不在任何根里 / 根读不出来原样返回", { skip: NO_SYMLINKS }, async () => {
     const base = await realpath(await mkdtemp(join(tmpdir(), "orbita-under-roots-")));
     try {
       await mkdir(join(base, "real", "sub"), { recursive: true });

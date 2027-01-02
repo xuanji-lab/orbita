@@ -19,10 +19,11 @@ import type {
   RemoteWorkspace,
 } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
-import { callHelper, ensureHelper, HelperTransportError } from "./helper-client.ts";
+import { callHelper, ensureHelper, HelperTransportError, unreadableRecordOf } from "./helper-client.ts";
 import { cloudSkew, ownerOnline } from "./mirror-read.ts";
 import { parseHelperNotes, parseHelperPeople, workspaceNotes, type HostNotes } from "./notes.ts";
 import type { PersonPictureStore } from "./pictures.ts";
+import { parseShownPaths } from "./shown-paths.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
 import { parseLinkedSubInfo, type LinkedSubInfo } from "../../shared/linked-sub.ts";
@@ -227,15 +228,48 @@ export interface RemoteSyncInput {
    * 一台主机这次同步上了时调：它各个共享工作区的会话是不是列全了（助手每个工作区最多回 500 条 Claude Code 会话、
    * 500 条副本，到了上限就可能有还在的没列出来）。本机缓存按它清掉「已经不在」的会话（只清列全了的工作区）
    */
-  onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[]) => void;
+  onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[], unlisted: HostUnlisted, probed: HostProbed | null) => void;
   /** 不给 = 不管图 */
   pictures?: Pick<PersonPictureStore, "syncHost">;
+  /** 互联此刻还开着（总开关）：图的那一步每次落盘前问它；不给 = 一直开着 */
+  live?: () => boolean;
+  /** 键 = host.id：这一轮顺带逐条问的会话 id（引用者对账在等的那几条），与名单上限无关 */
+  probe?: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface HostListing {
   dir: string;
   /** 会话或副本有一样到了上限：没列出来的不等于不在 */
   capped: boolean;
+  /** 列出来的会话 id（不含副本） */
+  sessions: readonly string[];
+}
+
+/** 在那台盘上、这一次没列出来的会话（读不出、还认不出归哪个目录）：不等于没有。老助手不回：空 */
+export interface HostUnlisted {
+  ids: readonly string[];
+  /** 助手只回了一部分 */
+  more: boolean;
+}
+
+/**
+ * 助手逐条回的会话在不在：present = 在、落在登记的工作区里；gone = 不在（或不在任何登记的工作区里）；unreadable = 在盘上却读不出。
+ * 只含问了、助手也答了的；老助手不认 probe：null
+ */
+export type SessionPresence = "present" | "gone" | "unreadable";
+export type HostProbed = ReadonlyMap<string, SessionPresence>;
+
+/** 一轮最多逐条问这么多条（helper.ts 的 MAX_PROBED），多出来的不问 */
+export const PROBE_MAX = 200;
+
+function parseProbed(raw: unknown, asked: readonly string[]): HostProbed | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const out = new Map<string, SessionPresence>();
+  for (const id of asked) {
+    const value: unknown = Reflect.get(raw, id);
+    if (value === "present" || value === "gone" || value === "unreadable") out.set(id, value);
+  }
+  return out;
 }
 
 /** 助手 list 每个共享工作区最多回这么多条 Claude Code 会话、这么多条副本（helper.ts 的 MAX_SESSIONS_PER_WORKSPACE） */
@@ -247,15 +281,21 @@ function withHostName(workspace: RemoteWorkspace, name: string): RemoteWorkspace
   return { ...workspace, host: name, sessions: workspace.sessions.map((session) => ({ ...session, host: name })) };
 }
 
+function idleSessions(sessions: readonly RemoteSessionSummary[]): RemoteSessionSummary[] {
+  return sessions.map((session) => {
+    if (session.origin !== undefined) return { ...session, state: "idle", origin: { ...session.origin, ownerOnline: false } };
+    return session.state === "running" || session.state === "waiting" ? { ...session, state: "idle" } : session;
+  });
+}
+
 export function offlineWorkspace(old: RemoteWorkspace, triedAt: number, reason: RemoteOfflineReason): RemoteWorkspace {
-  return {
-    ...old,
-    connection: { status: "offline", triedAt, reason, syncedAt: old.connection.syncedAt },
-    sessions: old.sessions.map((session) => {
-      if (session.origin !== undefined) return { ...session, state: "idle", origin: { ...session.origin, ownerOnline: false } };
-      return session.state === "running" || session.state === "waiting" ? { ...session, state: "idle" } : session;
-    }),
-  };
+  const { recordsUnreadable: _said, ...rest } = old;
+  return { ...rest, connection: { status: "offline", triedAt, reason, syncedAt: old.connection.syncedAt }, sessions: idleSessions(old.sessions) };
+}
+
+/** 连上了、list 却因为一份记录读不出整条拒：不说连不上，留着上一次列到的、点名那份记录 */
+function unreadableWorkspace(old: RemoteWorkspace, now: number, records: string[]): RemoteWorkspace {
+  return { ...old, connection: { status: "online", syncedAt: old.connection.syncedAt ?? now }, sessions: idleSessions(old.sessions), recordsUnreadable: records };
 }
 
 interface HostResult {
@@ -270,18 +310,29 @@ interface HostResult {
   notes: HostNotes;
   /** 助手能给会话改名、删除（老助手不回） */
   sessionEdits: boolean;
+  unlisted: HostUnlisted;
+  probed: HostProbed | null;
+  /** 那台上在却读不出的记录（显示用路径）；null = 没什么要说的 */
+  records: string[] | null;
 }
+
+/** 每台上次说过的 workspacesSkipped：变了才记一行日志，不每 5 秒一行 */
+const skippedWarned = new Map<string, number>();
 
 async function syncHost(
   exec: SshExecutor,
   host: RemoteHostConfig,
   cachedNotes: HostNotes | undefined,
   pictures: Pick<PersonPictureStore, "syncHost"> | undefined,
+  probe: readonly string[],
+  live: () => boolean,
 ): Promise<HostResult> {
   const helperPath = await ensureHelper(exec, host.ssh);
+  const asked = probe.slice(0, PROBE_MAX);
   const args = {
     ...(host.me === null ? {} : { identityId: host.me.id }),
     ...(cachedNotes === undefined || cachedNotes.sig === "" ? {} : { notesSig: cachedNotes.sig }),
+    ...(asked.length === 0 ? {} : { probe: asked }),
   };
   const data = await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "list", args });
   const rawWorkspaces = typeof data === "object" && data !== null ? Reflect.get(data, "workspaces") : null;
@@ -296,9 +347,22 @@ async function syncHost(
   const people = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
   const former = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "former") : null);
   const notes = parseHelperNotes(typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null, cachedNotes);
-  await pictures?.syncHost(exec, host, helperPath, typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
+  await pictures?.syncHost(exec, host, helperPath, typeof data === "object" && data !== null ? Reflect.get(data, "people") : null, live);
   const sessionEdits = typeof data === "object" && data !== null && Reflect.get(data, "sessionEdits") === true;
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits };
+  const rawUnreadable = typeof data === "object" && data !== null ? Reflect.get(data, "unreadable") : null;
+  const unlisted: HostUnlisted = {
+    ids: Array.isArray(rawUnreadable) ? rawUnreadable.filter((id): id is string => typeof id === "string") : [],
+    more: typeof data === "object" && data !== null && Reflect.get(data, "unreadableMore") === true,
+  };
+  const probed = asked.length === 0 ? null : parseProbed(typeof data === "object" && data !== null ? Reflect.get(data, "probed") : null, asked);
+  const skipped = typeof data === "object" && data !== null ? Reflect.get(data, "workspacesSkipped") : null;
+  const records = parseShownPaths(typeof data === "object" && data !== null ? Reflect.get(data, "unreadableRecords") : null);
+  const count = typeof skipped === "number" && Number.isSafeInteger(skipped) && skipped > 0 ? skipped : 0;
+  if (count !== (skippedWarned.get(host.id) ?? 0)) {
+    skippedWarned.set(host.id, count);
+    if (count > 0) console.warn(`[remote] ${host.name} 的 workspaces.json 里有 ${String(count)} 条认不出的条目，没列出来（原样留在那台上）`);
+  }
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes, sessionEdits, unlisted, probed, records };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -351,7 +415,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
   await Promise.all(
     config.hosts.map(async (host) => {
       try {
-        const result = await syncHost(exec, host, notesCache?.get(host.id), input.pictures);
+        const result = await syncHost(exec, host, notesCache?.get(host.id), input.pictures, input.probe?.get(host.id) ?? [], input.live ?? (() => true));
         notesCache?.set(host.id, result.notes);
         byHost.set(host.id, { result, failure: null });
       } catch (failure) {
@@ -374,7 +438,10 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
         synced.result.workspaces.map((workspace) => ({
           dir: workspace.dir,
           capped: workspace.sessions.length >= HELPER_LIST_CAP || workspace.mirrors.length >= HELPER_LIST_CAP,
+          sessions: workspace.sessions.map((session) => session.id),
         })),
+        synced.result.unlisted,
+        synced.result.probed,
       );
       for (const workspace of synced.result.workspaces) {
         const mirrors = workspace.mirrors
@@ -394,6 +461,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
             : { attached: workspace.attached.map((entry) => (entry.addedAt === 0 ? entry : { ...entry, addedAt: entry.addedAt - clock.skew })) }),
           ...(synced.result.sessionEdits ? { sessionEdits: true as const } : {}),
           ...(workspace.sessionRefs ? { sessionRefs: true as const } : {}),
+          ...(synced.result.records === null ? {} : { recordsUnreadable: synced.result.records }),
           me,
           connection: { status: "online", syncedAt: now },
           sessions,
@@ -403,12 +471,18 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
       continue;
     }
     input.onHostFailure?.(host, synced.failure);
+    const previousHere = previous?.workspaces.filter((workspace) => workspace.host === host.name || host.formerNames?.includes(workspace.host) === true) ?? [];
+    const record = unreadableRecordOf(synced.failure)?.shown ?? null;
+    if (record !== null) {
+      for (const old of previousHere) workspaces.push(unreadableWorkspace(withHostName(old, host.name), now, [record]));
+      continue;
+    }
     const reason = synced.failure instanceof HelperTransportError ? synced.failure.reason : "unknown";
     console.warn(
       `[remote] ${host.name}（${host.ssh}）同步失败：${synced.failure instanceof Error ? synced.failure.message : String(synced.failure)}`,
     );
     // 刚改过名、还没连上：上一份快照里还是旧名字，照样留着，换成现在的名字
-    for (const old of previous?.workspaces.filter((workspace) => workspace.host === host.name || host.formerNames?.includes(workspace.host) === true) ?? []) {
+    for (const old of previousHere) {
       workspaces.push(offlineWorkspace(withHostName(old, host.name), now, reason));
     }
   }

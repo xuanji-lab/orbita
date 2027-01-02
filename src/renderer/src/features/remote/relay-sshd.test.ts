@@ -1,10 +1,11 @@
-import { ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, notStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { PASSWORD_OFF_FILE, relaySshdSnippet } from "./route-guide.ts";
+import { childEnv } from "../../../../shared/test-env.test-util.ts";
 
 /**
  * 只让 sshd 读配置（sshd -T -f 临时文件 -C 假想的连接），不起服务、不连任何地方、不碰 /etc/ssh。
@@ -25,20 +26,48 @@ function bench(dropIns: Record<string, string>, main: string[], include = true):
   roots.push(root);
   mkdirSync(join(root, "sshd_config.d"));
   for (const [name, text] of Object.entries(dropIns)) writeFileSync(join(root, "sshd_config.d", name), text);
-  spawnSync(KEYGEN ?? "", ["-q", "-t", "ed25519", "-N", "", "-f", join(root, "hostkey")]);
-  const head = include ? [`Include ${join(root, "sshd_config.d")}/*.conf`] : [];
-  writeFileSync(join(root, "sshd_config"), [...head, `HostKey ${join(root, "hostkey")}`, ...main, ""].join("\n"));
+  spawnSync(KEYGEN ?? "", ["-q", "-t", "ed25519", "-N", "", "-f", join(root, "hostkey")], { env: childEnv() });
+  // 临时目录可能带空格：sshd_config 里的路径加双引号
+  const head = include ? [`Include "${join(root, "sshd_config.d")}/*.conf"`] : [];
+  writeFileSync(join(root, "sshd_config"), [...head, `HostKey "${join(root, "hostkey")}"`, ...main, ""].join("\n"));
   return join(root, "sshd_config");
 }
 
-function effective(config: string, spec: string): Record<string, string> {
-  const run = spawnSync(SSHD ?? "", ["-T", "-f", config, "-C", spec], { encoding: "utf8" });
-  strictEqual(run.status, 0, run.stderr);
+/** 这几条测试看的键，OpenSSH 10.4 起 sshd -T 打出来的写法 */
+const MIXED = ["PasswordAuthentication", "KbdInteractiveAuthentication", "AllowTcpForwarding", "GatewayPorts", "PermitTTY", "X11Forwarding", "AllowAgentForwarding", "ForceCommand", "Subsystem"];
+
+/** 这台 sshd 打的是哪种都换成另一种：两种写法各读一遍 */
+function otherCase(dump: string): string {
+  const mixed = new Map(MIXED.map((key) => [key.toLowerCase(), key]));
+  return dump
+    .split("\n")
+    .map((line) => {
+      const at = line.indexOf(" ");
+      if (at <= 0) return line;
+      const key = line.slice(0, at);
+      const other = key === key.toLowerCase() ? (mixed.get(key) ?? key) : key.toLowerCase();
+      return `${other}${line.slice(at)}`;
+    })
+    .join("\n");
+}
+
+function parse(dump: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const line of run.stdout.split("\n")) {
+  for (const line of dump.split("\n")) {
     const at = line.indexOf(" ");
-    if (at > 0) out[line.slice(0, at)] = line.slice(at + 1);
+    if (at > 0) out[line.slice(0, at).toLowerCase()] = line.slice(at + 1);
   }
+  return out;
+}
+
+/** 键按小写读：OpenSSH 10.4 之前全小写，之后是 GatewayPorts 这样；这台打的与换过的另一种读出来必须一样 */
+function effective(config: string, spec: string): Record<string, string> {
+  const run = spawnSync(SSHD ?? "", ["-T", "-f", config, "-C", spec], { encoding: "utf8", env: childEnv() });
+  strictEqual(run.status, 0, run.stderr);
+  const other = otherCase(run.stdout);
+  notStrictEqual(other, run.stdout);
+  const out = parse(run.stdout);
+  deepStrictEqual(parse(other), out);
   return out;
 }
 
@@ -88,11 +117,12 @@ describe("sshd 真读一遍：中转站上那段 Match User 只管转发用的�
 
 describe("sshd 真读一遍：两段命令在写前写后比的那份 sshd -T", { skip }, () => {
   const dump = (config: string, spec: string): string => {
-    const run = spawnSync(SSHD ?? "", ["-T", "-f", config, "-C", spec], { encoding: "utf8" });
+    const run = spawnSync(SSHD ?? "", ["-T", "-f", config, "-C", spec], { encoding: "utf8", env: childEnv() });
     strictEqual(run.status, 0, run.stderr);
     // 每个 bench 的 HostKey 路径不一样
     return run.stdout
       .split("\n")
+      .map((line) => line.toLowerCase())
       .filter((line) => !line.startsWith("hostkey "))
       .join("\n");
   };

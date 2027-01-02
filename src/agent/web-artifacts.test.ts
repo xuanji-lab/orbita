@@ -10,6 +10,7 @@ import {
   isScriptTool,
   makeWebAccept,
   noteSessionWrite,
+  otherWriteKey,
   resetOtherWrites,
   scanWebArtifacts,
   ToolWindows,
@@ -370,6 +371,17 @@ describe("旁路网页只算这一条会话这一轮自己产生的（2026-11-22
       { accept },
     );
     deepStrictEqual(result.paths.map(normPosix), ["/w/mine.html"]);
+  });
+
+  it("登记表的键：Windows 上工具报的路径与扫描拼的路径只差盘符 / 文件名大小写或分隔符时是同一个键；POSIX 上原样", () => {
+    const scanned = "C:\\Users\\u\\ws\\index.html";
+    for (const reported of ["c:\\Users\\u\\ws\\index.html", "C:\\Users\\u\\ws\\Index.HTML", "C:/Users/u/ws/index.html", "C:\\Users\\u\\ws\\sub\\..\\index.html"]) {
+      strictEqual(otherWriteKey(reported, "win32"), otherWriteKey(scanned, "win32"), reported);
+    }
+    for (const other of ["C:\\Users\\u\\ws\\index.htm", "D:\\Users\\u\\ws\\index.html", "C:\\Users\\u\\ws2\\index.html", "\\\\server\\share\\ws\\index.html"]) {
+      strictEqual(otherWriteKey(other, "win32") === otherWriteKey(scanned, "win32"), false, other);
+    }
+    strictEqual(otherWriteKey("/w/Index.html", "linux"), "/w/Index.html");
   });
 
   it("别人很早以前（本轮开始前）写过的不连坐；本会话自己写的也不算「别人」", async () => {

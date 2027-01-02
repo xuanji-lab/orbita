@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { PluginRecord } from "./records.ts";
 import { latestChange, scanDrafts, type DraftScanDeps } from "./drafts.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let base = "";
 let wsA = "";
@@ -72,7 +73,7 @@ describe("scanDrafts", () => {
     assert.deepEqual(await scanDrafts(deps()), []);
   });
 
-  test("已装的不列：链接装指向同一文件夹（含符号链接到它）、拷贝装且来源是它；同名但来自别处的仍列", async () => {
+  test("已装的不列：链接装指向同一文件夹（含符号链接到它）、拷贝装且来源是它；同名但来自别处的仍列", { skip: NO_SYMLINKS }, async () => {
     await put(wsA, "plugins/linked/.claude-plugin/plugin.json", manifest("linked"));
     await put(wsA, "plugins/copied/.claude-plugin/plugin.json", manifest("copied"));
     await put(wsA, "plugins/draft/.claude-plugin/plugin.json", manifest("draft"));
@@ -88,7 +89,7 @@ describe("scanDrafts", () => {
     assert.deepEqual(names, ["draft", "elsewhere"]);
   });
 
-  test("越界：plugins/x 是指到工作区外的符号链接 → 不列（不泄露外部文件夹）；plugins 本身是指到外面的链接同理", async () => {
+  test("越界：plugins/x 是指到工作区外的符号链接 → 不列（不泄露外部文件夹）；plugins 本身是指到外面的链接同理", { skip: NO_SYMLINKS }, async () => {
     await put(outside, "evil/.claude-plugin/plugin.json", manifest("evil"));
     await mkdir(join(wsA, "plugins"), { recursive: true });
     await symlink(join(outside, "evil"), join(wsA, "plugins", "evil"));

@@ -13,15 +13,15 @@
  * 左栏（模型卡片的厂商列）同理：厂商多时左栏自己也滚，当前格要在同一时机带进视野；
  * 当前格要一眼看得出（光圈）、悬停要说得出是哪家（自绘提示，不靠两秒才出的原生 title）。
  */
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // CRLF 归一：Windows 检出的工作区是 CRLF，下面的正则按 LF 写
-const read = (path: string) => readFileSync(join(HERE, path), "utf8").replace(/\r\n/g, "\n");
+const read = (path: string) => readSource(join(HERE, path));
 const menu = read("Menu.tsx");
 const styles = read("../styles.css");
 const modelMenu = read("../features/settings/model-menu.tsx");
@@ -94,4 +94,9 @@ test("面板定了位才交焦点：打开那一刻它还 visibility: hidden，f
 
 test("Esc 关菜单时焦点在面板里，就交还给触发键", () => {
   assert.match(menu, /const focusInPanel = menuRef\.current\?\.contains\(document\.activeElement\) === true;\n\s*close\(\);\n\s*if \(focusInPanel\) anchorRef\.current\?\.querySelector<HTMLElement>\("button, \[tabindex\]"\)\?\.focus\(\);/);
+});
+
+test("行数不变、某一行的字变了也重新定位：面板被上一次的高度封着，ResizeObserver 看不见里面长高", () => {
+  assert.match(menu, /const labels = visible\.map\(\(item\) => item\.label\)\.join\("\\n"\);/);
+  assert.match(menu, /useLayoutEffect\(\(\) => \{\n\s*if \(open\) positionMenu\(\);\n\s*\}, \[open, labels, positionMenu\]\);/);
 });

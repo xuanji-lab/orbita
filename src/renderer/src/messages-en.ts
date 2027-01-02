@@ -1439,6 +1439,9 @@ export const en = {
     loadingTasks: "Loading tasks…",
     noTask: "No task yet. The one you start lands here.",
     expandGroup: "Expand group",
+    sideSwitch: "Show in the sidebar",
+    sideLocal: "This computer",
+    sideLinked: "Interconnect",
     collapseGroup: "Collapse group",
     workspacePathTip: (path: string) => `${path} · double-click to rename`,
     removeArmed: "Remove from the list? Click again.",
@@ -1616,6 +1619,7 @@ export const en = {
       general: "General",
       guide: "Guide",
       latex: "LaTeX paper",
+      office: "Office files",
       providers: "Providers",
       migration: "Migration",
       browser: "Browser",
@@ -1626,6 +1630,7 @@ export const en = {
       "computer-use": "Computer use",
       cloud: "Interconnect",
       preferences: "Preferences",
+      layout: "Layout",
       features: "Features",
     },
     preferences: {
@@ -1781,13 +1786,29 @@ export const en = {
     pastedCollapseAria: "Collapse pasted text",
     pastedCollapseInfo:
       "Large pastes fold into an inline chip at the cursor; click to expand and edit in place · off pastes large text straight into the box as plain text",
+    layoutChatGroup: "Conversation",
+    layoutSidebarGroup: "Sidebar",
     processView: "Agent's work",
     processViewAria: "How the agent's thinking and tool calls show",
-    processViewInfo:
-      "By part: one line per turn, open it while it works and it grows live; opened after it's done it groups into parts · Flat: one line per turn, opened it lists every step · Every step: each thought and tool call on its own row",
     processViewChapters: "By part",
     processViewFlat: "Flat",
     processViewSteps: "Every step",
+    sidebarInterconnect: "Interconnect in the sidebar",
+    sidebarInterconnectTogether: "With this computer",
+    sidebarInterconnectApart: "Apart",
+    layoutSample: {
+      prompt: "Learning-rate warmup in the training script does nothing. Find out why, fix it and run the tests.",
+      say1: "Reading the training script first.",
+      say2: "The config sets warmup steps but the scheduler ignores them. Switching to linear warmup, then cosine.",
+      answer: "Fixed: the scheduler went straight into cosine decay and never read the warmup steps from the config. It now ramps up linearly for 500 steps, then follows the cosine curve. All 4 tests pass.",
+      title: "Warmup does nothing",
+      localTitle2: "Tidy this week's runs",
+      localTitle3: "Plot the loss curve",
+      team: "Star Map group",
+      sharedWorkspace: "Paper draft",
+      linkedTitle: "Unify notation in section 2",
+      plan: ["Read the training script", "Linear warmup, then cosine", "Run the tests"],
+    },
     completionSound: "Completion sound",
     completionSoundAria: "Completion sound",
     completionSoundInfo:
@@ -3207,6 +3228,9 @@ export const en = {
       neverReached: "can't reach · not checked yet",
       failedAuth: (host: string) => `Claude Code on ${host} is signed out`,
       failed: (host: string) => `The turn on ${host} failed`,
+      notStarted: (host: string) => `Didn't start on ${host}`,
+      unconfirmed: "Unconfirmed; the result won't come back here",
+      gone: (host: string) => `${host} is no longer set up here`,
       stoppedByAgent: "The agent stopped it",
       stop: "Stop",
       stopTip: (host: string) => `Stop this task: the turn on ${host} stops and the agent can't continue it`,
@@ -4501,7 +4525,8 @@ export const en = {
     byChild: (title: string) => `Made by sub-session “${title}”`,
     pages: (n: number) => `${n} pages`,
     toggleName: "Status card",
-    toggleInfo: "Show the status card at the top right of the conversation: goal, progress with sub-sessions, what is running, outputs and memory.",
+    toggleHidden: "Hidden",
+    toggleShown: "Shown",
     foldKids: "Collapse",
     resize: "Drag to resize the status card",
     groups: { slides: "Slides", doc: "Documents", web: "Web pages", pdf: "PDFs", image: "Images", video: "Videos", audio: "Audio", board: "Boards", file: "Other files" },
@@ -6467,6 +6492,7 @@ export const en = {
         test: "Orbita: stopped, the changed ssh settings failed the check and were put back.",
         scope: "Orbita: this computer's ssh can't turn off passwords for relay logins alone, so nothing was changed.",
         reload: "Orbita: stopped, reloading ssh failed.",
+        root: "Orbita: stopped. This login can't use sudo on this computer. Nothing was changed.",
       },
     },
     relaySetup: {
@@ -6540,6 +6566,9 @@ export const en = {
       say: {
         passwordOn: (computer: string) =>
           `In the terminal, turn off password logins through the relay on ${computer}; logins on the local network and over Tailscale are not affected.`,
+        passwordOwnLogin: (computer: string) => `Turning this off needs your own login on ${computer}, one that can use sudo. If you have none, ask someone who does to do it once.`,
+        teamLogin: (account: string) => `${account} is the team's account and can't use sudo; type your own login.`,
+        loginElsewhere: (computer: string) => `That isn't ${computer}'s address.`,
         passwordUnknown: (computer: string) =>
           `Orbita can't tell whether ${computer} takes passwords for logins through the relay. Check on ${computer} in the terminal: if the last brackets list password or keyboard-interactive, it still does.`,
         keyMaking: (computer: string) => `Orbita is making a key on ${computer} that is only used for forwarding. Your other keys are not touched.`,
@@ -6735,6 +6764,7 @@ export const en = {
     removeAsk: (name: string) => `Remove ${name} from the team? Their keys are deleted on every computer of the team. Sessions they started stay.`,
     removeConfirm: "Remove",
     pending: (name: string, computers: string) => `${name} is not yet removed on ${computers}. It finishes by itself once connected.`,
+    halfChanged: (computer: string, files: string) => `${files} on ${computer} were only half changed. Who can sign in there may not match this list.`,
     removedNoKey: (name: string, computers: string) =>
       `${name} is off the roster, but no key of theirs was found on ${computers}, so nothing was deleted there; to cut them off, remove their public key there by hand.`,
     listSeparator: ", ",
@@ -6774,6 +6804,8 @@ export const en = {
     newShared: "New workspace",
     actionNewShared: "create a workspace",
     noneYet: "No workspaces on the linked computers yet.",
+    /** remote.json 在却读不出来：侧栏、共享菜单、设置页那几句「还没有」都换成这一句（config-unreadable.ts） */
+    configUnreadable: "This computer's interconnect settings (remote.json) can't be read. Fix or move the file to continue.",
     me: "Me",
     unsigned: "Unsigned",
     unsignedTip: "Opened through Orca or the command line; no name on record",
@@ -6785,6 +6817,7 @@ export const en = {
     hostOnline: (host: string, synced: string) => `${host} · online · synced ${synced}`,
     hostStale: (synced: string) => `synced ${synced}`,
     hostOffline: "unreachable",
+    recordsUnreadable: (host: string, files: string) => `${files} on ${host} can't be read. Its sessions may not all be listed.`,
     offline: (host: string, reason: string, synced: string | null) =>
       `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `This is the list as last synced ${synced}.`}`,
     reason: {
@@ -7002,6 +7035,7 @@ export const en = {
       "unknown-workspace": (computer: string) => `That workspace is no longer on ${computer}.`,
       "already-linked": (_computer: string) => "This workspace is already shared.",
       "not-found": (computer: string) => `${computer} or that workspace no longer exists.`,
+      "config-damaged": (_computer: string) => "This computer's interconnect settings (remote.json) can't be read; nothing was shared.",
       invalid: (computer: string) => `The helper on ${computer} couldn't do it.`,
     },
     sharedTo: (computer: string, workspace: string) => `Shared to ${workspace} on ${computer}`,
@@ -7013,14 +7047,43 @@ export const en = {
       failing: (reason: string) => `Not syncing (${reason}). Work here is unaffected; it retries by itself.`,
       "target-missing": (computer: string) => `That workspace was removed on ${computer}. Nothing more is uploaded; stop sharing to clean up.`,
       "pending-unlink": (computer: string) => `Sharing stopped. The copy on ${computer} will be deleted as soon as ${computer} is reachable.`,
+      /** 停止共享在等，卡住的是本机这边（reason 是 localReason 里的一句） */
+      unlinkFailing: (computer: string, reason: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: ${reason}. It retries by itself.`,
+      /** 那台回 unreadable / unreadable-file：它那边一份记录坏了，不会自己好；说得出是哪份时用带 file 的两句（file 已是 ~/.orbita-shared/… 的样子） */
+      unlinkDamaged: (computer: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: one of Orbita's records there can't be read.`,
+      unlinkDamagedFile: (computer: string, file: string) => `Sharing stopped, but the copy on ${computer} isn't deleted yet: ${file} there can't be read. Fix or move it on that computer.`,
+      damagedFile: (computer: string, file: string) => `Not syncing: ${file} on ${computer} can't be read, so the copy was left as it is. Fix or move it on that computer.`,
+      /** 本机记着的停止共享读不出来：这条先不传，等用户确认 */
+      paused: "Upload paused: Orbita can't read its record of the shares you stopped on this computer, so it doesn't know whether you stopped this one. Use Sync now to keep sharing.",
     },
+    /** 本机 meta 读不出来的会话可能还用着的副本与产出留在那边（CloudLinkView.heldBy）；file 是第一份的简写（sessions/ + id 前 8 位，全路径在日志里），more 是另外几份 */
+    held: (computer: string, file: string, more: number) =>
+      `${file}${more > 0 ? ` and ${more} more` : ""} on this computer can't be read, so cleanup on ${computer} is on hold. Fix or move it and cleanup continues.`,
+    /** 本机日志读不出来、先不传的会话（CloudLinkView.unreadableLogs）；file 是第一份的简写（sessions/ + id 前 8 位），more 是另外几份 */
+    skipped: (file: string, more: number) =>
+      more > 0
+        ? `${file} and ${more} more on this computer can't be read, so those sessions aren't uploaded yet. They upload once the files are fixed.`
+        : `${file} on this computer can't be read, so that session isn't uploaded yet. It uploads once the file is fixed.`,
     rejected: (count: number, computer: string) =>
       `${computer} rejected ${count} task${count === 1 ? "" : "s"}; ${count === 1 ? "it is" : "they are"} skipped for now while the rest keep syncing. Retried in an hour, or use Sync now.`,
     reason: {
       offline: (computer: string) => `can't reach ${computer}`,
       "no-name": (computer: string) => `your name is no longer on ${computer}`,
       helper: (computer: string) => `the helper on ${computer} reported an error`,
+      damaged: (computer: string) => `one of Orbita's records on ${computer} can't be read, so the copy was left as it is`,
     },
+    /** 本机这边的失败（CloudLinkFailure 的 local），填进 failing / unlinkFailing */
+    localReason: {
+      "no-space": "this computer's disk is full",
+      "no-permission": "this computer won't let Orbita read or write one of its files",
+      "session-unreadable": "a task's record on this computer can't be read",
+      "comments-unsaved": "the comments taken back aren't saved on this computer yet",
+      "config-damaged": "this computer's interconnect settings can't be read",
+      "intents-unreadable": "Orbita can't read its record of the shares you stopped",
+      other: "something went wrong on this computer",
+    },
+    /** 主进程这一步抛了错：不把它的英文原话放进界面 */
+    callFailed: "That didn't work: something went wrong on this computer.",
     chooseName: "Choose a name",
     syncNow: "Sync now",
     syncingNow: "Syncing…",
@@ -7042,6 +7105,8 @@ export const en = {
       "read-only": (_computer: string) => "Only the person who started this session can rename or delete it.",
       running: (_computer: string) => "A turn is running in this session. Stop it first, then delete.",
       missing: (computer: string) => `This session is no longer on ${computer}.`,
+      unreadable: (computer: string) => `A record Orbita keeps on ${computer} can't be read, so nothing was deleted. The session and its sub-sessions are still there.`,
+      unreadableFile: (computer: string, file: string) => `Not deleted: ${file} on ${computer} can't be read. Fix or move it on that computer.`,
       "old-helper": (computer: string) => `The Orbita helper on ${computer} is older than this app and can't do this. Connecting again with this app replaces it.`,
       invalid: (computer: string) => `${computer} didn't accept that. Nothing changed.`,
     },

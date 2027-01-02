@@ -1,5 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MeProfile } from "../../shared/me-profile.ts";
 import type { CloudNameResult } from "../../shared/remote-setup.ts";
@@ -96,7 +98,7 @@ describe("renameOnChange：改「我」的名字时哪几台跟着", () => {
 describe("renameAfterAttempt：去那台改名回来之后", () => {
   const waiting: MeRename = { name: "小林", state: "waiting" };
   const ok: CloudNameResult = { ok: true, settings: { computers: [] } };
-  const fail = (failure: "taken" | "offline" | "invalid" | "not-found"): CloudNameResult => ({ ok: false, failure, detail: failure });
+  const fail = (failure: "taken" | "offline" | "invalid" | "not-found" | "config-damaged"): CloudNameResult => ({ ok: false, failure, detail: failure });
 
   test("改成了：记录清掉", () => {
     assert.equal(renameAfterAttempt(waiting, "小林", ok), null);
@@ -108,6 +110,10 @@ describe("renameAfterAttempt：去那台改名回来之后", () => {
 
   test("连不上：照旧等着，下次连上再改", () => {
     assert.equal(renameAfterAttempt(waiting, "小林", fail("offline")), undefined);
+  });
+
+  test("本机 remote.json 读不出来（什么都没发）：照旧等着，修好之后下次连上再改", () => {
+    assert.equal(renameAfterAttempt(waiting, "小林", fail("config-damaged")), undefined);
   });
 
   test("别的失败：记 failed，不再每次连上都去试", () => {
@@ -377,6 +383,66 @@ describe("跟着「我」的名字改各台（真的助手）", { skip: POSIX_ON
       assert.deepEqual((await me.view()).renames, []);
     } finally {
       for (const rig of [boxA, boxB, boxC, boxD, root]) await rig.cleanup();
+    }
+  });
+});
+
+describe("remote.json 读不出来时改「我」的名字：都不改", () => {
+  test("记录那边在却读不出来：回 config-damaged，名字不存、记录不写、哪台都不去改", async () => {
+    let name: string | null = "Alex";
+    const calls: string[] = [];
+    const backend: MeNamesBackend = {
+      readName: () => Promise.resolve(name),
+      writeName: (next) => {
+        calls.push(`writeName ${next}`);
+        name = next;
+        return Promise.resolve();
+      },
+      hosts: () => Promise.resolve([host("c1", "Alex")]),
+      updateRenames: () => {
+        calls.push("updateRenames");
+        return Promise.resolve();
+      },
+      rename: (computerId) => {
+        calls.push(`rename ${computerId}`);
+        return Promise.resolve({ ok: false, failure: "offline", detail: "down" });
+      },
+      refused: () => Promise.resolve("remote.json is there but can't be opened"),
+    };
+    const result = await new MeNames(backend, () => undefined).setName("Alexander");
+    assert.deepEqual(result, { ok: false, failure: "config-damaged", detail: "remote.json is there but can't be opened" });
+    assert.equal(name, "Alex");
+    assert.deepEqual(calls, []);
+  });
+
+  test("真的 remote.json 是个目录：remoteConfigMeBackend 也是都不改；读得出来了再改就照常", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-me-names-"));
+    try {
+      const configPath = join(dir, "remote.json");
+      await mkdir(configPath);
+      let stored: string | null = "Alex";
+      const me = new MeNames(
+        remoteConfigMeBackend({
+          configPath,
+          readName: () => Promise.resolve(stored),
+          writeName: (next) => {
+            stored = next;
+            return Promise.resolve();
+          },
+          rename: () => Promise.resolve({ ok: false, failure: "offline", detail: "down" }),
+        }),
+        () => undefined,
+      );
+      const refused = await me.setName("Alexander");
+      assert.equal(refused.ok ? null : refused.failure, "config-damaged");
+      assert.equal(stored, "Alex");
+      await rm(configPath, { recursive: true });
+      await writeFile(configPath, serializeRemoteConfig({ hosts: [], links: [] }));
+      assert.ok((await me.setName("Alexander")).ok);
+      assert.equal(stored, "Alexander");
+      assert.equal(await readFile(configPath, "utf8"), serializeRemoteConfig({ hosts: [], links: [] }));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

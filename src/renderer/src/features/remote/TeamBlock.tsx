@@ -14,6 +14,7 @@ import { showInvites, showTeams, teamSource } from "./team-source.ts";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { isUnclaimedEscape } from "../../shell/escape-key.ts";
 import { failureNeedsSync, hoursLeftOf, memberActionsOf, memberLinesOf, memberStripOf, missedNamesOf, rolePickerOf, saveTeamName, teamBlockOf, teamInviteAsCloud, teamRenameReady, teamWithdrawAsCloud } from "./team-view.ts";
+import { configUnreadableLine } from "./config-unreadable.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -185,6 +186,11 @@ export function TeamBlock(props: {
           {w.pending(line.name, line.computers.join(w.listSeparator))}
         </p>
       ))}
+      {view.halfChanged.map((line) => (
+        <p key={line.computerId} className="cl-team-say" role="status" data-half-changed={line.computerId}>
+          {w.halfChanged(line.computer, line.files.join(w.listSeparator))}
+        </p>
+      ))}
       {view.noComputer && !props.adding && <p className="cl-team-say">{w.noComputer}</p>}
       {props.wall}
     </section>
@@ -272,7 +278,7 @@ function MemberList(props: { team: CloudTeam; pictureFor: (personId: string) => 
           setAsking(null);
           return;
         }
-        setProblem(w.failed[result.failure]);
+        setProblem(result.failure === "config-damaged" ? configUnreadableLine(t) : w.failed[result.failure]);
         if (failureNeedsSync(result.failure)) void teamSource.sync({ teamId: team.id });
       })
       .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))

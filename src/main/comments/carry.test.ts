@@ -1,13 +1,15 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LocalComment } from "../../shared/local-comments.ts";
 import type { NoteAnchor, RemoteNote } from "../../shared/remote-notes.ts";
 import type { SessionMeta } from "../../shared/session.ts";
+import { sessionLinkKey } from "../../shared/cloud-mirror.ts";
 import { CommentCarry, keepTakenBack, localCopyOf, type CarryRemote } from "./carry.ts";
 import { LocalCommentStore } from "./local-store.ts";
+import { readSourceAsync } from "../../shared/source-text.test-util.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -50,7 +52,7 @@ async function rig(remote: Partial<CarryRemote>, metas: SessionMeta[]) {
         return true;
       },
       dropped: (_ws, sids) => dropped.push(sids),
-      linkId: async (ws) => (ws === WS ? LINK : null),
+      links: async () => [{ localWorkspaceId: WS, linkId: LINK, computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false }],
       ...remote,
     },
     sessions: async () => metas,
@@ -162,6 +164,59 @@ describe("评论跟着会话走", () => {
     }
   });
 
+  test("单独共享 + 所在工作区共享、通往同一个共享工作区：副本只在单独共享的那条，评论传到那里、从那里抄回", async () => {
+    const SINGLE = "lk-00000000000000aa";
+    const place = { computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false };
+    const links = [
+      { localWorkspaceId: WS, linkId: LINK, ...place },
+      { localWorkspaceId: sessionLinkKey(SESSION), linkId: SINGLE, ...place },
+    ];
+    const sent: string[] = [];
+    const asked: string[] = [];
+    const metas = [meta(SESSION)];
+    const { store, carry, cleanup } = await rig(
+      {
+        links: async () => links,
+        upload: async (ws) => {
+          sent.push(ws);
+          return true;
+        },
+        commentsOf: async (ws) => {
+          asked.push(ws);
+          return { me: ME, notes: [note({ link: ws === WS ? LINK : SINGLE })] };
+        },
+      },
+      metas,
+    );
+    try {
+      await store.post({ sessionId: SESSION, text: "我的批注", anchor: ANCHOR });
+      assert.equal(await carry.share(WS, [SESSION]), 0, "工作区那条下没有它的副本");
+      await carry.keepLocalChanging(SESSION, false, "after");
+      assert.deepEqual(sent, [sessionLinkKey(SESSION)]);
+      await carry.keepLocalChanging(SESSION, true, "before");
+      assert.deepEqual(asked, [sessionLinkKey(SESSION)]);
+      assert.deepEqual((await store.list(SESSION)).map((item) => item.id), ["00000000000000a1"]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("副本在两处（通往不同的共享工作区）：改回不留在本地时本机的不替主人挑一处传", async () => {
+    const links = [
+      { localWorkspaceId: WS, linkId: LINK, computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false },
+      { localWorkspaceId: sessionLinkKey(SESSION), linkId: "lk-00000000000000aa", computerId: "c-gpu", cloudWorkspaceId: "ws-ffffffffffff", pendingUnlink: false },
+    ];
+    const { store, carry, uploads, cleanup } = await rig({ links: async () => links }, [meta(SESSION)]);
+    try {
+      await store.post({ sessionId: SESSION, text: "我的批注", anchor: ANCHOR });
+      await carry.keepLocalChanging(SESSION, false, "after");
+      assert.deepEqual(uploads, []);
+      assert.equal((await store.list(SESSION)).length, 1);
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("传不上去（连不上、助手拒了）：本机那份留着", async () => {
     const { store, carry, cleanup } = await rig({ upload: async () => false }, [meta(SESSION)]);
     try {
@@ -194,6 +249,85 @@ describe("评论跟着会话走", () => {
       assert.equal(await carry.takeBack(WS, null), 1);
       assert.deepEqual((await store.list(SESSION)).map((c) => c.id), ["00000000000000a1"]);
       assert.deepEqual(await store.list(REFERRED), []);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe("改动之前从副本真在的每一处抄回（chatShareChanging / keepLocalChanging 都问 copyLinksOf）", () => {
+  const CHAT = "3f8fad5b-d9cb-469f-a165-70867728950e";
+  const SINGLE = "lk-00000000000000aa";
+  const WS2 = "local-ws-2";
+  const LINK2 = "lk-00000000000000cc";
+  const at = (localWorkspaceId: string, linkId: string, cloudWorkspaceId: string) => ({ localWorkspaceId, linkId, computerId: "c-gpu", cloudWorkspaceId, pendingUnlink: false });
+  const linkOfKey = new Map<string, string>([[WS, LINK], [sessionLinkKey(CHAT), SINGLE], [sessionLinkKey(SESSION), SINGLE], [WS2, LINK2]]);
+
+  async function chatRig(links: ReturnType<typeof at>[], metas: SessionMeta[]) {
+    const asked: string[] = [];
+    const r = await rig(
+      {
+        links: async () => links,
+        commentsOf: async (ws) => {
+          asked.push(ws);
+          const link = linkOfKey.get(ws);
+          return link === undefined ? null : { me: ME, notes: [note({ id: `00000000000000${link.slice(-2)}`, about: metas[0]?.id ?? null, link })] };
+        },
+      },
+      metas,
+    );
+    return { ...r, asked };
+  }
+
+  test("聊天放在 W、又单独共享到同一处（副本只在单独那条）：拿出来之前从单独那条抄回；改之前与改之后都只抄一次", async () => {
+    const chat = meta(CHAT, { kind: "chat", workspaceId: null, sharedTo: { workspaceId: WS, linkId: LINK } });
+    for (const links of [[at(WS, LINK, "ws-0123456789ab"), at(sessionLinkKey(CHAT), SINGLE, "ws-0123456789ab")], [at(sessionLinkKey(CHAT), SINGLE, "ws-0123456789ab"), at(WS, LINK, "ws-0123456789ab")]]) {
+      const { store, carry, asked, cleanup } = await chatRig(links, [chat]);
+      try {
+        await carry.chatShareChanging(CHAT, null, "before");
+        assert.deepEqual(asked, [sessionLinkKey(CHAT)]);
+        assert.deepEqual((await store.list(CHAT)).map((item) => item.id), ["00000000000000aa"]);
+      } finally {
+        await cleanup();
+      }
+    }
+  });
+
+  test("聊天放在 W、又单独共享到另一处（两份）：拿出来之前两处都抄回", async () => {
+    const chat = meta(CHAT, { kind: "chat", workspaceId: null, sharedTo: { workspaceId: WS, linkId: LINK } });
+    const { store, carry, asked, cleanup } = await chatRig([at(WS, LINK, "ws-0123456789ab"), at(sessionLinkKey(CHAT), SINGLE, "ws-ffffffffffff")], [chat]);
+    try {
+      await carry.chatShareChanging(CHAT, null, "before");
+      assert.deepEqual(asked.sort(), [sessionLinkKey(CHAT), WS].sort());
+      assert.deepEqual((await store.list(CHAT)).map((item) => item.id).sort(), ["00000000000000aa", "00000000000000ef"]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("聊天从 W 换到 W2、单独共享的那份还在：只从 W 抄回，单独那份不抄（抄了本机与那边各一份）", async () => {
+    const chat = meta(CHAT, { kind: "chat", workspaceId: null, sharedTo: { workspaceId: WS, linkId: LINK } });
+    const { store, carry, asked, cleanup } = await chatRig(
+      [at(WS, LINK, "ws-0123456789ab"), at(sessionLinkKey(CHAT), SINGLE, "ws-ffffffffffff"), at(WS2, LINK2, "ws-eeeeeeeeeeee")],
+      [chat],
+    );
+    try {
+      await carry.chatShareChanging(CHAT, WS2, "before");
+      assert.deepEqual(asked, [WS]);
+      assert.deepEqual((await store.list(CHAT)).map((item) => item.id), ["00000000000000ef"]);
+      await carry.chatShareChanging(CHAT, WS, "before");
+      assert.deepEqual(asked, [WS], "放回原处什么都不抄");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("任务单独共享 + 所在工作区共享到两处：留在本地之前两处都抄回", async () => {
+    const { store, carry, asked, cleanup } = await chatRig([at(WS, LINK, "ws-0123456789ab"), at(sessionLinkKey(SESSION), SINGLE, "ws-ffffffffffff")], [meta(SESSION)]);
+    try {
+      await carry.keepLocalChanging(SESSION, true, "before");
+      assert.deepEqual(asked.sort(), [sessionLinkKey(SESSION), WS].sort());
+      assert.equal((await store.list(SESSION)).length, 2);
     } finally {
       await cleanup();
     }
@@ -258,8 +392,39 @@ describe("keepTakenBack：删副本前助手回的评论存进本机", () => {
     }
   });
 
+  test("真的 LocalCommentStore：回的是读盘确认的 id——写不进去就抛；内存里有、盘上那份已经没有它：这次写回去再确认（停止共享重试不用重启）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-carry-disk-"));
+    const path = join(dir, "c.json");
+    try {
+      const store = new LocalCommentStore(path);
+      assert.deepEqual(await store.list(SESSION), []);
+      await mkdir(path);
+      await assert.rejects(keepTakenBack(store, [raw({})], link, null));
+      await rm(path, { recursive: true });
+      assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], ["00000000000000b1"]);
+      await writeFile(path, JSON.stringify({ version: 1, items: [] }));
+      for (let round = 1; round <= 3; round += 1) {
+        await writeFile(path, JSON.stringify({ version: 1, items: [] }));
+        assert.deepEqual([...(await keepTakenBack(store, [raw({})], link, null))], ["00000000000000b1"], `第 ${String(round)} 次：内存里有、盘上没有，写回去了才交给助手删`);
+        assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id), ["00000000000000b1"]);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("本机写不进去：抛", async () => {
     const failing = { keep: async () => Promise.reject(new Error("ENOSPC")) };
     await assert.rejects(keepTakenBack(failing, [raw({})], link, null), /ENOSPC/);
+  });
+});
+
+describe("改动之前抄回只有一处：takeBackLeaving", () => {
+  test("carry.ts 里自己调 takeBack 的只有 takeBackLeaving，且它从 copyLinksOf 的那几处抄；不按 sharedTo 自己找关联", async () => {
+    const text = await readSourceAsync(new URL("./carry.ts", import.meta.url));
+    const calls = [...text.matchAll(/this\.takeBack\(/g)].map((match) => [...text.slice(0, match.index).matchAll(/\n  (?:private )?(?:async )?(\w+)\(/g)].at(-1)?.[1]);
+    assert.deepEqual(calls, ["takeBackLeaving"]);
+    assert.match(text, /private async takeBackLeaving\([\s\S]{0,400}copyLinksOf\(after, links\)[\s\S]{0,200}for \(const link of copyLinksOf\(meta, links\)\)/);
+    assert.doesNotMatch(text, /sharedTo\?\.workspaceId/);
   });
 });

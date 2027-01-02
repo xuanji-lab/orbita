@@ -1,11 +1,12 @@
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { startTurn, stopTurn, tailTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
+import { POSIX_ONLY, helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
 const ME = { identityId: testPersonId("a") };
@@ -340,5 +341,36 @@ describe("这一轮的模型与思考档（2026-12-21，真 python 助手 + 假 
     } finally {
       await rig.cleanup();
     }
+  });
+});
+
+describe("stopTurn 收到「停了这一轮、子会话名单读不出」", () => {
+  async function stopWith(data: Record<string, unknown>): Promise<{ result: { stopped: boolean; reason: string | null }; warned: string[] }> {
+    const rig = await makeTestRig();
+    const warn = mock.method(console, "warn", () => undefined);
+    try {
+      const exec = (request: SshExecRequest): Promise<SshExecResult> =>
+        helperRequestOf(request)?.cmd === "stop"
+          ? Promise.resolve({ code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null })
+          : rig.exec(request);
+      const result = await stopTurn(exec, "local", { sessionId: SID, turnId: "bbbbbbbbbbbb", ...ME });
+      return { result, warned: warn.mock.calls.map((call) => String(call.arguments[0])) };
+    } finally {
+      warn.mock.restore();
+      await rig.cleanup();
+    }
+  }
+
+  test("算停了、原因照传，记一行日志说子会话没停", { skip: POSIX_ONLY }, async () => {
+    const { result, warned } = await stopWith({ stopped: true, reason: "subs-unreadable", detail: "~/.orbita-shared/agent/x/subs.json exists but could not be read" });
+    assert.deepEqual(result, { stopped: true, reason: "subs-unreadable" });
+    assert.equal(warned.length, 1);
+    assert.match(warned[0] ?? "", /子会话没停.*subs\.json/);
+  });
+
+  test("对照：普通的停，不记日志", { skip: POSIX_ONLY }, async () => {
+    const { result, warned } = await stopWith({ stopped: true });
+    assert.deepEqual(result, { stopped: true, reason: null });
+    assert.deepEqual(warned, []);
   });
 });

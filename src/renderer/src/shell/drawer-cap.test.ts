@@ -6,12 +6,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const read = (name: string): string => readFileSync(join(HERE, name), "utf8");
+const read = (name: string): string => readSource(join(HERE, name));
 
 const drawer = read("Drawer.tsx");
 const cap = read("DrawerCap.tsx");

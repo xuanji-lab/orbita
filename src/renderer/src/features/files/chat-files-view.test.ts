@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FileRoot } from "../../../../shared/files.ts";
 import { docRootFor, treeRootsFor, workspaceControlsShown } from "./chat-files-view.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const root = (kind: FileRoot["kind"], path: string): FileRoot => ({ kind, label: path, path, exists: true });
 
@@ -37,10 +37,10 @@ describe("聊天的文件面板只摆聊天自己的文件夹", () => {
 
   it("接线：树按 chat 过滤，面板把 chat 交给树，「+」与范围切换挂在同一个判定上", () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const tree = readFileSync(join(here, "useFileTree.ts"), "utf8");
+    const tree = readSource(join(here, "useFileTree.ts"));
     assert.equal(tree.match(/splitRoots\(\s*await api\.files\.roots\(\{ sessionId, workspaceId, .*? \}\),\s*chat,\s*\)/g)?.length, 2, "loadRoots 与 refresh 两处都按 chat 拆根");
     assert.match(tree, /visible: treeRootsFor\(/);
-    const panel = readFileSync(join(here, "FilesPanel.tsx"), "utf8");
+    const panel = readSource(join(here, "FilesPanel.tsx"));
     assert.match(panel, /useFileTree\(sessionId, workspaceId, session\.workspaces, focusWorkspaceId, props\.chat === true\)/);
     assert.match(panel, /\{workspaceControlsShown\(props\.chat === true\) && \(\s*<PanelIconButton title=\{t\.files\.attach\}/);
     assert.match(panel, /scopeAvailable\(workspaceId\) && workspaceControlsShown\(props\.chat === true\)/);

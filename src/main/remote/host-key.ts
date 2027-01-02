@@ -13,6 +13,7 @@ import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePublicKey, type CloudHostKeyRecorded, type CloudHostKeyScan, type CloudHostKeyTrustResult, type CloudUnreachable } from "../../shared/remote-setup.ts";
+import { INTERCONNECT_OFF_DETAIL, sshAllowed } from "./interconnect-switch.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
 import { sshIdentityArgs } from "./ssh-identity.ts";
 import { cloudUnreachableOf, isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, sshTargetArgs, stoppedWaiting } from "./ssh-exec.ts";
@@ -232,6 +233,7 @@ export class HostKeyService {
     if (await this.knownAnywhere(entry.name, entry.knownFiles)) {
       return { ok: false, failure: "changed", detail: `this computer already knows a different host key for ${entry.name}` };
     }
+    if (!sshAllowed()) return { ok: false, failure: "failed", detail: INTERCONNECT_OFF_DETAIL };
     try {
       await appendKnownHost(entry.userFile, entry.lines);
     } catch (error) {
@@ -308,6 +310,15 @@ export class HostKeyService {
       this.pending.delete(oldest);
     }
   }
+}
+
+/** 团队同步、加入团队前：本机还没记着这台的主机密钥、团队记录里有它的指纹，就读出来，对上了记下 */
+export function trustRecordedHost(keys: Pick<HostKeyService, "recorded" | "scan" | "trust">): (ssh: string, fingerprints: readonly string[]) => Promise<void> {
+  return async (ssh, fingerprints) => {
+    if (fingerprints.length === 0 || (await keys.recorded(ssh, fingerprints)).kind !== "unknown") return;
+    const scanned = await keys.scan(ssh);
+    if (scanned.ok) await keys.trust(scanned.key.token, fingerprints);
+  };
 }
 
 export function mismatchDetail(read: string, expected: readonly string[]): string {

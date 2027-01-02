@@ -1,9 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
-const css = readFileSync(new URL("./doc-panel.css", import.meta.url), "utf8");
-const pane = readFileSync(new URL("./DocEditPane.tsx", import.meta.url), "utf8");
+const css = readSource(new URL("./doc-panel.css", import.meta.url));
+const pane = readSource(new URL("./DocEditPane.tsx", import.meta.url));
 
 /** 取出某个选择器的第一个规则体 */
 function ruleBody(selector: string): string {

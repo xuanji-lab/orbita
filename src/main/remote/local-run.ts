@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { INTERCONNECT_OFF_DETAIL, isSshProgram, sshAllowed } from "./interconnect-switch.ts";
 
 export interface LocalRunResult {
   /** 退出码；没跑起来 / 被杀是 null */
@@ -14,8 +15,11 @@ export type LocalRunner = (file: string, args: readonly string[], timeoutMs: num
 /** 输出上限：这里跑的程序只吐几 KB，超了当对端疯了 */
 const MAX_OUTPUT = 1024 * 1024;
 
-export const runLocal: LocalRunner = (file, args, timeoutMs) =>
-  new Promise((resolve) => {
+const SWITCHED_OFF: LocalRunResult = { code: null, stdout: "", stderr: "", timedOut: false, spawnError: INTERCONNECT_OFF_DETAIL };
+
+export const runLocal: LocalRunner = (file, args, timeoutMs) => {
+  if (isSshProgram(file) && !sshAllowed()) return Promise.resolve({ ...SWITCHED_OFF });
+  return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -41,12 +45,14 @@ export const runLocal: LocalRunner = (file, args, timeoutMs) =>
     child.on("error", (error) => finish(null, error.message));
     child.on("close", (code) => finish(code, null));
   });
+};
 
 export type LocalInputRunner = (file: string, args: readonly string[], input: string, timeoutMs: number) => Promise<LocalRunResult>;
 
 /** 同 runLocal，只是把 input 写进 stdin 再关上 */
-export const runLocalWithInput: LocalInputRunner = (file, args, input, timeoutMs) =>
-  new Promise((resolve) => {
+export const runLocalWithInput: LocalInputRunner = (file, args, input, timeoutMs) => {
+  if (isSshProgram(file) && !sshAllowed()) return Promise.resolve({ ...SWITCHED_OFF });
+  return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -73,3 +79,4 @@ export const runLocalWithInput: LocalInputRunner = (file, args, input, timeoutMs
     child.stdin.on("error", () => undefined);
     child.stdin.end(input);
   });
+};

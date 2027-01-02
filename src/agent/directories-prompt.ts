@@ -14,6 +14,7 @@
  * 前缀缓存。对方身份与工作台改由 delegate 回执、每条通道信封携带。
  */
 import type { TurnDirectories } from "../shared/agent-ipc.ts";
+import { oneLinePath } from "../shared/name-chars.ts";
 
 /**
  * directories 缺席 = 空串（调用方按空串跳过这一段，不留空行；旧测试夹具不带这个字段）。
@@ -23,22 +24,22 @@ import type { TurnDirectories } from "../shared/agent-ipc.ts";
  */
 export function describeDirectories(cwd: string, directories: TurnDirectories | undefined): string {
   if (directories === undefined) return "";
-  const lines: string[] = ["<directories>", `Working directory (cwd): ${cwd}`];
+  const lines: string[] = ["<directories>", `Working directory (cwd): ${oneLinePath(cwd)}`];
   if (directories.attached.length > 0) {
     lines.push(
       "Attached directories (read and write as the user allows; use absolute paths):",
-      ...directories.attached.map((dir) => `- ${dir}`),
+      ...directories.attached.map((dir) => `- ${oneLinePath(dir)}`),
     );
   }
   lines.push(
-    `Session workbench: ${directories.workbench}`,
+    `Session workbench: ${oneLinePath(directories.workbench)}`,
     "  Private scratch space for this session: plans, handoffs, drafts, research notes. " +
       "It may not exist yet — create it with mkdir -p on first use. " +
       "Do not put user-facing deliverables here unless asked; those belong in the working directory.",
   );
   if (directories.browserDownloads !== undefined) {
     lines.push(
-      `Browser downloads: ${directories.browserDownloads}`,
+      `Browser downloads: ${oneLinePath(directories.browserDownloads)}`,
       "  Files the user downloaded in Orbita's built-in browser (papers, exports) land here. " +
         "You may read and organize them when the conversation calls for it; ask before deleting anything. " +
         "Files you download in your own browser tab go to downloads/ in your session workbench instead.",

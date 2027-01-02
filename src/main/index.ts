@@ -172,7 +172,7 @@ import { resolveAgentProvider } from "./remote/agent-provider.ts";
 import { bundledRunnerNames, bundledRunnerSource, bundledRunnerSupply, devRunnerNames, devRunnerSource } from "./remote/runner-source.ts";
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
-import { createInterconnectSwitch, gateExecutor, gateStreamer } from "./remote/interconnect-switch.ts";
+import { createInterconnectSwitch, gateAllSsh, gateExecutor, gateStreamer } from "./remote/interconnect-switch.ts";
 import { CommentCarry, keepTakenBack } from "./comments/carry.ts";
 import { broadcastKeptComments, broadcastLocalComments, registerKeptCommentIpc, registerLocalCommentIpc } from "./comments/ipc.ts";
 import { LocalCommentStore } from "./comments/local-store.ts";
@@ -183,7 +183,7 @@ import type { MeNames } from "./remote/me-names.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { ownKeyPathFor, ownSshKeyPath, personPublicKeys, setOwnSshKey } from "./remote/ssh-identity.ts";
 import { MirrorService } from "./remote/mirror.ts";
-import { localOutputs } from "./remote/mirror-files.ts";
+import { blankLogOf, localOutputs, localOutputsDeps } from "./remote/mirror-files.ts";
 import { childSessions } from "../shared/session.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
 import { readLocalRefSource } from "./remote/linked-refs.ts";
@@ -202,11 +202,12 @@ import { linkedSubAgentsOf } from "./remote/linked-sub-agents.ts";
 import { fallbackModelsOf, type AgentModels } from "../shared/remote-cli-agents.ts";
 import { TeamService } from "./remote/team-service.ts";
 import { broadcastTeams } from "./remote/team-ipc.ts";
-import { loadRemoteConfig } from "./remote/config.ts";
+import { loadRemoteConfig, readRemoteConfigState, RemoteConfigDamaged } from "./remote/config.ts";
 import { CliAgentsService } from "./remote/cli-agents.ts";
 import { CliAgentsFixture } from "./remote/cli-agents-fixture.ts";
 import { cliAgentsBroadcast, registerCliAgentsIpc } from "./remote/cli-agents-ipc.ts";
 import { RemoteService } from "./remote/service.ts";
+import { LinkedReferrerSweep } from "./remote/linked-referrers.ts";
 import { RemoteNotesService } from "./remote/notes.ts";
 import { PanelUsageStore } from "./panel-usage/store.ts";
 import { registerRightPanelMemoryIpc } from "./right-panel-memory/ipc.ts";
@@ -598,6 +599,7 @@ void app.whenReady().then(async () => {
   // 不再随设置开关拉起 / 停
   // 互联的总开关（设置 › 功能 的互联卡）：改了不用重启，侧栏、团队、上传、交接、连互联电脑的 ssh 都跟着它
   const interconnect = createInterconnectSwitch(featureOn(await settings.read(), "interconnect"));
+  gateAllSsh(interconnect);
   registerSettingsIpc(settings, (next) => {
     interconnect.set(featureOn(next, "interconnect"));
     void keepAwake.sync().catch(() => undefined);
@@ -727,6 +729,7 @@ void app.whenReady().then(async () => {
   const lineRoute: SshRoute = (target) => remoteLines?.route(target) ?? { target, options: [] };
   const routedExec = gateExecutor(interconnect, createSystemSshExecutor({ route: lineRoute }));
   const routedStreamer = gateStreamer(interconnect, createSystemSshStreamer({ route: lineRoute }));
+  const linkedReferrers = new LinkedReferrerSweep({ metas: () => sessions.list(), forget: (referrer) => sessions.forgetLinkedReferrer(referrer) });
   const remoteService = new RemoteService({
     configPath: join(configDir, "remote.json"),
     exec: routedExec,
@@ -737,6 +740,8 @@ void app.whenReady().then(async () => {
     onHostReached: (host) => {
       if (host.meRename?.state === "waiting") void meNames?.reached(host.id);
     },
+    onHostsListed: (listed, at, failed) => void linkedReferrers.observe(listed, at, failed),
+    probeIds: () => linkedReferrers.waitingOn(),
     interconnect,
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
@@ -786,6 +791,7 @@ void app.whenReady().then(async () => {
   let subAgentModels: ((computerId: string) => Promise<AgentModels>) | null = null;
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
+    readConfig: () => readRemoteConfigState(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
     exec: routedExec,
     streamer: routedStreamer,
@@ -846,14 +852,15 @@ void app.whenReady().then(async () => {
       interconnect,
       outputs: (meta) =>
         localOutputs(
-          {
-            digests: (ids) => statusDigests.digests(ids),
-            children: async (id) => childSessions(await sessions.list(), id),
-            roots: async (owner) =>
-              mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),
-          },
+          localOutputsDeps(
+            statusDigests,
+            async (id) => childSessions(await sessions.list(), id),
+            async (owner) => mirrorOutputRoots(owner, await resolveFileRoots(workspaces, sessions, { sessionId: owner.id, workspaceId: owner.workspaceId })),
+            async () => (await sessions.unreadableMetas()).size > 0,
+          ),
           meta,
         ),
+      logBlank: blankLogOf(statusDigests),
     });
     app.on("before-quit", () => void mirror?.stop());
   }
@@ -905,11 +912,14 @@ void app.whenReady().then(async () => {
           localKeys: async () => (await personPublicKeys()).map((key) => key.line),
           rosters: () => cloudSetup.rosterPeople(),
           requestSidebarSync: () => void remoteService.sync(),
-          removeHost: async (id) => void (await cloudSetup.remove(id)),
+          removeHost: async (id) => {
+            if ((await cloudSetup.remove(id)).configUnreadable === true) throw new RemoteConfigDamaged(null);
+          },
           onChanged: broadcastTeams,
           interconnect,
         })
       : null,
+    interconnect,
   );
   remoteLines = remoteLinesService;
   // 互联电脑上命令行智能体的版本、更新与模型表（remote-agents:*）：模型表另存一个小文件，下次启动也有；fixture 下全是合成的
@@ -980,6 +990,7 @@ void app.whenReady().then(async () => {
     broadcast: broadcastHandoffEvent,
     providers: () => providers.list(),
     onRunning: () => handoffWatcher.ensure(),
+    interconnect,
   });
   const handoffWatcher = new HandoffWatcher(handoffs, undefined, interconnect);
   registerHandoffIpc(handoffs);
@@ -2574,7 +2585,7 @@ void app.whenReady().then(async () => {
 
   // 终端面板：PTY 全部住在独立的 terminal utility 进程，主进程只存现状与快照缓冲
   const terminals = new TerminalService();
-  registerTerminalIpc(terminals);
+  registerTerminalIpc(terminals, join(app.getPath("userData"), "terminal-staged"));
   // LaTeX 编译：latexmk 进程、.log 解析、并发记账都在主进程（agent 工具与文件面板
   // 的编译条共用同一个 runner——两边看到的是同一次编译）
   const latex = new LatexRunner(undefined, {

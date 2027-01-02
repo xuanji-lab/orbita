@@ -91,7 +91,7 @@ describe("收回 / 再放进聊天时评论跟着走（changeChatShare + Comment
           return true;
         },
         dropped: () => undefined,
-        linkId: linkOf,
+        links: async () => [{ localWorkspaceId: WS, linkId: LINK, computerId: "c-gpu", cloudWorkspaceId: "ws-0123456789ab", pendingUnlink: false }],
       },
       sessions: () => store.list(),
       meta: (id) => store.readMeta(id),

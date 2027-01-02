@@ -7,6 +7,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, type TestRig } from "./test-rig.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const ME = { identityId: testPersonId("a") };
 const SAM = { identityId: testPersonId("b") };
@@ -62,7 +63,7 @@ async function holdOwnersLock(rig: TestRig): Promise<{ release: () => Promise<vo
   const shared = join(rig.home, ".orbita-shared");
   await mkdir(shared, { recursive: true, mode: 0o700 });
   const script = "import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\nsys.stdin.read()\n";
-  const child = spawn("python3", ["-c", script, join(shared, "owners.lock")], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn("python3", ["-c", script, join(shared, "owners.lock")], { stdio: ["pipe", "pipe", "inherit"], env: childEnv() });
   await new Promise<void>((resolve, reject) => {
     child.once("error", reject);
     child.stdout.once("data", () => resolve());

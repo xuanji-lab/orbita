@@ -22,7 +22,7 @@ export function chatShareTargets(links: readonly CloudLinkView[], workspaces: re
 
 /**
  * 这条聊天此刻共享在哪个工作区。记着的关联已经不是现在那次（停止共享过）= 没共享：
- * 上传侧同一个判断（isMirroredSession），界面不画一个其实不再成立的记号
+ * 上传侧同一个判断（shared/cloud-mirror.ts 的 copyLinksOf 认的也是这一次关联），界面不画一个其实不再成立的记号
  */
 export function chatSharedIn(meta: SessionMeta, targets: readonly ChatShareTarget[]): ChatShareTarget | null {
   const shared = meta.sharedTo;

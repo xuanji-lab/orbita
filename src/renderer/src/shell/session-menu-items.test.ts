@@ -1,5 +1,5 @@
 import { deepStrictEqual, equal, match, doesNotMatch } from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
@@ -11,9 +11,10 @@ import { zh } from "../messages-zh.ts";
 import type { Messages } from "../messages-en.ts";
 import type { MenuItem } from "./Menu";
 import { referredSessionIds, sessionMenuItems, type SessionMenuInput, type SessionMenuOps, type SessionMenuScope } from "./session-menu-items.ts";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const read = (name: string): string => readFileSync(join(HERE, name), "utf8");
+const read = (name: string): string => readSource(join(HERE, name));
 
 const WS: Workspace[] = [
   { id: "ws-a", name: "生成模型" } as Workspace,

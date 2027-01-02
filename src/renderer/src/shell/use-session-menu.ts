@@ -74,7 +74,10 @@ export function useSessionMenu(props: {
   const [computers, setComputers] = useState<CloudComputer[] | null>(null);
   const [linkedBusy, setLinkedBusy] = useState(false);
   const [linkedNote, setLinkedNote] = useState<string | null>(null);
-  const linkedFail = (cause: unknown): void => setLinkedNote(cause instanceof Error ? cause.message : String(cause));
+  const linkedFail = (cause: unknown): void => {
+    console.error("[share] 单独共享这一步没做成", cause);
+    setLinkedNote(t.share.callFailed);
+  };
   const linkedActions: LinkedShareActions = {
     setStep: (next) => {
       setLinkedNote(null);
@@ -107,6 +110,15 @@ export function useSessionMenu(props: {
           setLinkedNote(null);
           setStep("main");
         })
+        .catch(linkedFail)
+        .finally(() => setLinkedBusy(false));
+    },
+    resume: () => {
+      if (linkedBusy) return;
+      setLinkedBusy(true);
+      void api.remoteSetup
+        .syncNow({ localWorkspaceId: sessionLinkKey(meta.id) })
+        .then(() => setLinkedNote(null))
         .catch(linkedFail)
         .finally(() => setLinkedBusy(false));
     },

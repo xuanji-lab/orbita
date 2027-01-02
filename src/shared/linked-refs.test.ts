@@ -1,7 +1,7 @@
 /** 互联电脑会话里的会话引用：发送参数的形状、标签上的 file、被互联电脑上的会话开给队友的判定与记账 */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { linkedOpenOnSend, linkedReferenceVerdict, referredByLink, type ReferenceLinkAt } from "./cloud-mirror.ts";
+import { linkedOpenOnSend, linkedReferenceVerdict, referredByLink, type CopyLink } from "./cloud-mirror.ts";
 import { isRemoteSendArgs, REMOTE_SEND_REFS_MAX } from "./remote-sessions.ts";
 import { linkedReferrerKey, parseSessionMeta, withOpenedOnLink, withoutLinkedReferrer, type SessionMeta } from "./session.ts";
 import { collapseTaskTags, expandTaskTokens, linkedRefToken, refKeyOf, taskRefToken, withRefFiles, type LinkedSessionRef } from "./task-ref.ts";
@@ -82,11 +82,11 @@ describe("标签上的 file", () => {
 });
 
 describe("被互联电脑上的会话开给队友", () => {
-  const links: ReferenceLinkAt[] = [
-    { localWorkspaceId: WS1, linkId: L2, computerId: "labbox", pendingUnlink: false },
-    { localWorkspaceId: WS2, linkId: L1, computerId: "gpubox", pendingUnlink: false },
+  const links: CopyLink[] = [
+    { localWorkspaceId: WS1, linkId: L2, cloudWorkspaceId: "cw-L2", computerId: "labbox", pendingUnlink: false },
+    { localWorkspaceId: WS2, linkId: L1, cloudWorkspaceId: "cw-L1", computerId: "gpubox", pendingUnlink: false },
   ];
-  const verdict = (target: SessionMeta, metas: readonly SessionMeta[] = [target], list: readonly ReferenceLinkAt[] = links): string =>
+  const verdict = (target: SessionMeta, metas: readonly SessionMeta[] = [target], list: readonly CopyLink[] = links): string =>
     linkedReferenceVerdict({ target, computerId: "labbox", links: list, metas });
 
   test("没归任何关联的会话：有通往那台的关联就会开，没有就只给名字", () => {

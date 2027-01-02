@@ -1,14 +1,14 @@
 /**
  * 本机的小账本（一份 JSON 对象）怎么读：
- * - 没有这个文件 = 空的；
- * - 文件在、读不出来（权限、是个目录……）= 抛错。调用方这一次什么都不写：读不到不等于用户没有，写回去就把原件盖掉了；
+ * - 没有这个文件 = 空的；位置上是一条悬空软链不算「没有」（nothingAt）；
+ * - 文件在、读不出来（权限、是个目录、悬空软链……）= 抛错。调用方这一次什么都不写：读不到不等于用户没有，写回去就把原件盖掉了；
  * - 读出来不是 JSON 对象（手改坏了、磁盘坏了）= 原样留一份在旁边（`<文件名>.damaged-<UTC 时刻>-<内容哈希>`，
  *   同样的坏内容只留一份），日志里说一次，再当空的开始。留不下这一份就抛错，同上不写。
  */
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { isNotFound } from "./fs-errors.ts";
+import { nothingAt } from "./fs-errors.ts";
 
 export type StoreFileRead =
   | { state: "missing" }
@@ -18,6 +18,8 @@ export type StoreFileRead =
 export interface StoreFileOptions {
   log?: (message: string) => void;
   now?: () => number;
+  /** 坏了的那一句日志：不给 = 留一份副本、按空的开始 */
+  damagedNote?: (name: string, keptAs: string) => string;
 }
 
 const DAMAGED_INFIX = ".damaged-";
@@ -38,7 +40,7 @@ export async function readStoreFile(path: string, options: StoreFileOptions = {}
   try {
     bytes = await readFile(path);
   } catch (error) {
-    if (isNotFound(error)) return { state: "missing" };
+    if (await nothingAt(path, error)) return { state: "missing" };
     throw error;
   }
   const text = bytes.toString("utf8");
@@ -53,7 +55,7 @@ export async function readStoreFile(path: string, options: StoreFileOptions = {}
   const key = `${path}\0${hash}`;
   if (!announced.has(key)) {
     announced.add(key);
-    (options.log ?? console.warn)(`[store] ${basename(path)} 不是一份能读的 JSON，原件留在 ${keptAs}，这份账按空的开始`);
+    (options.log ?? console.warn)(`[store] ${options.damagedNote?.(basename(path), keptAs) ?? `${basename(path)} 不是一份能读的 JSON，原件留在 ${keptAs}，这份账按空的开始`}`);
   }
   return { state: "damaged", keptAs, text };
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { localPageRoots, localRequestAllowed, looksLikeLocalPath, resolveLocalPage } from "./local-file.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 // 假文件系统的 key 与 roots 一律用原生路径（resolve/join 拼），与产品代码同一套规则
 // （约定见 data-dirs.test.ts:6-7）。两个原因：一是 file:// 输入走 fileURLToPath，Windows 上
@@ -173,8 +174,10 @@ describe("localRequestAllowed（页面打开之后的 file:// 闸）", () => {
     await writeFile(join(attached, "attached-secret.txt"), "ATTACHED-SECRET", "utf8");
     await writeFile(join(outside, "secret.txt"), "OUTSIDE-SECRET", "utf8");
     await symlink(outside, join(root, "linkout"), "junction");
-    await symlink(join(root, ".env"), join(root, "ordinary-name.txt"), "file");
-    await symlink(join(root, "same.txt"), join(root, ".dot-link.txt"), "file");
+    if (NO_SYMLINKS === false) {
+      await symlink(join(root, ".env"), join(root, "ordinary-name.txt"), "file");
+      await symlink(join(root, "same.txt"), join(root, ".dot-link.txt"), "file");
+    }
     // 页面自己就在点开头条目里时，这个条目就是页面根，里面的普通资源仍应可读。
     await mkdir(join(root, ".well-known"), { recursive: true });
     await writeFile(join(root, ".well-known", "page.html"), "<p>dot page</p>", "utf8");
@@ -197,11 +200,15 @@ describe("localRequestAllowed（页面打开之后的 file:// 闸）", () => {
     assert.equal(await localRequestAllowed(url(join(attached, "attached-secret.txt")), pageRoots), false);
   });
 
-  test("页面目录下的点开头条目默认拒绝；普通名字的链接也不能借道", async () => {
+  test("页面目录下的点开头条目默认拒绝", async () => {
     const pageRoots = localPageRoots(join(root, "page.html"));
     assert.equal(await localRequestAllowed(url(join(root, ".env")), pageRoots), false);
     assert.equal(await localRequestAllowed(url(join(root, ".private", "secret.txt")), pageRoots), false);
     assert.equal(await localRequestAllowed(url(join(root, ".git", "config")), pageRoots), false);
+  });
+
+  test("普通名字的链接也不能借道", { skip: NO_SYMLINKS }, async () => {
+    const pageRoots = localPageRoots(join(root, "page.html"));
     assert.equal(await localRequestAllowed(url(join(root, "ordinary-name.txt")), pageRoots), false);
     assert.equal(await localRequestAllowed(url(join(root, ".dot-link.txt")), pageRoots), false);
   });

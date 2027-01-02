@@ -17,9 +17,9 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const TOKENS = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -31,7 +31,7 @@ const TOKENS = join(
 );
 
 function themeBlock(theme: string): Map<string, string> {
-  const css = readFileSync(join(TOKENS, "colors.css"), "utf8");
+  const css = readSource(join(TOKENS, "colors.css"));
   // 选择器是成对的（:root[data-theme] 与 [data-theme-preview] 共用一个块），
   // [^{]* 跨过逗号与第二个选择器再开块。浅色档没有 data-theme，是 `:root,\n[data-theme-preview="light"]`
   const match = css.match(

@@ -4,9 +4,8 @@
  * 同一个地址只留一条（端口 22 与不写算同一个，同 sameSshAddress）。读的规矩同 readStoreFile：坏了留原件、当空，不挡住设置页；
  * 读不出来（权限）抛错、不写——带邀请码的那条还挂着一把临时钥匙，当空了会被当成没人要的清掉。
  */
-import { randomBytes } from "node:crypto";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { stat } from "node:fs/promises";
+import { writeTextAtomic } from "../atomic-write.ts";
 import { isCloudPendingAddition, sameSshAddress, type CloudPendingAddition } from "../../shared/remote-setup.ts";
 import { readStoreFile } from "../store-file.ts";
 
@@ -66,21 +65,7 @@ export class PendingAdditionsStore {
   }
 
   private async write(list: CloudPendingAddition[]): Promise<void> {
-    await mkdir(dirname(this.path), { recursive: true });
-    const temp = `${this.path}.${randomBytes(6).toString("hex")}.tmp`;
-    const handle = await open(temp, "w", 0o600);
-    try {
-      await handle.writeFile(`${JSON.stringify({ pending: list }, null, 2)}\n`, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    try {
-      await rename(temp, this.path);
-    } catch (error) {
-      await rm(temp, { force: true });
-      throw error;
-    }
+    await writeTextAtomic(this.path, `${JSON.stringify({ pending: list }, null, 2)}\n`, { mode: 0o600, durable: true });
   }
 }
 

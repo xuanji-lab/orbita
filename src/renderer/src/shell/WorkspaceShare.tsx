@@ -6,9 +6,10 @@ import { useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { Menu, type MenuItem } from "./Menu";
-import { shareStateLine } from "./share-text.ts";
+import { shareLocalLines, shareStateLine } from "./share-text.ts";
 import { workspaceShareItems } from "./workspace-share-items.ts";
 import { api } from "../api";
+import { recheckRemoteConfig } from "../features/remote/config-recheck.ts";
 import { useT } from "../locale.ts";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
 import type { CloudComputer, CloudLinkView } from "@shared/remote-setup";
@@ -42,7 +43,10 @@ export function WorkspaceShare(props: {
   const local = props.localWorkspaceId;
   const rejected = link !== undefined && link.rejectedSessions > 0 && link.state !== "pending-unlink";
 
-  const fail = (cause: unknown): void => setNote(cause instanceof Error ? cause.message : String(cause));
+  const fail = (cause: unknown): void => {
+    console.error("[share] 共享这一步没做成", cause);
+    setNote(t.share.callFailed);
+  };
 
   const syncNow = (): void => {
     if (syncing) return;
@@ -88,6 +92,7 @@ export function WorkspaceShare(props: {
     if (rejected) {
       items.push({ id: "rejected", label: t.share.rejected(current.rejectedSessions, current.computerName), fact: true });
     }
+    for (const [index, line] of shareLocalLines(current, t).entries()) items.push({ id: `local-${String(index)}`, label: line, fact: true });
     if (current.state === "failing" && current.failure?.reason === "no-name") {
       items.push({ id: "name", label: t.share.chooseName, icon: "user", onSelect: props.onOpenCloudSettings });
     }
@@ -130,7 +135,7 @@ export function WorkspaceShare(props: {
     <Menu
       items={
         link === undefined
-          ? workspaceShareItems({ targets: props.remote.workspaces, computers, busy, note }, t, { share, openSettings: props.onOpenCloudSettings })
+          ? workspaceShareItems({ targets: props.remote.workspaces, computers, busy, note, configUnreadable: props.remote.configUnreadable === true }, t, { share, openSettings: props.onOpenCloudSettings })
           : linkedItems(link)
       }
       align="end"
@@ -138,6 +143,7 @@ export function WorkspaceShare(props: {
       panelMinWidth={260}
       panelMaxWidth={320}
       onOpenChange={(open) => {
+        if (open) recheckRemoteConfig();
         if (open && link === undefined) {
           // 快照里只有显示名，共享要互联电脑的 id：打开时现取一份设置
           void api.remoteSetup.get().then((settings) => setComputers(settings.computers)).catch(fail);

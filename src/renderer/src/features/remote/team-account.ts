@@ -17,7 +17,7 @@ import type { TeamAccountCheckResult, TeamAddComputerResult, TeamFailure, TeamJo
 import type { ComputerLinks, Link } from "../../../../shared/remote-links.ts";
 import type { Messages } from "../../messages-en.ts";
 import { quoteArg, sshSessionCommand, type ShellKind } from "./terminal-command.ts";
-import { relayPrepareRemote } from "./relay-prepare.ts";
+import { relayPrepareRemote, sudoSelf } from "./relay-prepare.ts";
 
 type ScriptWords = Messages["cloud"]["teamAccount"]["script"];
 
@@ -38,7 +38,14 @@ export function teamAccountName(teamId: string): string | null {
   return isRelayAccount(name) ? name : null;
 }
 
-function sameMachine(a: SshAddress, b: SshAddress): boolean {
+const TEAM_MADE = /^orbita-[0-9a-f]{8}$/;
+
+/** teamAccountName 起出来的那种名字：teamAccountScript 建的账号，在 sudo 组里就停下，所以从来用不了 sudo */
+export function isTeamMadeAccount(user: string): boolean {
+  return TEAM_MADE.test(user);
+}
+
+export function sameMachine(a: SshAddress, b: SshAddress): boolean {
   return a.host === b.host && (a.port ?? 22) === (b.port ?? 22);
 }
 
@@ -150,11 +157,7 @@ export function teamAccountScript(input: TeamAccountInput, words: ScriptWords): 
     `end() { printf '%s\\n' "$1" "${TEAM_ACCOUNT_LINE} $2"; exit "$3"; }`,
     'fail() { end "$2" "fail $1 $ACCOUNT" 1; }',
     `[ "$(uname -s 2>/dev/null)" = Linux ] || ${fail("not-linux", words.failed["not-linux"])}`,
-    'if [ "$(id -u)" != 0 ]; then',
-    `  [ "\${1:-}" != again ] || ${fail("root", words.failed.root)}`,
-    `  command -v sudo >/dev/null 2>&1 && sudo true || ${fail("root", words.failed.root)}`,
-    '  exec sudo bash "$0" again',
-    "fi",
+    ...sudoSelf(fail("root", words.failed.root)),
     `MARK=${sh(teamAccountMark(input.teamId))}`,
     `KEY=${sh(key.line)}`,
     `BLOB=${sh(blob)}`,
@@ -280,14 +283,15 @@ export function teamAddStageOf(input: {
 
 type TeamWords = Messages["cloud"]["teamAccount"]["team"];
 
-/** 团队那边没成：每一种一句话；other-team 用「换一个账号」那一句 */
-export function teamFailureSentenceOf(failure: TeamFailure, computer: string, words: TeamWords, taken: string): string {
+/** 团队那边没成：每一种一句话；other-team 用「换一个账号」那一句，config-damaged 用 unreadable（configUnreadableLine，与侧栏、设置页同一句） */
+export function teamFailureSentenceOf(failure: TeamFailure, computer: string, words: TeamWords, taken: string, unreadable: string): string {
+  if (failure === "config-damaged") return unreadable;
   return failure === "other-team" ? taken : words.failure[failure](computer);
 }
 
 /** 加入没成：码在团队的另一台上先被别人用了，说的就是用码那一步的「已经用过了」 */
-export function teamJoinFailureSentenceOf(failure: Extract<TeamJoinResult, { ok: false }>["failure"], computer: string, words: TeamWords, taken: string, used: string): string {
-  return failure === "used" ? used : teamFailureSentenceOf(failure, computer, words, taken);
+export function teamJoinFailureSentenceOf(failure: Extract<TeamJoinResult, { ok: false }>["failure"], computer: string, words: TeamWords, taken: string, used: string, unreadable: string): string {
+  return failure === "used" ? used : teamFailureSentenceOf(failure, computer, words, taken, unreadable);
 }
 
 /** 没成之后能做的：other-team 换账号；连不上、回答看不懂再试；其余（不是管理员、不在团队里、已经加过……）只能回去 */

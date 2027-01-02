@@ -4,13 +4,14 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const rendererSrc = join(here, "..", "..");
-const view = readFileSync(join(here, "SettingsView.tsx"), "utf8");
+const view = readSource(join(here, "SettingsView.tsx"));
 
 function cssFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -21,7 +22,7 @@ function cssFiles(dir: string): string[] {
 }
 
 const css = cssFiles(rendererSrc)
-  .map((path) => readFileSync(path, "utf8"))
+  .map((path) => readSource(path))
   .join("\n");
 
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

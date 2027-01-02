@@ -18,7 +18,7 @@ export function linkedClaudeCodeOf(probe: CloudProbe | null): LinkedClaudeCode |
 
 export function realHandoffCloud(deps: {
   listing: () => Promise<{ workspaces: readonly RemoteWorkspace[]; renamed?: Readonly<Record<string, string>> } | null>;
-  chat: Pick<RemoteChatService, "send" | "stop" | "turnOutcome" | "ledgerTurns">;
+  chat: Pick<RemoteChatService, "send" | "stop" | "turnOutcome" | "turnStarts">;
   /** 按互联电脑的名字（RemoteWorkspace.host）探一次（新鲜的探测结果直接用）；没有这台是 null */
   probe: (host: string) => Promise<CloudProbe | null>;
 }): HandoffCloud {
@@ -40,9 +40,9 @@ export function realHandoffCloud(deps: {
       await workspaces();
       return deps.chat.turnOutcome(ref, turnId);
     },
-    startedTurns: async (ref) => {
+    startedTurns: async (ref, requestId) => {
       await workspaces();
-      return deps.chat.ledgerTurns(ref);
+      return deps.chat.turnStarts(ref, requestId);
     },
   };
 }
@@ -72,6 +72,6 @@ export function fixtureHandoffCloud(scene: RemoteFixtureScene, chat: RemoteChatF
       }
       return Promise.resolve(chat.turnOutcome(ref, turnId));
     },
-    startedTurns: () => Promise.resolve([]),
+    startedTurns: () => Promise.resolve({ kind: "listed", turns: [], attempts: [], windowAge: null, exhaustive: true, requestIds: false }),
   };
 }

@@ -32,6 +32,7 @@ import { ensureDefaultTemplate } from "./default-template.ts";
 import { postProcessDocx } from "./postprocess.ts";
 import { inspectDocxTemplate } from "./template.ts";
 import type { PandocProbeResult } from "../../shared/docx-export.ts";
+import { oneLineName, oneLinePath } from "../../shared/name-chars.ts";
 
 /** pandoc 一次转换的硬上限。真实论文（几百页 + 图）实测 < 30 秒；5 分钟足够慢机器 */
 export const PANDOC_TIMEOUT_MS = DOCX_EXPORT_TIMEOUT_MS;
@@ -297,7 +298,7 @@ async function resolveTemplate(
         path: null,
         report: null,
         warnings,
-        error: "No school template is selected: open Settings › General › Word export and choose a .docx template, or pass a template path.",
+        error: "No school template is selected: open Settings › Office files › Word export and choose a .docx template, or pass a template path.",
       };
     }
     return inspectPath(custom, "custom");
@@ -349,7 +350,7 @@ async function inspectPath(path: string, requested: DocxTemplateMode): Promise<R
       path: null,
       report: null,
       warnings: [],
-      error: `Template not found or unreadable: ${path} (${cause instanceof Error ? cause.message : String(cause)})`,
+      error: `Template not found or unreadable: ${oneLinePath(path)} (${oneLineName(cause instanceof Error ? cause.message : String(cause))})`,
     };
   }
   const report = await inspectDocxTemplate(bytes, { requested, path });

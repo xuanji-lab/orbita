@@ -122,7 +122,7 @@ describe("groupPlugins", () => {
   });
 
   test("组内按显示名排，同名按 id；不改入参顺序", () => {
-    const input = [view({ id: "plugin:b2", name: "同名" }), view({ id: "plugin:b1", name: "同名" }), view({ id: "plugin:a", name: "A" })];
+    const input = [view({ id: "plugin:b2", name: "Same" }), view({ id: "plugin:b1", name: "Same" }), view({ id: "plugin:a", name: "A" })];
     const snapshot = input.map((v) => v.id);
     const groups = groupPlugins(input, WORKSPACES);
     assert.deepEqual(groups[0]?.items.map((v) => v.id), ["plugin:a", "plugin:b1", "plugin:b2"]);

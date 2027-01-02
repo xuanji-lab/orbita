@@ -13,7 +13,7 @@ import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { CloudTeams } from "../../shared/remote-team.ts";
 import { teamOfLocalComputer } from "../../shared/remote-team.ts";
 import { computerLinks } from "../../shared/remote-links.ts";
-import { oneLineName } from "../../shared/name-chars.ts";
+import { hasRefusedNameChar, oneLineName, oneLinePath } from "../../shared/name-chars.ts";
 import type { LinkWords } from "../../shared/remote-link-words.ts";
 import { LINKED_READ_MAX_BYTES, LINKED_WRITE_MAX_BYTES, type LinkedAction, type LinkedOutcome } from "../../shared/linked-computer.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -105,7 +105,7 @@ export function failureText(computer: string, error: unknown): string {
     }
     if (error.reason === "auth") return `This device is not let in on ${computer}: the team account there does not accept this device's key (the "It knows you" link). The person fixes it in Settings › Interconnect.`;
     if (error.reason === "timeout") return `Can't reach ${computer} right now (the connection timed out). Check its card in Settings › Interconnect; nothing ran.`;
-    return `Can't reach ${computer} right now (${error.detail}). Check its card in Settings › Interconnect; nothing ran.`;
+    return `Can't reach ${computer} right now (${oneLineName(error.detail)}). Check its card in Settings › Interconnect; nothing ran.`;
   }
   if (error instanceof HelperCallError) {
     switch (error.code) {
@@ -135,11 +135,12 @@ export function failureText(computer: string, error: unknown): string {
         return `${computer} answered with an error: ${stripCode(error.message)}`;
     }
   }
-  return `Something went wrong on the way to ${computer}: ${error instanceof Error ? error.message : String(error)}`;
+  return `Something went wrong on the way to ${computer}: ${oneLineName(error instanceof Error ? error.message : String(error))}`;
 }
 
+/** 助手的原话里可能带着路径：收成一行再给模型 */
 function stripCode(message: string): string {
-  return message.replace(/^助手报错（[^）]*）：/, "");
+  return oneLinePath(message.replace(/^助手报错（[^）]*）：/, ""));
 }
 
 export class LinkedComputersService {
@@ -194,7 +195,7 @@ export class LinkedComputersService {
     const found = workspaceNamed(computer, name);
     if (found !== null) return found;
     const known = computer.workspaces.map((workspace) => workspace.name).join(", ");
-    return { error: `${computer.name} has no shared workspace called "${name}".${known === "" ? "" : ` Its shared workspaces: ${known}.`}` };
+    return { error: `${computer.name} has no shared workspace called "${oneLineName(name)}".${known === "" ? "" : ` Its shared workspaces: ${known}.`}` };
   }
 
   private async run(computer: LinkedComputerFacts, action: Extract<LinkedAction, { action: "run" }>): Promise<LinkedOutcome> {
@@ -205,7 +206,7 @@ export class LinkedComputersService {
       if (named !== null) cwd = named.dir;
       else {
         const resolved = resolvePath(action.cwd, null);
-        if (!resolved.ok) return { ok: false, error: `The working folder "${action.cwd}" is neither a shared workspace on ${computer.name} nor an absolute or ~/ path.` };
+        if (!resolved.ok) return { ok: false, error: `The working folder "${oneLinePath(action.cwd)}" is neither a shared workspace on ${computer.name} nor an absolute or ~/ path.` };
         cwd = resolved.path;
       }
       if (protectedPathText(cwd)) return { ok: false, error: PROTECTED_REFUSAL };
@@ -276,13 +277,14 @@ export class LinkedComputersService {
     if (!resolved.ok) return { ok: false, error: resolved.error };
     const path = resolved.path;
     if (protectedPathText(path)) return { ok: false, error: PROTECTED_REFUSAL };
+    if (hasRefusedNameChar(path.slice(path.lastIndexOf("/") + 1))) return { ok: false, error: `The file name in ${oneLinePath(path)} carries a line break, tab or other control character; nothing was written. Pick a name without one.` };
     const bytes = Buffer.byteLength(action.content);
     if (bytes > LINKED_WRITE_MAX_BYTES) return { ok: false, error: `Too large: ${String(bytes)} bytes; one write takes at most ${String(LINKED_WRITE_MAX_BYTES)} bytes.` };
-    if (this.deps.exec === null) return { ok: true, text: `Wrote ${String(bytes)} bytes to ${path} on ${computer.name} (development data: nothing was written anywhere).` };
+    if (this.deps.exec === null) return { ok: true, text: `Wrote ${String(bytes)} bytes to ${oneLinePath(path)} on ${computer.name} (development data: nothing was written anywhere).` };
     const data = await this.call(computer, "agent-write", { path }, 60_000, action.content);
     const real = typeof data === "object" && data !== null ? Reflect.get(data, "path") : null;
     const created = typeof data === "object" && data !== null && Reflect.get(data, "created") === true;
-    return { ok: true, text: `${created ? "Created" : "Replaced"} ${typeof real === "string" ? real : path} on ${computer.name} (${String(bytes)} bytes).` };
+    return { ok: true, text: `${created ? "Created" : "Replaced"} ${oneLinePath(typeof real === "string" ? real : path)} on ${computer.name} (${String(bytes)} bytes).` };
   }
 }
 
@@ -297,6 +299,6 @@ function fixtureRun(computer: LinkedComputerFacts, action: Extract<LinkedAction,
 }
 
 function fixtureRead(computer: LinkedComputerFacts, path: string): string {
-  const text = `# ${path.split("/").pop() ?? path}\n(development data: this file was not read from ${computer.name})\n`;
+  const text = `# ${oneLinePath(path.split("/").pop() ?? path)}\n(development data: this file was not read from ${computer.name})\n`;
   return readText(computer.name, { path, size: Buffer.byteLength(text), binary: false, text, shown: Buffer.byteLength(text) });
 }

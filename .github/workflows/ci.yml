@@ -1,0 +1,45 @@
+# 跨平台测试门禁：公开仓的标准 GitHub 托管 runner 免费、不限分钟数。
+# 恢复后先只报告、不拦截：两个 job 都允许失败，供项目负责人确认双平台基线。
+# Windows 每个 PR 与 push main 都跑；macOS 在 push main 与手动触发时跑。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.6 # 与 package.json 的 packageManager 一致
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # node --test + 类型剥离 + node:sqlite
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+
+  test-macos:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test

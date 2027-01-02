@@ -1,5 +1,4 @@
 import { deepStrictEqual, doesNotMatch, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { CloudComputer, CloudMember, CloudProbe } from "@shared/remote-setup";
 import { en } from "../../messages-en.ts";
@@ -20,6 +19,7 @@ import {
   viewerOf,
 } from "./cloud-view.ts";
 import { osMarkOf } from "./os-mark.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -231,14 +231,14 @@ describe("会话保留：一行，管理员多一个「保留更久」", () => {
   });
 
   it("界面：按钮默认收着，打开的才是原来那一块（为什么、谁来跑、命令）", () => {
-    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const source = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     ok(source.includes("const [longer, setLonger] = useState(false);"));
     ok(source.includes("retention.longer && longer &&") && source.includes("<RetentionDetail"));
   });
 });
 
 describe("成员那一块：行本身不可点就没有悬停；有事可做的行「⋯」一直在，没事可做的行没有", () => {
-  const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+  const css = readSource(new URL("./cloud.css", import.meta.url));
   const rules = (selector: RegExp): string[] => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter((m) => selector.test(m[1] ?? "")).map((m) => `${m[1]}{${m[2]}}`);
 
   it("cloud.css 里成员行没有 :hover / :focus-within，「⋯」平时不藏", () => {
@@ -249,7 +249,7 @@ describe("成员那一块：行本身不可点就没有悬停；有事可做的�
 });
 
 describe("互联设置各页：字只有四种、动作都是按钮、没有下划线", () => {
-  const css = ["cloud.css", "join.css", "route.css"].map((file) => readFileSync(new URL(`./${file}`, import.meta.url), "utf8")).join("\n");
+  const css = ["cloud.css", "join.css", "route.css"].map((file) => readSource(new URL(`./${file}`, import.meta.url))).join("\n");
 
   it("字号只有 base 与 sm，字重只有常规与半粗，字体只多一个等宽", () => {
     deepStrictEqual([...new Set([...css.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1]))].sort(), ["var(--font-size-base)", "var(--font-size-sm)"]);
@@ -260,12 +260,12 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
   it("没有下划线；没有文字按钮 notice-exit", () => {
     doesNotMatch(css, /text-decoration\s*:\s*underline/);
     const pages = ["CloudSettings.tsx", "JoinCloudComputer.tsx", "ConnectHelp.tsx", "SetupGuide.tsx", "InviteSheet.tsx", "RouteGuide.tsx", "ErrorActions.tsx", "LineMeasure.tsx", "LinesPanel.tsx", "StepList.tsx", "CardWall.tsx", "OsMark.tsx", "TeamBlock.tsx"];
-    const uses = pages.flatMap((file) => [...readFileSync(new URL(`./${file}`, import.meta.url), "utf8").matchAll(/className="notice-exit[^"]*"/g)].map((m) => `${file}: ${m[0]}`));
+    const uses = pages.flatMap((file) => [...readSource(new URL(`./${file}`, import.meta.url)).matchAll(/className="notice-exit[^"]*"/g)].map((m) => `${file}: ${m[0]}`));
     deepStrictEqual(uses, []);
   });
 
   it("详情里的「保存」、「移除」与它的确认、出错时的「再试一次」都是带框的按钮；名字、地址是框本身", () => {
-    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const source = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     const field = source.slice(source.indexOf("function InlineField("), source.indexOf("function NameField("));
     ok(field.includes('<button type="button" className="pv-btn line" data-role="save"'));
     ok(field.includes('className="pv-input cl-field"'));
@@ -274,7 +274,7 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
     ok(!source.includes("<MeField "), "名字跟着团队，不按电脑改");
     ok(source.includes('<button type="button" className="pv-btn line" data-remove onClick={() => setArmed(true)}>'));
     ok(source.includes('className="pv-btn danger-solid"'));
-    ok(readFileSync(new URL("./ErrorActions.tsx", import.meta.url), "utf8").includes('<button type="button" className="pv-btn line" data-focus data-retry'));
+    ok(readSource(new URL("./ErrorActions.tsx", import.meta.url)).includes('<button type="button" className="pv-btn line" data-focus data-retry'));
   });
 });
 
@@ -319,7 +319,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   it("每个 <button> 都带框（line / accent / danger-solid），或者在短短的放行单上", () => {
     const bare: string[] = [];
     for (const file of pages) {
-      for (const button of buttonsOf(readFileSync(new URL(`./${file}`, import.meta.url), "utf8"))) {
+      for (const button of buttonsOf(readSource(new URL(`./${file}`, import.meta.url)))) {
         const ok = button.choices.length > 0 && button.choices.every((choice) => {
           const tokens = choice.split(/\s+/);
           return (tokens.includes("pv-btn") && tokens.some((token) => FRAMED.has(token))) || tokens.some((token) => ALLOWED.has(token));
@@ -334,7 +334,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   it("点击只挂在 <button> 上：不拿 div / span / li 当按钮", () => {
     const misuse: string[] = [];
     for (const file of pages) {
-      const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+      const source = readSource(new URL(`./${file}`, import.meta.url));
       for (const m of source.matchAll(/\sonClick=/g)) {
         const before = source.slice(0, m.index ?? 0);
         const tag = /<([A-Za-z][\w.]*)\b[^<]*$/.exec(before)?.[1];
@@ -345,7 +345,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   });
 
   it("收起的卡与点开那张的卡头里只有系统记号、字和格子：没有别的按钮、三角、图标上的点", () => {
-    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const source = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     for (const [head, end] of [['className="pv-vcard cl-card" data-row', "</button>"], ['<div className="cl-card-head-main">', "</div>"]] as const) {
       const at = source.indexOf(head);
       ok(at > 0, head);
@@ -361,16 +361,16 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   });;
 
   it("点开那张的卡头不是按钮：收起只有右上角那个带框的键，焦点落在它上面", () => {
-    const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const source = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     doesNotMatch(source, /<button[^>]*className="cl-card-head-main"/);
     ok(source.includes('<button type="button" ref={headRef} className="pv-btn line cl-icon-btn" data-collapse aria-expanded'));
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const head = css.slice(css.indexOf(".cl-card-head-main {"), css.indexOf("}", css.indexOf(".cl-card-head-main {")));
     doesNotMatch(head, /cursor: pointer/);
   });
 
   it("系统记号只是一块底色，不是一个框", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const mark = css.slice(css.indexOf(".pv-logo-tile.cl-mark {"), css.indexOf("}", css.indexOf(".pv-logo-tile.cl-mark {")));
     ok(mark.includes("border-color: transparent"));
     ok(mark.includes("background: var(--color-bg-muted)"));
@@ -378,7 +378,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   });
 
   it("详情 / 线路是一个带框的分段键，选中的那段铺底", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const tabs = css.slice(css.indexOf(".cl-tabs {"), css.indexOf("}", css.indexOf(".cl-tabs {")));
     ok(tabs.includes("border: 1px solid var(--color-border-default)"));
     const on = css.slice(css.indexOf('.cl-tab[aria-selected="true"] {'), css.indexOf("}", css.indexOf('.cl-tab[aria-selected="true"] {')));
@@ -387,17 +387,17 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   });
 
   it("成员条带框、贴着内容，右端有三角", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const strip = css.slice(css.indexOf(".cl-team-strip {"), css.indexOf("}", css.indexOf(".cl-team-strip {")));
     ok(strip.includes("border: 1px solid var(--color-border-default)"));
     ok(strip.includes("flex: 0 1 auto"));
     doesNotMatch(strip, /margin-left/);
-    const block = readFileSync(new URL("./TeamBlock.tsx", import.meta.url), "utf8");
+    const block = readSource(new URL("./TeamBlock.tsx", import.meta.url));
     ok(block.includes('<Icon name={open ? "chevron-up" : "chevron-down"}'));
   });
 
   it("还在等的那台不能点：虚线框、不跟悬停", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const waiting = css.slice(css.indexOf(".pv-cards.large .cl-card-waiting {"), css.indexOf("}", css.indexOf(".pv-cards.large .cl-card-waiting {")));
     ok(waiting.includes("border-style: dashed"));
     ok(waiting.includes("cursor: default"));
@@ -405,18 +405,18 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
   });
 
   it("做完可以点回去的那一步：右端一个三角，悬停铺底", () => {
-    const list = readFileSync(new URL("./StepList.tsx", import.meta.url), "utf8");
+    const list = readSource(new URL("./StepList.tsx", import.meta.url));
     const reopen = list.slice(list.indexOf('className="cl-step-row cl-step-reopen"'), list.indexOf("</button>", list.indexOf('className="cl-step-row cl-step-reopen"')));
     ok(reopen.includes('<Icon name="chevron-down"'));
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     ok(css.includes(".cl-step-reopen:hover {\n  background: var(--option-hover-bg);"));
   });
 
   it("用户点名的几个：填邀请码时的取消、「显示指纹」、展开键都带框", () => {
-    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
     ok(join.includes('<button type="button" className="pv-btn line" onClick={props.onCancel}>'));
-    ok(readFileSync(new URL("./ConnectHelp.tsx", import.meta.url), "utf8").includes('"pv-btn line cloud-disclosure"'));
-    ok(readFileSync(new URL("./SetupGuide.tsx", import.meta.url), "utf8").includes("className={`pv-btn line cloud-disclosure"));
+    ok(readSource(new URL("./ConnectHelp.tsx", import.meta.url)).includes('"pv-btn line cloud-disclosure"'));
+    ok(readSource(new URL("./SetupGuide.tsx", import.meta.url)).includes("className={`pv-btn line cloud-disclosure"));
   });;
 });
 

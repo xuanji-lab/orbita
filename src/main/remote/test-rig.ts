@@ -3,7 +3,7 @@
  * 上传助手、$HOME 展开、quoting、脱离进程存活走的全是生产同一条路（只是没有网络）。
  */
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnLineStream, type SshDuplexer, type SshExecRequest, type SshExecResult, type SshExecutor } from "./ssh-exec.ts";
@@ -68,7 +68,8 @@ export function relocateSystemDirs(text: string, sysroot: string): string {
 }
 
 export async function makeTestRig(extraEnv: Record<string, string> = {}): Promise<TestRig> {
-  const root = await mkdtemp(join(tmpdir(), "orbita-turns-test-"));
+  // 助手按真实路径记目录：临时目录本身经软链（macOS 的 /tmp → /private/tmp）时，比路径的测试要拿真实路径比
+  const root = await realpath(await mkdtemp(join(tmpdir(), "orbita-turns-test-")));
   const home = join(root, "home");
   const fakeBin = join(root, "bin");
   const sysroot = join(root, "sysroot");
@@ -91,12 +92,22 @@ export async function makeTestRig(extraEnv: Record<string, string> = {}): Promis
     assertNoRequestOnCommandLine(original.command);
     const request = relocate(original);
     return new Promise((resolve, reject) => {
-      const child = spawn("sh", ["-c", request.command], { env });
+      // 一组进程：超时掐断时连 sh 起的助手一起掐（同 ssh 断开），不然助手攥着输出的管道，这一问永远等不到 close
+      const group = process.platform !== "win32";
+      const child = spawn("sh", ["-c", request.command], { env, detached: group });
       let stdout = "";
       let stderr = "";
       let timedOut = false;
       const watchdog = setTimeout(() => {
         timedOut = true;
+        if (group && child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+            return;
+          } catch {
+            // 那一组已经没了：照下面只掐 sh
+          }
+        }
         child.kill("SIGKILL");
       }, request.timeoutMs);
       child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
@@ -140,6 +151,10 @@ export async function installFakeClaude(rig: TestRig, recordPath: string): Promi
       '  printf "argv:"',
       '  printf " %s" "$@"',
       '  printf "\\nCLAUDE_CONFIG_DIR=%s\\nPWD=%s\\n" "$CLAUDE_CONFIG_DIR" "$(pwd)"',
+      // 同一份 argv 一个参数一个 tab，参数里带空格（临时目录带空格时）也分得开
+      '  printf "argtab:"',
+      '  printf "%s\\t" "$@"',
+      '  printf "\\n"',
       `} > "${recordPath}"`,
       `cat > "${recordPath}.stdin"`,
       'echo \'{"type":"system","subtype":"init"}\'',
@@ -155,6 +170,62 @@ export async function installFakeClaude(rig: TestRig, recordPath: string): Promi
 }
 
 export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 测试里问「这个文件在不在」只问这里：lstat 说没有（ENOENT / ENOTDIR）才算不在；读不了、没权限、别的错都不是
+ * 「不在」，直接抛出来——拿一个说不准的答案当「已经没了」，等待就会在东西还在的时候放行
+ */
+export async function pathThere(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    const code: unknown = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
+/**
+ * 等一回合结束：先有它起过的凭据（.started，助手不删），再等 pid 文件不在。
+ * 只等「pid 不在」会在回合还没写出 pid 时当场放行——那时它还没开始，不是已经结束
+ */
+export async function waitTurnEnded(home: string, sessionId: string, turnId: string, timeoutMs: number, what: string): Promise<void> {
+  const runs = join(home, ".orbita-shared", "runs", sessionId);
+  await waitFor(async () => (await pathThere(join(runs, `${turnId}.started`))) && !(await pathThere(join(runs, `${turnId}.pid`))), timeoutMs, what);
+}
+
+/**
+ * 扮演那台电脑上别的进程正拿着账本锁：包装进程记 start 时卡在那里，报到（.started）一定晚于起回合的那一等，不靠机器忙不忙。
+ * release 放开并等那个进程退出；放不开就按它的 pid 杀掉
+ */
+export async function holdLedgerLock(home: string): Promise<{ release: () => Promise<void> }> {
+  const shared = join(home, ".orbita-shared");
+  await mkdir(shared, { recursive: true, mode: 0o700 });
+  const script = ["import fcntl, sys", "handle = open(sys.argv[1], 'a')", "fcntl.flock(handle.fileno(), fcntl.LOCK_EX)", "print('held', flush=True)", "sys.stdin.read()"].join("\n");
+  const child = spawn("python3", ["-c", script, join(shared, "ledger.jsonl")], { stdio: ["pipe", "pipe", "ignore"] });
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.once("data", () => resolve());
+    child.once("exit", (code) => reject(new Error(`the ledger lock holder exited (${String(code)})`)));
+  });
+  let released = false;
+  return {
+    release: async () => {
+      if (released) return;
+      released = true;
+      child.stdin.end();
+      const late = setTimeout(() => {
+        if (child.pid !== undefined && child.exitCode === null) process.kill(child.pid, "SIGKILL");
+      }, 5_000);
+      await exited;
+      clearTimeout(late);
+    },
+  };
+}
+
+/** 等真的助手（本地 shell 扮 ssh）把一件事做完：只够空闲机器的预算在一台忙着的机器上就是红的，等这类事一律用它 */
+export const HELPER_WAIT_MS = 30_000;
 
 export async function waitFor(condition: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
   const deadline = Date.now() + timeoutMs;

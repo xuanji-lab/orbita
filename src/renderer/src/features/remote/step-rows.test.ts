@@ -1,10 +1,10 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { computerLinks, LINK_IDS, type ComputerLinks, type LinkReason, type LinkState } from "../../../../shared/remote-links.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { admitOfferOf, agentTeachOf, closedLineOf, closedLineText, stepFactOf, stepRightOf, stepRowsOf, type StepFacts } from "./step-rows.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const w = zh.cloud.cards;
 const rows = zh.cloud.rows;
@@ -152,14 +152,14 @@ describe("那边的智能体靠我自己的模型成立", () => {
   });
 
   it("加电脑那一串与设置页按同一个口径算：都把这台设备有没有自己的服务传进去", () => {
-    const join = readFileSync(new URL("./JoinCloudComputer.tsx", import.meta.url), "utf8");
-    const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
+    const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
     strictEqual(join.includes("const ownModel = useContext(OwnModelContext);"), true);
     strictEqual(join.includes("linksOfProgress(progress, attempted, { ownModel })"), true);
     strictEqual(join.includes("ownModel: links?.links[4]?.ownModel === true,"), true);
     strictEqual(page.includes("const ownModel = ownModelRunsLinked(pickerProvidersOf(props.providers ?? []));"), true);
     strictEqual((page.match(/\{ ownModel \}\)/g) ?? []).length, 3);
     strictEqual(page.includes("<OwnModelContext.Provider value={ownModel}>"), true);
-    strictEqual(readFileSync(new URL("../settings/SettingsView.tsx", import.meta.url), "utf8").includes("<CloudSettingsView providers={props.providers} />"), true);
+    strictEqual(readSource(new URL("../settings/SettingsView.tsx", import.meta.url)).includes("<CloudSettingsView providers={props.providers} />"), true);
   });
 });

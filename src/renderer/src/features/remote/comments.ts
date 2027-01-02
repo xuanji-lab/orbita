@@ -9,7 +9,7 @@ import type { LocalComment } from "@shared/local-comments";
 import type { CloudLinkView } from "@shared/remote-setup";
 import type { SessionMeta } from "@shared/session";
 import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, commentNotifies, commentThreads, isNoteAnchor, threadMayMark } from "../../../../shared/remote-notes.ts";
-import { isMirroredSession, referredByLink } from "../../../../shared/cloud-mirror.ts";
+import { copyLinkOfView, copyLinksOf, referredByLink } from "../../../../shared/cloud-mirror.ts";
 import type { KeptComment } from "@shared/kept-comments";
 import { cloudRefOf, currentCloudRef } from "../../../../shared/remote-sessions.ts";
 import {
@@ -419,10 +419,7 @@ export function referredTargetsOf(
   snapshot: RemoteSnapshot | null | "loading",
 ): { link: CloudLinkView; workspace: RemoteWorkspace }[] {
   if (meta === undefined || snapshot === null || snapshot === "loading") return [];
-  const byLink = referredByLink(
-    metas,
-    links.map((link) => ({ localWorkspaceId: link.localWorkspaceId, linkId: link.linkId, pendingUnlink: link.state === "pending-unlink" })),
-  );
+  const byLink = referredByLink(metas, links.map(copyLinkOfView));
   return links.flatMap((link) => {
     if (link.state === "pending-unlink" || byLink.get(link.localWorkspaceId)?.has(meta.id) !== true) return [];
     const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
@@ -466,17 +463,17 @@ export function keptThreadsOf(
   return { cloud, kept: detached };
 }
 
-/** 本机这条会话此刻在哪个共享工作区里有副本；没有 = 只有我看得到 */
-export function mirrorTargetOf(
+/** 本机这条会话此刻在哪几个共享工作区里有它自己的副本（shared/cloud-mirror.ts 的 copyLinksOf，同上传侧）；没有 = 只有我看得到 */
+export function mirrorTargetsOf(
   meta: SessionMeta | undefined,
   links: readonly CloudLinkView[],
   snapshot: RemoteSnapshot | null | "loading",
-): { link: CloudLinkView; workspace: RemoteWorkspace } | null {
-  if (meta === undefined || snapshot === null || snapshot === "loading") return null;
-  const link = links.find((candidate) => candidate.state !== "pending-unlink" && isMirroredSession(meta, candidate.localWorkspaceId, candidate.linkId));
-  if (link === undefined) return null;
-  const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
-  return workspace === undefined || workspace.me === null ? null : { link, workspace };
+): { link: CloudLinkView; workspace: RemoteWorkspace }[] {
+  if (meta === undefined || snapshot === null || snapshot === "loading") return [];
+  return copyLinksOf(meta, links.map(copyLinkOfView)).flatMap((link) => {
+    const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
+    return workspace === undefined || workspace.me === null ? [] : [{ link, workspace }];
+  });
 }
 
 type CloudTarget = { link: CloudLinkView; workspace: RemoteWorkspace };
@@ -485,11 +482,11 @@ type CloudTarget = { link: CloudLinkView; workspace: RemoteWorkspace };
 export function localThreadPlan(input: {
   sessionId: string;
   localThreads: readonly SourcedThread[];
-  target: CloudTarget | null;
+  targets: readonly CloudTarget[];
   referred: readonly CloudTarget[];
   kept: readonly KeptComment[];
 }): { threads: SourcedThread[]; cloudTargets: CloudTarget[]; writeTo: CloudTarget | null } {
-  const cloudTargets = input.target !== null ? [input.target] : [...input.referred];
+  const cloudTargets = input.targets.length > 0 ? [...input.targets] : [...input.referred];
   const shown = cloudTargets.flatMap(({ link, workspace }) =>
     sourcedThreads(commentThreads(workspace.notes.items, input.sessionId, link.linkId), "cloud", workspace.me ?? ""),
   );

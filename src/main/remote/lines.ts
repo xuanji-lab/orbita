@@ -26,6 +26,7 @@ import {
 } from "../../shared/remote-line.ts";
 import type { CloudComputer, CloudLineReport, CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
 import { mismatchDetail, type OfferedHostKey } from "./host-key.ts";
+import { INTERCONNECT_OFF_DETAIL, sshAllowed } from "./interconnect-switch.ts";
 import type { LineTestResult, MeasureTarget } from "./line-check.ts";
 import { hostKeyFingerprint, hostKeyLine, type LinePins } from "./line-pins.ts";
 import { guardedSink, LineCheckService, lineKey, lineTarget, type LineProgressSink } from "./line-service.ts";
@@ -69,6 +70,8 @@ export interface LinesDeps {
   onLineInUse?: (computerId: string, inUse: string, line: CloudLineReport) => void;
   now?: () => number;
   failoverCooldownMs?: number;
+  /** 互联开着（默认看本进程的 ssh 总闸）：量完、读完回来时关了，这一轮什么都不记 */
+  live?: () => boolean;
 }
 
 export const FAILOVER_COOLDOWN_MS = 60_000;
@@ -90,7 +93,8 @@ export class LinesService {
   private readonly deps: LinesDeps;
   private readonly now: () => number;
   private readonly cooldownMs: number;
-  private routes = new Map<string, { target: string; options: readonly string[] }>();
+  /** null = 还没从 remote-lines.json 排过：第一条 ssh 起来（开关已经开着）时才排，建出来不读盘 */
+  private routes: Map<string, { target: string; options: readonly string[] }> | null = null;
   private readonly failovers = new Map<string, Promise<LineSwitch | null>>();
   private readonly lastFailover = new Map<string, number>();
   private readonly basis = new Map<string, RankedLine[]>();
@@ -102,12 +106,12 @@ export class LinesService {
     this.deps = deps;
     this.now = deps.now ?? (() => Date.now());
     this.cooldownMs = deps.failoverCooldownMs ?? FAILOVER_COOLDOWN_MS;
-    this.rebuild(null);
   }
 
   /** ssh 执行器每次起进程前同步调 */
   route(target: string): { target: string; options: readonly string[] } {
-    return this.routes.get(lineKey(target) ?? target) ?? { target, options: [] };
+    const routes = this.routes ?? this.rebuild(null);
+    return routes.get(lineKey(target) ?? target) ?? { target, options: [] };
   }
 
   pinOptions(computerId: string): readonly string[] {
@@ -117,7 +121,9 @@ export class LinesService {
   /** 公钥文件以 remote-lines.json 为准重写：文件丢了、被改了都恢复 */
   async init(): Promise<void> {
     for (const [id, state] of this.deps.store.all()) {
-      if (state.hostKeys.length > 0) await this.deps.pins.write(id, state.hostKeys).catch(() => undefined);
+      if (state.hostKeys.length === 0) continue;
+      if (!this.live()) return;
+      await this.deps.pins.write(id, state.hostKeys).catch(() => undefined);
     }
     await this.refreshRoutes();
   }
@@ -126,7 +132,7 @@ export class LinesService {
     this.rebuild(await this.deps.computers());
   }
 
-  private rebuild(computers: readonly LinesComputer[] | null): void {
+  private rebuild(computers: readonly LinesComputer[] | null): Map<string, { target: string; options: readonly string[] }> {
     const next = new Map<string, { target: string; options: readonly string[] }>();
     for (const [id, state] of this.deps.store.all()) {
       if (computers !== null && !computers.some((computer) => computer.id === id && computer.home === state.home)) continue;
@@ -135,6 +141,21 @@ export class LinesService {
       if (key !== null) next.set(key, { target: state.inUse, options: this.deps.pins.options(id) });
     }
     this.routes = next;
+    return next;
+  }
+
+  private live(): boolean {
+    return (this.deps.live ?? sshAllowed)();
+  }
+
+  /** 换了线路、正在用哪条的通知都经这里：发的这一刻问开关，关着不发；它抛了也不拖累换线 */
+  private signal(send: () => void): void {
+    if (!this.live()) return;
+    try {
+      send();
+    } catch {
+      return;
+    }
   }
 
   private async computer(computerId: string): Promise<LinesComputer | null> {
@@ -215,7 +236,10 @@ export class LinesService {
     const entry = this.viewOf(computer).lines.find((line) => sameLine(line.line.address, address));
     if (entry === undefined) return { ok: false, failure: "no-line", detail: `${computerId} has no line at ${address}` };
     if (entry.inUse) {
-      if (this.stateOf(computer).by !== by) await this.deps.store.update(computerId, computer.home, (state) => ({ ...state, by }));
+      if (this.stateOf(computer).by !== by) {
+        if (!this.live()) return { ok: false, failure: "unreachable", reason: "unknown", detail: INTERCONNECT_OFF_DETAIL };
+        await this.deps.store.update(computerId, computer.home, (state) => ({ ...state, by }));
+      }
       return { ok: true, view: this.viewOf(computer) };
     }
     if (!sameLine(entry.line.address, computer.home)) await this.ensurePins(computer);
@@ -226,7 +250,7 @@ export class LinesService {
       await this.noteRefusal(computer, entry.line.address, tested.reason, tested.detail);
       return { ok: false, failure: "unreachable", reason: tested.reason, detail: tested.detail };
     }
-    await this.switchTo(computer, entry.line.address, by, null);
+    if ((await this.switchTo(computer, entry.line.address, by, null)) === null) return { ok: false, failure: "unreachable", reason: "unknown", detail: INTERCONNECT_OFF_DETAIL };
     return { ok: true, view: this.viewOf(computer) };
   }
 
@@ -238,7 +262,8 @@ export class LinesService {
     return this.choose(computerId, previous, "back");
   }
 
-  private async switchTo(computer: LinesComputer, to: string, by: LineSwitchBy, cause: LineSwitch["cause"]): Promise<LineSwitch> {
+  private async switchTo(computer: LinesComputer, to: string, by: LineSwitchBy, cause: LineSwitch["cause"]): Promise<LineSwitch | null> {
+    if (!this.live()) return null;
     const before = this.stateOf(computer);
     const from = before.inUse ?? computer.home;
     const change: LineSwitch = { from, to, at: this.now(), by, cause };
@@ -253,7 +278,7 @@ export class LinesService {
     if (by !== "best") this.basis.delete(computer.id);
     await this.refreshRoutes();
     const view = this.viewOf(computer);
-    if (by === "best" || by === "failover") this.deps.onSwitched({ computerId: computer.id, switch: change, view });
+    if (by === "best" || by === "failover") this.signal(() => this.deps.onSwitched({ computerId: computer.id, switch: change, view }));
     const entry = view.lines.find((line) => line.inUse);
     if (entry !== undefined) {
       const measured = entry.last === null ? null : lineReportOf(entry.last);
@@ -263,15 +288,11 @@ export class LinesService {
   }
 
   private tellInUse(computerId: string, inUse: string, line: CloudLineReport): void {
-    try {
-      this.deps.onLineInUse?.(computerId, inUse, line);
-    } catch {
-      return;
-    }
+    this.signal(() => this.deps.onLineInUse?.(computerId, inUse, line));
   }
 
   private async noteRefusal(computer: LinesComputer, address: string, reason: CloudUnreachable, detail: string): Promise<void> {
-    if (reason !== "host-key-changed" || sameLine(address, computer.home)) return;
+    if (reason !== "host-key-changed" || sameLine(address, computer.home) || !this.live()) return;
     const at = this.now();
     await this.deps.store.update(computer.id, computer.home, (state) => ({
       ...state,
@@ -421,7 +442,9 @@ export class LinesService {
       if (pinned.length > 0 && (await this.homeAgrees(computer.home, pinned))) return true;
       const keys = [...new Set((await this.deps.hostKeys(computer.id).catch((): string[] => [])).map(hostKeyLine).filter((key): key is string => key !== null))];
       if (keys.length === 0 || !(await this.homeAgrees(computer.home, keys))) return pinned.length > 0;
+      if (!this.live()) return pinned.length > 0;
       await this.deps.pins.write(computer.id, keys);
+      if (!this.live()) return pinned.length > 0;
       await this.deps.store.update(computer.id, computer.home, (current) => ({ ...current, hostKeys: keys, refused: pinned.length > 0 ? [] : current.refused }));
       return true;
     })().finally(() => this.pinning.delete(computer.id));
@@ -493,6 +516,7 @@ export class LinesService {
     if (!offered.ok) return { ...base, outcome: "unreachable", reason: offered.reason, detail: offered.detail };
     if (!fingerprints.includes(offered.fingerprint)) return { ...base, outcome: "unreachable", reason: "host-key-changed", detail: mismatchDetail(offered.fingerprint, fingerprints) };
     const onEcho = sink === undefined ? undefined : (echo: { n: number; ms: number | null }): void => sink({ type: "echo", line, n: echo.n, ms: echo.ms });
+    if (!this.live()) return { ...base, outcome: "unreachable", reason: "unknown", detail: INTERCONNECT_OFF_DETAIL };
     return this.deps.pins.withTemporary(alias, offered.key, (options) => this.deps.checks.measure({ ...target, options }, onEcho));
   }
 

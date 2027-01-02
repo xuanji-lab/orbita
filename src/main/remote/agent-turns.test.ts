@@ -16,7 +16,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner, type RunnerPackage } from "./runner-install.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, pathThere, waitTurnEnded, type TestRig } from "./test-rig.ts";
 
 const KEY = TEST_KEY;
 const ME = { identityId: testPersonId("a") };
@@ -135,18 +135,7 @@ async function agentStart(rig: TestRig, runner: string, workDir: string, session
 }
 
 async function waitEnd(rig: TestRig, sessionId: string, turnId: string): Promise<void> {
-  const pid = join(rig.home, ".orbita-shared", "runs", sessionId, `${turnId}.pid`);
-  const started = join(rig.home, ".orbita-shared", "runs", sessionId, `${turnId}.started`);
-  await waitFor(async () => (await exists(started)) && !(await exists(pid)), 20_000, "turn ended");
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await readFile(path);
-    return true;
-  } catch {
-    return false;
-  }
+  await waitTurnEnded(rig.home, sessionId, turnId, 20_000, "turn ended");
 }
 
 describe("执行器上传（经 SshExecutor 的接缝）", { skip: POSIX_ONLY }, () => {
@@ -183,7 +172,7 @@ describe("执行器上传（经 SshExecutor 的接缝）", { skip: POSIX_ONLY },
       assert.ok(third.ok);
       const installed = join(rig.home, ".orbita-shared", "runner", name);
       assert.equal(createHash("sha256").update(await readFile(installed)).digest("hex"), pkg.build.sha256);
-      assert.equal(await exists(part), false);
+      assert.equal(await pathThere(part), false);
       const again: string[] = [];
       await installRunner({ exec: rig.exec, target: "local", source: async () => pkg, onState: (s) => again.push(s.phase) });
       assert.deepEqual(again, ["preparing", "local", "ready"], "already there: nothing is sent");

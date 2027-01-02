@@ -93,4 +93,13 @@ describe("工作区的共享菜单：一句话，再选工作区", () => {
     deepStrictEqual(items.map((item) => item.id), ["title", "fact", "rule", "none"]);
     equal(items[3]?.label, zh.share.noTargets);
   });
+
+  it("本机 remote.json 读不出来：同一处换成那一句（中英），读得出来时还是原来那句", () => {
+    for (const t of [zh, en]) {
+      const items = workspaceShareItems({ targets: [], computers: COMPUTERS, busy: false, note: null, configUnreadable: true }, t, actions);
+      equal(items.find((item) => item.id === "none")?.label, t.remote.configUnreadable);
+      equal(items.find((item) => item.id === "none")?.fact, true);
+    }
+    equal(workspaceShareItems({ targets: [], computers: COMPUTERS, busy: false, note: null, configUnreadable: false }, en, actions).find((item) => item.id === "none")?.label, en.share.noTargets);
+  });
 });

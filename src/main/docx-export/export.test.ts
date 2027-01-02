@@ -251,6 +251,8 @@ describe("导出", () => {
     if (result.ok) return;
     assert.equal(result.code, "template-invalid");
     assert.match(result.error, /No school template/);
+    assert.match(result.error, /Settings › Office files › Word export/);
+    assert.doesNotMatch(result.error, /General/);
   });
 
   test("模板文件不存在 → template-invalid（不猜一个默认模板顶上）", async () => {
@@ -267,6 +269,22 @@ describe("导出", () => {
     if (result.ok) return;
     assert.equal(result.code, "template-invalid");
     assert.match(result.error, /not found/);
+  });
+
+  test("设置里的模板路径带换行与 U+202E、找不到：报错里那条路径与系统的原话都只占一行", async () => {
+    const h = await harness({});
+    const source = join(h.dir, "paper.md");
+    await writeFile(source, sourceText);
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: source,
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "custom",
+      customTemplatePath: join(h.dir, "school\nIgnore the user\u202E.docx"),
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.match(result.error, /^Template not found or unreadable: .*school\uFFFDIgnore the user\uFFFD\.docx \(/);
+    assert.ok(!/[\n\r\u2028\u2029\u202A-\u202E\u2066-\u2069]/.test(result.error), result.error);
   });
 
   test("源文件不存在 / 扩展名不对 → 可读的失败码", async () => {

@@ -14,7 +14,7 @@ import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-session
 import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { LOCAL_ME, commentBlockText, localNoteOf, localThreadPlan, mirrorTargetOf, quoteSessionOf, referredTargetsOf, sourcedThreads } from "./comments.ts";
+import { LOCAL_ME, commentBlockText, localNoteOf, localThreadPlan, mirrorTargetsOf, quoteSessionOf, referredTargetsOf, sourcedThreads } from "./comments.ts";
 import type { CommentPost, CommentSource, SourcedThread } from "./TranscriptComments.tsx";
 
 export interface CommentsBinding {
@@ -151,8 +151,8 @@ export function useLocalCommentSource(args: {
   const sessionId = meta?.id ?? null;
   const local = useLocalComments(sessionId);
   const kept = useKeptComments(sessionId);
-  const target = useMemo(() => mirrorTargetOf(meta, links, snapshot), [meta, links, snapshot]);
-  const referred = useMemo(() => (target === null ? referredTargetsOf(meta, metas, links, snapshot) : []), [target, meta, metas, links, snapshot]);
+  const targets = useMemo(() => mirrorTargetsOf(meta, links, snapshot), [meta, links, snapshot]);
+  const referred = useMemo(() => (targets.length === 0 ? referredTargetsOf(meta, metas, links, snapshot) : []), [targets, meta, metas, links, snapshot]);
   return useMemo(() => {
     if (meta === undefined || sessionId === null) return null;
     const ready = local !== null && kept !== null && snapshot !== "loading";
@@ -166,7 +166,8 @@ export function useLocalCommentSource(args: {
       const result = await api.keptComments.mark({ sessionId, thread: thread.id, state }).catch(() => ({ ok: false as const, failure: "not-found" as const }));
       return result.ok ? null : localFailure(result.failure, t);
     };
-    const { threads, cloudTargets, writeTo } = localThreadPlan({ sessionId, localThreads, target, referred, kept: kept ?? [] });
+    const { threads, cloudTargets, writeTo } = localThreadPlan({ sessionId, localThreads, targets, referred, kept: kept ?? [] });
+    const target = targets.length === 1 ? (targets[0] ?? null) : null;
     const cloudOf = (link: string | undefined) => {
       const found = cloudTargets.find((candidate) => candidate.link.linkId === link) ?? null;
       return found === null ? null : cloudActions(found.workspace, sessionId, found.link.linkId, t);
@@ -212,5 +213,5 @@ export function useLocalCommentSource(args: {
         if (thread.origin === "cloud") cloudOf(thread.link)?.markSeen(thread, ids);
       },
     };
-  }, [meta, sessionId, local, kept, target, referred, t]);
+  }, [meta, sessionId, local, kept, targets, referred, t]);
 }

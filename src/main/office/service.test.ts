@@ -129,6 +129,14 @@ describe("status / render / read", () => {
     const rendered = await office.render(file);
     assert.equal(rendered.kind, "unavailable");
   });
+
+  test("OfficeCLI 不可用时给 agent 的提示指向设置 › Office 文件", async () => {
+    const { run } = fakeRunner({ versionOk: false });
+    const outcome = await service(run).edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }]);
+    assert.equal(outcome.ok, false);
+    assert.ok(!outcome.ok);
+    assert.match(outcome.error, /Settings › Office files › OfficeCLI path/);
+  });
 });
 
 describe("edit → 清单 → 回退", () => {

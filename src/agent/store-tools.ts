@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { PreferenceWriteOutcome } from "../shared/agent-ipc.ts";
-import { oneLineName } from "../shared/name-chars.ts";
+import { oneLineName, oneLinePath } from "../shared/name-chars.ts";
 import { RequestBroker } from "./request-broker.ts";
 
 /**
@@ -60,7 +60,7 @@ export function storeToolsGuideline(
   workspace, so there is no project rules file to write it to: ask the user where to keep such a rule
   instead of picking a place yourself.`
       : `- A standing rule ("run tests before committing", "reply in Chinese in this project") → this workspace's
-  rules file at ${cwd}/AGENTS.md, read into context as project instructions every turn. The file may not
+  rules file at ${oneLinePath(cwd)}/AGENTS.md, read into context as project instructions every turn. The file may not
   exist yet — create it; a few lines are enough.`;
   const preferenceScope =
     workspace === null
@@ -137,7 +137,7 @@ export function createStoreTools(broker: RequestBroker, sessionId: string): Tool
       });
       if (!result.ok) throw new Error(result.error);
       return {
-        content: [{ type: "text", text: `Skill written: ${result.path ?? "(central store)"}` }],
+        content: [{ type: "text", text: `Skill written: ${result.path === undefined || result.path === null ? "(central store)" : oneLinePath(result.path)}` }],
         details: undefined,
       };
     },
@@ -176,7 +176,7 @@ export function createStoreTools(broker: RequestBroker, sessionId: string): Tool
           ? "Server added; its tools will be available in sessions opened afterwards."
           : status.kind === "ready"
             ? "Server added and connected (ready)."
-            : `Server added; connection status: ${status.kind}${status.message ? ` — ${status.message}` : ""}`;
+            : `Server added; connection status: ${status.kind}${status.message ? ` — ${oneLineName(status.message)}` : ""}`;
       return { content: [{ type: "text", text }], details: undefined };
     },
   };

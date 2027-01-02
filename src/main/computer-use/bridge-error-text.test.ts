@@ -1,9 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
 import { guestErrorText, guestNoteText, hasCjk } from "./bridge-error-text.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 /**
  * guest 桥中文错误 → 英文界面（2026-11-28）。
@@ -158,7 +159,7 @@ function receiptStringsInBridgeSources(): Array<{ file: string; line: number; te
   /** 「一条消息的开头」：字面串前面紧跟着 Fail( / NavErrorMessage( / .Str("error", / = " 这些 */
   const starterBefore = /(?:Fail\(|NavErrorMessage\(|TooManyMessage\(|Str\("error",\s*|= |: |return )\s*$/;
   for (const file of readdirSync(BRIDGE_DIR).filter((name) => name.endsWith(".cs"))) {
-    const raw = readFileSync(join(BRIDGE_DIR, file), "utf8");
+    const raw = readSource(join(BRIDGE_DIR, file));
     const withoutBlockComments = raw.replace(/\/\*[\s\S]*?\*\//g, (match) => "\n".repeat(match.split("\n").length - 1));
     const lines = withoutBlockComments.split("\n");
     lines.forEach((line, index) => {

@@ -367,3 +367,25 @@ describe("syncRemote：镜像会话（别人本机会话的副本）", () => {
     assert.equal(row?.origin?.syncedAt, first.workspaces[0]?.sessions[0]?.origin?.syncedAt);
   });
 });
+
+describe("syncRemote：整次 list 因一份记录读不出而失败", () => {
+  for (const shown of ["~/.orbita-shared/workspaces.json", "~/.claude/projects/-home-dev-ddpm"]) {
+    test(`${shown}：上一份快照里那台的工作区留着、带的正好是这一条路径，第一次、第二次同步都是`, async () => {
+      let failing = false;
+      const { exec } = fakeExecutor({
+        list: () =>
+          failing
+            ? { code: 1, stdout: `${JSON.stringify({ ok: false, error: { code: "unreadable-file", message: `${shown} exists but could not be read; it was left as it is` } })}\n`, stderr: "", timedOut: false, spawnError: null }
+            : okResult({ me: ME_AUTHOR, workspaces: [workspace("/home/dev/ddpm", [session("11111111-1111-4111-8111-111111111111")])] }),
+      });
+      const config: RemoteConfig = { hosts: [GPUBOX], links: [] };
+      let snapshot = await syncRemote(exec, { config, now: NOW, previous: null });
+      assert.equal(snapshot.workspaces[0]?.recordsUnreadable, undefined);
+      failing = true;
+      for (const round of [1, 2]) {
+        snapshot = await syncRemote(exec, { config, now: NOW + round, previous: snapshot });
+        assert.deepEqual(snapshot.workspaces.map((w) => [w.dir, w.recordsUnreadable]), [["/home/dev/ddpm", [shown]]], `sync ${String(round)}`);
+      }
+    });
+  }
+});

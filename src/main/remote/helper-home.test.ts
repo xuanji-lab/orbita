@@ -5,11 +5,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { addRemoteWorkspace, listRemoteDirs } from "./workspaces.ts";
-import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId } from "./test-rig.ts";
+import { POSIX_ONLY, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { syncRemote } from "./source.ts";
 import type { RemoteConfig } from "./config.ts";
 
 const ME_ID = testPersonId("a");
+
+/**
+ * 家目录里本来就有的、不是测试建的文件夹：先在这个家目录下跑一次 python3 再看。macOS 上 Apple 的 python3 一跑就在家目录里建
+ * Library（缓存），之后列家目录时它照实在里面
+ */
+async function pythonLeftovers(rig: TestRig): Promise<string[]> {
+  const warm = await rig.exec({ target: "local", command: "python3 -c pass", timeoutMs: 30_000 });
+  assert.equal(warm.code, 0, warm.stderr);
+  const home = (await rig.exec({ target: "local", command: 'cd "$HOME" && pwd -P', timeoutMs: 30_000 })).stdout.trim();
+  return (await readdir(home, { withFileTypes: true })).filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => entry.name);
+}
 
 function refused(code: string): (error: unknown) => boolean {
   return (error: unknown) => error instanceof HelperCallError && error.code === code;
@@ -19,6 +30,7 @@ describe("选工作区的文件夹只在这个账号的家目录里（按真实�
   test("dirs（purpose workspace）：不带路径列家目录并带回 home；家目录外面、家里指到外面的软链都被拒；家里指回家里的软链照列", async () => {
     const rig = await makeTestRig();
     try {
+      const leftovers = await pythonLeftovers(rig);
       const outside = join(rig.root, "outside");
       await mkdir(join(outside, "secret"), { recursive: true });
       await mkdir(join(rig.home, "proj", "inner"), { recursive: true });
@@ -28,7 +40,7 @@ describe("选工作区的文件夹只在这个账号的家目录里（按真实�
       const top = await listRemoteDirs(rig.exec, "local", null, "workspace");
       assert.equal(top.home, rig.home);
       assert.equal(top.path, rig.home);
-      assert.deepEqual(top.dirs, ["proj"]);
+      assert.deepEqual([...top.dirs].sort(), [...new Set([...leftovers, "proj"])].sort());
 
       await assert.rejects(listRemoteDirs(rig.exec, "local", outside, "workspace"), refused("outside-home"));
       await assert.rejects(listRemoteDirs(rig.exec, "local", rig.root, "workspace"), refused("outside-home"));
@@ -69,9 +81,10 @@ describe("选工作区的文件夹只在这个账号的家目录里（按真实�
     await symlink(realHome, linkHome);
     const rig = await makeTestRig({ HOME: linkHome });
     try {
+      const leftovers = await pythonLeftovers(rig);
       await nameOnRig(rig, ME_ID, "Alex");
       const top = await listRemoteDirs(rig.exec, "local", null, "workspace");
-      assert.deepEqual(top.dirs, ["proj"]);
+      assert.deepEqual([...top.dirs].sort(), [...new Set([...leftovers, "proj"])].sort());
       const inner = await listRemoteDirs(rig.exec, "local", join(linkHome, "proj"), "workspace");
       assert.deepEqual(inner.dirs, []);
       const real = await listRemoteDirs(rig.exec, "local", join(realHome, "proj"), "workspace");

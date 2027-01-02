@@ -47,7 +47,10 @@ export function ThemePicker(props: {
   );
 }
 
-/** 一张卡。单独成组件是因为 System 卡要挂悬停说明（hook 不能在 map 里调） */
+/**
+ * 一张卡：100×64 的缩略窗、下面的名字、选中时的 accent 细环与角上的勾（样式 `.theme-card*`）。
+ * 单独成组件是因为 System 卡要挂悬停说明（hook 不能在 map 里调）
+ */
 function ThemeCard(props: { value: ThemePreference; selected: boolean; onSelect: () => void }) {
   const t = useT();
   const tipText = themeTip(props.value, t);
@@ -55,13 +58,7 @@ function ThemeCard(props: { value: ThemePreference; selected: boolean; onSelect:
   const anchor = tipText === undefined ? {} : tip.anchor;
   return (
     <>
-      <button
-        type="button"
-        className="theme-card"
-        aria-pressed={props.selected}
-        onClick={props.onSelect}
-        {...anchor}
-      >
+      <button type="button" className="theme-card" aria-pressed={props.selected} onClick={props.onSelect} {...anchor}>
         <span className="theme-card-check" aria-hidden="true">
           <Icon name="check" size={11} strokeWidth={2.5} />
         </span>

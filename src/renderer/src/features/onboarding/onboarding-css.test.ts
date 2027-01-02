@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 /**
  * 引导覆盖层与 Windows / Linux 自绘窗口键的几何契约（2026-11-07 Windows 验收：全屏覆盖盖住三键，
  * 「跳过引导」压在最小化 / 最大化键上）。静态读 CSS——几何的真值在 Windows 实机 elementFromPoint 复验。
  */
 const HERE = dirname(fileURLToPath(import.meta.url));
-const onboardingCss = readFileSync(join(HERE, "onboarding.css"), "utf8");
-const toolbarTsx = readFileSync(join(HERE, "../../shell/Toolbar.tsx"), "utf8");
-const spacingCss = readFileSync(join(HERE, "../../../../../design-system/tokens/spacing.css"), "utf8");
+const onboardingCss = readSource(join(HERE, "onboarding.css"));
+const toolbarTsx = readSource(join(HERE, "../../shell/Toolbar.tsx"));
+const spacingCss = readSource(join(HERE, "../../../../../design-system/tokens/spacing.css"));
 
 describe("引导覆盖层给自绘三键让位", () => {
   test("非 macOS 时覆盖层从 brand row 下沿起铺（三键所在的行不被盖）", () => {

@@ -121,6 +121,11 @@ export interface RemoteWorkspace {
   /** 这一端的助手能给我开的会话改名、删除。缺席 = 老助手：菜单里没有这两项 */
   sessionEdits?: true;
   /**
+   * 那台上在却读不出的记录（agent/、agent/<id>/subs.json、~/.claude/projects 下的目录、people.json……），已是显示用的
+   * ~/ 打头的路径：这台的会话可能没列全。同一台的各个工作区一样；缺席 = 没什么要说的（老助手、老客户端也是缺席）
+   */
+  recordsUnreadable?: string[];
+  /**
    * 这一端的助手能把拖进输入框的会话交给那边的智能体读（ref-put / ref-locate，main/remote/linked-refs.ts）。
    * 缺席 = 老助手：输入框照旧不收会话
    */
@@ -152,6 +157,8 @@ export interface RemoteSnapshot {
   renamed?: Record<string, string>;
   /** 开发用合成数据（ORBITA_REMOTE_FIXTURE）；真实数据源不给这个字段 */
   fixture?: true;
+  /** 本机的 remote.json 在却读不出来（不是 JSON，或有读不出来的条目）：列出来的只是读得出的那部分，空着不等于没配 */
+  configUnreadable?: true;
 }
 
 export const remoteChannels = {
@@ -423,7 +430,14 @@ export type RemoteSendResult =
   | { started: true; turnId: string }
   /** 已有一轮在跑（只有我能发，多半是我在另一台电脑上发的；busy = 锁里记的那个人，查不到是 null），这一句没发出去 */
   | { started: false; busy: RemoteAuthor | null }
-  | { started: false; failure: RemoteSendFailure; detail: string; install?: RunnerInstallFailure };
+  | {
+      started: false;
+      failure: RemoteSendFailure;
+      detail: string;
+      install?: RunnerInstallFailure;
+      /** 互联电脑上的助手答了话、说这一轮没起（拒在起进程之前）。缺席 = 说不准（没答上话，或起进程之后出的错） */
+      notStarted?: true;
+    };
 
 /** turnId 对不上就不停，防止停掉别人刚起的新一轮 */
 export interface RemoteStopArgs extends RemoteSessionRef {
@@ -465,11 +479,12 @@ export interface RemoteRenameSessionArgs extends RemoteSessionRef {
 
 /**
  * read-only = 不是我开的（别人的、未署名的、镜像）；running = 这条正有一轮在跑（只删除会这样）；
- * missing = 互联电脑上已经没有这条；old-helper = 那边的助手不认识这个命令；invalid = 入参不对
+ * missing = 互联电脑上已经没有这条；unreadable = 那边一份要据它判断的记录（如 subs.json、这条的会话文件）在却读不出，什么都没动；old-helper = 那边的助手不认识这个命令；invalid = 入参不对
  */
-export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "old-helper" | "invalid";
+export type RemoteSessionEditFailure = "offline" | "read-only" | "running" | "missing" | "unreadable" | "old-helper" | "invalid";
 
-export type RemoteSessionEditResult = { ok: true } | { ok: false; failure: RemoteSessionEditFailure; detail: string };
+/** file：unreadable 时那份记录给人看的路径，~/ 打头（~/.orbita-shared/… 或 ~/.claude/projects/…；助手说得出时才有） */
+export type RemoteSessionEditResult = { ok: true } | { ok: false; failure: RemoteSessionEditFailure; detail: string; file?: string };
 
 /** 「工作区必须在当前快照里」只有主进程知道，由 handler 再查一遍 */
 export function isRemoteSessionRef(value: unknown): value is RemoteSessionRef {

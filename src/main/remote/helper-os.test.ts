@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const run = promisify(execFile);
 
@@ -23,7 +24,7 @@ async function osKinds(cases: readonly (readonly [string, string, string])[]): P
       "spec.loader.exec_module(mod)",
       "print(json.dumps([mod.os_kind(*c) for c in json.loads(sys.argv[2])]))",
     ].join("\n");
-    const { stdout } = await run("python3", ["-I", "-c", code, path, JSON.stringify(cases)]);
+    const { stdout } = await run("python3", ["-I", "-c", code, path, JSON.stringify(cases)], { env: childEnv() });
     return JSON.parse(stdout) as string[];
   } finally {
     await rm(dir, { recursive: true, force: true });

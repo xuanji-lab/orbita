@@ -380,6 +380,7 @@ export function AgentsPanel(props: {
               probe={probe}
               configDir={computer.claudeConfigDir}
               only={row.choices}
+              orbitaRow
               {...(row.again ? { question: w.again } : {})}
               onRecheck={props.onRecheck}
             />

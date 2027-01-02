@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { AGENT_READABLE_MAX, GALAXY_MAX_FILL, clampZoom, framePoint, galaxyBox, orbitFrame, USER_VIEW_DEFAULT, withUserView, zoomAt, type GalaxySpec } from "./galaxy.ts";
 import { GALAXY_ZOOM, parseSettings } from "../../../../shared/settings.ts";
 import { moversOf } from "./galaxy-motion.ts";
 import { fitScreenSafe } from "./screen-safe.ts";
 import { liveProjection, type FrozenScene } from "./turntable.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 /** 意图系统的样子：主星 60 M⊕、三颗子智能体、两块在做事的碎石、几百条会话 */
 const SPEC: GalaxySpec = {
@@ -31,10 +31,10 @@ function frozenAt(w: number, h: number, tilt: number, azimuth: number): FrozenSc
 
 describe("转台拖动中只重新投影（不跑屏幕安全布局）", () => {
   test("turntable.ts 不 import 屏幕安全布局：拖动的每一帧调不到 fitScreenSafe", () => {
-    const source = readFileSync(new URL("./turntable.ts", import.meta.url), "utf8");
+    const source = readSource(new URL("./turntable.ts", import.meta.url));
     assert.doesNotMatch(source, /from "\.\/screen-safe|fitScreenSafe\(|placeAt\(/);
     // HomeGalaxy 里拖动那条路径（useTurntable / applyProjection）也不调它；唯一的调用在 scene 的 useMemo 里（按设置的角度）
-    const view = readFileSync(new URL("./HomeGalaxy.tsx", import.meta.url), "utf8");
+    const view = readSource(new URL("./HomeGalaxy.tsx", import.meta.url));
     assert.equal(view.match(/fitScreenSafe\(/g)?.length, 1);
     const hook = view.slice(view.indexOf("function applyProjection"), view.indexOf("function useGalaxyMotion"));
     assert.ok(hook.length > 1000, "找到拖动那一段");

@@ -2,7 +2,7 @@
  * 互联电脑上那份副本不因为本机这边一时读不出来、或旧版写过 meta 而被删、被传错。真的上传服务、真的助手（本地 shell 扮 ssh），
  * 产出走真的 localOutputs（摘要是摆的），断言落在互联电脑那侧的盘上。
  */
-import { describe, test, beforeEach, afterEach } from "node:test";
+import { describe, test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -17,7 +17,7 @@ import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
 import { localOutputs } from "./mirror-files.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { POSIX_ONLY, helperRequestOf, makeTestRig, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, helperRequestOf, makeTestRig, pathThere, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
 
@@ -40,6 +40,7 @@ let store: SessionStore;
 let mirror: MirrorService;
 let views: CloudLinkView[] = [];
 let pushed: string[] = [];
+let calls: { cmd: string; args: Record<string, unknown> }[] = [];
 const docs = new Map<string, string[]>();
 
 function meta(id: string, workspaceId: string | null, patch: Partial<SessionMeta> = {}): SessionMeta {
@@ -81,6 +82,7 @@ async function boot(): Promise<void> {
   });
   const exec: SshExecutor = async (request) => {
     const payload = helperRequestOf(request);
+    if (payload !== null) calls.push(payload);
     if (payload?.cmd === "mirror-push") {
       const items = Reflect.get(payload.args, "items");
       if (Array.isArray(items)) for (const item of items) pushed.push(String(Reflect.get(item as object, "sessionId")));
@@ -124,6 +126,7 @@ beforeEach(async () => {
   await mkdir(work, { recursive: true });
   docs.clear();
   pushed = [];
+  calls = [];
   views = [];
   await boot();
 });
@@ -218,7 +221,58 @@ describe("产出：本机一时读不出来，互联电脑上的那份不删", {
     assert.deepEqual(await cloudFiles(linkId, S1), { names: ["a.md"], blobs: [sha("甲")] });
     await rm(a);
     await store.record(S1, userItem("都删了"));
-    await waitFor(async () => stat(filesDir(linkId, S1)).then(() => false, () => true), 8000, "files dir removed");
+    await waitFor(async () => !(await pathThere(filesDir(linkId, S1))), 8000, "files dir removed");
+  });
+});
+
+describe("产出：本机日志被截成 0 字节（那边的副本有内容），产出一样都不动", { skip: POSIX_ONLY }, () => {
+  /** 互联电脑上这条会话的产出目录：index.json 与每个 blob 的原样字节 */
+  async function filesOnDisk(linkId: string, id: string): Promise<Record<string, string>> {
+    const dir = filesDir(linkId, id);
+    const names = (await readdir(dir).catch(() => [] as string[])).sort();
+    return Object.fromEntries(await Promise.all(names.map(async (name) => [name, (await readFile(join(dir, name))).toString("base64")] as const)));
+  }
+
+  test("摘要也说不出它有什么产出（修之前的 outputDigests 就是这样折的）：立即同步三次、重启之后再一次——不给它发产出清单、不传产出，index.json 与 blob 一个字节不变；内容回来后普通的一轮补上", async () => {
+    const a = join(work, "a.md");
+    await writeFile(a, "甲");
+    docs.set(S1, [a]);
+    await store.ensureSession(meta(S1, WS_SHARED));
+    const linkId = await linkShared();
+    await store.record(S1, userItem("做了一份"));
+    await waitFor(async () => (await cloudFiles(linkId, S1)).names.length === 1, 8000, "the output uploaded");
+    await settled();
+    const before = await filesOnDisk(linkId, S1);
+    assert.ok(Object.keys(before).includes("index.json") && Object.keys(before).length === 2);
+    const log = join(sessionsDir, `${S1}.jsonl`);
+    const content = await readFile(log);
+    await writeFile(log, "");
+    docs.set(S1, []);
+    const warned = mock.method(console, "warn", () => undefined);
+    try {
+      for (const round of ["第一次", "第二次", "第三次", "重启之后"]) {
+        const since = calls.length;
+        if (round === "重启之后") {
+          await mirror.stop();
+          await boot();
+        }
+        await mirror.syncNow({ localWorkspaceId: WS_SHARED });
+        await settled();
+        const sent = calls.slice(since).filter((call) => call.args["sessionId"] === S1).map((call) => call.cmd);
+        assert.deepEqual(sent, [], `${round}：没给它发产出清单、没传产出`);
+        assert.deepEqual(await filesOnDisk(linkId, S1), before, `${round}：互联电脑上 index.json 与 blob 原样`);
+        assert.deepEqual(views[0]?.unreadableLogs, [S1], `${round}：那一行点名它`);
+      }
+      const b = join(work, "b.md");
+      await writeFile(b, "乙");
+      await writeFile(log, content);
+      docs.set(S1, [a, b]);
+      await store.record(S1, userItem("内容回来了"));
+      await waitFor(async () => [...(await cloudFiles(linkId, S1)).names].sort().join() === "a.md,b.md", 8000, "the new output uploaded once the log reads again");
+      await waitFor(async () => views[0]?.unreadableLogs === undefined, 8000, "no longer named");
+    } finally {
+      warned.mock.restore();
+    }
   });
 });
 

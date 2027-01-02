@@ -60,7 +60,14 @@ interface Rig {
   snapshot: RemoteSnapshot;
   makeChat: (
     streamer: SshStreamer | null,
-    extra?: { partialThrottleMs?: number; backoffMs?: number[]; exec?: SshExecutor; cache?: ViewCache; getSnapshot?: () => RemoteSnapshot | null },
+    extra?: {
+      partialThrottleMs?: number;
+      partialTimer?: (callback: () => void, ms: number) => () => void;
+      backoffMs?: number[];
+      exec?: SshExecutor;
+      cache?: ViewCache;
+      getSnapshot?: () => RemoteSnapshot | null;
+    },
   ) => RemoteChatService;
 }
 
@@ -96,6 +103,7 @@ async function makeRig(): Promise<Rig> {
         },
         intervalMs: 150,
         partialThrottleMs: extra?.partialThrottleMs ?? 100,
+        ...(extra?.partialTimer === undefined ? {} : { partialTimer: extra.partialTimer }),
         followOptions: { backoffMs: extra?.backoffMs ?? [50, 100, 200], helperArgs: FAST },
         cache: extra?.cache ?? null,
       }),
@@ -404,10 +412,50 @@ describe("RemoteChatService 流式跟随", { skip: POSIX_ONLY }, () => {
 
   test("节流：一阵密集增量只推少数几次，最后一次是全文", async () => {
     const rig = await makeRig();
-    const chat = rig.makeChat(rig.rig.stream, { partialThrottleMs: 100 });
+    const pieces = Array.from({ length: 60 }, (_, i) => `字${String(i)}`);
+    // 节流定时器由测试拨：增量每跨过一个 20 片的边界拨一次（第 60 片必拨），推送次数只取决于这张时间表，
+    // 不取决于机器快慢。助手按它自己的轮询把相邻几片并成一条 delta，所以跨边界的是「哪一条 delta」随机器变
+    const armed: { callback: () => void; ms: number; cancelled: boolean }[] = [];
+    const partialTimer = (callback: () => void, ms: number): (() => void) => {
+      const timer = { callback, ms, cancelled: false };
+      armed.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    };
+    const pending = (): typeof armed => armed.filter((timer) => !timer.cancelled);
+    let streamed = "";
+    const covered = (): number => {
+      let count = 0;
+      let length = 0;
+      for (const piece of pieces) {
+        length += piece.length;
+        if (length > streamed.length) break;
+        count += 1;
+      }
+      return count;
+    };
+    const fired: { text: string; armedInWindow: number; ms: number[] }[] = [];
+    const timed: SshStreamer = (request) =>
+      rig.rig.stream({
+        ...request,
+        onLine: (line) => {
+          request.onLine(line);
+          const event = parseFollowEvent(line);
+          if (event?.kind === "turn-start") streamed = "";
+          if (event?.kind !== "delta") return;
+          const before = covered();
+          streamed += event.text;
+          if (Math.floor(covered() / 20) === Math.floor(before / 20)) return;
+          const due = pending();
+          fired.push({ text: streamed, armedInWindow: armed.length, ms: due.map((timer) => timer.ms) });
+          armed.length = 0;
+          for (const timer of due) timer.callback();
+        },
+      });
+    const chat = rig.makeChat(timed, { partialThrottleMs: 100, partialTimer });
     try {
       await appendRows(rig, SID, [userRow("快说")]);
-      const pieces = Array.from({ length: 60 }, (_, i) => `字${String(i)}`);
       await writePlan(rig, await replyPlan(rig, pieces, { gap: 0.01 }));
       const pushes: RemoteTranscriptUpdate[] = [];
       await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: SID }, (update) => pushes.push(update));
@@ -416,9 +464,20 @@ describe("RemoteChatService 流式跟随", { skip: POSIX_ONLY }, () => {
       assert.ok(sent.started);
       await waitFor(async () => okResults(pushes).at(-1)?.turn === null && mergedRecords(pushes).some((r) => textOf(r) === pieces.join("")), 10_000, "回合结束");
       const partials = okResults(pushes).filter((result) => (result.partial?.text ?? "") !== "");
-      // 60 片 × 10ms ≈ 0.6 秒（加上 python 30ms 一轮）：100ms 节流下推送次数远少于片数
+      // 每拨一次之前，那一窗里不论来了几条增量都只挂过一个 100ms 的定时器；拨一次推一次，推的是那一刻攒到的全文
+      assert.equal(streamed, pieces.join(""));
+      assert.ok(fired.length >= 1 && fired.length <= 3, `拨了 ${String(fired.length)} 次`);
+      assert.deepEqual(
+        fired.map((f) => [f.armedInWindow, f.ms]),
+        fired.map(() => [1, [100]]),
+      );
       assert.ok(partials.length <= 15, `推送太多：${String(partials.length)}`);
+      assert.deepEqual(
+        partials.map((result) => result.partial?.text),
+        fired.map((f) => f.text),
+      );
       assert.equal(partials.at(-1)?.partial?.text, pieces.join(""));
+      assert.deepEqual(pending(), [], "整条落盘后不再挂节流推送");
     } finally {
       chat.stopAll();
       await rig.rig.cleanup();

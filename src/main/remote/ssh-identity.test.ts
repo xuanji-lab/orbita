@@ -12,6 +12,7 @@ import { authMethodsArgs } from "./route.ts";
 import { buildSshArgs, buildSshStreamArgs, controlSocketPath, createSystemSshExecutor, createSystemSshStreamer } from "./ssh-exec.ts";
 import { ensureOwnKey, generatePersonKey, ownKeyPathFor, personPublicKeys, setOwnSshKey, sshIdentityArgs } from "./ssh-identity.ts";
 import { inviteSshArgs } from "./invite-redeem.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const KEY = "/data/Application Support/orbita-dev-b/ssh/id_ed25519";
 const IDENTITY = ["-i", KEY, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"];
@@ -307,7 +308,7 @@ describe("没有漏掉的 ssh", () => {
     for (const path of await sourceFiles(join(repo, "src"))) {
       const file = relative(repo, path).split("\\").join("/");
       if (NOT_LOCAL.has(file)) continue;
-      for (const line of (await readFile(path, "utf8")).split("\n")) {
+      for (const line of (readSource(path)).split("\n")) {
         if (SSH_CALL.test(line)) found.push({ file, line: line.trim() });
       }
     }

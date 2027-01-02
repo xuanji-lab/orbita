@@ -1,10 +1,12 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileRoot } from "../../shared/files.ts";
 import { DocWatchers, createDoc, hashText, listDocs, readDoc, resolveDocPath, writeDoc } from "./service.ts";
+import { NO_PERMISSION_BITS, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let dir: string;
 let outside: string;
@@ -23,7 +25,7 @@ after(async () => {
 const target = (path: string) => ({ sessionId: null, workspaceId: null, path });
 
 describe("白名单", () => {
-  it("根外的 .md、软链接跳板、非 .md、不存在的文件都拒", async () => {
+  it("根外的 .md、软链接跳板、非 .md、不存在的文件都拒", { skip: NO_SYMLINKS }, async () => {
     await writeFile(join(outside, "secret.md"), "x");
     await assert.rejects(readDoc(roots, join(outside, "secret.md")), /不在这条会话允许/);
     await symlink(join(outside, "secret.md"), join(dir, "link.md"));
@@ -108,7 +110,18 @@ describe("只读 / 权限位 / 换行风格（M4）", () => {
     assert.equal((await stat(path)).mode & 0o777, 0o444);
   });
 
-  it("可写文件覆盖后保留原权限位（600 不变 644）", async () => {
+  it("可写文件覆盖：写成功，盘上是新内容，之后仍可写", async () => {
+    const path = join(dir, "writable.md");
+    await writeFile(path, "旧");
+    await chmod(path, 0o600);
+    const file = await readDoc(roots, path);
+    const result = await writeDoc(roots, { ...target(path), text: "新", expectedHash: file.hash });
+    assert.equal(result.ok, true);
+    assert.equal(await readFile(path, "utf8"), "新");
+    await access(path, constants.W_OK);
+  });
+
+  it("可写文件覆盖后保留原权限位（600 不变 644）", { skip: NO_PERMISSION_BITS }, async () => {
     const path = join(dir, "private.md");
     await writeFile(path, "私");
     await chmod(path, 0o600);

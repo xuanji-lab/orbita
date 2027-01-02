@@ -20,11 +20,12 @@ import {
   type RemoteWorkspace,
 } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { oneLineName } from "../../shared/name-chars.ts";
+import { oneLineName, oneLinePath, oneRow } from "../../shared/name-chars.ts";
 import { briefingText, numberRounds, roundsText, type MyCloudSessionsReader } from "../session/read-task.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { remoteFixture, type RemoteChatFixture, type RemoteFixtureScene } from "./fixture.ts";
+import { quoted } from "./model-quote.ts";
 import type { RemoteHostFailure, RemoteService } from "./service.ts";
 
 /** 字符；超了按最近活动留前面的 */
@@ -132,9 +133,10 @@ export function ago(ms: number): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-/** 别人写的字符串（标题、名字）一律按 JSON 字符串引起来：换行、引号都转义，不会断开我们的格式 */
-const quoted = (text: string): string => JSON.stringify(text);
+/** 连不上、读不出时 ssh 或读的原话：一行，截到这么多字 */
+const DETAIL_MAX = 200;
 const named = (text: string): string => quoted(oneLineName(text));
+const quotedPath = (text: string): string => quoted(oneLinePath(text));
 
 const isMine = isMyRemoteSession;
 
@@ -174,7 +176,7 @@ const REASON_TEXT: Record<CloudUnreachable | RemoteOfflineReason, string> = {
 };
 
 function failurePhrase(reason: CloudUnreachable | RemoteOfflineReason, detail: string): string {
-  const said = detail.trim() === "" ? "" : `: ${detail.trim().slice(0, 200)}`;
+  const said = detail.trim() === "" ? "" : `: ${oneRow(detail, DETAIL_MAX)}`;
   return `${REASON_TEXT[reason]} (${reason})${said}`;
 }
 
@@ -230,7 +232,7 @@ function groupedLines(
       const shown = here.filter((entry) => kept.has(entry.ref)).sort(listingOrder);
       const missing = workspace.missing === true ? " · its folder no longer exists on the linked computer" : "";
       const unnamed = workspace.me === null || workspace.me === "" ? " · you have not chosen a name on this linked computer, so none of its sessions are marked as yours" : "";
-      lines.push(`  Shared workspace ${named(workspace.name)} (${quoted(workspace.dir)}) · ${countLabel(here.length)}${missing}${unnamed}`);
+      lines.push(`  Shared workspace ${named(workspace.name)} (${quotedPath(workspace.dir)}) · ${countLabel(here.length)}${missing}${unnamed}`);
       for (const entry of shown) lines.push(sessionLine(entry, now));
       if (shown.length < here.length) lines.push(`    (+${here.length - shown.length} older not listed)`);
     }
@@ -317,7 +319,7 @@ function sessionHeader(entry: Entry, roundCount: number, now: number, fixture: b
     `Session on a linked computer · read-only, not imported${fixture ? " · development fixture data" : ""}.`,
     `Title: ${quoted(session.title)}`,
     `Author: ${session.author === null ? "unsigned (started through Orca or the command line)" : isMine(workspace, session) ? `you (${named(session.author.name)})` : named(session.author.name)}`,
-    `Linked computer: ${named(workspace.host)} · Shared workspace: ${named(workspace.name)} (${quoted(workspace.dir)})`,
+    `Linked computer: ${named(workspace.host)} · Shared workspace: ${named(workspace.name)} (${quotedPath(workspace.dir)})`,
     runs,
     `Last activity ${iso(session.lastActiveAt)} (${ago(now - session.lastActiveAt)}) · ${roundCount} rounds · ref: ${entry.ref}`,
     `Read from the linked computer as of ${iso(now)}; the session may have progressed since.`,
@@ -361,13 +363,13 @@ function readFailureText(entry: Entry, result: Extract<RemoteReadResult, { ok: f
   const title = quoted(entry.session.title);
   switch (result.failure) {
     case "offline":
-      return `Could not read ${title}: the linked computer ${quoted(entry.workspace.host)} could not be reached (${result.detail.slice(0, 200)}).`;
+      return `Could not read ${title}: the linked computer ${named(entry.workspace.host)} could not be reached (${oneRow(result.detail, DETAIL_MAX)}).`;
     case "missing":
       return `${title} is no longer on the linked computer: it was deleted, or its owner stopped sharing it.`;
     case "unsupported-format":
       return `Could not read ${title}: ${UNSUPPORTED}`;
     case "unreadable":
-      return `Could not read ${title}: this session's record can't be read (${result.detail.slice(0, 200)}).`;
+      return `Could not read ${title}: this session's record can't be read (${oneRow(result.detail, DETAIL_MAX)}).`;
   }
 }
 
@@ -529,7 +531,7 @@ export function createMyCloudSessions(
   return {
     index: async () => {
       const got = await safeListing();
-      if (!got.ok) return `Your sessions on the linked computers could not be listed: ${got.error.slice(0, 200)}`;
+      if (!got.ok) return `Your sessions on the linked computers could not be listed: ${oneRow(got.error, DETAIL_MAX)}`;
       return got.listing === null ? "" : buildMyCloudIndex(got.listing, now());
     },
     read: async (task, rounds) => {
@@ -539,7 +541,7 @@ export function createMyCloudSessions(
       if (!byRef && !(prefix.length >= MY_CLOUD_PREFIX_MIN && /^[0-9a-f]+$/.test(prefix))) return null;
       const got = await safeListing();
       if (!got.ok) {
-        return byRef ? { ok: true, card: null, text: `Could not read ${quoted(wanted)}: the linked computers could not be listed (${got.error.slice(0, 200)}).` } : null;
+        return byRef ? { ok: true, card: null, text: `Could not read ${quoted(wanted)}: the linked computers could not be listed (${oneRow(got.error, DETAIL_MAX)}).` } : null;
       }
       if (got.listing === null) return byRef ? { ok: false, error: "No linked computer is set up in this app, so there is no session on a linked computer to read." } : null;
       const all = entriesOf(got.listing.workspaces);

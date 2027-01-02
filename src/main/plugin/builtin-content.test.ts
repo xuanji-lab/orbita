@@ -4,7 +4,7 @@
  * 引用的参考文件不在）用户第一次点「和智能体一起做一个」就走偏。所以用真扫描器扫一遍。
  */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,7 @@ import { DOCX_IMAGE_MAX_COUNT, DOCX_MAX_CHARS_PER_CALL, DOCX_OUTLINE_MAX } from 
 import type { SecretsPort } from "../provider/store.ts";
 import { scanPlugin } from "./manifest.ts";
 import { PluginStore } from "./store.ts";
+import { readSource, readSourceAsync } from "../../shared/source-text.test-util.ts";
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const BUILTIN = join(REPO, "resources", "builtin-plugins");
@@ -100,7 +101,7 @@ describe("内置插件 plugin-creator", () => {
     const indexOf = (needle: string): number => titles.findIndex((title) => title.includes(needle));
     assert.equal(indexOf("看板") >= 0 && indexOf("脚本") > indexOf("看板") && indexOf("装之前") > indexOf("脚本"), true, `workflow 的顺序要是：看板 → 脚本 → 装之前，实际 ${titles.join(" / ")}`);
     // wait（Human in the loop）在自己的 workflow 里也用上了：磨卡、装之前等用户
-    const manifest = JSON.parse(await readFile(join(CREATOR, ".claude-plugin", "plugin.json"), "utf8")) as { orbita: { workflow: { title: string; wait?: string }[] } };
+    const manifest = JSON.parse(readSource(join(CREATOR, ".claude-plugin", "plugin.json"))) as { orbita: { workflow: { title: string; wait?: string }[] } };
     const waits = manifest.orbita.workflow.filter((step) => step.wait !== undefined);
     assert.equal(waits.length >= 2, true, "至少两步标 wait（磨卡、装之前）");
     for (const step of waits) assert.ok(step.wait === "chat" || step.wait === "board", `wait 只能是 board/chat：${step.title}写了 ${step.wait}`);
@@ -110,7 +111,7 @@ describe("内置插件 plugin-creator", () => {
     const scanned = await scanPlugin(CREATOR, "plugin-creator");
     let found = 0;
     for (const skill of scanned.skills) {
-      const text = await readFile(skill.file, "utf8");
+      const text = readSource(skill.file);
       // 允许 `../<别的技能>/assets/…` 这种跨技能引用：整段（含 ../x/ 前缀）一起按本技能目录解析
       const refs = [...text.matchAll(/(?<![A-Za-z0-9_.-])((?:\.\.\/[a-z-]+\/)?(?:references|assets)\/[A-Za-z0-9_./-]*[A-Za-z0-9_/-])/g)].map((match) => match[1] ?? "");
       for (const ref of refs) {
@@ -123,7 +124,7 @@ describe("内置插件 plugin-creator", () => {
 
   test("骨架（第 2 步用）：plugin.json 是合法 JSON，只写需求与 tuned，看板/工作流还没聊到不预写；技能骨架（第 5 步用）有 description 占位", async () => {
     const skeleton = join(CREATOR, "skills", "plugin-creator", "assets", "plugin-skeleton");
-    const manifest = JSON.parse(await readFile(join(skeleton, ".claude-plugin", "plugin.json"), "utf8")) as { orbita?: Record<string, unknown> };
+    const manifest = JSON.parse(readSource(join(skeleton, ".claude-plugin", "plugin.json"))) as { orbita?: Record<string, unknown> };
     // 边聊边填：骨架里不预写还没聊到的节（右栏画「还没聊到」），旧的 panel 更不能出现
     for (const key of ["workflow", "io", "external", "board", "panel"])
       assert.equal(manifest.orbita?.[key], undefined, `骨架不该预写 ${key}（还没聊到）`);
@@ -134,7 +135,7 @@ describe("内置插件 plugin-creator", () => {
     assert.equal(await exists(join(skeleton, "scripts")), false);
     assert.equal(await exists(join(skeleton, "board")), false);
     const skillSkeleton = join(CREATOR, "skills", "plugin-creator", "assets", "skill-skeleton");
-    const skillText = await readFile(join(skillSkeleton, "skills", "__SKILL__", "SKILL.md"), "utf8");
+    const skillText = readSource(join(skillSkeleton, "skills", "__SKILL__", "SKILL.md"));
     assert.match(skillText, /^---\nname: __SKILL__\ndescription: /);
     assert.match(skillText, /show_plugin_board/, "生成的技能跑完要把看板显示在对话里");
     assert.match(skillText, /tuned/, "生成的技能要按 tuned 决定说不说明");
@@ -144,14 +145,14 @@ describe("内置插件 plugin-creator", () => {
   test("三条技能都写了：用用户自己写的文字的语言回复，不被英文系统包装带偏", async () => {
     const scanned = await scanPlugin(CREATOR, "plugin-creator");
     for (const skill of scanned.skills) {
-      const text = await readFile(skill.file, "utf8");
+      const text = readSource(skill.file);
       assert.match(text, /用户自己写的文字的语言/, `${skill.slug} 缺语言规则`);
       assert.match(text, /系统包装/, `${skill.slug} 没点明英文系统包装不算用户的话`);
     }
   });
 
   test("plugin-creator 技能是「边聊边填清单」的流程：需求→技能/输入输出→工作流（wait）→看板→脚本→装", async () => {
-    const text = await readFile(join(CREATOR, "skills", "plugin-creator", "SKILL.md"), "utf8");
+    const text = readSource(join(CREATOR, "skills", "plugin-creator", "SKILL.md"));
     // 新流程的几个关键动作都在
     assert.match(text, /preview_plugin/);
     assert.match(text, /调一次就够/);
@@ -180,7 +181,7 @@ describe("内置插件 plugin-creator", () => {
   });
 
   test("找现成的：只在真有取舍时停；点名了底子就直接用；不在不冲突的候选之间硬停", async () => {
-    const text = await readFile(join(CREATOR, "skills", "find-existing", "SKILL.md"), "utf8");
+    const text = readSource(join(CREATOR, "skills", "find-existing", "SKILL.md"));
     assert.match(text, /只在有真取舍时停下来问用户/);
     for (const tradeoff of ["放弃他已有的方案", "许可证受限", "候选互斥"]) assert.match(text, new RegExp(tradeoff));
     assert.match(text, /点名了底子/);
@@ -189,7 +190,7 @@ describe("内置插件 plugin-creator", () => {
   });
 
   test("看板卡片：换风格是子流程（不是开场）且只出 2 个方向、局部意见不用它、方向用同一份样例数据渲染", async () => {
-    const text = await readFile(join(CREATOR, "skills", "board-style", "SKILL.md"), "utf8");
+    const text = readSource(join(CREATOR, "skills", "board-style", "SKILL.md"));
     assert.match(text, /这是子流程，不是开场/);
     assert.match(text, /局部意见/);
     assert.match(text, /第一版从用户已有的品味出发/);
@@ -206,14 +207,14 @@ describe("内置插件 plugin-creator", () => {
   });
 
   test("样例数据示例是合法 JSON，形状是单卡数据（对象，不是数组）", async () => {
-    const sample = JSON.parse(await readFile(join(CREATOR, "skills", "board-style", "assets", "sample.example.json"), "utf8")) as Record<string, unknown>;
+    const sample = JSON.parse(readSource(join(CREATOR, "skills", "board-style", "assets", "sample.example.json"))) as Record<string, unknown>;
     assert.equal(typeof sample, "object");
     assert.ok(!Array.isArray(sample), "单卡模板收到的 data 是一个对象（repeat 卡才是数组里的项）");
     assert.equal(typeof sample["title"], "string");
   });
 
   test("卡模板骨架：按约定收 orbita:data（含 card / unit）、发 orbita:ready（带 emptyState）与 orbita:action、设主题变量、按 unit 等比取字号；不画外框、不联网不引外部资源", async () => {
-    const html = await readFile(join(CREATOR, "skills", "board-style", "assets", "board-template.html"), "utf8");
+    const html = readSource(join(CREATOR, "skills", "board-style", "assets", "board-template.html"));
     assert.match(html, /"orbita:data"/);
     assert.match(html, /type: "orbita:ready", emptyState: true/);
     assert.match(html, /type: "orbita:action"/);
@@ -239,7 +240,7 @@ describe("内置插件 plugin-creator", () => {
   });
 
   test("NOTICE 保留 impeccable（Apache-2.0）与花叔 Design（MIT）的署名", async () => {
-    const notice = await readFile(join(CREATOR, "NOTICE"), "utf8");
+    const notice = readSource(join(CREATOR, "NOTICE"));
     assert.match(notice, /impeccable[\s\S]*Apache License 2\.0/);
     assert.match(notice, /huashu-design[\s\S]*MIT License/);
     assert.match(notice, /github\.com\/pbakaus\/impeccable/);
@@ -247,7 +248,7 @@ describe("内置插件 plugin-creator", () => {
   });
 
   test("打包：package.json 的 extraResources 把 resources/builtin-plugins 放进安装包", async () => {
-    const pkg = JSON.parse(await readFile(join(REPO, "package.json"), "utf8")) as { build: { extraResources: { from: string; to: string }[] } };
+    const pkg = JSON.parse(readSource(join(REPO, "package.json"))) as { build: { extraResources: { from: string; to: string }[] } };
     assert.equal(pkg.build.extraResources.some((entry) => entry.from === "resources/builtin-plugins" && entry.to === "builtin-plugins"), true);
   });
 });
@@ -281,7 +282,7 @@ describe("内置插件 skill-kit", () => {
   });
 
   test("找技能只回应用户直接开口：不再写「创建插件前主动找」（那是 plugin-creator 里 find-existing 的事，两个都写会同时触发）", async () => {
-    const find = await readFile(join(SKILL_KIT, "skills", "find-skills", "SKILL.md"), "utf8");
+    const find = readSource(join(SKILL_KIT, "skills", "find-skills", "SKILL.md"));
     const description = /^description: (.*)$/m.exec(find)?.[1] ?? "";
     assert.doesNotMatch(description, /PROACTIVELY|主动/);
     assert.doesNotMatch(find, /Orbita 插件功能开发中|插件功能上线后/);
@@ -293,26 +294,26 @@ describe("内置插件 skill-kit", () => {
     assert.doesNotMatch(find, /npx skills add [^\n`]*-g -y/);
     assert.doesNotMatch(find, /Library\/Application Support/);
     // 反过来：find-existing 不再认领「用户单独问有没有技能」
-    const existing = await readFile(join(CREATOR, "skills", "find-existing", "SKILL.md"), "utf8");
+    const existing = readSource(join(CREATOR, "skills", "find-existing", "SKILL.md"));
     const existingDescription = /^description: (.*)$/m.exec(existing)?.[1] ?? "";
     assert.doesNotMatch(existingDescription, /用户问“有没有现成的 XX 技能”/);
     assert.match(existingDescription, /find-skills/);
   });
 
   test("写技能：写入走 create_skill / 插件安装，不写死 mac 数据目录；版本带 -orbita 后缀", async () => {
-    const text = await readFile(join(SKILL_KIT, "skills", "skill-creator", "SKILL.md"), "utf8");
+    const text = readSource(join(SKILL_KIT, "skills", "skill-creator", "SKILL.md"));
     assert.match(text, /create_skill/);
     assert.match(text, /install_plugin/);
     assert.doesNotMatch(text, /Library\/Application Support|skill-links/);
     assert.match(text, /^version: "1\.1\.\d+-orbita"$/m);
-    const find = await readFile(join(SKILL_KIT, "skills", "find-skills", "SKILL.md"), "utf8");
+    const find = readSource(join(SKILL_KIT, "skills", "find-skills", "SKILL.md"));
     assert.match(find, /^version: "1\.0\.\d+-orbita"$/m);
   });
 
   test("许可署名：skill-creator 原样带 Apache-2.0 的 LICENSE.txt；NOTICE 写明两个上游、作者、许可与改动", async () => {
-    const license = await readFile(join(SKILL_KIT, "skills", "skill-creator", "LICENSE.txt"), "utf8");
+    const license = readSource(join(SKILL_KIT, "skills", "skill-creator", "LICENSE.txt"));
     assert.match(license, /Apache License\s+Version 2\.0/);
-    const notice = await readFile(join(SKILL_KIT, "NOTICE"), "utf8");
+    const notice = readSource(join(SKILL_KIT, "NOTICE"));
     assert.match(notice, /github\.com\/vercel-labs\/skills/);
     assert.match(notice, /Copyright \(c\) \d{4} Vercel, Inc\./);
     assert.match(notice, /MIT License/);
@@ -325,7 +326,7 @@ describe("内置插件 skill-kit", () => {
 
   test("skill-creator 带的脚本与参考文件都在，SKILL.md 引用的 scripts/ references/ agents/ 文件不悬空", async () => {
     const dir = join(SKILL_KIT, "skills", "skill-creator");
-    const text = await readFile(join(dir, "SKILL.md"), "utf8");
+    const text = readSource(join(dir, "SKILL.md"));
     const refs = [...text.matchAll(/(?<![A-Za-z0-9_.-])((?:references|agents|scripts|assets|eval-viewer)\/[A-Za-z0-9_-]+\.[a-z]+)/g)].map((match) => match[1] ?? "");
     assert.equal(refs.length >= 5, true, `只扫到 ${refs.length} 处引用，正则可能失效`);
     for (const ref of new Set(refs)) assert.equal(await exists(join(dir, ref)), true, `skill-creator 引用了不存在的 ${ref}`);
@@ -347,7 +348,7 @@ describe("内置插件 docs-slides", () => {
 
   // 版式清单与主题清单的真源在代码里（工具与版式生成都读它）；技能里是给模型读的那一份，两边不许分叉
   test("slides 技能与代码同源：每个版式的说明原文、每个主题「id — 说明」原文都在 SKILL.md 里；多一个少一个都不行", async () => {
-    const text = await readFile(join(DOCS_SLIDES, "skills", "slides", "SKILL.md"), "utf8");
+    const text = readSource(join(DOCS_SLIDES, "skills", "slides", "SKILL.md"));
     for (const name of LAYOUT_NAMES) assert.equal(text.includes(`- ${LAYOUT_GUIDE[name]}`), true, `slides 技能缺版式 ${name} 的说明原文（与 LAYOUT_GUIDE 不一致）`);
     for (const id of THEME_IDS) assert.equal(text.includes(`- ${id} — ${THEME_BLURBS[id]?.en ?? "<无说明>"}`), true, `slides 技能缺主题 ${id} 的说明原文（与 THEME_BLURBS 不一致）`);
     // 反向：技能里列出的版式行 / 主题行，不能比代码多（删了版式忘了删技能里那行）
@@ -365,7 +366,7 @@ describe("内置插件 docs-slides", () => {
   });
 
   test("docs 技能讲到三个工具、四种导出格式与「无该语法就写纯 md」的规矩", async () => {
-    const text = await readFile(join(DOCS_SLIDES, "skills", "docs", "SKILL.md"), "utf8");
+    const text = readSource(join(DOCS_SLIDES, "skills", "docs", "SKILL.md"));
     for (const needle of ["doc_open", "doc_insert_image", "doc_export", "attachmentFolderPath", "attachments/", "md-plain", "`docx`", "`pdf`", "`md`", "[!warning]"]) assert.equal(text.includes(needle), true, `docs 技能缺 ${needle}`);
     assert.match(text, /Write plain markdown unless the user's notes already use that syntax/);
   });
@@ -378,20 +379,21 @@ describe("内置插件 interconnect（互联）", () => {
     const scanned = await scanPlugin(INTERCONNECT, "interconnect");
     assert.deepEqual(scanned.skills.map((skill) => skill.slug), ["interconnect"]);
     for (const step of scanned.workflow) assert.notEqual(step.skillSlug, null, `workflow 步骤「${step.title}」点名的技能 ${step.skill} 对不上`);
-    const text = await readFile(join(INTERCONNECT, "skills", "interconnect", "SKILL.md"), "utf8");
+    const text = readSource(join(INTERCONNECT, "skills", "interconnect", "SKILL.md"));
     const named = [...new Set([...text.matchAll(/`(linked_[a-z_]+)`/g)].map((match) => match[1]))].sort();
     assert.deepEqual(named, [...LINKED_TOOL_NAMES].sort());
     assert.match(scanned.skills[0]?.description ?? "", /BEFORE the first linked_\* call/);
   });
 
   test("技能里的红线：不 sudo、不要密码、命令给人在终端里跑；不经 linked_run 登录 Claude Code；不碰助手的数据", async () => {
-    const text = await readFile(join(INTERCONNECT, "skills", "interconnect", "SKILL.md"), "utf8");
+    const text = readSource(join(INTERCONNECT, "skills", "interconnect", "SKILL.md"));
     assert.match(text, /no sudo/);
     assert.match(text, /never gets a password/);
     assert.match(text, /Orbita's terminal/);
     assert.match(text, /Do \*\*not\*\* start `claude` or its login through `linked_run`/);
     assert.match(text, /~\/\.orbita-shared/);
-    assert.ok(text.includes("curl -fsSL https://claude.ai/install.sh | bash"));
+    assert.ok(text.includes("curl -fsSL https://claude.ai/install.sh -o $orbita_t && bash $orbita_t;"));
+    assert.doesNotMatch(text, /install\.sh \| bash/);
   });
 });
 
@@ -409,7 +411,7 @@ describe("内置插件 terminal", () => {
 
   // 工具名单与读取上限的真源在代码里（工具名单是 createTerminalTools 注册的那一份；上限在 shared/terminal.ts）；技能里是给模型读的那一份，不许分叉
   test("terminal 技能与代码同源：六个工具各占表里一行且一个不多；读取默认 / 上限数字一致；红线与「没有退出码事件」原文在", async () => {
-    const text = await readFile(join(TERMINAL, "skills", "terminal", "SKILL.md"), "utf8");
+    const text = readSource(join(TERMINAL, "skills", "terminal", "SKILL.md"));
     const tableSection = text.split("## The six tools")[1]?.split("## Red line")[0] ?? "";
     const rows = tableSection.split("\n").filter((line) => /^\| `terminal_[a-z]+` \|/.test(line));
     const names = createTerminalTools(new RequestBroker(() => {}), "S", { cwd: "/repo", authorizedDirs: ["/repo"] }).map((tool) => tool.name);
@@ -424,7 +426,7 @@ describe("内置插件 terminal", () => {
 });
 
 describe("内置插件 automation", () => {
-  const readSkill = (): Promise<string> => readFile(join(AUTOMATION, "skills", "automation", "SKILL.md"), "utf8");
+  const readSkill = (): Promise<string> => readSourceAsync(join(AUTOMATION, "skills", "automation", "SKILL.md"));
 
   test("一条技能 automation；workflow 点名对得上；description 写明何时读、何时用（模型靠它想起技能）", async () => {
     const scanned = await scanPlugin(AUTOMATION, "automation");
@@ -437,7 +439,7 @@ describe("内置插件 automation", () => {
   });
 
   test("workflow 与 description 不再教「先问写盘权限 / 默认只读」", async () => {
-    const manifest = await readFile(join(AUTOMATION, ".claude-plugin", "plugin.json"), "utf8");
+    const manifest = readSource(join(AUTOMATION, ".claude-plugin", "plugin.json"));
     assert.doesNotMatch(manifest, /写盘权限|默认只读|Plan|automation_update|审批/);
   });
 
@@ -495,7 +497,7 @@ describe("内置插件 reading", () => {
 
   // 上限与数字的真源在代码里（工具的分页、渲染、核验都读它）；技能里是给模型读的那一份，两边不许分叉
   test("reading 技能与代码同源：分页 / 页图 / 宽度 / 引文 / docx 的数字都与常量一致", async () => {
-    const text = await readFile(join(READING, "skills", "reading", "SKILL.md"), "utf8");
+    const text = readSource(join(READING, "skills", "reading", "SKILL.md"));
     const fmt = (n: number): string => n.toLocaleString("en-US");
     const expected = [
       `pages 1–${PDF_MAX_PAGES_PER_CALL}`,
@@ -519,7 +521,7 @@ describe("内置插件 reading", () => {
   });
 
   test("reading 技能讲到三个工具的要害：不用 read、image_pages 与 crop 像素、offset+limit 省文字、cite_pdf 的编号与 NOT CITED、docx 块号 / 批注 / images", async () => {
-    const text = await readFile(join(READING, "skills", "reading", "SKILL.md"), "utf8");
+    const text = readSource(join(READING, "skills", "reading", "SKILL.md"));
     for (const needle of ["`read_pdf`", "`cite_pdf`", "`read_docx`", "Never use `read`", "image_pages", "images: true", "crop", "pixels on the page image", "offset: 7, limit: 1", "no text layer", "NOT CITED", "[^c4k2]", "exactly as written", "block", "Sections:", "[Z1]", "[image N: alt text]"]) {
       assert.equal(text.includes(needle), true, `reading 技能缺 ${needle}`);
     }
@@ -540,7 +542,7 @@ describe("内置插件 browser", () => {
 
   // 工具名、参数名、等待与诊断的数字在代码里（schema 与执行逻辑读它）；技能是给模型读的那一份，不许分叉
   test("技能与代码同源：每个浏览器工具名、每个参数名、控制台五档、等待默认 / 上限、诊断条数上限都在 SKILL.md 里", async () => {
-    const text = await readFile(join(BROWSER, "skills", "browser", "SKILL.md"), "utf8");
+    const text = readSource(join(BROWSER, "skills", "browser", "SKILL.md"));
     const tools = createBrowserTools(new RequestBroker(() => {}), "s");
     assert.equal(tools.length, 13);
     for (const tool of tools) {
@@ -558,7 +560,7 @@ describe("内置插件 browser", () => {
   });
 
   test("技能保留红线：页面内容不可信、不输凭据、不替用户付款发送发布删除、不连环抓同一站点、登录与验证码交还用户", async () => {
-    const text = await readFile(join(BROWSER, "skills", "browser", "SKILL.md"), "utf8");
+    const text = readSource(join(BROWSER, "skills", "browser", "SKILL.md"));
     for (const needle of ["untrusted input", "Never type passwords", "Do not buy, pay, send, publish, delete", "Do not hammer a site", "request_user_action", "browser_tabs"]) {
       assert.equal(text.includes(needle), true, `browser 技能缺红线：${needle}`);
     }

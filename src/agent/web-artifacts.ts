@@ -37,7 +37,7 @@
  * 纯注入设计：读盘经 ScanFs 注入，node --test 喂假目录树。
  */
 import { open, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import type { TurnDirectories } from "../shared/agent-ipc.ts";
 import { isMediaArtifactFile, isWebArtifactFile, OUTPUT_SCAN_SKIP_DIRS } from "../shared/files.ts";
 
@@ -221,10 +221,20 @@ export class ToolWindows {
 const OTHER_WRITES_KEEP_MS = 60 * 60 * 1000;
 const otherWrites = new Map<string, { sessionId: string; at: number }[]>();
 
+/**
+ * 登记表的键。登的一侧是 write / edit 工具解析出的路径（pi resolveToCwd，模型写的盘符与文件名大小写原样），
+ * 查的一侧是扫描拼的 join(根, readdir 名)（盘上的大小写）；Windows 上两者指同一个文件时可以只差大小写，
+ * 所以 win32 上两侧都 resolve 再转小写。
+ */
+export function otherWriteKey(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? win32.resolve(path).toLowerCase() : path;
+}
+
 export function noteSessionWrite(sessionId: string, path: string, at: number = Date.now()): void {
-  const list = otherWrites.get(path) ?? [];
+  const key = otherWriteKey(path);
+  const list = otherWrites.get(key) ?? [];
   list.push({ sessionId, at });
-  otherWrites.set(path, list.filter((entry) => at - entry.at <= OTHER_WRITES_KEEP_MS));
+  otherWrites.set(key, list.filter((entry) => at - entry.at <= OTHER_WRITES_KEEP_MS));
   if (otherWrites.size > 5000) {
     for (const [key, entries] of otherWrites) {
       if (entries.every((entry) => at - entry.at > OTHER_WRITES_KEEP_MS)) otherWrites.delete(key);
@@ -234,7 +244,7 @@ export function noteSessionWrite(sessionId: string, path: string, at: number = D
 
 /** 这条路径在 sinceMs 之后被**别的**会话写过吗（写过的一律不算这条会话的旁路产物）。 */
 export function writtenByOtherSession(sessionId: string, path: string, sinceMs: number): boolean {
-  return (otherWrites.get(path) ?? []).some((entry) => entry.sessionId !== sessionId && entry.at >= sinceMs);
+  return (otherWrites.get(otherWriteKey(path)) ?? []).some((entry) => entry.sessionId !== sessionId && entry.at >= sinceMs);
 }
 
 /** 测试用：清登记表。 */

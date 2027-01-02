@@ -12,6 +12,7 @@ import { zh } from "../../messages-zh.ts";
 import { askCardOf } from "./ask-orbita.ts";
 import { lineRowsOf } from "./lines-panel.ts";
 import { relayDraftWithSuggestions, relaySetupPlan, type RelaySetupPlan } from "./relay-setup.ts";
+import { childEnv, noPosixShell } from "../../../../shared/test-env.test-util.ts";
 import {
   EMPTY_RELAY_DRAFT,
   chooseRelaySide,
@@ -38,6 +39,7 @@ import {
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
 const COMPUTER: CloudComputer = { id: "lab-pc", name: "lab-pc", ssh: "dev@192.168.1.20", claudeConfigDir: null, me: null, roster: null };
+const OWN = { state: "known", ssh: COMPUTER.ssh } as const;
 const FILLED: CloudRelayDraft = { host: "relay.example.net", port: "2222", account: "orbita", sshPort: "" };
 const TARGET: RelayTunnelTarget = { relay: { host: "relay.example.net", port: 2222, account: "orbita" }, relaySshPort: 22, sshdPort: 22 };
 const RUNNING: RelayTunnelReport = { state: "running", target: TARGET, atBoot: true };
@@ -55,7 +57,7 @@ function page(change: Partial<RelayPageState> = {}): RelayPageState {
 }
 
 function planOf(state: RelayPageState, os: "linux" | "macos" = "linux"): RelaySetupPlan {
-  return relaySetupPlan(relayFactsOf(state, COMPUTER, os), en.cloud);
+  return relaySetupPlan(relayFactsOf(state, COMPUTER, os, OWN), en.cloud);
 }
 
 /** 页面上看到的：每一行的方块状态与右边那一句 */
@@ -267,21 +269,21 @@ describe("手动那几步（旧助手、装不了）", () => {
 
   it("回话填好了、只收钥匙：随时能试；在查、还收密码、回话没填好、已经轮到试一次时不另给", () => {
     const replied = { ...manual, draft: { ...FILLED, pastedKey: KEY, marks: { sent: true, replied: true } } };
-    const facts = relayFactsOf(replied, COMPUTER, "linux");
+    const facts = relayFactsOf(replied, COMPUTER, "linux", OWN);
     strictEqual(planOf(replied).current, "tunnel");
     strictEqual(manualTestShown(planOf(replied), facts), true);
     const unknown = { ...replied, auth: { state: "unknown" as const, detail: "x" } };
-    strictEqual(manualTestShown(planOf(unknown), relayFactsOf(unknown, COMPUTER, "linux")), false);
+    strictEqual(manualTestShown(planOf(unknown), relayFactsOf(unknown, COMPUTER, "linux", OWN)), false);
     const notReplied = { ...replied, draft: { ...replied.draft, marks: { sent: true } } };
-    strictEqual(manualTestShown(planOf(notReplied), relayFactsOf(notReplied, COMPUTER, "linux")), false);
+    strictEqual(manualTestShown(planOf(notReplied), relayFactsOf(notReplied, COMPUTER, "linux", OWN)), false);
     const ran = { ...replied, draft: { ...replied.draft, marks: { sent: true, replied: true, ranTunnel: true } } };
     strictEqual(planOf(ran).current, "line");
-    strictEqual(manualTestShown(planOf(ran), relayFactsOf(ran, COMPUTER, "linux")), false);
-    strictEqual(manualTestShown(planOf(page({ draft: sent(FILLED, { sent: true, replied: true }) })), relayFactsOf(page(), COMPUTER, "linux")), false);
+    strictEqual(manualTestShown(planOf(ran), relayFactsOf(ran, COMPUTER, "linux", OWN)), false);
+    strictEqual(manualTestShown(planOf(page({ draft: sent(FILLED, { sent: true, replied: true }) })), relayFactsOf(page(), COMPUTER, "linux", OWN)), false);
     strictEqual(shown(ran)[5], "tunnel:done You ran it");
   });
 
-  it("交给终端的转发命令是一行，写出来的服务文件与手抄的那份字节相同；装不了的那种只是那一行 ssh", { skip: process.platform === "win32" }, () => {
+  it("交给终端的转发命令是一行，写出来的服务文件与手抄的那份字节相同；装不了的那种只是那一行 ssh", { skip: noPosixShell() }, () => {
     const remote = relayTunnelRemote(TARGET, true);
     ok(remote !== null && !remote.includes("\n"));
     const printf = remote.split(" && ").find((part) => part.startsWith("printf"));
@@ -289,7 +291,7 @@ describe("手动那几步（旧助手、装不了）", () => {
     const dir = mkdtempSync(join(tmpdir(), "relay-unit-"));
     try {
       const out = join(dir, "unit");
-      const ran = spawnSync("sh", ["-c", printf.replace("~/.config/systemd/user/orbita-relay.service", out)], { encoding: "utf8" });
+      const ran = spawnSync("sh", ["-c", printf.replace("~/.config/systemd/user/orbita-relay.service", `'${out.replace(/'/g, "'\\''")}'`)], { encoding: "utf8", env: childEnv() });
       strictEqual(ran.status, 0, ran.stderr);
       strictEqual(readFileSync(out, "utf8"), `${relayTunnelUnit(TARGET) ?? ""}\n`);
     } finally {
@@ -300,15 +302,15 @@ describe("手动那几步（旧助手、装不了）", () => {
   });
 
   it("整套（带开机自起）只在旧助手、Linux、没报装不了时给；装不了与不是 Linux 只给那一行", () => {
-    const facts = relayFactsOf(manual, COMPUTER, "linux");
+    const facts = relayFactsOf(manual, COMPUTER, "linux", OWN);
     strictEqual(tunnelSystemdOf(planOf(manual), facts), true);
-    const mac = relayFactsOf(manual, COMPUTER, "macos");
+    const mac = relayFactsOf(manual, COMPUTER, "macos", OWN);
     strictEqual(tunnelSystemdOf(relaySetupPlan(mac, en.cloud), mac), false);
     const unsupported = page({ tunnel: { state: "report", tunnel: { state: "unsupported", reason: "no-user-manager", detail: "x" } } });
-    const uf = relayFactsOf(unsupported, COMPUTER, "linux");
+    const uf = relayFactsOf(unsupported, COMPUTER, "linux", OWN);
     strictEqual(tunnelSystemdOf(relaySetupPlan(uf, en.cloud), uf), false);
     const oldUnsupported = page({ key: { state: "unavailable" }, tunnel: { state: "report", tunnel: { state: "unsupported", reason: "no-user-manager", detail: "x" } } });
-    const of = relayFactsOf(oldUnsupported, COMPUTER, "linux");
+    const of = relayFactsOf(oldUnsupported, COMPUTER, "linux", OWN);
     const plan = relaySetupPlan(of, en.cloud);
     strictEqual(plan.mode, "manual");
     strictEqual(tunnelSystemdOf(plan, of), false);
@@ -475,7 +477,7 @@ describe("中转站那头自己配：填的、选的存下来，换一边不丢"
     const manual = page({ key: { state: "unavailable" }, draft: { ...SELF, pastedKey: KEY } });
     deepStrictEqual(planOf(manual).steps.map((step) => step.id), ["password", "key", "side", "prepare", "tunnel", "line"]);
     const ready = { ...manual, draft: { ...manual.draft, marks: { prepared: true } } };
-    strictEqual(manualTestShown(planOf(ready), relayFactsOf(ready, COMPUTER, "linux")), true);
+    strictEqual(manualTestShown(planOf(ready), relayFactsOf(ready, COMPUTER, "linux", OWN)), true);
   });
 });
 

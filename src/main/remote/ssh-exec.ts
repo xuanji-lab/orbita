@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { RemoteOfflineReason } from "../../shared/remote-sessions.ts";
 import { parseSshAddress, sshLogin, type CloudUnreachable } from "../../shared/remote-setup.ts";
+import { INTERCONNECT_OFF_DETAIL, isSshProgram, sshAllowed } from "./interconnect-switch.ts";
 import { ownSshKeyPath, sshIdentityArgs } from "./ssh-identity.ts";
 
 export interface SshExecRequest {
@@ -191,6 +192,10 @@ export function createSystemSshExecutor(options?: { controlDir?: string | null; 
   if (controlDir !== null) mkdirSync(controlDir, { recursive: true, mode: 0o700 });
   return (request) =>
     new Promise<SshExecResult>((resolve) => {
+      if (!sshAllowed()) {
+        resolve({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: INTERCONNECT_OFF_DETAIL });
+        return;
+      }
       const routed = route(request.target);
       const controlPath = controlDir === null ? null : controlSocketPath(routedSocketKey(routed.target, routed.options), controlDir);
       const child = spawn("ssh", [...routed.options, ...buildSshArgs(routed.target, controlPath, request.connectTimeoutS), request.command], {
@@ -321,6 +326,10 @@ export function spawnLineStream(
   options: SpawnOptions,
   request: Pick<SshStreamRequest, "onLine" | "onExit" | "stdin">,
 ): SshDuplex {
+  if (isSshProgram(file) && !sshAllowed()) {
+    queueMicrotask(() => request.onExit({ code: null, signal: null, stderr: "", spawnError: INTERCONNECT_OFF_DETAIL, killed: false }));
+    return { kill: () => undefined, write: () => undefined };
+  }
   installExitHook();
   let killed = false;
   let exited = false;

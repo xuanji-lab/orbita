@@ -6,6 +6,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { DocxAgentEditRequest, DocxAnchor, DocxAnchorTable, DocxEditOutcome } from "../shared/docx.ts";
 import type { FileRoot } from "../shared/files.ts";
 import { isInside } from "../main/path-boundary.ts";
+import { oneLineName } from "../shared/name-chars.ts";
 import type { RequestBroker } from "./request-broker.ts";
 import { imageMimeOf, shrinkIfNeeded } from "./image-tools.ts";
 
@@ -587,7 +588,7 @@ export function createDocxTools(
       const totalChars = markdowns.reduce((sum, text) => sum + text.length, 0);
 
       // 空文档：如实返回空体（docx 没有 pdf 扫描件那种「唯一可看的东西在别处」的场景）
-      const title = (await coreTitle(buffer)) || outlineOf(blocks)[0]?.text || basename(pathRaw);
+      const title = oneLineName((await coreTitle(buffer)) || outlineOf(blocks)[0]?.text || basename(pathRaw));
       if (blocks.length === 0) {
         return {
           content: [{ type: "text", text: `[Word document: ${title}. The document has no readable content.]` }],
@@ -662,7 +663,7 @@ export function createDocxTools(
 
       const outline = outlineOf(blocks);
       const outlineLine =
-        outline.length > 0 ? ` Sections: ${outline.map((s) => `${s.text} (block ${s.block})`).join("; ")}.` : "";
+        outline.length > 0 ? ` Sections: ${outline.map((s) => `${oneLineName(s.text)} (block ${s.block})`).join("; ")}.` : "";
 
       const header =
         `[Word document: ${title}. ${blocks.length} blocks, ${totalChars} chars. Showing blocks ${first}-${last}` +

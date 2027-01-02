@@ -7,6 +7,7 @@
  */
 import { spawn } from "node:child_process";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLineName, oneRow } from "../shared/name-chars.ts";
 import {
   LINKED_SUB_MAX_RUNNING,
   LINKED_SUB_TOOL,
@@ -35,7 +36,10 @@ export type SubStartOutcome = { ok: true; sessionId: string; turnId: string } | 
 
 export type SubTurnState = { done: false } | { done: true; state: Exclude<LinkedSubState, "running">; text: string };
 
-/** 经助手起、查、停；真的那份见 helperSubStarter */
+/** 助手答了、而且答的是错（不是没答上）：再问也是一样，等待到此为止 */
+export class SubStateRefused extends Error {}
+
+/** 经助手起、查、停；真的那份见 helperSubStarter。state 抛 SubStateRefused = 这一条再也查不到，别的错当一时没答上 */
 export interface SubStarter {
   start: (request: SubStartRequest) => Promise<SubStartOutcome>;
   state: (sessionId: string, turnId: string) => Promise<SubTurnState>;
@@ -98,12 +102,15 @@ export function linkedSubResultIsError(details: unknown): boolean {
   return card !== null && card.state !== "done";
 }
 
+/** 失败与被停时那边的原话（.err、is_error 的回答）只占一行、截到这么多字；做完了的回答原样多行 */
+const SUB_TEXT_MAX = 4000;
+
 function resultText(card: LinkedSubCard, text: string): string {
-  const who = `${AGENT_NAME[card.agent]}${card.model === undefined ? "" : `, ${card.model}`}`;
+  const who = `${AGENT_NAME[card.agent]}${card.model === undefined ? "" : `, ${oneLineName(card.model)}`}`;
   const id = `Sub-session ${card.sessionId} (${who})`;
   if (card.state === "done") return `${id} finished. Its final answer:\n\n${text === "" ? "(empty)" : text}`;
-  if (card.state === "stopped") return `${id} was stopped before it finished.${text === "" ? "" : `\n\n${text}`}`;
-  return `${id} failed: ${text === "" ? "it ended without an answer" : text}`;
+  if (card.state === "stopped") return `${id} was stopped before it finished.${text === "" ? "" : ` ${oneRow(text, SUB_TEXT_MAX)}`}`;
+  return `${id} failed: ${text === "" ? "it ended without an answer" : oneRow(text, SUB_TEXT_MAX)}`;
 }
 
 const sleep = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
@@ -123,7 +130,7 @@ export function createLinkedSubTools(input: { sub: RunnerSub; starter: SubStarte
   const offered = sub.agents
     .filter((agent) => agent.state !== "not-installed")
     .map((agent) => {
-      const models = agent.models.map((model) => (model.isDefault ? `${model.id} (its default)` : model.id)).join(", ");
+      const models = agent.models.map((model) => (model.isDefault ? `${oneLineName(model.id)} (its default)` : oneLineName(model.id))).join(", ");
       return `${AGENT_NAME[agent.id]} (agent "${agent.id}"${models === "" ? "" : `; models: ${models}`})`;
     })
     .join("; ");
@@ -173,7 +180,13 @@ export function createLinkedSubTools(input: { sub: RunnerSub; starter: SubStarte
           let turn: SubTurnState;
           try {
             turn = await starter.state(started.sessionId, started.turnId);
-          } catch {
+          } catch (error) {
+            if (error instanceof SubStateRefused) {
+              return finish(
+                "failed",
+                `Orbita can no longer follow it (${oneLineName(error.message)}). It may still be running; the user can see it in this session's sub-session column. Do not wait for it.`,
+              );
+            }
             turn = { done: false };
           }
           if (turn.done) return finish(turn.state, turn.text);
@@ -214,7 +227,7 @@ function callLocalHelper(sub: Pick<RunnerSub, "python" | "helper">, cmd: string,
 
 function failureText(reply: HelperReply): string {
   const message = reply.error?.message;
-  return typeof message === "string" && message !== "" ? message : "the helper refused";
+  return typeof message === "string" && message !== "" ? oneLineName(message) : "the helper refused";
 }
 
 /** 真的那份：同一台电脑上的助手（助手把自己的路径交给了执行器） */
@@ -240,7 +253,11 @@ export function helperSubStarter(sub: RunnerSub, parentId: string): SubStarter {
     },
     state: async (sessionId, turnId) => {
       const reply = await callLocalHelper(sub, "sub-state", { parentId, sessionId, turnId });
-      if (!reply.ok) throw new Error(failureText(reply));
+      if (!reply.ok) {
+        // internal = 助手自己出了没想到的错（多半一时的），照旧再问
+        if (reply.error?.code === "internal") throw new Error(failureText(reply));
+        throw new SubStateRefused(failureText(reply));
+      }
       const data = reply.data;
       if (typeof data !== "object" || data === null || Reflect.get(data, "done") !== true) return { done: false };
       const state: unknown = Reflect.get(data, "state");

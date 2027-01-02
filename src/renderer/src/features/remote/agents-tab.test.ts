@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import { deepStrictEqual, equal, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import type { CloudProbe, CloudSignInFacts } from "../../../../shared/remote-setup.ts";
 import type { LinkedAgentId } from "../../../../shared/remote-agent.ts";
 import type { AgentUpdateRefusal, AgentUpdateState, AgentVersion } from "../../../../shared/remote-cli-agents.ts";
@@ -27,6 +26,7 @@ import { agentSignInRemote } from "./linked-agent.ts";
 import { onComputerAgents, openComputerAgents, takeComputerAgents } from "./agents-open.ts";
 import { runningTurnsOf, runningTurnsStore } from "./running-turns.ts";
 import { cardTabOf } from "./card-wall.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -346,23 +346,23 @@ describe("「登录」要不要先问", () => {
     ok(loginConfirmBody("codex", { name: "Kai" }, en).includes("Kai's sign-in"));
   });
 
-  it("登录开的终端：就是装完打开的那一个，Claude Code 带着不是默认的登录目录，退出后打出标记", () => {
-    equal(agentSignInRemote("claude-code", "/usr/bin/claude", `${HOME}/.claude`, HOME), "/usr/bin/claude; echo orbita-agent-install-$(echo done)");
-    equal(agentSignInRemote("claude-code", "/usr/bin/claude", "/srv/team claude", HOME), "CLAUDE_CONFIG_DIR='/srv/team claude' /usr/bin/claude; echo orbita-agent-install-$(echo done)");
-    equal(agentSignInRemote("codex", `${HOME}/.local/bin/codex`, "/srv/x", HOME), `${HOME}/.local/bin/codex; echo orbita-agent-install-$(echo done)`);
+  it("登录开的终端：就是装完打开的那一个，Claude Code 带着不是默认的登录目录，退出后打出标记；起不来（126 / 127）不打", () => {
+    equal(agentSignInRemote("claude-code", "/usr/bin/claude", `${HOME}/.claude`, HOME), "{ /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
+    equal(agentSignInRemote("claude-code", "/usr/bin/claude", "/srv/team claude", HOME), "{ CLAUDE_CONFIG_DIR='/srv/team claude' /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
+    equal(agentSignInRemote("codex", `${HOME}/.local/bin/codex`, "/srv/x", HOME), `{ ${HOME}/.local/bin/codex || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)`);
     deepStrictEqual((["claude-code", "codex", "kimi", "antigravity"] as const).map(agentCommandOf), ["claude", "codex", "kimi", "agy"]);
     equal(
       agentSignInRemote("claude-code", "/usr/bin/claude", null, HOME, zh.cloud.agentsTab.switchHint["claude-code"]),
-      "printf '%s\\n' '这台上已经有登录。进去以后输入 /login 换成你的。'; /usr/bin/claude; echo orbita-agent-install-$(echo done)",
+      "printf '%s\\n' '这台上已经有登录。进去以后输入 /login 换成你的。'; { /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)",
     );
-    equal(agentSignInRemote("claude-code", "/usr/bin/claude", null, HOME, "it's"), "printf '%s\\n' 'it'\\''s'; /usr/bin/claude; echo orbita-agent-install-$(echo done)");
+    equal(agentSignInRemote("claude-code", "/usr/bin/claude", null, HOME, "it's"), "printf '%s\\n' 'it'\\''s'; { /usr/bin/claude || case $? in 126|127) false ;; esac; } && echo orbita-agent-install-$(echo done) || echo orbita-agent-install-$(echo stopped)");
   });
 
   it("已经有人登录时终端里先说怎么换：只给认得命令的那一种（Claude Code 的 /login），别的不猜", () => {
     deepStrictEqual(Object.keys(zh.cloud.agentsTab.switchHint), ["claude-code"]);
     deepStrictEqual(Object.keys(en.cloud.agentsTab.switchHint), ["claude-code"]);
     ok(en.cloud.agentsTab.switchHint["claude-code"].includes("/login"));
-    const panel = readFileSync(new URL("./AgentsPanel.tsx", import.meta.url), "utf8");
+    const panel = readSource(new URL("./AgentsPanel.tsx", import.meta.url));
     ok(panel.includes('row.signIn.kind === "signed-out" || row.signIn.kind === "hidden" ? null'));
   });
 });
@@ -422,8 +422,8 @@ describe("从别处打开这一页", () => {
 });
 
 describe("页面：照卡上已有的行、键与样子", () => {
-  const panel = readFileSync(new URL("./AgentsPanel.tsx", import.meta.url), "utf8");
-  const page = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+  const panel = readSource(new URL("./AgentsPanel.tsx", import.meta.url));
+  const page = readSource(new URL("./CloudSettings.tsx", import.meta.url));
 
   it("每一行都是「从团队里去掉」那一种：cl-row，字在 cl-row-text，键在 cl-row-end；没有别的行", () => {
     ok(!panel.includes("DetailRow"));
@@ -458,13 +458,13 @@ describe("页面：照卡上已有的行、键与样子", () => {
   });
 
   it("「更新」的几个字叠在同一格，只露当前那个：键的宽度从一开始就是最宽的字", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     ok(/\.cl-agent-update > span \{\s*grid-area: 1 \/ 1;\s*visibility: hidden;\s*\}/.test(css));
     ok(/\.cl-agent-update > span\[data-shown\] \{\s*visibility: visible;\s*\}/.test(css));
   });
 
   it("「更新」不被 .pv-btn 的 inline-flex 盖掉（样式表先后不定）：两个类的规则把它排成一格、字居中、没有空隙", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const at = css.indexOf(".pv-btn.cl-agent-update {");
     ok(at >= 0);
     const rule = css.slice(at, css.indexOf("}", at));
@@ -473,22 +473,35 @@ describe("页面：照卡上已有的行、键与样子", () => {
   });
 
   it("选择器只列给它的那几种，三个一排，「装」在最后一排的右端", () => {
-    const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
-    ok(picker.includes("only.includes(choice.id)"));
+    const picker = readSource(new URL("./AgentPicker.tsx", import.meta.url));
+    ok(picker.includes("{ only: props.only }"));
+    ok(readSource(new URL("./agent-choices.ts", import.meta.url)).includes("only.includes(choice.id)"));
     ok(picker.includes("{index === rows.length - 1 &&"));
   });
 
   it("Orbita 没放成时「重试」「问璇玑」换到下一行，不把名字挤成一字一行", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     ok(/\.cl-row\[data-agent="orbita"\] > \.cl-row-text \{\s*flex-basis: 16em;/.test(css));
   });
 
-  it("电脑卡上那块「装哪种智能体」也是一条规矩：有 Orbita 那一行就不列 Orbita，进度与出错只在那一行上", () => {
-    const picker = readFileSync(new URL("./AgentPicker.tsx", import.meta.url), "utf8");
+  it("电脑卡上那块「装哪种智能体」也是一条规矩：Orbita 那一行就在眼前（开着「智能体」页）才不列 Orbita，进度与出错只在那一行上；别的页、加电脑的流程里看不到那一行，选择器自己说、自己重试", () => {
+    const settings = readSource(new URL("./CloudSettings.tsx", import.meta.url));
+    ok(/<AgentTeachStep [^>]*\borbitaRow=\{tab === "agents"\}[^>]*\/>/.test(settings), "电脑卡上那块只在开着「智能体」页时说有 Orbita 那一行");
+    ok(/\{tab === "agents" && \(\s*<AgentsPanel/.test(settings), "Orbita 那一行只在「智能体」页上");
+    const panel = readSource(new URL("./AgentsPanel.tsx", import.meta.url));
+    ok(/<AgentPicker[^>]*\n\s*orbitaRow\n/.test(panel), "「智能体」页里的选择器要说有 Orbita 那一行");
+    const join = readSource(new URL("./JoinCloudComputer.tsx", import.meta.url));
+    const flow = join.slice(join.indexOf("<AgentTeachStep"), join.indexOf("/>", join.indexOf("<AgentTeachStep")));
+    ok(!flow.includes("orbitaRow"), "加电脑的流程里没有 Orbita 那一行");
+    ok(join.includes("orbitaRow={props.orbitaRow === true}"));
+    const picker = readSource(new URL("./AgentPicker.tsx", import.meta.url));
     const body = picker.slice(picker.indexOf("export function AgentPicker("));
-    ok(/const orbitaRow = orbitaStateOf\(props\.probe, /.test(body));
-    ok(body.includes('!(orbitaRow && choice.id === "orbita")'));
-    ok(!body.includes("progressText(") && !body.includes("installFailedText("));
+    ok(body.includes("orbitaRow: props.orbitaRow === true"));
+    ok(/view\.orbita === "failed" && [^\n]*<StepSay bad>\{installFailedText\(install, computer, supply, t\)\}<\/StepSay>/.test(body), "没放成的原因在选择下面一行");
+    ok(/view\.orbita === "installing" && [^\n]*progressText\(install, computer, t\)/.test(body), "正在放的进度在选择下面一行");
+    ok(/const run = \(\): void => \{\s*if \(chosen === "orbita"\) \{\s*prepare\(\);/.test(body), "同一个「装」对 Orbita 就是再放一次");
+    ok(/disabled=\{!view\.install\.enabled\} onClick=\{run\}/.test(body));
+    ok(body.includes("onPick={(clicked) => setPicked(pickInView(view, clicked.id))}"), "点一下从眼前当选的那个算起（pickInView）");
   });
 
   it("跑完的更新在卡收起时才告诉主进程看过了", () => {

@@ -1,32 +1,92 @@
 import { parsePublicKey, parseSshAddress, sshLogin } from "../../../../shared/remote-setup.ts";
 import { sshIdentityArgs } from "../../../../shared/remote-ssh-identity.ts";
+import { fitsTerminalLines, stagedPathOf, type ShellKind } from "../terminal/terminal-input.ts";
 import { authorizeKeyCommand } from "./setup-guide.ts";
 
-export type ShellKind = "posix" | "powershell" | "cmd";
-
-export function shellKindOf(shell: string, platform: string): ShellKind {
-  const name = shell.trim().toLowerCase().replace(/\.exe$/, "");
-  if (name === "pwsh" || name === "powershell") return "powershell";
-  if (name === "cmd") return "cmd";
-  if (name === "") return platform === "win32" ? "powershell" : "posix";
-  return "posix";
-}
+export { shellKindOf, type ShellKind } from "../terminal/terminal-input.ts";
 
 const POSIX_BARE = /^[A-Za-z0-9_@%+=:,./-]+$/;
-const POWERSHELL_BARE = /^[A-Za-z0-9_+=:,./-][A-Za-z0-9_@+=:,./-]*$/;
+/** 逗号在 PowerShell 里拼成数组；-- 是「参数到此为止」，交不交给外部程序各版本不一：这两样都引起来 */
+const POWERSHELL_BARE = /^(?:-[A-Za-z]+|[A-Za-z0-9_+=:./][A-Za-z0-9_@+=:./-]*)$/;
 const CMD_BARE = /^[A-Za-z0-9_@+=:,./-]+$/;
 
-/** PowerShell 的单引号里只有 '' 一种转义；cmd 的命令行上双引号和成对的 % 转义不了，只能不出命令 */
+function posixQuoted(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** PowerShell 把 ‘ ’ ‚ ‛ 也当单引号：哪一个都重一遍 */
+function powershellQuoted(value: string): string {
+  return `'${value.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+}
+
+/** PowerShell 的单引号里只有重一遍这一种转义；cmd 的命令行上双引号、成对的 % 与换行都转义不了，只能不出命令 */
 export function quoteArg(value: string, shell: ShellKind): string | null {
-  if (shell === "posix") return POSIX_BARE.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-  if (shell === "powershell") return POWERSHELL_BARE.test(value) ? value : `'${value.replace(/'/g, "''")}'`;
-  if (value.includes('"') || (value.match(/%/g) ?? []).length > 1) return null;
+  if (shell === "posix") return POSIX_BARE.test(value) ? value : posixQuoted(value);
+  if (shell === "powershell") return POWERSHELL_BARE.test(value) ? value : powershellQuoted(value);
+  if (value.includes('"') || /[\r\n]/.test(value) || (value.match(/%/g) ?? []).length > 1) return null;
   return CMD_BARE.test(value) ? value : `"${value}"`;
 }
 
+/** 折行时每一段引起来之后的字节数，远在 TERMINAL_LINE_MAX 之下：前面那一行（ssh 与目标）也放得下 */
+const PIECE_BYTES = 160;
+
+const encoder = new TextEncoder();
+
+function piecesOf(value: string, quote: (piece: string) => string): string[] {
+  const pieces: string[] = [];
+  let piece = "";
+  for (const char of value) {
+    if (piece !== "" && encoder.encode(quote(piece + char)).length > PIECE_BYTES) {
+      pieces.push(quote(piece));
+      piece = "";
+    }
+    piece += char;
+  }
+  pieces.push(quote(piece));
+  return pieces;
+}
+
+/**
+ * Windows 上 ssh.exe 的参数要经 PowerShell（5.1 与 7 的几种传参各不相同）或 cmd 拼成一行命令行、再由 C 运行库拆开：
+ * 双引号、控制字符、末尾的反斜杠、空参数，几种拼法拆回来不一样。哪个参数带了这几样就不出命令
+ */
+function portableArg(value: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return value !== "" && !/["\u0000-\u001f\u007f]/.test(value) && !value.endsWith("\\");
+}
+
+/**
+ * 放不进一行时、交给 POSIX 终端的那一行：最后一个参数在 $1 那个文件里，sh 读出来、删掉文件，再带着它 exec 原来那条命令。
+ * 由 sh 来读，本机的交互 shell 只要认单引号（fish、tcsh 也行）
+ */
+const STAGED_RUN = 'a=$(cat -- "$1") || exit; rm -f -- "$1"; shift; exec "$@" "$a"';
+
+/**
+ * 一行放得下就是一行。放不下时：
+ * - 正在交给 POSIX 终端：最后一个参数（总是交给那边跑的那一段）写进文件，这一行是 sh -c STAGED_RUN 文件 原来的命令；
+ * - 其余（PowerShell；POSIX 上画按钮、给人复制）：把最后一个参数切成几段、各自引起来，一段一行：
+ *   POSIX 用行尾的 \ 接行，相邻的引号段拼成同一个参数；PowerShell 用括号里的 + 接行。ssh 收到的参数一字不差。
+ * cmd 没有能接行的写法，放不下就不出命令。哪一行超过 TERMINAL_LINE_MAX、哪个参数或路径不是 portableArg、文件写不成，都不出命令
+ */
 function commandOf(args: readonly string[], shell: ShellKind): string | null {
+  if (!args.every(portableArg)) return null;
   const quoted = args.map((arg) => quoteArg(arg, shell));
-  return quoted.every((arg): arg is string => arg !== null) ? quoted.join(" ") : null;
+  if (!quoted.every((arg): arg is string => arg !== null)) return null;
+  const line = quoted.join(" ");
+  if (fitsTerminalLines(line)) return line;
+  if (shell === "cmd") return null;
+  const staging = shell === "posix" ? stagedPathOf() : null;
+  if (staging !== null) {
+    const path = staging(args[args.length - 1] ?? "");
+    if (path === null || !portableArg(path)) return null;
+    const staged = ["sh", "-c", posixQuoted(STAGED_RUN), "sh", quoteArg(path, "posix"), ...quoted.slice(0, -1)].join(" ");
+    return fitsTerminalLines(staged) ? staged : null;
+  }
+  const head = quoted.slice(0, -1).join(" ");
+  const last = args[args.length - 1] ?? "";
+  const folded =
+    shell === "posix" ? `${head} \\\n${piecesOf(last, posixQuoted).join("\\\n")}` : `${head} (${piecesOf(last, powershellQuoted).join(" +\n")})`;
+  return fitsTerminalLines(folded) ? folded : null;
 }
 
 let ownKey: string | null = null;

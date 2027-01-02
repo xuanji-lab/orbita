@@ -9,6 +9,7 @@ import {
   parseMirrorFilesIndex,
   referenceVerdict,
   referredByLink,
+  sessionLinkKey,
 } from "./cloud-mirror.ts";
 import { isRemoteOutputDownloadArgs, isRemoteOutputDownloadIdArgs, isRemoteOutputRef, remoteOutputKindOf } from "./remote-outputs.ts";
 import { mergeOpenedRefs, OPENED_REFS_MAX, parseSessionMeta, type SessionMeta } from "./session.ts";
@@ -100,7 +101,7 @@ describe("会话 meta 的 openedRefs", () => {
 });
 
 describe("被引用而开给同伴（referredByLink / isReferableSession）", () => {
-  const links = [{ localWorkspaceId: WS1, linkId: L1, pendingUnlink: false }];
+  const links = [{ localWorkspaceId: WS1, linkId: L1, computerId: "c-test", cloudWorkspaceId: "cw-L1", pendingUnlink: false }];
 
   test("上传着的会话以 open 引用的、不在共享着的工作区里的根会话 → 随它那条关联上传", () => {
     const metas = [meta(A, WS1, { openedRefs: [B, C, D] }), meta(B, WS2), meta(C, null), meta(D, WS1)];
@@ -111,7 +112,7 @@ describe("被引用而开给同伴（referredByLink / isReferableSession）", ()
   test("引用者自己不上传（留在本地 / 不在共享着的工作区 / 关联在停止共享）→ 什么都不开", () => {
     assert.equal(referredByLink([meta(A, WS1, { openedRefs: [B], keepLocal: true }), meta(B, WS2)], links).size, 0);
     assert.equal(referredByLink([meta(A, WS2, { openedRefs: [B] }), meta(B, WS3)], links).size, 0);
-    assert.equal(referredByLink([meta(A, WS1, { openedRefs: [B] }), meta(B, WS2)], [{ localWorkspaceId: WS1, linkId: L1, pendingUnlink: true }]).size, 0);
+    assert.equal(referredByLink([meta(A, WS1, { openedRefs: [B] }), meta(B, WS2)], [{ localWorkspaceId: WS1, linkId: L1, computerId: "c-test", cloudWorkspaceId: "cw-L1", pendingUnlink: true }]).size, 0);
   });
 
   test("聊天作为引用者：放进这条关联的（sharedTo 对得上）才算在上传；作为被引用的：没放进任何关联的照开，收回过的不开", () => {
@@ -132,8 +133,8 @@ describe("被引用而开给同伴（referredByLink / isReferableSession）", ()
 
 describe("输入框里引用胶囊的判定（referenceVerdict）", () => {
   const links = [
-    { localWorkspaceId: WS1, linkId: L1, computerId: "gpubox", pendingUnlink: false },
-    { localWorkspaceId: WS3, linkId: L3, computerId: "labbox", pendingUnlink: false },
+    { localWorkspaceId: WS1, linkId: L1, cloudWorkspaceId: "cw-L1", computerId: "gpubox", pendingUnlink: false },
+    { localWorkspaceId: WS3, linkId: L3, cloudWorkspaceId: "cw-L3", computerId: "labbox", pendingUnlink: false },
   ];
   const verdict = (target: SessionMeta, metas: SessionMeta[] = [target], linkList = links): string =>
     referenceVerdict({ target, computerId: "gpubox", links: linkList, metas });
@@ -149,7 +150,7 @@ describe("输入框里引用胶囊的判定（referenceVerdict）", () => {
     assert.equal(verdict(meta(B, WS2, { keepLocal: true })), "kept-local");
     assert.equal(verdict(meta(B, WS3, { keepLocal: true })), "elsewhere");
     assert.equal(verdict(meta(B, WS2, { parentId: A })), "unavailable");
-    assert.equal(verdict(meta(B, WS1), [meta(B, WS1)], [{ localWorkspaceId: WS1, linkId: L1, computerId: "gpubox", pendingUnlink: true }]), "unavailable");
+    assert.equal(verdict(meta(B, WS1), [meta(B, WS1)], [{ localWorkspaceId: WS1, linkId: L1, cloudWorkspaceId: "cw-L1", computerId: "gpubox", pendingUnlink: true }]), "unavailable");
   });
 
   test("聊天：从没放进共享工作区的 → opens；用户收回过的（keepLocal）→ kept-local；放进同一台 → already、另一台 → elsewhere；放进去的关联已经换过 → 当没放进去", () => {
@@ -171,8 +172,8 @@ describe("输入框里引用胶囊的判定（referenceVerdict）", () => {
 
 describe("发送时主进程再判一次开给同伴的会话（openableOnSend）", () => {
   const links = [
-    { localWorkspaceId: WS1, linkId: L1, computerId: "gpubox", pendingUnlink: false },
-    { localWorkspaceId: WS3, linkId: L3, computerId: "labbox", pendingUnlink: false },
+    { localWorkspaceId: WS1, linkId: L1, cloudWorkspaceId: "cw-L1", computerId: "gpubox", pendingUnlink: false },
+    { localWorkspaceId: WS3, linkId: L3, cloudWorkspaceId: "cw-L3", computerId: "labbox", pendingUnlink: false },
   ];
   const E = "eeeeeeee-5555-4555-8555-555555555555";
   const writing = meta(A, WS1);
@@ -188,8 +189,11 @@ describe("发送时主进程再判一次开给同伴的会话（openableOnSend�
     assert.deepEqual(openableOnSend({ writing: meta(A, WS1, { keepLocal: true }), ids, links, metas }), { open: [], unkeep: [] });
     assert.deepEqual(openableOnSend({ writing: meta(A, WS2), ids, links, metas }), { open: [], unkeep: [] });
     assert.deepEqual(openableOnSend({ writing: meta(A, WS1, { parentId: D }), ids, links, metas }), { open: [], unkeep: [] });
-    assert.deepEqual(openableOnSend({ writing, ids, links: [{ localWorkspaceId: WS1, linkId: L1, computerId: "gpubox", pendingUnlink: true }], metas }), { open: [], unkeep: [] });
+    assert.deepEqual(openableOnSend({ writing, ids, links: [{ localWorkspaceId: WS1, linkId: L1, cloudWorkspaceId: "cw-L1", computerId: "gpubox", pendingUnlink: true }], metas }), { open: [], unkeep: [] });
     assert.deepEqual(openableOnSend({ writing: null, ids, links, metas }), { open: [], unkeep: [] });
+    const single = [{ localWorkspaceId: sessionLinkKey(A), linkId: "lk-00000000000000ee", cloudWorkspaceId: "cw-lk-00000000000000ee", computerId: "gpubox", pendingUnlink: false }];
+    assert.deepEqual(openableOnSend({ writing: meta(A, WS2), ids, links: single, metas }).open, [B, C], "单独共享着的：开");
+    assert.deepEqual(openableOnSend({ writing: meta(A, WS2, { keepLocal: true }), ids, links: single, metas }), { open: [], unkeep: [] }, "单独共享过、又设成留在本地：不开");
   });
 
   test("写的是放进共享工作区的聊天：放进去的那次关联还在才开；关联换过（linkId 对不上）或收回了 → 什么都不开", () => {

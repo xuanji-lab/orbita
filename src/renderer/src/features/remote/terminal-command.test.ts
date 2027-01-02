@@ -7,6 +7,7 @@ import { authorizeKeyCommand } from "./setup-guide.ts";
 import { relayPrepareCommand } from "./relay-prepare.ts";
 import { teamAccountCommand } from "./team-account.ts";
 import { claudeLoginRemote, passwordKeyCommand, quoteArg, setTerminalOwnKey, shellKindOf, sshSessionCommand } from "./terminal-command.ts";
+import { childEnv, noPosixShell } from "../../../../shared/test-env.test-util.ts";
 
 function field(bytes: Buffer): Buffer {
   const length = Buffer.alloc(4);
@@ -23,7 +24,7 @@ function edLine(comment = ""): string {
 /** 真让 sh 读这一行，看 ssh 会收到哪几个参数（把开头的 ssh 换成打印参数） */
 function posixArgs(command: string): string[] {
   ok(command.startsWith("ssh "), command);
-  const run = spawnSync("sh", ["-c", `set -- ${command.slice(4)}; printf '%s\\0' "$@"`], { encoding: "utf8" });
+  const run = spawnSync("sh", ["-c", `set -- ${command.slice(4)}; printf '%s\\0' "$@"`], { encoding: "utf8", env: childEnv() });
   strictEqual(run.status, 0, run.stderr);
   return run.stdout.split("\0").slice(0, -1);
 }
@@ -45,13 +46,17 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(quoteArg("a b", "powershell"), "'a b'");
     strictEqual(quoteArg("it's", "powershell"), "'it''s'");
     strictEqual(quoteArg("@splat", "powershell"), "'@splat'");
+    strictEqual(quoteArg("--", "powershell"), "'--'");
+    strictEqual(quoteArg("-t", "powershell"), "-t");
+    strictEqual(quoteArg("a,b", "powershell"), "'a,b'");
+    strictEqual(quoteArg("it’s ‘x‛ ‚y", "powershell"), "'it’’s ‘‘x‛‛ ‚‚y'");
     strictEqual(quoteArg("a b", "cmd"), '"a b"');
     strictEqual(quoteArg('say "hi"', "cmd"), null);
     strictEqual(quoteArg("%PATH%", "cmd"), null);
     strictEqual(quoteArg("printf '%s'", "cmd"), `"printf '%s'"`);
   });
 
-  it("输密码加公钥：端口拆成 -p，目标在 -- 后面，远端是 authorizeKeyCommand 那一段，POSIX shell 读出来一字不差", { skip: process.platform === "win32" }, () => {
+  it("输密码加公钥：端口拆成 -p，目标在 -- 后面，远端是 authorizeKeyCommand 那一段，POSIX shell 读出来一字不差", { skip: noPosixShell() }, () => {
     const key = edLine("me@laptop");
     const parsed = parsePublicKey(key);
     ok(parsed.ok);
@@ -68,8 +73,15 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     const parsed = parsePublicKey(key);
     ok(parsed.ok);
     const remote = authorizeKeyCommand(parsed);
-    strictEqual(passwordKeyCommand("dev@host:2201", key, "powershell"), `ssh -p 2201 -- dev@host '${remote.replace(/'/g, "''")}'`);
+    strictEqual(passwordKeyCommand("dev@host:2201", key, "powershell"), `ssh -p 2201 '--' dev@host '${remote.replace(/'/g, "''")}'`);
     strictEqual(passwordKeyCommand("dev@host", key, "cmd"), `ssh -- dev@host "${remote}"`);
+  });
+
+  it("交给 ssh 的参数带双引号、控制字符、末尾的反斜杠，或是空的：哪一种 shell 都不出命令", () => {
+    for (const remote of ['echo "hi"', "a\nb", "a\tb", "ls C:\\", ""]) {
+      for (const shell of ["posix", "powershell", "cmd"] as const) strictEqual(sshSessionCommand("dev@host", shell, remote), null, `${JSON.stringify(remote)} · ${shell}`);
+    }
+    strictEqual(sshSessionCommand("dev@host", "posix", "printf '%s\\n' a"), "ssh -t -- dev@host 'printf '\\''%s\\n'\\'' a'");
   });
 
   it("地址或公钥不合格：不出命令", () => {
@@ -79,22 +91,22 @@ describe("终端里跑的 ssh 命令：按 shell 包引号", () => {
     strictEqual(passwordKeyCommand("dev@host", "-----BEGIN OPENSSH PRIVATE KEY-----", "posix"), null);
   });
 
-  it("连上去：-t，端口、目标；要先跑的一段原样作最后一个参数", { skip: process.platform === "win32" }, () => {
+  it("连上去：-t，端口、目标；要先跑的一段原样作最后一个参数", { skip: noPosixShell() }, () => {
     const shell = sshSessionCommand("dev@10.0.0.5:2201", "posix");
     ok(shell !== null);
     deepStrictEqual(posixArgs(shell), ["-t", "-p", "2201", "--", "dev@10.0.0.5"]);
     const login = sshSessionCommand("dev@host", "posix", claudeLoginRemote("/home/dev/.local/bin/claude", "/home/dev/.claude-work", "/home/dev"));
     ok(login !== null);
     deepStrictEqual(posixArgs(login), ["-t", "--", "dev@host", "CLAUDE_CONFIG_DIR=/home/dev/.claude-work /home/dev/.local/bin/claude"]);
-    strictEqual(sshSessionCommand("dev@host", "powershell", "claude"), "ssh -t -- dev@host claude");
+    strictEqual(sshSessionCommand("dev@host", "powershell", "claude"), "ssh -t '--' dev@host claude");
     strictEqual(sshSessionCommand("bad host", "posix"), null);
   });
 
-  it("那边的 Claude Code：默认登录目录不带 CLAUDE_CONFIG_DIR；路径里有空格、引号照样是一个词", { skip: process.platform === "win32" }, () => {
+  it("那边的 Claude Code：默认登录目录不带 CLAUDE_CONFIG_DIR；路径里有空格、引号照样是一个词", { skip: noPosixShell() }, () => {
     strictEqual(claudeLoginRemote("/usr/local/bin/claude", "/home/dev/.claude", "/home/dev"), "/usr/local/bin/claude");
     strictEqual(claudeLoginRemote("/usr/local/bin/claude", null, "/home/dev"), "/usr/local/bin/claude");
     strictEqual(claudeLoginRemote("/opt/my tools/claude", "/srv/it's/.claude", "/home/dev"), `CLAUDE_CONFIG_DIR='/srv/it'\\''s/.claude' '/opt/my tools/claude'`);
-    const run = spawnSync("sh", ["-c", `set -- ${claudeLoginRemote("/opt/my tools/claude", "/srv/it's/.claude", null)}; printf '%s\\0' "$@"`], { encoding: "utf8" });
+    const run = spawnSync("sh", ["-c", `set -- ${claudeLoginRemote("/opt/my tools/claude", "/srv/it's/.claude", null)}; printf '%s\\0' "$@"`], { encoding: "utf8", env: childEnv() });
     deepStrictEqual(run.stdout.split("\0").slice(0, -1), ["CLAUDE_CONFIG_DIR=/srv/it's/.claude", "/opt/my tools/claude"]);
   });
 
@@ -110,7 +122,7 @@ describe("开发版自己一把钥匙：交给终端的 ssh 也只用它", () =>
   const identity = ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"];
   afterEach(() => setTerminalOwnKey(null));
 
-  it("输密码加公钥、连上去：身份那一段在目标之前，带空格的路径是一个参数", { skip: process.platform === "win32" }, () => {
+  it("输密码加公钥、连上去：身份那一段在目标之前，带空格的路径是一个参数", { skip: noPosixShell() }, () => {
     setTerminalOwnKey(key);
     const pub = edLine();
     const parsed = parsePublicKey(pub);
@@ -121,11 +133,11 @@ describe("开发版自己一把钥匙：交给终端的 ssh 也只用它", () =>
     const session = sshSessionCommand("dev@host", "posix", "claude");
     ok(session !== null);
     deepStrictEqual(posixArgs(session), ["-t", ...identity, "--", "dev@host", "claude"]);
-    strictEqual(sshSessionCommand("dev@host", "powershell"), `ssh -t -i '${key}' -o IdentitiesOnly=yes -o IdentityAgent=none -- dev@host`);
+    strictEqual(sshSessionCommand("dev@host", "powershell"), `ssh -t -i '${key}' -o IdentitiesOnly=yes -o IdentityAgent=none '--' dev@host`);
     strictEqual(sshSessionCommand("dev@host", "cmd"), `ssh -t -i "${key}" -o IdentitiesOnly=yes -o IdentityAgent=none -- dev@host`);
   });
 
-  it("团队账号脚本与中转站准备经同一处，也带上", { skip: process.platform === "win32" }, () => {
+  it("团队账号脚本与中转站准备经同一处，也带上", { skip: noPosixShell() }, () => {
     setTerminalOwnKey(key);
     const team = teamAccountCommand({ user: "root", host: "box", port: null }, "true", "posix");
     ok(team !== null);

@@ -5,10 +5,10 @@
  * 这里就红。设置面两张页的版式（功能页是卡片墙、偏好页是设置行）也一并钉住。
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const read = (path: string): string => readSource(new URL(path, import.meta.url));
 
 const app = read("./App.tsx");
 const sidebar = read("./shell/Sidebar.tsx");
@@ -109,14 +109,16 @@ describe("论文、文档与演示、Office、浏览器", () => {
   it("新手引导里的「试一试」", () => {
     assert.match(onboarding, /\(page\.open === undefined \|\| docsSlidesOn\) && \(/);
   });
-  it("设置里 Word 导出与 Office 两节", () => {
-    assert.match(settingsView, /\{featureOn\(props\.settings, "paper"\) && <WordExportSettings/);
-    assert.match(settingsView, /\{featureOn\(props\.settings, "office"\) && <OfficeCliSection/);
+  it("设置 › Office 文件里 Word 导出与 Office 两节，各跟自己的开关", () => {
+    const officePage = read("./features/settings/OfficeFilesSettings.tsx");
+    assert.match(officePage, /officeTabGroups\(\{ paper: featureOn\(props\.settings, "paper"\), office: featureOn\(props\.settings, "office"\) \}\)/);
+    assert.match(officePage, /<WordExportSettings /);
+    assert.match(officePage, /<OfficeCliSection /);
   });
   it("右栏按开关过滤面板，设置导航按开关过滤页签", () => {
     assert.match(rightRail, /items\.filter\(\(item\) => !panelSwitchedOff\(item\.id, off\)\)/);
-    assert.match(sidebar, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, browser: browserOn \}\)/);
-    assert.match(settingsView, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, browser: browserOn \}\)/);
+    assert.match(sidebar, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, office: officeOn, browser: browserOn \}\)/);
+    assert.match(settingsView, /settingsTabShown\(tab\.id, \{ computerUse, paper: paperOn, office: officeOn, browser: browserOn \}\)/);
   });
   it("论文版式只在论文开着时可切", () => {
     assert.match(app, /\{\.\.\.\(paperOn \? \{ onTogglePaperLayout: togglePaperLayout \} : \{\}\)\}/);
@@ -147,7 +149,7 @@ describe("互联关了：入口照「没配互联」那样不出现，设置 ›
   const pluginsView = read("./features/plugins/PluginsView.tsx");
   const pluginDetail = read("./features/plugins/PluginDetail.tsx");
   it("侧栏、输入框、会话菜单读的快照关着时是 null；开着的远程会话与抽屉收起", () => {
-    assert.match(app, /const interconnectOn = featureOn\(settings, "interconnect"\);\s*const remoteSnapshot = interconnectOn \? syncedSnapshot : null;/);
+    assert.match(app, /const interconnectOn = featuresKnown && featureOn\(settings, "interconnect"\);\s*const remoteSnapshot = interconnectOn \? syncedSnapshot : null;/);
     gated(app, /if \(interconnectOn\) return;/, "setRemoteChat(null);\n    setDrawerReading(null);", 120);
   });
   it("共享着的工作区标记：关着时一个都不算", () => {

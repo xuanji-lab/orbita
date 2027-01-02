@@ -11,7 +11,6 @@ import { PanelButton } from "../../shell/RightPanel";
 import type { PluginDraftTarget } from "../plugins/plugin-draft.ts";
 import { MemoryLibraryView } from "../memory/MemoryLibraryView";
 import type { MemoryEntryView } from "@shared/memory";
-import type { OfficeStatus } from "@shared/office";
 import { PluginsView } from "../plugins/PluginsView.tsx";
 import { SETTINGS_TABS, settingsTabShown, type SettingsTab } from "./settings-tabs.ts";
 import type { ProviderDto } from "@shared/provider";
@@ -57,16 +56,16 @@ import { formatDay } from "./migration-groups.ts";
 import { MigrationView } from "./MigrationView";
 import { GuideSettings } from "./GuideSettings";
 import { PreferencesSettings } from "./PreferencesSettings";
+import { LayoutSettings } from "./LayoutSettings";
 import { FeaturesSettings, MemoryOffNotice } from "./FeaturesSettings";
 import { LatexSettings } from "./LatexSettings";
 import { SettingGroup, SettingRow } from "./SettingRow";
 import { MeGroup } from "./MeGroup";
-import { WordExportSettings } from "./WordExportSettings";
+import { OfficeFilesSettings } from "./OfficeFilesSettings";
 import { Segmented, SelectButton, Switch } from "./SettingControls";
 import { WallFactsMenu, WallGroupHead, WallSearch, WallToolbar } from "./WallToolbar";
 import { matchesQuery, panelUsageItems } from "./wall-toolbar.ts";
 import { UpdateCard } from "./UpdateCard";
-import { useChatStatusFlag } from "../context/chat-status-flag.ts";
 import { ProvidersView } from "./ProvidersView";
 import { ThemePicker } from "./ThemeCard";
 import { EXPERIMENTAL_FEATURES, pullRequestUrl, type ExperimentalFeature } from "../../experimental-features.ts";
@@ -156,11 +155,12 @@ export function SettingsView(props: {
    *  这里再拦一道是兼容盘上手改 settings.json 的情形——页头与内容各自退回通用页。 */
   const computerUse = props.settings.experimentalFeatures?.["computer-use"] === true;
   const paperOn = featureOn(props.settings, "paper");
+  const officeOn = featureOn(props.settings, "office");
   const browserOn = featureOn(props.settings, "browser");
   /** 这一页画控件还是警示卡：平台判定读 shared 的同一个谓词（与主进程 / agent 工具注册同源） */
   const cuPage = computerUsePage(api.platform);
   const active =
-    SETTINGS_TABS.find((tab) => tab.id === props.tab && settingsTabShown(tab.id, { computerUse, paper: paperOn, browser: browserOn })) ??
+    SETTINGS_TABS.find((tab) => tab.id === props.tab && settingsTabShown(tab.id, { computerUse, paper: paperOn, office: officeOn, browser: browserOn })) ??
     SETTINGS_TABS[0];
   /**
    * Migration 的状态（扫描结果、勾选、去向）**跨 tab 保留**：用户为了三步清单要跳去
@@ -244,6 +244,9 @@ export function SettingsView(props: {
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
           <PreferencesSettings settings={props.settings} workspaces={props.workspaces} onChange={props.onSettingsChange} />
         </div>
+      ) : props.tab === "layout" ? (
+        // 图选页铺满内容面、自带滚动区：页框与互联页同一个 .wall-page，左右边落在同一处
+        <LayoutSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "features" ? (
         <FeaturesSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "plugins" ? (
@@ -274,6 +277,10 @@ export function SettingsView(props: {
         />
       ) : props.tab === "latex" && paperOn ? (
         <LatexSettings onRepair={props.onRepairLatex} />
+      ) : props.tab === "office" && settingsTabShown("office", { computerUse, paper: paperOn, office: officeOn, browser: browserOn }) ? (
+        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
+          <OfficeFilesSettings settings={props.settings} onChange={props.onSettingsChange} />
+        </div>
       ) : props.tab === "experimental" ? (
         <ExperimentalSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "cloud" ? (
@@ -380,8 +387,6 @@ function General(props: {
   const pastedCollapse = props.settings.collapsePastedText ?? true;
   // 完成提示音：缺席 = 响（这个提醒的价值在人不在跟前时也成立；只管声音，卡片与未读不受它影响）
   const completionSound = props.settings.completionSound ?? true;
-  // 过程显示：缺席 = 一轮一行（2026-10-30）
-  const processView = props.settings.processView ?? "chapters";
 
   const catalog = useBuiltinCatalog();
   const usable = usableProviders(props.providers);
@@ -472,7 +477,6 @@ function General(props: {
             onChange={(language) => props.onChange({ language })}
           />
         </SettingRow>
-        <ChatStatusToggle />
         <SettingRow
           name={t.settings.galaxyTilt}
           info={t.settings.galaxyTiltInfo}
@@ -665,18 +669,6 @@ function General(props: {
             onChange={(next) => props.onChange({ planFirst: next })}
           />
         </SettingRow>
-        <SettingRow name={t.settings.processView} info={t.settings.processViewInfo}>
-          <Segmented
-            label={t.settings.processViewAria}
-            value={processView}
-            options={[
-              { value: "chapters" as const, label: t.settings.processViewChapters },
-              { value: "flat" as const, label: t.settings.processViewFlat },
-              { value: "steps" as const, label: t.settings.processViewSteps },
-            ]}
-            onChange={(next) => props.onChange({ processView: next })}
-          />
-        </SettingRow>
         <SettingRow
           name={t.settings.pastedCollapse}
           info={t.settings.pastedCollapseInfo}
@@ -699,13 +691,9 @@ function General(props: {
           />
         </SettingRow>
       </SettingGroup>
-      {/* Word 导出：pandoc 版本与学校模板（机器级，换项目不重选）。放在「智能体」之后、
-          「数据」之前——它调的是"agent 怎么写文件"，与上面的 agent 组同一层意思 */}
-      {featureOn(props.settings, "paper") && <WordExportSettings settings={props.settings} onChange={props.onChange} />}
       <SettingGroup label={t.settings.data}>
         <DataDirectoryRow />
       </SettingGroup>
-      {featureOn(props.settings, "office") && <OfficeCliSection settings={props.settings} onChange={props.onChange} />}
       {/* 「软件更新」殿后（2026-10-18 原型定稿）：关于这份安装的事实性信息，看完其余设置才关心它 */}
       <UpdateCard />
     </div>
@@ -797,70 +785,6 @@ function PanelUsageMenu() {
         since: t.settings.panelUsageSince(since.getMonth() + 1, since.getDate()),
       })}
     />
-  );
-}
-
-/**
- * Office 渲染（OfficeCLI）的设置区：一行状态 + 一行显式路径。
- *
- * 为什么值得两行设置：这台机器上找不到 OfficeCLI 时，用户手里唯一的出路是「我把它装在
- * 别处了」——没有这个输入框，他只能改 settings.json。状态行是**现探测**的（主进程验活
- * 缓存 + 「重新检测」强制重探），不是静态说明。
- */
-function OfficeCliSection(props: { settings: AppSettings; onChange: (patch: SettingsPatch) => void }) {
-  const t = useT();
-  const [status, setStatus] = useState<OfficeStatus | null>(null);
-  const [checking, setChecking] = useState(false);
-  const check = (force: boolean): void => {
-    setChecking(true);
-    void api.office
-      .status(force)
-      .then((next) => setStatus(next))
-      .catch(() => setStatus(null))
-      .finally(() => setChecking(false));
-  };
-  useEffect(() => {
-    check(false);
-    // 只在挂载时探一次；路径改动后由用户点「重新检测」（避免每敲一个字就 spawn 一次）
-  }, []);
-  return (
-    <SettingGroup label={t.settings.office.title}>
-      <SettingRow name={t.settings.office.cliPath} info={t.settings.office.cliPathInfo}>
-        <input
-          className="text-field voice-field"
-          style={{ width: "100%", maxWidth: 260, minWidth: 0 }}
-          value={props.settings.officeCliPath ?? ""}
-          placeholder="C:\Tools\officecli.exe"
-          spellCheck={false}
-          onChange={(event) => {
-            const value = event.target.value.trim();
-            props.onChange(value === "" ? { officeCliPath: "" } : { officeCliPath: value });
-          }}
-          onBlur={() => check(true)}
-        />
-      </SettingRow>
-      {/* 状态是「这次探测的结果」，不是说明：放在名字下面那一列（note），右列只留按钮。
-          放进右列的话，窄设置面板里一段长路径会把按钮挤成一列竖字（真机验收抓到） */}
-      <SettingRow
-        name={t.settings.office.status}
-        note={
-          <span className="set-row-desc" title={status?.bin ?? undefined}>
-            {checking
-              ? t.settings.office.checking
-              : status === null
-                ? t.settings.office.missing
-                : status.available
-                  ? `${t.settings.office.ready(status.version ?? "", status.source ?? "")}${status.bin === null ? "" : ` · ${status.bin}`}`
-                  : t.settings.office.missing}
-          </span>
-        }
-      >
-        <PanelButton onClick={() => check(true)}>
-          <Icon name="refresh-cw" size={13} spin={checking} />
-          {t.settings.office.recheck}
-        </PanelButton>
-      </SettingRow>
-    </SettingGroup>
   );
 }
 
@@ -2054,17 +1978,6 @@ function DataDirectoryRow() {
           <Icon name="folder" size={14} /> {t.settings.reveal}
         </PanelButton>
       </span>
-    </SettingRow>
-  );
-}
-
-/** 「状态」卡的原型开关（关 = 改前，#522 现状）：存在 localStorage，不进设置文件 */
-function ChatStatusToggle() {
-  const t = useT();
-  const [on, setOn] = useChatStatusFlag();
-  return (
-    <SettingRow name={t.chatStatus.toggleName} info={t.chatStatus.toggleInfo}>
-      <Switch label={t.chatStatus.toggleName} checked={on} onChange={setOn} />
     </SettingRow>
   );
 }

@@ -19,6 +19,13 @@ import {
   type TeamRole,
 } from "../../../../shared/remote-team.ts";
 
+/** 一台电脑上改了一半的团队记录文件（files 是显示用的 ~/ 路径） */
+export interface HalfChangedLine {
+  computerId: string;
+  computer: string;
+  files: string[];
+}
+
 export interface PendingLine {
   personId: string;
   name: string;
@@ -32,7 +39,8 @@ export interface PendingLine {
  * - noComputer：还没有电脑时那一句；
  * - removeComputer：电脑展开后那一行去掉它——管理员去掉的是整个团队的（team），
  *   升级后还没连上过的那台照旧只从本机去掉（local），其余的人没有这一行；
- * - pending：还没删干净的移除，一人一句
+ * - pending：还没删干净的移除，一人一句；
+ * - halfChanged：团队记录在那台上只改了一半的电脑，一台一句
  */
 export interface TeamBlockView {
   invite: boolean;
@@ -40,6 +48,7 @@ export interface TeamBlockView {
   noComputer: boolean;
   removeComputer: "team" | "local" | null;
   pending: PendingLine[];
+  halfChanged: HalfChangedLine[];
   /** 管理员才能改团队名；升级后还没连上过的团队先不改 */
   rename: boolean;
 }
@@ -52,6 +61,9 @@ export function teamBlockOf(team: CloudTeam): TeamBlockView {
     noComputer: team.computers.length === 0,
     removeComputer: team.provisional === true ? "local" : powers.mayManage ? "team" : null,
     pending: pendingRemovals(team).map((removal) => ({ personId: removal.personId, name: removal.name, computers: removal.computers.map((computer) => computer.name) })),
+    halfChanged: team.computers.flatMap((computer) =>
+      computer.halfChanged === undefined || computer.halfChanged.length === 0 ? [] : [{ computerId: computer.id, computer: computer.name, files: computer.halfChanged }],
+    ),
     rename: powers.mayManage && team.provisional !== true,
   };
 }

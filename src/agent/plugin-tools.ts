@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
+import { oneLineName, oneLinePath } from "../shared/name-chars.ts";
 import type { PluginAgentInstallOutcome, PluginAgentListOutcome, PluginAgentPreviewOutcome, PluginInstallRow } from "../shared/plugin.ts";
 import type { BoardSkippedCard, PluginBoardOutcome, PluginBoardResult } from "../shared/plugin-board.ts";
 
@@ -179,7 +180,7 @@ export function createPluginTools(broker: RequestBroker, sessionId: string): Too
 const FIXABLE_SKIPS: ReadonlySet<BoardSkippedCard["reason"]> = new Set(["unknown-card", "template", "data"]);
 
 function skipLines(skipped: readonly BoardSkippedCard[]): string {
-  return skipped.map((skip) => `${skip.id}: ${skip.reason}${skip.detail === "" ? "" : ` (${skip.detail})`}`).join("\n- ");
+  return skipped.map((skip) => `${skip.id}: ${skip.reason}${skip.detail === "" ? "" : ` (${oneLineName(skip.detail)})`}`).join("\n- ");
 }
 
 /**
@@ -188,7 +189,7 @@ function skipLines(skipped: readonly BoardSkippedCard[]): string {
  */
 export function boardFailure(board: PluginBoardResult): string | null {
   if (board.cards.length > 0) return null;
-  const head = `show_plugin_board drew no cards for "${board.displayName}" (${board.plugin}${board.source === "draft" ? ", draft" : ""}).`;
+  const head = `show_plugin_board drew no cards for "${oneLineName(board.displayName)}" (${oneLineName(board.plugin)}${board.source === "draft" ? ", draft" : ""}).`;
   if (board.skipped.length === 0) {
     return `${head} The plugin declares no board cards. Add cards under orbita.board.cards in its manifest (id, title, size, template, data), then call show_plugin_board again.`;
   }
@@ -208,7 +209,7 @@ export function describeBoard(board: PluginBoardResult): string {
   const lines: string[] = [];
   const n = board.cards.length;
   lines.push(
-    `Shown ${n} card${n === 1 ? "" : "s"} of "${board.displayName}" (${board.plugin}${board.source === "draft" ? ", draft" : ""}) in the conversation; tuned=${board.tuned}.`,
+    `Shown ${n} card${n === 1 ? "" : "s"} of "${oneLineName(board.displayName)}" (${oneLineName(board.plugin)}${board.source === "draft" ? ", draft" : ""}) in the conversation; tuned=${board.tuned}.`,
   );
   const samples = [...new Set(board.cards.filter((card) => card.usingSample).map((card) => card.id))];
   if (samples.length > 0) lines.push(`Showing SAMPLE data (the data file is missing or empty): ${samples.join(", ")}.`);
@@ -248,22 +249,22 @@ export function describeInstalled(outcome: Extract<PluginAgentInstallOutcome, { 
   const brings = parts.length > 0 ? ` (${parts.join("; ")})` : "";
   if (outcome.kind === "pending") {
     return (
-      `Not installed yet: "${outcome.name}"${brings} was NOT installed because ${pendingReason(outcome.row.reason)}. ` +
+      `Not installed yet: "${oneLineName(outcome.name)}"${brings} was NOT installed because ${pendingReason(outcome.row.reason)}. ` +
       `A line with [Install] and [Details] is now in the conversation for ${where}. ` +
       "End your turn now: tell the user in one short sentence that the line is waiting for their click (they can click it any time, also later). " +
       "Do not repeat the command or the reason (the line already shows them), do not call install_plugin again for this folder unless you changed it, " +
       "and do not ask the same question in prose."
     );
   }
-  const data = outcome.dataDir === "" ? "" : ` Plugin data folder: ${outcome.dataDir} (actions the user triggers in the plugin's board are appended to actions.jsonl there).`;
+  const data = outcome.dataDir === "" ? "" : ` Plugin data folder: ${oneLinePath(outcome.dataDir)} (actions the user triggers in the plugin's board are appended to actions.jsonl there).`;
   if (outcome.kind === "already") {
     return (
-      `Plugin "${outcome.name}" is already installed from this folder${brings}; nothing new was shown. ` +
+      `Plugin "${oneLineName(outcome.name)}" is already installed from this folder${brings}; nothing new was shown. ` +
       `Your edits take effect on the next turn.${data}`
     );
   }
   return (
-    `Installed plugin "${outcome.name}" for ${where}${brings}. A line "Installed ${outcome.name}" with [Uninstall] is now in the conversation; do not repeat what it says. ` +
+    `Installed plugin "${oneLineName(outcome.name)}" for ${where}${brings}. A line "Installed ${oneLineName(outcome.name)}" with [Uninstall] is now in the conversation; do not repeat what it says. ` +
     `It is linked to its folder, so later edits take effect on the next turn; its skills are loaded from the next turn on, not in this one.${data}`
   );
 }
@@ -271,11 +272,11 @@ export function describeInstalled(outcome: Extract<PluginAgentInstallOutcome, { 
 /** preview_plugin 回给模型的话（纯函数，带测试）。 */
 export function describePreview(outcome: Extract<PluginAgentPreviewOutcome, { ok: true }>): string {
   const lines = [
-    `The right pane now shows the draft "${outcome.name}" (${outcome.path}). It re-reads the files by itself every few seconds; you do not need to call preview_plugin again after each edit.`,
+    `The right pane now shows the draft "${oneLineName(outcome.name)}" (${oneLinePath(outcome.path)}). It re-reads the files by itself every few seconds; you do not need to call preview_plugin again after each edit.`,
     outcome.skills.length > 0 ? `skills: ${outcome.skills.join(", ")}` : "skills: none yet",
     outcome.workflow.length > 0 ? `workflow: ${outcome.workflow.map((title, index) => `${index + 1}. ${title}`).join(" → ")}` : "workflow: not written yet",
     outcome.boardFiles.length > 0
-      ? `board files: ${outcome.boardFiles.map((file) => `${file.card === null ? "" : `${file.card}.`}${file.key} ${file.path}${file.exists ? "" : " (MISSING)"}`).join("; ")}`
+      ? `board files: ${outcome.boardFiles.map((file) => `${file.card === null ? "" : `${file.card}.`}${file.key} ${oneLinePath(file.path)}${file.exists ? "" : " (MISSING)"}`).join("; ")}`
       : "board files: none declared",
   ];
   if (outcome.installed) lines.push("A plugin with this name is already installed (you are editing it; the pane shows the draft folder).");
@@ -288,12 +289,12 @@ export function describePlugins(outcome: Extract<PluginAgentListOutcome, { ok: t
   if (outcome.plugins.length === 0) return "No plugins are enabled in this workspace.";
   return outcome.plugins
     .map((plugin) => {
-      const lines = [`- ${plugin.name}${plugin.origin === "builtin" ? " (built into Orbita)" : ""}: ${plugin.description || "(no description)"}`];
+      const lines = [`- ${oneLineName(plugin.name)}${plugin.origin === "builtin" ? " (built into Orbita)" : ""}: ${oneLineName(plugin.description) || "(no description)"}`];
       if (plugin.skills.length > 0) lines.push(`  skills: ${plugin.skills.join(", ")}`);
       if (plugin.mcp.length > 0) lines.push(`  MCP servers: ${plugin.mcp.join(", ")}`);
       if (plugin.workflow.length > 0) lines.push(`  workflow: ${plugin.workflow.map((title, index) => `${index + 1}. ${title}`).join(" → ")}`);
-      lines.push(`  folder: ${plugin.root}`);
-      if (plugin.dataDir !== "") lines.push(`  data folder: ${plugin.dataDir}`);
+      lines.push(`  folder: ${oneLinePath(plugin.root)}`);
+      if (plugin.dataDir !== "") lines.push(`  data folder: ${oneLinePath(plugin.dataDir)}`);
       return lines.join("\n");
     })
     .join("\n");

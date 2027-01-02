@@ -26,6 +26,15 @@ export interface StartTurnArgs {
   claudeConfigDir?: string | null;
   /** "agent" = 这一轮是我的 Orbita 智能体交来的（交接，shared/handoff.ts）：助手登记主人时另记一笔，列表据此标出来 */
   via?: "agent";
+  /** 这一次发送的 id（交接按它在账本里认出这一笔起的那一轮）：助手写进 start 行；老助手不认这个键，照常起 */
+  requestId?: string;
+}
+
+const REQUEST_ID = /^[0-9A-Za-z-]{8,64}$/;
+
+/** 形状不对就不带：带不上只是认不出那一轮，不该挡住这次发送 */
+export function requestIdArg(requestId: string | undefined): { requestId: string } | Record<string, never> {
+  return requestId !== undefined && REQUEST_ID.test(requestId) ? { requestId } : {};
 }
 
 export type StartTurnResult = { started: true; turnId: string } | { started: false; busy: RemoteAuthor | null };
@@ -44,6 +53,7 @@ export async function startTurn(exec: SshExecutor, target: string, args: StartTu
       claudeConfigDir: args.claudeConfigDir ?? undefined,
       identityId: args.identityId,
       ...(args.via === "agent" ? { via: "agent" } : {}),
+      ...requestIdArg(args.requestId),
     },
   };
   const helperPath = await ensureHelper(exec, target);
@@ -81,6 +91,11 @@ export async function stopTurn(
   const data = await callHelper<unknown>(exec, target, helperPath, payload);
   const stopped = typeof data === "object" && data !== null && Reflect.get(data, "stopped") === true;
   const reason = typeof data === "object" && data !== null ? Reflect.get(data, "reason") : null;
+  if (stopped && reason === "subs-unreadable") {
+    // 这一轮停了，它开的子会话一条没停：那边的名单读不出。界面暂不说，记一行
+    const detail = Reflect.get(data, "detail");
+    console.warn(`[remote] ${target} 上停了会话 ${args.sessionId} 的这一轮，但它的子会话名单读不出，子会话没停：${typeof detail === "string" ? detail : ""}`);
+  }
   return { stopped, reason: typeof reason === "string" ? reason : null };
 }
 
@@ -95,6 +110,8 @@ export interface TailTurnResult {
    */
   done: boolean;
   size: number;
+  /** 包装进程留下的「起不来」原话（.err）；没有是 null */
+  failed: string | null;
 }
 
 export async function tailTurn(
@@ -121,6 +138,7 @@ export async function tailTurn(
     offset,
     done: Reflect.get(data, "done") === true,
     size: typeof Reflect.get(data, "size") === "number" ? (Reflect.get(data, "size") as number) : 0,
+    failed: typeof Reflect.get(data, "failed") === "string" && Reflect.get(data, "failed") !== "" ? String(Reflect.get(data, "failed")).slice(0, 300) : null,
   };
 }
 
@@ -133,6 +151,8 @@ export type TurnOutcome =
       failure: { code: "auth" | "failed"; detail: string } | null;
       /** 这一轮最后的回答（stream-json 的 result 事件的正文）；没有 result 就结束了是 null */
       finalText: string | null;
+      /** 助手说这一轮没有输出文件：可能没起来，也可能包装进程刚在账本记了 start、还没写出它 */
+      noOutput?: true;
     }
   | { state: "unreachable"; detail: string };
 

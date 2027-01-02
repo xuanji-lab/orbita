@@ -296,17 +296,21 @@ export class PersonPictureStore {
     if (this.hosts.delete(hostId)) await this.changed();
   }
 
-  /** 出了错不往外抛：侧栏同步不因为图失败，下一次同步再来 */
-  async syncHost(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, rawPeople: unknown): Promise<void> {
+  /**
+   * 出了错不往外抛：侧栏同步不因为图失败，下一次同步再来。
+   * live = 互联此刻还开着：同步的半路关了，这一轮取回来的一样都不落盘（记录、缓存、本机的图），开回来下一轮再对
+   */
+  async syncHost(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, rawPeople: unknown, live: () => boolean = () => true): Promise<void> {
+    if (!live()) return;
     await this.load();
     const marks = parsePictureMarks(rawPeople);
     try {
-      await this.inMineTurn(() => this.reconcileMine(exec, host, helperPath, marks));
+      await this.inMineTurn(() => this.reconcileMine(exec, host, helperPath, marks, live));
     } catch (error) {
       console.warn(`[remote] ${host.name}：传头像没成：${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      await this.fetchOthers(exec, host, helperPath, marks);
+      await this.fetchOthers(exec, host, helperPath, marks, live);
     } catch (error) {
       console.warn(`[remote] ${host.name}：取同事的头像没成：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -319,13 +323,14 @@ export class PersonPictureStore {
     return next;
   }
 
-  private async syncedTo(hostId: string, mark: string | null): Promise<void> {
+  private async syncedTo(hostId: string, mark: string | null, live: () => boolean): Promise<void> {
     if (this.state.synced.has(hostId) && this.state.synced.get(hostId) === mark) return;
+    if (!live()) return;
     this.state.synced.set(hostId, mark);
     await this.saveState();
   }
 
-  private async reconcileMine(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, marks: readonly PictureMark[]): Promise<void> {
+  private async reconcileMine(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, marks: readonly PictureMark[], live: () => boolean): Promise<void> {
     if (host.me === null || this.unreadable !== null) return;
     const meId = host.me.id;
     const there = marks.find((mark) => mark.id === meId);
@@ -334,11 +339,11 @@ export class PersonPictureStore {
     const step = mineStepOf(local, { mark: there.picture, at: there.at }, this.state.synced.get(host.id));
     if (step === "agree") {
       this.refused.delete(host.id);
-      await this.syncedTo(host.id, there.picture);
+      await this.syncedTo(host.id, there.picture, live);
       return;
     }
     if (step === "adopt") {
-      await this.adoptMine(exec, host, helperPath, there);
+      await this.adoptMine(exec, host, helperPath, there, live);
       return;
     }
     const mine = this.mine;
@@ -359,11 +364,11 @@ export class PersonPictureStore {
       if (error instanceof HelperCallError) this.refused.set(host.id, attempt);
       throw error;
     }
-    await this.syncedTo(host.id, want);
+    await this.syncedTo(host.id, want, live);
   }
 
   /** 拿互联电脑上那一份当本机的；本机原来有图就先留一份在 previousPath，不悄悄丢掉 */
-  private async adoptMine(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, there: PictureMark): Promise<void> {
+  private async adoptMine(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, there: PictureMark, live: () => boolean): Promise<void> {
     const generation = this.generation;
     let bytes: Buffer | null = null;
     if (there.picture !== null) {
@@ -381,8 +386,10 @@ export class PersonPictureStore {
         return;
       }
     }
-    if (generation !== this.generation) return;
+    if (generation !== this.generation || !live()) return;
     if (this.mine !== null) await writeBytesAtomic(this.previousPath, this.mine.bytes);
+    // 留底之后、换本机的图之前再问一次；换了图，记录（saveState）跟着写，两样不分开
+    if (generation !== this.generation || !live()) return;
     if (bytes === null) {
       console.warn(`[remote] ${host.name}：另一台上按了「去掉」，本机的图也去掉${this.mine === null ? "" : "（原来那张留在 remote-picture.previous.bin）"}`);
       await rm(this.minePath, { force: true });
@@ -399,14 +406,16 @@ export class PersonPictureStore {
     this.refused.clear();
     this.missed.clear();
     await this.saveState();
+    if (!live()) return;
     this.deps.onChange?.(this.snapshot());
     this.deps.requestSync?.();
   }
 
-  private async fetchOthers(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, marks: readonly PictureMark[]): Promise<void> {
+  private async fetchOthers(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, marks: readonly PictureMark[], live: () => boolean): Promise<void> {
     const meId = host.me?.id ?? null;
-    const cache = this.hosts.get(host.id) ?? { name: host.name, people: new Map<string, Cached>() };
-    let dirty = !this.hosts.has(host.id) || cache.name !== host.name;
+    const known = this.hosts.get(host.id);
+    const cache: HostCache = { name: known?.name ?? host.name, people: new Map(known?.people ?? []) };
+    let dirty = known === undefined || cache.name !== host.name;
     cache.name = host.name;
     const wanted = new Map<string, string>();
     for (const mark of marks) {
@@ -439,6 +448,7 @@ export class PersonPictureStore {
       }
       dirty = true;
     }
+    if (!live()) return;
     this.hosts.set(host.id, cache);
     if (dirty) await this.changed();
   }

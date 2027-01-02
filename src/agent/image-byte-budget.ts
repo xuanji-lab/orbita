@@ -24,6 +24,7 @@
  */
 import { createHash } from "node:crypto";
 import type { ContextEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { oneLinePath } from "../shared/name-chars.ts";
 
 /** context 事件给到的消息形状（AgentMessage 的结构化子集，经 pi 的 structuredClone 到手） */
 export type ContextMessage = ContextEvent["messages"][number];
@@ -284,7 +285,7 @@ function placeholderOf(source: { source: string; path: string | null }, image: I
   const path = absolutePath ?? source.path;
   return path === null
     ? `[图片已省略（控制请求大小）：${source.source}${sizeText}；原图不可取回]`
-    : `[图片已省略（控制请求大小）：${source.source}${sizeText}，原图 ${path}；需要时用 read 工具重新查看]`;
+    : `[图片已省略（控制请求大小）：${source.source}${sizeText}，原图 ${oneLinePath(path)}；需要时用 read 工具重新查看]`;
 }
 
 /** utf8 字节数（JSON 里中文按 3 字节计，别用 length 数字符） */

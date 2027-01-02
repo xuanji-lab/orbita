@@ -22,9 +22,10 @@ import {
   type SentImage,
 } from "../../shared/prompt-images.ts";
 import { isNotFound } from "../fs-errors.ts";
+import { readStoreFile } from "../store-file.ts";
 import { forEachBufferLine, headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import { CitedPdfIndex } from "./cited-pdfs.ts";
-import { guardOf, parseGuard, sameGuard, withGuard, type GuardState } from "./meta-guard.ts";
+import { guardOf, parseGuard, sameGuard, withGuard, withGuardedFrom, type GuardState } from "./meta-guard.ts";
 import { EXTERNAL_FILE_COPY_MAX_BYTES, type PromptFileRef, type SentFileRef } from "../../shared/prompt-attachments.ts";
 import type { AgentStats, SessionWorkbenchStat } from "../../shared/agent-ipc.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
@@ -237,6 +238,10 @@ export class SessionStore {
   /** 每条会话 meta 旁的记录（meta-guard.ts）：启动读一次，之后只经 writeMeta / removeOne 改，读 meta 时不再读盘 */
   private readonly guards = new Map<string, GuardState>();
   private readonly guardsReady: Promise<void>;
+  /** guard 读不出来、meta 里又没写「留在本地」的会话：读出来的 keepLocal 是猜的，写 meta 时不当成值写回去 */
+  private readonly assumed = new Set<string>();
+  /** meta 文件在、却读不出来（坏 JSON、读不了、缺字段）的会话：不在 list() 里，但不是没有 */
+  private readonly unreadable = new Set<string>();
 
   /**
    * 每条会话的 meta 写入链（见 `queueMeta`）。会话删掉时清掉自己那条，
@@ -285,9 +290,12 @@ export class SessionStore {
       await Promise.all(
         ids.slice(start, start + META_READ_BATCH).map(async (id) => {
           try {
-            this.guards.set(id, parseGuard(JSON.parse(await readFile(this.guardPath(id), "utf8"))));
+            const read = await readStoreFile(this.guardPath(id));
+            if (read.state === "ok") this.guards.set(id, parseGuard(read.value));
+            else if (read.state === "damaged") this.guards.set(id, "unknown");
           } catch (cause) {
-            if (!isNotFound(cause)) this.guards.set(id, "unknown");
+            console.warn(`[session] ${id}${GUARD_SUFFIX} 读不出来，按「不知道」处理：不上传，也不因此删共享副本`, cause);
+            this.guards.set(id, "unknown");
           }
         }),
       );
@@ -321,11 +329,28 @@ export class SessionStore {
    * 装回旧版后新版聊过的会话会全部写不了文件。新版自己不读它（parseSessionMeta 不返回它，
    * 所以内存索引里也没有）；不再支持回滚到带权限档的版本时可连同类型字段一起删掉。
    */
-  private async writeMeta(meta: SessionMeta): Promise<void> {
+  private async writeMeta(input: SessionMeta, options: { decidedKeepLocal?: boolean } = {}): Promise<void> {
     await this.metaIndexReady;
+    const decided = options.decidedKeepLocal === true;
+    let meta = input;
+    if (this.guards.get(meta.id) === "unknown") {
+      const again = await this.rereadGuard(meta.id);
+      if (again === "unknown") {
+        await this.writeMetaGuardUnknown(meta, decided);
+        return;
+      }
+      // 读得出来了：同启动时读到它一样合并（猜的留在本地不算数），这一次用户亲手定的那项照用户的
+      const base = this.assumed.has(meta.id) && !decided ? { ...meta, keepLocal: undefined } : meta;
+      const merged = parseSessionMeta(withGuard(base, again ?? undefined));
+      meta = merged === null ? base : withGuardedFrom(base, merged);
+      if (decided) meta = { ...meta, keepLocal: input.keepLocal };
+      this.assumed.delete(meta.id);
+      if (again === null) this.guards.delete(meta.id);
+      else this.guards.set(meta.id, again);
+    }
     const guard = guardOf(meta);
     const known = this.guards.get(meta.id);
-    if (known === "unknown" || !sameGuard(known ?? null, guard)) {
+    if (!sameGuard(known === "unknown" ? null : (known ?? null), guard)) {
       if (guard === null) await rm(this.guardPath(meta.id), { force: true });
       else await writeJsonAtomic(this.guardPath(meta.id), guard);
       if (guard === null) this.guards.delete(meta.id);
@@ -340,6 +365,36 @@ export class SessionStore {
   }
 
   /**
+   * guard 读不出来：不写它（读得出来之前，它是 openedRefs 等几项唯一的出处）。留在本地是猜的就不写进 meta；
+   * 用户定过的（这一次亲手定的，或盘上 meta 本来就写着的）连 false 一起写下：读的时候它盖过猜的
+   */
+  private async writeMetaGuardUnknown(meta: SessionMeta, decided: boolean): Promise<void> {
+    if (decided) this.assumed.delete(meta.id);
+    const assumed = this.assumed.has(meta.id);
+    const { keepLocal: _inMemory, ...rest } = meta;
+    await writeJsonAtomic(this.metaPath(meta.id), { ...rest, ...(assumed ? {} : { keepLocal: meta.keepLocal === true }), mode: "skip" });
+    const normalized = parseSessionMeta(assumed ? { ...meta, keepLocal: true } : meta);
+    if (normalized === null) this.metaById.delete(meta.id);
+    else this.metaById.set(meta.id, normalized);
+    this.hooks.onMetaWritten?.(meta.id);
+  }
+
+  /** null = 不在了（什么都没记）；"unknown" = 还是读不出来 */
+  private async rereadGuard(id: string): Promise<GuardState | null> {
+    let text: string;
+    try {
+      text = await readFile(this.guardPath(id), "utf8");
+    } catch (cause) {
+      return isNotFound(cause) ? null : "unknown";
+    }
+    try {
+      return parseGuard(JSON.parse(text));
+    } catch {
+      return "unknown";
+    }
+  }
+
+  /**
    * 内存索引里的 meta（同步、不读盘）；不在索引里是 undefined。给日志钩子的消费者在钩子里 O(1) 判断
    * 「这条会话归谁」用（共享上传：只有共享着的工作区里的会话才值得标脏）。索引建好之前调用拿到的可能缺条目。
    */
@@ -347,7 +402,27 @@ export class SessionStore {
     return this.metaById.get(id);
   }
 
-  private metaPath(id: string): string {
+  /** guard 读不出来的会话：启动时读的那一次，或之后写 meta 时再读也还是读不出来 */
+  unknownGuards(): ReadonlySet<string> {
+    return new Set([...this.guards].flatMap(([id, guard]) => (guard === "unknown" ? [id] : [])));
+  }
+
+  /**
+   * meta 在却读不出来的会话（它们不在 list() 里：父子关系、归属都不知道）。每次调用先把它们再读一遍：
+   * 运行中修好的就此回到索引里，不用重启
+   */
+  async unreadableMetas(): Promise<ReadonlySet<string>> {
+    await this.metaIndexReady;
+    for (const id of [...this.unreadable]) await this.readMeta(id);
+    return new Set(this.unreadable);
+  }
+
+  /** 其中「留在本地」只是猜的（meta 里没写、用户也还没亲手定） */
+  assumedLocal(): ReadonlySet<string> {
+    return new Set([...this.assumed].filter((id) => this.guards.get(id) === "unknown"));
+  }
+
+  metaPath(id: string): string {
     if (!SESSION_ID.test(id)) throw new Error(`invalid session id "${id}"`);
     return join(this.dir, `${id}${META_SUFFIX}`);
   }
@@ -742,8 +817,9 @@ export class SessionStore {
   private update(
     id: string,
     changes: Partial<SessionMeta> | ((meta: SessionMeta) => Partial<SessionMeta> | null),
+    options: { decidedKeepLocal?: boolean } = {},
   ): Promise<void> {
-    return this.updateExisting(id, changes).then(() => undefined);
+    return this.updateExisting(id, changes, options).then(() => undefined);
   }
 
   /**
@@ -757,13 +833,14 @@ export class SessionStore {
   private updateExisting(
     id: string,
     changes: Partial<SessionMeta> | ((meta: SessionMeta) => Partial<SessionMeta> | null),
+    options: { decidedKeepLocal?: boolean } = {},
   ): Promise<boolean> {
     return this.queueMeta(id, async () => {
       const meta = await this.readMeta(id);
       if (meta === null) return false;
       const patch = typeof changes === "function" ? changes(meta) : changes;
       if (patch === null) return false;
-      await this.writeMeta({ ...meta, ...patch });
+      await this.writeMeta({ ...meta, ...patch }, options);
       return true;
     });
   }
@@ -891,7 +968,7 @@ export class SessionStore {
    * 云端副本删不删、要不要整条传，由上传服务经 onMetaWritten 当场处理
    */
   setKeepLocal(id: string, keepLocal: boolean): Promise<void> {
-    return this.update(id, { keepLocal: keepLocal ? true : undefined });
+    return this.update(id, { keepLocal: keepLocal ? true : undefined }, { decidedKeepLocal: true });
   }
 
   /**
@@ -899,8 +976,10 @@ export class SessionStore {
    * 不是聊天就不动、回 false。云端副本传不传、删不删，由上传服务经 onMetaWritten 当场处理
    */
   setChatShare(id: string, sharedTo: ChatShare | null): Promise<boolean> {
-    return this.updateExisting(id, (meta) =>
-      meta.kind === "chat" ? (sharedTo === null ? { sharedTo: undefined, keepLocal: true } : { sharedTo, keepLocal: undefined }) : null,
+    return this.updateExisting(
+      id,
+      (meta) => (meta.kind === "chat" ? (sharedTo === null ? { sharedTo: undefined, keepLocal: true } : { sharedTo, keepLocal: undefined }) : null),
+      { decidedKeepLocal: true },
     );
   }
 
@@ -1217,6 +1296,8 @@ export class SessionStore {
     this.metaById.delete(id);
     await rm(this.guardPath(id), { force: true });
     this.guards.delete(id);
+    this.assumed.delete(id);
+    this.unreadable.delete(id);
     // 派生数据（状态卡摘要的 status.json）跟会话一起走
     this.hooks.onRemoved?.(id);
     // 原图在 meta 之后删：删失败最多残留一个没人引用的目录，不会出现「会话还在、图没了」
@@ -1233,12 +1314,33 @@ export class SessionStore {
    * 清单只需要标题——用 `load` 会连带把整份 transcript 读进来，为一个字段付全量读盘不划算。
    */
   async readMeta(id: string): Promise<SessionMeta | null> {
+    let text: string;
     try {
       await this.guardsReady;
-      return parseSessionMeta(withGuard(JSON.parse(await readFile(this.metaPath(id), "utf8")), this.guards.get(id)));
-    } catch {
+      text = await readFile(this.metaPath(id), "utf8");
+    } catch (cause) {
+      if (isNotFound(cause)) this.unreadable.delete(id);
+      else if (SESSION_ID.test(id)) this.unreadable.add(id);
       return null;
     }
+    let meta: SessionMeta | null = null;
+    try {
+      const raw: unknown = JSON.parse(text);
+      const guard = this.guards.get(id);
+      if (guard === "unknown" && typeof raw === "object" && raw !== null) {
+        if (Reflect.get(raw, "keepLocal") === undefined) this.assumed.add(id);
+        else this.assumed.delete(id);
+      }
+      meta = parseSessionMeta(withGuard(raw, guard));
+    } catch {
+      meta = null;
+    }
+    if (meta === null) {
+      this.unreadable.add(id);
+      return null;
+    }
+    if (this.unreadable.delete(id)) this.metaById.set(meta.id, meta);
+    return meta;
   }
 
   /**

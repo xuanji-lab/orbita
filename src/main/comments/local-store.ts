@@ -63,12 +63,17 @@ export class LocalCommentStore {
     return this.loading;
   }
 
+  /** 改动一个接一个：读到的、算出来的、写下去的是同一份 */
+  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(task, task);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** 写成了才换内存：写不成，内存仍是盘上那一份 */
   private async save(next: LocalComment[], changed: Iterable<string>): Promise<void> {
+    await writeTextAtomic(this.path, `${JSON.stringify({ version: 1, items: next })}\n`, { mode: 0o600 });
     this.items = next;
-    const text = `${JSON.stringify({ version: 1, items: next })}\n`;
-    const write = this.chain.then(() => writeTextAtomic(this.path, text, { mode: 0o600 }));
-    this.chain = write.catch(() => undefined);
-    await write;
     for (const sessionId of new Set(changed)) this.onChange(sessionId);
   }
 
@@ -80,48 +85,54 @@ export class LocalCommentStore {
     return new Set((await this.load()).map((item) => item.sessionId));
   }
 
-  async post(args: LocalCommentPostArgs): Promise<LocalCommentResult> {
-    const items = await this.load();
-    if (items.filter((item) => item.sessionId === args.sessionId).length >= PER_SESSION_MAX) return { ok: false, failure: "not-allowed" };
-    const base = { id: randomBytes(8).toString("hex"), sessionId: args.sessionId, by: null, text: args.text.trim(), at: this.now(), state: "open" as const, doneAt: null };
-    if (args.anchor !== undefined) {
-      await this.save([...items, { ...base, anchor: args.anchor }], [args.sessionId]);
+  post(args: LocalCommentPostArgs): Promise<LocalCommentResult> {
+    return this.exclusive(async () => {
+      const items = await this.load();
+      if (items.filter((item) => item.sessionId === args.sessionId).length >= PER_SESSION_MAX) return { ok: false, failure: "not-allowed" };
+      const base = { id: randomBytes(8).toString("hex"), sessionId: args.sessionId, by: null, text: args.text.trim(), at: this.now(), state: "open" as const, doneAt: null };
+      if (args.anchor !== undefined) {
+        await this.save([...items, { ...base, anchor: args.anchor }], [args.sessionId]);
+        return { ok: true };
+      }
+      const thread = args.thread ?? "";
+      const members = membersOf(items, args.sessionId, thread);
+      const head = headOf(members, thread);
+      if (head === undefined) return { ok: false, failure: "thread-gone" };
+      if (head.state === "done") return { ok: false, failure: "thread-done" };
+      if (args.re !== undefined && !members.some((item) => item.id === args.re)) return { ok: false, failure: "not-found" };
+      const reply: LocalComment = { ...base, anchor: head.anchor, thread, ...(args.re === undefined ? {} : { re: args.re }) };
+      await this.save([...items, reply], [args.sessionId]);
       return { ok: true };
-    }
-    const thread = args.thread ?? "";
-    const members = membersOf(items, args.sessionId, thread);
-    const head = headOf(members, thread);
-    if (head === undefined) return { ok: false, failure: "thread-gone" };
-    if (head.state === "done") return { ok: false, failure: "thread-done" };
-    if (args.re !== undefined && !members.some((item) => item.id === args.re)) return { ok: false, failure: "not-found" };
-    const reply: LocalComment = { ...base, anchor: head.anchor, thread, ...(args.re === undefined ? {} : { re: args.re }) };
-    await this.save([...items, reply], [args.sessionId]);
-    return { ok: true };
+    });
   }
 
   /** 只有我写的能撤回；收回本机时抄下来的别人那几条不能 */
-  async retract(args: LocalCommentRetractArgs): Promise<LocalCommentResult> {
-    const items = await this.load();
-    const target = items.find((item) => item.id === args.id && item.sessionId === args.sessionId);
-    if (target === undefined) return { ok: false, failure: "not-found" };
-    if (target.by !== null) return { ok: false, failure: "not-allowed" };
-    await this.save(
-      items.filter((item) => item !== target),
-      [args.sessionId],
-    );
-    return { ok: true };
+  retract(args: LocalCommentRetractArgs): Promise<LocalCommentResult> {
+    return this.exclusive(async () => {
+      const items = await this.load();
+      const target = items.find((item) => item.id === args.id && item.sessionId === args.sessionId);
+      if (target === undefined) return { ok: false, failure: "not-found" };
+      if (target.by !== null) return { ok: false, failure: "not-allowed" };
+      await this.save(
+        items.filter((item) => item !== target),
+        [args.sessionId],
+      );
+      return { ok: true };
+    });
   }
 
-  async mark(args: LocalThreadMarkArgs): Promise<LocalCommentResult> {
-    const items = await this.load();
-    const members = new Set(membersOf(items, args.sessionId, args.thread));
-    if (members.size === 0) return { ok: false, failure: "not-found" };
-    const doneAt = args.state === "done" ? this.now() : null;
-    await this.save(
-      items.map((item) => (members.has(item) ? { ...item, state: args.state, doneAt } : item)),
-      [args.sessionId],
-    );
-    return { ok: true };
+  mark(args: LocalThreadMarkArgs): Promise<LocalCommentResult> {
+    return this.exclusive(async () => {
+      const items = await this.load();
+      const members = new Set(membersOf(items, args.sessionId, args.thread));
+      if (members.size === 0) return { ok: false, failure: "not-found" };
+      const doneAt = args.state === "done" ? this.now() : null;
+      await this.save(
+        items.map((item) => (members.has(item) ? { ...item, state: args.state, doneAt } : item)),
+        [args.sessionId],
+      );
+      return { ok: true };
+    });
   }
 
   /**
@@ -149,30 +160,53 @@ export class LocalCommentStore {
     return (await this.uploadable(sessionIds)).length;
   }
 
-  async remove(ids: ReadonlySet<string>): Promise<void> {
-    const items = await this.load();
-    const doomed = items.filter((item) => ids.has(item.id));
-    if (doomed.length === 0) return;
-    await this.save(
-      items.filter((item) => !ids.has(item.id)),
-      doomed.map((item) => item.sessionId),
-    );
+  remove(ids: ReadonlySet<string>): Promise<void> {
+    return this.exclusive(async () => {
+      const items = await this.load();
+      const doomed = items.filter((item) => ids.has(item.id));
+      if (doomed.length === 0) return;
+      await this.save(
+        items.filter((item) => !ids.has(item.id)),
+        doomed.map((item) => item.sessionId),
+      );
+    });
   }
 
-  /** 收回本机时抄下来的：id 已经在的不重复收 */
-  async keep(copies: readonly LocalComment[]): Promise<void> {
-    if (copies.length === 0) return;
-    const items = await this.load();
-    const known = new Set(items.map((item) => item.id));
-    const fresh = copies.filter((item) => {
-      if (known.has(item.id)) return false;
-      known.add(item.id);
-      return true;
+  /**
+   * 收回本机时抄下来的：id 已经在的不重复收。回其中重新读盘读得到的 id：互联电脑上只许删这些。
+   * 内存里有、盘上没有的（盘上那份被换掉、删掉、坏了）整份照内存写回再确认；盘上那份读不出来就抛，什么都不写
+   */
+  keep(copies: readonly LocalComment[]): Promise<Set<string>> {
+    return this.exclusive(async () => {
+      if (copies.length === 0) return new Set<string>();
+      const items = await this.load();
+      const known = new Set(items.map((item) => item.id));
+      const fresh = copies.filter((item) => {
+        if (known.has(item.id)) return false;
+        known.add(item.id);
+        return true;
+      });
+      const before = await this.idsOnDisk();
+      const missing = copies.filter((item) => !before.has(item.id));
+      if (fresh.length > 0 || missing.length > 0) {
+        await this.save(
+          [...items, ...fresh],
+          [...fresh, ...missing].map((item) => item.sessionId),
+        );
+      }
+      const onDisk = await this.idsOnDisk();
+      return new Set(copies.flatMap((item) => (onDisk.has(item.id) ? [item.id] : [])));
     });
-    if (fresh.length === 0) return;
-    await this.save(
-      [...items, ...fresh],
-      fresh.map((item) => item.sessionId),
-    );
+  }
+
+  private async idsOnDisk(): Promise<Set<string>> {
+    const read = await readStoreFile(this.path);
+    const list: unknown = read.state === "ok" ? read.value["items"] : null;
+    const ids = new Set<string>();
+    for (const entry of Array.isArray(list) ? list : []) {
+      const comment = parseLocalComment(entry);
+      if (comment !== null) ids.add(comment.id);
+    }
+    return ids;
   }
 }

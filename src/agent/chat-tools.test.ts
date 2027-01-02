@@ -35,6 +35,7 @@ import { FEATURE_TOOL_NAMES } from "./feature-tools.ts";
 import { CHAT_PATH_POLICY } from "./chat-paths.ts";
 import { FEATURE_IDS, type FeatureId } from "../shared/settings.ts";
 import { LINKED_TOOL_NAMES } from "../shared/linked-computer.ts";
+import { readSourceAsync } from "../shared/source-text.test-util.ts";
 
 let root = "";
 let folders: ChatFolders;
@@ -418,7 +419,7 @@ test("slides_create 的回执在聊天里不指路技能，版式名照留", asy
 });
 
 describe("runtime 里聊天一轮的接线（C3 / C4 / C6）", () => {
-  const source = readFile(new URL("./runtime.ts", import.meta.url), "utf8");
+  const source = readSourceAsync(new URL("./runtime.ts", import.meta.url));
   const squash = (text: string) => text.replace(/\s+/g, " ");
 
   test("聊天一轮按命令算出自己的文件夹，路径闸照它建", async () => {

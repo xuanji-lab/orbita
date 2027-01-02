@@ -1,11 +1,11 @@
 /**
  * 团队的邀请码全队只能用一次：几台「电脑」是 test-rig 的临时家目录（真的助手、真的 invites.json / team.json / authorized_keys），
  * 用码登记走真的登记命令——authorized_keys 里临时钥那一行的 command="…" 照 sshd 的做法交给 sh -c，stdin 是被邀请方的公钥。
- * 执行器按设备的公钥在不在那台的 authorized_keys 里决定让不让进。「老助手」是 1763090c 那一版的助手源码（git 里取）。
+ * 执行器按设备的公钥在不在那台的 authorized_keys 里决定让不让进。「老助手」是 1763090c 那一版的助手源码，原样存在 testdata 里（不靠 git 历史：archive、浅克隆里也跑）。
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,7 @@ import type { LocalRunResult } from "./local-run.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { TeamService } from "./team-service.ts";
 import { makeTestRig, POSIX_ONLY, type TestRig } from "./test-rig.ts";
+import { readSource } from "../../shared/source-text.test-util.ts";
 
 const rigs: TestRig[] = [];
 after(async () => {
@@ -64,11 +65,7 @@ async function computer(ssh: string, keys: string[], old = false): Promise<Compu
 
 let oldSource: string | null = null;
 function oldHelperSource(): string {
-  if (oldSource !== null) return oldSource;
-  const text = execFileSync("git", ["show", "1763090c:src/main/remote/helper.ts"], { cwd: import.meta.dirname, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  const start = text.indexOf("String.raw`") + "String.raw`".length;
-  const end = text.lastIndexOf("`;");
-  oldSource = text.slice(start, end);
+  oldSource ??= readSource(join(import.meta.dirname, "testdata", "helper-1763090c.py"));
   return oldSource;
 }
 

@@ -83,6 +83,44 @@ export function agentPickerOf(input: { probe: Reachable; supply: RunnerSupply | 
   return { choices, install: { enabled: picked !== null && !running, spinning: running }, blocked };
 }
 
+export interface AgentPickerShown {
+  /** 列出来的：only 之外的不列；Orbita 已经在那台（含旧版）就不列；正在放、没放成时照列，除非旁边有 Orbita 自己那一行在说 */
+  choices: AgentChoiceView[];
+  /** 选中且列着的那个；按钮只认它 */
+  chosen: AgentChoiceId | null;
+  install: { enabled: boolean; spinning: boolean };
+  /** 选择下面那一句说 Orbita 的什么：正在放的进度、没放成的原因 */
+  orbita: "installing" | "failed" | null;
+  blocked: AgentBlock | null;
+}
+
+/**
+ * 画在界面上的那一份。picked 为 undefined = 这次还没点过：Orbita 正在放或没放成、又列着时就当选着它，
+ * 这样没放成之后按同一个键就是重试；正在放时键灰着。
+ * orbitaRow = 同一张卡上有 Orbita 自己那一行（「智能体」页）：进度、出错、重试都在那一行，这里不列 Orbita
+ */
+export function agentPickerShownOf(input: {
+  probe: Reachable;
+  supply: RunnerSupply | null;
+  picked: AgentChoiceId | null | undefined;
+  install: RunnerInstallState | null;
+  only?: readonly AgentChoiceId[];
+  orbitaRow: boolean;
+}): AgentPickerShown {
+  const { probe, install, only } = input;
+  const running = installRunning(install);
+  const note = running ? "installing" : install?.phase === "failed" ? "failed" : null;
+  const settled = orbitaThere(probe, install) || (note === null && probe.agents?.runnerOther === true);
+  const hidden = settled || (input.orbitaRow && note !== null) || (only !== undefined && !only.includes("orbita"));
+  const picked = input.picked === undefined ? (note === null || hidden ? null : "orbita") : input.picked;
+  const view = agentPickerOf({ probe, supply: input.supply, picked, install });
+  const choices = view.choices.filter((choice) => (only === undefined || only.includes(choice.id)) && !(choice.id === "orbita" && hidden));
+  const chosen = choices.find((choice) => choice.picked)?.id ?? null;
+  const busy = chosen === "orbita" && running;
+  const listed = choices.some((choice) => choice.id === "orbita");
+  return { choices, chosen, install: { enabled: chosen !== null && !busy, spinning: busy }, orbita: listed && view.blocked === null ? note : null, blocked: view.blocked };
+}
+
 /** 按「装」时交给终端、在那边跑的那一段；Orbita 不开终端（undefined），「其他」只连上去（null） */
 export function agentTerminalRemote(id: AgentChoiceId, configDir: string | null, home: string | null): string | null | undefined {
   if (id === "orbita") return undefined;
@@ -94,4 +132,10 @@ export function agentTerminalRemote(id: AgentChoiceId, configDir: string | null,
 export function pickAgentAfter(picked: AgentChoiceId | null, clicked: AgentChoiceView): AgentChoiceId | null {
   if (clicked.blocked !== null) return picked;
   return picked === clicked.id ? null : clicked.id;
+}
+
+/** 选择器上点一下之后选着哪个：从眼前这一屏当选的那个算起（装 Orbita 没放成时当选的是 Orbita），屏上没有的点了不算 */
+export function pickInView(view: AgentPickerShown, clicked: AgentChoiceId): AgentChoiceId | null {
+  const choice = view.choices.find((item) => item.id === clicked);
+  return choice === undefined ? view.chosen : pickAgentAfter(view.chosen, choice);
 }

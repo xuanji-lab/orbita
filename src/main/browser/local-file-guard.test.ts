@@ -16,6 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -43,7 +44,7 @@ function runProbe(binary: string): Promise<{ unguarded: ProbeRun; guarded: Probe
       binary,
       [join(here, "local-file-guard.electron.cjs")],
       // 探针自己 25 秒看门狗；这里再兜一层，卡死也不拖住整套测试
-      { timeout: 30_000, env: { ...process.env, ELECTRON_ENABLE_LOGGING: "0" } },
+      { timeout: 30_000, env: { ...childEnv(), ELECTRON_ENABLE_LOGGING: "0" } },
       (error, stdout) => {
         const line = stdout.split("\n").find((item) => item.startsWith("RESULT "));
         if (line === undefined) {

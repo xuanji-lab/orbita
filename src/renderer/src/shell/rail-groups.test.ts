@@ -7,12 +7,12 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { panelSwitchedOff } from "../feature-switches.ts";
 import type { FeatureId } from "../../../shared/settings.ts";
 import { CHAT_PANELS, CHAT_RAIL_IDS, chatPanelFor, RAIL_GROUP_IDS, chatRailItems, layoutRail, withGroupRules, type RailGroupId, type RailPlacement } from "./rail-groups.ts";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 interface Item extends RailPlacement {
   id: string;
@@ -122,7 +122,7 @@ describe("withGroupRules", () => {
 
 describe("结构守卫", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  const read = (path: string): string => readFileSync(join(here, path), "utf8");
+  const read = (path: string): string => readSource(join(here, path));
   const rail = read("RightRail.tsx");
   const css = read("../styles.css");
   const menu = read("Menu.tsx");
@@ -167,7 +167,7 @@ describe("结构守卫", () => {
 
 describe("聊天探索的右栏（C7）", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  const read = (path: string): string => readFileSync(join(here, path), "utf8");
+  const read = (path: string): string => readSource(join(here, path));
   const everything: Item[] = [
     ...entries({ subsessions: true, plugins: true, intent: true, automation: true }),
     item("docs", "session"),

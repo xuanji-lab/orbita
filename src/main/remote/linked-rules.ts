@@ -7,6 +7,7 @@ import { firstLinkSentence, type LinkWords } from "../../shared/remote-link-word
 import type { CloudOs, CloudRouteKind } from "../../shared/remote-setup.ts";
 import { LINKED_OUTPUT_MAX_CHARS } from "../../shared/linked-computer.ts";
 import type { LinkedAgentFact, LinkedAgentId } from "../../shared/remote-agent.ts";
+import { oneLineName, oneLinePath } from "../../shared/name-chars.ts";
 
 export interface LinkedWorkspace {
   name: string;
@@ -42,11 +43,11 @@ export function pickComputer(all: readonly LinkedComputerFacts[], name: string, 
   if (all.length === 0) return { ok: false, error: "No linked computer is set up on this device. The person adds one in Settings › Interconnect." };
   const named = all.filter((computer) => sameName(computer.name, name));
   const listed = all.map((computer) => (computer.team === null ? computer.name : `${computer.name} (team ${computer.team})`)).join(", ");
-  if (named.length === 0) return { ok: false, error: `There is no linked computer called "${name}". The linked computers are: ${listed}.` };
+  if (named.length === 0) return { ok: false, error: `There is no linked computer called "${oneLineName(name)}". The linked computers are: ${listed}.` };
   const inTeam = team === undefined ? named : named.filter((computer) => computer.team !== null && sameName(computer.team, team));
   if (inTeam.length === 1 && inTeam[0] !== undefined) return { ok: true, computer: inTeam[0] };
-  if (inTeam.length === 0) return { ok: false, error: `"${name}" is not in team "${team ?? ""}". The linked computers are: ${listed}.` };
-  return { ok: false, error: `More than one linked computer is called "${name}"; say which team: ${inTeam.map((computer) => computer.team ?? "no team").join(", ")}.` };
+  if (inTeam.length === 0) return { ok: false, error: `"${oneLineName(name)}" is not in team "${oneLineName(team ?? "")}". The linked computers are: ${listed}.` };
+  return { ok: false, error: `More than one linked computer is called "${oneLineName(name)}"; say which team: ${inTeam.map((computer) => computer.team ?? "no team").join(", ")}.` };
 }
 
 /** 五个环节里前三个成立才连得上；名字（第四个）不成立不挡动手：团队账号的命令不需要我在名册里有名字 */
@@ -54,31 +55,28 @@ export function reachableOf(computer: LinkedComputerFacts): boolean {
   return computer.links.links.slice(0, 3).every((link) => link.state === "ok");
 }
 
-function homeRelative(path: string): string[] | null {
-  if (path === "~") return [];
-  if (path.startsWith("~/")) return path.slice(2).split("/").filter((part) => part !== "" && part !== ".");
-  return null;
-}
+const PROTECTED_NAMES: ReadonlySet<string> = new Set([".orbita-shared", ".ssh"]);
 
 /**
- * 字面上就落在不碰的地方：助手自己的数据（~/.orbita-shared）、Claude Code 的会话记录（~/.claude*\/projects）、~/.ssh。
- * 绝对路径要知道家目录才判得了，交给助手按 realpath 再判一次；这里只拦一眼就看得出的
+ * 写出来就落在不碰的地方：助手自己的数据（.orbita-shared）、Claude Code 的会话记录（.claude*\/projects）、.ssh——
+ * 路径里任何一段是它们就算，不分大小写（不分大小写的盘上 .SSH 就是 .ssh），~、相对路径、绝对路径一样。
+ * 与助手的 agent_protected_text 同一条；软链与 realpath 只有助手看得到，由它再判一次
  */
 export function protectedPathText(path: string): boolean {
-  const parts = homeRelative(path.trim());
-  if (parts === null) return /(^|\/)\.orbita-shared(\/|$)/.test(path) || /(^|\/)\.claude[^/]*\/projects(\/|$)/.test(path);
-  const [first, second] = parts;
-  if (first === undefined) return false;
-  if (first === ".orbita-shared" || first === ".ssh") return true;
-  return first.startsWith(".claude") && second === "projects";
+  const parts = path
+    .trim()
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
+    .map((part) => part.toLowerCase());
+  return parts.some((part, index) => PROTECTED_NAMES.has(part) || (part.startsWith(".claude") && parts[index + 1] === "projects"));
 }
 
-/** ~/.ssh、$HOME/.ssh、${HOME}/.ssh 或一个绝对路径里的 /.ssh，后面是路径的结尾或下一段 */
-const SSH_DIR_IN_COMMAND = /(?:^|[\s'"`=:;|&(<>])(?:~|\$HOME|\$\{HOME\}|\/[^\s'"`;|&()<>]*)?\/\.ssh(?=$|[/\s'"`;|&()<>])/;
+/** 命令里照直写出了 .ssh 这一段（~/.ssh、$HOME/.ssh、/x/.ssh、相对的 .ssh），后面是结尾或下一段 */
+const SSH_DIR_IN_COMMAND = /(?:^|[\s'"`=:;|&(<>/])\.ssh(?=$|[/\s'"`;|&()<>])/i;
 
 /** 命令里照直写出了不碰的地方：拦下这几种明显的失误。不是沙箱，变着法写的拦不住，工具说明里照实说 */
 export function commandTouchesProtected(command: string): boolean {
-  return /\.orbita-shared/.test(command) || /\.claude[^\s/'"]*\/projects/.test(command) || /authorized_keys/.test(command) || SSH_DIR_IN_COMMAND.test(command);
+  return /\.orbita-shared/i.test(command) || /\.claude[^\s/'"]*\/projects/i.test(command) || /authorized_keys/i.test(command) || SSH_DIR_IN_COMMAND.test(command);
 }
 
 export const PROTECTED_REFUSAL =
@@ -127,7 +125,7 @@ export function runText(computer: string, command: string, result: RunResult, ti
   const half = Math.floor(LINKED_OUTPUT_MAX_CHARS / 2);
   const out = capText(result.stdout, result.stderr === "" ? LINKED_OUTPUT_MAX_CHARS : half);
   const err = capText(result.stderr, result.stdout === "" ? LINKED_OUTPUT_MAX_CHARS : half);
-  const lines = [`On ${computer} in ${result.cwd}: ${command}`, `${status} (${String(Math.round(result.ms / 100) / 10)} s)`];
+  const lines = [`On ${computer} in ${oneLinePath(result.cwd)}: ${command}`, `${status} (${String(Math.round(result.ms / 100) / 10)} s)`];
   lines.push(out === "" ? "stdout: (empty)" : `stdout:\n${out}`);
   if (err !== "") lines.push(`stderr:\n${err}`);
   if (/sudo: (a terminal is required|a password is required|interactive authentication is required)/.test(result.stderr)) {
@@ -137,7 +135,8 @@ export function runText(computer: string, command: string, result: RunResult, ti
 }
 
 function workspaceLine(workspace: LinkedWorkspace): string {
-  return workspace.attached.length === 0 ? `${workspace.name} (${workspace.dir})` : `${workspace.name} (${workspace.dir}; also ${workspace.attached.join(", ")})`;
+  const dir = oneLinePath(workspace.dir);
+  return workspace.attached.length === 0 ? `${workspace.name} (${dir})` : `${workspace.name} (${dir}; also ${workspace.attached.map(oneLinePath).join(", ")})`;
 }
 
 const AGENT_NAME: Readonly<Record<LinkedAgentId, string>> = { "claude-code": "Claude Code", codex: "Codex", kimi: "Kimi", antigravity: "Antigravity" };
@@ -146,7 +145,7 @@ function agentFactText(fact: LinkedAgentFact): string {
   const name = AGENT_NAME[fact.id];
   if (fact.present === null) return `${name} unknown`;
   if (!fact.present) return `${name} not installed`;
-  const where = fact.path ?? "installed, path unknown";
+  const where = fact.path === undefined ? "installed, path unknown" : oneLinePath(fact.path);
   if (fact.id !== "claude-code") return `${name} ${where}`;
   return `${name} ${where} (${fact.loggedIn === true ? "logged in" : fact.loggedIn === false ? "not logged in" : "login unknown"})`;
 }
@@ -161,7 +160,7 @@ export function listText(all: readonly LinkedComputerFacts[], words: LinkWords):
     const lines = [`- ${computer.name}${computer.team === null ? "" : ` · team ${computer.team}`}`];
     if (computer.account !== null) lines.push(`  team account: ${computer.account}`);
     lines.push(`  system: ${OS_NAME[computer.os]}`);
-    lines.push(`  line in use: ${computer.line.kind === null ? "" : `${LINE_NAME[computer.line.kind]} · `}${computer.line.address}`);
+    lines.push(`  line in use: ${computer.line.kind === null ? "" : `${LINE_NAME[computer.line.kind]} · `}${oneLineName(computer.line.address)}`);
     lines.push(`  links: ${computer.links.links.map((link) => `${words.linkName[link.id]}: ${words.linkState[link.state]}`).join("; ")} (${String(computer.links.okCount)}/5)`);
     const first = firstLinkSentence(computer.links, computer.name, computer.account, words);
     if (first !== null) lines.push(`  not in place — ${words.linkName[first.link]}: ${first.sentence}`);
@@ -183,8 +182,9 @@ export interface ReadResult {
 }
 
 export function readText(computer: string, result: ReadResult): string {
-  if (result.binary) return `${result.path} on ${computer} is a binary file (${String(result.size)} bytes); it is not shown as text.`;
-  const head = `${result.path} on ${computer} (${String(result.size)} bytes)`;
+  const path = oneLinePath(result.path);
+  if (result.binary) return `${path} on ${computer} is a binary file (${String(result.size)} bytes); it is not shown as text.`;
+  const head = `${path} on ${computer} (${String(result.size)} bytes)`;
   const cut = result.size > result.shown ? `\n[… only the first ${String(result.shown)} bytes are shown; read the rest with linked_run (for example sed -n or tail) …]` : "";
   return `${head}:\n${result.text}${cut}`;
 }
@@ -207,9 +207,9 @@ export function resolvePath(path: string, workspace: LinkedWorkspace | null): { 
   const trimmed = path.trim();
   if (trimmed.includes("\u0000")) return { ok: false, error: "The path contains a NUL character." };
   const joined = trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("/") ? trimmed : workspace === null ? null : `${workspace.dir.replace(/\/+$/, "")}/${trimmed}`;
-  if (joined === null) return { ok: false, error: `"${trimmed}" is relative. Give an absolute path, a path starting with ~/, or name the shared workspace it is in.` };
+  if (joined === null) return { ok: false, error: `"${oneLinePath(trimmed)}" is relative. Give an absolute path, a path starting with ~/, or name the shared workspace it is in.` };
   const normalized = normalize(joined);
-  if (normalized === null) return { ok: false, error: `"${trimmed}" climbs above the home folder with ..; give the absolute path instead.` };
+  if (normalized === null) return { ok: false, error: `"${oneLinePath(trimmed)}" climbs above the home folder with ..; give the absolute path instead.` };
   return { ok: true, path: normalized };
 }
 

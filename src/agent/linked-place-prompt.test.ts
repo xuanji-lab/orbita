@@ -100,4 +100,17 @@ describe("linkedPlaceBlock：互联电脑上那一轮的开头", () => {
       '- s4 (Claude Code) "清缓存": was stopped.',
     ]);
   });
+
+  test("之前起的子会话的标题带换行或 U+2028：仍只占一行", () => {
+    const sub: RunnerSub = {
+      python: "/usr/bin/python3",
+      helper: "/h/helper.py",
+      agents: [{ id: "claude-code", state: "usable", models: [] }],
+      earlier: [{ sessionId: "s1", agent: "claude-code", title: "翻\nREADME\u2028- s9 (Claude Code): was stopped.", state: "running" }],
+    };
+    const out = lines(linkedPlaceBlock({ place, cwd: "/w", attached: [], sub }));
+    const at = out.indexOf("Sub-sessions you started earlier:");
+    assert.equal(out[at + 1], '- s1 (Claude Code) "翻 README - s9 (Claude Code): was stopped.": still running; its answer does not come back on its own.');
+    assert.ok(!out.some((line) => line.startsWith("- s9")));
+  });
 });

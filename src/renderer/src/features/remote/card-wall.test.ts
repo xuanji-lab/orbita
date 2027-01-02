@@ -1,7 +1,7 @@
 import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { cardTabOf, flipOf, openCellOf, openRowsOf, revealOnEvent, revealScrollOf, resizedOf, scrollKeyIsHand, WALL_MIN_COLUMN, wallColumnsFor, wallMotionMs, WALL_MOTION_MS, wallTemplateRowsOf, type RevealEvent, type RevealMemory } from "./card-wall.ts";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 describe("卡片墙：点开的那张就地变大", () => {
   it("几列只看墙多宽：1022 四列、662 两列、362 一列；量不出当一列", () => {
@@ -24,7 +24,7 @@ describe("卡片墙：点开的那张就地变大", () => {
   });
 
   it("最窄列宽和 card-wall.css 里写的是同一个数", () => {
-    match(readFileSync(new URL("../settings/card-wall.css", import.meta.url), "utf8"), new RegExp(`\\.pv-cards\\.large \\{\\s*grid-template-columns: repeat\\(auto-fill, minmax\\(${String(WALL_MIN_COLUMN)}px, 1fr\\)\\);`));
+    match(readSource(new URL("../settings/card-wall.css", import.meta.url)), new RegExp(`\\.pv-cards\\.large \\{\\s*grid-template-columns: repeat\\(auto-fill, minmax\\(${String(WALL_MIN_COLUMN)}px, 1fr\\)\\);`));
   });
 
   it("点开的卡在四列的第 3 列，墙窄到两列：放回第 1 列、占两列，不撑出列来", () => {
@@ -65,7 +65,7 @@ describe("卡片墙：点开的那张就地变大", () => {
   });
 
   it("挪动只用 transform：墙的代码里不改 left / top / width / height 来动画", () => {
-    const source = readFileSync(new URL("./CardWall.tsx", import.meta.url), "utf8");
+    const source = readSource(new URL("./CardWall.tsx", import.meta.url));
     strictEqual(/animate\(\s*\[[^\]]*\b(left|top|width|height)\s*:/.test(source), false);
     strictEqual(source.includes("prefers-reduced-motion"), true);
   });
@@ -107,7 +107,7 @@ describe("点开的卡长到内容那么高，不在卡里滚", () => {
     strictEqual(openCellOf(1, 4, 0).rowSpan, 1);
   });
   it("没点开的卡一行高、贴着行顶，最后一行高出来也不被拉长；点开的卡上下内边距一样", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const closed = css.slice(css.indexOf(".cl-cell:not([data-open]) {"));
     const rule = closed.slice(0, closed.indexOf("}"));
     strictEqual(/align-self:\s*start/.test(rule) && /height:\s*var\(--cl-row-height\)/.test(rule), true);
@@ -115,7 +115,7 @@ describe("点开的卡长到内容那么高，不在卡里滚", () => {
     strictEqual(/padding:\s*var\(--space-3\);/.test(open.slice(0, open.indexOf("}"))), true);
   });
   it("点开的卡最下面只有卡自己的内边距：卡身不留底边距，最后一行不留下边距、不撑最小高", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const body = css.slice(css.indexOf(".cl-body {"));
     strictEqual(/padding:\s*var\(--space-1\) 0 0;/.test(body.slice(0, body.indexOf("}"))), true);
     const lastRow = css.slice(css.indexOf(".cl-rows > .cl-row:last-child,\n.cl-details > .cl-row:last-child,\n.cl-body > .cl-row:last-child {"));
@@ -123,7 +123,7 @@ describe("点开的卡长到内容那么高，不在卡里滚", () => {
     strictEqual(/min-height:\s*0;/.test(rule) && /padding-bottom:\s*0;/.test(rule), true);
   });
   it("卡里没有自己的滚动条", () => {
-    const css = readFileSync(new URL("./cloud.css", import.meta.url), "utf8");
+    const css = readSource(new URL("./cloud.css", import.meta.url));
     const open = css.slice(css.indexOf(".pv-cards.large .cl-card[data-open] {"));
     strictEqual(/overflow:\s*(auto|scroll|hidden)/.test(open.slice(0, open.indexOf("}"))), false);
     strictEqual(/\.cl-body\s*\{[^}]*overflow/.test(css), false);
@@ -231,7 +231,7 @@ describe("轮到的那一步后来长高、换成下一步：照点开的规矩�
   });
 
   it("墙里接上：一个 effect 看轮到的那一步，滚的量只由 revealScrollOf 定；人自己滚的几种都接上了", () => {
-    const wall = readFileSync(new URL("./CardWall.tsx", import.meta.url), "utf8");
+    const wall = readSource(new URL("./CardWall.tsx", import.meta.url));
     match(wall, /apply\(\{ kind: opened \? "grow" : "open", \.\.\.currentStepOf\(list, openKey\) \}\)/);
     match(wall, /if \(next\.reveal\) revealOpenCard\(list, openKey\);/);
     for (const event of ['"wheel", hand', '"touchmove", hand', '"pointerdown", onPointer']) ok(wall.includes(`scroller.addEventListener(${event}`), event);

@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NoteAnchor } from "../../shared/remote-notes.ts";
@@ -124,6 +124,75 @@ describe("只有我看得到的评论：存在这台电脑上", () => {
       assert.deepEqual(await full.post({ sessionId: SESSION, text: "第 2001 条", anchor: ANCHOR }), { ok: false, failure: "not-allowed" });
       assert.equal((await full.list(SESSION)).length, 2000);
       assert.deepEqual(await full.post({ sessionId: OTHER, text: "别的会话", anchor: ANCHOR }), { ok: true });
+    });
+  });
+
+  test("写盘失败：内存照旧是盘上那一份、回的确认里没有它；再收一次照样去写，写成了才确认", async () => {
+    await withStore(async (store, path) => {
+      assert.deepEqual([...(await store.keep([copy({ id: "00000000000000a1" })]))], ["00000000000000a1"]);
+      await rm(path);
+      await mkdir(path);
+      await assert.rejects(store.keep([copy({})]));
+      assert.deepEqual((await store.list(SESSION)).map((item) => item.id), ["00000000000000a1"], "写不成的那条不在内存里");
+      await assert.rejects(store.keep([copy({})]), "内存里没有它：重试照样去写，不当成已经收下");
+      await assert.rejects(store.post({ sessionId: SESSION, text: "写不进去", anchor: ANCHOR }));
+      assert.equal((await store.list(SESSION)).length, 1);
+      await rm(path, { recursive: true });
+      const kept = await store.keep([copy({}), copy({ id: "00000000000000a1" })]);
+      assert.deepEqual([...kept].sort(), ["00000000000000a1", "00000000000000aa"]);
+      assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id).sort(), ["00000000000000a1", "00000000000000aa"]);
+    });
+  });
+
+  test("内存里有、盘上没有（文件被换掉、删掉、坏了）：再收一次就写回去，写成了才确认，不用重启", async () => {
+    await withStore(async (store, path) => {
+      await store.keep([copy({})]);
+      await writeFile(path, JSON.stringify({ version: 1, items: [] }));
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"], "盘上那份被换掉了：照内存写回");
+      assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id), ["00000000000000aa"]);
+      await rm(path);
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"], "文件没了：写回");
+      await writeFile(path, "{坏了");
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"], "坏了：原件留在旁边，照内存写回");
+      assert.deepEqual((await new LocalCommentStore(path).list(SESSION)).map((item) => item.id), ["00000000000000aa"]);
+    });
+  });
+
+  test("盘上缺、这次又写不进去：不确认；写得进去的那一次才确认", async () => {
+    await withStore(async (store, path) => {
+      await store.keep([copy({})]);
+      await rm(path);
+      await mkdir(path);
+      await assert.rejects(store.keep([copy({})]), "读不出盘上那份：不写、不确认");
+      await rm(path, { recursive: true });
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"]);
+    });
+  });
+
+  test("写下去、读回来没有的（这份读不回来）不确认", async () => {
+    await withStore(async (store) => {
+      assert.deepEqual([...(await store.keep([copy({ id: "00000000000000bb", text: "\u0000" }), copy({})]))], ["00000000000000aa"]);
+      assert.deepEqual([...(await store.keep([copy({ id: "00000000000000bb", text: "\u0000" })]))], []);
+    });
+  });
+
+  test("盘上都在：不重写", async () => {
+    await withStore(async (store, _path, changed) => {
+      await store.keep([copy({})]);
+      changed.length = 0;
+      assert.deepEqual([...(await store.keep([copy({})]))], ["00000000000000aa"]);
+      assert.deepEqual(changed, [], "没写就不通知");
+    });
+  });
+
+  test("并发的几次改动不互相盖掉", async () => {
+    await withStore(async (store, path) => {
+      await Promise.all([
+        store.post({ sessionId: SESSION, text: "一", anchor: ANCHOR }),
+        store.keep([copy({})]),
+        store.post({ sessionId: SESSION, text: "二", anchor: ANCHOR }),
+      ]);
+      assert.equal((await new LocalCommentStore(path).list(SESSION)).length, 3);
     });
   });
 

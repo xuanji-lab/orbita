@@ -12,6 +12,7 @@ import { HelperCallError, HelperTransportError, callHelper, ensureHelper, helper
 import { failureText, LinkedComputersService, looksBinary } from "./linked-computers.ts";
 import { PROTECTED_REFUSAL, type LinkedComputerFacts } from "./linked-rules.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
+import { missingTool } from "../../shared/test-env.test-util.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
 import type { ComputerLinks } from "../../shared/remote-links.ts";
 import { LINK_WORDS_EN } from "../../shared/remote-link-words.ts";
@@ -141,7 +142,7 @@ describe("linked_run：经同一个执行器、非交互、输出有上限、有
     assert.throws(() => process.kill(pid, 0));
   });
 
-  test("有意留下的服务：在自己的会话里起的（setsid）活过命令；同一条命令里普通的后台子进程照样收掉", { skip: POSIX_ONLY }, async () => {
+  test("有意留下的服务：在自己的会话里起的（setsid）活过命令；同一条命令里普通的后台子进程照样收掉", { skip: POSIX_ONLY || missingTool("setsid") }, async () => {
     const text = await ok(service(rig.exec).handle(run("setsid sleep 300 >/dev/null 2>&1 </dev/null & echo $! > ~/svc.pid; sleep 300 & echo $! > ~/bg.pid; echo started")));
     assert.match(text, /Exit status 0\.[\s\S]*started/);
     const svc = Number((await readFile(join(rig.home, "svc.pid"), "utf8")).trim());
@@ -353,7 +354,12 @@ describe("助手自己按 realpath 拒 ~/.ssh 与 Claude Code 的会话记录（
         const error = await fails(svc.handle({ action: "read", computer: "gpu-box", path, ...(workspace === undefined ? {} : { workspace }) }));
         assert.equal(error, PROTECTED_REFUSAL, path);
       }
-      assert.ok(recorder.helperCalls.includes("tree-read"), "went through tree-read, not refused by the literal check");
+      assert.ok(!recorder.helperCalls.includes("tree-read"), "the literal check refuses these before any ssh");
+      for (const [path, workspace] of [[join(rig.home, "keys-link", "id_test"), undefined], ["keys-link/id_test", "home"], [join(rig.home, "rec-link", "-p", "s.jsonl"), undefined]] as const) {
+        const error = await fails(svc.handle({ action: "read", computer: "gpu-box", path, ...(workspace === undefined ? {} : { workspace }) }));
+        assert.equal(error, PROTECTED_REFUSAL, path);
+      }
+      assert.ok(recorder.helperCalls.includes("tree-read"), "a link the literal check cannot see went through tree-read and the helper refused it");
       const helper = await ensureHelper(rig.exec, SSH);
       const asPerson = await callHelper<{ data: string }>(rig.exec, SSH, helper, {
         cmd: "tree-read",

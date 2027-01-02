@@ -4,6 +4,7 @@ import type { RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { CloudProbe } from "../../shared/remote-setup.ts";
 import { linkedClaudeCodeOf, realHandoffCloud } from "./cloud.ts";
 
+const LISTED = { kind: "listed" as const, turns: [{ turnId: "0123456789ab", notStarted: null, requestId: null }], attempts: [], windowAge: null, exhaustive: true, requestIds: true };
 const REF = { host: "gpubox", dir: "/srv/shared/paper", sessionId: "11111111-2222-4333-8444-555555555555" };
 
 describe("realHandoffCloud", () => {
@@ -32,10 +33,10 @@ describe("realHandoffCloud", () => {
           calls.push({ ref, turnId });
           return Promise.resolve({ state: "running" });
         },
-        ledgerTurns: (ref) => {
+        turnStarts: (ref) => {
           log.push("ledger");
           calls.push({ ref });
-          return Promise.resolve(["0123456789ab"]);
+          return Promise.resolve(LISTED);
         },
       },
       probe: () => Promise.resolve(null),
@@ -47,7 +48,7 @@ describe("realHandoffCloud", () => {
     await cloud.send(REF, { isNew: true, text: "我的服务", agent: CHOICE });
     await cloud.stop(REF, "0123456789ab");
     await cloud.outcome(REF, "0123456789ab");
-    assert.deepEqual(await cloud.startedTurns(REF), ["0123456789ab"]);
+    assert.deepEqual(await cloud.startedTurns(REF), LISTED);
     assert.deepEqual(log, ["listing", "listing", "send", "listing", "send", "listing", "send", "listing", "stop", "listing", "outcome", "listing", "ledger"]);
     assert.deepEqual(calls, [
       { ...REF, isNew: true, text: "简报", model: "opus", effort: "high", byAgent: true },
@@ -62,7 +63,7 @@ describe("realHandoffCloud", () => {
   it("没配互联电脑：workspaces 回 null", async () => {
     const cloud = realHandoffCloud({
       listing: () => Promise.resolve(null),
-      chat: { send: () => Promise.reject(new Error("x")), stop: () => Promise.reject(new Error("x")), turnOutcome: () => Promise.reject(new Error("x")), ledgerTurns: () => Promise.reject(new Error("x")) },
+      chat: { send: () => Promise.reject(new Error("x")), stop: () => Promise.reject(new Error("x")), turnOutcome: () => Promise.reject(new Error("x")), turnStarts: () => Promise.reject(new Error("x")) },
       probe: () => Promise.resolve(null),
     });
     assert.equal(await cloud.workspaces(), null);
@@ -81,7 +82,7 @@ describe("realHandoffCloud", () => {
     ]);
     const cloud = realHandoffCloud({
       listing: () => Promise.resolve(null),
-      chat: { send: () => Promise.reject(new Error("x")), stop: () => Promise.reject(new Error("x")), turnOutcome: () => Promise.reject(new Error("x")), ledgerTurns: () => Promise.reject(new Error("x")) },
+      chat: { send: () => Promise.reject(new Error("x")), stop: () => Promise.reject(new Error("x")), turnOutcome: () => Promise.reject(new Error("x")), turnStarts: () => Promise.reject(new Error("x")) },
       probe: (host) => {
         asked.push(host);
         return Promise.resolve(probes.get(host) ?? null);
@@ -104,7 +105,7 @@ describe("realHandoffCloud", () => {
         send: () => Promise.resolve({ started: true, turnId: "0123456789ab" }),
         stop: () => Promise.resolve({ stopped: true }),
         turnOutcome: () => Promise.resolve({ state: "running" }),
-        ledgerTurns: () => Promise.resolve(null),
+        turnStarts: () => Promise.resolve({ kind: "unreachable", detail: "x" }),
       },
       probe: () => Promise.resolve(null),
     });

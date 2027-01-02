@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { parseUserConfig, resolveComponentPath, scanPlugin } from "./manifest.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let dir = "";
 beforeEach(async () => {
@@ -121,7 +122,7 @@ describe("scanPlugin 技能", () => {
     assert.equal(scanned.problems.some((p) => p.kind === "skill-no-description" && p.detail === "dead/SKILL.md"), true);
   });
 
-  test("清单路径含 ..、写成绝对路径、符号链接指到根外：全部拒绝并报 path-escape", async () => {
+  test("清单路径含 ..、写成绝对路径、符号链接指到根外：全部拒绝并报 path-escape", { skip: NO_SYMLINKS }, async () => {
     const outside = await mkdtemp(join(tmpdir(), "orbita-plugin-outside-"));
     try {
       await mkdir(join(outside, "evil"), { recursive: true });
@@ -140,7 +141,7 @@ describe("scanPlugin 技能", () => {
     }
   });
 
-  test("skills/ 里的子文件夹是指到根外的符号链接：不加载并报逃逸", async () => {
+  test("skills/ 里的子文件夹是指到根外的符号链接：不加载并报逃逸", { skip: NO_SYMLINKS }, async () => {
     const outside = await mkdtemp(join(tmpdir(), "orbita-plugin-outside-"));
     try {
       await writeFile(join(outside, "SKILL.md"), SKILL("evil"), "utf8");

@@ -4,6 +4,7 @@ import type { TextQuote } from "../../../../shared/quote.ts";
 import type { CloudLinkView } from "../../../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../../../shared/session.ts";
 import { collapseTaskTags, expandTaskTokens, linkedRefToken, taskRefToken, type LinkedSessionRef } from "../../../../shared/task-ref.ts";
+import { copyLinkOfView, openableOnSend, sessionLinkKey } from "../../../../shared/cloud-mirror.ts";
 import { cloudRefHost, openedOnSend, shareOfScope, shareScope, writingLink, type ShareChoice } from "./share-scope.ts";
 
 const S = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -83,6 +84,12 @@ describe("正在写的会话共不共享（writingLink）", () => {
     assert.equal(writingLink({ writing: meta(S, WS1, "", { parentId: OPEN }), workspaceId: null, keepLocalNext: false, links: LINKS }), null);
     assert.equal(writingLink({ writing: meta(S, WS2, ""), workspaceId: null, keepLocalNext: false, links: LINKS }), null);
     assert.equal(writingLink({ writing: meta(S, WS1, ""), workspaceId: null, keepLocalNext: false, links: [link(WS1, "c-gpu", "gpubox", "pending-unlink")] }), null);
+  });
+  test("单独共享着的：在上传；之后又设成留在本地：不上传（同上传侧的 copyLinksOf）", () => {
+    const single = link(sessionLinkKey(S), "c-gpu", "gpubox");
+    assert.equal(writingLink({ writing: meta(S, WS2, ""), workspaceId: null, keepLocalNext: false, links: [single] })?.localWorkspaceId, sessionLinkKey(S));
+    assert.equal(writingLink({ writing: meta(S, WS2, "", { keepLocal: true }), workspaceId: null, keepLocalNext: false, links: [single] }), null);
+    assert.equal(writingLink({ writing: meta(S, WS1, ""), workspaceId: null, keepLocalNext: false, links: [...LINKS, single] })?.localWorkspaceId, sessionLinkKey(S), "与工作区那条同一处：副本归单独共享的那条");
   });
   test("新会话：按要落进的工作区；开了「这条先不共享」就没有", () => {
     assert.equal(writingLink({ writing: null, workspaceId: WS1, keepLocalNext: false, links: LINKS })?.computerId, "c-gpu");
@@ -242,4 +249,23 @@ describe("共享出去的聊天里写", () => {
     ]);
     assert.deepEqual(openedOnSend(scope), [NEVER, OPEN]);
   });
+});
+
+describe("输入框说的与主进程发送时再判的同一个回答（都从写的会话的副本所在看）", () => {
+  const single = { ...link(sessionLinkKey(S), "c-lab", "labbox"), linkId: "link-single", cloudWorkspaceId: "ws-ffffffffffff" };
+  const cases: { name: string; links: CloudLinkView[] }[] = [
+    { name: "只随工作区", links: LINKS },
+    { name: "单独共享到另一台、工作区那条排在前面", links: [LINKS[0] as CloudLinkView, single, LINKS[1] as CloudLinkView] },
+    { name: "单独共享到另一台、单独那条排在前面", links: [single, ...LINKS] },
+    { name: "单独共享的那条停止共享中、同一处", links: [{ ...single, computerId: "c-gpu", computerName: "gpubox", cloudWorkspaceId: "ws-0123456789ab", state: "pending-unlink" }, ...LINKS] },
+  ];
+  for (const { name, links } of cases) {
+    test(name, () => {
+      const scope = scopeOf({ links, choices: new Map<string, ShareChoice>([[`task:${KEPT}`, "open"]]) });
+      const ids = openedOnSend(scope);
+      const main = openableOnSend({ writing: METAS[0] ?? null, ids, links: links.map(copyLinkOfView), metas: METAS });
+      assert.deepEqual(main.open, ids, "界面说会开 / 已经能开的，主进程一条不丢；界面不说的，主进程也没得记");
+      if (scope === null) assert.deepEqual(main, { open: [], unkeep: [] });
+    });
+  }
 });

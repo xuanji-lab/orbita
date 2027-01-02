@@ -3,9 +3,10 @@
  */
 import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRemoteDeleteSessionArgs, isRemoteRenameSessionArgs, isRemoteSessionRef, type RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -111,8 +112,57 @@ describe("改名、删除我开的互联会话", () => {
     assert.equal(code("not-owner"), "read-only");
     assert.equal(code("running"), "running");
     assert.equal(code("not-found"), "missing");
+    assert.equal(code("unreadable-file"), "unreadable");
     assert.equal(code("unknown-command"), "old-helper");
     assert.equal(sessionEditFailure(new HelperTransportError("timeout", "t")).failure, "offline");
+  });
+
+  test("读不出的那份：结果里是给人看的那条路径，~/.orbita-shared 下的与 ~/.claude 下的一样；说不出是哪份时不带", () => {
+    const fileOf = (message: string): string | undefined => {
+      const result = sessionEditFailure(new HelperCallError("unreadable-file", message));
+      assert.equal(result.failure, "unreadable");
+      return result.file;
+    };
+    assert.equal(fileOf("~/.claude/projects exists but could not be read; it was left as it is"), "~/.claude/projects");
+    assert.equal(fileOf(`~/.claude/projects/-srv-ws/${MINE}.jsonl exists but could not be read; it was left as it is`), `~/.claude/projects/-srv-ws/${MINE}.jsonl`);
+    assert.equal(fileOf(`~/.orbita-shared/agent/${MINE}/subs.json exists but could not be read; it was left as it is`), `~/.orbita-shared/agent/${MINE}/subs.json`);
+    assert.equal(fileOf("~/.orbita-shared/agent/ exists but could not be read; it was left as it is"), "~/.orbita-shared/agent/");
+    assert.equal(fileOf("subs.json: Permission denied"), undefined);
+    assert.equal(fileOf("~/.claude/../.ssh/id exists but could not be read; it was left as it is"), undefined);
+  });
+});
+
+describe("Claude Code 的会话记录读不出：删、改名点名那份，不回「不在了」", () => {
+  async function refusedTwice(chat: RemoteChatService, dir: string, file: string): Promise<void> {
+    for (const round of [1, 2]) {
+      for (const result of [await chat.deleteSession({ host: "box", dir, sessionId: MINE }), await chat.renameSession({ host: "box", dir, sessionId: MINE, title: "x" })]) {
+        assert.deepEqual(result.ok ? null : { failure: result.failure, file: result.file }, { failure: "unreadable", file }, `call ${String(round)}`);
+      }
+    }
+  }
+
+  test("~/.claude/projects 是悬空软链：点名 ~/.claude/projects", { skip: POSIX_ONLY || NO_SYMLINKS }, async () => {
+    const { rig, chat, dir } = await setUp();
+    const projects = join(rig.home, ".claude", "projects");
+    await rename(projects, `${projects}.saved`);
+    await symlink(join(rig.home, "nowhere"), projects);
+    await refusedTwice(chat, dir, "~/.claude/projects");
+  });
+
+  test("一份会话文件是悬空软链：删、改名点名它；同步出的快照在那台的工作区上带着它，会话照样在快照里没被当成没了", { skip: POSIX_ONLY || NO_SYMLINKS }, async () => {
+    const { rig, chat, dir, sync } = await setUp();
+    const file = join(rig.home, ".claude", "projects", "-proj", `${MINE}.jsonl`);
+    await rename(file, `${file}.saved`);
+    await symlink(join(rig.home, "nowhere.jsonl"), file);
+    await refusedTwice(chat, dir, `~/.claude/projects/-proj/${MINE}.jsonl`);
+    for (const round of [1, 2]) {
+      const snapshot = await sync();
+      assert.deepEqual(snapshot.workspaces[0]?.recordsUnreadable, [`~/.claude/projects/-proj/${MINE}.jsonl`], `sync ${String(round)}`);
+    }
+    await rm(file);
+    await rename(`${file}.saved`, file);
+    assert.equal((await sync()).workspaces[0]?.recordsUnreadable, undefined);
+    assert.deepEqual(await chat.renameSession({ host: "box", dir, sessionId: MINE, title: "好了" }), { ok: true });
   });
 });
 

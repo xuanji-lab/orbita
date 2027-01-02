@@ -38,10 +38,11 @@ async function probeOf(rig: TestRig): Promise<Extract<Awaited<ReturnType<CloudSe
 const XCODE_STUB = 'echo "xcode-select: note: No developer tools were found, requesting install." >&2\nexit 1';
 
 describe("python3 真跑一下才算有", { skip: POSIX_ONLY }, () => {
-  test("空壳（提示安装后报错）：算没有；uname 说 Darwin 时系统是 macos，否则 unknown", async () => {
+  test("空壳（提示安装后报错）：算没有；uname 说 Darwin 时系统是 macos，说 Linux 时是 unknown（两样都是替身说的，跑测试的是哪种系统都一样）", async () => {
     const rig = await makeTestRig();
     try {
       await script(join(rig.fakeBin, "python3"), XCODE_STUB);
+      await script(join(rig.fakeBin, "uname"), 'echo "Linux"');
       const linux = await probeOf(rig);
       assert.equal(linux.python3, false);
       assert.equal(linux.os, "unknown");
@@ -303,7 +304,7 @@ describe("登录：文件说了的才算数，没有文件是看不出", { skip:
       for (const [system, os] of [["Darwin", "macos"], ["Linux", "linux"]] as const) {
         const got = await inHelper<{ os: string; loginDirs: { dir: string; state: string }[] }>(
           rig.home,
-          `mod.platform.system = lambda: ${JSON.stringify(system)}\nmod.os_release_id = lambda: ""\nprint(json.dumps(mod.cmd_probe({})))`,
+          `mod.platform.system = lambda: ${JSON.stringify(system)}\nmod.sys.platform = ${JSON.stringify(system.toLowerCase())}\nmod.os_release_id = lambda: ""\nprint(json.dumps(mod.cmd_probe({})))`,
         );
         assert.equal(got.os, os);
         assert.deepEqual(

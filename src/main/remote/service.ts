@@ -7,13 +7,13 @@ import { dirname, join } from "node:path";
 import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { findRemoteHost, loadRemoteConfig, onRemoteConfigWritten, renamedOf, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { configViewOf, findRemoteHost, onRemoteConfigWritten, readRemoteConfigState, renamedOf, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
 import { LocalTurns, type LocalTurnRef, type LocalTurnState } from "./local-turns.ts";
 import type { PersonPictureStore } from "./pictures.ts";
-import { syncRemote, type HostListing } from "./source.ts";
+import { syncRemote, type HostListing, type HostProbed, type HostUnlisted } from "./source.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 import { ALWAYS_ON, interconnectActive, type InterconnectSwitch } from "./interconnect-switch.ts";
@@ -22,6 +22,15 @@ import { ALWAYS_ON, interconnectActive, type InterconnectSwitch } from "./interc
 export interface RemoteHostFailure {
   reason: CloudUnreachable;
   detail: string;
+}
+
+/** 一台同步上了的互联电脑列出了什么 */
+export interface HostListed {
+  hostId: string;
+  listing: readonly HostListing[];
+  unlisted: HostUnlisted;
+  /** 这一轮逐条问的会话在不在（问了才有；老助手不答：null） */
+  probed: HostProbed | null;
 }
 
 /** IPC 层的实现里自己挡已销毁的 sender */
@@ -33,6 +42,8 @@ export interface RemoteServiceDeps {
   now?: () => number;
   intervalMs?: number;
   loadConfig?: () => Promise<RemoteConfig | null>;
+  /** 同步与 list 的那一次读：内容与读不读得出来（快照带 configUnreadable）出自同一次读；给了 loadConfig 而没给它 = 总读得出来 */
+  readConfig?: () => Promise<RemoteConfigState>;
   /** 内容没变时也推一次的心跳间隔（刷新「上次同步」的显示） */
   heartbeatMs?: number;
   notesSeenPath?: string;
@@ -46,16 +57,26 @@ export interface RemoteServiceDeps {
   onHostUnreachable?: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
   /** 这一轮同步连上了的每一台 */
   onHostReached?: (host: RemoteHostConfig) => void;
+  /** 这一轮同步上了的那几台各自列出了什么、没同步上的是哪几台（at = 这一轮开始的时刻）；同步到一半关了互联的那一轮不报 */
+  onHostsListed?: (listed: readonly HostListed[], at: number, failed: readonly string[]) => void;
+  /** 每一轮同步顺带逐条问的会话（键 = host.id）；不给 = 不问 */
+  probeIds?: () => Promise<ReadonlyMap<string, readonly string[]>>;
   /** 不给 = 一直开着 */
   interconnect?: InterconnectSwitch;
 }
 
+function okState(config: RemoteConfig | null): RemoteConfigState {
+  return config === null ? { state: "missing" } : { state: "ok", config };
+}
+
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "interconnect">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "readConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable" | "onHostReached" | "onHostsListed" | "probeIds" | "interconnect">> & {
     exec: SshExecutor;
+    probeIds: () => Promise<ReadonlyMap<string, readonly string[]>>;
+    onHostsListed: (listed: readonly HostListed[], at: number, failed: readonly string[]) => void;
     onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     onHostReached: (host: RemoteHostConfig) => void;
-    loadConfig: () => Promise<RemoteConfig | null>;
+    readConfig: () => Promise<RemoteConfigState>;
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
     pictures: PersonPictureStore | null;
@@ -92,6 +113,7 @@ export class RemoteService {
   private readonly unwatchSwitch: () => void;
 
   constructor(deps: RemoteServiceDeps) {
+    const injected = deps.loadConfig;
     this.seen = new NotesSeenStore(deps.notesSeenPath ?? join(dirname(deps.configPath), "remote-notes-seen.json"));
     this.deps = {
       exec: deps.exec ?? createSystemSshExecutor(),
@@ -99,12 +121,16 @@ export class RemoteService {
       intervalMs: deps.intervalMs ?? 5000,
       heartbeatMs: deps.heartbeatMs ?? 60_000,
       configPath: deps.configPath,
-      loadConfig: deps.loadConfig ?? (() => loadRemoteConfig(deps.configPath)),
+      readConfig:
+        deps.readConfig ??
+        (injected !== undefined ? async () => okState(await injected()) : () => readRemoteConfigState(deps.configPath)),
       lastSync: deps.lastSync ?? null,
       viewCache: deps.viewCache ?? null,
       pictures: deps.pictures ?? null,
       onHostUnreachable: deps.onHostUnreachable ?? (() => undefined),
       onHostReached: deps.onHostReached ?? (() => undefined),
+      onHostsListed: deps.onHostsListed ?? (() => undefined),
+      probeIds: deps.probeIds ?? (async () => new Map()),
       interconnect: deps.interconnect ?? ALWAYS_ON,
     };
     this.unwatchConfig = onRemoteConfigWritten(deps.configPath, () => {
@@ -118,21 +144,21 @@ export class RemoteService {
 
   async list(): Promise<RemoteSnapshot | null> {
     if (!this.deps.interconnect.on()) return this.snapshot;
-    const config = await this.deps.loadConfig();
+    const { config, unreadable } = configViewOf(await this.deps.readConfig());
     if (config === null) {
       this.snapshot = null;
       this.synced = true;
       return null;
     }
-    if (this.synced) return this.snapshot;
+    // 人点开设置 › 互联、侧栏的互联、共享菜单时走这里：本机重读一次 remote.json 读不读得出来，跟快照对不上才同步（不加计时器）
+    if (this.synced && this.snapshot !== null && unreadable === (this.snapshot.configUnreadable === true)) return this.snapshot;
     return this.sync();
   }
 
   /** ref 不影响：同步本来就是全量的 */
   async retry(_ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> {
     if (!this.deps.interconnect.on()) return this.snapshot;
-    const config = await this.deps.loadConfig();
-    if (config === null) return null;
+    if (configViewOf(await this.deps.readConfig()).config === null) return null;
     return this.sync();
   }
 
@@ -236,7 +262,7 @@ export class RemoteService {
     const snapshot = this.currentSnapshot;
     const workspace = snapshot?.workspaces.find((candidate) => sameHostIn(snapshot, candidate.host, args.host) && candidate.id === args.workspaceId);
     if (snapshot === null || workspace === undefined || workspace.me === null) return;
-    const config = await this.deps.loadConfig();
+    const { config } = configViewOf(await this.deps.readConfig());
     const host = findRemoteHost(config, workspace.host);
     if (config === null || host === undefined) return;
     const known = new Set(workspace.notes.items.map((note) => note.id));
@@ -250,17 +276,19 @@ export class RemoteService {
     this.broadcast(this.snapshot);
   }
 
-  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。 */
+  /** 只在启动后第一次同步前读一次，之后内存里的就是最新的。读到一半关了：删到哪停在哪、这次读的不算，开回来那一轮再读 */
   private async storedSnapshot(config: RemoteConfig): Promise<RemoteSnapshot | null> {
     const store = this.deps.lastSync;
-    if (store === null || this.storedLoaded) return null;
-    this.storedLoaded = true;
-    await store.retain(config.hosts.map((host) => host.id)).catch(() => undefined);
+    const live = (): boolean => this.deps.interconnect.on();
+    if (store === null || this.storedLoaded || !live()) return null;
+    await store.retain(config.hosts.map((host) => host.id), live).catch(() => undefined);
     const workspaces: RemoteWorkspace[] = [];
     for (const host of config.hosts) {
-      const stored = await store.load(host.id, host.name);
+      const stored = await store.load(host.id, host.name, live);
       if (stored !== null) workspaces.push(...stored.workspaces);
     }
+    if (!live()) return null;
+    this.storedLoaded = true;
     return { workspaces };
   }
 
@@ -301,8 +329,9 @@ export class RemoteService {
       return this.snapshot;
     }
     let config: RemoteConfig | null;
+    let unreadable: boolean;
     try {
-      config = await this.deps.loadConfig();
+      ({ config, unreadable } = configViewOf(await this.deps.readConfig()));
     } catch (error) {
       // 读配置本身失败（磁盘错误、杀毒软件一时占着等）：保留现状，本轮不推；读不出不等于没配，轮询照旧
       const message = error instanceof Error ? error.message : String(error);
@@ -312,7 +341,8 @@ export class RemoteService {
       return this.snapshot;
     }
     this.readFailure = null;
-    this.pace(config !== null && config.hosts.length > 0);
+    // 读不出来时照样轮询：修好之后下一轮就换回真的内容
+    this.pace(config !== null && (config.hosts.length > 0 || unreadable));
     if (config === null) {
       if (!this.synced || this.snapshot !== null) {
         this.snapshot = null;
@@ -324,15 +354,22 @@ export class RemoteService {
     }
     let next: RemoteSnapshot;
     const failures = new Map<string, RemoteHostFailure>();
-    const listed: { host: RemoteHostConfig; listing: readonly HostListing[] }[] = [];
+    const listed: { host: RemoteHostConfig; listing: readonly HostListing[]; unlisted: HostUnlisted; probed: HostProbed | null }[] = [];
+    const failedHosts: string[] = [];
     const now = this.deps.now();
     try {
+      const probe = await this.deps.probeIds().catch((error: unknown) => {
+        console.warn(`[remote] 取要逐条问的会话失败：${error instanceof Error ? error.message : String(error)}`);
+        return new Map<string, readonly string[]>();
+      });
       next = await syncRemote(this.deps.exec, {
         config,
         now,
         previous: this.snapshot ?? (await this.storedSnapshot(config)),
-        onHostSynced: (host, listing) => listed.push({ host, listing }),
+        probe,
+        onHostSynced: (host, listing, unlisted, probed) => listed.push({ host, listing, unlisted, probed }),
         onHostFailure: (host, failure) => {
+          failedHosts.push(host.id);
           if (failure instanceof HelperTransportError && this.deps.interconnect.on()) this.deps.onHostUnreachable(host.id, { reason: failure.unreachable, detail: failure.detail });
           failures.set(
             host.name,
@@ -343,7 +380,10 @@ export class RemoteService {
         },
         notesCache: this.notesCache,
         ...(this.deps.pictures === null ? {} : { pictures: this.deps.pictures }),
+        live: () => this.deps.interconnect.on(),
       });
+      // 同步到一半关了互联：这一轮问到的一样都不落（缓存、看到过的、连上过的）
+      if (!this.deps.interconnect.on()) return this.snapshot;
       this.remember(next, now, listed);
       for (const { host } of listed) this.deps.onHostReached(host);
       await this.seen.load();
@@ -351,6 +391,7 @@ export class RemoteService {
       const renamed = renamedOf(config);
       if (renamed !== undefined) next = { ...next, renamed };
       next = this.local.apply(next, now, this.deps.now());
+      if (unreadable) next = { ...next, configUnreadable: true };
     } catch (error) {
       // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug；别让定时器每 5 秒抛一次未处理的 rejection
       console.warn(`[remote] 同步出错了：${error instanceof Error ? error.message : String(error)}`);
@@ -358,6 +399,9 @@ export class RemoteService {
     }
     // 同步到一半关了互联：这一轮的结果（多半是被挡下的「连不上」）不算数
     if (!this.deps.interconnect.on()) return this.snapshot;
+    if (listed.length > 0 || failedHosts.length > 0) {
+      this.deps.onHostsListed(listed.map(({ host, listing, unlisted, probed }) => ({ hostId: host.id, listing, unlisted, probed })), now, failedHosts);
+    }
     this.failures = failures;
     this.syncedAt = now;
     const changed = !this.synced || contentKey(next) !== this.lastKey;
@@ -382,6 +426,7 @@ function cacheKeysOf(hostId: string, workspace: RemoteWorkspace): ViewCacheKey[]
 /** 连接时刻（syncedAt / triedAt）每次同步都变，不参与「变没变」的判断 */
 function contentKey(snapshot: RemoteSnapshot): string {
   return JSON.stringify({
+    configUnreadable: snapshot.configUnreadable === true,
     renamed: snapshot.renamed ?? null,
     workspaces: snapshot.workspaces.map((workspace) => ({
       host: workspace.host,

@@ -1,6 +1,18 @@
 import type { RelayKeyResult, RelayTunnelInstallResult, RelayTunnelReport, RelayTunnelStatusResult, RelayTunnelTarget } from "../../../../shared/remote-relay.ts";
 import { parseRelayPublicKey, sameRelayTarget } from "../../../../shared/remote-relay.ts";
-import { isRelayAccount, type CloudAuthMethods, type CloudOs, type CloudRelay, type CloudRelayDraft, type CloudRelaySide } from "../../../../shared/remote-setup.ts";
+import {
+  isRelayAccount,
+  parseSshAddress,
+  type CloudAuthMethods,
+  type CloudComputer,
+  type CloudOs,
+  type CloudRelay,
+  type CloudRelayDraft,
+  type CloudRelaySide,
+  type SshAddress,
+  type SshAddressProblem,
+} from "../../../../shared/remote-setup.ts";
+import { teamOfLocalComputer, type CloudTeams } from "../../../../shared/remote-team.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { RelayTrial } from "./lines-panel.ts";
 import { passwordOffRemote, relayPrepareScript } from "./relay-prepare.ts";
@@ -15,6 +27,8 @@ import {
   relayTunnelFull,
   sshdPortOf,
 } from "./route-guide.ts";
+import { isTeamMadeAccount, sameMachine } from "./team-account.ts";
+import { sshSessionCommand, type ShellKind } from "./terminal-command.ts";
 
 /** 人没填时先用这两样写进消息；中转站主人要换可以换，换了告诉我们 */
 export const RELAY_SUGGESTED = { account: "orbita", port: "2222" } as const;
@@ -60,6 +74,76 @@ export type RelayTunnelFact =
 
 export type RelayLineFact = { state: "idle" } | { state: "busy" } | { state: "done"; result: RelayTrial };
 
+/**
+ * 关密码要 root，经哪个登录去：
+ * - known：computer.ssh 本身，或者人自己在那台电脑上的登录（本机另一台记着的、或人填的）；
+ * - ask：computer.ssh 是团队的账号，人自己的登录还不知道。没有这一条的人（凭邀请码加入的）也停在这里，不给按钮。
+ *   account 是那一句里说的团队账号：填进来被拒时是填的那个，否则是 computer.ssh 的。
+ *   填的登录要是这台电脑的地址（sameMachine，与找本机另一台记着的登录同一个比法）；不是就是 elsewhere
+ */
+export type SudoLoginFact = { state: "known"; ssh: string } | { state: "ask"; account: string | null; refused: SshAddressProblem | "no-account" | "team" | "elsewhere" | null };
+
+function addressOf(ssh: string): SshAddress | null {
+  const parsed = parseSshAddress(ssh);
+  return parsed.ok ? parsed.address : null;
+}
+
+/**
+ * Orbita 建的团队账号（orbita-<团队 id 前 8 位>）照它自己的脚本从不在 sudo 组里；挂在某个团队下的别的账号（选了「用已经建好的」）
+ * 看不出能不能 sudo，按团队的算；团队还没读到时看不出，也按团队的算：多问一句登录，不给一个注定被 sudo 拒掉的按钮
+ */
+function isPersonalLogin(computer: Pick<CloudComputer, "id" | "ssh">, teams: CloudTeams | null): boolean {
+  const user = addressOf(computer.ssh)?.user ?? null;
+  if ((user !== null && isTeamMadeAccount(user)) || teams === null) return false;
+  const found = teamOfLocalComputer(teams, computer.id);
+  return found === null || found.team.provisional === true;
+}
+
+export function sudoLoginOf(input: {
+  computer: Pick<CloudComputer, "id" | "ssh">;
+  computers: readonly Pick<CloudComputer, "id" | "ssh">[];
+  teams: CloudTeams | null;
+  typed: string;
+}): SudoLoginFact {
+  const { computer, teams } = input;
+  if (isPersonalLogin(computer, teams)) return { state: "known", ssh: computer.ssh };
+  const at = addressOf(computer.ssh);
+  const account = at?.user ?? null;
+  const other =
+    at === null
+      ? undefined
+      : input.computers.find((each) => {
+          const there = addressOf(each.ssh);
+          return each.id !== computer.id && there !== null && there.user !== null && sameMachine(there, at) && isPersonalLogin(each, teams);
+        });
+  if (other !== undefined) return { state: "known", ssh: other.ssh };
+  const text = input.typed.trim();
+  if (text === "") return { state: "ask", account, refused: null };
+  const typed = parseSshAddress(text);
+  if (!typed.ok) return { state: "ask", account, refused: typed.problem };
+  if (typed.address.user === null) return { state: "ask", account, refused: "no-account" };
+  if (isTeamMadeAccount(typed.address.user)) return { state: "ask", account: typed.address.user, refused: "team" };
+  if (at === null || !sameMachine(typed.address, at)) return { state: "ask", account, refused: "elsewhere" };
+  return { state: "known", ssh: text };
+}
+
+export type SudoLoginRefusal = NonNullable<Extract<SudoLoginFact, { state: "ask" }>["refused"]>;
+
+/** 框下那一句：refused 的每一种都有一句，新加一种不配一句就编译不过 */
+export function sudoRefusalOf(fact: SudoLoginFact, computer: string, m: Messages["cloud"]): string | null {
+  if (fact.state === "known" || fact.refused === null) return null;
+  const account = fact.account ?? "";
+  const sentences: { [K in SudoLoginRefusal]: () => string } = {
+    invalid: () => m.teamAccount.refused.invalid,
+    port: () => m.teamAccount.refused.port,
+    "ipv6-port": () => m.teamAccount.refused["ipv6-port"],
+    "no-account": () => m.teamAccount.refused["no-account"],
+    team: () => m.relaySteps.say.teamLogin(account),
+    elsewhere: () => m.relaySteps.say.loginElsewhere(computer),
+  };
+  return sentences[fact.refused]();
+}
+
 export interface RelaySetupFacts {
   auth: { state: "checking" } | CloudAuthMethods;
   key: RelayKeyFact;
@@ -72,11 +156,13 @@ export interface RelaySetupFacts {
   line: RelayLineFact;
   os: CloudOs;
   ssh: string;
+  sudoLogin: SudoLoginFact;
 }
 
 export type RelayNeed =
   | { kind: "wait" }
-  | { kind: "password-off"; command: string }
+  /** login：经它登录去跑 command；null = 还不知道人自己的登录，没有按钮 */
+  | { kind: "password-off"; command: string; login: string | null }
   /** command 在互联电脑上跑 */
   | { kind: "password-check"; command: string; detail: string }
   | { kind: "make-key" }
@@ -141,11 +227,16 @@ function passwordStep(facts: RelaySetupFacts, m: Messages["cloud"]): Draft {
     auth.state === "checking"
       ? { kind: "wait" }
       : auth.state === "on"
-        ? { kind: "password-off", command: passwordOffRemote(m.passwordOff) }
+        ? { kind: "password-off", command: passwordOffRemote(m.passwordOff), login: facts.sudoLogin.state === "known" ? facts.sudoLogin.ssh : null }
         : auth.state === "unknown"
           ? { kind: "password-check", command: loopbackAuthCommand(sshdPortOf(facts.ssh)), detail: auth.detail }
           : { kind: "wait" };
   return { id: "password", by: "person", done: auth.state === "off", need, blocked: null };
+}
+
+/** 关密码那一条交给终端时的样子：只经 need.login，不经 computer.ssh */
+export function passwordOffTerminal(need: Extract<RelayNeed, { kind: "password-off" }>, shell: ShellKind): string | null {
+  return need.login === null ? null : sshSessionCommand(need.login, shell, need.command);
 }
 
 function isManual(facts: RelaySetupFacts): boolean {

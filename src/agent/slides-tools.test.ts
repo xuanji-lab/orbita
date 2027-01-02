@@ -2,13 +2,14 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
 import { createSlidesTools } from "./slides-tools.ts";
 import { parseDeck } from "../shared/slides.ts";
 import { LAYOUT_GUIDE } from "../shared/slides-layouts.ts";
 import { readCommandCard, readOpenPanel } from "../shared/builtin-command.ts";
+import { NO_SYMLINKS } from "../shared/test-env.test-util.ts";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 
@@ -138,12 +139,13 @@ describe("slides tools", () => {
     await assert.rejects(() => run("slides_insert_image", { path, slide: 4, image_path: "attached:3" }), /Only 1 attached image/);
   });
 
-  it("图片来源闸：../ 越界、工作区外绝对路径、symlink 指到外面都拒（insert_image 与 write 的图片槽位同一道闸）", async () => {
+  it("图片来源闸：../ 越界、工作区外绝对路径、symlink 指到外面都拒（insert_image 与 write 的图片槽位同一道闸）", { skip: NO_SYMLINKS }, async () => {
     const path = "花园城市新加坡.slides.json";
     await writeFile(join(outside, "secret.png"), PNG);
     // ../ 越界：outside 与 dir 同在 tmpdir 下，是 dir 的兄弟
-    const parentRelative = `../${join(outside, "secret.png").split("/").slice(-2).join("/")}`;
+    const parentRelative = `../${basename(outside)}/secret.png`;
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: parentRelative }), /outside the workspace/);
+    await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: join("..", basename(outside), "secret.png") }), /outside the workspace/);
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: join(outside, "secret.png") }), /outside the workspace/);
     await symlink(join(outside, "secret.png"), join(dir, "link.png"));
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: "link.png" }), /outside the workspace/);

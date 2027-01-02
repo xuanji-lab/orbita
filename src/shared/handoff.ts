@@ -17,8 +17,17 @@ export type HandoffState = "running" | "done" | "blocked" | "failed" | "stopped"
 
 const HANDOFF_STATES: readonly HandoffState[] =["running", "done", "blocked", "failed", "stopped"];
 
-/** 句子由 renderer 按语言拼：auth = 互联电脑上 Claude Code 的登录失效；failed = 其余 */
-export type HandoffFailureCode = "auth" | "failed";
+/**
+ * 句子由 renderer 按语言拼：auth = 互联电脑上 Claude Code 的登录失效；failed = 其余。
+ * 以下三种只出在「发出去了、没确认起没起来」的那一笔上：
+ * - not-started：互联电脑那边确知这一轮没起来（起不来的原因，或那边根本没收到）
+ * - unconfirmed：一直说不准，到了上限不再等（那边可能其实跑了）
+ * - gone：那台互联电脑已经从这台设备的设置里移走，再也问不到
+ * 老版本读到不认识的码丢掉 failure、只剩 failed 这个状态
+ */
+export type HandoffFailureCode = "auth" | "failed" | "not-started" | "unconfirmed" | "gone";
+
+export const HANDOFF_FAILURE_CODES: readonly HandoffFailureCode[] = ["auth", "failed", "not-started", "unconfirmed", "gone"];
 
 /** 连不上不是状态：state 仍是上次查到的那个，`unreachableSince` 在场就是连不上 */
 export interface HandoffView {

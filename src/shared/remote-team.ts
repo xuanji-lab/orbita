@@ -78,6 +78,11 @@ export interface TeamComputer {
   /** 本机 remote.json 里对应的那台的 id；本机还没有它是 null */
   localId: string | null;
   contact: TeamContact;
+  /**
+   * 本机这次运行里最近一次交团队记录给它时，助手说改了一半、没撤干净的文件（显示用的 ~/ 打头的路径）。
+   * 之后交给它成了就清掉；缺席 = 没什么要说的
+   */
+  halfChanged?: string[];
 }
 
 /** 移除一个人：每台电脑上删他的钥匙与名册条目。pending = 还没删干净的电脑（连不上），下次有管理员的 Orbita 连上就删 */
@@ -224,7 +229,8 @@ export interface TeamAccountCheckArgs {
 
 export type TeamAccountCheckResult =
   | { ok: true; holding: TeamAccountHolding; fit: "fits" | "same" | "other-team" }
-  | { ok: false; failure: "offline" | "not-found" | "invalid"; detail: string };
+  /** config-damaged：本机 remote.json 在却读不出来，什么都没发给那台电脑 */
+  | { ok: false; failure: "offline" | "not-found" | "invalid" | "config-damaged"; detail: string };
 
 export interface TeamAddComputerArgs {
   teamId: string;
@@ -270,6 +276,7 @@ export interface TeamJoinArgs {
  * - other-team：这个账号已经给另一个团队用了；duplicate：这台已经是这个团队的；
  * - provisional：升级后还没连上过，先 sync；taken：名字在团队里被人用了；
  * - removed：我已经被移出这个团队；invalid：其余（detail 是原话）
+ * - config-damaged：本机的 remote.json 在却读不出来，不往上面写，也就什么都没发给那台电脑；修好或移走它再来
  */
 export type TeamFailure =
   | "offline"
@@ -283,11 +290,13 @@ export type TeamFailure =
   | "provisional"
   | "taken"
   | "removed"
+  | "config-damaged"
   | "invalid";
 
 export type TeamResult = { ok: true; teams: CloudTeams } | { ok: false; failure: TeamFailure; detail: string };
 
-export type TeamCreateResult = { ok: true; teams: CloudTeams; teamId: string } | { ok: false; failure: "invalid"; detail: string };
+/** config-damaged：本机 remote.json 在却读不出来，团队账一个字节没写 */
+export type TeamCreateResult = { ok: true; teams: CloudTeams; teamId: string } | { ok: false; failure: "invalid" | "config-damaged"; detail: string };
 
 export type TeamAddComputerResult =
   | { ok: true; teams: CloudTeams; computerId: string; localId: string }

@@ -7,6 +7,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { HELPER_SOURCE } from "./helper.ts";
+import { parseShownPaths } from "./shown-paths.ts";
 import { cloudUnreachableOf, offlineReasonOf, type SshExecResult, type SshExecutor } from "./ssh-exec.ts";
 import type { RemoteOfflineReason } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
@@ -28,11 +29,36 @@ export class HelperTransportError extends Error {
 
 export class HelperCallError extends Error {
   readonly code: string;
+  /** 助手的原话（message 前面多了码） */
+  readonly detail: string;
   constructor(code: string, message: string) {
     super(`助手报错（${code}）：${message}`);
     this.name = "HelperCallError";
     this.code = code;
+    this.detail = message;
   }
+}
+
+/**
+ * 同一个意思的两个码：互联电脑上的一份记录（Orbita 的，或 ~/.claude/projects 下 Claude Code 的）在却读不出来，助手原样留着它、什么都没删。
+ * unreadable 是要据此删、收的命令回的，unreadable-file 是别的命令回的（helper.ts 的 unreadable_file / read_link_strict）。认它们只经这里
+ */
+const UNREADABLE_RECORD_CODES: ReadonlySet<string> = new Set(["unreadable", "unreadable-file"]);
+
+const RECORD_PATH = /^(~\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/?) (?:exists but )?could not be read/;
+const SHARED_PREFIX = "~/.orbita-shared/";
+
+/**
+ * 是这种错就回那份文件：shown 是给人看的整条路径（~/.orbita-shared/… 或 ~/.claude/projects/…），与 list 的 unreadableRecords 同经 parseShownPaths；
+ * file 是它相对 ~/.orbita-shared 的那段（不在那下面的是 null）。路径只收字母数字与 ._-/、不收 ..：它要原样显示给人看。
+ * 助手的原话里认不出就都是 null，老助手如此；不是这种错回 null
+ */
+export function unreadableRecordOf(error: unknown): { file: string | null; shown: string | null } | null {
+  if (!(error instanceof HelperCallError) || !UNREADABLE_RECORD_CODES.has(error.code)) return null;
+  const matched = RECORD_PATH.exec(error.detail)?.[1];
+  const shown = matched !== undefined && matched.length <= SHARED_PREFIX.length + 200 ? (parseShownPaths([matched])?.[0] ?? null) : null;
+  const file = shown !== null && shown.startsWith(SHARED_PREFIX) && shown.length > SHARED_PREFIX.length ? shown.slice(SHARED_PREFIX.length) : null;
+  return { file, shown };
 }
 
 export function helperSha(source: string = HELPER_SOURCE): string {

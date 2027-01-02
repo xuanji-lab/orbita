@@ -5,11 +5,13 @@
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
 import { POSIX_ONLY } from "./test-rig.ts";
+import { childEnv, NO_PERMISSION_BITS, NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 const ME = "aa".repeat(16);
 const SAM = "bb".repeat(16);
@@ -32,9 +34,9 @@ interface Reply {
   error?: { code: string; message: string };
 }
 
-function run(cmd: string, args: Record<string, unknown>): Promise<Reply> {
+function run(cmd: string, args: Record<string, unknown>, extraEnv: Record<string, string> = {}): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const child = spawn("python3", [helperPath, "--stdin"], { env: { PATH: "/usr/bin:/bin", HOME: home } });
+    const child = spawn("python3", [helperPath, "--stdin"], { env: { PATH: "/usr/bin:/bin", HOME: home, ...extraEnv } });
     let stdout = "";
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
     child.on("error", reject);
@@ -229,7 +231,7 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
   test("有一轮在跑时拒（回合锁拿不到、有活着的回合、终端里刚动过停在用户行上），什么都不挪", async () => {
     await mkdir(join(shared(), "locks"), { recursive: true });
     const lockPath = join(shared(), "locks", `${MINE}.lock`);
-    const holder = spawn("python3", ["-c", `import fcntl,os,time,sys\nfd=os.open(${JSON.stringify(lockPath)},os.O_RDWR|os.O_CREAT)\nfcntl.flock(fd,fcntl.LOCK_EX)\nprint("held",flush=True)\ntime.sleep(30)`]);
+    const holder = spawn("python3", ["-c", `import fcntl,os,time,sys\nfd=os.open(${JSON.stringify(lockPath)},os.O_RDWR|os.O_CREAT)\nfcntl.flock(fd,fcntl.LOCK_EX)\nprint("held",flush=True)\ntime.sleep(30)`], { env: childEnv() });
     sleepers.push(holder);
     await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
     failed(await run("session-delete", { identityId: ME, sessionId: MINE }), "running");
@@ -271,6 +273,72 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
     assert.equal(titleFile.titles.some((entry) => entry.sessionId === MINE), false);
   });
 
+  test("~/.claude/projects 是悬空软链：删、改名两次都拒（点名 ~/.claude/projects），不回 not-found、不进 deleted/，问它在不在回 unreadable；放回后照常删", async () => {
+    const projects = join(home, ".claude", "projects");
+    await rename(projects, `${projects}.saved`);
+    await symlink(join(home, "nowhere", "projects"), projects);
+    for (const round of [1, 2]) {
+      const reply = await run("session-delete", { identityId: ME, sessionId: MINE });
+      failed(reply, "unreadable-file");
+      assert.match(reply.error?.message ?? "", /~\/\.claude\/projects exists but could not be read/, `call ${String(round)}`);
+      failed(await run("session-rename", { identityId: ME, sessionId: MINE, title: "新名字" }), "unreadable-file");
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable");
+      assert.equal(listed["unreadableMore"], true, "the listing says it is not complete");
+      assert.deepEqual(listed["unreadableRecords"], ["~/.claude/projects"]);
+    }
+    await rm(projects);
+    await rename(`${projects}.saved`, projects);
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+    assert.equal((await readdir(join(shared(), "deleted"))).length, 1);
+  });
+
+  test("~/.claude/projects 下那个目录是悬空软链：两次 list 都不默默少列（unreadableMore）、问它回 unreadable；放回后列出", async () => {
+    const folder = projectDir();
+    const saved = join(home, "saved-project");
+    await rename(folder, saved);
+    await symlink(join(home, "nowhere", "-srv-ws"), folder);
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+      assert.equal(listed["unreadableMore"], true, `call ${String(round)}`);
+      assert.deepEqual(listed["unreadableRecords"], ["~/.claude/projects/-srv-ws"]);
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable");
+    }
+    await rm(folder);
+    await rename(saved, folder);
+    const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+    assert.equal("unreadableMore" in listed, false);
+    assert.equal((listed["probed"] as Record<string, string>)[MINE], "present");
+    assert.ok((await titles()).has(MINE));
+  });
+
+  test("满三十天时 ~/.claude/projects 是悬空软链（看不清别处还有没有这条）：两次调用都不删那一份、改过的名字留着；放回后下一次照常删、名字一起清", async () => {
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "要被删的" }));
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+    const [folder] = await readdir(join(shared(), "deleted"));
+    const path = join(shared(), "deleted", folder ?? "", "deleted.json");
+    const manifest = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    await writeJson(path, { ...manifest, deletedAt: Date.now() - 30.01 * DAY });
+    const projects = join(home, ".claude", "projects");
+    await rename(projects, `${projects}.saved`);
+    await symlink(join(home, "nowhere", "projects"), projects);
+    const named = async (): Promise<boolean> => {
+      const file = JSON.parse(await readFile(join(shared(), "titles.json"), "utf8")) as { titles: { sessionId: string }[] };
+      return file.titles.some((entry) => entry.sessionId === MINE);
+    };
+    for (const round of [1, 2]) {
+      ok(await run("whoami", { identityId: ME }));
+      assert.equal((await readdir(join(shared(), "deleted"))).length, 1, `call ${String(round)}: the folder waits`);
+      assert.equal(await named(), true, `call ${String(round)}: the title stays`);
+    }
+    await rm(projects);
+    await rename(`${projects}.saved`, projects);
+    ok(await run("whoami", { identityId: ME }));
+    assert.deepEqual(await readdir(join(shared(), "deleted")), []);
+    assert.equal(await named(), false);
+  });
+
   test("挪回来：只有开它的人；原处已经有东西时拒；挪回来之后列表里又有它、改过的名字还在", async () => {
     ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "回来的那条" }));
     ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
@@ -296,3 +364,276 @@ describe("删除：挪进 deleted/，三十天后随便哪次调用顺手删掉�
   });
 });
 
+
+describe("该是文件夹的地方是个普通文件 / 往下看不了：算在却读不出，不当成没有", { skip: POSIX_ONLY }, () => {
+  /** agent/ 换成一个普通文件（原来的挪到 ~/.orbita-shared 外面）；回「放回去」 */
+  async function agentIsAFile(): Promise<() => Promise<void>> {
+    const agent = join(shared(), "agent");
+    const saved = join(home, "saved-agent");
+    await rename(agent, saved);
+    await writeFile(agent, "not a folder");
+    return async () => {
+      await rm(agent);
+      await rename(saved, agent);
+    };
+  }
+
+  test("agent 是个普通文件：两次 list 都说 Orbita 的会话没列全、问那条回 unreadable；两次改名、删我开的 Claude Code 会话都拒（点名 agent/），不进 deleted/；放回后照常", async () => {
+    const repair = await agentIsAFile();
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [AGENT] }));
+      assert.equal((listed["probed"] as Record<string, string>)[AGENT], "unreadable", `call ${String(round)}`);
+      assert.equal(listed["unreadableMore"], true);
+      for (const cmd of ["session-rename", "session-delete"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" });
+        failed(reply, "unreadable-file");
+        assert.match(reply.error?.message ?? "", /~\/\.orbita-shared\/agent\/ exists but could not be read/, `${cmd} call ${String(round)}`);
+      }
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+    }
+    await repair();
+    assert.equal((ok(await run("list", { identityId: ME, probe: [AGENT] }))["probed"] as Record<string, string>)[AGENT], "present");
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "新名字" }));
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+  });
+
+  test("满三十天时 agent 是个普通文件：两次调用都不删那一份、改过的名字留着；放回后下一次照常删", async () => {
+    ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "要被删的" }));
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+    const [folder] = await readdir(join(shared(), "deleted"));
+    const path = join(shared(), "deleted", folder ?? "", "deleted.json");
+    const manifest = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    await writeJson(path, { ...manifest, deletedAt: Date.now() - 30.01 * DAY });
+    const named = async (): Promise<boolean> => {
+      const file = JSON.parse(await readFile(join(shared(), "titles.json"), "utf8")) as { titles: { sessionId: string }[] };
+      return file.titles.some((entry) => entry.sessionId === MINE);
+    };
+    const repair = await agentIsAFile();
+    for (const round of [1, 2]) {
+      ok(await run("whoami", { identityId: ME }));
+      assert.equal((await readdir(join(shared(), "deleted"))).length, 1, `call ${String(round)}`);
+      assert.equal(await named(), true);
+    }
+    await repair();
+    ok(await run("whoami", { identityId: ME }));
+    assert.deepEqual(await readdir(join(shared(), "deleted")), []);
+    assert.equal(await named(), false);
+  });
+
+  test("~/.claude/projects 下那个目录能列不能往下看（0600，助手不改那里的权限）：两次删都拒（点名那份会话文件），不回 not-found；改回 0700 后照常删", { skip: NO_PERMISSION_BITS }, async () => {
+    const folder = projectDir();
+    await chmod(folder, 0o600);
+    try {
+      for (const round of [1, 2]) {
+        const reply = await run("session-delete", { identityId: ME, sessionId: MINE });
+        failed(reply, "unreadable-file");
+        assert.match(reply.error?.message ?? "", new RegExp(`~/\\.claude/projects/-srv-ws/${MINE}\\.jsonl exists but could not be read`), `call ${String(round)}`);
+        assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+      }
+    } finally {
+      await chmod(folder, 0o700);
+    }
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+  });
+});
+
+/**
+ * 经 sitecustomize 换掉 open：名字以 FAIL_NAME 结尾的文件在 open 那一下（FAIL_AT=open）或读的那一下（FAIL_AT=read）失败。
+ * 错误摆在要测的那一处，不靠哪个平台对目录、权限怎么报
+ */
+const FAILING_OPEN = `import builtins, os
+_name = os.environ.get("FAIL_NAME")
+_at = os.environ.get("FAIL_AT")
+_open = builtins.open
+class _Unreadable:
+    def __init__(self, inner):
+        self._inner = inner
+    def read(self, *args):
+        raise OSError(5, "Input/output error")
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self._inner.close()
+def _patched(file, *args, **kwargs):
+    if _name and isinstance(file, str) and file.endswith(_name):
+        if _at == "open":
+            raise PermissionError(13, "Permission denied", file)
+        return _Unreadable(_open(file, *args, **kwargs))
+    return _open(file, *args, **kwargs)
+builtins.open = _patched
+`;
+
+describe("一份 Claude Code 会话文件在却读不出：不当成没有这条", { skip: POSIX_ONLY }, () => {
+  async function failingEnv(at: "open" | "read"): Promise<Record<string, string>> {
+    const site = join(root, "site");
+    await mkdir(site, { recursive: true });
+    await writeFile(join(site, "sitecustomize.py"), FAILING_OPEN, "utf8");
+    return { PYTHONPATH: site, FAIL_NAME: `${MINE}.jsonl`, FAIL_AT: at };
+  }
+
+  const shown = `~/.claude/projects/-srv-ws/${MINE}.jsonl`;
+
+  async function assertRefusedTwice(env: Record<string, string>): Promise<void> {
+    const titlesBefore = await readFile(join(shared(), "titles.json"), "utf8").catch(() => null);
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }, env));
+      const ids = (listed["workspaces"] as { sessions: { id: string }[] }[]).flatMap((w) => w.sessions).map((s) => s.id);
+      assert.equal(ids.includes(MINE), false, `call ${String(round)}: not listed`);
+      assert.ok(ids.includes(SAMS), `call ${String(round)}: the others are listed`);
+      assert.deepEqual(listed["unreadableRecords"], [shown], `call ${String(round)}: the listing names the file`);
+      assert.deepEqual(listed["unreadable"], [MINE], `call ${String(round)}`);
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable", `call ${String(round)}`);
+      for (const cmd of ["session-delete", "session-rename"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" }, env);
+        failed(reply, "unreadable-file");
+        assert.equal(reply.error?.message, `${shown} exists but could not be read; it was left as it is`, `${cmd} call ${String(round)}`);
+      }
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), [], `call ${String(round)}: nothing moved`);
+      assert.equal(await readFile(join(shared(), "titles.json"), "utf8").catch(() => null), titlesBefore, `call ${String(round)}: no title written`);
+      await stat(join(projectDir(), `${MINE}.jsonl`));
+    }
+  }
+
+  for (const at of ["open", "read"] as const) {
+    test(`在 ${at} 那一下失败：两次 list 都点名那份文件、问它回 unreadable；两次删、改名都回读不出（点名它），不回 not-found、什么都不动；好了之后照常`, async () => {
+      await assertRefusedTwice(await failingEnv(at));
+      const listed = ok(await run("list", { identityId: ME }));
+      assert.equal("unreadableRecords" in listed, false);
+      ok(await run("session-rename", { identityId: ME, sessionId: MINE, title: "新名字" }));
+      ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+    });
+  }
+
+  test("会话文件是悬空软链：同上；放回后照常", { skip: NO_SYMLINKS }, async () => {
+    const path = join(projectDir(), `${MINE}.jsonl`);
+    const saved = join(home, "saved.jsonl");
+    await rename(path, saved);
+    await symlink(join(home, "nowhere", "x.jsonl"), path);
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+      assert.deepEqual(listed["unreadableRecords"], [shown], `call ${String(round)}`);
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "unreadable");
+      for (const cmd of ["session-delete", "session-rename"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" });
+        failed(reply, "unreadable-file");
+        assert.equal(reply.error?.message, `${shown} exists but could not be read; it was left as it is`, `${cmd} call ${String(round)}`);
+      }
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+    }
+    await rm(path);
+    await rename(saved, path);
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }));
+  });
+
+  test("会话文件是指到别处一份普通文件的软链：list 列出它、转录与引用定位经它读；删、改名两次都拒（点名它），链接与那份文件都不动", { skip: NO_SYMLINKS }, async () => {
+    const path = join(projectDir(), `${MINE}.jsonl`);
+    const target = join(home, "elsewhere", `${MINE}.jsonl`);
+    await mkdir(dirname(target), { recursive: true });
+    await rename(path, target);
+    await symlink(target, path);
+    const content = await readFile(target, "utf8");
+    for (const round of [1, 2]) {
+      const listed = ok(await run("list", { identityId: ME, probe: [MINE] }));
+      const ids = (listed["workspaces"] as { sessions: { id: string }[] }[]).flatMap((w) => w.sessions).map((s) => s.id);
+      assert.ok(ids.includes(MINE), `call ${String(round)}: listed`);
+      assert.equal("unreadableRecords" in listed, false, `call ${String(round)}`);
+      assert.equal((listed["probed"] as Record<string, string>)[MINE], "present", `call ${String(round)}`);
+      const transcript = ok(await run("transcript", { identityId: ME, sessionId: MINE, offset: 0 }));
+      assert.equal(transcript["size"], Buffer.byteLength(content), `call ${String(round)}: read through the link`);
+      assert.equal(ok(await run("ref-locate", { identityId: ME, sessionId: MINE }))["path"], realpathSync(target));
+      for (const cmd of ["session-delete", "session-rename"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" });
+        failed(reply, "unreadable-file");
+        assert.equal(reply.error?.message, `${shown} exists but could not be read; it was left as it is`, `${cmd} call ${String(round)}`);
+      }
+      assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), [], `call ${String(round)}: nothing moved`);
+      assert.equal((await lstat(path)).isSymbolicLink(), true);
+      assert.equal(await readFile(target, "utf8"), content);
+    }
+  });
+
+  test("对照：同一个 id 另有一份读得出、在共享工作区里的：照常删，两份一起挪走", async () => {
+    const other = join(home, ".claude", "projects", "-other");
+    await mkdir(other, { recursive: true });
+    const lines = [
+      { type: "user", message: { role: "user", content: "分叉的那份" }, cwd: ws, uuid: "u1" },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "好" }] }, cwd: ws, uuid: "a1" },
+    ];
+    await writeFile(join(other, `${MINE}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
+    const site = join(root, "site");
+    await mkdir(site, { recursive: true });
+    await writeFile(join(site, "sitecustomize.py"), FAILING_OPEN, "utf8");
+    const env = { PYTHONPATH: site, FAIL_NAME: `-srv-ws/${MINE}.jsonl`, FAIL_AT: "open" };
+    ok(await run("session-delete", { identityId: ME, sessionId: MINE }, env));
+    const [folder] = await readdir(join(shared(), "deleted"));
+    const inside = await readdir(join(shared(), "deleted", folder ?? ""));
+    assert.equal(inside.filter((name) => name.endsWith(".jsonl")).length, 2, JSON.stringify(inside));
+  });
+
+  test("对照：会话文件读得出、只是还没有 cwd 的：删、改名两次都同本轮之前一样回 not-found，不点名那份文件、什么都不动", async () => {
+    const path = join(projectDir(), `${MINE}.jsonl`);
+    const content = `${JSON.stringify({ type: "summary", summary: "x" })}\n`;
+    await writeFile(path, content, "utf8");
+    for (const round of [1, 2]) {
+      for (const cmd of ["session-delete", "session-rename"]) {
+        const reply = await run(cmd, { identityId: ME, sessionId: MINE, title: "新名字" });
+        failed(reply, "not-found");
+        assert.ok(!(reply.error?.message ?? "").includes(".jsonl"), `${cmd} call ${String(round)}: ${reply.error?.message ?? ""}`);
+      }
+    }
+    assert.deepEqual(await readdir(join(shared(), "deleted")).catch(() => []), []);
+    assert.equal(await readFile(join(shared(), "titles.json"), "utf8").catch(() => null), null);
+    assert.equal(await readFile(path, "utf8"), content);
+  });
+
+  test("对照：会话文件读得出、只是还没有 cwd 的：list 只记进 unreadable，不当成读不出来点名", async () => {
+    await writeFile(join(projectDir(), `${MINE}.jsonl`), `${JSON.stringify({ type: "summary", summary: "x" })}\n`, "utf8");
+    const listed = ok(await run("list", { identityId: ME }));
+    assert.deepEqual(listed["unreadable"], [MINE]);
+    assert.equal("unreadableRecords" in listed, false);
+  });
+});
+
+/**
+ * 助手里读 Claude Code 会话记录的函数（经 read_windows / head_cwd / claude_session_paths、或直接拼 ~/.claude/projects）：
+ * 每个接住 OSError / FileNotFoundError 的地方要么问 absent()、要么失败，不把在却读不出的悄悄当成没有。
+ * 不按这条的只有下面几处，各有缘故；新的一处要么照这条，要么写进来说清为什么
+ */
+const READS_ALLOWED_TO_SKIP: Readonly<Record<string, string>> = {
+  session_used: "起回合时认这个 id 用没用过（不在 list / 删 / 改名 / probe 里）",
+  find_session_file: "读记录、跟读、产出、引用定位那一路（不在 list / 删 / 改名 / probe 里）",
+  session_running: "会话文件已经读出来过，这里只看它是不是正停在一轮里",
+  cmd_session_delete: "挪走之前给 deleted.json 记标题与目录，读不出只少记这两样",
+};
+
+describe("守卫：读不出的 Claude Code 会话记录不悄悄当成没有", () => {
+  test("读会话记录的函数里，接住 OSError 的地方都问 absent() 或失败；例外只有名单上的", () => {
+    const funcs: { name: string; body: string[] }[] = [];
+    for (const line of HELPER_SOURCE.split("\n")) {
+      const head = /^def ([a-z_0-9]+)\(/.exec(line);
+      if (head !== null) funcs.push({ name: head[1] ?? "", body: [] });
+      else if (/^\S/.test(line)) funcs.push({ name: "", body: [] });
+      else funcs.at(-1)?.body.push(line);
+    }
+    const readers = funcs.filter((fn) => /read_windows\(|head_cwd\(|claude_session_paths\(|"\.claude", "projects"/.test(fn.body.join("\n")));
+    assert.ok(readers.some((fn) => fn.name === "scan_session") && readers.some((fn) => fn.name === "own_session"), "the scan still finds the readers");
+    const skipping = new Set<string>();
+    for (const fn of readers) {
+      fn.body.forEach((line, index) => {
+        const caught = /^(\s*)except\b(.*):/.exec(line);
+        if (caught === null || !/OSError|FileNotFoundError/.test(caught[2] ?? "")) return;
+        const indent = (caught[1] ?? "").length;
+        const handler: string[] = [];
+        for (const next of fn.body.slice(index + 1)) {
+          if (next.trim() === "") continue;
+          if (next.search(/\S/) <= indent) break;
+          handler.push(next);
+        }
+        if (!/absent\(|\braise\b/.test(handler.join("\n"))) skipping.add(fn.name);
+      });
+    }
+    assert.deepEqual([...skipping].sort(), Object.keys(READS_ALLOWED_TO_SKIP).sort());
+  });
+});

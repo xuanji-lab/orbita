@@ -5,12 +5,12 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const read = (name: string): string => readFileSync(join(here, name), "utf8");
+const read = (name: string): string => readSource(join(here, name));
 
 function functionBody(source: string, name: string): string | null {
   const start = source.indexOf(`const ${name} = (`);

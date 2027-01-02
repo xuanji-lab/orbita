@@ -1,8 +1,12 @@
 /** 名册是模块里的一份（FIXTURE_IDENTITIES），各个测试共用：改名册的放在后面，移除的放在最后。 */
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import type { CloudComputer, CloudMember, CloudProbe } from "../../shared/remote-setup.ts";
 import { remoteFixture, RemoteSetupFixture } from "./fixture.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 function computer(fixture: RemoteSetupFixture, id: string): CloudComputer {
   const found = fixture.get().computers.find((c) => c.id === id);
@@ -56,6 +60,18 @@ test("几种互联电脑：管理员、成员（登录过期）、可以邀请�
   assert.deepEqual(gpuLab.roster?.people.map((p) => [p.name, p.manager]), [["Alex Lin", false], ["Sam Lee", true]]);
   assert.deepEqual([gpubox.os, mac.os, studio.os, labbox.os, renderBox.os, reachable(fixture.probe({ id: "nas" })).os], ["linux", "macos", "linux", "linux", "unknown", "unknown"]);
   assert.equal(gpuLab.roster?.os, "linux");
+});
+
+test("名单的先后同助手（按名字的码位、再按 id）：换成中文环境的机器也一样，不按本机语言排", () => {
+  const script = `import { RemoteSetupFixture } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "fixture.ts")).href)};
+const fixture = new RemoteSetupFixture("full", "full");
+const names = (id) => fixture.probe({ id }).people.map((p) => p.name);
+process.stdout.write(JSON.stringify({ locale: Intl.Collator().resolvedOptions().locale, mac: names("mac-mini"), studio: names("studio") }));`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...childEnv(), LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8" } });
+  assert.equal(run.status, 0, run.stderr);
+  const seen = JSON.parse(run.stdout) as { locale: string; mac: string[]; studio: string[] };
+  assert.deepEqual(seen.mac, ["Alex Lin", "周航"], seen.locale);
+  assert.deepEqual(seen.studio, ["Alex Lin", "jordan", "Sam Lee"], seen.locale);
 });
 
 test("新加的互联电脑上第一个起名的人是管理员", () => {

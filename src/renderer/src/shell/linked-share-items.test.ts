@@ -82,6 +82,7 @@ const actions: LinkedShareActions = {
   setStep: (step) => calls.push(`step ${step}`),
   share: (target) => calls.push(`share ${target.computerId ?? "?"} ${target.cloudWorkspaceId}`),
   stop: () => calls.push("stop"),
+  resume: () => calls.push("resume"),
   openSettings: () => calls.push("settings"),
 };
 
@@ -242,6 +243,28 @@ describe("3. 共享之后：「停止共享…」与它的确认", () => {
     const items = menu({ links: [link({ state: "pending-unlink" })] });
     ok(!ids(items).includes("linked-stop") && !ids(items).includes("linked-share"));
     equal(items.find((item) => item.id === "linked-pending")?.label, zh.share.state["pending-unlink"]("gpubox"));
+  });
+
+  it("停止共享卡在本机（盘满）：那一行说本机的原因，不说等连上", () => {
+    const items = menu({ links: [link({ state: "pending-unlink", failure: { reason: "local", cause: "no-space", detail: "ENOSPC" } })] });
+    equal(items.find((item) => item.id === "linked-pending")?.label, zh.share.state.unlinkFailing("gpubox", zh.share.localReason["no-space"]));
+  });
+
+  it("停止共享卡在互联电脑那边：助手报错说会再试，那边的副本读不出来说原样留着；都不说等连上", () => {
+    const helper = menu({ links: [link({ state: "pending-unlink", failure: { reason: "helper", detail: "internal" } })] });
+    equal(helper.find((item) => item.id === "linked-pending")?.label, zh.share.state.unlinkFailing("gpubox", zh.share.reason.helper("gpubox")));
+    const damaged = menu({ links: [link({ state: "pending-unlink", failure: { reason: "damaged", detail: "unreadable" } })] });
+    equal(damaged.find((item) => item.id === "linked-pending")?.label, zh.share.state.unlinkDamaged("gpubox"));
+  });
+
+  it("暂停着（本机记着的停止共享读不出来）：一行说实话，「立即同步」接着共享，也能停止共享", () => {
+    const items = menu({ links: [link({ state: "failing", failure: { reason: "local", cause: "intents-unreadable", detail: "x" } })] });
+    equal(items.find((item) => item.id === "linked-paused")?.label, zh.share.state.paused);
+    ok(ids(items).includes("linked-stop"));
+    calls.length = 0;
+    items.find((item) => item.id === "linked-resume")?.onSelect?.();
+    deepStrictEqual(calls, ["resume"]);
+    ok(!ids(menu({ links: [link({ state: "failing", failure: { reason: "local", cause: "no-space", detail: "x" } })] })).includes("linked-resume"));
   });
 
   it("别的会话的关联、工作区的关联不算这一条的", () => {

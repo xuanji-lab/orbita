@@ -13,6 +13,7 @@ import { isNoteAnchor, type RemoteNote, type RemoteWorkspaceNotes } from "../../
 import type { RemoteAuthor, RemoteSessionSummary, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
 import { parseHelperAttached } from "./source.ts";
+import { parseShownPaths } from "./shown-paths.ts";
 
 /** 文件格式版本：改了存的东西就加一，旧的一律当坏的删掉 */
 const VERSION = 1;
@@ -180,6 +181,7 @@ function parseWorkspace(raw: unknown, host: string, syncedAt: number): RemoteWor
   const rawSessions: unknown = Reflect.get(raw, "sessions");
   const notes = parseNotes(Reflect.get(raw, "notes"));
   const attached = parseHelperAttached(Reflect.get(raw, "attached"));
+  const records = parseShownPaths(Reflect.get(raw, "recordsUnreadable"));
   if (id === null || dir === null || name === null || (me !== null && typeof me !== "string") || !Array.isArray(rawSessions) || notes === null) return null;
   const sessions: RemoteSessionSummary[] = [];
   for (const entry of rawSessions) {
@@ -200,6 +202,7 @@ function parseWorkspace(raw: unknown, host: string, syncedAt: number): RemoteWor
     ...(attached === null ? {} : { attached }),
     ...(Reflect.get(raw, "sessionEdits") === true ? { sessionEdits: true as const } : {}),
     ...(Reflect.get(raw, "sessionRefs") === true ? { sessionRefs: true as const } : {}),
+    ...(records === null ? {} : { recordsUnreadable: records }),
   };
 }
 
@@ -218,7 +221,8 @@ export class LastSyncStore {
     this.dir = options.dir;
   }
 
-  async load(hostId: string, hostName: string): Promise<LastSync | null> {
+  /** live：坏了的那份删之前问一下，关着就只是不读它 */
+  async load(hostId: string, hostName: string, live: () => boolean = () => true): Promise<LastSync | null> {
     const file = fileOf(hostId);
     await this.writing.get(file);
     const path = join(this.dir, file);
@@ -230,7 +234,7 @@ export class LastSyncStore {
       return null;
     }
     const parsed = parse(text, hostId, hostName);
-    if (parsed === null) {
+    if (parsed === null && live()) {
       console.warn(`[remote] 本机存的「上次同步」坏了，删掉：${file}`);
       await unlink(path).catch(() => undefined);
     }
@@ -267,7 +271,8 @@ export class LastSyncStore {
   }
 
   /** 顺手删掉写到一半留下的临时文件 */
-  async retain(hostIds: readonly string[]): Promise<void> {
+  /** live：每删一份之前问一下，关了就停 */
+  async retain(hostIds: readonly string[], live: () => boolean = () => true): Promise<void> {
     const keep = new Set(hostIds.map(fileOf));
     let names: string[];
     try {
@@ -277,8 +282,9 @@ export class LastSyncStore {
       throw error;
     }
     for (const name of names) {
-      if (keep.has(name) || this.writing.has(name)) continue;
-      if (name.endsWith(".json") || name.endsWith(".tmp")) await unlink(join(this.dir, name)).catch(() => undefined);
+      if (keep.has(name) || this.writing.has(name) || !(name.endsWith(".json") || name.endsWith(".tmp"))) continue;
+      if (!live()) return;
+      await unlink(join(this.dir, name)).catch(() => undefined);
     }
   }
 

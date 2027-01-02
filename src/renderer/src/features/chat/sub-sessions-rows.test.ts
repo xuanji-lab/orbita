@@ -300,4 +300,22 @@ describe("交给互联电脑的那些（交接）", () => {
     strictEqual(handoffSecondLine({ ...own, state: "done", lastLine: "做完了" }, zh, when, "DeepSeek Chat · 我的服务").text, "做完了");
     strictEqual(handoffSecondLine({ ...own, state: "failed", failure: { code: "auth", detail: "401 invalid api key" } }, zh, when).text, "gpubox 上这一轮失败了");
   });
+
+  it("没确认起没起来的那一笔收了尾：没起来、说不准、电脑已移走各说各的，红色；原文不进第二行", () => {
+    const failed = (code: "not-started" | "unconfirmed" | "gone") => ({ ...view, state: "failed" as const, failure: { code, detail: "claude not found (tried PATH)" } });
+    const lines = (["not-started", "unconfirmed", "gone"] as const).map((code) => [handoffSecondLine(failed(code), zh, when), handoffSecondLine(failed(code), en, when)] as const);
+    deepStrictEqual(
+      lines.map(([z, e]) => [z.text, e.text]),
+      [
+        ["gpubox 上没能开始", "Didn't start on gpubox"],
+        ["没能确认开始，结果不回这里", "Unconfirmed; the result won't come back here"],
+        ["这台设备上已经没有 gpubox", "gpubox is no longer set up here"],
+      ],
+    );
+    for (const [z, e] of lines) {
+      strictEqual(z.tone, "danger");
+      strictEqual(e.tone, "danger");
+      strictEqual(z.text.includes("claude not found"), false);
+    }
+  });
 });

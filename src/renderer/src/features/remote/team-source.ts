@@ -4,6 +4,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { CloudTeams, TeamInvite } from "@shared/remote-team";
 import { api } from "../../api";
+import { useFeature } from "../../feature-switches.ts";
 import { orderedTeams } from "./team-view.ts";
 
 export type TeamSource = typeof api.remoteTeam;
@@ -35,16 +36,18 @@ export function showInvites(teamId: string, invites: TeamInvite[]): void {
   show({ teams: shown.teams.map((team) => (team.id === teamId ? { ...team, invites } : team)) });
 }
 
-/** 第一个订阅者读一次主进程记着的团队，之后跟着推送换；什么时候去连电脑由主进程定 */
+/** 互联开着时第一个订阅者读一次主进程记着的团队，之后跟着推送换；关着不读、当没有团队。什么时候去连电脑由主进程定 */
 export function useTeams(): CloudTeams | null {
+  const on = useFeature("interconnect");
   useEffect(() => {
-    if (subscribed) return;
+    if (!on || subscribed) return;
     subscribed = true;
     teamSource.onChanged(show);
     void teamSource
       .list()
       .then(show)
       .catch(() => undefined);
-  }, []);
-  return useSyncExternalStore(subscribe, () => shown);
+  }, [on]);
+  const teams = useSyncExternalStore(subscribe, () => shown);
+  return on ? teams : null;
 }

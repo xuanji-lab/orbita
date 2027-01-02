@@ -11,6 +11,7 @@ import { LinePins } from "./line-pins.ts";
 import { LineStore } from "./line-store.ts";
 import { linesComputerOf, LinesService } from "./lines.ts";
 import { POSIX_ONLY, helperRequestOf, makeTestRig, type TestRig } from "./test-rig.ts";
+import { childEnv } from "../../shared/test-env.test-util.ts";
 
 let rig: TestRig | null = null;
 let home = "";
@@ -24,7 +25,7 @@ const SAM = "b".repeat(32);
 const BASE = "5bf386bf";
 
 function baseHelperSource(): string | null {
-  const shown = spawnSync("git", ["show", `${BASE}:src/main/remote/helper.ts`], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  const shown = spawnSync("git", ["show", `${BASE}:src/main/remote/helper.ts`], { encoding: "utf8", env: childEnv(), timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (shown.status !== 0) return null;
   const match = /export const HELPER_SOURCE: string = String\.raw`([^`]*)`;/.exec(shown.stdout);
   return match?.[1] ?? null;

@@ -1,0 +1,139 @@
+/*
+ * 图选（PicturedChoice.tsx）：设置页的第三种版式。页框是卡片墙的 .wall-page（左右边与互联页同一处），
+ * 组头是卡片墙的组头字；问题本身不画框、不铺底，名字用行名的字（.set-row-name），唯一的框是图。
+ */
+/* 宽屏上封顶：再宽卡就大得失真，多出来的留在右边 */
+.pick-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+  max-width: 1200px;
+}
+
+.pick-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.pick-question {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/*
+ * 一行至多 --pick-columns 张，每张不窄于 --pick-min：放不下就少放一张、折到下一行，
+ * auto-fill 的列都等宽，折下去的那张与上面同宽，不会一张独占整行。减 1px 防四舍五入把满行挤成少一列。
+ * 卡间距大于勾的外伸（.pick-check 的 -7px），勾不碰邻卡。
+ * --pick-ratio / --pick-ref：图的宽高比、图里那幅画排版时的宽（三张一组与两张一组各一套）。
+ */
+.pick-grid {
+  --pick-min: 240px;
+  --pick-gap: var(--space-4);
+  --pick-ratio: 11 / 10;
+  --pick-ref: 250px;
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, max(var(--pick-min), (100% - (var(--pick-columns) - 1) * var(--pick-gap)) / var(--pick-columns) - 1px)), 1fr)
+  );
+  gap: var(--pick-gap);
+  padding-top: var(--space-1);
+}
+
+.pick-grid[data-columns="2"] {
+  --pick-ratio: 3 / 2;
+  --pick-ref: 310px;
+}
+
+.pick-card {
+  container: pick-card / inline-size;
+  position: relative;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+  justify-items: center;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pick-picture {
+  width: 100%;
+  aspect-ratio: var(--pick-ratio);
+  display: flex;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--duration-instant) var(--ease-standard);
+}
+
+/*
+ * 画按 --pick-ref 的宽排版、整体放大到卡宽：卡越宽画越大，截断的字不变；
+ * 放到图里的字与正文一样大（base ÷ xs）就停，再宽的卡多出来的宽给画多露一点。
+ */
+.pick-picture > * {
+  zoom: min(var(--font-size-base) / var(--font-size-xs), 100cqi / var(--pick-ref));
+}
+
+/* 悬停只改自己的边色，不加外扩的阴影——阴影会漫进旁边那张 */
+.pick-card:hover .pick-picture {
+  border-color: var(--color-text-tertiary);
+}
+
+/* 选中：与主题卡同一种记号——accent 细环 + 角上的勾 */
+.pick-card[aria-pressed="true"] .pick-picture {
+  border-color: var(--color-accent);
+  box-shadow:
+    0 0 0 1px var(--color-accent),
+    var(--shadow-card);
+}
+
+.pick-card:focus-visible {
+  outline: none;
+}
+.pick-card:focus-visible .pick-picture {
+  outline: 2px solid var(--color-accent);
+  outline-offset: var(--space-0-5);
+}
+
+.pick-check {
+  display: none;
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  box-shadow: var(--shadow-popover);
+}
+
+.pick-card[aria-pressed="true"] .pick-check {
+  display: inline-flex;
+}
+
+.pick-name {
+  max-width: 100%;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.pick-card[aria-pressed="true"] .pick-name {
+  color: var(--color-text-primary);
+  font-weight: var(--weight-semibold);
+}

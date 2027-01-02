@@ -6,6 +6,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readSource } from "../../shared/source-text.test-util.ts";
 import { LINKED_SUB_MAX_RUNNING, type LinkedSubAgent } from "../../shared/linked-sub.ts";
 import { cannedModel, runnerScript, runnerPackage, testProvider, type Step } from "./agent-test-rig.ts";
 import { startAgentTurn } from "./agent-turns.ts";
@@ -13,7 +14,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { installRunner } from "./runner-install.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { POSIX_ONLY, installStreamingFakeClaude, makeTestRig, nameOnRig, testPersonId, waitFor, waitTurnEnded, pathThere, type TestRig } from "./test-rig.ts";
 
 const ME = { identityId: testPersonId("a") };
 const SAM = { identityId: testPersonId("b") };
@@ -79,21 +80,28 @@ async function start(rig: TestRig, ctx: { workDir: string; runner: string }, ses
   });
 }
 
-async function exists(path: string): Promise<boolean> {
-  return readFile(path).then(
-    () => true,
-    () => false,
-  );
-}
-
 async function waitEnd(rig: TestRig, sessionId: string, turnId: string): Promise<void> {
-  const runs = join(rig.home, ".orbita-shared", "runs", sessionId);
-  await waitFor(async () => (await exists(join(runs, `${turnId}.started`))) && !(await exists(join(runs, `${turnId}.pid`))), 40_000, `turn ${turnId} ended`);
+  await waitTurnEnded(rig.home, sessionId, turnId, 40_000, `turn ${turnId} ended`);
 }
 
 async function listed(rig: TestRig, helper: string): Promise<ListedSession[]> {
   const list = await callHelper<{ workspaces: { sessions: ListedSession[] }[] }>(rig.exec, "local", helper, { cmd: "list", args: {} });
   return list.workspaces.flatMap((workspace) => workspace.sessions);
+}
+
+/** 等这条会话先进了名单、再满足 until：「名单里还没有它」从不算满足（找不到时它的状态是 undefined，不是「不在跑」） */
+async function waitListed(rig: TestRig, helper: string, sessionId: string, until: (session: ListedSession) => boolean, what: string): Promise<ListedSession> {
+  let found: ListedSession | undefined;
+  await waitFor(
+    async () => {
+      found = (await listed(rig, helper)).find((session) => session.id === sessionId);
+      return found !== undefined && until(found);
+    },
+    20_000,
+    what,
+  );
+  if (found === undefined) throw new Error(`not listed: ${sessionId}`);
+  return found;
 }
 
 async function readSubs(rig: TestRig, parent: string): Promise<{ sessionId: string; turnId: string }[]> {
@@ -161,8 +169,8 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await waitEnd(rig, PARENT2, expired.turnId);
       assert.ok(toolNamesOf(model.bodies[1]).includes("linked_subsession"));
       assert.match(model.bodies[2] ?? "", /sign-in on this computer is not usable/);
-      assert.equal(await exists(join(rig.root, "claude-argv.txt")), false, "Claude Code never ran");
-      assert.equal(await exists(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
+      assert.equal(await pathThere(join(rig.root, "claude-argv.txt")), false, "Claude Code never ran");
+      assert.equal(await pathThere(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
     } finally {
       await model.close();
       await rig.cleanup();
@@ -187,7 +195,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await waitEnd(rig, PARENT, parent.turnId);
       const after = (await listed(rig, ctx.helper)).find((session) => session.id === child?.id);
       assert.equal(after?.sub?.state, "stopped");
-      assert.equal(await exists(join(rig.home, ".orbita-shared", "runs", child?.id ?? "?", `${(await readSubs(rig, PARENT))[0]?.turnId ?? "?"}.pid`)), false, "the sub-session's turn is gone");
+      assert.equal(await pathThere(join(rig.home, ".orbita-shared", "runs", child?.id ?? "?", `${(await readSubs(rig, PARENT))[0]?.turnId ?? "?"}.pid`)), false, "the sub-session's turn is gone");
       const next = await start(rig, ctx, PARENT, "刚才那个呢", model.url, [CLAUDE]);
       assert.ok(next.started);
       await waitEnd(rig, PARENT, next.turnId);
@@ -257,13 +265,14 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       const sub = await callHelper<{ sessionId: string; turnId: string }>(rig.exec, "local", ctx.helper, { cmd: "sub-start", args: { parentId: PARENT, agent: "claude-code", task: "慢活", model: "haiku" } });
       release();
       await waitEnd(rig, PARENT, first.turnId);
-      const still = (await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId);
-      assert.equal(still?.sub?.state, "running", "the sub-session outlives the parent's turn");
+      // 子会话的会话文件可能还没写出来：等它进了名单再看它的状态
+      const still = await waitListed(rig, ctx.helper, sub.sessionId, () => true, "the sub-session shows up in the list");
+      assert.equal(still.sub?.state, "running", "the sub-session outlives the parent's turn");
       const second = await start(rig, ctx, PARENT, "怎样了", model.url, [CLAUDE]);
       assert.ok(second.started);
       await waitEnd(rig, PARENT, second.turnId);
       assert.ok(systemOf(model.bodies[1]).includes(`- ${sub.sessionId} (Claude Code, haiku) "慢活": still running`), systemOf(model.bodies[1]));
-      await waitFor(async () => (await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId)?.sub?.state === "done", 20_000, "the sub-session finished");
+      await waitListed(rig, ctx.helper, sub.sessionId, (session) => session.sub?.state === "done", "the sub-session finished");
       const third = await start(rig, ctx, PARENT, "现在呢", model.url, [CLAUDE]);
       assert.ok(third.started);
       await waitEnd(rig, PARENT, third.turnId);
@@ -276,7 +285,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await plan(rig, answerPlan("亲手接着聊的回答"));
       const byHand = await startTurn(rig.exec, "local", { dir: ctx.workDir, sessionId: sub.sessionId, prompt: "再补一句", resume: true, ...ME });
       assert.ok(byHand.started);
-      await waitFor(async () => (await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId)?.sub?.lastLine === "亲手接着聊的回答", 20_000, "the column follows the turn the owner started by hand");
+      await waitListed(rig, ctx.helper, sub.sessionId, (session) => session.sub?.lastLine === "亲手接着聊的回答", "the column follows the turn the owner started by hand");
       await assert.rejects(
         startTurn(rig.exec, "local", { dir: ctx.workDir, sessionId: sub.sessionId, prompt: "队友想接", resume: true, identityId: SAM.identityId }),
         (error: unknown) => error instanceof HelperCallError && error.code === "not-owner",
@@ -295,7 +304,7 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
           callHelper(rig.exec, "local", ctx.helper, { cmd: "sub-start", args: { parentId: PARENT2, agent: "claude-code", task: "t" } }),
           (error: unknown) => error instanceof HelperCallError && error.code === "no-login",
         );
-        assert.equal(await exists(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
+        assert.equal(await pathThere(join(rig.home, ".orbita-shared", "agent", PARENT2, "subs.json")), false);
         release();
         await waitEnd(rig, PARENT2, fifth.turnId);
       } finally {
@@ -314,7 +323,9 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
     const model = await cannedModel([[{ text: "等着" }, { hold: held }]]);
     try {
       const ctx = await prepare(rig);
+      // 子会话的会话文件晚一秒才出现：这一秒里它不在名单上，等「不在跑」不能把它当成已经结束
       await plan(rig, [
+        { sleep: 1 },
         { session: { type: "user", message: { role: "user", content: "task" } } },
         { out: { type: "result", subtype: "error_during_execution", is_error: true, result: "Credit balance is too low" } },
       ]);
@@ -326,10 +337,10 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       await assert.rejects(call("sub-start", { parentId: PARENT2, agent: "claude-code", task: "t" }), code("not-found"), "not a session Orbita runs here");
       await assert.rejects(call("sub-start", { parentId: PARENT, agent: "codex", task: "t" }), code("invalid"), "only listed agents");
       await assert.rejects(call("sub-start", { parentId: PARENT, agent: "claude-code", task: "t", continue: "cccccccc-3333-4333-8333-cccccccccccc" }), code("not-found"), "continue only what this parent started");
-      assert.equal(await exists(join(rig.root, "claude-argv.txt")), false, "none of these started anything");
+      assert.equal(await pathThere(join(rig.root, "claude-argv.txt")), false, "none of these started anything");
 
       const sub = await call("sub-start", { parentId: PARENT, agent: "claude-code", task: "会出错的活" });
-      await waitFor(async () => (await listed(rig, ctx.helper)).find((session) => session.id === sub.sessionId)?.sub?.state !== "running", 20_000, "the sub-session ended");
+      await waitListed(rig, ctx.helper, sub.sessionId, (session) => session.sub !== undefined && session.sub.state !== "running", "the sub-session ended");
       await assert.rejects(call("sub-state", { parentId: PARENT, sessionId: sub.sessionId, turnId: "000000000000" }), code("invalid"), "only its latest turn");
       const state = await call("sub-state", { parentId: PARENT, sessionId: sub.sessionId, turnId: sub.turnId });
       assert.equal(state.state, "failed", "an error result is a failure, not done");
@@ -369,11 +380,11 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       release();
       await waitEnd(rig, PARENT, parent.turnId);
       const subFile = join(rig.home, ".claude", "projects", "-proj", `${sub.sessionId}.jsonl`);
-      await waitFor(() => exists(subFile), 10_000, "the sub-session wrote its file");
+      await waitFor(() => pathThere(subFile), 10_000, "the sub-session wrote its file");
 
       await assert.rejects(call("session-delete", { sessionId: PARENT, ...ME }), code("running"), "a sub-session still runs: stop it first");
       await assert.rejects(call("session-delete", { sessionId: sub.sessionId, ...ME }), code("invalid"), "a sub-session is not deleted on its own");
-      assert.ok(await exists(join(rig.home, ".orbita-shared", "agent", PARENT, "subs.json")));
+      assert.ok(await pathThere(join(rig.home, ".orbita-shared", "agent", PARENT, "subs.json")));
 
       const stopped = await stopTurn(rig.exec, "local", { sessionId: sub.sessionId, turnId: sub.turnId, ...ME });
       assert.equal(stopped.stopped, true);
@@ -381,18 +392,32 @@ describe("子会话：Orbita 在互联电脑上的一轮交给那边的 Claude C
       const ids = (await listed(rig, ctx.helper)).map((session) => session.id);
       assert.ok(!ids.includes(PARENT) && !ids.includes(sub.sessionId), JSON.stringify(ids));
       for (const gone of [subFile, join(rig.home, ".orbita-shared", "runs", sub.sessionId), join(rig.home, ".orbita-shared", "agent", PARENT)]) {
-        assert.equal(await exists(gone).then((there) => there || readdir(gone).then(() => true, () => false)), false, gone);
+        assert.equal(await pathThere(gone).then((there) => there || readdir(gone).then(() => true, () => false)), false, gone);
       }
 
       await call("session-restore", { sessionId: PARENT, ...ME });
       const back = await listed(rig, ctx.helper);
       assert.ok(back.some((session) => session.id === PARENT));
       assert.equal(back.find((session) => session.id === sub.sessionId)?.sub?.state, "stopped", "the sub-session is back with its record");
-      assert.ok(await exists(subFile));
+      assert.ok(await pathThere(subFile));
     } finally {
       release();
       await model.close();
       await rig.cleanup();
     }
   });
+});
+
+test("守门：子会话的测试不拿「还没出现」当「已经结束」——等结束走 waitTurnEnded、等名单里的状态走 waitListed", () => {
+  const absentPid = /waitFor\(\s*async \(\) => !\(await (?:exists|pathThere)\([^)]*\.pid/;
+  const absentState = /waitFor\(\s*async \(\) => \(await listed\(/;
+  for (const file of ["./linked-sub.test.ts", "./linked-sub-index.test.ts"]) {
+    const source = readSource(new URL(file, import.meta.url));
+    const lines = source.split("\n");
+    assert.deepEqual(lines.filter((line) => absentPid.test(line)), [], `${file}：只等 pid 不在，回合还没写出 pid 时当场放行`);
+    assert.deepEqual(lines.filter((line) => absentState.test(line)), [], `${file}：名单里找不到时 ?.sub?.state 是 undefined，会被当成满足`);
+  }
+  const call = ["await wait", "For(async () => "].join("");
+  assert.match(`${call}!(await pathThere(join(runs, \`\${t}.pid\`))), 1, "x");`, absentPid);
+  assert.match(`${call}(await listed(rig, h)).find((s) => s.id === id)?.sub?.state !== "running", 1, "x");`, absentState);
 });

@@ -16,9 +16,9 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readSource } from "../../../../shared/source-text.test-util.ts";
 
 const PANEL = join(dirname(fileURLToPath(import.meta.url)), "FilesPanel.tsx");
 
@@ -42,21 +42,21 @@ function functionBody(source: string, name: string): string | null {
 
 describe("文件树点击：建标签与切标签必须成对", () => {
   it("openFile：既往 tabs 里 openTab，也切到那条路径", () => {
-    const body = functionBody(readFileSync(PANEL, "utf8"), "openFile");
+    const body = functionBody(readSource(PANEL), "openFile");
     assert.ok(body !== null, "FilesPanel.tsx 里找不到 openFile（函数被改名时这条守卫要跟着改）");
     assert.match(body, /openTab\(/, "openFile 丢了 setTabs(openTab(...))：点文件只会变选中，不会开出标签");
     assert.match(body, /switchTo\(path\)/, "openFile 丢了 switchTo(path)：标签开了但不会切过去");
   });
 
   it("openSentImage：同样两件都在（附图行的第二条入口）", () => {
-    const body = functionBody(readFileSync(PANEL, "utf8"), "openSentImage");
+    const body = functionBody(readSource(PANEL), "openSentImage");
     assert.ok(body !== null, "FilesPanel.tsx 里找不到 openSentImage");
     assert.match(body, /openTab\(/, "openSentImage 丢了 setTabs(openTab(...))");
     assert.match(body, /switchTo\(ref\)/, "openSentImage 丢了 switchTo(ref)");
   });
 
   it("切走闸门还在：两条入口都先过 leaveActive（docx 落盘 / .tex 脏改动）", () => {
-    const source = readFileSync(PANEL, "utf8");
+    const source = readSource(PANEL);
     for (const name of ["openFile", "openSentImage"]) {
       const body = functionBody(source, name) ?? "";
       assert.match(body, /leaveActive\(/, `${name} 丢了 leaveActive 闸门：未落盘的改动会被直接丢掉`);

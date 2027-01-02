@@ -2,6 +2,7 @@
  * 这些测试会读写 ~/.ssh/authorized_keys：HOME 恒为 test-rig 用 mkdtemp 在 os.tmpdir()（即 TMPDIR）下新建的目录——
  * 助手只认 os.path.expanduser("~")，执行器的 env 里 HOME 就是它，这台机器真正的 ~/.ssh 碰不到。beforeEach 先核对一遍。
  */
+import { realpathSync } from "node:fs";
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmod, lstat, mkdir, readFile, readlink, stat, symlink, writeFile } from "node:fs/promises";
@@ -38,7 +39,7 @@ beforeEach(async () => {
   rig = await makeTestRig();
   rigs.push(rig);
   home = rig.home;
-  assert.ok(home.startsWith(tmpdir()) && !home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${home}`);
+  assert.ok(home.startsWith(realpathSync(tmpdir())) && !home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${home}`);
   helperPath = await ensureHelper(rig.exec, "local");
 });
 

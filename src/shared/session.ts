@@ -976,7 +976,7 @@ export function sortSessions(sessions: readonly SessionMeta[]): SessionMeta[] {
  * **左栏、首页最近、辅助对话选择器只列根会话**——三处消费者各自调用同一个函数，不各写一遍
  * `parentId === undefined`。自动化新开的会话（`automationId`）只从右栏自动化面板进，
  * 转成普通会话（`promoted`）之后才进这些列表。聊天（`kind`）也不算：它们只在侧栏的聊天形态里列，
- * 上不上互联电脑另看 sharedTo（isMirroredSession）。
+ * 上不上互联电脑另看 sharedTo（shared/cloud-mirror.ts 的 copyLinksOf）。
  */
 export function rootSessions(sessions: readonly SessionMeta[]): SessionMeta[] {
   return sessions.filter(

@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLinePath } from "../shared/name-chars.ts";
 import type { CommandCardData, OpenPanelHint } from "../shared/builtin-command.ts";
 import { DOC_EXPORT_EXT, docTitle, type DocExportDocFormat, type DocOutcome } from "../shared/doc.ts";
 import type { FileRoot } from "../shared/files.ts";
@@ -135,7 +136,7 @@ export function createDocTools(broker: RequestBroker, sessionId: string, options
         await writeFile(target, "", { flag: "wx" });
         created = true;
       }
-      const real = (await realpathInside(target, roots)) ?? fail(`Document is outside the workspace: ${target}`);
+      const real = (await realpathInside(target, roots)) ?? fail(`Document is outside the workspace: ${oneLinePath(target)}`);
       // 面板与完成卡认「用户挂的那个路径」：工作区在 symlink 下时 real 与面板的根对不上，面板报「超出能看到的目录」
       const shown = await pathUnderRoots(real, roots);
       const content = await readFile(real, "utf8");
@@ -154,7 +155,7 @@ export function createDocTools(broker: RequestBroker, sessionId: string, options
       };
       return ok(
         // 回给模型的也是用户看到的路径：模型会把它转述给用户，symlink 工作区里不该冒出 realpath
-        `${created ? "Created and opened" : "Opened"} ${shown} in the Files panel (${lineCount} lines).\nOutline:\n${outline}\n` +
+        `${created ? "Created and opened" : "Opened"} ${oneLinePath(shown)} in the Files panel (${lineCount} lines).\nOutline:\n${outline}\n` +
           "Edit it with the normal read / edit / write tools; the panel updates live.",
         { ...openDetails(shown, created), card },
       );
@@ -224,7 +225,7 @@ export function createDocTools(broker: RequestBroker, sessionId: string, options
         await writeTextAtomic(doc, next, { mode: before.mode & 0o7777 });
         const insertedLine = pieces.length;
         return ok(
-          `Inserted ${saved.markdown} at line ${insertedLine} of ${doc}. The picture was copied to ${saved.path}.`,
+          `Inserted ${saved.markdown} at line ${insertedLine} of ${oneLinePath(doc)}. The picture was copied to ${oneLinePath(saved.path)}.`,
           { ...openDetails(doc, false) },
         );
       }
@@ -272,7 +273,7 @@ export function createDocTools(broker: RequestBroker, sessionId: string, options
         subtitle: `${label[format as DocExportDocFormat]} · ${humanBytes(outcome.bytes)}`,
       };
       return ok(
-        `Exported ${doc} to ${outcome.path} (${humanBytes(outcome.bytes)}, .${DOC_EXPORT_EXT[format as DocExportDocFormat]}).`,
+        `Exported ${oneLinePath(doc)} to ${oneLinePath(outcome.path)} (${humanBytes(outcome.bytes)}, .${DOC_EXPORT_EXT[format as DocExportDocFormat]}).`,
         { card },
       );
     },

@@ -6,6 +6,7 @@ import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale";
 import { Icon } from "../../shell/Icon";
 import { Menu } from "../../shell/Menu";
+import { configUnreadableLine } from "../remote/config-unreadable.ts";
 import { PICTURE_ACCEPT } from "../remote/person-picture-image.ts";
 import { PersonAvatar } from "../remote/PersonAvatar.tsx";
 import { meNameCommitOf, meRenameNote, type MeNameCommit } from "../remote/me-name-view.ts";
@@ -65,7 +66,7 @@ function MeRow() {
         if (result.ok) {
           publishMeProfile(result.profile);
           setDraft(result.profile.name ?? "");
-        } else setFailure(result.detail);
+        } else setFailure(result.failure === "config-damaged" ? configUnreadableLine(t) : result.detail);
       })
       .catch((cause: unknown) => setFailure(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));

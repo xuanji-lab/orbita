@@ -1,6 +1,7 @@
 /**
  * 互联关着、电脑和团队都配着：这个应用不连任何一台、不按拍做任何互联的事——侧栏不读 remote.json、不轮询，
- * 团队不读公钥、不广播，连互联电脑的 ssh 一条都不发出去。开回来不用重启就照旧，再关又停。
+ * 团队不排同步、不读公钥、不广播，连互联电脑的 ssh 一条都不发出去。开回来不用重启就照旧，再关又停。
+ * 设置页点名要的（「立即同步」回的团队名单、停止共享）照读盘上记着的那份，只是不连、不写；关着不按拍读见 interconnect-off-reads.test.ts。
  * 时间压短：侧栏 20 ms 一拍，团队首轮 20 ms、之后 30 ms 一拍；看会话 20 ms 一轮；交接看守 20 ms 一问；上传退避 20–40 ms。
  */
 import { after, describe, test } from "node:test";
@@ -110,14 +111,14 @@ function rig(path: string, interconnect: InterconnectSwitchControl) {
   });
   const stopTeam = team.startSchedule(20, 30);
   const counts = () => ({ connections: ssh.connections(), reads, pushes, keyReads, broadcasts });
-  const stop = (): void => {
-    stopTeam();
+  const stop = async (): Promise<void> => {
     sidebar.stop();
+    await stopTeam();
   };
   return { sidebar, team, counts, stop };
 }
 
-describe("互联关着、配了电脑：零连接、零读、零广播", () => {
+describe("互联关着、配了电脑：零连接、侧栏零读、零广播", () => {
   test("启动就关着：几十拍里侧栏不读 remote.json、不推，团队不读公钥、不广播，一条 ssh 都没有；设置页要的同步也是", async () => {
     const interconnect = createInterconnectSwitch(false);
     const { sidebar, team, counts, stop } = rig(await configured(), interconnect);
@@ -129,7 +130,7 @@ describe("互联关着、配了电脑：零连接、零读、零广播", () => {
       await sidebar.retry({ host: HOST.name, dir: "/srv/game" });
       assert.deepEqual(counts(), { connections: 0, reads: 0, pushes: 0, keyReads: 0, broadcasts: 0 });
     } finally {
-      stop();
+      await stop();
     }
   });
 
@@ -148,7 +149,7 @@ describe("互联关着、配了电脑：零连接、零读、零广播", () => {
       await sleep(400);
       assert.deepEqual(counts(), settled);
     } finally {
-      stop();
+      await stop();
     }
   });
 });
@@ -228,7 +229,7 @@ describe("同步到一半关了：不留下定时器", () => {
     interconnect.set(false);
     await sleep(300);
     assert.equal(syncs, 0);
-    stop();
+    await stop();
   });
 });
 
@@ -306,7 +307,7 @@ function countedStreamer(): { streamer: SshStreamer; streams: () => number } {
 }
 
 describe("全都配着（电脑、团队、共享工作区、等着删的停止共享、在跑的交接、开着的互联会话）：关着时一样也不动", () => {
-  test("关着几十拍：侧栏、团队、上传、看会话、交接看守都不连、不读、不推；开回来各自接着做；再关又全停", async () => {
+  test("关着几十拍：侧栏、团队、上传、看会话、交接看守都不连、不按拍读、不推；开回来各自接着做；再关又全停", async () => {
     const { dir, configPath, teamsPath } = await everything();
     const interconnect = createInterconnectSwitch(false);
     const teamsBefore = await readFile(teamsPath, "utf8");
@@ -446,7 +447,7 @@ describe("全都配着（电脑、团队、共享工作区、等着删的停止�
       handoff.stop();
       chat.stopAll();
       await mirror.stop();
-      stopTeam();
+      await stopTeam();
       sidebar.stop();
     }
   });

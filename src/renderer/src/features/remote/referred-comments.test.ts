@@ -5,9 +5,10 @@ import type { NoteAnchor, RemoteNote } from "@shared/remote-notes";
 import type { CloudLinkView } from "@shared/remote-setup";
 import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import type { SessionMeta } from "@shared/session";
+import { sessionLinkKey } from "../../../../shared/cloud-mirror.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { keptThreadsOf, localThreadPlan, mirrorTargetOf, referredTargetsOf, threadAffordances } from "./comments.ts";
+import { keptThreadsOf, localThreadPlan, mirrorTargetsOf, referredTargetsOf, threadAffordances } from "./comments.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -65,11 +66,11 @@ const kept = (over: Partial<Omit<KeptComment, "note">> & { note?: Partial<Remote
 };
 
 describe("经引用开给队友的会话：主人本机原会话旁边的评论", () => {
-  it("被共享着的会话引用着：有一处去向（不是它自己的副本，mirrorTargetOf 照旧没有）；引用它的留在本地 / 停止共享中：没有", () => {
+  it("被共享着的会话引用着：有一处去向（不是它自己的副本，mirrorTargetsOf 照旧没有）；引用它的留在本地 / 停止共享中：没有", () => {
     const workspace = workspaceWith([]);
     const snapshot: RemoteSnapshot = { workspaces: [workspace] };
     const metas = [referrer(), meta(REFERRED)];
-    strictEqual(mirrorTargetOf(meta(REFERRED), [link()], snapshot), null);
+    strictEqual(mirrorTargetsOf(meta(REFERRED), [link()], snapshot).length, 0);
     deepStrictEqual(referredTargetsOf(meta(REFERRED), metas, [link()], snapshot).map((t) => t.workspace), [workspace]);
     strictEqual(referredTargetsOf(meta(REFERRED), [referrer({ keepLocal: true }), meta(REFERRED)], [link()], snapshot).length, 0);
     strictEqual(referredTargetsOf(meta(REFERRED), metas, [link({ state: "pending-unlink" })], snapshot).length, 0);
@@ -83,7 +84,7 @@ describe("经引用开给队友的会话：主人本机原会话旁边的评论"
     const plan = localThreadPlan({
       sessionId: REFERRED,
       localThreads: [],
-      target: null,
+      targets: [],
       referred: [{ link: link(), workspace }],
       kept: [kept({}), kept({ note: { id: "00000000000000a2", thread: "00000000000000a1", at: 20 } })],
     });
@@ -98,7 +99,7 @@ describe("经引用开给队友的会话：主人本机原会话旁边的评论"
 
   it("开给了两处：两处的串都出，新开的串只留在本机", () => {
     const second = { link: link({ linkId: OTHER_LINK, localWorkspaceId: "local-ws-other", cloudWorkspaceId: "ws-ffffffffffff" }), workspace: { ...workspaceWith([note({ id: "00000000000000c1", link: OTHER_LINK })]), id: "ws-ffffffffffff" } };
-    const plan = localThreadPlan({ sessionId: REFERRED, localThreads: [], target: null, referred: [{ link: link(), workspace: workspaceWith([note({})]) }, second], kept: [] });
+    const plan = localThreadPlan({ sessionId: REFERRED, localThreads: [], targets: [], referred: [{ link: link(), workspace: workspaceWith([note({})]) }, second], kept: [] });
     deepStrictEqual(plan.threads.map((t) => t.link).sort(), [LINK, OTHER_LINK].sort());
     strictEqual(plan.writeTo, null);
   });
@@ -107,7 +108,7 @@ describe("经引用开给队友的会话：主人本机原会话旁边的评论"
     const plan = localThreadPlan({
       sessionId: REFERRED,
       localThreads: [],
-      target: null,
+      targets: [],
       referred: [],
       kept: [kept({ attached: false }), kept({ attached: false, note: { id: "00000000000000a2", from: { id: ME, name: "Alex Lin" }, thread: "00000000000000a1", at: 20 } })],
     });
@@ -166,5 +167,68 @@ describe("经引用开给队友的会话：主人本机原会话旁边的评论"
     strictEqual(zh.comments.keptNoReply.includes("队友"), true);
     strictEqual(en.comments.keptNoReply.toLowerCase().includes("teammate"), true);
     strictEqual(Array.from(zh.comments.keptHidden).length <= 12, true);
+  });
+});
+
+describe("一条会话同时单独共享、又在共享着的工作区里（副本在哪与上传侧同一条）", () => {
+  const S = REFERRER;
+  const task = (over: Partial<SessionMeta> = {}) => meta(S, { workspaceId: SHARED_WS, ...over });
+  const single = (over: Partial<CloudLinkView> = {}) => link({ localWorkspaceId: sessionLinkKey(S), linkId: OTHER_LINK, ...over });
+  const items = [note({ about: S, link: OTHER_LINK }), note({ id: "00000000000000b2", about: S, link: LINK })];
+  const snapshot = { workspaces: [workspaceWith(items)] } as RemoteSnapshot;
+
+  it("两条通往同一个共享工作区：只有一处（单独共享的那份），评论写到它、算共享着；先后顺序不论", () => {
+    for (const links of [[link(), single()], [single(), link()]]) {
+      const targets = mirrorTargetsOf(task(), links, snapshot);
+      deepStrictEqual(targets.map((target) => target.link.linkId), [OTHER_LINK]);
+      const plan = localThreadPlan({ sessionId: S, localThreads: [], targets, referred: [], kept: [] });
+      strictEqual(plan.writeTo?.link.linkId, OTHER_LINK);
+      deepStrictEqual(plan.threads.map((thread) => thread.link), [OTHER_LINK]);
+    }
+  });
+
+  it("单独共享的那条正在停止共享：哪处都不算（同一处的工作区副本要等它删完）", () => {
+    strictEqual(mirrorTargetsOf(task(), [link(), single({ state: "pending-unlink" })], snapshot).length, 0);
+  });
+
+  it("单独共享之后又设成留在本地：不算共享着，评论只有我看得到", () => {
+    strictEqual(mirrorTargetsOf(task({ keepLocal: true }), [single()], snapshot).length, 0);
+  });
+
+  it("通往两处：两处的串都出，新开的串只留在本机", () => {
+    const elsewhere = { ...workspaceWith(items), id: "ws-ffffffffffff" } as RemoteWorkspace;
+    const targets = mirrorTargetsOf(task(), [link(), single({ cloudWorkspaceId: "ws-ffffffffffff" })], { workspaces: [workspaceWith(items), elsewhere] } as RemoteSnapshot);
+    deepStrictEqual(targets.map((target) => target.link.linkId).sort(), [LINK, OTHER_LINK].sort());
+    const plan = localThreadPlan({ sessionId: S, localThreads: [], targets, referred: [], kept: [] });
+    strictEqual(plan.writeTo, null);
+    deepStrictEqual(plan.threads.map((thread) => thread.link).sort(), [LINK, OTHER_LINK].sort());
+  });
+});
+
+describe("被引用的会话：引用者同时单独共享、又在共享着的工作区里（随引用者的副本走，同上传侧）", () => {
+  const single = (over: Partial<CloudLinkView> = {}) => link({ localWorkspaceId: sessionLinkKey(REFERRER), linkId: OTHER_LINK, ...over });
+  const items = [note({ link: OTHER_LINK })];
+  const snapshot = { workspaces: [workspaceWith(items)] } as RemoteSnapshot;
+  const metas = [referrer(), meta(REFERRED)];
+
+  it("两条通往同一处：只有一处去向（引用者单独共享的那条），新开的串写到那里；先后顺序不论", () => {
+    for (const links of [[link(), single()], [single(), link()]]) {
+      const referred = referredTargetsOf(meta(REFERRED), metas, links, snapshot);
+      deepStrictEqual(referred.map((target) => target.link.linkId), [OTHER_LINK]);
+      const plan = localThreadPlan({ sessionId: REFERRED, localThreads: [], targets: [], referred, kept: [] });
+      strictEqual(plan.writeTo?.link.linkId, OTHER_LINK, "新评论写到互联电脑上，不落成只有我看得到");
+      deepStrictEqual(plan.threads.map((thread) => thread.link), [OTHER_LINK]);
+    }
+  });
+
+  it("通往两处：两处都算，新开的串只留在本机（不替主人挑）", () => {
+    const elsewhere = { ...workspaceWith([]), id: "ws-ffffffffffff" } as RemoteWorkspace;
+    const referred = referredTargetsOf(meta(REFERRED), metas, [link(), single({ cloudWorkspaceId: "ws-ffffffffffff" })], { workspaces: [workspaceWith(items), elsewhere] } as RemoteSnapshot);
+    deepStrictEqual(referred.map((target) => target.link.linkId).sort(), [LINK, OTHER_LINK].sort());
+    strictEqual(localThreadPlan({ sessionId: REFERRED, localThreads: [], targets: [], referred, kept: [] }).writeTo, null);
+  });
+
+  it("引用者单独共享的那条停止共享中（同一处）：哪处都不算，与上传侧此刻一份都没有对得上", () => {
+    strictEqual(referredTargetsOf(meta(REFERRED), metas, [link(), single({ state: "pending-unlink" })], snapshot).length, 0);
   });
 });

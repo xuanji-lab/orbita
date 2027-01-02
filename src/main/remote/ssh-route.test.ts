@@ -2,10 +2,14 @@ import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { lineCheckSshArgs, lineTestArgs, testLine } from "./line-check.ts";
 import { pinnedSshOptions } from "./line-pins.ts";
 import { controlSocketPath, createSystemSshExecutor, createSystemSshStreamer, routedSocketKey } from "./ssh-exec.ts";
+import { POSIX_ONLY } from "./test-rig.ts";
+
+/** 假 ssh 是一段 sh 脚本：Windows 上 spawn("ssh") 找的是 ssh.exe，起不了它 */
+const FAKE_SSH_RUNS = POSIX_ONLY;
 
 const PINNED = pinnedSshOptions("/var/lib/orbita/remote-lines/c1.known_hosts", "c1", "linux");
 
@@ -18,7 +22,7 @@ describe("ssh 执行器按本机选的线路连", () => {
     await writeFile(join(dir, "ssh"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
     await chmod(join(dir, "ssh"), 0o755);
     path = process.env["PATH"] ?? "";
-    process.env["PATH"] = `${dir}:${path}`;
+    process.env["PATH"] = `${dir}${delimiter}${path}`;
   });
 
   after(async () => {
@@ -26,7 +30,7 @@ describe("ssh 执行器按本机选的线路连", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  test("换过的：连的是那条线路的地址、带核这台主机公钥的选项（排在最前）、连接复用按那条线路的地址算", async () => {
+  test("换过的：连的是那条线路的地址、带核这台主机公钥的选项（排在最前）、连接复用按那条线路的地址算", { skip: FAKE_SSH_RUNS }, async () => {
     const control = join(dir, "cm");
     const exec = createSystemSshExecutor({
       controlDir: control,
@@ -43,7 +47,7 @@ describe("ssh 执行器按本机选的线路连", () => {
     assert.ok(!plain.some((arg) => arg.startsWith("HostKeyAlias=")), plain.join(" "));
   });
 
-  test("长连接（对话的 follow 等）也一样：连换过的地址、带核这台主机公钥的选项", async () => {
+  test("长连接（对话的 follow 等）也一样：连换过的地址、带核这台主机公钥的选项", { skip: FAKE_SSH_RUNS }, async () => {
     const control = join(dir, "cm-stream");
     const streamer = createSystemSshStreamer({
       controlDir: control,

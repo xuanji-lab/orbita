@@ -12,6 +12,7 @@ import { constants } from "node:fs";
 import { copyFile, lstat, mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { oneLinePath } from "../shared/name-chars.ts";
 import type { TurnDirectories } from "../shared/agent-ipc.ts";
 import type { ToolCallGateResult, ToolCallLike } from "./permission.ts";
 import type { FeatureId } from "../shared/settings.ts";
@@ -216,7 +217,7 @@ export function createCopyFileTool(folders: ChatFolders): ToolDefinition {
         if ((cause as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${to} already exists; pick another name.`);
         throw cause;
       }
-      return { content: [{ type: "text", text: `Copied to ${target}` }], details: undefined };
+      return { content: [{ type: "text", text: `Copied to ${oneLinePath(target)}` }], details: undefined };
     },
   };
 }

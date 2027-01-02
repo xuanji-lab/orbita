@@ -423,7 +423,18 @@ export function handoffSecondLine(
     case "failed":
       // 分类是主信号；互联电脑上的原文（多半是英文）进行的悬停提示，不替换可读原因（同 channelEndText）
       // 登录失效那一句说的是 Claude Code；我的服务那条的钥匙问题在悬停的原文里
-      return line(view.failure?.code === "auth" && view.agent === undefined ? words.failedAuth(view.host) : words.failed(view.host), "danger");
+      switch (view.failure?.code) {
+        case "auth":
+          return line(view.agent === undefined ? words.failedAuth(view.host) : words.failed(view.host), "danger");
+        case "not-started":
+          return line(words.notStarted(view.host), "danger");
+        case "unconfirmed":
+          return line(words.unconfirmed, "danger");
+        case "gone":
+          return line(words.gone(view.host), "danger");
+        default:
+          return line(words.failed(view.host), "danger");
+      }
     default:
       return line(view.stoppedBy === "agent" ? words.stoppedByAgent : t.subSessions.stoppedByYou, "quiet");
   }

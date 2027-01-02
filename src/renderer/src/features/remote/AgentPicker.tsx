@@ -14,9 +14,8 @@ import { RunInTerminalContext } from "../terminal/terminal-input.ts";
 import { shellKindOf, sshSessionCommand, type ShellKind } from "./terminal-command.ts";
 import { agentInstallEnded } from "./linked-agent.ts";
 import { VendorLogo } from "../settings/VendorLogo";
-import { AGENT_LOGOS, agentPickerOf, agentTerminalRemote, installRunning, pickAgentAfter, type AgentBlock, type AgentChoiceId, type AgentChoiceView } from "./agent-choices.ts";
+import { AGENT_LOGOS, agentPickerShownOf, agentTerminalRemote, pickInView, type AgentBlock, type AgentChoiceId, type AgentChoiceView } from "./agent-choices.ts";
 import { applyRunnerInstall, devBuildFailure, RUNNER_BUILD_COMMAND, useRunnerInstall, useRunnerSupply } from "./runner-install-store.ts";
-import { orbitaStateOf } from "./agents-tab.ts";
 import { CopyButton } from "./RouteGuide.tsx";
 import { StepSay } from "./StepList.tsx";
 
@@ -121,7 +120,8 @@ const PICK_ROW = 3;
 /**
  * computer = 互联电脑的名字：执行器的进度按它推，句子里也说它；asked = 问题已经由外面当标题画了；
  * computerId = 已经加好的那台：开终端装、登录时告诉那边是谁在登录（还没加完的那台不说）；
- * only = 只列这几种（其余照 AGENT_CHOICES 的顺序），question = 换一句问法
+ * only = 只列这几种（其余照 AGENT_CHOICES 的顺序），question = 换一句问法；
+ * orbitaRow = 同一张卡上有 Orbita 自己那一行：正在放、没放成时这里不列 Orbita（加电脑的流程里没有那一行，就在这里说、在这里重试）
  */
 export function AgentPicker(props: {
   ssh: string;
@@ -132,6 +132,7 @@ export function AgentPicker(props: {
   asked?: boolean;
   only?: readonly AgentChoiceId[];
   question?: string;
+  orbitaRow?: boolean;
   onRecheck: () => void;
 }) {
   const t = useT();
@@ -139,21 +140,19 @@ export function AgentPicker(props: {
   const p = w.agentPick;
   const install = useRunnerInstall(props.computer, api.remote.onRunnerInstall);
   const supply = useRunnerSupply(api.remote.runnerSupply);
-  const [picked, setPicked] = useState<AgentChoiceId | null>(null);
-  const view = agentPickerOf({ probe: props.probe, supply, picked, install });
+  const [picked, setPicked] = useState<AgentChoiceId | null | undefined>(undefined);
+  const view = agentPickerShownOf({ probe: props.probe, supply, picked, install, orbitaRow: props.orbitaRow === true, ...(props.only === undefined ? {} : { only: props.only }) });
   const runIn = useContext(RunInTerminalContext);
   const recheck = useRef(props.onRecheck);
   recheck.current = props.onRecheck;
   const arm = useInstallEnded(() => recheck.current());
   const question = props.question ?? p.question;
-  const { only } = props;
-  const orbitaRow = orbitaStateOf(props.probe, installRunning(install) ? "installing" : install?.phase === "ready" ? "ready" : install?.phase === "failed" ? "failed" : null) !== "absent";
-  const shown = view.choices.filter((choice) => (only === undefined || only.includes(choice.id)) && !(orbitaRow && choice.id === "orbita"));
+  const shown = view.choices;
   const rows: AgentChoiceView[][] = [];
   for (let at = 0; at < shown.length; at += PICK_ROW) rows.push(shown.slice(at, at + PICK_ROW));
   const { ssh, computer } = props;
   const prepare = (): void => prepareRunnerOn(ssh, computer, () => recheck.current());
-  const chosen = shown.find((choice) => choice.picked)?.id ?? null;
+  const { chosen } = view;
   const remote = chosen === null ? undefined : agentTerminalRemote(chosen, props.configDir, props.probe.home);
   const build = (shell: ShellKind): string | null => (remote === undefined ? null : sshSessionCommand(ssh, shell, remote));
   const copy = runIn === null && remote !== undefined ? build(shellKindOf("", api.platform)) : null;
@@ -176,7 +175,7 @@ export function AgentPicker(props: {
         {rows.map((row, index) => (
           <div key={index} className="cl-agent-pick-row">
             {row.map((choice) => (
-              <ChoiceButton key={choice.id} choice={choice} onPick={(clicked) => setPicked((prev) => pickAgentAfter(prev, clicked))} />
+              <ChoiceButton key={choice.id} choice={choice} onPick={(clicked) => setPicked(pickInView(view, clicked.id))} />
             ))}
             {index === rows.length - 1 &&
               (copy !== null ? (
@@ -193,6 +192,8 @@ export function AgentPicker(props: {
         ))}
       </div>
       {view.blocked !== null && <StepSay>{blockedText(view.blocked, computer, t)}</StepSay>}
+      {view.orbita === "installing" && install !== null && <StepSay>{progressText(install, computer, t)}</StepSay>}
+      {view.orbita === "failed" && install !== null && install.phase === "failed" && <StepSay bad>{installFailedText(install, computer, supply, t)}</StepSay>}
     </div>
   );
 }

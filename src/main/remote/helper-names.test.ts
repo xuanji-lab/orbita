@@ -2,6 +2,7 @@
  * 新起的名字（人、工作区、团队、团队里的电脑）里有控制字符、行 / 段分隔符或改写方向的字：助手拒（invalid），什么都不写；
  * 早先已经存下的这种名字照常读。对临时 HOME 调真的助手。
  */
+import { realpathSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -29,7 +30,7 @@ after(async () => {
 async function box(): Promise<{ rig: TestRig; run: (cmd: string, args: Record<string, unknown>) => Promise<Reply> }> {
   const rig = await makeTestRig();
   rigs.push(rig);
-  assert.ok(rig.home.startsWith(tmpdir()) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
+  assert.ok(rig.home.startsWith(realpathSync(tmpdir())) && !rig.home.startsWith(join(homedir(), ".ssh")), `test HOME must live under TMPDIR: ${rig.home}`);
   const helper = await ensureHelper(rig.exec, "local");
   const run = async (cmd: string, args: Record<string, unknown>): Promise<Reply> => {
     const result = await rig.exec({ target: "local", command: helperCommand(helper), stdin: helperStdin({ cmd, args }), timeoutMs: 30_000 });

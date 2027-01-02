@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileListRequest, FileRoot } from "../../shared/files.ts";
 import { MEDIA_TOKEN_LIMIT, MediaTokens, issueMediaUrl, mediaUrlOf, parseRange, planMediaResponse, tokenOfUrl } from "./media-stream.ts";
+import { NO_SYMLINKS } from "../../shared/test-env.test-util.ts";
 
 let base = "";
 let root = "";
@@ -71,7 +72,7 @@ describe("issueMediaUrl：签发前的白名单", () => {
     assert.equal(tokens.size, 0);
   });
 
-  test("符号链接指向根外的媒体文件：拒绝（realpath 后才判）", async () => {
+  test("符号链接指向根外的媒体文件：拒绝（realpath 后才判）", { skip: NO_SYMLINKS }, async () => {
     const target = join(outside, "secret.mp3");
     await writeFile(target, Buffer.alloc(10));
     const link = join(root, "link.mp3");
@@ -81,7 +82,7 @@ describe("issueMediaUrl：签发前的白名单", () => {
     assert.equal(tokens.size, 0);
   });
 
-  test("根内的 foo.mp3 符号链接指向根内的非媒体文件：拒绝（扩展名按 realpath 判）", async () => {
+  test("根内的 foo.mp3 符号链接指向根内的非媒体文件：拒绝（扩展名按 realpath 判）", { skip: NO_SYMLINKS }, async () => {
     const target = join(root, "notes.txt");
     await writeFile(target, "secret");
     const link = join(root, "foo.mp3");
@@ -230,7 +231,7 @@ describe("planMediaResponse", () => {
     assert.equal((await planMediaResponse(tokens, { url, method: "GET", range: null })).status, 404);
   });
 
-  test("签发后路径被换成指向根外的符号链接：404（应答时复核 realpath）", async () => {
+  test("签发后路径被换成指向根外的符号链接：404（应答时复核 realpath）", { skip: NO_SYMLINKS }, async () => {
     const { tokens, url, file } = await setup();
     const target = join(outside, "secret.mp4");
     await writeFile(target, Buffer.alloc(10));

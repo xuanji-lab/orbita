@@ -6,7 +6,8 @@
  * 私钥、秘密都不进日志与报错：这里抛出去的话只说出了什么事，不带内容。
  */
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { writeTextAtomic } from "../atomic-write.ts";
 import { join } from "node:path";
 import { decodeInviteCode, encodeInviteCode, INVITE_SECRET_BYTES } from "../../shared/invite-code.ts";
 import { parseSshAddress, type CloudInviteHoldResult } from "../../shared/remote-setup.ts";
@@ -109,21 +110,7 @@ export class InviteKeyStore {
     try {
       await mkdir(this.dir, { recursive: true, mode: 0o700 });
       await chmod(this.dir, 0o700);
-      const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-      const handle = await open(temp, "wx", 0o600);
-      try {
-        await handle.writeFile(privateFile, "utf8");
-        await handle.chmod(0o600);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      try {
-        await rename(temp, path);
-      } catch (error) {
-        await rm(temp, { force: true });
-        throw error;
-      }
+      await writeTextAtomic(path, privateFile, { mode: 0o600, durable: true });
       if (decoded.team !== undefined) await this.holdForTeam(privateFile, decoded.expiresAt);
     } catch (error) {
       return { ok: false, failure: "failed", detail: `could not store the invitation key: ${errorCode(error)}` };
@@ -136,25 +123,8 @@ export class InviteKeyStore {
    * 一次只有一份：再贴一份团队的码就换掉
    */
   private async holdForTeam(privateFile: string, expiresAt: number): Promise<void> {
-    const path = join(this.dir, TEAM_KEY_FILE);
-    const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-    const handle = await open(temp, "wx", 0o600);
-    try {
-      await handle.writeFile(privateFile, "utf8");
-      await handle.chmod(0o600);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await rename(temp, path);
-    const metaTemp = `${join(this.dir, TEAM_META_FILE)}.${randomBytes(6).toString("hex")}.tmp`;
-    const meta = await open(metaTemp, "wx", 0o600);
-    try {
-      await meta.writeFile(JSON.stringify({ expiresAt }), "utf8");
-    } finally {
-      await meta.close();
-    }
-    await rename(metaTemp, join(this.dir, TEAM_META_FILE));
+    await writeTextAtomic(join(this.dir, TEAM_KEY_FILE), privateFile, { mode: 0o600, durable: true });
+    await writeTextAtomic(join(this.dir, TEAM_META_FILE), JSON.stringify({ expiresAt }), { mode: 0o600 });
   }
 
   /** 过期了当没有 */

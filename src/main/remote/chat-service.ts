@@ -24,7 +24,7 @@ import type {
   RemoteTurn,
   RemoteUserAuthor,
 } from "../../shared/remote-sessions.ts";
-import { answersTo, findRemoteHost, sameHostIn, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { answersTo, findRemoteHost, RemoteConfigDamaged, sameHostIn, type RemoteConfig, type RemoteConfigState, type RemoteHostConfig } from "./config.ts";
 import { FollowStream, type FollowEvent, type FollowState } from "./follow.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import {
@@ -120,7 +120,8 @@ interface WatchView extends ViewData {
   partial: PartialState | null;
   /** 回合结束却没有 result（被停 / 进程被杀）时写出来的：Claude Code 不落盘半截回复，留着给界面画成「已停止」 */
   stopped: Partial | null;
-  partialTimer: ReturnType<typeof setTimeout> | null;
+  /** 挂着的节流推送的取消口 */
+  partialTimer: (() => void) | null;
   stream: FollowStream | null;
   /** 同一视图不并发拉 */
   polling: Promise<void> | null;
@@ -155,6 +156,8 @@ export interface RemoteChatDeps {
   /** follow 不在线时的轮询间隔，默认 2000 */
   intervalMs?: number;
   partialThrottleMs?: number;
+  /** 节流推送用的定时器，回取消函数；默认 setTimeout（unref） */
+  partialTimer?: (callback: () => void, ms: number) => () => void;
   /** 主机配置里 claudeConfigDir 为 null（自动）时，发话前问它用哪个登录目录 */
   resolveLoginDir?: (host: RemoteHostConfig) => Promise<LoginResolution>;
   cache?: ViewCache | null;
@@ -177,11 +180,68 @@ export interface RemoteChatDeps {
   subAgentsOf?: (host: RemoteHostConfig) => Promise<LinkedSubAgent[] | null>;
   /** 互联总开关：关了停下所有在看的、不轮询；关着时来的订阅先记着，开回来照常看。缺席 = 一直开着 */
   interconnect?: InterconnectSwitch;
+  /** 找某台、分「真移走了」与「remote.json 读不清楚（坏了、不在）」用同一次读；缺席 = 只看 loadConfig，不在一律当读不清楚 */
+  readConfig?: () => Promise<RemoteConfigState>;
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
 
-function unresolvedFailure(resolved: Extract<Resolved, { failure: string }>): ReadFailure {
+/**
+ * turns：账本里这条会话的 start（旧 → 新）；notStarted = 记了 start、却没走到起 claude / 执行器（原因原文）。
+ * attempts：发出去了、账本里还没有 start 的那几次，age = 那边的钟上过了多久（毫秒，跟本机的钟不比时刻、只比时长）；
+ * failed = 那边确知它起不来了；started = 账本里没有它的 start 行（坏了），可包装进程已经起来了（.started 在、或 pid 还活着），turnId 就是那一轮。
+ * windowAge：比它年轻的都看过了（毫秒，那边的钟）；全看过了是 null。账本只读了尾部、轮数或 attempts 到了上限都把它压低；
+ * 问的时候带了请求 id，带着它的那一轮不受轮数上限。助手没说 windowAll（它的上限不算进 windowAge）：当 0，什么都不算看全。
+ * exhaustive = false：列出来的里没有，不等于没起过（老助手）。
+ * requestIds = 这个助手把发送带来的请求 id 记进 start 行（turns / attempts 的 requestId）；false = 老助手，哪一轮属于哪一笔认不出
+ */
+export type TurnStarts =
+  | {
+      kind: "listed";
+      turns: readonly { turnId: string; notStarted: string | null; requestId: string | null }[];
+      attempts: readonly { age: number; failed: string | null; requestId: string | null; turnId: string | null; started: boolean }[];
+      windowAge: number | null;
+      exhaustive: boolean;
+      requestIds: boolean;
+    }
+  | { kind: "unknown"; detail: string }
+  | { kind: "unreachable"; detail: string }
+  | { kind: "gone"; detail: string };
+
+function parseTurnStarts(data: unknown): TurnStarts {
+  const bad = (what: string): TurnStarts => ({ kind: "unknown", detail: `turn-starts answered something unexpected (${what})` });
+  if (typeof data !== "object" || data === null) return bad("not an object");
+  const rawTurns: unknown = Reflect.get(data, "turns");
+  const rawAttempts: unknown = Reflect.get(data, "attempts");
+  const windowAge: unknown = Reflect.get(data, "windowAge");
+  if (!Array.isArray(rawTurns) || !Array.isArray(rawAttempts) || !(windowAge === null || (typeof windowAge === "number" && Number.isFinite(windowAge)))) {
+    return bad("turns / attempts / windowAge");
+  }
+  const field = (raw: unknown, key: string): unknown => (typeof raw === "object" && raw !== null ? Reflect.get(raw, key) : undefined);
+  const text = (value: unknown, max: number): string | null => (typeof value === "string" && value !== "" ? value.slice(0, max) : null);
+  const turns: { turnId: string; notStarted: string | null; requestId: string | null }[] = [];
+  for (const raw of rawTurns) {
+    const turnId = field(raw, "turnId");
+    if (typeof turnId !== "string" || turnId === "") return bad("a turn without an id");
+    turns.push({ turnId, notStarted: text(field(raw, "notStarted"), 300), requestId: text(field(raw, "requestId"), 64) });
+  }
+  const attempts: { age: number; failed: string | null; requestId: string | null; turnId: string | null; started: boolean }[] = [];
+  for (const raw of rawAttempts) {
+    const age = field(raw, "age");
+    if (typeof age !== "number" || !Number.isFinite(age)) return bad("an attempt without an age");
+    attempts.push({
+      age,
+      failed: text(field(raw, "failed"), 300),
+      requestId: text(field(raw, "requestId"), 64),
+      turnId: text(field(raw, "turnId"), 40),
+      started: field(raw, "started") === true,
+    });
+  }
+  return { kind: "listed", turns, attempts, windowAge: Reflect.get(data, "windowAll") === true ? windowAge : 0, exhaustive: true, requestIds: Reflect.get(data, "requestIds") === true };
+}
+
+function unresolvedFailure(resolved: Extract<Resolved, { failure: string }> | ReadFailure): ReadFailure {
+  if ("ok" in resolved) return resolved;
   return { ok: false, failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure, detail: resolved.detail };
 }
 
@@ -241,17 +301,24 @@ function cursorOf(view: ViewData): string {
   return `g${String(view.mirror.generation ?? 0)}:${String(view.offset)}`;
 }
 
+function unrefTimer(callback: () => void, ms: number): () => void {
+  const timer = setTimeout(callback, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
 function haltsMirror(failure: ReadFailure): boolean {
   return failure.failure === "missing" || failure.failure === "unsupported-format";
 }
 
 export class RemoteChatService {
-  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs" | "mirrorRecheckMs" | "interconnect"> & {
+  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs" | "partialTimer" | "mirrorRecheckMs" | "interconnect"> & {
     exec: SshExecutor;
     streamer: SshStreamer | null;
     now: () => number;
     intervalMs: number;
     partialThrottleMs: number;
+    partialTimer: (callback: () => void, ms: number) => () => void;
     mirrorRecheckMs: number;
     interconnect: InterconnectSwitch;
   };
@@ -274,6 +341,7 @@ export class RemoteChatService {
       now: deps.now ?? (() => Date.now()),
       intervalMs: deps.intervalMs ?? 2000,
       partialThrottleMs: deps.partialThrottleMs ?? 100,
+      partialTimer: deps.partialTimer ?? unrefTimer,
       mirrorRecheckMs: deps.mirrorRecheckMs ?? 30_000,
       interconnect: deps.interconnect ?? ALWAYS_ON,
     };
@@ -308,6 +376,16 @@ export class RemoteChatService {
     if (workspace === undefined || session === undefined) return null;
     if (session.origin !== undefined) return "mirror";
     return session.author !== null && session.author.id === workspace.me ? null : "not-mine";
+  }
+
+  /** 订阅者对快照：remote.json 读不出来回 unreadable（照推给界面、记成待定，读得出来了轮询再对），不抛到没人接的地方 */
+  private async resolveWatched(ref: RemoteSessionRef): Promise<Resolved | ReadFailure> {
+    try {
+      return await this.resolve(ref);
+    } catch (error) {
+      if (error instanceof RemoteConfigDamaged) return { ok: false, failure: "unreadable", detail: error.message };
+      throw error;
+    }
   }
 
   /** 快照还没有 = 没法校验 = 当连不上处理 */
@@ -554,7 +632,9 @@ export class RemoteChatService {
         });
       }
       // 读尾部期间又起了新一轮：结论作废（新回合起来时 turnFailure 已清）
-      if (view.live === null) view.turnFailure = parseTurnFailure(latest.turnId, tail);
+      if (view.live !== null) return;
+      const failed = typeof tail === "object" && tail !== null ? Reflect.get(tail, "failed") : null;
+      view.turnFailure = parseTurnFailure(latest.turnId, tail) ?? (typeof failed === "string" && failed !== "" ? classifyTurnFailure(latest.turnId, failed.slice(0, 300)) : null);
     } catch {
       // 查失败原因本身失败（回合输出被清了等）：不挡读取主路
     }
@@ -575,7 +655,8 @@ export class RemoteChatService {
     // 先推本机缓存（不碰网络）；视图本身不从缓存起步，照旧从头向互联电脑读，第一推是整份 reset
     const cache = this.deps.cache ?? null;
     if (cache !== null) {
-      const config = await this.deps.loadConfig();
+      // remote.json 读不出来就不先推缓存：找不到这台，照下面的轮询回
+      const config = await this.deps.loadConfig().catch(() => null);
       const host = findRemoteHost(config, ref.host);
       if (this.watchers.get(key) !== watcher) return;
       if (host !== undefined) {
@@ -585,7 +666,7 @@ export class RemoteChatService {
         if (cached !== null) this.pushResultTo(watcher, cached, true);
       }
     }
-    const resolved = await this.resolve(ref);
+    const resolved = await this.resolveWatched(ref);
     if (this.watchers.get(key) !== watcher) return;
     if ("failure" in resolved) {
       this.pushResultTo(watcher, unresolvedFailure(resolved), true);
@@ -657,7 +738,7 @@ export class RemoteChatService {
     if (view.cacheKey !== null) this.deps.cache?.release(view.cacheKey);
     view.stream?.stop();
     view.stream = null;
-    if (view.partialTimer !== null) clearTimeout(view.partialTimer);
+    view.partialTimer?.();
     view.partialTimer = null;
   }
 
@@ -674,7 +755,7 @@ export class RemoteChatService {
         this.unresolved.delete(key);
         continue;
       }
-      const resolved = await this.resolve(watcher.ref);
+      const resolved = await this.resolveWatched(watcher.ref);
       if (this.watchers.get(key) !== watcher || !this.unresolved.has(key)) continue;
       if ("failure" in resolved) {
         this.pushResultTo(watcher, unresolvedFailure(resolved), false);
@@ -1031,17 +1112,16 @@ export class RemoteChatService {
 
   private schedulePartialPush(view: WatchView): void {
     if (view.partialTimer !== null) return;
-    view.partialTimer = setTimeout(() => {
+    view.partialTimer = this.deps.partialTimer(() => {
       view.partialTimer = null;
       if (this.watchViews.get(view.key) === view) this.pushView(view);
     }, this.deps.partialThrottleMs);
-    view.partialTimer.unref();
   }
 
   private pushView(view: WatchView): void {
     // 立刻推的这次已经带上最新的 partial：挂着的节流推送作废
     if (view.partialTimer !== null) {
-      clearTimeout(view.partialTimer);
+      view.partialTimer();
       view.partialTimer = null;
     }
     this.reportTurn(view);
@@ -1138,6 +1218,7 @@ export class RemoteChatService {
       byAgent?: boolean;
       agent?: RemoteAgentChoice;
       refs?: readonly RemoteSendRef[];
+      requestId?: string;
     },
   ): Promise<RemoteSendResult> {
     const { refs, ...plain } = args;
@@ -1151,13 +1232,13 @@ export class RemoteChatService {
     if (!delivered.ok) return { started: false, failure: delivered.failure, detail: delivered.detail };
     const result = await this.sendPlain({ ...plain, text: delivered.prompt });
     if (result.started) await delivered.commit().catch(() => undefined);
-    else if (delivered.written.length > 0) await dropRefCopies(this.deps.exec, resolved.host.ssh, plain.sessionId, delivered.written);
+    else if (delivered.written.length > 0) await dropRefCopies(this.deps.exec, resolved.host.ssh, { identityId: resolved.host.me.id, sessionId: plain.sessionId, keys: delivered.written });
     return result;
   }
 
   /** byAgent：这一轮是本机 Orbita 智能体交来的（交接）；助手登记主人时另记一笔，列表据此标出来 */
   private async sendPlain(
-    args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean; agent?: RemoteAgentChoice },
+    args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean; agent?: RemoteAgentChoice; requestId?: string },
   ): Promise<RemoteSendResult> {
     const readOnly = this.readOnlyReason(args);
     if (readOnly === "mirror") {
@@ -1183,7 +1264,10 @@ export class RemoteChatService {
     let claudeConfigDir = resolved.host.claudeConfigDir;
     if (claudeConfigDir === null && this.deps.resolveLoginDir !== undefined) {
       const login = await this.deps.resolveLoginDir(resolved.host);
-      if (!login.ok) return { started: false, failure: login.failure, detail: login.detail };
+      if (!login.ok) {
+        if (login.failure === "config-damaged") throw new RemoteConfigDamaged(null);
+        return { started: false, failure: login.failure, detail: login.detail };
+      }
       claudeConfigDir = login.claudeConfigDir;
     }
     try {
@@ -1199,6 +1283,7 @@ export class RemoteChatService {
         claudeConfigDir,
         identityId: me.id,
         ...(args.byAgent === true ? { via: "agent" as const } : {}),
+        ...(args.requestId === undefined ? {} : { requestId: args.requestId }),
       });
       if (!result.started) return { started: false, busy: result.busy };
       this.deps.onTurn?.({ host: resolved.host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);
@@ -1218,7 +1303,7 @@ export class RemoteChatService {
         return { started: false, failure: "read-only", detail: error.message };
       }
       if (error instanceof HelperCallError && error.code === "engine") return { started: false, failure: "engine", detail: error.message };
-      return { started: false, failure: "spawn", detail: error instanceof Error ? error.message : String(error) };
+      return { started: false, failure: "spawn", detail: error instanceof Error ? error.message : String(error), ...(refusedBeforeSpawn(error) ? { notStarted: true as const } : {}) };
     }
   }
 
@@ -1248,7 +1333,7 @@ export class RemoteChatService {
   }
 
   private async sendAgent(
-    args: RemoteSessionRef & { isNew: boolean; text: string },
+    args: RemoteSessionRef & { isNew: boolean; text: string; requestId?: string },
     choice: RemoteAgentChoice,
     host: RemoteHostConfig,
     identityId: string,
@@ -1281,6 +1366,7 @@ export class RemoteChatService {
           ...(byAgent ? { via: "agent" as const } : {}),
           ...(place === null ? {} : { place }),
           ...(subAgents === null ? {} : { subAgents }),
+          ...(args.requestId === undefined ? {} : { requestId: args.requestId }),
         });
         if (!result.started) return { started: false, busy: result.busy };
         this.deps.onTurn?.({ host: host.name, dir: args.dir, sessionId: args.sessionId }, "running", result.turnId);
@@ -1291,7 +1377,7 @@ export class RemoteChatService {
           fresh = true;
           continue;
         }
-        return { started: false, ...agentStartFailure(error) };
+        return { started: false, ...agentStartFailure(error), ...(refusedBeforeSpawn(error) ? { notStarted: true as const } : {}) };
       }
     }
     return { started: false, failure: "runner", detail: "the runner went missing right after it was installed" };
@@ -1357,20 +1443,42 @@ export class RemoteChatService {
     return { ok: true };
   }
 
+  /** 设置里没有这台：remote.json 读得清楚才算真移走了；读不清楚（坏了、权限）或没给判断的办法 = 不知道 */
+  private async hostFor(ref: RemoteSessionRef): Promise<{ host: RemoteHostConfig } | { failure: "gone" | "unknown"; detail: string }> {
+    const unknown = { failure: "unknown", detail: `no host named "${ref.host}" in remote.json, and remote.json could not be read cleanly` } as const;
+    if (this.deps.readConfig === undefined) {
+      const host = findRemoteHost(await this.deps.loadConfig(), ref.host);
+      return host !== undefined ? { host } : unknown;
+    }
+    const read = await this.deps.readConfig().catch(() => null);
+    if (read === null) return unknown;
+    const host = findRemoteHost(read.state === "ok" ? read.config : read.state === "damaged" ? read.partial : null, ref.host);
+    if (host !== undefined) return { host };
+    // 读得出来、里面真没有它才算移走了；文件不在也是不知道（应用自己从不删这份文件）
+    if (read.state !== "ok") return unknown;
+    return { failure: "gone", detail: `the linked computer "${ref.host}" is no longer set up in this app` };
+  }
+
   /**
    * 只读这一轮输出的尾部，不读整份会话记录（长跑的会话记录可能有几十 MB，每分钟问一次读不起）。
-   * 连不上 = unreachable（看守退避再问）；没有输出文件或工作区已不在名单里按失败
+   * 连不上 = unreachable（看守退避再问）；没有输出文件按失败；那台电脑从设置里移走了 = gone。
+   * 工作区不在快照里照样去问：回合不认工作区，快照缺它也可能只是那台第一次同步就没连上
    */
-  async turnOutcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome> {
+  async turnOutcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome | { state: "gone"; detail: string }> {
     const resolved = await this.resolve(ref);
+    let ssh: string;
     if ("failure" in resolved) {
-      if (resolved.failure === "offline") return { state: "unreachable", detail: resolved.detail };
-      return { state: "ended", failure: { code: "failed", detail: resolved.detail }, finalText: null };
+      const found = await this.hostFor(ref);
+      if ("failure" in found) return found.failure === "gone" ? { state: "gone", detail: found.detail } : { state: "unreachable", detail: resolved.detail };
+      if (resolved.failure !== "unknown-workspace") return { state: "unreachable", detail: resolved.detail };
+      ssh = found.host.ssh;
+    } else {
+      ssh = resolved.host.ssh;
     }
     try {
-      const probe = await tailTurn(this.deps.exec, resolved.host.ssh, { sessionId: ref.sessionId, turnId, offset: PAST_END });
+      const probe = await tailTurn(this.deps.exec, ssh, { sessionId: ref.sessionId, turnId, offset: PAST_END });
       if (!probe.done) return { state: "running" };
-      const tail = await tailTurn(this.deps.exec, resolved.host.ssh, {
+      const tail = await tailTurn(this.deps.exec, ssh, {
         sessionId: ref.sessionId,
         turnId,
         offset: Math.max(0, probe.size - TAIL_WINDOW),
@@ -1379,10 +1487,11 @@ export class RemoteChatService {
       let finalText = lastResultText(data);
       if (finalText === null && probe.size > TAIL_WINDOW) {
         // result 行比尾窗还长：往前多读一段，逐页接起来再找
-        data = await this.readTurnRange(resolved.host.ssh, ref.sessionId, turnId, Math.max(0, probe.size - RESULT_WINDOW_MAX), probe.size);
+        data = await this.readTurnRange(ssh, ref.sessionId, turnId, Math.max(0, probe.size - RESULT_WINDOW_MAX), probe.size);
         finalText = lastResultText(data);
       }
-      const failure = parseTurnFailure(turnId, { data });
+      const failed = tail.failed ?? probe.failed;
+      const failure = parseTurnFailure(turnId, { data }) ?? (failed === null ? null : classifyTurnFailure(turnId, failed));
       return {
         state: "ended",
         failure: failure === null ? null : { code: failure.code === "runner" ? "failed" : failure.code, detail: failure.detail },
@@ -1391,7 +1500,7 @@ export class RemoteChatService {
     } catch (error) {
       if (error instanceof HelperTransportError) return { state: "unreachable", detail: error.message };
       if (error instanceof HelperCallError && error.code === "not-found") {
-        return { state: "ended", failure: { code: "failed", detail: "the turn left no output (it did not start)" }, finalText: null };
+        return { state: "ended", failure: { code: "failed", detail: "the turn left no output (it did not start)" }, finalText: null, noOutput: true };
       }
       // 助手回了看不懂的东西等：不当结束（会话可能还在跑），当这一次没问到
       return { state: "unreachable", detail: error instanceof Error ? error.message : String(error) };
@@ -1399,20 +1508,40 @@ export class RemoteChatService {
   }
 
   /**
-   * 这条会话在助手账本里起过的回合 id（旧 → 新）；连不上或回的看不懂 = null。偏移给到末尾：只要账本，不读会话正文。
-   * 会话文件还没写出来时助手只在偏移 0 回账本（刚起 60 秒内），所以再问一次 0；仍然没有 = 一轮都没起过
+   * 这条会话在互联电脑账本里起过的回合，与发出去了、还没在账本里记下 start 的那几次（交接据此认一笔说不准的发送）。
+   * 三种回答不折在一起：listed = 问到了；unknown = 问到了助手、它说不准（账本读不了、回的看不懂、老助手找不到会话文件）；
+   * unreachable = 没问到；gone = 那台电脑从设置里移走了，再也问不到
    */
-  async ledgerTurns(ref: RemoteSessionRef): Promise<string[] | null> {
-    const resolved = await this.resolve(ref);
-    if ("failure" in resolved) return null;
+  async turnStarts(ref: RemoteSessionRef, requestId?: string): Promise<TurnStarts> {
+    if (!(this.deps.interconnect ?? ALWAYS_ON).on()) return { kind: "unreachable", detail: INTERCONNECT_OFF_DETAIL };
+    const found = await this.hostFor(ref);
+    if ("failure" in found) return found.failure === "gone" ? { kind: "gone", detail: found.detail } : { kind: "unreachable", detail: found.detail };
+    const ssh = found.host.ssh;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, ssh);
+      return parseTurnStarts(await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "turn-starts", args: { sessionId: ref.sessionId, ...(requestId !== undefined ? { requestId } : {}) } }, 60_000));
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { kind: "unreachable", detail: error.message };
+      if (error instanceof HelperCallError && error.code === "unknown-command") return this.transcriptTurns(ssh, ref.sessionId);
+      return { kind: "unknown", detail: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * 老助手没有 turn-starts：从 transcript 带的账本回合里认。它只在有会话文件时（或 start 不到 60 秒时）回账本，
+   * 还按名册筛掉认不出的起的人，所以「列出来的里没有」不能当「没起过」：exhaustive = false
+   */
+  private async transcriptTurns(ssh: string, sessionId: string): Promise<TurnStarts> {
     for (const offset of [PAST_END, 0]) {
       try {
-        return (await fetchTranscript(this.deps.exec, resolved.host.ssh, { sessionId: ref.sessionId, offset })).turns.map((turn) => turn.turnId);
+        const turns = (await fetchTranscript(this.deps.exec, ssh, { sessionId, offset })).turns.map((turn) => ({ turnId: turn.turnId, notStarted: null, requestId: null }));
+        return { kind: "listed", turns, attempts: [], windowAge: null, exhaustive: false, requestIds: false };
       } catch (error) {
-        if (!(error instanceof HelperCallError && error.code === "not-found")) return null;
+        if (error instanceof HelperTransportError) return { kind: "unreachable", detail: error.message };
+        if (!(error instanceof HelperCallError && error.code === "not-found")) return { kind: "unknown", detail: error instanceof Error ? error.message : String(error) };
       }
     }
-    return [];
+    return { kind: "unknown", detail: "the helper on the linked computer is older and finds no session file for it yet" };
   }
 
   private async readTurnRange(target: string, sessionId: string, turnId: string, from: number, to: number): Promise<string> {
@@ -1551,6 +1680,16 @@ function partialOf(view: WatchView): Partial | null {
 /** Claude Code 认证失败的说法（code.claude.com/docs/en/errors「Authentication errors」，及 -p / SDK 的「Failed to authenticate」） */
 const AUTH_FAILURE =
   /failed to authenticate|authentication|oauth|invalid.{0,20}(api.?key|token)|unauthorized|not logged in|login expired|please run \/login|apikeyhelper script is failing/i;
+
+/**
+ * 起进程之后才可能出的错（start-failed：包装进程已经起了、等不到它报到；internal：没想到的异常，位置不明），
+ * 以及没读懂助手回话的（bad-output / bad-exit / unknown）：说不准。其余是助手答了话、拒在起进程之前
+ */
+const AFTER_SPAWN_OR_UNREAD = new Set(["start-failed", "internal", "bad-output", "bad-exit", "unknown"]);
+
+function refusedBeforeSpawn(error: unknown): boolean {
+  return error instanceof HelperCallError && !AFTER_SPAWN_OR_UNREAD.has(error.code);
+}
 
 function agentStartFailure(error: unknown): { failure: Extract<RemoteSendResult, { failure: string }>["failure"]; detail: string } {
   const detail = error instanceof Error ? error.message : String(error);

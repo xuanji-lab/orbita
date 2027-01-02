@@ -11,7 +11,6 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -35,15 +34,11 @@ import {
   rightEdge,
   sessionCapsule,
 } from "./window-tools.ts";
+import { readSource } from "../../../shared/source-text.test-util.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RENDERER_SRC = join(HERE, "..");
 const REPO_ROOT = join(RENDERER_SRC, "..", "..", "..");
-/** 读源码做文本断言，统一把 CRLF 归一成 LF：Windows 检出（core.autocrlf=true）的工作区
- * 是 CRLF，下面的 indexOf / 正则断言都按 LF 写，不归一就在 Windows 上必挂。 */
-function readSource(path: string): string {
-  return readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-}
 
 const stylesCss = readSource(join(RENDERER_SRC, "styles.css"));
 const toolbarCss = readSource(join(RENDERER_SRC, "shell/toolbar.css"));
@@ -312,8 +307,8 @@ test("旧机制的残骸清干净：没有 .panel-head / .titlebar-exempt / 旧�
 });
 
 test("工具栏右栏胶囊只认右栏实际渲染宽（夹过 1/3–2/3），不认盘上原始宽", () => {
-  const app = readFileSync(join(RENDERER_SRC, "App.tsx"), "utf8");
-  const slot = readFileSync(join(RENDERER_SRC, "shell/RightPanel.tsx"), "utf8");
+  const app = readSource(join(RENDERER_SRC, "App.tsx"));
+  const slot = readSource(join(RENDERER_SRC, "shell/RightPanel.tsx"));
   assert.match(app, /panelWidth=\{panelRenderedWidth\}/, "Toolbar 的 panelWidth 必须是 RightPanelSlot 报上来的渲染宽");
   assert.doesNotMatch(app, /<Toolbar[\s\S]{0,800}panelWidth=\{panelWidth\}/, "Toolbar 不能拿未夹的原始宽");
   assert.match(app, /onRenderedWidth=\{setPanelRenderedWidth\}/);
@@ -321,7 +316,7 @@ test("工具栏右栏胶囊只认右栏实际渲染宽（夹过 1/3–2/3），�
 });
 
 test("会话胶囊窄时逐级让位、不重叠：标题居左成组、只有标题能缩（省略号）、面包屑保内容宽", () => {
-  const css = readFileSync(join(RENDERER_SRC, "shell/toolbar.css"), "utf8");
+  const css = readSource(join(RENDERER_SRC, "shell/toolbar.css"));
   assert.match(css, /\.cap-sess \{[^}]*display:\s*flex[^}]*justify-content:\s*flex-start/s, "标题居左：flex 起点对齐，不再是三栏居中");
   assert.doesNotMatch(css, /grid-template-columns:\s*1fr minmax\(0, max-content\) 1fr/, "居中三栏网格已删");
   assert.match(css, /\.cap-sess \{[^}]*container-type:\s*inline-size/s);
@@ -363,21 +358,21 @@ test("窄窗右栏胶囊不与会话胶囊重叠：会话胶囊的右限要让�
 });
 
 test("会话胶囊容器显式铺满：设置页只有标题一个孩子也不塌", () => {
-  const css = readFileSync(join(RENDERER_SRC, "shell/toolbar.css"), "utf8");
+  const css = readSource(join(RENDERER_SRC, "shell/toolbar.css"));
   // container-type: inline-size 下元素宽不随内容撑开，没有显式宽就塌成 0
   assert.match(css, /\.cap-sess \{[^}]*container-type:\s*inline-size[^}]*width:\s*100%/s);
 });
 
 test("会话胶囊左缘与右栏胶囊同一条内缩：标题文字离胶囊左缘 12（右栏面板标题图标同样离 12）", () => {
-  const css = readFileSync(join(RENDERER_SRC, "shell/toolbar.css"), "utf8");
+  const css = readSource(join(RENDERER_SRC, "shell/toolbar.css"));
   assert.match(css, /\.cap-sess \{[^}]*padding:\s*0 var\(--space-0-5\) 0 var\(--space-1-5\)/s);
   assert.match(css, /\.toolbar-capsule \.cap-pt \{\s*padding:\s*0 var\(--space-2\) 0 var\(--space-2-5\)/, "右栏标题键的左内边距（2 + 10 = 12）");
   assert.equal(PANEL_CAPSULE_INSET, 8);
 });
 
 test("会话胶囊豁免拖拽；标题前后都不挂下拉与铅笔，类别图标不缩", () => {
-  const css = readFileSync(join(RENDERER_SRC, "shell/toolbar.css"), "utf8");
-  const capTitle = readFileSync(join(RENDERER_SRC, "shell/SessionCapsule.tsx"), "utf8");
+  const css = readSource(join(RENDERER_SRC, "shell/toolbar.css"));
+  const capTitle = readSource(join(RENDERER_SRC, "shell/SessionCapsule.tsx"));
   assert.match(css, /\.cap-sess \{[^}]*-webkit-app-region:\s*no-drag/s, "整颗会话胶囊 no-drag，标题上的双击改名与拖拽才收得到");
   assert.doesNotMatch(capTitle, /pencil-line|chevron-down|<Menu\b|IconButton/, "标题旁又挂回了改名铅笔或下拉");
   assert.doesNotMatch(css, /\.cap-(?:menu|after|kind)(?![\w-])/, "标题下拉与类别文字标签的样式还留着");

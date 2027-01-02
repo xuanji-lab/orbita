@@ -21,6 +21,8 @@ import { SelectButton } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AgentTeachStep, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
+import { nameFailedLine, RemoteConfigUnreadableContext, remoteEmptyLine, settingsUnreadable } from "./config-unreadable.ts";
+import { recheckRemoteConfig } from "./config-recheck.ts";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable } from "./ConnectHelp.tsx";
 import {
@@ -133,6 +135,7 @@ export function CloudSettingsOff(props: { onTurnOn: () => void }) {
 
 export function CloudSettingsView(props: { now?: number; providers?: readonly ProviderDto[] }) {
   const t = useT();
+  const configUnreadable = useContext(RemoteConfigUnreadableContext);
   const [settings, setSettings] = useState<CloudSettings | null>(null);
   const [probes, setProbes] = useState<ReadonlyMap<string, CloudProbe>>(new Map());
   /** 这次运行里上一次连上时的探测：连不上时后面几格按它算 */
@@ -190,6 +193,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
     if (reprobe.length > 0) probeAll(next.computers.filter((c) => reprobe.includes(c.id)));
   };
   useEffect(() => {
+    recheckRemoteConfig();
     api.remoteSetup
       .get()
       .then((next) => {
@@ -200,6 +204,13 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
     api.remoteSetup.pendingList().then(setPending).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // 侧栏的轮询读到 remote.json 能读 / 不能读了：电脑列表跟着重取（读不出来时它只是读得出来的那部分）
+  const unreadableSeen = useRef(configUnreadable);
+  useEffect(() => {
+    if (unreadableSeen.current === configUnreadable) return;
+    unreadableSeen.current = configUnreadable;
+    api.remoteSetup.get().then(setSettings).catch(() => undefined);
+  }, [configUnreadable]);
 
   // 名册被清过的那台起名是必需的：探测一说没有我、又没有别的开着，那一张就自己点开
   const needing = settings === null ? [] : finishedComputers(settings.computers).filter((c) => needsName(probes.get(c.id)));
@@ -281,6 +292,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
       </div>
     );
   }
+  const unreadable = settingsUnreadable(configUnreadable, settings);
   const teamDone = (done: TeamDone): void => {
     focusBack.current = `${ADD_KEY}:${done.teamId}`;
     setAdding(null);
@@ -467,7 +479,7 @@ export function CloudSettingsView(props: { now?: number; providers?: readonly Pr
             {t.cloud.ownKey}
           </p>
         )}
-        {teamsPageOf(teams) === "none" && !startBusy && <p className="cl-team-say">{t.team.none}</p>}
+        {(unreadable || teamsPageOf(teams) === "none") && !startBusy && <p className="cl-team-say">{remoteEmptyLine(unreadable, t.team.none, t)}</p>}
         {creating && (
           <section className="pv-wall-group cl-start" data-team="start">
             <WallGroupHead title={t.team.create} />
@@ -1006,7 +1018,7 @@ function SavedBody(props: {
                 </span>
               </span>
               <div className="cl-row-under">
-                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} asked={asksAgent} onRecheck={reprobe} />
+                <AgentTeachStep teach={teach} probe={probe} ssh={computer.ssh} computer={computer.name} configDir={computer.claudeConfigDir} snapshot={snapshot} asked={asksAgent} orbitaRow={tab === "agents"} onRecheck={reprobe} />
               </div>
             </div>
           ) : (
@@ -1098,7 +1110,7 @@ function SavedBody(props: {
       </div>
       <div className="cl-body" role="tabpanel" id={`cl-panel-${computer.id}`} aria-labelledby={`cl-tab-${computer.id}-${tab}`} data-panel={tab}>
         {tab === "lines" && (
-          <LinesPanel computer={computer} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
+          <LinesPanel computer={computer} computers={props.settings.computers} probe={probe} viewer={view.viewer} onInUse={props.onInUse} onMeasuring={props.onMeasuring} asked={asked} onAskTaken={takeAsk} />
         )}
         {tab === "details" && (
           <DetailsPanel
@@ -1354,7 +1366,7 @@ function IdentityEditor(props: { computer: CloudComputer; probe: Reachable; sugg
         if (outcome.ok) props.onDone(outcome.settings);
         else if (outcome.failure === "taken") {
           setProblem(view.names.length === 0 ? t.cloud.identityTaken(attempted, computer.name) : `${t.cloud.identityTaken(attempted, computer.name)} ${t.cloud.identityTakenAdopt}`);
-        } else setProblem(t.cloud.identityFailed[outcome.failure](computer.name));
+        } else setProblem(nameFailedLine(outcome.failure, computer.name, t));
       })
       .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));

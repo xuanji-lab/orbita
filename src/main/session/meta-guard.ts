@@ -5,7 +5,9 @@
  *
  * 规矩（SessionStore.writeMeta 守着）：先写它、再写 meta，它写不成 meta 就不写。于是两次写之间崩了，盘上至多是
  * 「它新、meta 旧」：设「留在本地」时它已记着，清的时候 meta 还记着——两头都还是留在本地。
- * 读不出来（坏了、没权限）= 不知道：按留在本地读，不当「什么都没记」。
+ * 读不出来（坏了、没权限）= 不知道：按留在本地读，不当「什么都没记」；也不拿它当删共享副本的理由（MirrorService 的 verdictOf）。
+ * 不知道的时候它不被改写：不相干的 meta 写入不会把猜的「留在本地」写成值、也不会把只记在它里面的 openedRefs 盖掉；
+ * 留在本地只由用户亲手定（写进 meta，连 false 一起），或等它又读得出来（SessionStore.writeMeta 每次写之前再读一次）。
  */
 import type { SessionMeta } from "../../shared/session.ts";
 
@@ -20,6 +22,20 @@ export function guardOf(meta: SessionMeta): MetaGuard | null {
   const guard: Partial<Record<(typeof GUARDED)[number], unknown>> = {};
   for (const field of GUARDED) if (meta[field] !== undefined) guard[field] = meta[field];
   return Object.keys(guard).length === 0 ? null : guard;
+}
+
+/** base 上换成 from 的这几项（from 是 base 与读出来的记录合并、校验过的那份） */
+export function withGuardedFrom(base: SessionMeta, from: SessionMeta): SessionMeta {
+  const picked: Pick<SessionMeta, (typeof GUARDED)[number]> = {
+    keepLocal: from.keepLocal,
+    openedRefs: from.openedRefs,
+    openedOnLinks: from.openedOnLinks,
+    kind: from.kind,
+    sharedTo: from.sharedTo,
+    fromChat: from.fromChat,
+    askOrbita: from.askOrbita,
+  };
+  return { ...base, ...picked };
 }
 
 export function sameGuard(a: MetaGuard | null, b: MetaGuard | null): boolean {
