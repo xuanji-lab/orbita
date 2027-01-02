@@ -204,6 +204,12 @@ describe("synctexCommand / synctexFile", () => {
     assert.equal(command, "G:\\texlive\\2025\\bin\\windows\\synctex.exe");
   });
 
+  test("与 latexmk 同目录的 synctex 优先（macOS / Linux）", () => {
+    const latexmk = "/usr/local/texlive/2025/bin/x86_64-linux/latexmk";
+    const command = synctexCommand(latexmk, "linux", (path) => path.endsWith("/synctex"));
+    assert.equal(command, "/usr/local/texlive/2025/bin/x86_64-linux/synctex");
+  });
+
   test("latexmk 是 PATH 上的裸名字时回裸 synctex，让 OS 走同一条 PATH", () => {
     assert.equal(synctexCommand("latexmk", "win32", () => false), "synctex");
     assert.equal(synctexCommand(null, "linux", () => false), "synctex");

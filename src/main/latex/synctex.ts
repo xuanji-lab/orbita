@@ -23,7 +23,7 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { extname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import type {
   LatexForwardOutcome,
   LatexReverseOutcome,
@@ -236,9 +236,10 @@ export function synctexCommand(
 ): string {
   const names = platform === "win32" ? ["synctex.exe", "synctex.bat", "synctex.cmd", "synctex"] : ["synctex"];
   if (latexmk !== null && latexmk !== "") {
-    const dir = dirname(latexmk);
+    const paths = platform === "win32" ? win32 : posix;
+    const dir = paths.dirname(latexmk);
     for (const name of names) {
-      const candidate = join(dir, name);
+      const candidate = paths.join(dir, name);
       if (exists(candidate)) return candidate;
     }
   }
