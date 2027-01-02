@@ -65,6 +65,9 @@ async function makeSource(name = "demo", over: { skill?: string } = {}): Promise
 
 const GLOBAL: PluginScope = { kind: "global" };
 
+/** 展示用命令行里一个参数的样子：含空白、引号或反斜杠就加双引号，里面的引号与反斜杠各垫一个反斜杠（Windows 路径都走这条） */
+const shownArg = (arg: string): string => (/[\s"'\\]/.test(arg) ? `"${arg.replace(/(["\\])/g, "\\$1")}"` : arg);
+
 async function installFolder(source: string, mode: "copy" | "link", scope: PluginScope = GLOBAL): Promise<{ result: PluginInstallResult; preview: PluginPreview }> {
   const previewed = await store.preview({ source: { kind: "folder", path: source }, mode });
   assert.equal(previewed.ok, true, JSON.stringify(previewed));
@@ -103,7 +106,7 @@ describe("预览", () => {
     assert.equal(mcp?.qualified, "plugin_demo_srv");
     // api_key 必填没填：预览如实说配置没填，而不是塞掩码假装有值
     assert.deepEqual(mcp?.problem, { kind: "config-missing", key: "api_key" });
-    assert.equal(mcp?.commandLine.includes(join(configDir, "plugins", "demo", "server.js")), true);
+    assert.equal(mcp?.commandLine.includes(shownArg(`${join(configDir, "plugins", "demo")}/server.js`)), true);
     assert.deepEqual(p.config.map((c) => c.key), ["api_key", "region"]);
     assert.equal((await readdir(join(configDir, "plugins-staging"))).length, 1);
   });
@@ -374,7 +377,7 @@ describe("开轮装配", () => {
     assert.deepEqual(server, {
       transport: "stdio",
       command: "node",
-      args: [join(source, "server.js"), "--key", "s3cr3t", "--region", "cn"],
+      args: [`${source}/server.js`, "--key", "s3cr3t", "--region", "cn"],
       env: { CLAUDE_PLUGIN_ROOT: source, CLAUDE_PLUGIN_DATA: join(configDir, "plugin-data", "demo"), DATA: join(configDir, "plugin-data", "demo") },
     });
     assert.equal((await stat(join(configDir, "plugin-data", "demo"))).isDirectory(), true);

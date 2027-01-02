@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix, resolve, sep, win32 } from "node:path";
+import { fakeImageData } from "./fake-image.test-util.ts";
 import { PlanetStore, insidePlanetDir } from "./store.ts";
 import { sphereCrop } from "./sphere.ts";
 
@@ -10,7 +11,7 @@ async function workspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), "orbita-planet-"));
 }
 
-const fakeSurface = async (path: string): Promise<string | null> => (path.endsWith(".png") ? `data:${path.split("/").pop()}` : null);
+const fakeSurface = async (path: string): Promise<string | null> => (path.endsWith(".png") ? fakeImageData(path) : null);
 
 describe("PlanetStore：读工作区 planet/", () => {
   it("两份文件都没有 → null（界面回退种子稿）", async () => {
@@ -151,9 +152,36 @@ describe("PlanetStore：写回", () => {
     await rm(dir, { recursive: true });
   });
 
-    it("路径越界判定", () => {
-    assert.equal(insidePlanetDir("/w", "a/b.png"), "/w/planet/a/b.png");
+  it("路径越界判定", () => {
+    assert.equal(insidePlanetDir("/w", "a/b.png"), join(resolve("/w"), "planet", "a", "b.png"));
     assert.equal(insidePlanetDir("/w", "../x.png"), null);
+  });
+
+  it("路径越界判定：本机分隔符写的 ..、名字以 planet 开头的兄弟目录、绝对路径", () => {
+    const ws = resolve("/w");
+    assert.equal(insidePlanetDir(ws, ["a", "..", "b.png"].join(sep)), join(ws, "planet", "b.png"));
+    assert.equal(insidePlanetDir(ws, ["..", "x.png"].join(sep)), null);
+    assert.equal(insidePlanetDir(ws, ["a", "..", "..", "x.png"].join(sep)), null);
+    assert.equal(insidePlanetDir(ws, ["..", "planet-evil", "x.png"].join(sep)), null);
+    assert.equal(insidePlanetDir(ws, "."), null);
+    assert.equal(insidePlanetDir(ws, join(ws, "planet", "a.png")), join(ws, "planet", "a.png"));
+    assert.equal(insidePlanetDir(ws, resolve("/elsewhere/x.png")), null);
+  });
+
+  const drive = /^[A-Za-z]:/.exec(resolve(sep))?.[0];
+  it("路径越界判定：另一个盘上的路径算越界", { skip: drive === undefined ? "这台机器的路径没有盘符" : false }, () => {
+    const ws = resolve("/w");
+    const other = drive?.toUpperCase() === "Z:" ? "Y:" : "Z:";
+    assert.equal(insidePlanetDir(ws, `${other}\\w\\planet\\x.png`), null);
+    assert.equal(insidePlanetDir(ws, `${other}x.png`), null);
+  });
+});
+
+describe("fakeImageData：测试替身按路径规则取文件名", () => {
+  it("Windows 形状的路径（盘符、反斜杠、混着 /）与 POSIX 路径", () => {
+    assert.equal(fakeImageData("C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\orbita-planet-x\\planet\\surface.png", win32), "data:surface.png");
+    assert.equal(fakeImageData("D:\\w\\planet\\agents\\agent-1/surface.png", win32), "data:surface.png");
+    assert.equal(fakeImageData("/w/planet/surfaces/candidates/r1-s1-a1.png", posix), "data:r1-s1-a1.png");
   });
 });
 

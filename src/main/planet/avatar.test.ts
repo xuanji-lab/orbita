@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AvatarJobs, parseManifest, policySlots, type AvatarDeps, type ScriptResult } from "./avatar.ts";
+import { fakeImageData } from "./fake-image.test-util.ts";
 import { applySubAgentRequest } from "./sub-agent-requests.ts";
 import { SubAgentStore } from "./sub-agents.ts";
 import type { SubmitAgentInput } from "../../shared/agent-ipc.ts";
@@ -66,7 +67,7 @@ function harness(ws: Workspace, root: string | null, overrides: Partial<AvatarDe
       if (args[0] !== "policy") h.scripts.push([...args]);
       return { code: 0, stdout: "{}", stderr: "" };
     },
-    loadImage: async (path) => `data:${path.split("/").pop()}`,
+    loadImage: async (path) => fakeImageData(path),
     emit: (job) => void h.emitted.push(job),
     now: () => 1000,
     newId: () => `s${++n}`,
