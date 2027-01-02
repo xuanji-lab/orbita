@@ -11,6 +11,10 @@ import { taskRecordOf, type StoredTask } from "./task-cost.ts";
 const TZ = "Asia/Singapore";
 const DAY1 = Date.UTC(2026, 9, 20, 4); // 2026-10-20 12:00 SGT
 const DAY2 = Date.UTC(2026, 9, 21, 4);
+const DAY = 86_400_000;
+/** 账本的「今天」钉在夹具之后几天：去重窗口按它算，测试不随跑的日子过期 */
+const NOW = Date.UTC(2026, 9, 25, 4);
+const CLOCK = { timeZone: TZ, now: () => NOW };
 
 function reply(id: string, timestamp: number, model: string, level: ThinkingLevel, cost = 0.01, provider = "p"): SessionRecord {
   return {
@@ -99,11 +103,11 @@ const metas = [meta("a", 1), meta("b", 2), meta("branch", 3), meta("imported", 4
 
 describe("TaskLedger", () => {
   test("增量记账与全量回填得出同一本账（会话交错落盘也一样）", async () => {
-    const full = new TaskLedger(join(dir, "full.json"), { timeZone: TZ });
+    const full = new TaskLedger(join(dir, "full.json"), CLOCK);
     await full.load();
     await full.backfill(source(logs, metas));
 
-    const live = new TaskLedger(join(dir, "live.json"), { timeZone: TZ });
+    const live = new TaskLedger(join(dir, "live.json"), CLOCK);
     await live.load();
     await live.backfill(source({}, []));
     // 按时间交错落盘：a1 b1 a2 … 与真实使用一样，几条会话的回复穿插着到
@@ -129,7 +133,7 @@ describe("TaskLedger", () => {
   });
 
   test("去重：同一条消息 id 只计一次（重放、回填后又落盘）", async () => {
-    const ledger = new TaskLedger(join(dir, "t.json"), { timeZone: TZ });
+    const ledger = new TaskLedger(join(dir, "t.json"), CLOCK);
     await ledger.load();
     await ledger.backfill(source({ b: logs.b }, [meta("b", 2)]));
     const b1 = taskRecordOf(logs.b[0]!, "max");
@@ -150,13 +154,13 @@ describe("TaskLedger", () => {
   test("回填只跑一次：第二次不扫；重启后读盘也不再扫", async () => {
     const file = join(dir, "t.json");
     const src = source(logs, metas);
-    const ledger = new TaskLedger(file, { timeZone: TZ });
+    const ledger = new TaskLedger(file, CLOCK);
     await ledger.load();
     assert.notEqual(await ledger.backfill(src), null);
     assert.equal(await ledger.backfill(src), null);
     assert.equal(src.listed, 1);
 
-    const restarted = new TaskLedger(file, { timeZone: TZ });
+    const restarted = new TaskLedger(file, CLOCK);
     await restarted.load();
     assert.equal(await restarted.backfill(src), null);
     assert.equal(src.listed, 1);
@@ -165,11 +169,11 @@ describe("TaskLedger", () => {
 
   test("重启后同一会话接着同一型号 × 档：并进原来那一段，不另起", async () => {
     const file = join(dir, "t.json");
-    const ledger = new TaskLedger(file, { timeZone: TZ });
+    const ledger = new TaskLedger(file, CLOCK);
     await ledger.load();
     await ledger.backfill(source({ b: logs.b }, [meta("b", 2)]));
 
-    const restarted = new TaskLedger(file, { timeZone: TZ });
+    const restarted = new TaskLedger(file, CLOCK);
     await restarted.load();
     const next = taskRecordOf(reply("b2", DAY1 + 9, "glm-5.3", "max", 3), "max");
     assert.ok(next !== null);
@@ -181,7 +185,7 @@ describe("TaskLedger", () => {
   test("坏文件：按空账重建，回填重新扫", async () => {
     const file = join(dir, "t.json");
     await writeFile(file, "{坏的", "utf8");
-    const ledger = new TaskLedger(file, { timeZone: TZ });
+    const ledger = new TaskLedger(file, CLOCK);
     await ledger.load();
     const stats = await ledger.backfill(source({ b: logs.b }, [meta("b", 2)]));
     assert.equal(stats?.sessions, 1);
@@ -191,7 +195,7 @@ describe("TaskLedger", () => {
   test("没盖章、也没有 pi 本子可补的旧会话：记成档不可考（计 token、数进 untrusted）", async () => {
     const old = { ...logs.b[0]!, id: "o1" } as SessionRecord & { thinkingLevel?: ThinkingLevel };
     delete old.thinkingLevel;
-    const ledger = new TaskLedger(join(dir, "t.json"), { timeZone: TZ });
+    const ledger = new TaskLedger(join(dir, "t.json"), CLOCK);
     await ledger.load();
     const stats = await ledger.backfill(source({ o: [old] }, [meta("o", 1)]));
     assert.equal(stats?.untrustedSessions, 1);
@@ -200,12 +204,11 @@ describe("TaskLedger", () => {
   });
 
   test("去重表只留最近 14 天：窗口内的重复 id 跳过，窗口外的旧 id 被剪掉（pruneSeen 用建好的格式化器）", async () => {
-    const ledger = new TaskLedger(join(dir, "seen.json"), { timeZone: TZ });
+    const ledger = new TaskLedger(join(dir, "seen.json"), CLOCK);
     await ledger.load();
     await ledger.backfill(source({}, []));
-    const now = Date.now();
-    const recent = taskRecordOf(reply("r1", now - 86_400_000, "glm-5.3", "max"), "max")!;
-    const old = taskRecordOf(reply("o1", now - 30 * 86_400_000, "glm-5.3", "max"), "max")!;
+    const recent = taskRecordOf(reply("r1", NOW - DAY, "glm-5.3", "max"), "max")!;
+    const old = taskRecordOf(reply("o1", NOW - 30 * DAY, "glm-5.3", "max"), "max")!;
     await ledger.record("a", recent);
     await ledger.record("a", recent);
     await ledger.record("a", old); // 记进账，但它的日期在窗口外，这一次 prune 就剪掉
@@ -215,16 +218,38 @@ describe("TaskLedger", () => {
     assert.equal(input, 300);
   });
 
+  test("去重窗口跟着时钟走：记下满 14 天仍认得，满 15 天后下一条新记录进来时忘掉它，再记一次照计", async () => {
+    let now = DAY1;
+    const ledger = new TaskLedger(join(dir, "window.json"), { timeZone: TZ, now: () => now });
+    await ledger.load();
+    await ledger.backfill(source({}, []));
+    const input = (): number =>
+      ledger.tasks().reduce((n, task) => n + Object.values(task.days).reduce((m, day) => m + day.tokens.input, 0), 0);
+    const first = taskRecordOf(reply("w1", DAY1, "glm-5.3", "max"), "max")!;
+    await ledger.record("a", first);
+    assert.equal(input(), 100);
+
+    now = DAY1 + 14 * DAY;
+    await ledger.record("a", taskRecordOf(reply("w2", now, "glm-5.3", "max"), "max")!);
+    await ledger.record("a", first);
+    assert.equal(input(), 200, "第 14 天：w1 还在去重表里，重放不计");
+
+    now = DAY1 + 15 * DAY;
+    await ledger.record("a", taskRecordOf(reply("w3", now, "glm-5.3", "max"), "max")!);
+    await ledger.record("a", first);
+    assert.equal(input(), 400, "w3 进来时剪掉了 15 天前的 w1，再记一次照计");
+  });
+
   test("意图召回：按天记、按 id 去重、读盘后还在", async () => {
     const file = join(dir, "t.json");
-    const ledger = new TaskLedger(file, { timeZone: TZ });
+    const ledger = new TaskLedger(file, CLOCK);
     await ledger.load();
     await ledger.backfill(source({}, []));
     const item = { id: "i1", timestamp: DAY1, tokens: { input: 200, output: 40, cacheRead: 100, cacheWrite: 0 } };
     await ledger.recordIntent(item);
     await ledger.recordIntent(item);
     assert.deepEqual(Object.fromEntries(ledger.intentByDay()), { "2026-10-20": item.tokens });
-    const restarted = new TaskLedger(file, { timeZone: TZ });
+    const restarted = new TaskLedger(file, CLOCK);
     await restarted.load();
     assert.deepEqual(Object.fromEntries(restarted.intentByDay()), { "2026-10-20": item.tokens });
   });
@@ -232,7 +257,7 @@ describe("TaskLedger", () => {
   test("旧版账本文件（version 1，没有意图召回）当坏文件：回填重建", async () => {
     const file = join(dir, "t.json");
     await writeFile(file, JSON.stringify({ version: 1, backfilled: true, untrustedSessions: 0, tasks: [], open: {} }), "utf8");
-    const ledger = new TaskLedger(file, { timeZone: TZ });
+    const ledger = new TaskLedger(file, CLOCK);
     await ledger.load();
     assert.notEqual(await ledger.backfill(source({ b: logs.b }, [meta("b", 2)])), null);
     assert.equal(ledger.tasks().length, 1);
@@ -241,12 +266,12 @@ describe("TaskLedger", () => {
 
 describe("价格图任务全集：只有子会话交回的任务（旧版收尾确认的记账已删）", () => {
   test("主会话不在里面；子会话整条一件；meta 里残留的 wrapups 不影响账本", async () => {
-    const ledger = new TaskLedger(join(dir, "y.json"), { timeZone: TZ });
+    const ledger = new TaskLedger(join(dir, "y.json"), CLOCK);
     await ledger.load();
     await ledger.backfill(source(logs, metas));
     assert.deepEqual(ledger.chartTasks(new Set()), []);
     const legacy = metas.map((m) => (m.id === "a" ? { ...m, wrapups: [{ id: "w1", at: DAY2, throughTurn: 2, items: [] }] } : m));
-    const filled = new TaskLedger(join(dir, "y2.json"), { timeZone: TZ });
+    const filled = new TaskLedger(join(dir, "y2.json"), CLOCK);
     await filled.load();
     await filled.backfill(source(logs, legacy));
     const tasks = filled.chartTasks(new Set(["b"]));
@@ -255,7 +280,7 @@ describe("价格图任务全集：只有子会话交回的任务（旧版收尾�
 
   test("旧版本（3，带 done / donePending）迁移而不重扫：done 丢掉，任务与意图召回原样留下，落盘升到 4", async () => {
     const file = join(dir, "old.json");
-    const seed = new TaskLedger(file, { timeZone: TZ });
+    const seed = new TaskLedger(file, CLOCK);
     await seed.load();
     await seed.backfill(source(logs, metas));
     const current = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
@@ -271,7 +296,7 @@ describe("价格图任务全集：只有子会话交回的任务（旧版收尾�
         return src.readUsageLog(id);
       },
     };
-    const ledger = new TaskLedger(file, { timeZone: TZ });
+    const ledger = new TaskLedger(file, CLOCK);
     await ledger.load();
     assert.equal(await ledger.backfill(counting), null, "已回填过：不整本重扫");
     assert.equal(logReads, 0);
@@ -289,19 +314,19 @@ describe("价格图任务全集：只有子会话交回的任务（旧版收尾�
   test("旧版本（2）也能逐级升上来", async () => {
     const file = join(dir, "v2.json");
     await writeFile(file, JSON.stringify({ version: 2, backfilled: true, untrustedSessions: 0, tasks: [], open: {}, intent: {} }));
-    const ledger = new TaskLedger(file, { timeZone: TZ });
+    const ledger = new TaskLedger(file, CLOCK);
     await ledger.load();
     assert.equal(await ledger.backfill(source(logs, metas)), null);
   });
 
   test("重建入口（F-9）：删掉账本文件再启动，回填出与原来逐字段相同的一本", async () => {
     const file = join(dir, "usage-tasks.json");
-    const first = new TaskLedger(file, { timeZone: TZ });
+    const first = new TaskLedger(file, CLOCK);
     await first.load();
     await first.backfill(source(logs, metas));
     const before = await readFile(file, "utf8");
     await rm(file);
-    const rebuilt = new TaskLedger(file, { timeZone: TZ });
+    const rebuilt = new TaskLedger(file, CLOCK);
     await rebuilt.load();
     assert.notEqual(await rebuilt.backfill(source(logs, metas)), null);
     assert.equal(await readFile(file, "utf8"), before);
